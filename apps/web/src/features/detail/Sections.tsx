@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, MessageSquare, Pencil, RotateCcw, X } from 'lucide-react';
+import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
@@ -18,8 +18,11 @@ import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
 
 // An empty list shows no heading: a bare "Gaps" reads as gaps left out.
-const List = ({ title, items }: { title: string; items: string[] }) => !!items.length && (
-  <div><b className="text-xs">{title}</b><ul className="my-1 list-disc pl-[18px]">{items.map((x) => <li key={x}>{x}</li>)}</ul></div>
+const List = ({ title, items, icon: Icon, tone }: { title: string; items: string[]; icon: typeof Check; tone: string }) => !!items.length && (
+  <div>
+    <h3 className="text-sm font-semibold">{title}</h3>
+    <ul>{items.map((x) => <li key={x} className="mt-2 flex gap-2"><Icon aria-hidden className={cn('mt-0.5 size-4 shrink-0', tone)} /><span className="min-w-0 wrap-anywhere">{x}</span></li>)}</ul>
+  </div>
 );
 
 // The bar's fill: the band colour the score tile uses, as CSS variables so the bar paints its own background. Read by ScoreBar's
@@ -83,7 +86,7 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
   return {
     // The icon's fill is the only signal that a note exists; the name says which of the two the row is in.
     toggle: (
-      <Button ref={toggle} size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" aria-expanded={open}
+      <Button ref={toggle} size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground max-[839px]:size-[44px]" aria-expanded={open}
         aria-label={has ? `Edit your note on ${label}` : `Add a note on ${label}`}
         onClick={() => { if (open) shut(text); else { setText(m.isError ? tried.current : stored); setOpen(true); } }}>
         <MessageSquare className="size-3.5" fill={has ? 'currentColor' : 'none'} stroke={has ? 'none' : 'currentColor'} />
@@ -190,10 +193,11 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
    * its save's status or alert draw. It is not `note` above, which is `rowExtras`' own supplementary line. */ noteToggle?: React.ReactNode; noteLine?: React.ReactNode;
 }) {
   const shown = mine ?? ai;
+  const stacked = cols === 5 && !!onSet;
   const name = rowName(label, mine, ai, before, empty);
   // ↺ skips a double click's second click (detail 2): it lands on what the first put there, the next row's ↺.
   // The panel's ↺ goes away as it drops the rating, so focus moves to the row's bar first (the card refocuses its own).
-  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-6 p-0 text-muted-foreground" title={resetTitle} aria-label={`Reset ${label}`} onClick={(e) => { if (e.detail >= 2) return; if (cols === 5) e.currentTarget.closest('li')?.querySelector('input')?.focus(); on(); }}><RotateCcw className="size-3.5" /></Button>;
+  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground max-[839px]:size-[44px]" title={resetTitle} aria-label={`Reset ${label}`} onClick={(e) => { if (e.detail >= 2) return; if (cols === 5) e.currentTarget.closest('li')?.querySelector('input')?.focus(); on(); }}><RotateCcw className="size-3.5" /></Button>;
   // The AI's rate: struck once the criterion is rated, else the value it gave, else what stands in for a number on this row.
   const aiCol = ai == null
     ? <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? '–'}</span>
@@ -211,10 +215,11 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
     </>
   ) : undo && resetBtn(undo);
   return (
-    <li {...li} className={cn('grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]', cols === 5 ? 'col-span-5' : 'col-span-3')}>
-      <span className="text-muted-foreground">{label}</span>
+    <li {...li} className={cn('grid grid-cols-subgrid items-center gap-y-1', cols === 5 ? 'col-span-5 min-h-9 text-sm max-[839px]:min-h-11' : 'col-span-3 min-h-[26px] text-[12.5px]')}>
+      <span className={cn('text-muted-foreground', stacked && '@max-[500px]:col-span-2')}>{label}</span>
+      {/* Editing on a narrow panel: the slider takes a whole line of its own, so a finger has room. */}
       {onSet
-        ? <ScoreBar shown={shown} empty={empty} name={name} onSet={onSet} knob={cols === 5} inert={busy} />
+        ? <div className={cn('grid', stacked && '@max-[500px]:order-last @max-[500px]:col-span-full @max-[500px]:h-11 @max-[500px]:content-center')}><ScoreBar shown={shown} empty={empty} name={name} onSet={onSet} knob={cols === 5} inert={busy} /></div>
         : <div aria-hidden data-testid="bar" className="score-bar" style={shown == null ? undefined : { backgroundImage: barFill(shown) }} />}
       {cols === 5 ? (
         <>
@@ -225,8 +230,8 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
       ) : (
         <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{aiCol}{you}</span>
       )}
-      {note && <span className="col-[2/-1] -mt-0.5 text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]">{note}</span>}
-      {noteLine && <div className="col-[2/-1] -mt-0.5">{noteLine}</div>}
+      {note && <span className={cn('-mt-0.5 text-muted-foreground [overflow-wrap:anywhere]', cols === 5 ? 'col-span-full text-xs' : 'col-[2/-1] text-[11.5px]', stacked && '@max-[500px]:order-last')}>{note}</span>}
+      {noteLine && <div className={cn('col-[2/-1] -mt-0.5', stacked && '@max-[500px]:order-last @max-[500px]:col-span-full')}>{noteLine}</div>}
     </li>
   );
 }
@@ -288,18 +293,17 @@ function OverallBox({ d, scores }: { d: JobDetail; scores: YourScores }) {
   const ai = effectiveScore(d.scoreDetail, {}, weights).score;
   const rated = BREAKDOWN_KEYS.some((k) => scores[k] != null);
   return (
-    <div data-testid="overall" className="my-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted px-2.5 py-2 text-[13px]">
-      <span>Overall</span>
-      <span className="text-xl font-bold tabular-nums">{eff.score == null ? '-' : f1(eff.score)}</span>
+    <div data-testid="overall" className="text-muted-foreground">
+      <b className="text-base text-foreground tabular-nums">{eff.score == null ? '-' : f1(eff.score)}</b>{' '}
       {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. */}
-      {ai != null && eff.score != null && rated && f1(eff.score) !== f1(ai) && <s className="text-muted-foreground">{copy.yours.ai(f1(ai))}</s>}
-      {eff.rated === BREAKDOWN_KEYS.length && <YoursBadge>{copy.yours.badge}</YoursBadge>}
-      <span className="basis-full text-xs text-muted-foreground">{scoreCaption(eff)}</span>
+      {ai != null && eff.score != null && rated && f1(eff.score) !== f1(ai) && <s className="tabular-nums">{copy.yours.ai(f1(ai))}</s>}{' '}
+      {eff.rated === BREAKDOWN_KEYS.length && <YoursBadge>{copy.yours.badge}</YoursBadge>}{' '}
+      overall. <span>{scoreCaption(eff)}</span>
     </div>
   );
 }
 
-/** The fit breakdown: locked until Edit score, then a draft that only the check button sends, all changes in one PUT. The draft
+/** The score breakdown: locked until Edit scores, then a draft that only Save scores sends, all changes in one PUT. The draft
  * lives here, so closing the sheet or opening another job (the body is keyed by job) drops it. */
 function YourBreakdown({ d }: { d: JobDetail }) {
   const saved = usePendingScores(d);
@@ -342,19 +346,21 @@ function YourBreakdown({ d }: { d: JobDetail }) {
   return (
     // data-own-escape: while editing, Escape drops the draft and the panel stays. With a save out it is the panel's again.
     <div ref={box} data-own-escape={own || undefined} onKeyDown={(e) => { if (own && e.key === 'Escape') leave(); }}>
-      <OverallBox d={d} scores={scores} />
-      <div className="mt-3 flex min-h-7 items-center justify-between">
-        <b className="text-xs">Fit breakdown</b>
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-48">
+          <h3 className="text-sm font-semibold">Score breakdown</h3>
+          <OverallBox d={d} scores={scores} />
+        </div>
         {editing ? (
-          <span className="inline-flex gap-1.5">
-            <Button size="icon-sm" className="max-sm:size-10" title="Save scores" aria-label="Save scores" disabled={save.isPending} onClick={once(send)}><Check /></Button>
-            <Button size="icon-sm" variant="outline" className="max-sm:size-10" title="Cancel" aria-label="Cancel" disabled={save.isPending} onClick={once(leave)}><X /></Button>
+          <span className="flex flex-wrap gap-2 @max-[500px]:w-full">
+            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 @max-[500px]:flex-1" disabled={save.isPending} onClick={once(leave)}>Cancel</Button>
+            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 border-foreground/40 @max-[500px]:flex-1" disabled={save.isPending} onClick={once(send)}>Save scores</Button>
           </span>
         ) : (
-          <Button ref={pencil} size="icon-sm" variant="ghost" className="max-sm:size-10" title="Edit score" aria-label="Edit score" onClick={once(() => setDraft({}))}><Pencil /></Button>
+          <Button ref={pencil} variant="outline" className="h-9 max-[839px]:h-11" onClick={once(() => setDraft({}))}><Pencil />Edit scores</Button>
         )}
       </div>
-      <ul aria-label="Fit breakdown" className="my-2 grid grid-cols-[98px_minmax(0,1fr)_auto_auto_auto] gap-x-2 gap-y-1.5">
+      <ul aria-label="Score breakdown" className="my-2 grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto_auto_auto] gap-x-3 gap-y-1 @max-[400px]:gap-x-1">
         {BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} mine={scores[k] ?? null} onSet={editing ? (n) => set(k, n) : undefined} busy={save.isPending} />)}
       </ul>
       {editing && (
@@ -395,11 +401,11 @@ export function Why({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
     : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
     <div ref={box} tabIndex={-1} data-testid="why" className="outline-none" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}>
-      {lead && <p>{lead}</p>}
+      {lead && <p className="max-w-[66ch] text-base wrap-anywhere">{lead}</p>}
+      {s && !!(s.strengths.length || s.gaps.length) && <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-4 @max-[600px]:grid-cols-[minmax(0,1fr)]"><List title="Strengths" items={s.strengths} icon={Check} tone="text-hi" /><List title="Gaps" items={s.gaps} icon={Minus} tone="text-mid" /></div>}
       <LearnedLine d={d} onLearned={onLearned} />
       {/* Rows only once the post is read: before that there is nothing to rate. */}
-      {d.parse && <YourBreakdown d={d} />}
-      {s && <div className="mt-2 grid grid-cols-2 gap-3"><List title="Strengths" items={s.strengths} /><List title="Gaps" items={s.gaps} /></div>}
+      {d.parse && <div className="mt-4 border-t pt-4"><YourBreakdown d={d} /></div>}
       {s && d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
       {chips.length > 0 && <p className="mt-2 text-xs text-lo">{copy.yours.dealbreakerCapped(chips.join(', '))}</p>}
       {!!learnedTexts.length && <p className="mt-2 text-xs text-lo">{copy.yours.learnedCapped(learnedTexts.join(', '))}</p>}
@@ -444,7 +450,7 @@ export const companySummary = ({ companyResearch: c }: JobDetail) => {
   return name ? `${name} · ${when}` : when;
 };
 
-/** "I know the client" and "Not the client? Set it": a name box that researches the typed company. The server's 400 shows under it. */
+/** "I know the company" and "Not the company?": a name box that researches the typed company. The server's 400 shows under it. */
 export function KnowClient({ id, label, link = false, className }: { id: number; label: string; link?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -457,7 +463,7 @@ export function KnowClient({ id, label, link = false, className }: { id: number;
     if (!open && refocus.current) opener.current?.focus();
     refocus.current = false;
   }, [open]);
-  if (!open) return <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link && 'h-auto p-0 text-xs', className)} onClick={() => setOpen(true)}>{label}</Button>;
+  if (!open) return <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto p-0 text-sm underline' : 'h-9 bg-background max-[839px]:h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
   const close = () => { refocus.current = true; setOpen(false); setName(''); run.reset(); };
   const ready = !!name.trim() && !run.isPending;
   return (
@@ -469,9 +475,9 @@ export function KnowClient({ id, label, link = false, className }: { id: number;
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
     >
       <div className="flex flex-wrap gap-1.5">
-        <Input aria-label="Client company name" placeholder="Client company name" maxLength={120} autoFocus value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
-        <Button type="submit" size="sm" disabled={!ready}>Save</Button>
-        <Button type="button" size="sm" variant="ghost" onClick={close}>Cancel</Button>
+        <Input aria-label="Company name" placeholder="Company name" maxLength={120} autoFocus value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => setName(e.target.value)} />
+        <Button type="submit" size="sm" className="h-9 max-[839px]:h-11" disabled={!ready}>Save and research</Button>
+        <Button type="button" size="sm" variant="ghost" className="h-9 max-[839px]:h-11" onClick={close}>Cancel</Button>
       </div>
       {run.error && <p id={errId} role="alert" className="text-xs text-lo">{run.error.message}</p>}
     </form>
@@ -497,94 +503,109 @@ const otherJob = (o: JobRef, d: JobDetail) => {
   return name === `${jobInSentence(d)} · ${d.title}` ? `${name}, ${o.archived ? 'archived' : `in ${columnLabel(o.status)}`}` : name;
 };
 
-function Chain({ d, client }: { d: JobDetail; client: Client }) {
-  // A parse from before the chain has no posters; the server names the one the client search found (via).
+const BOX = 'rounded-lg bg-muted p-4 [&>p]:mt-1';
+
+/** Who the client is, how sure that is and why, and "Not the company?". The way the job reached you is drawn only when an agency or a
+ * recruiter is in it. */
+function ClientBox({ d, client }: { d: JobDetail; client: Client }) {
+  // A parse from before the chain has no posters; the server names the one the client search found (via), of no known kind.
   const posters = d.parse?.postedBy ?? d.via.map((name) => ({ name, kind: 'other' as const }));
   const site = siteName(d.url); // '' for a hand job with no link: no site chip
-  // "Ladders → Ladders (aggregator)" says one thing twice: the site chip goes when it is the first poster. No posters (an old parse has
-  // none): no arrows, only how a searched client was found.
-  const chips = !posters.length ? [] : [
-    ...(!site || site.toLowerCase() === posters[0]?.name.toLowerCase() ? [] : [site]),
+  // "Ladders → Ladders (agency)" says one thing twice: the site chip goes when it is the first poster.
+  const chips = !posters.some((p) => p.kind === 'agency' || p.kind === 'recruiter') ? [] : [
+    ...(!site || site.toLowerCase() === posters[0].name.toLowerCase() ? [] : [site]),
     ...posters.map((p) => (KIND[p.kind] ? `${p.name} (${KIND[p.kind]})` : p.name)), client.name,
   ];
   const sure = sureOf(client);
   return (
-    <div data-testid="chain" className="my-2 rounded-md bg-muted px-3 py-2 text-[13px]">
-      {!!chips.length && <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+    <div data-testid="chain" className={BOX}>
+      <h3 className="text-sm font-semibold wrap-anywhere">The company: {client.name}</h3>
+      {!!chips.length && <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span className="text-muted-foreground">Found through</span>
         {chips.map((c, i) => (
-          // Each arrow stays with the chip after it, so a wrapped chain never ends a line on an arrow. A screen reader hears "to" instead
-          // of the arrow. A long unbreakable name wraps inside its chip.
+          // Each arrow stays with the name after it, so a wrapped chain never ends a line on an arrow. A screen reader hears "to" instead
+          // of the arrow. A long unbreakable name wraps inside itself.
           <span key={i} className="inline-flex max-w-full items-center gap-x-1.5">
-            {i > 0 && <><span className="sr-only"> to </span><span className="text-muted-foreground" aria-hidden>→</span></>}
-            <span data-testid="chip" className={cn('min-w-0 rounded-full border bg-background px-2 py-px break-words', i === chips.length - 1 && 'border-primary font-semibold text-primary')}>{c}</span>
+            {i > 0 && <><span className="sr-only"> to </span><ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /></>}
+            <span data-testid="chip" className={cn('min-w-0 break-words', i === chips.length - 1 && 'font-semibold')}>{c}</span>
           </span>
         ))}
       </div>}
-      <div className={cn(!!chips.length && 'mt-1')}>
+      <div className="mt-1">
         {client.why && <Clamp text={client.why} />}
         {sure && <> <b>{sure}.</b></>}
       </div>
       {!!client.evidence?.length && <div className="mt-1 flex flex-wrap gap-x-2">{client.evidence.map((u) => <WebLink key={u} u={u} />)}</div>}
+      <div className="mt-2"><KnowClient id={d.id} label="Not the company?" /></div>
     </div>
   );
 }
 
-export function Company({ d }: { d: JobDetail }) {
+export function Company({ d, onResearch }: { d: JobDetail; /** A research can be asked for here (not on a stopped copy). */ onResearch?: boolean }) {
   const c = d.companyResearch;
   const run = useRun();
   const r = c?.research;
   // A research run with nothing to show yet: its running text. Over shown research, the research stays (the run shows above the sections).
   if (d.progress?.step === 3 && !r) return <><Loading progress={d.progress} /><InsightsSkeleton /></>;
-  if (!c) return <p>No research yet.</p>;
   const research = (intent?: 'refresh') => run.mutate({ id: d.id, kind: 'research', ...(intent && { intent }) });
-  const searched = c.searchedAt;
-  // The newest research found no client (searchedAt, its finish time): the not-enough-info state, with its own "I know the client". (A
-  // live research run shows skeleton lines instead, but it never coexists with the research failure that would offer a second button.)
+  const searched = c?.searchedAt;
+  // The newest research found no client (searchedAt, its finish time). (A live research run shows skeleton lines instead, but it never
+  // coexists with the research failure that would offer a second button.)
   if (searched) {
     return (
-      <>
-        <div className="rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">
-          <p><b>Not enough info:</b> we don't know who the client is, so the company was not researched.</p>
-          {c.why && <Clamp text={c.why} />}
+      <div className={BOX}>
+        <h3 className="text-sm font-semibold">The company is not named</h3>
+        {c.why && <Clamp text={c.why} />}
+        <p className="text-muted-foreground">Searched {shortDate(searched)}.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <KnowClient id={d.id} label="I know the company" />
+          <Button size="sm" variant="outline" className="h-9 bg-background max-[839px]:h-11" disabled={run.isPending} onClick={() => research()}>Search again</Button>
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">Searched {shortDate(searched)}.</p>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => research()}>Search again</Button>
-          <KnowClient id={d.id} label="I know the client" />
-        </div>
-      </>
+      </div>
     );
   }
+  // Never researched, skipped, or failed (the failure and its Try again are above the tabs).
+  const none = !r && !c?.refreshError && (
+    <div>
+      <h3 className="text-sm font-semibold">Not researched yet</h3>
+      <p className="mt-1 text-muted-foreground">
+        {d.error?.run === 'research' ? 'The research did not finish. Try again above.' : d.researchSkipped ? 'The quick check skipped this company. You can still research it.' : 'Research adds pay on other sites, culture, work and life, leadership and outlook.'}
+      </p>
+      {onResearch && !d.error && !d.progress && <Button variant="outline" className="mt-3 h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={run.isPending} onClick={() => research()}>Research this company</Button>}
+    </div>
+  );
+  if (!c) return none;
   const name = c.client?.name ?? r?.name;
   const stale = !!r?.stale;
   const older = `older than ${RESEARCH_TTL_DAYS} days`;
+  // The chain pairs the client with the post it was found for: research from before a re-read is shown without it.
+  // A searched client shows how it was found even on an old parse with no posters.
+  const boxed = c.client && c.sinceRead && (!!d.parse?.postedBy?.length || c.client.how === 'search') ? c.client : null;
   return (
-    <>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+      {boxed && <ClientBox d={d} client={boxed} />}
+      {!boxed && name && <div><KnowClient id={d.id} label="Not the company?" link /></div>}
       {r && (
-        // Inline flow, not a flex row: Refresh follows the text's last line (as in the prototype) instead of dropping to a line of its own.
-        <div className="mb-1 text-xs leading-6 text-muted-foreground">
+        // Inline flow, not a flex row: Refresh follows the text's last line instead of dropping to a line of its own.
+        <div className="leading-7 text-muted-foreground">
           <span>
             Researched {shortDate(r.researchedAt)} for {r.forJob ? `another job (${otherJob(r.forJob, d)})` : 'this job'} ·{' '}
             {stale ? <span className="text-mid">{older}</span> : `kept until ${shortDate(r.keptUntil)}`}
           </span>{' '}
-          <Button size="sm" variant="outline" className="ml-1 h-6 px-2 align-middle text-xs" disabled={d.progress?.step === 3 || c.refreshing || run.isPending} onClick={() => research('refresh')}>{c.refreshing ? 'Refreshing…' : 'Refresh'}</Button>
+          <Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:-inset-x-1 max-[839px]:after:-inset-y-3" disabled={d.progress?.step === 3 || c.refreshing || run.isPending} onClick={() => research('refresh')}>{c.refreshing ? 'Refreshing…' : 'Refresh'}</Button>
         </div>
       )}
-      {c.refreshing && stale && (
-        <p className="my-2 rounded-md bg-mid-soft px-3 py-2 text-[13px] text-mid">This research is from {shortDate(r.researchedAt)}, {older}. Refreshing now; it is shown until the new one is ready.</p>
+      {c.refreshing && stale && r && (
+        <p className="rounded-md bg-mid-soft px-3 py-2 text-mid">This research is from {shortDate(r.researchedAt)}, {older}. Refreshing now; it is shown until the new one is ready.</p>
       )}
       {c.refreshError && (
-        <div className="my-2 flex flex-wrap items-center gap-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
           <span className="min-w-0 flex-1">Refresh failed: {c.refreshError.message.trim().replace(/\.+$/, '')}.{r && ` Showing the research from ${shortDate(r.researchedAt)}.`}</span>
-          <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => research('refresh')}>Retry</Button>
+          <Button variant="outline" className="h-9 bg-background text-foreground max-[839px]:h-11" disabled={run.isPending} onClick={() => research('refresh')}>Retry</Button>
         </div>
       )}
-      {/* The chain pairs the client with the post it was found for: research from before a re-read is shown without it. */}
-      {/* A searched client shows how it was found even on an old parse with no posters; the arrows need the posters. */}
-      {c.client && c.sinceRead && (!!d.parse?.postedBy?.length || c.client.how === 'search') && <Chain d={d} client={c.client} />}
-      {name && <KnowClient id={d.id} label="Not the client? Set it" link />}
-      {r ? <Insights d={d} r={r} onRerun={() => research('refresh')} /> : <p>No research yet.</p>}
-    </>
+      {r ? <Insights d={d} r={r} onRerun={() => research('refresh')} /> : none}
+    </div>
   );
 }
 
@@ -613,13 +634,15 @@ export function Description({ d }: { d: JobDetail }) {
 
 export function Timeline({ d }: { d: JobDetail }) {
   return (
-    <ul className="my-1 ml-1 border-l-2">
+    <ul className="my-1">
       {d.timeline.map((e, i) => (
-        <li key={i} className="py-0.5 pl-3 text-[13px]">
-          <time className="mr-2 text-muted-foreground">{shortDate(e.at)}</time>
+        <li key={i} className="flex flex-row-reverse items-baseline gap-3 py-1">
+          <time className="shrink-0 text-muted-foreground">{shortDate(e.at)}</time>
           {/* "duplicate" is the app's word on the move of a copy (yours with "Same job", or the AI's), never shown. */}
-          {e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
-            : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}</>}
+          <span className="min-w-0 flex-1 wrap-anywhere">
+            {e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
+              : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}</>}
+          </span>
         </li>
       ))}
     </ul>

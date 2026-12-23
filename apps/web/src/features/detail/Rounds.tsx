@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Plus, X } from 'lucide-react';
 import { copy, MAX_DAY, MIN_DAY, ROUND_OUTCOMES, RoundOutput, RoundPerson, type JobDetail, type Round, type RoundInput, type RunRow } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,6 +10,7 @@ import { useAddRound, useDeleteRound, useLostSave, usePatchRound, useResearchRou
 import { inputRefused } from '@/api/client';
 import { cn, safeJson } from '@/lib/utils';
 import { dateTime, jobInSentence, shortDate } from '@/lib/format';
+import { focusLost } from '@/lib/return-focus';
 
 const MAX_PEOPLE = 10; // the API's cap
 // Each opening of a round form, on any card and in any panel, gets its own number. Its saves toast under it, so an older save that
@@ -88,10 +90,11 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
   const flag = (on: boolean) => (on ? { 'aria-invalid': true, 'aria-describedby': serverId } : {});
   const invalid = (i: number, f: keyof Row) => (bad?.row === i && bad.field === f ? { 'aria-invalid': true, 'aria-describedby': errId } : flag(serverField?.row === i && serverField.field === f));
   return (
-    <form ref={formRef} onSubmit={submit} className="my-2 grid gap-2 rounded-md border p-3">
+    <form ref={formRef} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
+      <b>{initial ? `Edit round ${initial.n}` : 'New round'}</b>
       <div className="grid gap-2 sm:grid-cols-2">
-        <div className="grid gap-1"><Label htmlFor="r-kind">Kind</Label><Input id="r-kind" {...flag(named === 'kind')} value={kind} placeholder="Technical: live coding" onChange={(e) => setKind(e.target.value)} /></div>
-        <div className="grid gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
+        <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" {...flag(named === 'kind')} value={kind} onChange={(e) => setKind(e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
+        <div className="grid content-start gap-1"><Label htmlFor="r-when">Date and time</Label><Input id="r-when" {...flag(named === 'scheduledAt')} type="datetime-local" min={`${MIN_DAY}T00:00`} max={`${MAX_DAY}T23:59`} value={when} onChange={(e) => setWhen(e.target.value)} /></div>
       </div>
       {rows.map((r, i) => (
         <div key={i} role="group" aria-label={`Interviewer ${i + 1}`} className={cn('flex items-start gap-2', i > 0 && 'max-sm:border-t max-sm:pt-2')}>
@@ -100,14 +103,14 @@ function RoundForm({ initial, pending, error, onSubmit, onCancel, formRef }: { i
             <Input aria-label={`Role ${i + 1}`} placeholder="Role" {...invalid(i, 'role')} value={r.role} onChange={(e) => set(i, 'role', e.target.value)} />
             <Input aria-label={`LinkedIn URL ${i + 1}`} placeholder="LinkedIn URL" {...invalid(i, 'linkedinUrl')} value={r.linkedinUrl} onChange={(e) => set(i, 'linkedinUrl', e.target.value)} />
           </div>
-          <Button type="button" variant="ghost" size="icon" aria-label={`Remove interviewer ${i + 1}`} onClick={() => remove(i)}>×</Button>
+          <Button type="button" variant="ghost" size="icon" className="size-9 max-[839px]:size-11" title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={() => remove(i)}><X /></Button>
         </div>
       ))}
       {bad && <p id={errId} role="alert" className="text-xs text-lo">{personError(bad, rows[bad.row]?.[bad.field].trim() ?? '')}</p>}
-      <div><Button ref={addRef} type="button" variant="outline" size="sm" disabled={rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}>Add person</Button></div>
+      <div><Button ref={addRef} type="button" variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}><Plus />Add an interviewer</Button></div>
       <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" {...flag(named === 'notes')} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
       {serverText && <p id={serverId} role="alert" className="text-xs text-lo">{serverText}</p>}
-      <div className="flex gap-1.5"><Button type="submit" size="sm" disabled={pending || !kind.trim()}>Save round</Button><Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button></div>
+      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || !kind.trim()}>Save round</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={onCancel}>Cancel</Button></div>
     </form>
   );
 }
@@ -124,13 +127,15 @@ function RoundResearch({ runs }: { runs: RunRow[] }) {
     <>
       {newest?.state === 'failed' && <p role="alert" className="mt-2 text-xs text-lo">{newest.error?.split('\n')[0] || 'Research failed.'}</p>}
       {done && out && (out.success ? (
-        <div className="mt-2 text-[13px]">
+        <div className="mt-2 rounded-md bg-muted p-3 wrap-anywhere">
           <div className="text-xs text-muted-foreground">Researched {shortDate(done.createdAt)}:</div>
           {out.data.people.map((p, i) => (
             <p key={i} className="mt-1"><b>{p.name}</b> {p.summary}{p.sources.map((u) => <span key={u}> {isWeb(u) ? <a href={u} target="_blank" rel="noopener noreferrer" className="text-primary underline">{u.replace(/^https?:\/\//i, '')}</a> : <span className="text-muted-foreground">{u}</span>}</span>)}</p>
           ))}
-          {out.data.likelyTopics.length > 0 && <div className="mt-1"><b className="text-xs">Likely topics</b><ul className="list-disc pl-[18px]">{out.data.likelyTopics.map((t) => <li key={t}>{t}</li>)}</ul></div>}
-          {out.data.tips.length > 0 && <div className="mt-1"><b className="text-xs">Tips</b><ul className="list-disc pl-[18px]">{out.data.tips.map((t) => <li key={t}>{t}</li>)}</ul></div>}
+          <div className="mt-2 grid grid-cols-2 gap-3 empty:hidden @max-[600px]:grid-cols-1">
+            {out.data.likelyTopics.length > 0 && <div><b>Likely topics</b><ul className="list-disc pl-[18px]">{out.data.likelyTopics.map((t) => <li key={t}>{t}</li>)}</ul></div>}
+            {out.data.tips.length > 0 && <div><b>Tips</b><ul className="list-disc pl-[18px]">{out.data.tips.map((t) => <li key={t}>{t}</li>)}</ul></div>}
+          </div>
         </div>
       ) : <p className="mt-2 text-xs text-lo">This run's output could not be read.</p>)}
     </>
@@ -169,27 +174,29 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
   };
   if (editing) return <RoundForm initial={r} pending={edit.isPending} error={edit.error} onCancel={closeEdit} onSubmit={saveEdit} />;
   return (
-    <div className="my-2 rounded-md border px-3 py-2.5">
-      <div className="flex flex-wrap items-baseline gap-2">
-        <b>Round {r.n}</b><span>{r.kind}</span>
-        <span className="text-xs text-muted-foreground">{r.scheduledAt ? dateTime(r.scheduledAt) : 'Not scheduled'}</span>
+    <section aria-label={`Round ${r.n}`} className="my-2 rounded-lg border p-4">
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-40">
+          <h4 className="font-semibold wrap-anywhere">Round {r.n}: {r.kind}</h4>
+          <p className="text-muted-foreground">{r.scheduledAt ? dateTime(r.scheduledAt) : 'Not scheduled'}</p>
+        </div>
         <Select value={r.outcome ?? 'Pending'} onValueChange={setOutcome}>
-          <SelectTrigger size="sm" aria-label={`Outcome of round ${r.n}`} className="ml-auto"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={`Outcome of round ${r.n}`} className="max-[839px]:data-[size=default]:h-11"><SelectValue /></SelectTrigger>
           <SelectContent>{ROUND_OUTCOMES.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
         </Select>
       </div>
       {r.people.length > 0 && (
-        <div className="mt-1 text-xs text-muted-foreground">With: {r.people.map((p, i) => (
+        <div className="mt-1 wrap-anywhere">With {r.people.map((p, i) => (
           <span key={i}>{i > 0 && ', '}{p.linkedinUrl ? <a href={p.linkedinUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">{p.name}</a> : p.name}{p.role && ` (${p.role})`}</span>
         ))}</div>
       )}
       {(outcome.error ?? del.error) && <p role="alert" className="mt-1 text-xs text-lo">{(outcome.error ?? del.error)?.message}</p>}
-      {r.notes && <p className="mt-1 text-xs whitespace-pre-line">{r.notes}</p>}
+      {r.notes && <p className="mt-1 whitespace-pre-line wrap-anywhere">{r.notes}</p>}
       <RoundResearch runs={runs} />
-      <div className="mt-2 flex gap-1.5">
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => research.mutate(r.id)}>{busy ? 'Researching…' : 'Research this round'}</Button>
-        <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>Edit</Button>
-        <Button ref={deleteRef} size="sm" variant="ghost" className="ml-auto" disabled={busy} onClick={() => setConfirming(true)}>Delete round</Button>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={busy} onClick={() => research.mutate(r.id)}>{busy ? 'Researching…' : runs.some((x) => x.state === 'done' || x.state === 'failed') ? 'Research again' : 'Research this round'}</Button>
+        <Button variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" aria-label={`Edit round ${r.n}`} onClick={() => setEditing(true)}>Edit</Button>
+        <Button ref={deleteRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" aria-label={`Delete round ${r.n}`} disabled={busy} onClick={() => setConfirming(true)}>Delete</Button>
       </div>
       {confirming && (
         // data-own-escape: Escape here cancels the confirm; the panel leaves it alone.
@@ -200,7 +207,7 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
           <Button size="sm" variant="ghost" autoFocus onClick={() => { setConfirming(false); deleteRef.current?.focus(); }}>Keep</Button>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -213,19 +220,29 @@ export function Rounds({ d }: { d: JobDetail }) {
   const closeAdd = () => { opening.current = ++openings; add.reset(); setAdding(false); };
   const addRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  // After a delete: Add round, or the open add form's first field when the form hides that button.
+  // Add a round goes while its form is open: once the form closes, focus it held goes back there.
+  const was = useRef(false);
+  useEffect(() => {
+    if (was.current && !adding && focusLost(addRef.current)) addRef.current?.focus();
+    was.current = adding;
+  }, [adding]);
+  // After a delete: Add a round, or the open add form's first field when the form hides that button.
   const afterDelete = () => (addRef.current ?? formRef.current?.querySelector<HTMLElement>('input'))?.focus();
+  const id = useId();
   return (
-    <>
-      {d.rounds.length ? d.rounds.map((r) => <RoundCard key={r.id} r={r} d={d} onDeleted={afterDelete} />) : <p className="text-xs text-muted-foreground">No rounds yet.</p>}
-      {adding
-        ? <RoundForm formRef={formRef} pending={add.isPending} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
-          const at = opening.current;
-          const mine = () => opening.current === at;
-          const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);
-          add.mutateAsync({ id: d.id, input }).then(() => { if (mine()) closeAdd(); }, t.failed);
-        }} />
-        : <Button ref={addRef} size="sm" variant="outline" onClick={() => setAdding(true)}>Add round</Button>}
-    </>
+    <section aria-labelledby={id} className="pt-6 first:pt-0">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h3 id={id} className="flex-1 text-sm font-semibold">Interview rounds</h3>
+        {!adding && <Button ref={addRef} variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={() => setAdding(true)}><Plus />Add a round</Button>}
+      </div>
+      {adding && <RoundForm formRef={formRef} pending={add.isPending} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
+        const at = opening.current;
+        const mine = () => opening.current === at;
+        const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);
+        add.mutateAsync({ id: d.id, input }).then(() => { if (mine()) closeAdd(); }, t.failed);
+      }} />}
+      {d.rounds.map((r) => <RoundCard key={r.id} r={r} d={d} onDeleted={afterDelete} />)}
+      {!d.rounds.length && !adding && <p className="text-muted-foreground">None yet. Add one to get likely questions and tips for it.</p>}
+    </section>
   );
 }

@@ -551,8 +551,8 @@ describe('Inbox', () => {
       expect(c.getByText('$200k')).toBeTruthy();
       expect(c.getByText('$190k')).toBeTruthy();
       expect(c.getByText('New, waiting for you')).toBeTruthy();
-      expect(c.getAllByText('In your Inbox')).toHaveLength(2); // the history line and the table's Status cell
-      expect(c.getByText("The AI's reason, 61% sure:")).toBeTruthy();
+      expect(c.getAllByText('In your Inbox')).toHaveLength(2); // the history line and the earlier job's column head
+      expect(c.getByText('Why the AI thinks so, 61% sure')).toBeTruthy();
       fireEvent.click(c.getByRole('button', { name: 'Hide comparison' }));
       expect(c.queryByText('Compare the two posts')).toBeNull();
     });

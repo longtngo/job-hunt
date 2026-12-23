@@ -875,15 +875,15 @@ describe('Duplicates: copies the AI moved to Done', () => {
     expect(open.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(open);
     expect(within(a).getByText('Compare the two posts')).toBeTruthy();
-    expect(within(a).getAllByText('Company - same')).toHaveLength(2); // Zillow on both sides
-    expect(within(a).getAllByText('Pay - same')).toHaveLength(2);
-    expect(within(a).getAllByText('Title')).toHaveLength(2); // differs: no "- same"
+    // Each line says Same or Different in words, not by colour alone; a differing line is also tinted.
+    const rows = within(within(a).getByRole('table')).getAllByRole('row').slice(1);
+    expect(rows.map((r) => r.firstElementChild!.textContent)).toEqual(['CompanySame', 'TitleDifferent', 'SiteDifferent', 'PaySame', 'PlaceSame']);
+    expect(rows.map((r) => r.classList.contains('bg-mid-soft'))).toEqual([false, true, true, false, false]);
     expect(within(a).getByText('LinkedIn')).toBeTruthy();
     expect(within(a).getByText('Greenhouse')).toBeTruthy();
     expect(within(a).getByText('New, moved to Done by the AI')).toBeTruthy();
     expect(within(a).getByText('Applied Dec 4')).toBeTruthy();
-    expect(a.querySelectorAll('.grid-cols-2 .bg-mid-soft').length).toBe(6); // Title, Board, Status on both sides
-    expect(within(a).getByText("The AI's reason, 92% sure:").parentElement?.textContent).toBe("The AI's reason, 92% sure: Same team (Rentals), same duties.");
+    expect(within(a).getByRole('heading', { name: 'Why the AI thinks so, 92% sure' }).nextElementSibling?.textContent).toBe('Same team (Rentals), same duties.');
     fireEvent.click(within(a).getByRole('button', { name: 'Hide comparison' }));
     expect(within(a).queryByText('Compare the two posts')).toBeNull();
   });

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { TriangleAlertIcon } from 'lucide-react';
 import { inputRefused } from '@/api/client';
 import { copy, type JobDetail } from '@jh/shared';
@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { useLostSave, useRun, useSetSource } from '@/api/hooks';
+import { useLostSave, useRun, useSetSource, useSetSourceFile } from '@/api/hooks';
 import { jobInSentence } from '@/lib/format';
 import { FailureTail } from './RunHistory';
 
@@ -22,16 +22,26 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
   const setSource = useSetSource();
   const track = useLostSave();
   const run = useRun();
+  const setFile = useSetSourceFile();
+  const pick = useRef<HTMLInputElement>(null);
+  // A chosen file is read at once; the server refuses anything that is not a PDF it can read.
+  const readFile = (file: File) => {
+    const t = track(`source-${j.id}`, copy.lost.source(jobInSentence(j)));
+    setSource.reset();
+    setFile.mutateAsync({ id: j.id, file }).catch(t.failed);
+  };
   const path = pdf.trim();
   // A path wins over pasted text. Failing once this is gone (the panel closed, or the read moved on), only a toast can say so.
   const read = () => {
     const t = track(`source-${j.id}`, copy.lost.source(jobInSentence(j)));
+    setFile.reset();
     setSource.mutateAsync({ id: j.id, ...(path ? { pdfPath: path } : { text }) }).catch(t.failed);
   };
   const err = j.error;
   const errId = useId();
   const pdfRefused = inputRefused(setSource.error) && setSource.error.message.startsWith("Couldn't read a PDF at that path"); // the one 400 that is about the path box
-  const said = setSource.error ? errId : undefined; // the refusal under both boxes: each points at it while it shows
+  const refused = setSource.error ?? setFile.error;
+  const said = refused ? errId : undefined; // the refusal under both boxes: each points at it while it shows
   return (
     <div className={inline ? undefined : 'px-5 pb-6'}>
       {err && (
@@ -52,10 +62,15 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
       <div className="grid gap-1.5">
         <Label htmlFor="paste-text">Paste the job post text</Label>
         <Textarea id="paste-text" aria-describedby={said} rows={7} value={text} placeholder="Title, company, location and the full description" onChange={(e) => setText(e.target.value)} />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground">or</span>
+          <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={setFile.isPending || setSource.isPending} onClick={() => pick.current?.click()}>{setFile.isPending ? 'Reading the PDF…' : 'choose a PDF file'}</Button>
+          <input ref={pick} type="file" hidden tabIndex={-1} aria-label="PDF of the job post" accept=".pdf,application/pdf" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) readFile(f); }} />
+        </div>
       </div>
-      {setSource.error && <p id={errId} role="alert" className="mt-2 text-xs text-lo">{setSource.error.message}</p>}
+      {refused && <p id={errId} role="alert" className="mt-2 text-xs text-lo">{refused.message}</p>}
       <div className="mt-3 flex gap-1.5">
-        <Button disabled={setSource.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
+        <Button disabled={setSource.isPending || setFile.isPending || !(path || text.trim())} onClick={read}>Read it</Button>
         {!inline && <Button variant="ghost" onClick={(e) => { if (e.detail < 2) onArchive(); }}>{j.archived ? 'Restore' : 'Archive'}</Button>}
       </div>
     </div>

@@ -115,7 +115,7 @@ const ruleTarget = (e: RejectedEntry) => (e.rule ? (e.rule.id === null || e.rule
 
 function Block({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
-  return <section aria-labelledby={id} className="border-b py-3.5 last:border-b-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
+  return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
 export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
@@ -332,8 +332,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const runs = { read: !d.stopped && d.url !== '', research: !d.stopped, score: !d.stopped && !handNoAi(d), busy: run.isPending || !!d.progress, sending: setStatus.isPending || pending('apply') };
   const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, canApply, runOpen, listedCopy: !!listed, runs };
 
-  // A copy waiting on you, or moved by the AI, opens on the two posts side by side.
-  const compared = !!d.duplicateOf && (d.stopped || !!d.moved) && d.matchConfidence !== undefined && !d.matchFailed ? d.duplicateOf : null;
+  // A copy waiting on you (also when its check did not finish), or moved by the AI, opens on the two posts side by side.
+  const compared = d.moved || (d.stopped && (d.matchFailed || d.matchConfidence !== undefined)) ? d.duplicateOf : null;
   const [tab, setTab] = useState<TabKey>('why');
   // A tab is drawn on its first visit and then kept: what was typed in it survives a look at another.
   const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>(['why']));
@@ -347,8 +347,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     {
       k: 'why', label: compared ? 'Compare' : d.score != null ? `Why ${d.score.toFixed(1)}` : 'Why',
       body: (
-        <div className="grid gap-3">
-          {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence!} moved={!!d.moved} />}
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+          {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence} moved={!!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
           {hasWhy ? <Why d={d} onLearned={onLearned} /> : !compared && <p>No score yet.</p>}
         </div>
@@ -358,7 +358,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
       label: <>Company{researchFailed && <><span aria-hidden className="size-2 rounded-full bg-mid" /><span className="sr-only">, research failed</span></>}</>,
-      body: <Company d={d} />,
+      body: <Company d={d} onResearch={!d.stopped} />,
     },
     {
       k: 'progress', title: rounds ? `${rounds} interview round${rounds === 1 ? '' : 's'}` : undefined,
@@ -366,7 +366,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
       body: (
         <>
           <ApplicationSent d={d} onOpenRun={onOpenRun} />
-          <Block title="Interview rounds"><Rounds d={d} /></Block>
+          <Rounds d={d} />
           <Block title="Timeline"><Timeline d={d} /><MoveNoteLine d={d} onNote={onNote} /></Block>
           <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>
         </>

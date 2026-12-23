@@ -26,7 +26,7 @@ const job = (r: ApplyRecord | null): JobDetail => detail(7, r ? { applyRecord: {
 describe('ApplicationSent', () => {
   it('reads the line, the stamp, the screenshot, the table by page and the record link', () => {
     render(<ApplicationSent d={job(record())} onOpenRun={vi.fn()} />);
-    const s = screen.getByRole('region', { name: 'Application sent by the agent' });
+    const s = screen.getByRole('region', { name: 'Application sent by the app' });
     within(s).getByText('Nov 28, 10:47 AM');
     within(s).getByText('Sent to job-boards.greenhouse.io · 3 pages · 4 fields · you answered 2, took control once');
     expect(within(s).getByRole<HTMLImageElement>('img', { name: 'Final page' }).getAttribute('src')).toBe('/api/apply/runs/42/screenshot');
@@ -65,7 +65,7 @@ describe('ApplicationSent', () => {
     render(<ApplicationSent d={job(record())} onOpenRun={vi.fn()} />);
     expect(screen.queryByRole('button', { name: "Open the run's step log" })).toBeNull();
     screen.getByRole('link', { name: 'Download the record (JSON)' });
-    screen.getByRole('region', { name: 'Application sent by the agent' });
+    screen.getByRole('region', { name: 'Application sent by the app' });
   });
 
   it('a run with no screenshot (the route 404s) drops the image and its stamp', () => {
@@ -77,6 +77,6 @@ describe('ApplicationSent', () => {
 
   it('renders the API\'s normalized output for a wrong-shaped stored record without throwing', () => {
     render(<ApplicationSent d={job({ host: '', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] })} onOpenRun={vi.fn()} />);
-    screen.getByRole('region', { name: 'Application sent by the agent' });
+    screen.getByRole('region', { name: 'Application sent by the app' });
   });
 });

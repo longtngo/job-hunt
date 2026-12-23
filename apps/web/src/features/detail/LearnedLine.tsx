@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { copy, type JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
@@ -7,13 +8,15 @@ import { focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 
 const L = copy.learning;
-const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto p-0 text-[13px] underline" onClick={p.onClick}>{p.children}</Button>;
+const f1 = (n: number) => n.toFixed(1);
+const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto p-0 text-left text-sm whitespace-normal underline max-w-full shrink" onClick={p.onClick}>{p.children}</Button>;
 
-/** The line under the score saying whether and how your ratings moved it (design section 4, Detail line). */
+/** The line above the breakdown saying whether and how your ratings moved the score. A moved score is one line that opens to the reasons. */
 export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const adjust = useSetAdjust();
   const run = useRun({ silent: true });
   const [err, setErr] = useState<unknown>(null);
+  const [open, setOpen] = useState(false);
   const track = useLostSave();
   const box = useRef<HTMLDivElement>(null);
   // Set by a press: the button pressed goes away once the job re-scores, and focus left on nothing then goes to the line, until the
@@ -40,16 +43,27 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
   const seeLearned = <Link key="seeLearned" onClick={onLearned}>{L.seeLearned}</Link>;
   const gone = 'deletedGone' in l && l.deletedGone && <div className="mt-1 text-xs">{L.deletedGone(l.deletedGone)}</div>;
   let body: React.ReactNode;
-  if (l.kind === 'adjusted') body = (
-    <>
-      <span data-testid="adjusted">
-        {L.adjustedLead}{l.items.map((i, n) => <span key={i.criterion}>{n > 0 && ', '}<b>{L.move(i.criterion, i.net)}</b> ({i.because})</span>)}.{L.scoreArrow(l.before, l.after)}
-      </span> {seeLearned}
-      {l.deletedShaped && <div className="mt-1 text-xs">{L.deletedShaped} {rescore}</div>}
-      {l.dropped && <div className="mt-1 text-xs text-mid">{L.matchedOnly(l.dropped.within)}</div>}
-      <div className="mt-2"><Button size="sm" variant="outline" className="bg-background" onClick={setAdjust(false)}>{L.dontAdjust}</Button></div>
-    </>
-  );
+  if (l.kind === 'adjusted') {
+    const moved = l.before == null || f1(l.before) === f1(l.after) ? null : l.after > l.before ? 'Raised' : 'Lowered';
+    body = (
+      <>
+        <button type="button" aria-expanded={open} className="flex min-h-9 w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-[839px]:min-h-11" onClick={() => setOpen(!open)}>
+          <ChevronRight aria-hidden className={cn('size-4 shrink-0 text-muted-foreground', open && 'rotate-90')} />
+          <span className="min-w-0">{moved ? <>{moved} from <b className="tabular-nums">{f1(l.before!)}</b> to <b className="tabular-nums">{f1(l.after)}</b></> : 'Adjusted'} by what it learned from you</span>
+        </button>
+        {open && (
+          <div className="pl-6">
+            <ul data-testid="adjusted" className="list-disc pl-4">
+              {l.items.map((i) => <li key={i.criterion} className="mt-1 wrap-anywhere"><b>{L.move(i.criterion, i.net)}</b>, {i.because}</li>)}
+            </ul>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">{seeLearned}<Button size="sm" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={setAdjust(false)}>{L.dontAdjust}</Button></div>
+          </div>
+        )}
+        {l.deletedShaped && <div className="mt-1 pl-6">{L.deletedShaped} {rescore}</div>}
+        {l.dropped && <div className="mt-1 pl-6 text-mid">{L.matchedOnly(l.dropped.within)}</div>}
+      </>
+    );
+  }
   else if (l.kind === 'deletedOnly') body = <>{L.deletedShaped} {rescore}</>;
   else if (l.kind === 'noAdjust') body = <>{L.noAdjust[l.state]} {l.state === 'done' ? <Link key="adjustAgain" onClick={setAdjust(true)}>{L.adjustAgain}</Link> : l.state === 'rescore' && rescore}</>;
   else if (l.kind === 'below') body = <>{L.below(l.rated)} {seeLearned}{gone}</>;
@@ -57,7 +71,7 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
   else return null; // a kind this page does not know says nothing rather than something wrong
   return (
     <div ref={box} tabIndex={-1} data-testid="learned-line" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}
-      className={cn('mt-2 rounded-md px-3 py-2 text-[13px] outline-none', l.kind === 'adjusted' ? 'bg-accent' : 'bg-muted text-muted-foreground')}>
+      className={cn('mt-4 rounded-md outline-none', l.kind === 'adjusted' ? 'border-t pt-3' : 'bg-muted px-3 py-2 text-muted-foreground')}>
       {body}
       {/* In the panel, not a toast: the modal sheet hides the toasts from screen readers. A refusal (4xx) says why. */}
       {err != null && <p role="alert" className="mt-2 text-xs text-lo">{err instanceof ApiError && err.status < 500 ? err.message : L.lineError}</p>}

@@ -55,7 +55,7 @@ const open = async (d: JobDetail) => {
   renderWithClient(<DetailSheet id={d.id} onClose={onClose} />);
   await screen.findByRole('button', { name: 'Close' });
 };
-const list = () => screen.getByRole('list', { name: 'Fit breakdown' });
+const list = () => screen.getByRole('list', { name: 'Score breakdown' });
 const rows = () => within(list()).getAllByRole('listitem');
 const row = (label: string) => rows().find((r) => r.firstElementChild?.textContent === label) as HTMLElement;
 /** The row's locked bar, a picture. */
@@ -64,9 +64,9 @@ const picture = (label: string) => within(row(label)).getByTestId('bar');
 const slider = (label: string) => within(row(label)).getByRole('slider') as HTMLInputElement;
 const overall = () => screen.getByTestId('overall');
 const saving = () => screen.queryAllByRole('status');
-const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit score' }));
+const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit scores' }));
 const check = () => fireEvent.click(screen.getByRole('button', { name: 'Save scores' }));
-const locked = () => screen.queryByRole('button', { name: 'Edit score' }) != null && within(list()).queryAllByRole('slider').length === 0;
+const locked = () => screen.queryByRole('button', { name: 'Edit scores' }) != null && within(list()).queryAllByRole('slider').length === 0;
 const openEditing = async (d: JobDetail) => { await open(d); edit(); };
 // The tile's literal is the score the server would have stored for these ratings: AI's 7, 6, 10 and yours pay 2, culture 8 = 33 / 5 = 6.6.
 const partly = () => detail(1, { score: 6.6, ratedByYou: 2, yourScores: { pay: 2, culture: 8 }, scoreDetail: AI });
@@ -126,8 +126,8 @@ describe('locked (the default)', () => {
     expect(screen.queryByText(copy.yours.hint, { exact: false })).toBeNull();
     expect(screen.queryByRole('button', { name: copy.yours.back })).toBeNull();
     expect(within(overall()).queryByRole('button')).toBeNull();
-    expect(screen.getByText('Fit breakdown', { selector: 'b' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Edit score' }).getAttribute('title')).toBe('Edit score');
+    expect(screen.getByRole('heading', { name: 'Score breakdown' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Edit scores' }).textContent).toBe('Edit scores');
     expect(screen.queryByRole('button', { name: 'Save scores' })).toBeNull();
   });
 
@@ -237,9 +237,9 @@ describe('locked (the default)', () => {
 
   it('a job with no read shows no rows', async () => {
     await open(detail(1, { score: null, scoreDetail: null, noProfile: true, parse: null }));
-    expect(screen.queryByRole('list', { name: 'Fit breakdown' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Score breakdown' })).toBeNull();
     expect(screen.queryByTestId('overall')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Edit score' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit scores' })).toBeNull();
   });
 
   it('the dealbreaker line reads the same rated or not: the capped number is the score', async () => {
@@ -275,8 +275,8 @@ describe('Edit mode', () => {
     expect(bars.map((b) => b.value)).toEqual(['7', '6', '10', '2', '0', '8']);
     expect(bars.every((b) => b.classList.contains('score-knob'))).toBe(true);
     expect(document.activeElement).toBe(bars[0]);
-    expect(screen.queryByRole('button', { name: 'Edit score' })).toBeNull();
-    for (const name of ['Save scores', 'Cancel']) expect(screen.getByRole('button', { name }).getAttribute('title')).toBe(name);
+    expect(screen.queryByRole('button', { name: 'Edit scores' })).toBeNull();
+    for (const name of ['Save scores', 'Cancel']) expect(screen.getByRole('button', { name }).textContent).toBe(name);
     expect(within(list()).getAllByRole('button', { name: /^Reset / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Reset Pay', 'Reset Culture']);
     expect(screen.getByText(copy.yours.hint, { exact: false })).toBeTruthy();
     expect(screen.getByRole('button', { name: copy.yours.back })).toBeTruthy();
@@ -327,7 +327,7 @@ describe('Edit mode', () => {
     expect(puts).toHaveLength(1);
     expect(row('Skills').textContent).toBe('SkillsAI 7.0Yours 9.0');
     expect(row('Pay').textContent).toBe('Pay3.0');
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit score' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit scores' }));
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -390,7 +390,7 @@ describe('Edit mode', () => {
     expect(locked()).toBe(true);
     expect(row('Skills').textContent).toBe('Skills7.0');
     expect(within(overall()).getByText('6.6')).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit score' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit scores' }));
     edit();
     expect(slider('Skills').value).toBe('7'); // the draft is gone, not hidden
     await settle(30);
@@ -425,13 +425,13 @@ describe('Edit mode', () => {
     const qc = testQueryClient();
     const sheet = (id: number | null) => <QueryClientProvider client={qc}><DetailSheet id={id} onClose={onClose} /></QueryClientProvider>;
     const { rerender } = render(sheet(1));
-    await screen.findByRole('button', { name: 'Edit score' });
+    await screen.findByRole('button', { name: 'Edit scores' });
     edit();
     drag('Skills', '9');
     for (const id of ids) {
       rerender(sheet(id));
       if (id == null) await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      else await screen.findByRole('button', { name: 'Edit score' }); // the other job, and this one again, open locked
+      else await screen.findByRole('button', { name: 'Edit scores' }); // the other job, and this one again, open locked
     }
     expect(row('Skills').textContent).toBe('Skills7.0');
     edit();
@@ -495,7 +495,7 @@ describe('Edit mode', () => {
     const qc = testQueryClient();
     const sheet = (id: number | null) => <QueryClientProvider client={qc}><DetailSheet id={id} onClose={onClose} /></QueryClientProvider>;
     const { rerender } = render(sheet(1));
-    await screen.findByRole('button', { name: 'Edit score' });
+    await screen.findByRole('button', { name: 'Edit scores' });
     edit();
     const h = hold();
     replies = [{ gate: h.gate, status: 500 }];
@@ -650,7 +650,7 @@ describe('Edit mode', () => {
     serve(partly());
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={onClose} /></QueryClientProvider>);
-    await screen.findByRole('button', { name: 'Edit score' });
+    await screen.findByRole('button', { name: 'Edit scores' });
     edit();
     drag(label, v);
     job = { ...job, scoreDetail: { ...AI, breakdown: { ...AI.breakdown!, [k]: Number(v) } } };
@@ -797,12 +797,12 @@ describe('the Bonus & equity row', () => {
     await waitFor(() => expect(puts).toEqual([{ bonus_equity: 6 }]));
   });
 
-  it('the label is one element with no truncation, in a 98px label column', async () => {
+  it('the label is one element with no truncation, in an 8rem label column', async () => {
     await open(be(8.4));
     const label = row('Bonus & equity').firstElementChild as HTMLElement;
     expect(label.textContent).toBe('Bonus & equity');
     expect(label.className).not.toMatch(/truncate|line-clamp|overflow/);
-    expect(screen.getByRole('list', { name: 'Fit breakdown' }).className).toContain('grid-cols-[98px_');
+    expect(screen.getByRole('list', { name: 'Score breakdown' }).className).toContain('grid-cols-[minmax(0,8rem)_');
   });
 
   it('no breakdown at all: the row reads – like the others, with no note and no Re-score', async () => {

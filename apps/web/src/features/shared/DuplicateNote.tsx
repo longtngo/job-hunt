@@ -83,31 +83,45 @@ export function AttentionTile({ job: j, className }: { job: JobSummary; classNam
 /** A summary's pay when it has one (`copy.notListed` is the absence). */
 const listedPay = (x?: JobSummary): string | null => (x?.salaryShort && x.salaryShort !== copy.notListed ? x.salaryShort : null);
 
-/** Compare the two posts: this one and the earlier job side by side, differing rows marked, then the AI's reason. `other` is the earlier job's summary when the list has it. */
-export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: { job: JobSummary; orig: JobRef; otherJob?: JobSummary; confidence: number; moved: boolean }) {
+/** Where a job is done, in a few words: its work mode and place. */
+const placeOf = (x?: Pick<JobSummary, 'workMode' | 'location'>) => [...new Set([x?.workMode, x?.location === copy.notListed ? null : x?.location].filter(Boolean))].join(', ') || 'Not listed';
+
+/** Compare the two posts: this one and the earlier job side by side, each line marked Same or Different in words, then the AI's reason.
+ * `other` is the earlier job's summary when the list has it. */
+export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: { job: JobSummary; orig: JobRef; otherJob?: JobSummary; /** Absent where the check gave none or did not finish. */ confidence?: number; moved: boolean }) {
   const board = (url: string | null | undefined) => (url ? siteName(url) : 'Not listed');
   const pay = (x?: JobSummary) => listedPay(x) ?? 'Not listed';
   const rows: [string, string, string][] = [
     ['Company', j.company ?? 'Not listed', o.company ?? 'Not listed'],
     ['Title', j.title ?? 'Not listed', o.title],
-    ['Board', board(j.url), board(o.url)],
+    ['Site', board(j.url), board(o.url)],
     ['Pay', pay(j), pay(otherJob)],
-    ['Status', `New, ${moved ? 'moved to Done by the AI' : 'waiting for you'}`, statusOf(o.history)],
+    ['Place', placeOf(j), placeOf(otherJob)],
   ];
+  const head = (title: string, state: string, url: string, which: string) => (
+    <th scope="col" className="border-b px-1.5 py-2 text-left align-top font-semibold">
+      {title}
+      <span className="block font-normal text-muted-foreground">{state}</span>
+      {/^https?:\/\//i.test(url) && <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center font-normal text-primary underline max-[839px]:min-h-11">Open post<span className="sr-only"> ({which})</span></a>}
+    </th>
+  );
   return (
-    <div className="col-span-full border-t px-3.5 py-3 text-[13px]" onClick={(e) => e.stopPropagation()}>
-      <h4 className="mb-2 font-semibold">Compare the two posts</h4>
-      <div className="grid grid-cols-2 gap-x-3 gap-y-0 max-sm:gap-x-2">
-        <div className="border-b-2 border-primary pb-1 font-semibold text-primary">This post</div>
-        <div className="border-b-2 pb-1 font-semibold text-muted-foreground">Earlier job</div>
-        {rows.flatMap(([label, a, b]) => {
-          const diff = a !== b;
-          const cell = cn('border-b px-2 py-1 wrap-anywhere', diff && 'bg-mid-soft');
-          return [a, b].map((v, i) => <div key={`${label}${i}`} className={cell}><small className="block text-[11px] text-muted-foreground">{label}{!diff && ' - same'}</small>{v}</div>);
-        })}
-      </div>
-      <div className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><i aria-hidden className="size-2.5 rounded-[2px] bg-mid-soft ring-1 ring-border" /> differs</div>
-      {j.matchReason && <p className="mt-2"><b>The AI's reason, {confidence}% sure:</b> {j.matchReason}</p>}
+    <div className="col-span-full min-w-0 text-sm" onClick={(e) => e.stopPropagation()}>
+      <h3 className="font-semibold">Compare the two posts</h3>
+      <table className="mt-2 w-full table-fixed border-collapse wrap-anywhere">
+        <thead><tr><td className="w-21 border-b" />{head('This post', `New, ${moved ? 'moved to Done by the AI' : 'waiting for you'}`, j.url, 'this post')}{head('The job you have', statusOf(o.history), o.url, 'the job you have')}</tr></thead>
+        <tbody>
+          {rows.map(([label, a, b]) => (
+            <tr key={label} className={cn(a !== b && 'bg-mid-soft')}>
+              <th scope="row" className="border-b px-1.5 py-2 text-left align-top font-normal">{label}<span className={cn('block', a === b ? 'text-muted-foreground' : 'text-mid')}>{a === b ? 'Same' : 'Different'}</span></th>
+              <td className="border-b px-1.5 py-2 align-top">{a}</td>
+              <td className="border-b px-1.5 py-2 align-top">{b}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {j.matchReason && !j.matchFailed && <><h3 className="mt-5 font-semibold">Why the AI thinks so{confidence !== undefined && `, ${confidence}% sure`}</h3><p className="mt-1 max-w-[66ch] text-base wrap-anywhere">{j.matchReason}</p></>}
+      {!moved && <p className="mt-4 text-muted-foreground">Same job moves this post to Finished. Different job has it scored.</p>}
     </div>
   );
 }
@@ -226,11 +240,11 @@ export function DuplicateNote({ job: j, onOpen, actions = true, detail, barred }
     const lead = j.matchVerdict === 'different' ? copy.copies.thinksDifferent : j.matchVerdict === 'unsure' || below ? copy.copies.notSure : copy.copies.looksSame;
     return (
       <>
-        <div className={cn('mt-2 rounded-md px-2.5 py-1.5 text-[12.5px] wrap-anywhere', unsure ? 'bg-mid-soft text-mid' : 'bg-muted text-muted-foreground')} onClick={(e) => e.stopPropagation()}>
+        <div className={cn('mt-2 rounded-md bg-mid-soft px-2.5 py-1.5 text-[12.5px] wrap-anywhere', unsure ? 'text-mid' : 'text-foreground')} onClick={(e) => e.stopPropagation()}>
           {unsure ? (
             <>
               <div>{lead} <OtherLink o={other} onOpen={onOpen} />{paren(history)}{c !== undefined && `, ${c}% sure`}.{below && ` ${copy.copies.belowYours(min!.min)}`}</div>
-              {j.matchReason && <div className="mt-1">{j.matchReason}</div>}
+              {j.matchReason && !(barred && c !== undefined) && <div className="mt-1">{j.matchReason}</div>}
             </>
           ) : (
             <>

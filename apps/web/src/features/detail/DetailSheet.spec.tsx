@@ -1314,14 +1314,14 @@ describe('DetailSheet', () => {
   it('Why lists strengths, gaps and the capped-score line only when a dealbreaker was hit', async () => {
     await open(detail(1));
     expect(screen.getByText('TS')).toBeTruthy();
-    expect(screen.getByText('Go', { selector: 'li' })).toBeTruthy();
+    expect(screen.getByText('Go', { selector: 'li > span' })).toBeTruthy();
     expect(screen.queryByText(/Dealbreaker hit/)).toBeNull();
   });
 
   it('Why shows the six sub-scores as labelled bars with the number, banded like the score tile', async () => {
     const breakdown = { skills: 8.5, level: 6.96, location: 10, pay: 3.9, bonus_equity: 8.4, culture: 4 };
     await open(detail(1, { scoreDetail: { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown } }));
-    const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
+    const rows = within(screen.getByRole('list', { name: 'Score breakdown' })).getAllByRole('listitem');
     expect(rows.map((r) => r.textContent)).toEqual(['Skills8.5', 'Level7.0', 'Location10.0', 'Pay3.9', 'Bonus & equity8.4', 'Culture4.0']);
     // The bar is the control, so its own background is the fill: the band colour up to the value, nothing past it.
     const bar = (i: number) => rows[i].querySelector('[data-testid="bar"]') as HTMLElement;
@@ -1338,7 +1338,7 @@ describe('DetailSheet', () => {
   it('Why on a run scored before the breakdown existed: six empty bars to rate', async () => {
     await open(detail(1));
     expect(screen.getByText('Strong match.')).toBeTruthy();
-    const rows = within(screen.getByRole('list', { name: 'Fit breakdown' })).getAllByRole('listitem');
+    const rows = within(screen.getByRole('list', { name: 'Score breakdown' })).getAllByRole('listitem');
     expect(rows.map((r) => r.textContent)).toEqual(['Skills–', 'Level–', 'Location–', 'Pay–', 'Bonus & equity–', 'Culture–']);
   });
 
@@ -1363,11 +1363,11 @@ describe('DetailSheet', () => {
     const facts = [...company().research!.facts.filter((f) => f.key !== 'benefits'), { key: 'news' as const, value: 'Quiet.', sources: [], vsPost: 'conflicting' as const }];
     await openOn(/^Company/)(detail(1, { companyResearch: company({ research: { ...company().research!, facts } }) }));
     const ins = within(screen.getByRole('tabpanel'));
-    fireEvent.click(ins.getByRole('button', { name: 'Expand all insights' }));
+    fireEvent.click(ins.getByRole('button', { name: 'Open all' }));
     fireEvent.click(ins.getByRole('button', { name: 'Details' }));
     expect(screen.getByRole('tab', { name: 'Company' }).title).toMatch(/^Co1 · researched /);
-    expect(screen.getByText('matches post').className).toContain('bg-hi-soft');
-    expect(screen.getByText('conflicts with post').className).toContain('bg-mid-soft');
+    expect(screen.getByText('Matches the post').className).toContain('text-hi');
+    expect(screen.getByText('Conflicts with the post').className).toContain('text-mid');
     expect(screen.queryByText(/not in post/)).toBeNull();
     expect(screen.getByText('Employee sentiment')).toBeTruthy();
     const a = screen.getByRole('link', { name: 'linkedin.com' });
@@ -1377,7 +1377,7 @@ describe('DetailSheet', () => {
 
   it('a non-http source is not rendered as a link', async () => {
     await openOn(/^Company/)(detail(1, { companyResearch: company({ research: { ...company().research!, facts: [{ key: 'news', value: 'v', sources: [BAD], vsPost: 'not_in_post' }] } }) }));
-    fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Expand all insights' }));
+    fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Open all' }));
     expect(screen.queryByRole('link', { name: /script:/ })).toBeNull();
     expect(screen.getByText(BAD)).toBeTruthy();
   });
@@ -1414,13 +1414,13 @@ describe('DetailSheet', () => {
     const open = openOn(/^Progress/);
     it('Add round posts kind, ISO-Z scheduledAt and people (blank rows dropped)', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Technical' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Technical' } });
       fireEvent.change(screen.getByLabelText('Date and time'), { target: { value: '2026-11-24T13:00' } });
       fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Priya Raman' } });
       fireEvent.change(screen.getByLabelText('Role 1'), { target: { value: 'EM' } });
       fireEvent.change(screen.getByLabelText('LinkedIn URL 1'), { target: { value: 'https://linkedin.com/in/priya' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add an interviewer' }));
       fireEvent.change(screen.getByLabelText('Notes for round'), { target: { value: 'bring laptop' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       await waitFor(() => expect(calls).toHaveLength(1));
@@ -1434,16 +1434,16 @@ describe('DetailSheet', () => {
     // and left the field empty (measured in real Chrome); a four-digit max year makes the year segment advance to the hour.
     it('the round date field caps the year at four digits so typed dates advance to the time', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
       expect(screen.getByLabelText('Date and time').getAttribute('max')).toMatch(/^\d{4}-/);
     });
 
     it('a round date outside 2000-2100 fails the field check, so the form is not sent', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
       const when = screen.getByLabelText('Date and time') as HTMLInputElement;
       expect([when.min, when.max]).toEqual(['2000-01-01T00:00', '2100-12-31T23:59']);
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Technical' } });
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Technical' } });
       fireEvent.change(when, { target: { value: '0002-11-24T13:00' } });
       expect(when.validity.rangeUnderflow).toBe(true);
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
@@ -1457,8 +1457,8 @@ describe('DetailSheet', () => {
 
     it('Add person stops at the API cap of 10 people', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      const add = screen.getByRole('button', { name: 'Add person' }) as HTMLButtonElement;
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      const add = screen.getByRole('button', { name: 'Add an interviewer' }) as HTMLButtonElement;
       for (let i = 0; i < 9; i++) fireEvent.click(add);
       expect(screen.getAllByLabelText(/^Name \d+$/)).toHaveLength(10);
       expect(add.getAttribute('aria-disabled')).toBe('true');
@@ -1466,10 +1466,10 @@ describe('DetailSheet', () => {
 
     it('without a date scheduledAt is null; without a kind it does not post', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       expect(calls).toEqual([]);
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Recruiter screen' } });
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Recruiter screen' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       await waitFor(() => expect(calls[0]?.body).toEqual({ kind: 'Recruiter screen', scheduledAt: null, people: [], notes: '' }));
     });
@@ -1524,6 +1524,13 @@ describe('DetailSheet', () => {
       await open(withRound());
       expect(await screen.findByText('The model refused.')).toBeTruthy();
       expect(screen.queryByText(/stack line/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Research again' })).toBeTruthy();
+    });
+
+    it('round card: after a failed research with no result the button reads Research again', async () => {
+      serveRuns('round', [rr(1, 'failed', { error: 'The model refused.' })]);
+      await open(withRound());
+      expect(await screen.findByRole('button', { name: 'Research again' })).toBeTruthy();
     });
 
     it('round card: an older failure behind a newer done run shows the result, not the error', async () => {
@@ -1535,17 +1542,17 @@ describe('DetailSheet', () => {
 
     it('round card: Research this round posts; outcome select patches; Edit prefills and patches', async () => {
       await open(withRound());
-      expect(screen.getByText('Round 1')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: /^Round 1:/ })).toBeTruthy();
       expect(screen.getByText(/Priya/)).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Research this round' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/rounds/7/research', body: undefined }]));
       fireEvent.click(screen.getByRole('combobox', { name: 'Outcome of round 1' }));
       fireEvent.click(screen.getByRole('option', { name: 'Passed' }));
       await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/rounds/7', body: { outcome: 'Passed' } }));
-      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-      expect((screen.getByLabelText('Kind') as HTMLInputElement).value).toBe('Technical');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit round 1' }));
+      expect((screen.getByLabelText('What kind of round') as HTMLInputElement).value).toBe('Technical');
       expect((screen.getByLabelText('Name 1') as HTMLInputElement).value).toBe('Priya');
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'System design' } });
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'System design' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/rounds/7', body: { kind: 'System design', scheduledAt: '2026-11-24T13:00:00.000Z', people: [{ name: 'Priya', role: 'EM', linkedinUrl: 'https://linkedin.com/in/p' }], notes: 'n' } }));
     });
@@ -1553,15 +1560,15 @@ describe('DetailSheet', () => {
     it('a rejected round save keeps the form open with its input', async () => {
       server.use(http.post('*/api/jobs/:id/rounds', () => new HttpResponse('{"message":"bad person"}', { status: 400 })));
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       expect(await screen.findByText('bad person')).toBeTruthy();
-      expect((screen.getByLabelText('Kind') as HTMLInputElement).value).toBe('Tech');
+      expect((screen.getByLabelText('What kind of round') as HTMLInputElement).value).toBe('Tech');
     });
 
     it.each([
-      [400, 'kind: Too small: expected string to have >=1 characters', 'Kind'],
+      [400, 'kind: Too small: expected string to have >=1 characters', 'What kind of round'],
       [400, 'scheduledAt: must be a date in 2000-2100', 'Date and time'],
       [400, 'notes: Invalid input', 'Notes for round'],
       [400, 'people.0.name: Too big: expected string to have <=120 characters', 'Name 1'],
@@ -1573,12 +1580,12 @@ describe('DetailSheet', () => {
     ])('R-PR1: a round save refused (%s, %s) is named by the field it names, and by no other', async (status, message, label) => {
       server.use(http.post('*/api/jobs/:id/rounds', () => new HttpResponse(JSON.stringify({ message }), { status })));
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
       fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Priya' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       const alert = await screen.findByRole('alert');
-      const fields = ['Kind', 'Date and time', 'Notes for round', 'Name 1', 'Role 1', 'LinkedIn URL 1'].map((n) => screen.getByLabelText(n));
+      const fields = ['What kind of round', 'Date and time', 'Notes for round', 'Name 1', 'Role 1', 'LinkedIn URL 1'].map((n) => screen.getByLabelText(n));
       const marked = fields.filter((f) => f.getAttribute('aria-invalid') === 'true');
       expect(marked).toHaveLength(label ? 1 : 0);
       if (label) {
@@ -1592,18 +1599,18 @@ describe('DetailSheet', () => {
     // m3: two or three side-by-side columns are too narrow on a phone; they stack below sm and sit side by side from sm up.
     it('round form fields stack on narrow screens and share a row from sm up', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
       const cols = (el: Element | null) => [...(el?.classList ?? [])].filter((c) => c.includes('grid-cols'));
-      expect(cols(screen.getByLabelText('Kind').parentElement?.parentElement ?? null)).toEqual(['sm:grid-cols-2']);
+      expect(cols(screen.getByLabelText('What kind of round').parentElement?.parentElement ?? null)).toEqual(['sm:grid-cols-2']);
       expect(cols(screen.getByLabelText('Name 1').parentElement)).toEqual(['sm:grid-cols-3']);
     });
 
     it('a link without http(s) is caught before the save, in plain words, on the field it belongs to', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
       fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Ann' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add an interviewer' }));
       fireEvent.change(screen.getByLabelText('Name 2'), { target: { value: 'Bo' } });
       fireEvent.change(screen.getByLabelText('LinkedIn URL 2'), { target: { value: 'linkedin.com/in/bo' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
@@ -1622,10 +1629,10 @@ describe('DetailSheet', () => {
 
     const roundForm = async (people: [string, string][]) => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
       people.forEach(([name, link], i) => {
-        if (i > 0) fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+        if (i > 0) fireEvent.click(screen.getByRole('button', { name: 'Add an interviewer' }));
         fireEvent.change(screen.getByLabelText(`Name ${i + 1}`), { target: { value: name } });
         fireEvent.change(screen.getByLabelText(`LinkedIn URL ${i + 1}`), { target: { value: link } });
       });
@@ -1680,41 +1687,41 @@ describe('DetailSheet', () => {
 
     it('the × on an interviewer row removes that row only', async () => {
       await open(detail(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'Tech' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
       fireEvent.change(screen.getByLabelText('Name 1'), { target: { value: 'Ann' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Add person' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add an interviewer' }));
       fireEvent.change(screen.getByLabelText('Name 2'), { target: { value: 'Bo' } });
       fireEvent.click(screen.getByRole('button', { name: 'Remove interviewer 1' }));
       expect((screen.getByLabelText('Name 1') as HTMLInputElement).value).toBe('Bo');
       expect(screen.queryByLabelText('Name 2')).toBeNull();
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add person' }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add an interviewer' }));
       fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
       await waitFor(() => expect(calls[0]?.body).toMatchObject({ people: [{ name: 'Bo' }] }));
     });
 
     it('Delete round asks first: Keep sends nothing, Delete sends DELETE', async () => {
       await open(withRound());
-      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round 1' }));
       expect(screen.getByText('Delete round 1 and its research?')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
       expect(screen.queryByText('Delete round 1 and its research?')).toBeNull();
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete round' }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete round 1' }));
       await settle(20);
       expect(calls).toEqual([]);
-      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round 1' }));
       fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'DELETE', url: '/api/rounds/7', body: undefined }]));
     });
 
     it('the confirm takes focus on Keep; Escape cancels the confirm only, not the panel', async () => {
       const onClose = await open(withRound());
-      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round 1' }));
       const keep = screen.getByRole('button', { name: 'Keep' });
       expect(document.activeElement).toBe(keep);
       fireEvent.keyDown(keep, { key: 'Escape' });
       expect(screen.queryByText('Delete round 1 and its research?')).toBeNull();
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete round' }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete round 1' }));
       expect(onClose).not.toHaveBeenCalled();
     });
 
@@ -1722,24 +1729,24 @@ describe('DetailSheet', () => {
       serveRuns('round', [rr(2, 'running')]);
       await open(withRound());
       await screen.findByRole('button', { name: 'Researching…' });
-      expect(screen.getByRole('button', { name: 'Delete round' }).getAttribute('aria-disabled')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Delete round 1' }).getAttribute('aria-disabled')).toBe('true');
     });
 
     it('a delete while the add form is open sends focus to the form, not the panel', async () => {
       await open(withRound());
-      fireEvent.click(screen.getByRole('button', { name: 'Add round' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round 1' }));
       fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Kind')));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('What kind of round')));
     });
 
     it('a refused delete shows the server reason on the card', async () => {
       server.use(http.delete('*/api/rounds/:id', () => new HttpResponse('{"message":"Research for this round is still running. Delete it once that finishes."}', { status: 409 })));
       await open(withRound());
-      fireEvent.click(screen.getByRole('button', { name: 'Delete round' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete round 1' }));
       fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
       expect(await screen.findByText(/still running/)).toBeTruthy();
-      expect(screen.getByText('Round 1')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: /^Round 1:/ })).toBeTruthy();
       expect(toast.error).not.toHaveBeenCalled();
     });
   });
@@ -1798,6 +1805,22 @@ describe('DetailSheet', () => {
       fireEvent.change(screen.getByLabelText('PDF file path'), { target: { value: '/x.pdf' } });
       fireEvent.click(read);
       await waitFor(() => expect(calls.at(-1)?.body).toEqual({ pdfPath: '/x.pdf' }));
+    });
+
+    it('choose a PDF file sends the file at once; a refusal shows under the boxes and keeps the typed text', async () => {
+      const sent: string[] = [];
+      server.use(http.post('*/api/jobs/:id/source/file', async ({ request }) => {
+        // The part's file name depends on which File class the test environment hands to fetch, so only the field is read.
+        sent.push((await request.text()).match(/name="file"; filename="/) ? 'file' : '?');
+        return HttpResponse.json({ message: "That file isn't a PDF." }, { status: 400 });
+      }));
+      await open(failed());
+      fireEvent.change(screen.getByLabelText('Paste the job post text'), { target: { value: 'typed' } });
+      expect(screen.getByRole('button', { name: 'choose a PDF file' })).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('PDF of the job post'), { target: { files: [new File(['%PDF'], 'post.pdf', { type: 'application/pdf' })] } });
+      expect((await screen.findByRole('alert')).textContent).toBe("That file isn't a PDF.");
+      expect(sent).toEqual(['file']);
+      expect((screen.getByLabelText('Paste the job post text') as HTMLTextAreaElement).value).toBe('typed');
     });
 
     it('Try again runs read from the link; Archive patches and closes', async () => {
@@ -2165,6 +2188,20 @@ describe('DetailSheet', () => {
     expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
   });
 
+  it("the AI's reason shows once on the job's view: under the comparison, not in the note too", async () => {
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchedBy: 'ai', matchConfidence: 61, matchReason: 'Same team, same duties.' }));
+    expect(screen.getAllByText('Same team, same duties.')).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'Why the AI thinks so, 61% sure' })).toBeTruthy();
+  });
+
+  it('a copy whose check did not finish is compared too, with no reason from before', async () => {
+    const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchFailed: true, matchReason: 'Old reason.' }));
+    expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
+    expect(screen.queryByText(/Why the AI thinks so|Old reason/)).toBeNull();
+  });
+
   it('an overridden copy keeps Re-score and shows the sheet note with Undo; a similar role shows its sentence', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'ingested', duplicateOf: other, applyAgain: true, similarApplied: { ...other, id: 3, title: 'Other role', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } }));
@@ -2400,7 +2437,7 @@ describe('DetailSheet', () => {
       serve(detail(1, { status: 'applied', applyRecord: { runId: 5, at, record } }));
       renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
       await openTab(/^Progress/);
-      const sent = await screen.findByRole('region', { name: 'Application sent by the agent' });
+      const sent = await screen.findByRole('region', { name: 'Application sent by the app' });
       const rounds = screen.getByRole('heading', { name: 'Interview rounds' });
       expect(sent.compareDocumentPosition(rounds) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));

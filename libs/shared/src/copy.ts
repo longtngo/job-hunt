@@ -68,9 +68,7 @@ const researchSkipped = (reason: string): string => `Quick check: ${reason.trim(
 
 /** An adjustment with its sign: −1, +0.5. */
 const signed = (n: number) => `${n < 0 ? '−' : '+'}${Number.isInteger(n) ? Math.abs(n) : Math.abs(n).toFixed(1)}`;
-const ADJUSTED_LEAD = 'Adjusted from your ratings: ';
 const move = (criterion: BreakdownKey, net: number) => `${criterion} ${signed(net)}`;
-const scoreArrow = (before: number | null, after: number) => (before == null ? '' : ` Score ${before.toFixed(1)} → ${after.toFixed(1)}.`);
 
 export const copy = {
   copies: {
@@ -265,12 +263,8 @@ export const copy = {
     },
     adjustAgain: 'Adjust it again',
     rescore: 'Re-score',
-    // The detail line in parts, so the page can bold each move (v2): adjusted is the whole sentence they make.
-    adjustedLead: ADJUSTED_LEAD,
+    // One criterion's move, as the detail line's reasons list it.
     move,
-    scoreArrow,
-    adjusted: (items: { criterion: BreakdownKey; net: number; because: string }[], before: number | null, after: number) =>
-      `${ADJUSTED_LEAD}${items.map((i) => `${move(i.criterion, i.net)} (${i.because})`).join(', ')}.${scoreArrow(before, after)}`,
     seeLearned: 'See what the scorer learned',
     dontAdjust: "Don't adjust this job",
     deletedShaped: 'A preference you deleted shaped this score. Re-score to drop it.',

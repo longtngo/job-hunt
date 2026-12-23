@@ -49,7 +49,7 @@ const section = () => screen.getByRole('tabpanel');
 /** The tab's tooltip: the company's name when known, then when it was researched. */
 const summary = () => screen.getByRole('tab', { name: /^Company/ }).title;
 /** The rows are closed until opened: Expand all shows every fact. */
-const expandAll = () => fireEvent.click(within(section()).getByRole('button', { name: 'Expand all insights' }));
+const expandAll = () => fireEvent.click(within(section()).getByRole('button', { name: 'Open all' }));
 const subtitle = () => document.querySelector('[data-slot="job-subtitle"]')!;
 
 beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 25, 12)); });
@@ -77,8 +77,8 @@ describe('Company section', () => {
     expect(s.getByText('Researched Nov 19 for this job · kept until Dec 19')).toBeTruthy();
     expandAll();
     expect(s.queryByTestId('chain')).toBeNull(); // no poster between site and client
-    expect(s.getByText('matches post').className).toContain('bg-hi-soft');
-    expect(s.getAllByText('conflicts with post')).toHaveLength(1); // the Benefits fact, in the pay row
+    expect(s.getByText('Matches the post').className).toContain('text-hi');
+    expect(s.getAllByText('Conflicts with the post')).toHaveLength(1); // the Benefits fact, under the pay comparison
     expect(s.queryByText(/not in post/)).toBeNull();
     expect(s.getAllByText('as of Nov 2026')).toHaveLength(11); // 12 facts less employee sentiment (behind Details)
     expect(s.getByRole('link', { name: 'sec.gov' }).getAttribute('href')).toBe('https://sec.gov/x');
@@ -90,32 +90,41 @@ describe('Company section', () => {
 
   it('a hand job with no link: the chain has no site chip', async () => {
     await open(detail(12, {
-      company: 'Turing', via: ['Ladders'], url: '', byHand: true, ...posted([{ name: 'Ladders', kind: 'aggregator' }]),
+      company: 'Turing', via: ['Ladders'], url: '', byHand: true, ...posted([{ name: 'Ladders', kind: 'recruiter' }]),
       companyResearch: company({ client: { name: 'Turing', how: 'search', sure: 'medium', why: 'Found.', evidence: [] }, research: research({ name: 'Turing', facts: ALL }) }),
     }));
-    expect(within(within(section()).getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['Ladders (aggregator)', 'Turing']);
+    expect(within(within(section()).getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['Ladders (recruiter)', 'Turing']);
+  });
+
+  it('with no agency or recruiter the box names the company and how sure, with no chain', async () => {
+    await open(detail(30, { company: 'Turing', via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: { name: 'Turing', how: 'search', sure: 'low' }, research: research({ name: 'Turing' }) }) }));
+    const box = within(within(section()).getByTestId('chain'));
+    expect(box.getByRole('heading', { name: 'The company: Turing' })).toBeTruthy();
+    expect(box.getByText('Unsure.')).toBeTruthy();
+    expect(box.getByRole('button', { name: 'Not the company?' })).toBeTruthy();
+    expect(box.queryAllByTestId('chip')).toEqual([]);
   });
 
   it('found via a poster: "<client> · via <poster>", the chain box with how, "Likely." and http evidence only; no badges on research from another job', async () => {
     await open(detail(11, {
       company: 'Turing', via: ['Ladders', 'Dice'], url: 'https://www.linkedin.com/jobs/view/1',
-      ...posted([{ name: 'Ladders', kind: 'aggregator' }, { name: 'Dice', kind: 'other' }]), companyResearch: company({
+      ...posted([{ name: 'Ladders', kind: 'aggregator' }, { name: 'Dice', kind: 'agency' }]), companyResearch: company({
         client: { name: 'Turing', how: 'search', sure: 'medium', why: 'Found on Ladders’ own listing.', evidence: ['https://theladders.com/job/1', BAD] },
         research: research({ name: 'Turing', facts: ALL, own: false, forJob: { id: 9, company: 'Turing', companySource: 'client', via: ['Ladders'], url: 'https://a.com/j/9', status: 'ingested', archived: false, title: 'AI Trainer', history: [] } }),
       }),
     }));
     expect(subtitle().textContent).toBe('Turing via Ladders → Dice');
     const s = within(section());
-    expect(within(s.getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['LinkedIn', 'Ladders (aggregator)', 'Dice', 'Turing']);
-    expect(within(s.getByTestId('chain')).getAllByTestId('chip').at(-1)!.className).toContain('text-primary');
+    expect(within(s.getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['LinkedIn', 'Ladders (aggregator)', 'Dice (agency)', 'Turing']);
+    expect(within(s.getByTestId('chain')).getAllByTestId('chip').at(-1)!.className).toContain('font-semibold');
     // Layout measured in Chromium at 360 px (shots-task6): each arrow stays with the chip after it, so no line ends on an arrow.
-    expect(within(s.getByTestId('chain')).getAllByTestId('chip').slice(1).map((c) => [c.previousElementSibling?.textContent, /\binline-flex\b/.test(c.parentElement?.className ?? '')])).toEqual(Array(3).fill(['→', true]));
+    expect(within(s.getByTestId('chain')).getAllByTestId('chip').slice(1).map((c) => [c.previousElementSibling?.textContent, /\binline-flex\b/.test(c.parentElement?.className ?? '')])).toEqual(Array(3).fill(['', true]));
     expect(s.getByText('Found on Ladders’ own listing.').nextElementSibling?.textContent).toBe('Likely.');
     expect(s.getByRole('link', { name: 'theladders.com' }).getAttribute('href')).toBe('https://theladders.com/job/1');
     expect(s.queryByRole('link', { name: /script:/ })).toBeNull();
     expect(s.getByText('Researched Nov 19 for another job (Turing · AI Trainer) · kept until Dec 19')).toBeTruthy();
-    expect(s.queryByText('matches post')).toBeNull();
-    expect(s.queryByText('conflicts with post')).toBeNull();
+    expect(s.queryByText('Matches the post')).toBeNull();
+    expect(s.queryByText('Conflicts with the post')).toBeNull();
   });
 
   // The other job sits in a sentence: a found client is its name, a job with no client found is its post, never a label ("posted by …").
@@ -190,7 +199,7 @@ describe('Company section', () => {
   });
 
   // App walk I1: the server names a legacy parse's poster from the client search (via), so it reads as a new parse does.
-  it('a legacy parse whose search named the poster: "<client> · via Ladders" and the chain site → Ladders → client', async () => {
+  it('a legacy parse whose search named the poster: "<client> · via Ladders", and no chain as the poster\'s kind is unknown', async () => {
     const d = legacy();
     await open({
       ...d, company: 'Trase Systems', companySource: 'client', via: ['Ladders'], url: 'https://www.linkedin.com/jobs/view/1',
@@ -198,7 +207,9 @@ describe('Company section', () => {
     });
     expect(d.parse?.postedBy).toBeUndefined();
     expect(subtitle().textContent).toBe('Trase Systems via Ladders');
-    expect(within(within(section()).getByTestId('chain')).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['LinkedIn', 'Ladders', 'Trase Systems']);
+    const box = within(within(section()).getByTestId('chain'));
+    expect(box.getByRole('heading', { name: 'The company: Trase Systems' })).toBeTruthy();
+    expect(box.queryAllByTestId('chip')).toEqual([]);
   });
 
   it('control: a client named in a legacy post shows no chain box', async () => {
@@ -213,7 +224,7 @@ describe('Company section', () => {
     expect(within(section()).getAllByTestId('chip').map((c) => c.textContent)).toEqual(['x.test', 'Insight Global (agency)', 'Capital One']);
   });
 
-  it('not enough info: the note with why and "Searched Nov 25.", Search again and I know the client; no meta, no Refresh, no stale ask', async () => {
+  it('not enough info: the note with why and "Searched Nov 25.", Search again and I know the company; no meta, no Refresh, no stale ask', async () => {
     await open(detail(13, {
       company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders'],
       ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: null, why: 'Ladders does not name it.', searchedAt: at(11, 25), research: null }),
@@ -222,19 +233,18 @@ describe('Company section', () => {
     expect(within(subtitle() as HTMLElement).getByText('Client not named').className).toBe('');
     const s = within(section());
     expect(summary()).toBe('client not named');
-    expect(s.getByText(/we don't know who the client is, so the company was not researched\./).textContent)
-      .toBe("Not enough info: we don't know who the client is, so the company was not researched.");
+    expect(s.getByRole('heading', { name: 'The company is not named' })).toBeTruthy();
     expect(s.getByText('Ladders does not name it.')).toBeTruthy();
     expect(s.getByText('Searched Nov 25.')).toBeTruthy();
     expect(s.queryByText(/^Researched/)).toBeNull();
     expect(s.queryByRole('button', { name: 'Refresh' })).toBeNull();
-    expect(s.queryByText('Not the client? Set it')).toBeNull();
+    expect(s.queryByText('Not the company?')).toBeNull();
     await settle();
     expect(posts()).toEqual([]);
     fireEvent.click(s.getByRole('button', { name: 'Search again' }));
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research' }]));
-    fireEvent.click(s.getByRole('button', { name: 'I know the client' }));
-    expect(s.getByRole('textbox', { name: 'Client company name' })).toBeTruthy();
+    fireEvent.click(s.getByRole('button', { name: 'I know the company' }));
+    expect(s.getByRole('textbox', { name: 'Company name' })).toBeTruthy();
   });
 
   // The ui-spec's running text, in the section above its skeleton lines (the Progress block above the sections shows the step too).
@@ -382,11 +392,11 @@ describe('Company section', () => {
     expect(s.getByRole('button', { name: 'Refreshing…' }).getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('refresh failed: the red note with Retry (intent refresh), the old research stays, no generic failure block', async () => {
+  it('refresh failed: the amber note with Retry (intent refresh), the old research stays, no generic failure block', async () => {
     await open(detail(22, { company: 'Datadog', companyResearch: company({ research: research({ researchedAt: at(10, 2), keptUntil: at(11, 1), stale: true }), refreshError: { message: 'research took longer than 10 minutes.', at: at(11, 24) } }) }));
     const s = within(section());
     const note = s.getByText('Refresh failed: research took longer than 10 minutes. Showing the research from Oct 2.');
-    expect(note.parentElement!.className).toContain('bg-lo-soft');
+    expect(note.parentElement!.className).toContain('bg-mid-soft');
     expandAll();
     expect(s.getByText('About 6,500 employees.')).toBeTruthy();
     expect(screen.queryByText(/Research failed/)).toBeNull();
@@ -399,7 +409,7 @@ describe('Company section', () => {
     await open(detail(23, { companyResearch: company({ research: research({ facts: [fact('size', 'About 18.'), fact('funding', 'Seed $4M.'), fact('news', null)] }), pay: { figures: [], summary: null, error: null, title: null, checkedAt: at(11, 19) } }) }));
     expandAll();
     const none = within(section()).getAllByText('Nothing found');
-    expect(none).toHaveLength(18); // 19 topics shown in the rows (not the overview's) less 2 with a fact, plus news with a null value
+    expect(none).toHaveLength(17); // 16 topics in the rows (not the overview's or the pay facts) less 2 with a fact, plus news with a null value and the pay facts
     expect(none[0].className).toContain('italic');
   });
 
@@ -416,7 +426,7 @@ describe('Company section', () => {
     expect(s.queryByText(/as of/)).toBeNull();
     expect(s.getByText('Values')).toBeTruthy(); // a topic it never asked: a row reading "Not researched yet"
     expect(s.queryByText('Financial health')).toBeNull(); // a topic it did ask but has no fact for: skipped, not claimed
-    expect(s.getByText('Not the client? Set it')).toBeTruthy(); // old research names its company too
+    expect(s.getByText('Not the company?')).toBeTruthy(); // old research names its company too
   });
 
   // The shape the server returned before Company insights: the client and the twelve old facts, no summaries.
@@ -432,7 +442,7 @@ describe('Company section', () => {
     expect(row('About the company').textContent).toContain('Not researched yet');
     expect(row('Culture & values').textContent).toContain('Old culture.'); // the first culture fact, not the values topic
     expect(s.getByText('Old culture.', { selector: '.line-clamp-2' })).toBeTruthy();
-    expect(s.getByText("What it's like to work there").parentElement!.textContent).toContain('Not researched yet');
+    expect(s.getByText('Not researched yet', { selector: 'p.text-base > i' })).toBeTruthy(); // the overview
     expect(s.queryByText(/^Based on/)).toBeNull();
     expandAll();
     expect(s.getAllByText('Not researched yet').length).toBeGreaterThan(5); // the new topics' fact rows too
@@ -462,47 +472,38 @@ describe('Company section', () => {
     await open(detail(76, { companyResearch: company({ research: research({ summaries: null, facts }) }) }));
     const s = within(section());
     expandAll();
-    const cultureRow = s.getByText('Culture').parentElement!; // the Culture fact row; Values (new) is the next one
+    const cultureRow = s.getByText('Culture').closest('div.border-t')!; // the Culture fact row; Values (new) is the next one
     expect(cultureRow.textContent).toContain('Nothing found');
     expect(cultureRow.textContent).not.toContain('Not researched yet');
-    expect(s.getByText('Values').parentElement!.textContent).toContain('Not researched yet');
+    expect(s.getByText('Values').closest('div.border-t')!.textContent).toContain('Not researched yet');
     expect(s.getByRole('button', { name: /^Culture & values/ }).textContent).toContain('Nothing found'); // the row summary agrees
   });
 
-  it('pre-insights research with a pay error: the pay row shows the old benefits fact, not "Could not be researched"', async () => {
+  const payBox = () => within(within(section()).getByRole('region', { name: 'Pay compared' }));
+  const FAILED = { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) };
+
+  it('pre-insights research with a pay error: the failure shows with the old benefits fact', async () => {
     const facts = OLD_TOPICS.map((k) => fact(k, k === 'benefits' ? '401(k) match.' : `Old ${k}.`));
-    await open(detail(80, { companyResearch: company({ research: research({ summaries: null, facts }), pay: { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) } }) }));
-    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
-    expect(row.textContent).toContain('401(k) match.');
-    expect(row.textContent).not.toContain('Could not be researched');
+    await open(detail(80, { companyResearch: company({ research: research({ summaries: null, facts }), pay: FAILED }) }));
+    expect(payBox().getByText(/^Outside pay could not be researched: /)).toBeTruthy();
+    expect(payBox().getByText('401(k) match.')).toBeTruthy();
   });
 
-  it('pre-insights research with a pay error and no pay fact: the pay row reads "Could not be researched" in italics, never "Nothing found"', async () => {
-    const facts = OLD_TOPICS.filter((k) => k !== 'benefits').map((k) => fact(k, `Old ${k}.`));
-    await open(detail(81, { companyResearch: company({ research: research({ summaries: null, facts }), pay: { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) } }) }));
-    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
-    expect(row.textContent).not.toContain('Nothing found');
-    expect(within(row).getByText('Could not be researched').className).toContain('italic');
-  });
-
-  it('a failed pay lookup: the collapsed pay row reads "Could not be researched" in italics, never "Nothing found"', async () => {
-    await open(detail(79, { companyResearch: company({ research: research({ facts: ALL }), pay: { figures: [], summary: null, error: 'ai_timeout', title: null, checkedAt: at(11, 19) } }) }));
-    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
-    expect(row.textContent).not.toContain('Nothing found');
-    const msg = within(row).getByText('Could not be researched');
-    expect(msg.className).toContain('italic');
-  });
-
-  it('a long pay summary is clamped to two lines while its row is collapsed and shown in full once open', async () => {
+  it('a long pay summary is shown in full over the comparison', async () => {
     const long = 'Typical pay for this role is a base of $150,000 to $190,000 with a bonus and equity. '.repeat(6).trim();
-    await open(detail(82, { companyResearch: company({ research: research({ facts: ALL }), pay: { figures: [], summary: long, error: null, title: null, checkedAt: at(11, 19) } }) }));
-    const row = within(section()).getByRole('button', { name: /^Benefits & compensation/ });
-    const text = () => within(row).getByText(long);
-    expect(text().className).toContain('line-clamp-2');
-    expect(text().className).not.toMatch(/\bblock\b/);
-    fireEvent.click(row);
-    expect(text().className).not.toContain('line-clamp-2');
-    expect(text().className).toMatch(/\bblock\b/);
+    await open(detail(82, { companyResearch: company({ research: research({ facts: ALL }), pay: { ...FAILED, error: null, summary: long } }) }));
+    expect(payBox().getByText(long).className).not.toContain('line-clamp');
+  });
+
+  it('research failed with nothing stored says so, and never researched offers Research this company', async () => {
+    const failed = await open(detail(83, { companyResearch: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out.' } }));
+    expect(within(section()).getByText('The research did not finish. Try again above.')).toBeTruthy();
+    expect(within(section()).queryByRole('button', { name: 'Research this company' })).toBeNull();
+    failed.unmount();
+    await open(detail(84, { companyResearch: null, researchSkipped: { reason: 'poor fit' } }));
+    expect(within(section()).getByText('The quick check skipped this company. You can still research it.')).toBeTruthy();
+    fireEvent.click(within(section()).getByRole('button', { name: 'Research this company' }));
+    await waitFor(() => expect(posts()).toEqual([{ kind: 'research' }]));
   });
 
   it('new research shows no banner and no "Not researched yet"', async () => {
@@ -512,7 +513,7 @@ describe('Company section', () => {
     expect(within(section()).queryByText('Not researched yet')).toBeNull();
   });
 
-  it('the overview and the eight rows in order; a row opens to its facts with "as of" and source host; several open at once; Details shows employee sentiment', async () => {
+  it('the overview and the seven topics in order; a row opens to its facts with "as of" and source host; several open at once; Details shows employee sentiment', async () => {
     const facts = [fact('culture', 'Pragmatic.', { sources: ['https://www.glassdoor.com/x'] }), fact('values', 'Customer first.'), fact('employee_sentiment', '4.1/5.', { asOf: '2026-09' })];
     await open(detail(72, { companyResearch: company({ research: research({ facts }) }) }));
     const s = within(section());
@@ -520,17 +521,17 @@ describe('Company section', () => {
     expect(s.getByText(SUMMARIES.overview!)).toBeTruthy();
     expect(s.getByText(/^Based on: About the company, culture & values/)).toBeTruthy();
     const rows = s.getAllByRole('button').filter((b) => b.hasAttribute('aria-expanded') && b.querySelector('b'));
-    expect(rows.map((b) => b.querySelector('b')!.textContent)).toEqual(['Benefits & compensation', 'About the company', 'Culture & values', 'Career growth & development', 'Work-life balance', 'Leadership & management', 'Company growth, stability & outlook', 'Other']);
+    expect(rows.map((b) => b.querySelector('b')!.textContent)).toEqual(['About the company', 'Culture & values', 'Career growth & development', 'Work-life balance', 'Leadership & management', 'Company growth, stability & outlook', 'Other']);
     expect(rows.map((b) => b.querySelector('b + span')!.textContent)).toContain('Pragmatic.');
     expect(s.queryByText('Customer first.')).toBeNull();
-    fireEvent.click(rows[2]);
-    expect(rows[2].getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(rows[1]);
+    expect(rows[1].getAttribute('aria-expanded')).toBe('true');
     expect(s.getByText('Customer first.')).toBeTruthy();
     expect(s.getAllByText('as of Nov 2026')).toHaveLength(2); // culture; values has the same date
     expect(s.getByRole('link', { name: 'glassdoor.com' })).toBeTruthy();
-    fireEvent.click(rows[1]); // a second one opens beside it
-    expect([rows[1], rows[2]].map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'true']);
-    fireEvent.click(rows[2]);
+    fireEvent.click(rows[0]); // a second one opens beside it
+    expect([rows[0], rows[1]].map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'true']);
+    fireEvent.click(rows[1]);
     expect(s.queryByText('Customer first.')).toBeNull();
     expect(s.queryByText('4.1/5.')).toBeNull();
     fireEvent.click(s.getByRole('button', { name: 'Details' }));
@@ -540,18 +541,18 @@ describe('Company section', () => {
     expect(s.queryByText('4.1/5.')).toBeNull();
   });
 
-  it('Expand all opens all eight rows, then reads Collapse all and closes them', async () => {
+  it('Open all opens all seven topics, then reads Close all and closes them', async () => {
     await open(detail(73, { companyResearch: company() }));
     const s = within(section());
     const open8 = () => s.getAllByRole('button').filter((b) => b.getAttribute('aria-expanded') === 'true' && b.querySelector('b')).length;
     expect(open8()).toBe(0);
-    fireEvent.click(s.getByRole('button', { name: 'Expand all insights' }));
-    expect(open8()).toBe(8);
-    fireEvent.click(s.getByRole('button', { name: 'Collapse all insights' }));
+    fireEvent.click(s.getByRole('button', { name: 'Open all' }));
+    expect(open8()).toBe(7);
+    fireEvent.click(s.getByRole('button', { name: 'Close all' }));
     expect(open8()).toBe(0);
-    fireEvent.click(s.getByRole('button', { name: 'Expand all insights' })); // one row closed by hand turns it back to Expand all
+    fireEvent.click(s.getByRole('button', { name: 'Open all' })); // one row closed by hand turns it back to Open all
     fireEvent.click(s.getByRole('button', { name: /^Other/ }));
-    expect(s.getByRole('button', { name: 'Expand all insights' })).toBeTruthy();
+    expect(s.getByRole('button', { name: 'Open all' })).toBeTruthy();
   });
 
   it('partial: a subsection with no summary and no fact stays in place reading "Nothing found" in italics', async () => {
@@ -570,7 +571,7 @@ describe('Company section', () => {
     expect(s.getByText('Researching Datadog… this takes a few minutes.')).toBeTruthy();
     expect(s.getAllByTestId('insight-skeleton')).toHaveLength(8);
     expect(s.getByText("What it's like to work there")).toBeTruthy(); // the overview box too
-    expect(s.queryByRole('button', { name: 'Expand all insights' })).toBeNull();
+    expect(s.queryByRole('button', { name: 'Open all' })).toBeNull();
   });
 
   it('own:false shows no badge; own:true shows them', async () => {
@@ -580,33 +581,33 @@ describe('Company section', () => {
     expect(within(section()).queryByText('conflicts with post')).toBeNull();
   });
 
-  it('"Not the client? Set it" opens the box; Save posts {kind research, client} and closes; Cancel sends nothing', async () => {
+  it('"Not the company?" opens the box; Save posts {kind research, client} and closes; Cancel sends nothing', async () => {
     await open(detail(26, { company: 'Ladders', companyResearch: company({ client: { name: 'Ladders', how: 'post' }, research: research({ name: 'Ladders' }) }) }));
     const s = within(section());
-    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
-    const box = s.getByRole('textbox', { name: 'Client company name' }) as HTMLInputElement;
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    const box = s.getByRole('textbox', { name: 'Company name' }) as HTMLInputElement;
     expect(box.maxLength).toBe(120);
-    expect(s.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true'); // empty
+    expect(s.getByRole('button', { name: 'Save and research' }).getAttribute('aria-disabled')).toBe('true'); // empty
     fireEvent.change(box, { target: { value: '   ' } });
-    expect(s.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true'); // blank
+    expect(s.getByRole('button', { name: 'Save and research' }).getAttribute('aria-disabled')).toBe('true'); // blank
     fireEvent.click(s.getByRole('button', { name: 'Cancel' }));
-    expect(s.queryByRole('textbox', { name: 'Client company name' })).toBeNull();
+    expect(s.queryByRole('textbox', { name: 'Company name' })).toBeNull();
     await settle();
     expect(posts()).toEqual([]);
-    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
-    fireEvent.change(s.getByRole('textbox', { name: 'Client company name' }), { target: { value: 'Turing' } });
-    fireEvent.click(s.getByRole('button', { name: 'Save' }));
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    fireEvent.change(s.getByRole('textbox', { name: 'Company name' }), { target: { value: 'Turing' } });
+    fireEvent.click(s.getByRole('button', { name: 'Save and research' }));
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', client: 'Turing' }]));
-    await waitFor(() => expect(s.queryByRole('textbox', { name: 'Client company name' })).toBeNull());
+    await waitFor(() => expect(s.queryByRole('textbox', { name: 'Company name' })).toBeNull());
   });
 
   it('a hostile typed name is sent as typed, in JSON, and nothing else', async () => {
     const name = '-Acme $HOME | [x] * `y`';
     await open(detail(27, { companyResearch: company() }));
     const s = within(section());
-    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
-    fireEvent.change(s.getByRole('textbox', { name: 'Client company name' }), { target: { value: name } });
-    fireEvent.click(s.getByRole('button', { name: 'Save' }));
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    fireEvent.change(s.getByRole('textbox', { name: 'Company name' }), { target: { value: name } });
+    fireEvent.click(s.getByRole('button', { name: 'Save and research' }));
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', client: name }]));
   });
 
@@ -615,13 +616,13 @@ describe('Company section', () => {
     runBody = { statusCode: status, message: "That is a placeholder, not a company name. Type the employer's name." };
     await open(detail(29, { companyResearch: company() }));
     const s = within(section());
-    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
-    const box = s.getByRole('textbox', { name: 'Client company name' });
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    const box = s.getByRole('textbox', { name: 'Company name' });
     expect(box.hasAttribute('aria-describedby')).toBe(false);
     fireEvent.change(box, { target: { value: 'Company' } });
-    fireEvent.click(s.getByRole('button', { name: 'Save' }));
+    fireEvent.click(s.getByRole('button', { name: 'Save and research' }));
     await s.findByRole('alert');
-    expect(s.getByRole('textbox', { name: 'Client company name', description: "That is a placeholder, not a company name. Type the employer's name." })).toBe(box);
+    expect(s.getByRole('textbox', { name: 'Company name', description: "That is a placeholder, not a company name. Type the employer's name." })).toBe(box);
     expect(box.getAttribute('aria-invalid')).toBe(invalid);
   });
 
@@ -630,11 +631,11 @@ describe('Company section', () => {
     runBody = { statusCode: 400, message: "That is a placeholder, not a company name. Type the employer's name." };
     await open(detail(28, { companyResearch: company() }));
     const s = within(section());
-    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
-    fireEvent.change(s.getByRole('textbox', { name: 'Client company name' }), { target: { value: 'Company' } });
-    fireEvent.click(s.getByRole('button', { name: 'Save' }));
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    fireEvent.change(s.getByRole('textbox', { name: 'Company name' }), { target: { value: 'Company' } });
+    fireEvent.click(s.getByRole('button', { name: 'Save and research' }));
     expect((await s.findByRole('alert')).textContent).toBe("That is a placeholder, not a company name. Type the employer's name.");
-    expect(s.getByRole('textbox', { name: 'Client company name' })).toBeTruthy();
+    expect(s.getByRole('textbox', { name: 'Company name' })).toBeTruthy();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -659,10 +660,10 @@ describe('Company section', () => {
   });
 
   it.each([
-    ['the site is the first poster', 'https://www.theladders.com/job/1', [{ name: 'Ladders', kind: 'aggregator' }], ['Ladders (aggregator)', 'Turing']],
-    ['case aside', 'https://www.linkedin.com/jobs/1', [{ name: 'LINKEDIN', kind: 'other' }], ['LINKEDIN', 'Turing']],
-    ['a later poster only', 'https://www.theladders.com/job/1', [{ name: 'Dice', kind: 'aggregator' }, { name: 'Ladders', kind: 'aggregator' }], ['Ladders', 'Dice (aggregator)', 'Ladders (aggregator)', 'Turing']],
-    ['a different site', 'https://www.linkedin.com/jobs/1', [{ name: 'Ladders', kind: 'aggregator' }], ['LinkedIn', 'Ladders (aggregator)', 'Turing']],
+    ['the site is the first poster', 'https://www.theladders.com/job/1', [{ name: 'Ladders', kind: 'agency' }], ['Ladders (agency)', 'Turing']],
+    ['case aside', 'https://www.linkedin.com/jobs/1', [{ name: 'LINKEDIN', kind: 'recruiter' }], ['LINKEDIN (recruiter)', 'Turing']],
+    ['a later poster only', 'https://www.theladders.com/job/1', [{ name: 'Dice', kind: 'aggregator' }, { name: 'Ladders', kind: 'agency' }], ['Ladders', 'Dice (aggregator)', 'Ladders (agency)', 'Turing']],
+    ['a different site', 'https://www.linkedin.com/jobs/1', [{ name: 'Ladders', kind: 'agency' }], ['LinkedIn', 'Ladders (agency)', 'Turing']],
   ] as const)('the site chip is dropped only when its name is the first poster\'s: %s', async (_l, url, postedBy, chips) => {
     await open(detail(61, { url, company: 'Turing', via: postedBy.map((p) => p.name), ...posted([...postedBy]), companyResearch: company({ client: { name: 'Turing', how: 'search', sure: 'high' }, research: research({ name: 'Turing' }) }) }));
     expect(within(section()).getAllByTestId('chip').map((c) => c.textContent)).toEqual(chips);
@@ -670,10 +671,10 @@ describe('Company section', () => {
 
   it('a screen reader hears "to" between chips (the arrows are hidden); a long unbreakable name may wrap inside its chip', async () => {
     const long = 'A'.repeat(90);
-    await open(detail(62, { url: 'https://www.linkedin.com/jobs/1', company: long, via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'aggregator' }]), companyResearch: company({ client: { name: long, how: 'search', sure: 'high' }, research: research({ name: long }) }) }));
-    const row = within(section()).getByTestId('chain').firstElementChild!.cloneNode(true) as HTMLElement;
+    await open(detail(62, { url: 'https://www.linkedin.com/jobs/1', company: long, via: ['Ladders'], ...posted([{ name: 'Ladders', kind: 'agency' }]), companyResearch: company({ client: { name: long, how: 'search', sure: 'high' }, research: research({ name: long }) }) }));
+    const row = within(section()).getAllByTestId('chip')[0].closest('div')!.cloneNode(true) as HTMLElement;
     row.querySelectorAll('[aria-hidden]').forEach((n) => n.remove());
-    expect(row.textContent).toBe(`LinkedIn to Ladders (aggregator) to ${long}`);
+    expect(row.textContent).toBe(`Found throughLinkedIn to Ladders (agency) to ${long}`);
     expect([...row.querySelectorAll('.sr-only')].map((n) => n.textContent)).toEqual([' to ', ' to ']);
     const chip = within(section()).getAllByTestId('chip').at(-1)!;
     expect(chip.className).toMatch(/\bbreak-words\b/);
@@ -692,27 +693,27 @@ describe('Company section', () => {
   it('the name box is a form: Save submits it, Escape cancels and focus returns to the button that opened it', async () => {
     await open(detail(65, { companyResearch: company() }));
     const s = within(section());
-    const opener = () => s.getByRole('button', { name: 'Not the client? Set it' });
+    const opener = () => s.getByRole('button', { name: 'Not the company?' });
     fireEvent.click(opener());
-    let box = s.getByRole('textbox', { name: 'Client company name' }) as HTMLInputElement;
+    let box = s.getByRole('textbox', { name: 'Company name' }) as HTMLInputElement;
     expect(box.form).not.toBeNull();
-    expect((s.getByRole('button', { name: 'Save' }) as HTMLButtonElement).type).toBe('submit');
+    expect((s.getByRole('button', { name: 'Save and research' }) as HTMLButtonElement).type).toBe('submit');
     expect((s.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).type).toBe('button');
     fireEvent.change(box, { target: { value: 'Turing' } });
     fireEvent.keyDown(box, { key: 'Escape' });
-    expect(s.queryByRole('textbox', { name: 'Client company name' })).toBeNull();
+    expect(s.queryByRole('textbox', { name: 'Company name' })).toBeNull();
     expect(document.activeElement).toBe(opener());
     await settle();
     expect(posts()).toEqual([]);
     fireEvent.click(opener());
-    box = s.getByRole('textbox', { name: 'Client company name' }) as HTMLInputElement;
+    box = s.getByRole('textbox', { name: 'Company name' }) as HTMLInputElement;
     fireEvent.submit(box.form!); // what Enter in the box does
     await settle();
     expect(posts()).toEqual([]); // empty: nothing sent
     fireEvent.change(box, { target: { value: 'Turing' } });
     fireEvent.submit(box.form!);
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', client: 'Turing' }]));
-    await waitFor(() => expect(s.queryByRole('textbox', { name: 'Client company name' })).toBeNull());
+    await waitFor(() => expect(s.queryByRole('textbox', { name: 'Company name' })).toBeNull());
     expect(document.activeElement).toBe(opener()); // a save closes the box too
     fireEvent.click(opener());
     fireEvent.click(s.getByRole('button', { name: 'Cancel' }));
@@ -726,11 +727,11 @@ describe('Company section', () => {
     await screen.findByRole('button', { name: 'Close' });
     await openTab(/^Company/);
     const s = within(section());
-    fireEvent.click(s.getByRole('button', { name: 'Not the client? Set it' }));
-    fireEvent.keyDown(s.getByRole('textbox', { name: 'Client company name' }), { key: 'Escape' });
-    expect(s.queryByRole('textbox', { name: 'Client company name' })).toBeNull();
+    fireEvent.click(s.getByRole('button', { name: 'Not the company?' }));
+    fireEvent.keyDown(s.getByRole('textbox', { name: 'Company name' }), { key: 'Escape' });
+    expect(s.queryByRole('textbox', { name: 'Company name' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.keyDown(s.getByRole('button', { name: 'Not the client? Set it' }), { key: 'Escape' });
+    fireEvent.keyDown(s.getByRole('button', { name: 'Not the company?' }), { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -891,12 +892,12 @@ describe('Company section', () => {
 describe('research failure view', () => {
   const failed = (o: Partial<JobDetail>) => detail(40, { status: 'initialized', score: null, scoreDetail: null, companyResearch: null, error: { run: 'research', kind: 'ai_timeout', message: 'Timed out.' }, ...o });
 
-  it('a failed first research on a post that came via a poster offers "I know the client", which researches the typed name', async () => {
+  it('a failed first research on a post that came via a poster offers "I know the company", which researches the typed name', async () => {
     await open(failed({ via: ['Ladders'] }));
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'I know the company' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Client company name' }), { target: { value: 'Turing' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Company name' }), { target: { value: 'Turing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save and research' }));
     await waitFor(() => expect(posts()).toEqual([{ kind: 'research', client: 'Turing' }]));
   });
 

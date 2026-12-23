@@ -566,10 +566,6 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.noAdjust.done).toBe("Not adjusted for this job, at your request. The AI's own score shows.");
     expect(l.noAdjust.live).toBe('Not adjusted for this job, at your request. Re-scoring without your preferences…');
     expect(l.noAdjust.rescore).toBe("Not adjusted for this job, at your request. Re-score to show the AI's own score.");
-    expect(l.adjusted([{ criterion: 'pay', net: -1, because: 'you care about base over equity' }, { criterion: 'level', net: 0.5, because: 'Staff-level scope with a Senior title' }], 5, 4)).toBe(
-      'Adjusted from your ratings: pay −1 (you care about base over equity), level +0.5 (Staff-level scope with a Senior title). Score 5.0 → 4.0.',
-    );
-    expect(l.adjusted([{ criterion: 'pay', net: -1, because: 'x' }], null, 4)).toBe('Adjusted from your ratings: pay −1 (x).');
     expect(l.deletedShaped).toBe('A preference you deleted shaped this score. Re-score to drop it.');
     expect(l.matchedOnly(5)).toBe("On only 5 of your last 10 rated jobs were the AI's scores within 1 point of yours on average.");
     expect(l.nothing).toBe('Not adjusted: nothing the scorer learned changes this job.');

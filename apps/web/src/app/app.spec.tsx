@@ -1091,6 +1091,7 @@ describe('App shell', () => {
     try {
       renderApp();
       fireEvent.click(await screen.findByRole('article'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Lowered from 5.0 to 4.0 by what it learned from you' }));
       fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
       const heading = await screen.findByRole('heading', { name: copy.learning.title });
       await waitFor(() => expect(document.activeElement).toBe(heading));

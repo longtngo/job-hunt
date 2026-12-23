@@ -18,30 +18,37 @@ const PROGRESS = { progress: { step: 4, label: 'Scoring fit' } } satisfies Parti
 const onLearned = vi.fn();
 const show = (learning: Line, o: Partial<JobDetail> = {}) => renderWithClient(<LearnedLine d={detail(1, { learning, ...o })} onLearned={onLearned} />);
 // Within the line: the panel's head has a Re-score of its own.
+/** A moved score is one line: it opens to the reasons and what can be done about them. */
+const unfold = (line = screen.getByTestId('learned-line')) => { const t = line.querySelector('button[aria-expanded="false"]'); if (t) fireEvent.click(t); };
 const btn = (name: string) => screen.queryByTestId('learned-line') && within(screen.getByTestId('learned-line')).queryByRole('button', { name });
 
 beforeEach(() => { onLearned.mockClear(); vi.mocked(toast.error).mockClear(); });
 
 describe('LearnedLine copy', () => {
-  it('adjusted reads each move and the arrow, links what the scorer learned and offers Don\'t adjust', () => {
+  it('adjusted is one line with the two scores; it opens to each move and its reason, what the scorer learned and Don\'t adjust', () => {
     show(adjusted());
-    expect(screen.getByTestId('adjusted').textContent).toBe('Adjusted from your ratings: pay −1 (you care about base over equity). Score 5.0 → 4.0.');
+    const head = screen.getByRole('button', { name: 'Lowered from 5.0 to 4.0 by what it learned from you' });
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('adjusted')).toBeNull();
+    expect(btn(L.dontAdjust)).toBeNull();
+    unfold();
+    expect([...screen.getByTestId('adjusted').querySelectorAll('li')].map((li) => li.textContent)).toEqual(['pay −1, you care about base over equity']);
     expect(btn(L.seeLearned)).toBeTruthy();
     expect(btn(L.dontAdjust)).toBeTruthy();
     expect(btn(L.rescore)).toBeNull();
   });
 
-  it('adjusted bolds each move, not its reason, and reads as the shared sentence', () => {
+  it('a raised score says raised, each move bold and not its reason', () => {
     const items = [PAY, { criterion: 'level', net: 0.5, because: 'Staff-level scope with a Senior title' }] as const;
-    show(adjusted({ items: [...items] }));
-    const line = screen.getByTestId('adjusted');
-    expect([...line.querySelectorAll('b')].map((b) => b.textContent)).toEqual(['pay −1', 'level +0.5']);
-    expect(line.textContent).toBe(L.adjusted([...items], 5, 4));
+    show(adjusted({ items: [...items], before: 7, after: 7.6 }));
+    expect(screen.getByRole('button', { name: 'Raised from 7.0 to 7.6 by what it learned from you' })).toBeTruthy();
+    unfold();
+    expect([...screen.getByTestId('adjusted').querySelectorAll('b')].map((b) => b.textContent)).toEqual(['pay −1', 'level +0.5']);
   });
 
-  it('adjusted with no before (a dealbreaker capped it) draws no arrow', () => {
-    show(adjusted({ before: null }));
-    expect(screen.getByTestId('adjusted').textContent).toBe('Adjusted from your ratings: pay −1 (you care about base over equity).');
+  it.each([['no before (a dealbreaker capped it)', null], ['the same score as shown', 4.04]])('adjusted with %s names no numbers', (_l, before) => {
+    show(adjusted({ before }));
+    expect(screen.getByRole('button', { name: 'Adjusted by what it learned from you' })).toBeTruthy();
   });
 
   it('adjusted by a deleted preference says so with Re-score; a drop in agreement shows its count', () => {
@@ -109,6 +116,7 @@ describe('LearnedLine copy', () => {
 
   it('See what the scorer learned calls onLearned', () => {
     show(adjusted());
+    unfold();
     fireEvent.click(btn(L.seeLearned) as HTMLElement);
     expect(onLearned).toHaveBeenCalledTimes(1);
   });
@@ -149,6 +157,7 @@ describe('LearnedLine actions', () => {
     [L.rescore, { kind: 'noAdjust', state: 'rescore' }, { kind: 'noAdjust', state: 'done' }, '/api/jobs/1/run', { kind: 'score' }],
   ] as [string, Line, Line, string, unknown][])('%s sends its request, and focus stays on the line when the button goes', async (name, line, next, url, body) => {
     serve(detail(1, { learning: line }), next);
+    unfold(await screen.findByTestId('learned-line'));
     const b = await within(await screen.findByTestId('learned-line')).findByRole('button', { name });
     b.focus();
     fireEvent.click(b);
@@ -159,6 +168,7 @@ describe('LearnedLine actions', () => {
 
   it('once you move focus out of the line, a later loss of focus is not brought back to it', async () => {
     serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
+    unfold(await screen.findByTestId('learned-line'));
     const off = await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust });
     off.focus(); // as a browser does on a press
     fireEvent.click(off);
@@ -175,6 +185,7 @@ describe('LearnedLine actions', () => {
   it('a failed Don\'t adjust says so in the panel and keeps the button', async () => {
     status = 500;
     serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
+    unfold(await screen.findByTestId('learned-line'));
     fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
     expect((await screen.findByRole('alert')).textContent).toBe(L.lineError);
     expect(btn(L.dontAdjust)).toBeTruthy();
@@ -187,6 +198,7 @@ describe('LearnedLine actions', () => {
     serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
     server.use(http.put('*/api/jobs/:id/adjust', async () => { await gate; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }));
     vi.mocked(toast.error).mockClear();
+    unfold(await screen.findByTestId('learned-line'));
     fireEvent.click(await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust }));
     cleanup();
     open();
@@ -206,6 +218,7 @@ describe('LearnedLine actions', () => {
     const gate = new Promise<void>((r) => { open = r; });
     serve(detail(1, { learning: adjusted() }), { kind: 'noAdjust', state: 'live' });
     server.use(http.put('*/api/jobs/:id/adjust', async ({ request }) => { sent.push({ url: 'adjust', body: await request.json() }); await gate; job = { ...job, learning: { kind: 'noAdjust', state: 'live' } }; return HttpResponse.json(job); }));
+    unfold(await screen.findByTestId('learned-line'));
     const b = await within(await screen.findByTestId('learned-line')).findByRole('button', { name: L.dontAdjust });
     fireEvent.click(b);
     fireEvent.click(b);

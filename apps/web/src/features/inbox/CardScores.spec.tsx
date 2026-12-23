@@ -389,13 +389,13 @@ describe('Change scores in a rejected card', () => {
       [3, 'col-span-3', 'grid-cols-[98px_minmax(0,1fr)_auto]'],
     ]);
     const panel = render(<QueryClientProvider client={testQueryClient()}><Why d={{ ...d, yourScores: { location: 9 } }} onLearned={() => undefined} /></QueryClientProvider>);
-    fireEvent.click(within(panel.container).getByRole('button', { name: 'Edit score' }));
+    fireEvent.click(within(panel.container).getByRole('button', { name: 'Edit scores' }));
     const inPanel = (label: string) => within(panel.container).getAllByRole('listitem').find((r) => r.firstElementChild?.textContent === label) as HTMLElement;
     const panelBar = (label: string) => within(inPanel(label)).getByRole('slider') as HTMLInputElement;
     expect(['Location', 'Skills', 'Culture'].map((l) => shape(inPanel(l)))).toEqual([
-      [5, 'col-span-5', 'grid-cols-[98px_minmax(0,1fr)_auto_auto_auto]'],
-      [5, 'col-span-5', 'grid-cols-[98px_minmax(0,1fr)_auto_auto_auto]'],
-      [5, 'col-span-5', 'grid-cols-[98px_minmax(0,1fr)_auto_auto_auto]'],
+      [5, 'col-span-5', 'grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto_auto_auto]'],
+      [5, 'col-span-5', 'grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto_auto_auto]'],
+      [5, 'col-span-5', 'grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto_auto_auto]'],
     ]);
     // The name and the bar are the same in both: the same criterion, the same score the control holds.
     expect(['Location', 'Skills', 'Culture'].map((l) => [row(l).firstElementChild?.textContent, slider(l).value])).toEqual(
