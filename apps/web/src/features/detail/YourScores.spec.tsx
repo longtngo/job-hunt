@@ -560,6 +560,68 @@ describe('Edit mode', () => {
     expect(bar.value).toBe(rated == null ? '7' : '9');
   });
 
+  // The bar steps in whole numbers, so chromium rounds the AI's 6.9 to 7 and would say 7 beside a cell reading 6.9; the bar's
+  // aria-valuetext says the cell's number instead. jsdom does not round to the step, so only the text is asserted here.
+  const at69 = () => detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { skills: 6.9, level: 6, location: 10, pay: 3, culture: 6 } } }); // 31.9 / 5
+  const says = (bar: HTMLElement, text: string) => expect(bar.getAttribute('aria-valuetext'), 'aria-valuetext').toBe(text);
+  const reset = () => fireEvent.click(within(row('Skills')).getByRole('button', { name: 'Reset Skills' }));
+
+  it("the bar says the cell's number, live through a gesture, and the PUT stays whole", async () => {
+    await openEditing(at69());
+    const bar = slider('Skills');
+    says(bar, '6.9');
+    fireEvent.input(bar, { target: { value: '8' } });
+    says(bar, '8.0');
+    expect(row('Skills').querySelector('b')).toBeNull(); // the draft has not moved yet
+    fireEvent(bar, new Event('change', { bubbles: true }));
+    says(bar, '8.0');
+    expect(row('Skills').querySelector('b')?.textContent).toBe('8.0');
+    check();
+    await waitFor(() => expect(puts).toEqual([{ skills: 8 }]));
+  });
+
+  it('a touch that turns out to be a scroll puts the text back, cancelled or ending far down', async () => {
+    await openEditing(at69());
+    const bar = slider('Skills');
+    for (const end of ['pointercancel', 'pointerup']) {
+      finger(bar, 'pointerdown', 100, 100);
+      fireEvent.input(bar, { target: { value: '3' } });
+      says(bar, '3.0');
+      finger(bar, end, 105, 160);
+      says(bar, '6.9');
+    }
+  });
+
+  it.each([
+    ['no breakdown', () => detail(1, { score: 5, scoreDetail: { ...AI, breakdown: undefined } }), 'Skills', 'no score yet'],
+    ['not stated', () => detail(1, { score: 6.4, scoreDetail: { ...AI, breakdown: { skills: 7, level: 6, location: 10, pay: 3, culture: 6, bonus_equity: null } } }), 'Bonus & equity', 'not stated'],
+  ])('%s: a bar with no score says the words its row does, again after a cancelled drag', async (_, fixture, label, word) => {
+    await openEditing(fixture());
+    const bar = slider(label);
+    says(bar, word);
+    fireEvent.input(bar, { target: { value: '3' } });
+    says(bar, '3.0');
+    fireEvent.pointerCancel(bar);
+    says(bar, word);
+  });
+
+  it('the text follows the cell through Reset, a failed save and Cancel', async () => {
+    await openEditing(at69());
+    drag('Skills', '8');
+    says(slider('Skills'), '8.0');
+    reset();
+    says(slider('Skills'), '6.9');
+    replies = [{ status: 500 }];
+    drag('Skills', '9');
+    check();
+    await screen.findByRole('alert');
+    says(slider('Skills'), '9.0'); // the draft stays on screen, so the text equals its cell
+    expect(row('Skills').querySelector('b')?.textContent).toBe('9.0');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    edit();
+    says(slider('Skills'), '6.9');
+  });
+
   // A refetch can move the AI's score onto what you drafted: a value equal to the AI's is no rating at send time either.
   it.each([
     ['none of yours: nothing is sent', 'Skills', 'skills', '9', []],

@@ -291,6 +291,14 @@ describe('Change scores in a rejected card', () => {
     expect(row('Location').querySelector('s')?.textContent).toBe('AI 1.0');
   });
 
+  it("a row's bar says the cell's number, the AI's decimal or yours, not the whole step it sits on", async () => {
+    d = { ...d, scoreDetail: { ...AI, breakdown: { ...AI.breakdown, skills: 6.9 } } };
+    await start();
+    expect(slider('Skills').getAttribute('aria-valuetext'), 'aria-valuetext').toBe('6.9');
+    drag('Skills', '8');
+    expect(slider('Skills').getAttribute('aria-valuetext'), 'aria-valuetext').toBe('8.0');
+  });
+
   it('a job your saved scores already lift above the line: Save and move is enabled with no change and sends only the event', async () => {
     d = { ...d, yourScores: { location: 9, skills: 9 } }; // 9+6+9+4+7 = 35 / 5 = 7.0, still listed (moved back, then Undo)
     await start();

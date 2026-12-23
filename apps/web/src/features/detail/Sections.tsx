@@ -113,9 +113,11 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
   };
 }
 
+const NO_SCORE = 'no score yet';
+
 /** A criterion row's bar's accessible name: the number alone does not say which criterion, whose score or what a drag does.
  * `before`: the AI's own value, when learned preferences moved it to `ai`. */
-export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = 'no score yet'): string {
+export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = NO_SCORE): string {
   const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
   const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
   return `${label}: ${mine != null ? `yours ${f1(mine)}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}`;
@@ -123,22 +125,27 @@ export function rowName(label: string, mine: number | null, ai: number | null, b
 
 /** A criterion row's bar while it is being edited: the control that sets the rating, a whole number 0-10, its fill band-coloured up to the shown value.
  * The platform's range input is the slider, so dragging it, clicking it and the arrow keys on it all move the value and `role=slider`
- * is in the accessibility tree without ARIA of our own. A criterion the AI never stated keeps an empty bar at 0, still draggable.
+ * is in the accessibility tree without ARIA of our own, bar `aria-valuetext`: the step rounds an AI's 6.9 to 7, so the slider
+ * says the cell's number, or `empty` when there is none. A criterion the AI never stated keeps an empty bar at 0, still draggable.
  * `onSet` listens on the native `change`, not React's `onChange`: React registers onChange for the `input` event, which one drag
  * fires once per step (measured in chromium), while `change` fires exactly once per gesture for drag, click and arrow key
- * (measured). React's `onChange` stays for the paint only: the fill follows the pointer on every `input` event, with no state.
+ * (measured). React's `onChange` stays for what follows the pointer on every `input` event, with no state: the fill and the
+ * `aria-valuetext`.
  * The input is uncontrolled (`defaultValue`, synced by the effect below): React reverts a `value` prop that has no `onChange`
  * ("read-only field"), and the revert lands before this listener reads it - measured: controlled, chromium fires no `change`
  * when the value snaps back to the gesture's start, and an arrow key's `change` carried the reverted value. The sync writes
  * `shown` into the node whenever `shown` moves from outside the gesture (↺, Back to the AI's scores, a refetch landing), and
  * that render repaints the fill from `shown` too. */
-export function ScoreBar({ shown, name, onSet, knob = false, inert = false }: { shown: number | null; name: string; onSet: (n: number) => void; /** A visible round thumb (the detail panel's Edit). */ knob?: boolean; /** Takes no pointer or key while a save is out (focus is on the check button then). */ inert?: boolean }) {
+export function ScoreBar({ shown, empty = NO_SCORE, name, onSet, knob = false, inert = false }: { shown: number | null; /** What the slider says with no score: the row's word. */ empty?: string; name: string; onSet: (n: number) => void; /** A visible round thumb (the detail panel's Edit). */ knob?: boolean; /** Takes no pointer or key while a save is out (focus is on the check button then). */ inert?: boolean }) {
   const ref = useRef<HTMLInputElement>(null);
-  // The latest of both, for listeners bound once: re-binding them on a render mid-gesture would forget where the finger went down.
+  const text = shown == null ? empty : f1(shown);
+  // The latest of each, for listeners bound once: re-binding them on a render mid-gesture would forget where the finger went down.
   const set = useRef(onSet);
   const now = useRef(shown);
   set.current = onSet;
   now.current = shown;
+  const said = useRef(text);
+  said.current = text;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -152,6 +159,7 @@ export function ScoreBar({ shown, name, onSet, knob = false, inert = false }: { 
       dropped = true;
       el.value = String(now.current ?? 0);
       el.style.backgroundImage = now.current == null ? '' : barFill(now.current);
+      el.setAttribute('aria-valuetext', said.current);
     };
     const on = {
       pointerdown: (e: PointerEvent) => { from = { x: e.clientX, y: e.clientY }; },
@@ -172,8 +180,12 @@ export function ScoreBar({ shown, name, onSet, knob = false, inert = false }: { 
     if (el && el.value !== String(shown ?? 0)) el.value = String(shown ?? 0);
   }, [shown]);
   return (
-    <input ref={ref} type="range" data-testid="bar" min={0} max={10} step={1} defaultValue={shown ?? 0} aria-label={name} inert={inert} className={cn('score-bar', knob && 'score-knob')}
-      onChange={(e) => { e.currentTarget.style.backgroundImage = barFill(Number(e.currentTarget.value)); }} // the paint of a gesture in progress: no state
+    <input ref={ref} type="range" data-testid="bar" min={0} max={10} step={1} defaultValue={shown ?? 0} aria-label={name} aria-valuetext={text} inert={inert} className={cn('score-bar', knob && 'score-knob')}
+      onChange={(e) => { // the paint and the spoken number of a gesture in progress: no state
+        const n = Number(e.currentTarget.value);
+        e.currentTarget.style.backgroundImage = barFill(n);
+        e.currentTarget.setAttribute('aria-valuetext', f1(n));
+      }}
       style={shown == null ? undefined : { backgroundImage: barFill(shown) }} />
   );
 }
@@ -214,7 +226,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
     <li {...li} className={cn('grid min-h-[26px] grid-cols-subgrid items-center gap-y-1 text-[12.5px]', cols === 5 ? 'col-span-5' : 'col-span-3')}>
       <span className="text-muted-foreground">{label}</span>
       {onSet
-        ? <ScoreBar shown={shown} name={name} onSet={onSet} knob={cols === 5} inert={busy} />
+        ? <ScoreBar shown={shown} empty={empty} name={name} onSet={onSet} knob={cols === 5} inert={busy} />
         : <div aria-hidden data-testid="bar" className="score-bar" style={shown == null ? undefined : { backgroundImage: barFill(shown) }} />}
       {cols === 5 ? (
         <>
