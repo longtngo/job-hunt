@@ -2,10 +2,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ElementType, 
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ChevronLeft, InfoIcon, XIcon } from 'lucide-react';
-import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { UNDO_MS, useApplyEnabled, useDupAnswer, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { api } from '@/api/client';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -264,15 +265,24 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
   const moveIn = () => { if (rejected) answered(back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), () => undoBack.mutateAsync(d.id)); };
   // Save and move to Inbox: the scores are saved by now, so a move that fails says that they stay. Undo puts back the job, then the ratings.
   const moveInSilently = useMoveBack(d.id, { silent: true });
-  const putScores = useSetScores(d.id);
-  const moveScored = (before: YourScoresPatch) => {
-    if (!rejected) return;
+  const putScores = useSetScores(d.id, { silent: true });
+  const moveScored = (before: YourScoresPatch, sent: YourScoresPatch) => {
+    if (!rejected) return Promise.resolve();
     const move = moveInSilently.mutateAsync({ eventId: rejected.eventId });
     move.catch((e: Error) => toast.error(`Your scores are saved, but ${jobInSentence(d)} could not be moved to your Inbox. ${e.message}`));
     answered(move, copy.rejected.backToast(sentence), async () => {
       await undoBack.mutateAsync(d.id);
-      if (Object.keys(before).length) await putScores.mutateAsync(before);
+      try {
+        // Only what still holds the value this saved: a rating changed again since stays.
+        const now = (await api<JobDetail>('GET', `jobs/${d.id}`)).yourScores ?? {};
+        const restore = Object.fromEntries(Object.entries(before).filter(([k]) => (now[k as BreakdownKey] ?? null) === sent[k as BreakdownKey])) as YourScoresPatch;
+        if (Object.keys(restore).length) await putScores.mutateAsync(restore);
+      } catch (e) {
+        toast.error(`${sentence} is back in Filtered, but your new scores stayed. ${(e as Error).message}`);
+        throw e;
+      }
     });
+    return move.catch(() => undefined);
   };
   const sameJob = () => {
     if (d.stopped) return void same.mutateAsync(d.id).then(({ eventId }) => toast(copy.copies.sameToast(sentence), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo(eventId) } }), () => undefined);
@@ -414,7 +424,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLearne
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
             <div className="mt-1 flex flex-wrap items-center gap-x-3">
               <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>
-              {!readFailed && canName(d) && <KnowClient id={d.id} label="I know the company" link className="max-[839px]:min-h-11" />}
+              {!readFailed && <KnowClient id={d.id} label="I know the company" link hidden={!canName(d)} className="max-[839px]:min-h-11" />}
             </div>
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}

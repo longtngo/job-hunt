@@ -14,6 +14,8 @@ const AI: ScoreOutput = { score: 5.8, rationale: 'r', strengths: [], gaps: [], d
 const calls: { method: string; path: string; body: unknown }[] = [];
 let current: JobDetail;
 let fail: string[] = [];
+let gate: Promise<void> | null = null; // writes wait for it
+const onClose = vi.fn();
 const qcRef: { qc?: ReturnType<typeof testQueryClient> } = {};
 
 /** The panel on `d`, the server answering every write and remembering it; a path ending in one of `fail` answers 500. */
@@ -27,18 +29,23 @@ async function open(d: JobDetail, lists?: Lists, onRule?: (t: string) => void) {
       if (request.method === 'GET') return undefined;
       const text = await request.text();
       calls.push({ method: request.method, path, body: text.startsWith('{') ? JSON.parse(text) : undefined });
+      await gate;
       return fail.some((f) => path.endsWith(f)) ? HttpResponse.json({ message: 'The line changed.' }, { status: 500 }) : HttpResponse.json({ eventId: 7 });
     }),
   );
   const qc = (qcRef.qc = testQueryClient());
-  render(<QueryClientProvider client={qc}><DetailSheet id={d.id} lists={lists} onRule={onRule} onClose={() => undefined} /></QueryClientProvider>);
+  const sheet = (id: number | null) => <QueryClientProvider client={qc}><DetailSheet id={id} lists={lists} onRule={onRule} onClose={onClose} /></QueryClientProvider>;
+  const view = render(sheet(d.id));
   await screen.findByRole('button', { name: 'Close' });
+  // The job closed and opened again: a new view of it.
+  reopen = async () => { view.rerender(sheet(null)); await waitFor(() => expect(document.querySelector('[data-job-view]')).toBeNull()); view.rerender(sheet(d.id)); await screen.findByRole('button', { name: 'Close' }); };
 }
+let reopen: () => Promise<void>;
 const refetch = async (next: JobDetail) => { current = next; await act(() => qcRef.qc!.invalidateQueries()); };
 const panel = () => screen.getByRole('tabpanel');
 const sent = () => calls.filter((c) => !c.path.endsWith('/viewed') && !c.path.endsWith('/run'));
 const lastToast = () => vi.mocked(toast).mock.calls.at(-1) as unknown as [string, { action?: { onClick: () => void } }];
-beforeEach(() => { calls.length = 0; fail = []; vi.mocked(toast).mockClear(); vi.mocked(toast.error).mockClear(); });
+beforeEach(() => { calls.length = 0; fail = []; gate = null; onClose.mockClear(); vi.mocked(toast).mockClear(); vi.mocked(toast.error).mockClear(); });
 
 describe('the box that names the company', () => {
   const searched = (sinceRead: boolean) => detail(1, { parse: { ...parse, postedBy: [{ name: 'Ladders', kind: 'agency' }] }, companyResearch: company({ client: { name: 'Depot', how: 'search', sure: 'low' }, sinceRead }) });
@@ -55,6 +62,23 @@ describe('the box that names the company', () => {
     expect(within(panel()).getByRole('textbox', { name: 'Company name' })).toBe(box);
     expect(box.value).toBe('Half typ');
     expect(document.activeElement).toBe(box);
+  });
+});
+
+describe('a company name being typed', () => {
+  const unnamedJob = (running: boolean) => detail(1, { company: 'Client not named', companySource: 'notNamed', via: ['Ladders'], parse: { ...parse, companyName: '' }, companyResearch: { client: null, why: null, research: null, pay: null, refreshError: null, sinceRead: true, refreshing: false, searchedAt: '2026-12-01T12:00:00.000Z' } as unknown as JobDetail['companyResearch'], progress: running ? { step: 3, label: 'Looking', phase: 'finding' } : undefined });
+  const boxes = () => screen.queryAllByRole('textbox', { name: 'Company name' }) as HTMLInputElement[];
+
+  it.each([['the header', 0], ['the Company tab', 1]])('stays in %s when a research run starts', async (_where, i) => {
+    await open(unnamedJob(false));
+    await openTab(/^Company/);
+    fireEvent.click(screen.getAllByRole('button', { name: 'I know the company' })[i]);
+    fireEvent.change(boxes()[0], { target: { value: 'Half typ' } });
+    const box = boxes()[0];
+    await refetch(unnamedJob(true));
+    await waitFor(() => expect(within(panel()).queryAllByTestId('skeleton').length).toBeGreaterThan(0));
+    expect(boxes()).toEqual([box]);
+    expect(box.value).toBe('Half typ');
   });
 });
 
@@ -199,8 +223,85 @@ describe('scores on a job filtered for its score', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
     expect(sent()).toEqual([{ method: 'PUT', path: '/api/jobs/1/scores', body: { skills: 9 } }, { method: 'POST', path: '/api/jobs/1/move-back', body: { eventId: 70 } }]);
     calls.length = 0;
+    current = job({ yourScores: { skills: 9 } }); // what the server holds now
     act(() => lastToast()[1].action!.onClick());
     await waitFor(() => expect(sent()).toEqual([{ method: 'POST', path: '/api/jobs/1/move-back/undo', body: undefined }, { method: 'PUT', path: '/api/jobs/1/scores', body: { skills: null } }]));
+  });
+
+  const hold = () => { let release!: () => void; gate = new Promise<void>((r) => { release = r; }); return release; };
+  const away = () => reopen();
+  const off = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-disabled') === 'true';
+  const raised = async () => { await open(job(), lists); edit(); drag('Skills', 9); };
+  const out = async () => { const release = hold(); save('Save and move to Inbox'); await waitFor(() => expect(sent()).toHaveLength(1)); await away(); return release; };
+
+  it('a view opened while the save is out takes nothing, and the save moves the job once', async () => {
+    await raised();
+    const release = await out();
+    await waitFor(() => expect(off('Save and move to Inbox')).toBe(true));
+    expect(off('Cancel')).toBe(true);
+    for (const el of within(panel()).getAllByRole('slider')) expect(el.hasAttribute('inert')).toBe(true);
+    save('Save and move to Inbox');
+    current = job({ yourScores: { skills: 9 } });
+    release();
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit scores' })).toBeTruthy());
+    expect(sent().map((c) => c.path)).toEqual(['/api/jobs/1/scores', '/api/jobs/1/move-back']);
+  });
+
+  it('when that save fails, nothing moves and the view opened meanwhile can send it again', async () => {
+    fail = ['/scores'];
+    await raised();
+    const release = await out();
+    await waitFor(() => expect(off('Save and move to Inbox')).toBe(true));
+    release();
+    await waitFor(() => expect(off('Save and move to Inbox')).toBe(false));
+    expect(sent().map((c) => c.path)).toEqual(['/api/jobs/1/scores']);
+    fail = [];
+    save('Save and move to Inbox');
+    await waitFor(() => expect(sent().map((c) => c.path)).toEqual(['/api/jobs/1/scores', '/api/jobs/1/scores', '/api/jobs/1/move-back']));
+  });
+
+  const moved = async () => {
+    await raised();
+    save('Save and move to Inbox');
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    current = job({ yourScores: { skills: 9 } });
+    calls.length = 0;
+  };
+  const undo = () => act(() => lastToast()[1].action!.onClick());
+
+  it('an Undo whose ratings cannot be put back says the job is back and the scores stayed', async () => {
+    await moved();
+    fail = ['/scores'];
+    undo();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/is back in Filtered, but your new scores stayed\. The line changed\.$/)));
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
+
+  it('Undo leaves a rating that was changed again since', async () => {
+    await moved();
+    current = job({ yourScores: { skills: 8 } });
+    undo();
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    expect(sent().map((c) => c.path)).toEqual(['/api/jobs/1/move-back/undo']);
+  });
+
+  it('Escape on a waiting edit that holds no focus drops it; the next one closes the job', async () => {
+    await raised();
+    await away();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Edit scores' })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    await away();
+    expect(screen.getByRole('button', { name: 'Edit scores' })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('a job held at 2 whose score is lower says its own score', async () => {
+    const low = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: null, culture: 1 };
+    await open(job({ score: 1, scoreDetail: { ...AI, score: 1, breakdown: low, dealbreakersHit: ['on-call'] } }), lists);
+    expect(within(panel()).getByText(/^Held at 1\.0 because/)).toBeTruthy();
   });
 
   it('a failed save moves nothing and keeps the edit', async () => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useJob } from '@/api/hooks';
@@ -40,6 +41,7 @@ function Missing({ id, gone, onClose, onInbox, lists }: { lists?: Lists; id: num
 
 /** The job in a panel over the page. `onOpen` switches the panel to another job (a possible duplicate's other job); `onLearned` takes you to what the scorer learned. */
 export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists }: { lists?: Lists; /** Opens the setting that filtered the job (a selector in Settings). */ onRule?: (target: string) => void; id: number | null; onClose: () => void; onOpen?: (id: number) => void; onLearned?: () => void; /** Opens an apply run in the run panel (Open run, the step-log link). */ onOpenRun?: (runId: number, jobId: number) => void; /** Opens the job's side chat (the sheet then closes). */ onChat?: (jobId: number) => void; /** "Back to Inbox" in the notice for a job that is not there: shows the Inbox and closes the job (one step for the caller). */ onInbox?: () => void }) {
+  const qc = useQueryClient();
   const { data, error, refetch } = useJob(id);
   const gone = id != null && notFound(error);
   const lastPress = useRef(-Infinity);
@@ -54,7 +56,13 @@ export function DetailSheet({ id, onClose, onOpen = () => undefined, onLearned =
       <SheetContent
         showCloseButton={false} aria-describedby={undefined}
         // Radix hears Escape on the document before the focused element does: one inside a box with its own Escape (the client name box) is left to it.
-        onEscapeKeyDown={(e) => { if (e.target instanceof Element && e.target.closest('[data-own-escape]')) e.preventDefault(); }}
+        onEscapeKeyDown={(e) => {
+          if (e.target instanceof Element && e.target.closest('[data-own-escape]')) return e.preventDefault();
+          // A score edit open in the tab on show (one left waiting and come back to holds no focus): this Escape drops it.
+          // With a save out it is the panel's again. Asked of the client: the button may not be drawn disabled yet.
+          const cancel = !qc.isMutating({ mutationKey: ['score-save', id] }) && document.querySelector<HTMLButtonElement>('[data-esc-cancel]');
+          if (cancel) { e.preventDefault(); cancel.click(); }
+        }}
         // Opens on the heading: the first button decides the job, and an Enter that opened the panel must not press it.
         onOpenAutoFocus={(e) => { e.preventDefault(); const c = e.currentTarget as HTMLElement | null; (c?.querySelector<HTMLElement>('[data-job-title]') ?? c)?.focus(); }}
         className="gap-0 overflow-y-auto overscroll-contain p-0 data-[side=right]:w-full data-[side=right]:max-w-full data-[side=right]:sm:w-[600px] data-[side=right]:sm:max-w-[600px]">

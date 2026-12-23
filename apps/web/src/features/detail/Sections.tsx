@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -311,7 +311,7 @@ function OverallBox({ d, scores }: { d: JobDetail; scores: YourScores }) {
 const unsaved = new WeakMap<QueryClient, Map<number, YourScoresPatch>>();
 
 /** A job held in Filtered for its score: your line, the way to the rules, and the move to the Inbox. `before`: the ratings an Undo puts back. */
-export interface Filtered { line: number; onRules?: () => void; onMove: (before: YourScoresPatch) => void }
+export interface Filtered { line: number; onRules?: () => void; onMove: (before: YourScoresPatch, sent: YourScoresPatch) => Promise<unknown> }
 
 /** The score breakdown: locked until Edit scores, then a draft that only Save scores sends, all changes in one PUT. Cancel and Escape drop
  * the draft; leaving the job keeps it. */
@@ -330,6 +330,16 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
   });
   const editing = draft !== null;
   const save = useSetScores(d.id, { silent: true });
+  // A save and the move after it, out as one mutation under the job's key: every view of the job sees it, also one opened meanwhile.
+  const outKey = ['score-save', d.id];
+  const flow = useMutation({ mutationKey: outKey, mutationFn: (run: () => Promise<unknown>) => run() });
+  const busy = useIsMutating({ mutationKey: outKey }) > 0;
+  // Another view's save may have used up the draft this one holds.
+  const wasBusy = useRef(busy);
+  useEffect(() => {
+    if (wasBusy.current && !busy) setKept(drafts.get(d.id) ?? null);
+    wasBusy.current = busy;
+  }, [busy]);
   const track = useLostSave();
   const scores = { ...saved, ...draft } as YourScores; // a null in the draft is a rating it clears
   for (const k of BREAKDOWN_KEYS) if (scores[k] == null) delete scores[k];
@@ -347,19 +357,17 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
   const leave = () => { drafts.delete(d.id); setDraft(null); save.reset(); };
   const eff = effectiveScore(d.scoreDetail, scores, d.scoreWeights ?? DEFAULT_WEIGHTS);
   const clears = !!filtered && !held && clearsLine(eff.score, filtered.line);
-  // A ref: `isPending` reaches this render only on react-query's next tick, and a second press lands before it.
-  const out = useRef(false);
   const send = () => {
-    if (out.current) return;
+    // Asked of the client, not this render: `busy` arrives a tick later, and a second press lands before it.
+    if (qc.isMutating({ mutationKey: outKey })) return;
     const changed = draftChanges(d, draft ?? {}, saved);
     const before = Object.fromEntries(Object.keys(changed).map((k) => [k, saved[k as BreakdownKey] ?? null])) as YourScoresPatch;
     // Saved first, moved after: a failed save moves nothing.
-    const after = () => { leave(); if (clears) filtered?.onMove(before); };
-    if (!Object.keys(changed).length) return after();
+    const after = () => { leave(); return clears ? filtered?.onMove(before, changed) : undefined; };
+    if (!Object.keys(changed).length) return clears ? flow.mutate(async () => after()) : leave();
     // mutateAsync: the box can be gone before it settles (sheet closed, Why collapsed), and then a toast must say it failed.
     const lost = track(`scores-${d.id}`, copy.yours.lostSaveError(jobInSentence(d)));
-    out.current = true;
-    save.mutateAsync(changed).then(after, lost.failed).finally(() => { out.current = false; });
+    flow.mutate(() => save.mutateAsync(changed).then(after, lost.failed));
   };
   const set = (k: BreakdownKey, n: number | null) => setDraft((m) => m && draftScore(m, k, n, aiOf(d, k), saved[k]));
   const backToAi = () => {
@@ -368,7 +376,7 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
   };
   // A click's second (detail 2) lands on the button the first put there.
   const once = (on: () => void) => (e: React.MouseEvent) => { if (e.detail < 2) on(); };
-  const own = editing && !save.isPending;
+  const own = editing && !busy;
   return (
     // data-own-escape: while editing, Escape drops the draft and the panel stays. With a save out it is the panel's again.
     <div ref={box} data-own-escape={own || undefined} onKeyDown={(e) => { if (own && e.key === 'Escape') leave(); }}>
@@ -379,16 +387,16 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
         </div>
         {held ? null : editing ? (
           <span className="flex flex-wrap gap-2 @max-[500px]:w-full">
-            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 @max-[500px]:flex-1" disabled={save.isPending} onClick={once(leave)}>Cancel</Button>
-            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 border-foreground/40 @max-[500px]:flex-1" disabled={save.isPending} onClick={once(send)}>{clears ? 'Save and move to Inbox' : 'Save scores'}</Button>
+            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 @max-[500px]:flex-1" disabled={busy} data-esc-cancel="" onClick={once(leave)}>Cancel</Button>
+            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 border-foreground/40 @max-[500px]:flex-1" disabled={busy} onClick={once(send)}>{clears ? 'Save and move to Inbox' : 'Save scores'}</Button>
           </span>
         ) : (
-          <Button ref={pencil} variant="outline" className="h-9 max-[839px]:h-11" onClick={once(() => setDraft({}))}><Pencil />Edit scores</Button>
+          <Button ref={pencil} variant="outline" className="h-9 max-[839px]:h-11" disabled={busy} onClick={once(() => setDraft({}))}><Pencil />Edit scores</Button>
         )}
       </div>
       {held && (
         <p className="mt-2 text-muted-foreground">
-          Held at 2 because the post breaks one of your rules, so changing scores would not bring it back. Use Move to Inbox if the rule is wrong here.
+          Held at {eff.score != null && eff.score < 2 ? f1(eff.score) : 2} because the post breaks one of your rules, so changing scores would not bring it back. Use Move to Inbox if the rule is wrong here.
           {filtered.onRules && <> <Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={filtered.onRules}>See the rules</Button></>}
         </p>
       )}
@@ -398,11 +406,11 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
         </p>
       )}
       <ul aria-label="Score breakdown" className="my-2 grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto_auto_auto] gap-x-3 gap-y-1 @max-[400px]:gap-x-1">
-        {BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} mine={scores[k] ?? null} onSet={editing ? (n) => set(k, n) : undefined} busy={save.isPending} />)}
+        {BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} mine={scores[k] ?? null} onSet={editing ? (n) => set(k, n) : undefined} busy={busy} />)}
       </ul>
       {editing && (
         <p className="text-xs text-muted-foreground">
-          {copy.yours.hint}{BREAKDOWN_KEYS.some((k) => scores[k] != null) && <> <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={save.isPending} onClick={backToAi}>{copy.yours.back}</Button></>}
+          {copy.yours.hint}{BREAKDOWN_KEYS.some((k) => scores[k] != null) && <> <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={backToAi}>{copy.yours.back}</Button></>}
         </p>
       )}
       {save.isError && <p role="alert" className="mt-2 rounded-md bg-lo-soft px-3 py-2 text-[13px] text-lo">{copy.yours.saveError}</p>}
@@ -488,7 +496,7 @@ export const companySummary = ({ companyResearch: c }: JobDetail) => {
 };
 
 /** "I know the company" and "Not the company?": a name box that researches the typed company. The server's 400 shows under it. */
-export function KnowClient({ id, label, link = false, className }: { id: number; label: string; link?: boolean; className?: string }) {
+export function KnowClient({ id, label, link = false, hidden = false, className }: { id: number; label: string; link?: boolean; /** No button now; a box already open stays, with what was typed. */ hidden?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const errId = useId();
@@ -500,7 +508,7 @@ export function KnowClient({ id, label, link = false, className }: { id: number;
     if (!open && refocus.current) opener.current?.focus();
     refocus.current = false;
   }, [open]);
-  if (!open) return <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto max-w-full shrink p-0 text-left text-sm whitespace-normal underline' : 'h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
+  if (!open) return hidden ? null : <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto max-w-full shrink p-0 text-left text-sm whitespace-normal underline' : 'h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
   const close = () => { refocus.current = true; setOpen(false); setName(''); run.reset(); };
   const ready = !!name.trim() && !run.isPending;
   return (
@@ -607,7 +615,7 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
       {loading && d.progress && <div><Loading progress={d.progress} /><InsightsSkeleton /></div>}
       {/* Always this one element with the name box at this one place in it: a refetch that moves the client in or out of the box (a re-read,
           a new search) keeps what was typed and the focus. */}
-      <div data-testid={boxed ? 'chain' : undefined} className={cn('min-w-0 empty:hidden', (boxed || searched) && BOX)}>
+      <div data-testid={boxed ? 'chain' : undefined} className={cn('min-w-0 empty:hidden has-[>div:only-child:empty]:hidden', (boxed || searched) && BOX)}>
         {boxed && <ClientFacts d={d} client={boxed} />}
         {searched && (
           <>
@@ -616,9 +624,9 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
             <p className="mt-1 text-muted-foreground">Searched {shortDate(searched)}.</p>
           </>
         )}
-        {(searched || (!loading && named)) && (
-          <div className={cn('flex min-w-0 flex-wrap items-center gap-2', (boxed || searched) && 'mt-3')}>
-            <KnowClient id={d.id} label={searched ? 'I know the company' : 'Not the company?'} link={!boxed && !searched} />
+        {(c?.searchedAt || named) && (
+          <div className={cn('flex min-w-0 flex-wrap items-center gap-2', (boxed || searched) && 'mt-3', 'empty:hidden')}>
+            <KnowClient id={d.id} label={c?.searchedAt ? 'I know the company' : 'Not the company?'} link={!boxed && !searched} hidden={loading} />
             {searched && <Button size="sm" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={run.isPending} onClick={() => research()}>Search again</Button>}
           </div>
         )}
