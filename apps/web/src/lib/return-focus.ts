@@ -3,7 +3,8 @@ import { useRef } from 'react';
 /** Focus left on nothing: the body, or the panel itself, where Radix's focus trap puts it when the focused control goes away. */
 export const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest('[role="dialog"]'); };
 
-const panel = () => document.querySelector('[role="tabpanel"][data-state="active"]');
+// The search results stand in for the page (and come before it in the document), so they are the panel while they show.
+const panel = () => document.querySelector('[data-search-results], [role="tabpanel"][data-state="active"]');
 
 /** A card's place in a `[data-focus-group]` list (the Rejected section): its neighbours' job ids, next ones first, and the group. */
 type Near = { ids: string[]; group: Element };

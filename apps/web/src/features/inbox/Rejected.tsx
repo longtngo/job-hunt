@@ -13,7 +13,7 @@ import { CardScores, useCardDraft } from './CardScores';
 import { FoldButton, InboxSection, useFolded, firstNames } from './InboxSection';
 
 export interface RejectedProps {
-  /** Already limited to the jobs shown (the filter, archived jobs). */
+  /** As the API lists them; a card needs its job in `jobs`. */
   entries: RejectedEntry[];
   /** The copies the AI moved to Done, already limited like `entries`; missing on an older API. */
   duplicates?: DuplicateEntry[];
@@ -23,7 +23,7 @@ export interface RejectedProps {
   /** The user's auto-dismiss line now. */
   line: number;
   onOpen: (id: number) => void;
-  /** Where the Undo status lines go: the Inbox's, which outlives this section (a filter hides it with its last card). Without it, here. */
+  /** Where the Undo status lines go: the Inbox's. Without it, here. */
   say?: (text: string) => void;
   /** Shows a learned rule on the Profile (the card's rule link). */
   onRule?: (ruleId: number) => void;

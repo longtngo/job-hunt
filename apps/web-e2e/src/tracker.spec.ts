@@ -107,8 +107,10 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   // 360 px phone width: the open panel fills the screen and nothing scrolls sideways.
   await page.getByRole('button', { name: 'Close' }).click();
   await page.setViewportSize({ width: 360, height: 700 });
-  await page.getByRole('tab', { name: /^Inbox/ }).click();
-  expect((await page.getByLabel('Filter').boundingBox())!.width).toBeGreaterThan(300); // its own full-width row, not squeezed beside the buttons
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Inbox/ }).click();
+  await page.getByRole('button', { name: 'Find a job' }).click();
+  expect((await page.getByRole('searchbox', { name: 'Find a job' }).boundingBox())!.width).toBeGreaterThan(230); // the whole title bar, not squeezed beside the buttons
+  await page.getByRole('button', { name: 'Clear search' }).click();
   await page.getByRole('article').filter({ hasText: 'Acme' }).first().click({ position: { x: 8, y: 8 } }); // the card's corner: its middle now holds the note's link to the other Acme job
   const sheet = page.getByRole('dialog');
   await expect(sheet.getByRole('button', { name: 'Collapse all' })).toBeVisible();

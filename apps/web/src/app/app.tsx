@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { awayApplying, isSystemStatus, type JobSummary } from '@jh/shared';
+import { flushSync } from 'react-dom';
+import { localDay } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
 import { toast } from 'sonner';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
@@ -7,7 +8,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
 import { useAiAuth, useApply, useApplyEnabled, useApplyRun, useRunShown, useBrowser, useFinishSetup, useFollowJobs, useHealth, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
-import { AiPausedBanner, BrowserBanner, NoMatchBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
+import { AiPausedBanner, BrowserBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
 import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
 import { AddJobsDialog } from '@/features/add-jobs/AddJobsDialog';
@@ -28,6 +29,12 @@ import { ActivityPage } from '@/features/activity/ActivityPage';
 import { DEFAULT_FILTERS } from '@/features/activity/logic';
 import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
+import { BottomNav, PAGE_NAMES } from '@/features/shell/BottomNav';
+import { matchCount, SearchResults } from '@/features/shell/SearchResults';
+import { inFollowUp, placeOf as jobPlace, type PlaceContext } from '@/lib/lists';
+import { useCompact } from '@/lib/use-compact';
+
+const ABOVE_NAV = { bottom: 'calc(4rem + env(safe-area-inset-bottom))' };
 
 export function App() {
   // Desktop app (the health answer has a `shell` key): the setup page, and the sign-in and browser banners. Off it none of this shows.
@@ -47,7 +54,13 @@ export function App() {
   const [linked] = useState(() => parsePlace(window.location.search));
   const [tab, setTab] = useState<Tab>(linked.tab);
   const [selectedId, setSelectedId] = useState<number | null>(linked.job);
+  // The search text, and (phone layout) whether its box was opened. Neither is in the URL.
   const [filter, setFilter] = useState('');
+  const [finding, setFinding] = useState(false);
+  const closeSearch = () => { setFilter(''); setFinding(false); };
+  // The user going to a page: its content shows, so the search closes.
+  const go = (t: Tab) => { closeSearch(); setTab(t); };
+  const compact = useCompact();
   // Held here so the filters survive switching tabs and go on reload.
   const [activity, setActivity] = useState(DEFAULT_FILTERS);
   const [adding, setAdding] = useState(false);
@@ -93,7 +106,7 @@ export function App() {
   useEffect(() => {
     if (savedId == null) return;
     // ponytail: a frame cap, not a timer; the row needs a frame or two once the list holds it (it is refetched before the save
-    // reports), so 60 frames only runs out when a filter hides the row, and a row shown later must not take focus.
+    // reports), so 60 frames only runs out when the list leaves the row out, and a row shown later must not take focus.
     let frame = 0, left = 60;
     const look = () => {
       const row = document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${savedId}"]`);
@@ -143,6 +156,8 @@ export function App() {
   // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
   // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
   const applyPlace = (p: Place) => {
+    // Back to another page shows that page; Back closing a job opened from the results leaves them up.
+    if (p.tab !== tab) closeSearch();
     setTab(p.tab); setSettingsTab(p.section ?? 'profile'); setSelectedId(p.job); setPopped((n) => n + 1);
     const inPanel = state.tabs.find((t): t is Extract<PanelTab, { kind: 'apply' }> => t.kind === 'apply' && t.runId === p.run);
     if (p.chat !== null) { setLinkRun(null); dispatch({ type: 'openChat', jobId: p.chat }); }
@@ -205,13 +220,16 @@ export function App() {
   }, [toLearning]);
 
   const live = (data?.jobs ?? []).filter((j) => !j.archived);
-  const q = filter.trim().toLowerCase();
-  const shown = q ? live.filter((j) => matches(j, q)) : live;
-  // A job the agent holds (queued through confirm, not stopped) has left the Inbox for the Applying tab.
-  const isInbox = (j: JobSummary) => isSystemStatus(j.status) && !awayApplying(j);
-  const inboxCount = live.filter(isInbox).length;
-  const inboxNew = live.filter((j) => isInbox(j) && j.isNew).length;
-  const toProfile = () => setTab('profile');
+  const q = filter.trim();
+  const hits = q ? live.filter((j) => matches(j, q.toLowerCase())) : [];
+  const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates };
+  // The Inbox counts what waits on the user: To decide plus Follow up, a job in both counted once.
+  const toDecide = live.filter((j) => jobPlace(j, placeCtx) === 'decide');
+  const inboxCount = new Set([...toDecide, ...live.filter((j) => inFollowUp(j, placeCtx.today))]).size;
+  const inboxNew = toDecide.filter((j) => j.isNew).length;
+  // The box (on a phone, maybe its icon) takes the focus the results had.
+  const clearFromResults = () => { flushSync(() => setFilter('')); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
+  const toProfile = () => go('profile');
   // Below 900 px the panel replaces the app, so a link that navigates it floats the panel to show the destination.
   const floatBelow900 = () => {
     if (!window.matchMedia('(max-width: 900px)').matches) return;
@@ -221,9 +239,13 @@ export function App() {
     // A chat tab left visible by the float would keep the panel open over the page just chosen: hide it too (the dock reopens it).
     userDispatch({ type: 'hide' });
   };
-  const openAiTools = () => { setTab('profile'); setSettingsTab('ai-tools'); floatBelow900(); };
-  const applyProps = { onOpenJob: setSelectedId, onSettings: () => { setTab('profile'); setSettingsTab('apply'); floatBelow900(); }, onProfile: () => { setTab('profile'); setSettingsTab('profile'); floatBelow900(); }, onApplying: () => { setTab('applying'); floatBelow900(); } };
+  const openAiTools = () => { go('profile'); setSettingsTab('ai-tools'); floatBelow900(); };
+  const applyProps = { onOpenJob: setSelectedId, onSettings: () => { go('profile'); setSettingsTab('apply'); floatBelow900(); }, onProfile: () => { go('profile'); setSettingsTab('profile'); floatBelow900(); }, onApplying: () => { go('applying'); floatBelow900(); } };
 
+  const applyingCount = !apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms;
+  const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
+  // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
+  const named = (t: Tab) => (compact ? { 'aria-labelledby': undefined, 'aria-label': PAGE_NAMES[t] } : {});
   let body: React.ReactNode;
   if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;
   else if (!data) body = <LoadingScreen />;
@@ -234,18 +256,25 @@ export function App() {
       {browser && !browser.installed && <BrowserBanner b={browser} />}
       {data.aiPaused && !(signedOut && data.aiPaused.kind === 'ai_auth') && <AiPausedBanner paused={data.aiPaused} />}
       {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
+      {/* The results stand in for the page, which stays mounted but hidden: clearing returns to it as it was left (a half-filled form included). */}
+      {q && (
+        <div data-search-results className="min-h-0 flex-1 overflow-auto" onKeyDown={(e) => { if (e.key === 'Escape') clearFromResults(); }}>
+          <SearchResults jobs={hits} query={q} ctx={placeCtx} onOpen={setSelectedId} onClear={clearFromResults} />
+        </div>
+      )}
+      <div hidden={!!q} className={q ? undefined : 'contents'}>
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
-          {(tab === 'board' || tab === 'profile') && !shown.length && <NoMatchBanner filter={filter.trim()} onClear={() => setFilter('')} />}
-          <TabsContent value="inbox" className="min-h-0 overflow-auto"><Inbox jobs={shown} rejected={data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} duplicates={(data.duplicates ?? []).filter((e) => shown.some((j) => j.id === e.jobId))} dup={profile?.dupAuto} line={data.line} filter={filter.trim()} onClearFilter={() => setFilter('')} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} onRule={(id) => { setTab('profile'); setSettingsTab('profile'); setToLearning(`#rule-${id}`); }} /></TabsContent>
-          <TabsContent value="board" className="min-h-0 overflow-auto"><Board jobs={shown} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
+          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} rejected={data.rejected.filter((e) => live.some((j) => j.id === e.jobId))} duplicates={(data.duplicates ?? []).filter((e) => live.some((j) => j.id === e.jobId))} dup={profile?.dupAuto} line={data.line} selectedId={selectedId} onOpen={setSelectedId} onAdd={() => setAdding(true)} onBoard={() => setTab('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} onRule={(id) => { setTab('profile'); setSettingsTab('profile'); setToLearning(`#rule-${id}`); }} /></TabsContent>
+          <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board jobs={live} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
-      <TabsContent value="searches" className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
+      <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={setSelectedId} /></TabsContent>
       {/* The Applying tab keeps its own page (finished runs, its empty state) with no live jobs left, as Profile does. */}
-      <TabsContent value="applying" className="min-h-0 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={setSelectedId} onInbox={() => setTab('inbox')} /></TabsContent>
-      <TabsContent value="activity" className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={setSelectedId} onAdd={() => setAdding(true)} /></TabsContent>
-      <TabsContent value="profile" className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
+      <TabsContent value="applying" {...named('applying')} className="min-h-0 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={setSelectedId} onInbox={() => setTab('inbox')} /></TabsContent>
+      <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={setSelectedId} onAdd={() => setAdding(true)} /></TabsContent>
+      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={setSettingsTab} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
+      </div>
     </>
   );
 
@@ -253,23 +282,27 @@ export function App() {
   return (
     <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
       {settingUp ? <LoadingScreen /> : firstRun ? <FirstRun onDone={() => { finishSetup(); setWelcome(true); }} /> : (
-      <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="h-screen gap-0">
+      <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
         {/* As v3: the side panel sits beside the app (which it replaces below 900 px, so See the Applying tab floats it there), the
             expanded run screen replaces it. */}
         <div className="flex min-h-0 flex-1">
           <div className={cn('flex min-w-0 flex-1 flex-col', expanded ? 'hidden' : shownSide && 'max-[900px]:hidden')}>
-            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={!apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms} needsYou={applyOn ? apply?.needsYou ?? 0 : confirms} filter={filter} onFilter={setFilter} onProfile={() => { setTab('profile'); setSettingsTab('profile'); }} onIntegrations={() => { setTab('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} filterShown={tab !== 'searches' && tab !== 'activity'} />
+            <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => { go('profile'); setSettingsTab('profile'); }} onIntegrations={() => { go('profile'); setSettingsTab('integrations'); }} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
+            {/* Always mounted: a live region is only announced once it is on the page. */}
+            <p role="status" className="sr-only">{q && data ? `${matchCount(hits.length)} found` : ''}</p>
             {body}
+            {compact && <BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} />}
           </div>
           {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && runShown(t.runId) && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && userDispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => userDispatch({ type: 'close', index: i })} />)}
           <SidePanel panel={{ ...panel, dispatch: userDispatch }} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} onClose={() => userDispatch({ type: 'close', index: state.tabs.findIndex((t) => t.kind === 'chat' && t.jobId === jobId) })} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { setSelectedId(id); setAdding(false); }}
-            onAdded={(id) => { setAdding(false); setTab('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
+            onAdded={(id) => { setAdding(false); go('inbox'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); setTab('inbox'); }} onLearned={() => { setSelectedId(null); setTab('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} />
-        <Toaster />
+        <DetailSheet id={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onOpenRun={openRun} onChat={openChat} onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} />
+        {/* The phone layout's bottom bar stays clear of messages (`mobileOffset` is sonner's own narrow-screen one). */}
+        <Toaster {...(compact && { offset: ABOVE_NAV, mobileOffset: ABOVE_NAV })} />
       </Tabs>
       )}
     </ThemeProvider>

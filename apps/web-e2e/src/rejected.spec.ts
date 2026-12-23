@@ -109,23 +109,6 @@ for (const width of [1280, 360]) {
       expect(Math.abs((await heading.boundingBox())!.y - top)).toBeLessThan(1);
     });
 
-    test('under a filter that only a rejected job matches, its section starts at the top of the column, with no gap above', async ({ page }) => {
-      await serve(page);
-      await page.goto('/');
-      // From the rail: its top beside the column (1280), its bottom above it (360).
-      const fromRail = (sel: string) => page.locator(sel).evaluate((el, wide) => {
-        const rail = document.querySelector('nav[aria-label="Inbox sections"]')!.getBoundingClientRect();
-        return el.getBoundingClientRect().top - (wide ? rail.top : rail.bottom);
-      }, width >= 1024);
-      const first = await fromRail('#inbox-todecide >> xpath=..'); // To decide's header row, the column's first block with no filter
-      // Below To decide the section keeps its 24 px gap.
-      expect(await page.locator('section[aria-labelledby="inbox-rejected"]').evaluate((el) => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom)).toBe(24);
-      await page.getByLabel('Filter').fill('Co101');
-      await expect(page.locator('section[aria-labelledby="inbox-rejected"] article')).toHaveCount(1);
-      await expect(page.locator('#inbox-todecide')).toHaveCount(0);
-      expect(await fromRail('section[aria-labelledby="inbox-rejected"]')).toBe(first);
-    });
-
     test('OK removes the card and focus lands on the next card\'s OK', async ({ page }) => {
       const { oks } = await serve(page);
       await page.goto('/');
@@ -211,12 +194,12 @@ for (const what of ['a card\'s OK', 'OK all'] as const) {
   });
 }
 
-// The user's own moves after an Undo are never undone: focus was in Filter before the toast, so sonner hands it back there, the card
-// then takes it, and the user clicks Filter again. Measured, sonner's hand-back had already landed before the guard armed in 35 of 36
+// The user's own moves after an Undo are never undone: focus was in the search box before the toast, so sonner hands it back there, the card
+// then takes it, and the user clicks the search box again. Measured, sonner's hand-back had already landed before the guard armed in 35 of 36
 // runs, so the guard is usually not armed here; its stand-down at the user's move is pinned by apps/web/src/lib/return-focus.spec.ts,
-// "after a press, a move to Filter is the user's and is left alone".
+// "after a press, a move to the box is the user's and is left alone".
 for (const rate of [1, 8]) {
-  test(`after an Undo focuses the card, a click back into Filter stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
+  test(`after an Undo focuses the card, a click back into the search box stays there${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
     test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
     await serve(page);
     await page.goto('/');
@@ -226,9 +209,8 @@ for (const rate of [1, 8]) {
     }
     await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
     await expect(card(page, 101)).toHaveCount(0, slow(rate));
-    const filter = page.getByLabel('Filter');
+    const filter = page.getByLabel('Find a job');
     await filter.click();
-    await filter.fill('Co10');
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(card(page, 101)).toBeFocused(slow(rate));
     await filter.click();
@@ -236,17 +218,17 @@ for (const rate of [1, 8]) {
     await page.waitForTimeout(100);
     await expect(filter).toBeFocused();
     await page.keyboard.type('1');
-    await expect(filter).toHaveValue('Co101');
+    await expect(filter).toHaveValue('1');
   });
 }
 
-// Typing in Filter, where sonner handed focus back while the Undo was still on its way, is the user's: the card does not take focus mid-word.
-test('typing in Filter while an Undo is on its way keeps focus and every letter in Filter', async ({ page }) => {
+// Typing in the search box, where sonner handed focus back while the Undo was still on its way, is the user's: the card does not take focus mid-word.
+test('typing in the search box while an Undo is on its way keeps focus and every letter in it', async ({ page }) => {
   await serve(page, ids, { undoMs: 1500 });
   await page.goto('/');
   await card(page, 101).getByRole('button', { name: 'OK', exact: true }).click();
   await expect(card(page, 101)).toHaveCount(0);
-  const filter = page.getByLabel('Filter');
+  const filter = page.getByLabel('Find a job');
   await filter.click();
   const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs/rejected/ok/undo');
   await page.getByRole('button', { name: 'Undo' }).click();
@@ -323,7 +305,7 @@ test('at 360px every button on the Inbox page is a 40 px touch target', async ({
   expect(misses).toEqual([]); // every corner hits the button or a descendant; the label rides along in a failure
 });
 
-test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) => {
+test('at 360px the banners\' buttons are 44 px touch targets', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -333,8 +315,12 @@ test('at 360px the banners\' buttons are 40 px touch targets', async ({ page }) 
       : route.fulfill({ json: {} });
   });
   await page.goto('/');
-  await page.getByLabel('Filter').fill('nothing matches this');
-  for (const name of ['Resume', 'Set up profile', 'Clear filter']) expect((await page.getByRole('button', { name }).boundingBox())!.height, name).toBeGreaterThanOrEqual(40);
+  await page.getByRole('button', { name: 'Find a job' }).click();
+  await page.getByRole('searchbox', { name: 'Find a job' }).fill('nothing matches this');
+  // The no-match screen's own button, not the box's cross of the same name.
+  for (const b of [page.getByRole('button', { name: 'Resume' }), page.getByRole('button', { name: 'Set up profile' }), page.locator('[data-search-results]').getByRole('button', { name: 'Clear search' })]) {
+    expect((await b.boundingBox())!.height, await b.innerText()).toBeGreaterThanOrEqual(44);
+  }
 });
 
 test('at 360px the card editor fits, and location 9 with skills 8 offers Save and move to To decide', async ({ page }) => {

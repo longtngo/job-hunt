@@ -13,7 +13,8 @@ async function crash(page: Page) {
     return route.fulfill({ json: {} });
   });
   await page.goto('/');
-  await page.getByRole('tab', { name: /^Searches/ }).click();
+  // A tab on a desktop, a button of the bottom bar on a phone.
+  await page.getByRole('tab', { name: /^Searches/ }).or(page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Searches/ })).click();
   await page.getByRole('alert').waitFor();
 }
 

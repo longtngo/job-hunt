@@ -223,7 +223,7 @@ test.describe('focus returns', () => {
     await page.setViewportSize({ width: 360, height: 700 });
     await serve(page, [job(1, 'Acme', { status: 'applied' })]);
     await page.goto('/');
-    await page.getByRole('tab', { name: 'Board' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Board' }).click();
     const chip = page.getByRole('button', { name: /^Applied/ });
     await chip.click();
     await page.getByRole('article').filter({ hasText: 'Acme' }).focus();

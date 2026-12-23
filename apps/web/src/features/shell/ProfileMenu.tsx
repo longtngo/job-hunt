@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useCompact } from '@/lib/use-compact';
 import { initialOf } from './initial';
 
 const THEMES = [['light', 'Light', Sun], ['dark', 'Dark', Moon], ['system', 'System', Monitor]] as const;
@@ -22,6 +23,8 @@ const step = (e: React.KeyboardEvent<HTMLDivElement>) => {
 
 export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name: string | null; current: boolean; onProfile: () => void; onIntegrations?: () => void }) {
   const { theme, setTheme } = useTheme();
+  const compact = useCompact();
+  const tall = compact ? 'min-h-11' : 'min-h-9';
   const letter = initialOf(name);
   return (
     <DropdownMenu>
@@ -29,7 +32,7 @@ export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name
         <Button
           // A named trigger takes the default (pine) variant: ghost's open-state background would turn the initial grey while the menu shows.
           variant={letter ? 'default' : 'ghost'} size="icon" aria-label={letter ? `Profile menu, ${name}` : 'Profile menu'} aria-current={current ? 'page' : undefined}
-          className={cn('rounded-full border font-semibold', !letter && 'bg-secondary', current ? 'ring-2' : 'data-[state=open]:ring-2', 'ring-ring ring-offset-2 ring-offset-card')}
+          className={cn('flex-none rounded-full border font-semibold', compact ? 'size-11' : 'size-9', !letter && 'bg-secondary', current ? 'ring-2' : 'data-[state=open]:ring-2', 'ring-ring ring-offset-2 ring-offset-card')}
         >
           {letter ?? <UserRound />}
         </Button>
@@ -44,13 +47,13 @@ export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name
             <DropdownMenuSeparator />
           </>
         )}
-        <DropdownMenuItem onSelect={onProfile}><Settings />Profile &amp; settings</DropdownMenuItem>
-        {onIntegrations && <DropdownMenuItem onSelect={onIntegrations}><Plug />Integrations</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={onProfile} className={tall}><Settings />Profile &amp; settings</DropdownMenuItem>
+        {onIntegrations && <DropdownMenuItem onSelect={onIntegrations} className={tall}><Plug />Integrations</DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={setTheme} aria-label="Theme" onKeyDown={step} className="flex gap-0.5 rounded-lg bg-muted p-0.5">
           {THEMES.map(([value, label, Icon]) => (
-            <DropdownMenuRadioItem key={value} value={value} onSelect={(e) => e.preventDefault()} className="flex-1 justify-center data-[state=checked]:bg-card data-[state=checked]:font-semibold data-[state=checked]:shadow-sm">
+            <DropdownMenuRadioItem key={value} value={value} onSelect={(e) => e.preventDefault()} className={cn(tall, 'flex-1 justify-center data-[state=checked]:bg-card data-[state=checked]:font-semibold data-[state=checked]:shadow-sm')}>
               <Icon />{label}
             </DropdownMenuRadioItem>
           ))}

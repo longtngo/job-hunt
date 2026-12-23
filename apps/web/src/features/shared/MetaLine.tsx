@@ -30,6 +30,8 @@ export function WokeBadge({ id }: { id: number }) {
 }
 /** The mark for jobs whose detail has not been opened yet: "New" on a card. */
 export const NewChip = () => <Badge className="flex-none bg-primary text-[10.5px] font-bold text-primary-foreground">New</Badge>;
+/** The Inbox's count of new jobs, beside it in the top bar and the bottom bar. */
+export const NewCount = ({ n, className }: { n: number; className?: string }) => <Badge className={cn('bg-new-soft text-xs font-semibold whitespace-nowrap text-new', className)}>{n} new</Badge>;
 const nextText = (n: NonNullable<JobSummary['nextRound']>) =>
   `Next: ${n.kind}${n.scheduledAt ? `, ${shortDate(n.scheduledAt)}` : ''}`;
 

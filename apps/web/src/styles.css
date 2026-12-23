@@ -10,6 +10,8 @@
   --font-sans: 'Geist Variable', sans-serif;
   --color-pine: var(--pine);
   --color-hi: var(--hi);
+  --color-new: var(--new);
+  --color-new-soft: var(--new-soft);
   --color-mid: var(--mid);
   --color-lo: var(--lo);
   --color-hi-soft: var(--hi-soft);
@@ -87,6 +89,8 @@
   --mid: #8f5e0f;
   --lo: #ab4137;
   --hi-soft: #e2f1e7;
+  --new: #2f6fb0;
+  --new-soft: #eef4fc;
   --mid-soft: #f7ebd6;
   --onsite: #6b3fa0;
   --onsite-soft: #efe6f8;
@@ -120,6 +124,8 @@
   --mid: #e0a64b;
   --lo: #e07c70;
   --hi-soft: #1c3326;
+  --new: #6ea8e0;
+  --new-soft: #17273a;
   --mid-soft: #3a2e17;
   --onsite: #c3a6f2;
   --onsite-soft: #2e2347;

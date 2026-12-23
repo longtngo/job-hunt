@@ -1,29 +1,39 @@
 import { copy, type ErrorKind } from '@jh/shared';
+import { TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useInstallBrowser, useResumeAi, type BrowserState } from '@/api/hooks';
 import { Bar, Check, NOTE_TONE, SignInBody, useSignIn } from '@/features/firstrun/FirstRun';
 import { afterGone, focusFallback, focusLost, watchMoved } from '@/lib/return-focus';
+import { useCompact } from '@/lib/use-compact';
+import { cn } from '@/lib/utils';
 
 const TONE = { ...NOTE_TONE, good: 'bg-hi-soft' };
-const Banner = ({ tone = 'warn', children }: { tone?: keyof typeof TONE; children: React.ReactNode }) => (
-  // On phones its button is a 40 px touch target.
-  <div role="status" className={`mx-4 mt-3 flex flex-wrap items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-sm max-sm:[&_button]:min-h-10 ${TONE[tone]}`}>{children}</div>
-);
+/** One strip under the bar per notice: amber where something failed or needs an answer. Its button stands at the end of the line. */
+const Banner = ({ tone = 'warn', children }: { tone?: keyof typeof TONE; children: React.ReactNode }) => {
+  const compact = useCompact();
+  return (
+    <div role="status" className={cn('flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm', compact ? '[&_button]:min-h-11' : '[&_button]:min-h-9', TONE[tone])}>
+      {tone === 'warn' && <TriangleAlert className="size-4 flex-none text-mid" aria-hidden />}
+      {children}
+    </div>
+  );
+};
+const Text = ({ children }: { children: React.ReactNode }) => <span className="min-w-0 flex-1">{children}</span>;
 
 export function AiPausedBanner({ paused }: { paused: { kind: ErrorKind; message: string } }) {
   const resume = useResumeAi();
   const press = () => {
     const moved = watchMoved();
-    // The banner leaves once the status is refetched. Focus goes to the page's resting place; the Board at 1280 has none, so the tab.
+    // The banner leaves once the status is refetched. Focus goes to the page's resting place; the Board at 1280 has none, so the tab (the bottom bar's button in the phone layout).
     // mutateAsync: the banner may unmount before a per-call onSuccess would run. Errors toast from the MutationCache.
     resume.mutateAsync(undefined).then(() => afterGone(() => !document.querySelector('[data-resume]'), () => {
       focusFallback();
-      if (focusLost(null)) document.querySelector<HTMLElement>('[role="tab"][data-state="active"]')?.focus();
+      if (focusLost(null)) document.querySelector<HTMLElement>('[role="tab"][data-state="active"], nav [aria-current="page"]')?.focus();
     }, moved), () => undefined);
   };
   return (
-    <Banner tone="bad">
-      {copy.errorMessage(paused.kind, { message: paused.message })}
+    <Banner>
+      <Text>{copy.errorMessage(paused.kind, { message: paused.message })}</Text>
       <Button size="sm" data-resume onClick={press} disabled={resume.isPending}>Resume</Button>
     </Banner>
   );
@@ -31,21 +41,12 @@ export function AiPausedBanner({ paused }: { paused: { kind: ErrorKind; message:
 
 export const NoProfileBanner = ({ onProfile }: { onProfile: () => void }) => (
   <Banner>
-    {copy.fitNeedsProfile}
+    <Text>{copy.fitNeedsProfile}</Text>
     <Button size="sm" onClick={onProfile}>Set up profile</Button>
   </Banner>
 );
 
-export const NoMatchBanner = ({ filter, onClear }: { filter: string; onClear: () => void }) => (
-  <Banner tone="neutral">
-    No jobs match "{filter}".
-    <Button size="sm" variant="outline" onClick={onClear}>Clear filter</Button>
-  </Banner>
-);
-
-// Desktop app only, after setup. The text takes the line; a button sits beside it.
-const Text = ({ children }: { children: React.ReactNode }) => <span className="min-w-0 flex-[1_1_16rem]">{children}</span>;
-
+// Desktop app only, after setup.
 export function SignedOutBanner() {
   const s = useSignIn();
   return (

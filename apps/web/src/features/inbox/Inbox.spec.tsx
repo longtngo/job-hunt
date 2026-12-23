@@ -860,7 +860,7 @@ describe('rail and sections', () => {
     expect(hs).toEqual(['inbox-upnext', 'inbox-todecide', 'inbox-rejected']);
   });
 
-  it('with no filter: 0 rejected reads the 0 copy, its rail item enabled; n rejected reads the header and the hint', () => {
+  it('0 rejected reads the 0 copy, its rail item enabled; n rejected reads the header and the hint', () => {
     const r = view([job(1)], { line: 6 });
     expect(screen.getByText(copy.rejected.lowEmpty(6))).toBeTruthy();
     expect(screen.getByText(copy.rejected.dupEmpty(85))).toBeTruthy();
@@ -872,47 +872,13 @@ describe('rail and sections', () => {
     expect(screen.queryByText(copy.rejected.lowEmpty(5))).toBeNull();
   });
 
-  it('with no filter and nothing to decide: "Inbox clear" stands for To decide, and its rail item goes to it', () => {
+  it('with nothing to decide: "Inbox clear" stands for To decide, and its rail item goes to it', () => {
     view([job(5, { status: 'done' })], { rejected: [entry(5)] });
     expect(items()[1]).toEqual(['To decide', '0', null]);
     expect(heading('To decide')).toBeNull();
     fireEvent.click(item('To decide'));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Inbox clear' }));
     expect(heading(copy.rejected.title)).toBeTruthy();
-  });
-
-  it('under a filter matching only a rejected job: To decide is absent and its rail item disabled; Rejected shows', () => {
-    view([job(5, { status: 'done' })], { rejected: [entry(5)], filter: 'co5' });
-    expect(heading('To decide')).toBeNull();
-    expect(screen.queryByText('Inbox clear')).toBeNull();
-    expect(screen.queryByText(/No jobs match/)).toBeNull();
-    expect(heading(copy.rejected.title)).toBeTruthy();
-    expect(items()).toEqual([['Up next', '0', 'true'], ['To decide', '0', 'true'], [copy.rejected.title, '1', null]]);
-    expect(raised()).toEqual([copy.rejected.title]);
-    fireEvent.click(item('To decide'));
-    expect(scroll).not.toHaveBeenCalled();
-  });
-
-  it('under a filter matching only a job to decide: Rejected is absent (no 0 copy) and its rail item disabled', () => {
-    view([job(1)], { filter: 'co1' });
-    expect(heading('To decide')).toBeTruthy();
-    expect(heading(copy.rejected.title)).toBeNull();
-    expect(screen.queryByText(copy.rejected.lowEmpty(5))).toBeNull();
-    expect(items()[2]).toEqual([copy.rejected.title, '0', 'true']);
-  });
-
-  it('under a filter matching only an Up next job: Up next shows alone, To decide and Rejected disabled', () => {
-    view([job(4, { status: 'applied', followUpOn: localDay() })], { filter: 'co4' });
-    expect(screen.getByRole('region', { name: 'Up next' })).toBeTruthy();
-    expect(screen.queryByText(/No jobs match/)).toBeNull();
-    expect(items().map((i) => i[2])).toEqual([null, 'true', 'true']);
-  });
-
-  it('a filter matching nothing shows "No jobs match" alone: no rail, no section', () => {
-    view([job(7, { status: 'applied' })], { filter: 'zzz' });
-    expect(screen.getByText(/No jobs match "zzz"/)).toBeTruthy();
-    expect(screen.queryByRole('navigation')).toBeNull();
-    expect(screen.queryAllByRole('heading')).toEqual([]);
   });
 
   it('Rail on its own: a disabled item neither scrolls nor moves focus, even when its heading is on the page', () => {
@@ -1586,15 +1552,15 @@ describe('focus after a row action removes its row', () => {
   });
   afterEach(() => { act(() => { toast.dismiss(); }); }); // a toast left up would answer the next test's query
   const rows = (...ids: number[]) => ids.map((id) => job(id, { score: 10 - id }));
-  const Live = ({ only, filter }: { only?: number[]; filter?: string }) => {
+  const Live = ({ only }: { only?: number[] }) => {
     const q = useJobs();
-    return q.data ? <Inbox jobs={q.data.jobs.filter((j) => !only || only.includes(j.id))} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} filter={filter} /> : null;
+    return q.data ? <Inbox jobs={q.data.jobs.filter((j) => !only || only.includes(j.id))} rejected={[]} line={5} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} /> : null;
   };
-  const mount = async (jobs: JobSummary[], o: { only?: number[]; filter?: string; around?: React.ReactNode; confirmed?: boolean } = {}) => {
+  const mount = async (jobs: JobSummary[], o: { only?: number[]; around?: React.ReactNode; confirmed?: boolean } = {}) => {
     store = jobs;
     const qc = testQueryClient();
     if (o.confirmed !== false) qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
-    render(<QueryClientProvider client={qc}>{o.around}<div role="tabpanel" data-state="active"><Live only={o.only} filter={o.filter} /></div><Toaster /></QueryClientProvider>);
+    render(<QueryClientProvider client={qc}>{o.around}<div role="tabpanel" data-state="active"><Live only={o.only} /></div><Toaster /></QueryClientProvider>);
     await waitFor(() => expect(document.querySelector('h2[data-focus-home]')).toBeTruthy());
   };
   const art = (id: number) => document.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)!;
@@ -1813,26 +1779,15 @@ describe('focus after a row action removes its row', () => {
     });
   });
 
-  describe('under a filter, the last matching row leaving', () => {
-    const filterInput = <input aria-label="Filter" />;
-    it('goes to Up next', async () => {
-      await mount([...rows(1), job(4, { status: 'applied', followUpOn: localDay() })], { filter: 'f', around: filterInput });
-      press(1, 'I applied');
-      await focused(() => screen.getByRole('heading', { name: /^Up next/ }));
-    });
-
-    it('else the Filter input', async () => {
-      await mount(rows(1), { filter: 'f', around: filterInput });
-      press(1, 'I applied');
-      await focused(() => screen.getByLabelText('Filter'));
-    });
-
-    it('else the side panel\'s selected tab (never a main-page tab)', async () => {
-      const around = <><div role="tablist"><button role="tab" aria-selected="true">Inbox</button></div><aside><div role="tablist"><button role="tab" aria-selected="false">Run</button><button role="tab" aria-selected="true">Chat</button></div></aside></>;
-      await mount(rows(1), { filter: 'f', around });
+  it('with the page hidden behind the side panel, the last row leaving hands focus to the panel\'s selected tab (never a main-page tab)', async () => {
+    const around = <><div role="tablist"><button role="tab" aria-selected="true">Inbox</button></div><aside><div role="tablist"><button role="tab" aria-selected="false">Run</button><button role="tab" aria-selected="true">Chat</button></div></aside></>;
+    const shown = Element.prototype.checkVisibility;
+    Element.prototype.checkVisibility = function () { return !this.closest('[role="tabpanel"]'); };
+    try {
+      await mount(rows(1), { around });
       press(1, 'I applied');
       await focused(() => screen.getByRole('tab', { name: 'Chat' }));
-    });
+    } finally { Element.prototype.checkVisibility = shown; }
   });
 });
 
@@ -1893,11 +1848,6 @@ describe('Snoozed section', () => {
     expect(screen.queryByText('Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeNull(); // folded
     open();
     expect(screen.getByText('Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then Apply for me, the re-score sweep and auto-dismiss skip them.')).toBeTruthy();
-  });
-
-  it('is found under a filter that only a snoozed job matches (no "nothing matches" page)', () => {
-    view([snoozedJob(1)], { filter: 'Co1' });
-    expect(screen.getByRole('heading', { name: 'Snoozed' })).toBeTruthy();
   });
 
   it('lists the soonest wake first, a job with no wake time last (and says so), whatever order the list came in', () => {

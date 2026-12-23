@@ -36,7 +36,7 @@ for (const width of [1280, 360]) {
       await page.setViewportSize({ width, height: 800 });
       const posts = await serve(page);
       await page.goto('/');
-      if (from === 'Board') await page.getByRole('tab', { name: /^Board/ }).click();
+      if (from === 'Board') await page.getByRole(width < 840 ? 'button' : 'tab', { name: /^Board/ }).click();
       await page.getByRole('button', { name: 'Add jobs' }).first().click();
       await page.getByRole('tab', { name: 'Enter by hand' }).click();
       await page.getByLabel('Company').fill(COMPANY);

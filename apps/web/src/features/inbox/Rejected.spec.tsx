@@ -13,7 +13,6 @@ import { RejectedSection } from './Rejected';
 import { Folds } from './InboxSection';
 import { readFold, saveFold } from '@/lib/folds';
 import { Tabs } from '@/components/ui/tabs';
-import { TopBar } from '@/features/shell/TopBar';
 
 const noop = () => undefined;
 // Local noon, so no timezone moves the day.
@@ -553,96 +552,6 @@ describe("a toast's Undo and OK all exclude each other", () => {
     release();
     await waitFor(() => expect(calls).toHaveLength(3));
     expect(calls[2]).toEqual({ url: '/api/jobs/rejected/ok/undo', body: { items: [{ jobId: 1, eventId: 10 }, { jobId: 2, eventId: 20 }] } });
-  });
-});
-
-describe('under a filter, the last matching rejected job leaving hides the section', () => {
-  // As app.tsx: the filter narrows the jobs, and rejected to the jobs shown; the filter input is on the page.
-  const Filtered = ({ filter }: { filter: string }) => {
-    const q = useJobs();
-    if (!q.data) return null;
-    const shown = q.data.jobs.filter((j) => (j.company ?? '').toLowerCase().includes(filter));
-    return <Inbox jobs={shown} rejected={q.data.rejected.filter((e) => shown.some((j) => j.id === e.jobId))} line={q.data.line} filter={filter} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} />;
-  };
-  const filtered = async (jobs: JobSummary[]) => {
-    data = { jobs, rejected: [entry(1)], noProfile: false, line: 5 };
-    render(<QueryClientProvider client={testQueryClient()}><Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} applying={0} needsYou={0} filter="co1" onFilter={noop} onProfile={noop} /></Tabs><div role="tabpanel" data-state="active"><Filtered filter="co1" /></div><Toaster /></QueryClientProvider>);
-    await screen.findByRole('heading', { name: copy.rejected.title });
-  };
-  const leave = async (name: string) => {
-    const b = btn('Co1', name);
-    b.focus();
-    fireEvent.click(b);
-    await waitFor(() => expect(screen.queryByRole('heading', { name: copy.rejected.title })).toBeNull());
-  };
-
-  it('focus goes to To decide\'s heading (before Up next\'s)', async () => {
-    await filtered([done(1), job(10), job(2), job(11, { status: 'applied', followUpOn: '2026-01-01' })]);
-    await leave(copy.rejected.ok);
-    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-todecide')));
-  });
-
-  it('without checkVisibility (Safari before 17.4) it still renders and focuses To decide\'s heading', async () => {
-    const saved = Element.prototype.checkVisibility;
-    delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility;
-    try {
-      await filtered([done(1), job(10), job(2)]);
-      await leave(copy.rejected.ok);
-      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-todecide')));
-    } finally { Element.prototype.checkVisibility = saved; }
-  });
-
-  it('else Up next\'s heading', async () => {
-    await filtered([done(1), job(11, { status: 'applied', followUpOn: '2026-01-01' })]);
-    await leave(copy.rejected.ok);
-    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-upnext')));
-  });
-
-  it('Not right: the job itself is now in To decide, and focus goes to its heading', async () => {
-    await filtered([done(1), job(11, { status: 'applied', followUpOn: '2026-01-01' })]);
-    await leave(copy.rejected.notRight);
-    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-todecide')));
-  });
-
-  it('else the filter input ("No jobs match" alone)', async () => {
-    await filtered([done(1), job(2)]);
-    await leave(copy.rejected.ok);
-    await screen.findByText(/No jobs match/);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Filter' })));
-  });
-
-  it("an Undo under the filter is announced even though the section went with its last card", async () => {
-    for (const [others, name] of [[[job(10)], 'To decide left'], [[job(2)], 'nothing else matches']] as const) {
-      toast.dismiss();
-      await filtered([done(1), ...others]);
-      // The same element throughout: a live region put back already filled is often not read out.
-      const line = document.querySelector('[role="tabpanel"] > p[role="status"]');
-      expect(line, name).toBeTruthy();
-      await leave(copy.rejected.ok);
-      fireEvent.click(await undoIn(copy.rejected.okToast('Co1')));
-      await waitFor(() => expect(screen.getByText(copy.rejected.undoBack('Co1')), name).toBe(line));
-      expect(line?.isConnected, name).toBe(true);
-      cleanup();
-    }
-  });
-
-  it('a page that opens under a filter with no rejected match takes no focus', () => {
-    renderWithClient(<Inbox jobs={[job(10)]} rejected={[]} line={5} filter="co1" selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} />);
-    expect(document.activeElement).toBe(document.body);
-  });
-
-  it('is left alone when the user put focus somewhere since', async () => {
-    let release: () => void = noop;
-    hold = new Promise((r) => { release = r; });
-    await filtered([done(1), job(10)]);
-    fireEvent.click(btn('Co1', copy.rejected.ok));
-    await waitFor(() => expect(calls).toHaveLength(1));
-    const f = screen.getByRole('searchbox', { name: 'Filter' });
-    f.focus();
-    release();
-    await waitFor(() => expect(screen.queryByRole('heading', { name: copy.rejected.title })).toBeNull());
-    await new Promise((r) => setTimeout(r, 50));
-    expect(document.activeElement).toBe(f);
   });
 });
 

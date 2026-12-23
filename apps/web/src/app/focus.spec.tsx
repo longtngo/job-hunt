@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
@@ -34,7 +34,8 @@ beforeEach(() => {
   );
 });
 
-const renderApp = () => render(<QueryClientProvider client={testQueryClient()}><App /></QueryClientProvider>);
+let qc: ReturnType<typeof testQueryClient>;
+const renderApp = () => render(<QueryClientProvider client={(qc = testQueryClient())}><App /></QueryClientProvider>);
 const card = (name: string) => screen.getByText(name).closest('article') as HTMLElement;
 const focused = () => document.activeElement;
 
@@ -137,7 +138,7 @@ describe('focus return', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
     await waitFor(() => expect(focused()).toBe(card('Beta')));
     jobs = jobs.filter((j) => j.id !== 2);
-    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'c' } }); // re-renders without Beta
+    await act(() => qc.invalidateQueries({ queryKey: ['jobs'] })); // re-renders without Beta
     await waitFor(() => expect(screen.queryByText('Beta')).toBeNull());
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getAllByRole('article')).not.toContain(focused());

@@ -579,7 +579,7 @@ describe('App: desktop-only pieces', () => {
     renderApp();
     await screen.findAllByRole('tab');
     await new Promise((r) => setTimeout(r, 200));
-    expect(screen.queryAllByRole('status')).toHaveLength(0);
+    expect(screen.queryAllByRole('status').filter((s) => s.textContent)).toHaveLength(0); // the search's live region is empty
   });
 });
 

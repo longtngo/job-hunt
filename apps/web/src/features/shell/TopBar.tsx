@@ -1,37 +1,84 @@
+import { useRef } from 'react';
+import { flushSync } from 'react-dom';
+import { Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Badge } from '@/features/shared/MetaLine';
-import { ProfileMenu } from '@/features/shell/ProfileMenu';
 import { TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Badge, NewCount } from '@/features/shared/MetaLine';
+import { ProfileMenu } from '@/features/shell/ProfileMenu';
+import { useCompact } from '@/lib/use-compact';
+import { cn } from '@/lib/utils';
 
-export interface TopBarProps { inboxCount: number; inboxNew: number; /** Runs in the slot and the queue; null while the read is unknown (no count). */ applying: number | null; needsYou: number; filter: string; onFilter: (q: string) => void; onProfile: () => void; onIntegrations?: () => void; name?: string | null; profileOpen?: boolean; onAdd?: () => void; searching?: boolean; filterShown?: boolean; /** The Applying tab: off with Apply for me, unless a run waits at "Did it go through?". */ applyingShown?: boolean }
+export interface TopBarProps {
+  inboxCount: number; inboxNew: number;
+  /** Runs in the slot and the queue; null while the read is unknown (no count). */
+  applying: number | null; needsYou: number;
+  filter: string; onFilter: (q: string) => void;
+  /** Phone layout: the search box was opened by its icon (it also shows while there is search text). */
+  finding?: boolean; onFinding?: (open: boolean) => void;
+  /** Phone layout: the page's name. */
+  title?: string;
+  /** A tab was pressed, the current one included. */
+  onNav?: () => void;
+  onProfile: () => void; onIntegrations?: () => void; name?: string | null; profileOpen?: boolean; onAdd?: () => void; searching?: boolean;
+  /** The Applying tab: off with Apply for me, unless a run waits at "Did it go through?". */
+  applyingShown?: boolean;
+}
 
-/** A tab's count as a badge: green with "<k> new" for new jobs, amber with "<k> needs you" for a run waiting on you, else grey. */
-const count = (n: number, extra: number, label: string, hot: string) => (
-  <Badge className={`px-1.5 text-[10.5px] font-bold ${extra > 0 ? hot : 'bg-foreground/10 text-foreground'}`} title={extra > 0 ? `${extra} ${label}` : undefined}>
-    {n}{extra > 0 && <span className="sr-only">, {extra} {label}</span>}
-  </Badge>
-);
+// A page tab as a plain word with a line under the current one. The `!` beats the dark theme's transparent border on the line variant.
+const TAB = 'h-full flex-none rounded-none border-0 border-b-2 border-transparent px-2 after:hidden data-active:border-b-primary! data-active:font-semibold min-[1000px]:px-3';
 
-export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, filterShown = true, applyingShown = true }: TopBarProps) => (
-  <header className="flex flex-wrap items-center gap-3 border-b bg-card px-4 py-2.5">
-    <div className="flex items-center gap-2">
-      <img src="/icon.svg" alt="" width={26} height={26} />
-      <h1 className="text-base font-bold">Job hunt</h1>
+export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true }: TopBarProps) => {
+  const compact = useCompact();
+  const input = useRef<HTMLInputElement>(null);
+  const icon = useRef<HTMLButtonElement>(null);
+  const boxOpen = compact && (finding || !!filter);
+  // Clearing keeps focus: on a phone the box closes and its icon takes it, else the box does.
+  const clear = () => {
+    flushSync(() => { onFilter(''); onFinding?.(false); });
+    (icon.current ?? input.current)?.focus();
+  };
+  const box = (
+    <div className={cn('flex min-w-0 items-center gap-2 rounded-md border border-input bg-background pl-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50', compact ? 'h-11 flex-1' : 'ml-auto h-9 w-65 max-w-65 flex-[0_1_16.25rem]')}>
+      <Search className="size-4 flex-none text-muted-foreground" aria-hidden />
+      <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact}
+        className={cn('w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none', compact ? 'text-base' : 'text-sm')}
+        onChange={(e) => onFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); clear(); } }} />
+      {(compact || filter) && <Button variant="ghost" size="icon" aria-label="Clear search" className={compact ? 'size-10' : 'size-8'} onClick={clear}><X /></Button>}
     </div>
-    {/* As v3 at phone width: 13px labels, 4px tab padding and 6px badges, so Inbox, Applying and Board fit in 360px with both badges;
-        counts too long for that wrap Board to a second row rather than scroll the page. */}
-    <TabsList className="max-w-full max-sm:h-auto! max-sm:flex-wrap max-sm:[&>button]:h-7 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1 max-sm:[&>button]:text-[13px]">
-      <TabsTrigger value="inbox">Inbox {count(inboxCount, inboxNew, 'new', 'bg-primary text-primary-foreground')}</TabsTrigger>
-      {applyingShown && <TabsTrigger value="applying">Applying {applying !== null && count(applying, needsYou, 'needs you', 'bg-mid-soft text-mid')}</TabsTrigger>}
-      <TabsTrigger value="board">Board</TabsTrigger>
-      <TabsTrigger value="searches">Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>
-      <TabsTrigger value="activity">Activity</TabsTrigger>
-    </TabsList>
-    {filterShown && <Input type="search" className="order-last w-full md:order-none md:w-auto md:min-w-56 md:max-w-xs md:flex-1" placeholder="Filter by company, title, tech, place" aria-label="Filter" value={filter} onChange={(e) => onFilter(e.target.value)} />}
-    <div className="ml-auto flex items-center gap-2">
-      <Button onClick={onAdd}>Add jobs</Button>
-      <ProfileMenu name={name ?? null} current={profileOpen} onProfile={onProfile} onIntegrations={onIntegrations} />
-    </div>
-  </header>
-);
+  );
+  const profile = <ProfileMenu name={name ?? null} current={profileOpen} onProfile={onProfile} onIntegrations={onIntegrations} />;
+  if (compact) return (
+    <header className="flex min-h-14 flex-none items-center gap-1 border-b bg-card py-1 pr-1 pl-4 [@media(height<480px)]:min-h-11 [@media(height<480px)]:py-0">
+      {boxOpen ? <div className="flex min-w-0 flex-1 pr-3">{box}</div> : (
+        <>
+          <img src="/icon.svg" alt="" width={28} height={28} />
+          <h1 className="ml-1 min-w-0 flex-1 truncate text-xl font-semibold">{title}</h1>
+          <Button ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" className="size-11" onClick={() => onFinding?.(true)}><Search /></Button>
+          <Button variant="ghost" size="icon" aria-label="Add jobs" className="size-11" onClick={onAdd}><Plus /></Button>
+          {profile}
+        </>
+      )}
+    </header>
+  );
+  return (
+    <header className="flex h-14 flex-none items-center gap-2 border-b bg-card px-4">
+      <img src="/icon.svg" alt="" width={28} height={28} />
+      <h1 className="mr-1 text-sm font-semibold whitespace-nowrap">Job hunt</h1>
+      <TabsList variant="line" aria-label="Main" className="h-full! flex-none gap-0 p-0 min-[1000px]:gap-1">
+        {/* The spaces keep the words apart in the tab's spoken name; flex draws none of them. */}
+        <TabsTrigger value="inbox" onClick={onNav} className={TAB}>Inbox{inboxCount > 0 && <>{' '}<span className="tabular-nums">{inboxCount}</span></>}{inboxNew > 0 && <>{' '}<NewCount n={inboxNew} /></>}</TabsTrigger>
+        {applyingShown && <TabsTrigger value="applying" onClick={onNav} className={TAB}>Applying {applying !== null && (
+          <Badge className={cn('px-1.5 text-xs font-bold', needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground')} title={needsYou > 0 ? `${needsYou} needs you` : undefined}>
+            {applying}{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}
+          </Badge>
+        )}</TabsTrigger>}
+        <TabsTrigger value="board" onClick={onNav} className={TAB}>Board</TabsTrigger>
+        <TabsTrigger value="searches" onClick={onNav} className={TAB}>Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>
+        <TabsTrigger value="activity" onClick={onNav} className={TAB}>Activity</TabsTrigger>
+      </TabsList>
+      {box}
+      <Button variant="outline" className="h-9" onClick={onAdd}><Plus />Add jobs</Button>
+      {profile}
+    </header>
+  );
+};

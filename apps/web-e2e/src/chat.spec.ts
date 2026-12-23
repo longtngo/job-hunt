@@ -117,7 +117,7 @@ test('at 390 px the panel replaces the app; Back to app shows the app and keeps 
   await seed(request, 'Fern Phone');
   await page.setViewportSize({ width: 390, height: 800 });
   await page.goto('/');
-  const inbox = page.getByRole('tab', { name: /^Inbox/ });
+  const inbox = page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Inbox/ });
   await expect(inbox).toBeVisible(WAIT);
   await chatBtn(page, 'Fern Phone').click();
   await expect(page.getByRole('tab', { name: '💬 Chat: Fern Phone', selected: true })).toBeVisible(WAIT);

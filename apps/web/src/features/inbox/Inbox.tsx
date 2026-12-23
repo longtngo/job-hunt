@@ -29,7 +29,6 @@ import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } fr
 import { SnoozeSplit } from '@/features/detail/SnoozeMenu';
 import { SpecifyDialog } from '@/features/detail/SpecifyDialog';
 import { upNext as upNextDue } from '@/lib/follow-up';
-import { NoMatchBanner } from '@/features/shell/Banners';
 
 export interface InboxProps {
   jobs: JobSummary[]; selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
@@ -47,15 +46,13 @@ export interface InboxProps {
   line: number;
   /** Shows a learned rule on the Profile. */
   onRule?: (ruleId: number) => void;
-  /** The active filter (trimmed): `jobs` and `rejected` already follow it. */
-  filter?: string; onClearFilter?: () => void;
 }
 
 const FOLDS = 'jh.inboxFolded';
 // Fold keys: each section's heading id, then Rejected's two groups (Duplicates, Low score). Snoozed starts folded, the rest open.
 const SECTIONS = ['inbox-upnext', 'inbox-attention', 'inbox-todecide', 'inbox-reading', 'inbox-snoozed', 'inbox-rejected', 'inbox-rejected-dup', 'inbox-rejected-low'];
-// Where focus rests when no row is left to take it: the To decide / Inbox clear heading, Up next, the filter input.
-const HOMES = ['#inbox-todecide', '#inbox-upnext', 'input[aria-label="Filter"]'];
+// Where focus rests when no row is left to take it: the To decide / Inbox clear heading.
+const HOMES = ['#inbox-todecide'];
 /** Focuses the first selector that matches an element on screen and takes focus (a hidden one is skipped; without checkVisibility, Safari
  * before 17.4, a hidden one is tried and refuses focus, so the next is tried). */
 const focusFirst = (sels: string[]) => {
@@ -67,7 +64,7 @@ const focusFirst = (sels: string[]) => {
   }
 };
 
-export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onRule, filter = '', onClearFilter = () => undefined }: InboxProps) {
+export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onRule }: InboxProps) {
   const setStatus = useSetStatus();
   const applyOn = useApplyEnabled(); // off: no Apply for me, Select, bulk start, basics card or Open run
   const mark = useMarkViewed();
@@ -84,7 +81,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
   // apply brings it back (a stopped run's job shows with Open run).
   const listed = jobs.filter((j) => !awayApplying(j));
   const { ready, initial, failed, working, snoozed } = inboxGroups(listed);
-  // Only the jobs on this screen: a new job under a filter, or on the Board, is not marked from here.
+  // Only the jobs on this screen: a new job on the Board is not marked from here.
   const newReady = ready.filter((j) => j.isNew).length;
   // A link's job is researched on its way in, unless its quick check skipped research. One typed by hand is researched only by Score it,
   // whose AI score brings a why; your ratings alone give it a score but no why.
@@ -114,7 +111,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
     return [...all.slice(last + 1), ...all.slice(0, last).reverse()];
   };
   // Call when the rows `ids` may go (`moved`, from watchMoved, taken at the press). Once they are gone, focus that was lost (and not
-  // moved by the user) goes to the first heir still shown, else a heading or the filter, else the side panel's tab (it covers the app on phones).
+  // moved by the user) goes to the first heir still shown, else a heading, else the side panel's tab (it covers the app on phones).
   const handOn = (ids: number[], moved: () => boolean = watchMoved()) => {
     const order = heirs(ids);
     afterGone(
@@ -326,27 +323,14 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
 
   const due = upNextDue(listed, localDay()).length;
   const deciding = ready.length + initial.length > 0;
-  // Under a filter a section with no match is not shown, and "Inbox clear" or the 0-rejected copy never shows.
-  const showDecide = deciding || !filter;
-  const showRejected = rejected.length + duplicates.length > 0 || !filter;
-  // Under a filter, OK or Not right on the last matching rejected job hides its section, heading and all, and focus falls to <body>:
-  // it goes to the section above (To decide, else Up next), else the filter input. Left alone if the user put focus somewhere since.
-  const rejectedWasShown = useRef(showRejected);
-  useEffect(() => {
-    const hid = rejectedWasShown.current && !showRejected;
-    rejectedWasShown.current = showRejected;
-    if (!hid || document.activeElement !== document.body) return;
-    focusFirst(HOMES);
-  });
-  // The Rejected section's Undo status lines: here, so one said after a filter hid that section is still heard. First in both trees, so
-  // React keeps this one element (a live region is announced only once mounted).
+  // The Rejected section's Undo status lines: here, outside it. First in the tree, so React keeps this one element (a live region is
+  // announced only once mounted).
   const sr = <p role="status" className="sr-only">{said}</p>;
-  if (!due && !showDecide && !showRejected && !snoozed.length) return <>{sr}<NoMatchBanner filter={filter} onClear={onClearFilter} /></>;
   const rail = [
     { id: 'inbox-upnext', label: 'Up next', count: due, disabled: !due },
-    { id: 'inbox-todecide', label: 'To decide', count: ready.length, disabled: !showDecide },
+    { id: 'inbox-todecide', label: 'To decide', count: ready.length, disabled: false },
     ...(snoozed.length ? [{ id: 'inbox-snoozed', label: 'Snoozed', count: snoozed.length, disabled: false }] : []),
-    { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length + duplicates.length, disabled: !showRejected },
+    { id: 'inbox-rejected', label: copy.rejected.title, count: rejected.length + duplicates.length, disabled: false },
   ];
 
   // On phones every button on the page is a 40 px touch target.
@@ -380,7 +364,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             </InboxSection>
             {working.length > 0 && <InboxSection id="inbox-reading" title="Being read and researched" count={working.length} summary={firstNames(working.map(companyLabel))} className="mt-5">{working.map(row)}</InboxSection>}
           </>
-        ) : showDecide && (
+        ) : (
           <div className="flex justify-center p-16">
             <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-sm">
               <h2 id="inbox-todecide" ref={(h) => { if (h && clearTakesFocus.current) { clearTakesFocus.current = false; h.focus(); } }} data-focus-home tabIndex={-1} className="mb-2 text-lg font-semibold outline-none">Inbox clear</h2>
@@ -395,7 +379,7 @@ export function Inbox({ jobs, selectedId, onOpen, onAdd, onBoard, noProfile, onO
             {snoozed.map(snoozedRow)}
           </InboxSection>
         )}
-        {showRejected && <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} onRule={onRule} say={setSaid} />}
+        <RejectedSection entries={rejected} duplicates={duplicates} dup={dup} jobs={jobs} line={line} onOpen={onOpen} onRule={onRule} say={setSaid} />
       </div>
       {specifying && <SpecifyDialog company={jobInSentence(specifying)} onSnooze={(until) => { const j = specifying; setSpecifying(null); void snoozeUntil(j, until, () => setSpecifying(j)); }} onCancel={() => { specifyCancelled.current = true; setSpecifying(null); }}
         // Radix would return focus to the menu item, which is gone: a cancel goes back to that card's chevron; a snooze is handed on by snoozeUntil.

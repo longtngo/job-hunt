@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ApplyData, ApplyRunView } from '@jh/shared';
 import { Tabs } from '@/components/ui/tabs';
@@ -244,24 +244,26 @@ describe('TopBar', () => {
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 11', 'Board', 'Searches', 'Activity']);
   });
 
-  it('the count is a badge: green with a "3 new" title for new jobs, amber when a run needs you, grey with no title otherwise', () => {
+  it('the Inbox says its new jobs in a blue pill after the count; the Applying badge is amber when a run needs you', () => {
     render(<Tabs value="inbox"><TopBar inboxCount={4} inboxNew={3} applying={2} needsYou={1} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
     const [inbox, applying] = screen.getAllByRole('tab');
-    const ib = inbox.querySelector('span') as HTMLElement;
-    expect(ib.className).toContain('bg-primary');
-    expect(ib.getAttribute('title')).toBe('3 new');
+    expect(inbox.textContent).toBe('Inbox 4 3 new');
+    expect(within(inbox).getByText('3 new').className).toContain('bg-new-soft');
     const ab = applying.querySelector('span') as HTMLElement;
     expect(ab.className).toContain('bg-mid-soft');
     expect(ab.getAttribute('title')).toBe('1 needs you');
   });
 
-  it('a badge with nothing new or needing you is grey and has no title', () => {
+  it('with nothing new there is no pill, with nothing to decide no number; a badge needing nothing is grey and has no title', () => {
     bar(2, 0);
-    for (const t of screen.getAllByRole('tab').slice(0, 2)) {
-      const b = t.querySelector('span') as HTMLElement;
-      expect(b.className).toContain('bg-foreground/10');
-      expect(b.hasAttribute('title')).toBe(false);
-    }
+    const [inbox, applying] = screen.getAllByRole('tab');
+    expect(inbox.textContent).toBe('Inbox 11');
+    const b = applying.querySelector('span') as HTMLElement;
+    expect(b.className).toContain('bg-foreground/10');
+    expect(b.hasAttribute('title')).toBe(false);
+    cleanup();
+    render(<Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} applying={null} needsYou={0} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
+    expect(screen.getAllByRole('tab')[0].textContent).toBe('Inbox');
   });
 
   it('a grey badge, nothing more, when nothing needs you', () => {

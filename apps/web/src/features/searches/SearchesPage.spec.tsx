@@ -814,13 +814,6 @@ describe('TopBar Searches tab', () => {
     bar(false);
     expect(within(screen.getByRole('tab', { name: 'Searches' })).queryByRole('img')).toBeNull();
   });
-  it('the filter is gone while Searches is open (it filters jobs, not searches)', () => {
-    renderWithClient(<Tabs value="searches"><TopBar inboxCount={0} inboxNew={0} applying={0} needsYou={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} filterShown={false} /></Tabs>);
-    expect(screen.queryByRole('searchbox', { name: 'Filter' })).toBeNull();
-    bar();
-    expect(screen.getByRole('searchbox', { name: 'Filter' })).toBeTruthy();
-  });
-
   describe('site suggestions', () => {
     const panel = () => within(screen.getByRole('complementary', { name: 'Where to look' }));
     const sites = () => screen.getByLabelText('Sites (optional)') as HTMLTextAreaElement;

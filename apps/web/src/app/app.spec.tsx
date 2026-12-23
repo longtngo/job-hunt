@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
 import App from './app';
+import { COMPACT } from '@/lib/use-compact';
 
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
@@ -15,6 +16,10 @@ const serve = (body: object) => server.use(http.get('*/api/jobs', () => HttpResp
 const entry = (jobId: number, refresh = false) => ({ jobId, eventId: 100 + jobId, score: 3, below: 5, refresh, at: '2026-11-20T10:00:00.000Z' });
 const integrations = () => server.use(http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })));
 const profileButton = () => screen.getByRole('button', { name: /^Profile menu/ });
+const findBox = () => screen.findByRole('searchbox', { name: 'Find a job' });
+/** What a search shows in place of the page; the page itself stays mounted, hidden. */
+const results = () => within(document.querySelector<HTMLElement>('[data-search-results]')!);
+const found = () => results().queryAllByRole('article');
 /** Opens the avatar menu and picks a page from it. */
 const goTo = async (page: 'Profile & settings' | 'Integrations') => { await openProfileMenu(); fireEvent.click(screen.getByRole('menuitem', { name: page })); };
 let qc: ReturnType<typeof testQueryClient>;
@@ -56,16 +61,15 @@ describe('App shell', () => {
       await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(false));
     });
   });
-  it('the Activity tab follows Searches, hides the top-bar Filter, and keeps its filters across tabs; it renders with no jobs', async () => {
+  it('the Activity tab follows Searches, keeps the search box, and keeps its filters across tabs; it renders with no jobs', async () => {
     serve({ jobs: [] });
     server.use(http.get('*/api/activity', () => HttpResponse.json({ events: [{ at: `${localDay()}T10:00:00`, kind: 'added', who: 'you', jobId: 1, failed: false, applied: false, text: 'Added', detail: null }] })));
     renderApp();
     const names = (await screen.findAllByRole('tab')).map((t) => t.textContent);
     expect(names.indexOf('Activity')).toBe(names.findIndex((n) => n?.startsWith('Searches')) + 1);
-    expect(screen.getByLabelText('Filter')).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Activity' }));
     expect(await screen.findByRole('heading', { name: 'Activity' })).toBeTruthy();
-    expect(screen.queryByLabelText('Filter')).toBeNull();
+    expect(screen.getByRole('searchbox', { name: 'Find a job' })).toBeTruthy();
     const job = () => screen.getByRole('radio', { name: 'Job' });
     expect(job().getAttribute('aria-checked')).toBe('false');
     fireEvent.click(job());
@@ -115,8 +119,8 @@ describe('App shell', () => {
     if (!icon) return;
     expect(icon.getAttribute('src')).toBe('/icon.svg');
     expect(icon.getAttribute('alt')).toBe('');
-    expect(icon.getAttribute('width')).toBe('26');
-    expect(icon.getAttribute('height')).toBe('26');
+    expect(icon.getAttribute('width')).toBe('28');
+    expect(icon.getAttribute('height')).toBe('28');
     expect(icon.nextElementSibling).toBe(within(banner).getByRole('heading', { name: 'Job hunt' }));
   });
 
@@ -127,14 +131,12 @@ describe('App shell', () => {
     renderApp();
     expect(await screen.findByRole('tab', { name: 'Applying 2, 2 needs you' })).toBeTruthy();
     // A stopped run's job is back in the Inbox (Stop puts the job back).
-    expect(screen.getByRole('tab', { name: 'Inbox 3, 2 new' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Inbox 3 2 new' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Applying/ }), { button: 0 });
     expect(await screen.findByRole('heading', { name: 'Now' })).toBeTruthy();
-    // The filter does not apply to the Applying tab, so it says nothing about no match there.
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter' }), { target: { value: 'zzz' } });
-    expect(screen.queryByText(/No jobs match/)).toBeNull();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
-    expect(await screen.findByText(/No jobs match/)).toBeTruthy();
+    // The search covers every page, the Applying tab too.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'zzz' } });
+    expect(screen.getByText(/No jobs match "zzz"/)).toBeTruthy();
   });
 
   it.each([
@@ -399,15 +401,15 @@ describe('App shell', () => {
     expect(screen.queryByRole('tab', { name: /^🌐 Apply/ })).toBeNull();
   });
 
-  it('the Inbox tab counts new live Inbox jobs, ignoring the filter, archived and Done jobs', async () => {
+  it('the Inbox tab counts new live Inbox jobs, ignoring the search, archived and Done jobs', async () => {
     serve({
       jobs: [job(1, { isNew: true }), job(2, { isNew: true, status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(3, { isNew: true }), job(4),
         job(5, { isNew: true, archived: true }), job(6, { isNew: true, status: 'done' })],
     });
     renderApp();
-    expect(await screen.findByRole('tab', { name: 'Inbox 4, 3 new' })).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'Co4' } });
-    expect(screen.getByRole('tab', { name: 'Inbox 4, 3 new' })).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'Inbox 4 3 new' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Find a job'), { target: { value: 'Co4' } });
+    expect(screen.getByRole('tab', { name: 'Inbox 4 3 new' })).toBeTruthy();
   });
 
   it('with no new jobs the Inbox tab shows only its count', async () => {
@@ -472,13 +474,13 @@ describe('App shell', () => {
     expect(screen.queryByText(/\.job-hunt|sqlite/)).toBeNull();
   });
 
-  it('a job still being read is named by its link, and the filter matches the link', async () => {
+  it('a job still being read is named by its link, and the search matches the link', async () => {
     serve({ jobs: [job(1, { company: null, title: null, score: null, status: 'initialized', progress: { step: 1, label: 'Reading' }, url: 'https://www.jobs.example.com/careers/rust-dev/?utm=1' }), job(2, { company: 'Other' })] });
     renderApp();
     expect(await screen.findByText('jobs.example.com/careers/rust-dev')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'RUST-dev' } });
-    expect(screen.getAllByRole('article')).toHaveLength(1);
-    expect(screen.queryByText('Other')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Find a job'), { target: { value: 'RUST-dev' } });
+    expect(found()).toHaveLength(1);
+    expect(results().queryByText('Other')).toBeNull();
   });
 
   it('zero jobs shows No jobs yet', async () => {
@@ -496,86 +498,179 @@ describe('App shell', () => {
     expect(screen.queryByText('No jobs yet')).toBeNull();
   });
 
-  it('the filter placeholder names everything it matches, the place included', async () => {
-    serve({ jobs: [job(1)] });
-    renderApp();
-    expect((await screen.findByLabelText('Filter')).getAttribute('placeholder')).toBe('Filter by company, title, tech, place');
-  });
-
-  it('filter with no match shows banner; Clear filter restores', async () => {
+  it('a search with no match says so and what it looks at; Clear search gives the page back and focuses the box', async () => {
     serve({ jobs: [job(1), job(2, { techs: ['Rust'], company: 'Acme' })] });
     renderApp();
-    const box = await screen.findByLabelText('Filter');
+    const box = await findBox();
+    expect(box.getAttribute('placeholder')).toBe('Find a job');
     fireEvent.change(box, { target: { value: 'kotlin' } });
-    expect(screen.getByText(/No jobs match "kotlin"/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
+    expect(screen.getByRole('heading', { name: 'No jobs match "kotlin"' })).toBeTruthy();
+    expect(screen.getByText('The search looks at company, title, technology, place, pay and link, in all your jobs.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'To decide' })).toBeNull(); // the page is hidden from the tree
+    fireEvent.click(results().getByRole('button', { name: 'Clear search' }));
     expect((box as HTMLInputElement).value).toBe('');
     expect(screen.queryByText(/No jobs match/)).toBeNull();
+    expect(screen.getByRole('heading', { name: 'To decide' })).toBeTruthy();
+    expect(document.activeElement).toBe(box);
   });
 
-  it('filter matches company, title and techs case-insensitively', async () => {
-    serve({ jobs: [job(1, { company: 'Acme', techs: ['Rust'] }), job(2, { company: 'Zed', title: 'Designer', techs: [] })] });
-    renderApp();
-    const box = await screen.findByLabelText('Filter');
-    for (const q of ['ACME', 'rUST', 'design']) {
-      fireEvent.change(box, { target: { value: q } });
-      expect(screen.queryByText(/No jobs match/)).toBeNull();
-      expect(screen.getAllByRole('article')).toHaveLength(1);
-    }
-  });
-
-  it('filter also matches the poster names a post came through', async () => {
-    serve({ jobs: [job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders', 'Dice'] }), job(2)] });
-    renderApp();
-    const box = await screen.findByLabelText('Filter');
-    for (const q of ['ladders', 'DICE']) {
-      fireEvent.change(box, { target: { value: q } });
-      expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Client not named/).textContent)).toEqual(['Client not named · posted by Ladders → Dice']);
-    }
-  });
-
-  it('the filter still finds a job by its posted salary', async () => {
-    serve({ jobs: [job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' }), job(2, { salary: null, salaryShort: null })] });
-    renderApp();
-    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: '177,000' } });
-    expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co1']);
-  });
-
-  it('the filter finds a job by the short salary its card shows', async () => {
-    serve({ jobs: [job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' }), job(2, { salary: null, salaryShort: null })] });
-    renderApp();
-    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: '177K' } });
-    expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co1']);
-  });
-
-  it('F2: filter finds a poster shown as the company by its poster names, and the card reads "posted by"', async () => {
-    serve({ jobs: [job(1, { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] }), job(2)] });
-    renderApp();
-    const box = await screen.findByLabelText('Filter');
-    for (const q of ['ladders', 'DICE']) {
-      fireEvent.change(box, { target: { value: q } });
-      expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^posted by/).textContent)).toEqual(['posted by Ladders → Dice']);
-    }
-  });
-
-  it('filter also matches location, work mode and salary case-insensitively', async () => {
-    serve({ jobs: [job(1, { location: 'Berlin', workMode: 'Hybrid', salary: 'EUR 90k' }), job(2, { location: 'Lisbon', salary: null })] });
-    renderApp();
-    const box = await screen.findByLabelText('Filter');
-    for (const q of ['berlin', 'HYBRID', 'eur 90K']) {
-      fireEvent.change(box, { target: { value: q } });
-      expect(screen.queryByText(/No jobs match/)).toBeNull();
-      expect(screen.getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co1']);
-    }
-  });
-
-  it('the no-match notice is neutral, not the error colour', async () => {
+  it('Escape in the box clears it and returns to the page that was open; so does its Clear search button', async () => {
     serve({ jobs: [job(1)] });
     renderApp();
-    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: 'kotlin' } });
-    const cls = screen.getByText(/No jobs match/).closest('[role=status]')?.className;
-    expect(cls).toContain('bg-muted');
-    expect(cls).not.toContain('bg-lo-soft');
+    const box = await findBox();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
+    for (const clear of [() => fireEvent.keyDown(box, { key: 'Escape' }), () => fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))]) {
+      fireEvent.change(box, { target: { value: 'co1' } });
+      expect(found()).toHaveLength(1);
+      clear();
+      expect((box as HTMLInputElement).value).toBe('');
+      expect(document.querySelector('[data-search-results]')).toBeNull();
+      expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true');
+      expect(document.activeElement).toBe(box);
+    }
+  });
+
+  it.each(['Board', 'Inbox 1'])('pressing the %s tab while searching closes the search', async (name) => {
+    serve({ jobs: [job(1)] });
+    renderApp();
+    const box = await findBox();
+    fireEvent.change(box, { target: { value: 'co1' } });
+    const tab = screen.getByRole('tab', { name });
+    fireEvent.mouseDown(tab, { button: 0 });
+    fireEvent.click(tab);
+    expect((box as HTMLInputElement).value).toBe('');
+    expect(document.querySelector('[data-search-results]')).toBeNull();
+  });
+
+  it('the search finds a job in each place, listed once and in order, from any page; a row opens its job', async () => {
+    const jobs = [
+      job(1, { followUpOn: localDay() }), job(2, { status: 'applied', followUpOn: localDay() }), job(3, { applying: { runId: 3, state: 'queued' } }), job(4, { status: 'applied' }),
+      job(5, { status: 'screening' }), job(6, { status: 'interviewing' }), job(7, { status: 'offered' }), job(8, { status: 'negotiation' }), job(9, { status: 'snoozed' }),
+      job(10, { status: 'done' }), job(11, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' } }), job(12, { status: 'done' }),
+      job(13, { status: 'done' }), job(14, { status: 'initialized', duplicateOf: { id: 1 } as never }), job(15, { archived: true }),
+    ];
+    serve({ jobs, rejected: [entry(10)], duplicates: [{ jobId: 12, eventId: 112, dupOf: 1, confidence: 90, at: '2026-11-20T10:00:00.000Z' }] });
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(5, { company: 'Co5' }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])));
+    renderApp();
+    const box = await findBox();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Activity' }), { button: 0 });
+    fireEvent.change(box, { target: { value: ' ENGINEER ' } });
+    expect(results().getByRole('heading', { level: 2 }).textContent).toBe('14 matches in all your jobs');
+    expect(results().getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'To decide 2', 'Follow up 1', 'Applying 1', 'Applied 1', 'Screening 1', 'Interviewing 1', 'Offered 1', 'Negotiation 1', 'Snoozed 1', 'Filtered 2', 'Could not be read 1', 'Finished 1',
+    ]);
+    const ids = found().map((a) => Number(a.getAttribute('data-job-id')));
+    expect([...ids].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    const row = results().getByRole('button', { name: /Co5/ });
+    expect(row.textContent).toBe('7.0Co5EngineerRemote');
+    row.focus();
+    fireEvent.click(row);
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(row);
+    expect((box as HTMLInputElement).value).toBe(' ENGINEER '); // the results are still there behind the panel
+  });
+
+  it('the Inbox count is To decide plus Follow up, a due undecided job once: not a failed read, or a snoozed or later-stage job that is not due', async () => {
+    serve({
+      jobs: [job(1, { followUpOn: localDay() }), job(2, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(3, { status: 'applied', followUpOn: localDay() }), job(4, { status: 'screening', followUpOn: '2026-01-01' }),
+        job(5, { status: 'applied', followUpOn: '2999-01-01' }), job(6, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' } }), job(7, { status: 'initialized', duplicateOf: { id: 1 } as never }), job(8, { status: 'snoozed', followUpOn: '2026-01-01' }), job(9, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' }, followUpOn: localDay() })],
+    });
+    renderApp();
+    // 1, 2, 3, 4, the stopped copy 7, and the failed read 9 with its reminder.
+    expect(await screen.findByRole('tab', { name: 'Inbox 6' })).toBeTruthy();
+  });
+
+  it.each([
+    ['text the company, title and techs match', [job(1, { company: 'Acme', techs: ['Rust'] }), job(2, { company: 'Zed', title: 'Designer', techs: [] })], ['ACME', 'rUST']],
+    ['the poster names a post came through', [job(1, { company: copy.clientNotNamed, companySource: 'notNamed', via: ['Ladders', 'Dice'] }), job(2)], ['ladders', 'DICE']],
+    ['the posted salary and the short one its card shows', [job(1, { salary: '$177,000.00 - $284,000.00', salaryShort: '$177K/yr - $284K/yr' }), job(2)], ['177,000', '177K']],
+    ['location and work mode', [job(1, { location: 'Berlin', workMode: 'Hybrid' }), job(2, { location: 'Lisbon' })], ['berlin', 'HYBRID']],
+    ['a poster shown as the company', [job(1, { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] }), job(2)], ['ladders', 'DICE']],
+    ['a title', [job(2, { company: 'Zed', title: 'Designer' }), job(1)], ['design']],
+  ])('the search finds %s', async (_, jobs, queries) => {
+    serve({ jobs });
+    renderApp();
+    const box = await findBox();
+    for (const q of queries) {
+      fireEvent.change(box, { target: { value: q } });
+      expect(found().map((a) => a.getAttribute('data-job-id')), q).toEqual([String(jobs[0].id)]);
+    }
+  });
+
+  it('phone layout: the bottom bar says how many Inbox jobs are new', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === COMPACT, media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+    try {
+      serve({ jobs: [job(1, { isNew: true }), job(2)] });
+      renderApp();
+      expect(await screen.findByRole('button', { name: 'Inbox 1 new' })).toBeTruthy();
+    } finally { window.matchMedia = real; }
+  });
+
+  it('Escape on a result closes the search and puts focus in the box', async () => {
+    serve({ jobs: [job(1)] });
+    renderApp();
+    const box = await findBox();
+    fireEvent.change(box, { target: { value: 'co1' } });
+    const row = results().getByRole('button', { name: /Co1/ });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Escape' });
+    expect(document.querySelector('[data-search-results]')).toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('a result says its pay and place, and is marked new', async () => {
+    serve({ jobs: [job(1, { salaryShort: '$180K/yr', location: 'Berlin', isNew: true })] });
+    renderApp();
+    fireEvent.change(await findBox(), { target: { value: 'co1' } });
+    expect(results().getByRole('button', { name: /Co1/ }).textContent).toBe('7.0Co1NewEngineer$180K/yr · Remote · Berlin');
+  });
+
+  it('a poster shown as the company reads "posted by" in the results', async () => {
+    serve({ jobs: [job(1, { company: 'Ladders', companySource: 'poster', via: ['Ladders', 'Dice'] })] });
+    renderApp();
+    fireEvent.change(await findBox(), { target: { value: 'dice' } });
+    expect(results().getByText('posted by Ladders → Dice')).toBeTruthy();
+  });
+
+  it('phone layout: a title bar and a bottom bar in place of the tabs; the search icon opens the box, Escape closes it', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === COMPACT, media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+    try {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      const nav = within(await screen.findByRole('navigation', { name: 'Main' }));
+      expect(await nav.findByRole('button', { name: 'Inbox' })).toBeTruthy();
+      expect(screen.queryByRole('tab')).toBeNull();
+      expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Inbox', 'Applying', 'Board', 'Searches', 'Activity']);
+      const current = () => nav.getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'page').map((b) => b.textContent);
+      expect(current()).toEqual(['Inbox']);
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Inbox');
+      expect(screen.getByRole('tabpanel', { name: 'Inbox' })).toBeTruthy();
+      fireEvent.click(nav.getByRole('button', { name: 'Board' }));
+      expect(current()).toEqual(['Board']);
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Board');
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Find a job' }));
+      const box = screen.getByRole('searchbox', { name: 'Find a job' });
+      expect(document.activeElement).toBe(box);
+      fireEvent.change(box, { target: { value: 'co1' } });
+      expect(found()).toHaveLength(1);
+      fireEvent.keyDown(box, { key: 'Escape' });
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      expect(document.querySelector('[data-search-results]')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Find a job' }));
+      expect(current()).toEqual(['Board']);
+      // The bottom bar closes a search too, the box with it.
+      fireEvent.click(screen.getByRole('button', { name: 'Find a job' }));
+      fireEvent.click(nav.getByRole('button', { name: 'Board' }));
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      // Settings has no button down here; the title says where you are.
+      await goTo('Profile & settings');
+      expect(current()).toEqual([]);
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Settings');
+    } finally { window.matchMedia = real; }
   });
 
   it('Profile & settings opens the profile and marks it the current page (navigation, not a toggle); Inbox or Board returns', async () => {
@@ -953,14 +1048,6 @@ describe('App shell', () => {
     expect(await within(screen.getByRole('dialog')).findByText('Acme')).toBeTruthy();
   });
 
-  it('a filter hiding every inbox job shows the banner, not "Inbox clear"', async () => {
-    serve({ jobs: [job(1), job(2, { status: 'applied', company: 'Zed' })] });
-    renderApp();
-    fireEvent.change(await screen.findByLabelText('Filter'), { target: { value: 'zed' } });
-    expect(screen.getByText(/No jobs match "zed"/)).toBeTruthy();
-    expect(screen.queryByText('Inbox clear')).toBeNull();
-  });
-
   it('I10: jobs rejected automatically are Done, never counted in the Inbox tab', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();
@@ -975,49 +1062,10 @@ describe('App shell', () => {
     expect(document.body.textContent).not.toMatch(/research refresh lowered/);
   });
 
-  // As on the Board, a filter applies to everything listed, and "Inbox clear" or the 0-rejected copy never shows under it.
-  it('a filter with no match in any section shows the banner alone, even with no inbox jobs at all', async () => {
-    serve({ jobs: [job(1, { status: 'applied', company: 'Acme' }), job(2, { status: 'done', company: 'Zed' })], line: 6 });
-    renderApp();
-    expect(await screen.findByText('Inbox clear')).toBeTruthy(); // unfiltered, the empty Inbox is clear
-    expect(screen.getByText(copy.rejected.lowEmpty(6))).toBeTruthy();
-    const box = screen.getByLabelText('Filter');
-    for (const q of ['zzzz', 'acme', 'zed']) {
-      fireEvent.change(box, { target: { value: q } });
-      expect(screen.getByText(`No jobs match "${q}".`, { exact: false })).toBeTruthy();
-      expect(screen.queryByRole('navigation', { name: 'Inbox sections' })).toBeNull();
-      expect(screen.queryByText('Inbox clear')).toBeNull();
-      expect(screen.queryByText(copy.rejected.lowEmpty(6))).toBeNull();
-    }
-  });
-
-  it('a filter matching no inbox job still shows the rejected jobs and Up next items it matches, without the banner or "Inbox clear"', async () => {
-    const today = localDay();
-    serve({ jobs: [job(1), job(2, { status: 'done', company: 'Stripe', techs: ['Payments'] }), job(3, { status: 'applied', company: 'Trase', title: 'Forward Engineer', followUpOn: today })], rejected: [entry(2)] });
-    renderApp();
-    await screen.findByText('1 moved to Done');
-    const box = screen.getByLabelText('Filter');
-    fireEvent.change(box, { target: { value: 'payments' } });
-    expect(screen.getByText('1 moved to Done')).toBeTruthy();
-    expect(screen.queryByRole('region', { name: /Up next/ })).toBeNull();
-    fireEvent.change(box, { target: { value: 'forward' } });
-    expect(screen.getByRole('region', { name: 'Up next' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: copy.rejected.title })).toBeNull();
-    for (const q of ['payments', 'forward']) {
-      fireEvent.change(box, { target: { value: q } });
-      expect(screen.queryByText(/No jobs match/)).toBeNull();
-      expect(screen.queryByText('Inbox clear')).toBeNull();
-    }
-  });
-
-  it('a filter counts only the rejected jobs it matches; an archived or unlisted job never counts', async () => {
+  it('the Rejected section counts only its live, listed jobs: never an archived one or an entry with no job', async () => {
     serve({ jobs: [job(1, { company: 'Acme' }), job(2, { status: 'done', company: 'Zed' }), job(3, { status: 'done', company: 'Acme two' }), job(4, { status: 'done', company: 'Acme old', archived: true })], rejected: [entry(2), entry(3), entry(4), entry(99)] });
     renderApp();
     expect(await screen.findByText('2 moved to Done')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'acme' } });
-    expect(screen.getByText('1 moved to Done')).toBeTruthy();
-    const rail = within(screen.getByRole('navigation', { name: 'Inbox sections' }));
-    expect(rail.getByText(copy.rejected.title).nextSibling?.textContent).toBe('1');
   });
 
   it('Add jobs opens the dialog from the empty screen (Board tab); adding switches to Inbox', async () => {
@@ -1187,14 +1235,12 @@ describe('App shell', () => {
       await waitFor(() => expect(document.activeElement).toBe(activeRow(99)));
     });
 
-    it('stops looking after about a second, so a row a filter hid does not take focus when the filter is cleared', async () => {
-      serveSave();
+    it('stops looking after about a second, so a row that shows later does not take focus', async () => {
+      serveSave(3); // the list lacks the job until it is asked again
       renderApp();
-      await screen.findByRole('tab', { name: 'Inbox 1' });
-      fireEvent.change(screen.getByLabelText('Filter'), { target: { value: 'Co1' } });
       await saveAcme();
       await frames(80);
-      fireEvent.change(screen.getByLabelText('Filter'), { target: { value: '' } });
+      act(() => { window.dispatchEvent(new Event('focus')); });
       await waitFor(() => expect(activeRow(99)).toBeTruthy());
       await frames(5);
       expect(document.activeElement).not.toBe(activeRow(99));

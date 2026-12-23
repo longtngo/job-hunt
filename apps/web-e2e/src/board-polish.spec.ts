@@ -77,36 +77,41 @@ test('Board: a column title folds and opens it, remembered after reload', async 
   await expect(screening).not.toHaveAttribute('data-collapsed');
 });
 
-test('Tabs: count badges are legible and green for new jobs', async ({ page }) => {
+test('Tabs: the Inbox says its new jobs in blue, legible light and dark; Applying is amber when a run needs you', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await serve(page, [job(1, 'Acme', { isNew: true }), job(2, 'Beta')], { queue: [{ jobId: 1 }], needsYou: 1 });
-  await page.goto('/');
-  const inbox = page.getByRole('tab', { name: /^Inbox/ });
-  const badge = inbox.locator('[class*="bg-primary"]');
-  await expect(badge).toHaveText(/^2/);
-  await expect(inbox).toHaveAccessibleName(/^Inbox 2 ?, 1 new$/);
-  const [bg, token] = await page.evaluate(() => {
-    const p = document.createElement('i');
-    p.style.background = 'var(--primary)';
-    document.body.append(p);
-    const t = getComputedStyle(p).backgroundColor;
-    p.remove();
-    return [getComputedStyle(document.querySelector('[role="tab"] [class*="bg-primary"]')!).backgroundColor, t];
-  });
-  expect(bg).toBe(token);
-  const applying = page.getByRole('tab', { name: /^Applying/ });
-  await expect(applying).toHaveAccessibleName(/^Applying 1 ?, 1 needs you$/);
-  expect(await contrast(badge)).toBeGreaterThanOrEqual(4.5);
-  expect(await contrast(applying.locator('[class*="bg-mid-soft"]'))).toBeGreaterThanOrEqual(4.5);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto('/');
+    const inbox = page.getByRole('tab', { name: /^Inbox/ });
+    await expect(inbox).toHaveAccessibleName(/^Inbox 2 1 new$/);
+    const pill = inbox.getByText('1 new');
+    const [bg, token] = await pill.evaluate((el) => {
+      const p = document.createElement('i');
+      p.style.background = 'var(--new-soft)';
+      document.body.append(p);
+      const t = getComputedStyle(p).backgroundColor;
+      p.remove();
+      return [getComputedStyle(el).backgroundColor, t];
+    });
+    expect(bg, colorScheme).toBe(token);
+    expect(await contrast(pill), colorScheme).toBeGreaterThanOrEqual(4.5);
+    const applying = page.getByRole('tab', { name: /^Applying/ });
+    await expect(applying).toHaveAccessibleName(/^Applying 1 ?, 1 needs you$/);
+    expect(await contrast(applying.locator('[class*="bg-mid-soft"]')), colorScheme).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
-// The grey badge sits on the active tab (background) and on an inactive one (the list's muted colour): both must read.
+// Applying's grey badge sits on the active tab (background) and on an inactive one (the list's muted colour): both must read.
 test('Tabs: the grey count badge reaches 4.5 contrast on an active and an inactive tab', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await serve(page, [job(1, 'Acme'), job(2, 'Beta')], { queue: [{ jobId: 1 }] }); // Applying's badge is grey too (nothing needs you)
   await page.goto('/');
-  const grey = (name: RegExp) => page.getByRole('tab', { name }).locator('[class*="bg-foreground/10"]');
-  await expect(grey(/^Inbox/)).toHaveText('2');
-  expect(await greyContrast(grey(/^Inbox/))).toBeGreaterThanOrEqual(4.5); // active
-  expect(await greyContrast(grey(/^Applying/))).toBeGreaterThanOrEqual(4.5); // inactive
+  const applying = page.getByRole('tab', { name: /^Applying/ });
+  const grey = applying.locator('[class*="bg-foreground/10"]');
+  await expect(grey).toHaveText('1');
+  expect(await greyContrast(grey)).toBeGreaterThanOrEqual(4.5); // inactive
+  await applying.click();
+  await expect(applying).toHaveAttribute('aria-selected', 'true');
+  expect(await greyContrast(grey)).toBeGreaterThanOrEqual(4.5); // active
 });

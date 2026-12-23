@@ -27,7 +27,8 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
 
   // 390 px: nothing scrolls sideways. Measured in the browser, the document and the active panel.
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  // Polled: crossing 840 px swaps the bar for the phone's in React, a frame after the resize itself.
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   expect(await noOverflow(page)).toBe(true);
   // The Settings tab row is one line that scrolls sideways at phone width: at 390 and 360 px the seven tabs share a row, none overlaps another, and the page itself does not widen.
   for (const width of [390, 360]) {
