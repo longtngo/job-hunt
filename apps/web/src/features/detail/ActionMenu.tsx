@@ -1,4 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useCompact } from '@/lib/use-compact';
@@ -26,12 +27,15 @@ export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: 
   const swap = (e: Event, to: ReactNode) => { e.preventDefault(); setSub(to); setSwapped(true); };
   return (
     <DropdownMenu open={open} onOpenChange={change}>
+      {/* The sheet's dimmed page is a real element that takes the whole tap: the menu stays until the finger's click has landed on it, so
+          nothing under it (Refresh, "Back") is pressed. The menu makes the body inert, hence pointer-events. */}
+      {compact && open && createPortal(<div data-menu-dim="" className="pointer-events-auto fixed inset-0 z-50 bg-black/10" onClick={(e) => { e.stopPropagation(); change(false); }} />, document.body)}
       {/* Keys open it through Radix, which cancels their click. */}
       <DropdownMenuTrigger asChild onPointerDown={(e) => { if (compact) e.preventDefault(); }} onClick={() => { if (compact) change(true); }}>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
         align={align} data-bottom-sheet="" className="max-h-(--radix-dropdown-menu-content-available-height) min-w-56 overflow-y-auto" aria-label={label} aria-labelledby={undefined}
-        // A tap beside the sheet closes it only. Closed at once, the job's panel would take the same tap (on "Back", say) as one outside itself.
-        onPointerDownOutside={(e) => { if (compact) { e.preventDefault(); setTimeout(() => change(false)); } }}
+        // Closed by the click on the dimmed page above, not on the press.
+        onPointerDownOutside={(e) => { if (compact) e.preventDefault(); }}
       >
         {list !== items && at && 'label' in at && (
           <DropdownMenuItem key="back" ref={take} className={ROW} onSelect={(e) => swap(e, null)}><ChevronLeft />Back</DropdownMenuItem>

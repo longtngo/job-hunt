@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { detail, job } from './support';
+import { contrast, detail, job } from './support';
 
 // The job's less frequent actions are behind ⋯, and Radix portals the menu outside the panel, so the items are only reachable from
 // the page. Only a real browser shows whether they are at a phone width, and whether the sheet still declares the right side
@@ -214,6 +214,12 @@ test.describe('by touch', () => {
     test(`${size}: a tap on the dimmed page closes the sheet and not the job`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const s = await one(page, {});
+      const cdp = await page.context().newCDPSession(page);
+      const held = async (x: number, y: number, hold: number) => {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await page.waitForTimeout(hold);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      };
       for (const opener of [/^More actions/, /^Snooze$/]) {
         const back = (await page.getByRole('button', { name: 'Close' }).boundingBox())!;
         await page.getByRole('button', { name: opener }).tap();
@@ -223,13 +229,53 @@ test.describe('by touch', () => {
         const at = { x: back.x + back.width / 2, y: back.y + back.height / 2 };
         // On its side the Snooze sheet is as tall as the screen: there is no dimmed page to tap.
         if ((await sheet.boundingBox())!.y <= at.y) { await page.keyboard.press('Escape'); await expect(sheet).toHaveCount(0); continue; }
-        await page.touchscreen.tap(at.x, at.y);
+        await held(at.x, at.y, 90);
         await expect(sheet).toHaveCount(0);
         await page.waitForTimeout(400);
         await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
       }
       expect(s.writes).toEqual([]);
     });
+  }
+
+  // What the menu lies beside must not get the finger's click: the menu stays until it has taken it. Each target is one that acts.
+  const RESEARCH = { client: { name: 'Acme', how: 'post' }, sinceRead: true, refreshing: false, pay: null, research: { name: 'Acme', researchedAt: '2026-12-01T10:00:00.000Z', keptUntil: '2027-01-01T10:00:00.000Z', stale: false, forJob: null, own: true, old: false, summaries: null, facts: [] } };
+  const FULL = { companyResearch: RESEARCH, parse: { companyName: 'Acme', positionTitle: 'Engineer', location: 'Berlin', workMode: 'Remote', salary: null, technologies: [], description: 'x', benefits: [], companyClaims: [], postedBy: [] }, scoreDetail: { score: 7, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 7, level: 7, location: 7, pay: 7, bonus_equity: 7, culture: 7 } } };
+  for (const [size, width, height] of PHONES) {
+    for (const opener of [/^More actions/, /^Stage/]) {
+      for (const target of ['Refresh', 'Close', 'Edit scores']) {
+        test(`${size}: a held tap beside the ${opener.source} menu, over ${target}, closes the menu and presses nothing`, async ({ page }) => {
+          await page.setViewportSize({ width, height });
+          const s = await one(page, { status: 'applied', followUpOn: '2030-01-01' }, { detailed: FULL });
+          if (target === 'Refresh') await page.getByRole('tab', { name: /^Company/ }).tap();
+          const button = page.getByRole('button', { name: target, exact: true, includeHidden: true }); // an open menu hides the rest from roles
+          if (target !== 'Close') await button.evaluate((e) => e.scrollIntoView({ block: 'start' }));
+          const touch = await finger(page);
+          const menu = page.getByRole('menu');
+          const url = page.url();
+          for (const hold of [0, 90, 250]) {
+            const b = (await button.boundingBox())!;
+            await page.getByRole('button', { name: opener }).tap();
+            await expect(menu).toBeVisible();
+            await atRest(menu);
+            // Under the sheet there is nothing to tap beside it.
+            const top = (await menu.boundingBox())!.y;
+            if (top <= b.y + b.height / 2) { await page.keyboard.press('Escape'); await expect(menu).toHaveCount(0); return test.skip(true, 'the sheet covers the target'); }
+            await touch(button, hold);
+            await expect(menu).toHaveCount(0);
+            await page.waitForTimeout(400);
+            expect(s.writes.filter((w) => !w.path.endsWith('/viewed')), `held ${hold} ms`).toEqual([]);
+            expect(page.url(), `held ${hold} ms`).toBe(url);
+            await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
+            await expect(page.getByRole('slider')).toHaveCount(0);
+          }
+          await button.tap(); // the menu gone, the same button works
+          if (target === 'Refresh') await expect.poll(() => s.writes.some((w) => w.path.endsWith('/run'))).toBe(true);
+          else if (target === 'Close') await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toHaveCount(0);
+          else await expect(page.getByRole('slider').first()).toBeVisible();
+        });
+      }
+    }
   }
 
   test('the bar\'s buttons are white like the card, all but the filled one; a note in the timeline never says "duplicate"', async ({ page }) => {
@@ -297,4 +343,34 @@ test('on a desktop, a press on Stage dragged to an item and let go picks it', as
   await page.mouse.up();
   await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();
   expect(s.writes).toHaveLength(1);
+});
+
+// The "Not the company?" box open, at the narrowest phone with text twice the size: nothing scrolls sideways.
+test('at 320px with 200% text the open "Not the company?" box does not make the job scroll sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const summaries = Object.fromEntries(['culture', 'company_products', 'career_growth', 'work_life_balance', 'leadership', 'values'].map((k) => [k, null]));
+  const companyResearch = { client: null, why: null, research: { name: 'Datadog', researchedAt: '2026-11-19T12:00:00.000Z', keptUntil: '2030-01-01T00:00:00.000Z', stale: false, forJob: null, own: true, old: false, summaries, facts: [] }, pay: null, refreshError: null, sinceRead: true };
+  await one(page, {}, { detailed: { companyResearch } });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+  await page.getByRole('tab', { name: /^Company/ }).click();
+  const scroll = page.locator('[data-job-scroll]');
+  const over = () => scroll.evaluate((e) => e.scrollWidth - e.clientWidth);
+  await page.getByRole('button', { name: 'Not the company?' }).click();
+  await expect(page.getByRole('textbox', { name: 'Company name' })).toBeVisible();
+  expect(await over()).toBeLessThanOrEqual(0);
+});
+
+for (const colorScheme of ['light', 'dark'] as const) test(`${colorScheme}: the tabs that are not selected read at 4.5:1 or more; in the light, boxes are light grey and small buttons white`, async ({ page }) => {
+  await page.emulateMedia({ colorScheme });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const companyResearch = { client: { name: 'Depot', how: 'search', sure: 'low' }, why: null, research: null, pay: null, refreshError: null, sinceRead: true };
+  await one(page, {}, { detailed: { companyResearch } });
+  expect(await contrast(page.getByRole('tablist', { name: 'About this job' }).locator('[role="tab"][data-state="inactive"]'))).toBeGreaterThanOrEqual(4.5);
+  if (colorScheme === 'dark') return;
+  await page.getByRole('tab', { name: /^Company/ }).click();
+  const box = page.getByTestId('chain');
+  const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(ground).not.toBe('rgb(255, 255, 255)');
+  await expect(box).toHaveCSS('background-color', ground);
+  await expect(box.getByRole('button', { name: 'Not the company?' })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 });
