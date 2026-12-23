@@ -5,7 +5,7 @@ const WAIT = { timeout: 60_000 };
 const COMPANY = 'Insightco';
 const TITLES = ['Benefits & compensation', 'About the company', 'Culture & values', 'Career growth & development', 'Work-life balance', 'Leadership & management', 'Company growth, stability & outlook', 'Other'];
 
-test('Company insights: overview, eight rows, pay sources, dates, and no sideways scroll', async ({ page }) => {
+test('the Company tab: overview, eight rows, pay sources, dates, and no sideways scroll', async ({ page }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
@@ -26,7 +26,7 @@ test('Company insights: overview, eight rows, pay sources, dates, and no sideway
   await card.click();
 
   const sheet = page.getByRole('dialog');
-  await expect(sheet.getByText('Company insights', { exact: true })).toBeVisible(WAIT);
+  await sheet.getByRole('tab', { name: /^Company/ }).click(WAIT);
   await expect(sheet.getByText('Fake overview.')).toBeVisible(WAIT);
   const rows = sheet.locator('button[aria-expanded] > span > b');
   expect(await rows.allTextContents()).toEqual(TITLES);
@@ -48,6 +48,6 @@ test('Company insights: overview, eight rows, pay sources, dates, and no sideway
   for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-    expect(await sheet.evaluate((e) => e.scrollWidth <= e.clientWidth), `overflow at ${width}`).toBe(true);
+    expect(await sheet.locator('[data-job-scroll]').evaluate((e) => e.scrollWidth <= e.clientWidth), `overflow at ${width}`).toBe(true);
   }
 });

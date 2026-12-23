@@ -98,11 +98,11 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await expect(done).toHaveCount(1, WAIT);
   await expect(done).toContainText('Rejected');
 
-  // Detail: Collapse all flips to Expand all.
+  // Detail: the job's tabs.
   await done.click();
-  await page.getByRole('button', { name: 'Collapse all' }).click();
-  await expect(page.getByRole('button', { name: 'Expand all' })).toBeVisible();
-  expect(await noXScroll(page.getByRole('dialog'))).toBe(true); // the 120-char company name wraps in the header
+  await page.getByRole('dialog').getByRole('tab', { name: 'Job post' }).click();
+  await expect(page.getByRole('dialog').getByText('Salary as posted')).toBeVisible();
+  expect(await noXScroll(page.getByRole('dialog').locator('[data-job-scroll]'))).toBe(true); // the 120-char company name wraps in the header
 
   // 360 px phone width: the open panel fills the screen and nothing scrolls sideways.
   await page.getByRole('button', { name: 'Close' }).click();
@@ -113,12 +113,13 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await page.getByRole('button', { name: 'Clear search' }).click();
   await page.getByRole('article').filter({ hasText: 'Acme' }).first().click({ position: { x: 8, y: 8 } }); // the card's corner: its middle now holds the note's link to the other Acme job
   const sheet = page.getByRole('dialog');
-  await expect(sheet.getByRole('button', { name: 'Collapse all' })).toBeVisible();
+  await expect(sheet.getByRole('tablist', { name: 'About this job' })).toBeVisible();
   await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished))); // measure at rest, not mid slide-in
   const box = (await sheet.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(360);
   expect(await noXScroll(sheet)).toBe(true);
+  expect(await noXScroll(sheet.locator('[data-job-scroll]'))).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
@@ -143,6 +144,7 @@ test('a post by an aggregator with no named client says so on the card and in th
   await card.click();
   const sheet = page.getByRole('dialog');
   await expect(sheet.getByText('Client not named · posted by Ladders')).toBeVisible(WAIT);
+  await sheet.getByRole('tab', { name: /^Company/ }).click();
   await expect(sheet.getByText('Not enough info:')).toBeVisible(WAIT);
 
   // The Board card names it the same way, in the Inbox column.

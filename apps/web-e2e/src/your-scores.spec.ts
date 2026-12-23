@@ -254,14 +254,17 @@ test.describe('touch', () => {
       expect([b.width, b.height], name).toEqual([40, 40]);
     }
     const sheet = page.getByRole('dialog');
+    const scroller = sheet.locator('[data-job-scroll]'); // the job scrolls under its bar, not the whole panel
     const bar = sheet.getByRole('slider', { name: /^Skills/ });
     const yours = sheet.getByRole('list', { name: 'Fit breakdown' }).locator('b');
+    // The Why tab alone fits this screen: room to scroll, so a swipe on a bar has somewhere to go.
+    await page.addStyleTag({ content: '[data-job-scroll]::after { content: ""; display: block; height: 800px; }' });
     const finger = await touch(page);
     for (const [dx, dy] of [[6, -250], [40, -250]]) {
       await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-      const top = await sheet.evaluate((d) => d.scrollTop);
+      const top = await scroller.evaluate((d) => d.scrollTop);
       await finger(bar, 0.3, dx, dy);
-      await expect.poll(() => sheet.evaluate((d) => d.scrollTop), 'the swipe scrolled').toBeGreaterThan(top + 100);
+      await expect.poll(() => scroller.evaluate((d) => d.scrollTop), 'the swipe scrolled').toBeGreaterThan(top + 100);
       await page.waitForTimeout(300); // the release's `change` has no observable effect to wait on
       await expect(bar).toHaveValue('7');
       await expect(yours).toHaveCount(0);
@@ -275,12 +278,12 @@ test.describe('touch', () => {
     await expect.poll(async () => Number(await bar.inputValue())).toBeLessThan(3);
     await expect(yours).toHaveText(`${await bar.inputValue()}.0`);
     // At the panel's top a downward swipe scrolls nothing, so the browser cancels nothing.
-    await sheet.evaluate((d) => { d.scrollTop = 0; });
+    await scroller.evaluate((d) => { d.scrollTop = 0; });
     const set = await bar.inputValue();
     for (const [at, dx] of [[0.9, 6], [0.9, 40]]) {
       await finger(bar, at, dx, 250);
       await page.waitForTimeout(300); // as above
-      expect(await sheet.evaluate((d) => d.scrollTop)).toBe(0);
+      expect(await scroller.evaluate((d) => d.scrollTop)).toBe(0);
       await expect(bar).toHaveValue(set);
       await expect(yours).toHaveText(`${set}.0`);
     }

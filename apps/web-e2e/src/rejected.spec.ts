@@ -250,11 +250,10 @@ for (const [listed, from, to] of [[ids, 102, 103], [ids, 103, 102], [[101], 101,
     await page.goto('/');
     await card(page, from).focus();
     await page.keyboard.press('Enter');
-    const status = page.getByRole('combobox', { name: 'Status' });
-    await expect(status).toBeVisible();
-    await status.click();
+    await page.getByRole('button', { name: /^More actions/ }).click();
+    await page.getByRole('menuitem', { name: 'Change stage or finish' }).click();
     const patched = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(`/api/jobs/${from}/status`));
-    await page.getByRole('option', { name: 'Applied' }).click();
+    await page.getByRole('menuitem', { name: 'Applied' }).click();
     await patched;
     await expect(page.locator(`section[aria-labelledby="inbox-rejected"] article[data-job-id="${from}"]`)).toHaveCount(0);
     await page.keyboard.press('Escape');

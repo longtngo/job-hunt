@@ -50,13 +50,13 @@ test('a Board card opens its chat without the detail popup; the chat and the fil
   await expect(reply).toHaveCount(1, WAIT);
 });
 
-test('the detail popup "Chat" closes the popup and focuses the one chat tab', async ({ page, request }) => {
+test('the detail popup "Ask" closes the popup and focuses the one chat tab', async ({ page, request }) => {
   await seed(request, 'Birch Detail');
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
   for (let i = 0; i < 2; i++) {
     await page.getByRole('article').filter({ hasText: 'Birch Detail' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: '💬 Chat' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Ask about Birch Detail' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '💬 Chat: Birch Detail', selected: true })).toBeVisible(WAIT);
     await expect(chatTabs(page)).toHaveCount(1);

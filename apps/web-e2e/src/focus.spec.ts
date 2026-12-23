@@ -61,8 +61,9 @@ test.describe('focus returns', () => {
     for (const close of ['Escape', 'Close']) {
       await card.focus();
       await page.keyboard.press('Enter');
-      await expect(page.getByRole('combobox', { name: 'Status' })).toBeVisible();
-      await expect(page.getByRole('listbox')).toHaveCount(0); // Enter opened the panel, and not its status menu too
+      await expect(page.getByRole('toolbar', { name: 'Actions for Acme' })).toBeVisible();
+      await expect(page.getByRole('menu')).toHaveCount(0); // Enter opened the panel, and pressed nothing in it
+      await expect(page.getByRole('dialog').getByRole('heading', { name: 'Engineer' })).toBeFocused();
       if (close === 'Escape') await page.keyboard.press('Escape');
       else await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expectFocus(page, card);
@@ -91,33 +92,25 @@ test.describe('focus returns', () => {
     await expectFocus(page, page.getByRole('heading', { name: 'Inbox clear' }));
   });
 
-  test('in the panel: the outcome dialog returns focus to the status menu, and follow-up Clear to the date', async ({ page }) => {
-    await serve(page, [job(1, 'Acme', { status: 'applied', followUpOn: '2026-12-02' })]);
+  test("in the panel: the stage menu and the bell's menu return focus to their buttons", async ({ page }) => {
+    await serve(page, [job(1, 'Acme', { status: 'applied', followUpOn: '2099-12-02' })]);
     await page.goto('/');
     await page.getByRole('tab', { name: 'Board' }).click();
     await page.getByRole('article').filter({ hasText: 'Acme' }).click();
-    const status = page.getByRole('combobox', { name: 'Status' });
+    const stage = page.getByRole('button', { name: 'Stage: Applied. Change' });
     for (const how of ['mouse', 'keyboard']) await test.step(how, async () => {
-      if (how === 'mouse') {
-        await status.click();
-        await page.getByRole('option', { name: 'Done' }).click();
-      } else {
-        await status.focus();
-        await page.keyboard.press('Enter');
-        await expect(page.getByRole('option', { name: 'Applied' })).toBeFocused(); // the list takes keys once its current choice has focus
-        await page.keyboard.press('End');
-        await expect(page.getByRole('option', { name: 'Done' })).toBeFocused(); // Done sits last: the menu no longer offers Snoozed
-        await page.keyboard.press('Enter');
-      }
-      await expect(page.getByRole('dialog', { name: /How did/ })).toBeVisible();
+      if (how === 'mouse') await stage.click();
+      else { await stage.focus(); await page.keyboard.press('Enter'); await expect(page.getByRole('menuitem', { name: 'Screening' })).toBeFocused(); }
       await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: /How did/ })).toHaveCount(0);
-      await expectFocus(page, status);
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      await expectFocus(page, stage);
     });
-    const clear = page.getByRole('group', { name: 'Follow up' }).getByRole('button', { name: 'Clear follow-up' });
-    await clear.focus();
+    await page.getByRole('button', { name: /^Follow up .*Change$/ }).focus();
     await page.keyboard.press('Enter');
-    await expectFocus(page, page.getByLabel('Follow-up date'));
+    const none = page.getByRole('menuitem', { name: 'No follow-up' });
+    await none.focus();
+    await page.keyboard.press('Enter');
+    await expectFocus(page, page.getByRole('button', { name: 'Set a follow-up' }));
   });
 
   test('a keyboard drop on the Board keeps focus on the moved card', async ({ page }) => {
@@ -219,7 +212,7 @@ test.describe('focus returns', () => {
     await expectFocus(page, card);
   });
 
-  test("at 360 a card the status menu moved out of the picked column hands focus to that column's chip", async ({ page }) => {
+  test("at 360 a card the stage menu moved out of the picked column hands focus to that column's chip", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 700 });
     await serve(page, [job(1, 'Acme', { status: 'applied' })]);
     await page.goto('/');
@@ -228,14 +221,11 @@ test.describe('focus returns', () => {
     await chip.click();
     await page.getByRole('article').filter({ hasText: 'Acme' }).focus();
     await page.keyboard.press('Enter');
-    const status = page.getByRole('combobox', { name: 'Status' });
-    await status.focus();
+    await page.getByRole('button', { name: 'Stage: Applied. Change' }).focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('option', { name: 'Applied' })).toBeFocused();
-    await page.keyboard.press('ArrowDown');
-    await expect(page.getByRole('option', { name: 'Screening' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Screening' })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(status).toHaveText('Screening');
+    await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expectFocus(page, chip);
   });
@@ -247,7 +237,7 @@ test.describe('focus returns', () => {
     await page.getByLabel('Job links').fill('https://example.com/focus/2');
     await page.getByRole('button', { name: 'Check 1 link' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Open' }).click();
-    await expect(page.getByRole('combobox', { name: 'Status' })).toBeVisible();
+    await expect(page.getByRole('toolbar', { name: 'Actions for Beta' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expectFocus(page, page.getByRole('heading', { name: 'To decide' }));
   });
@@ -269,15 +259,14 @@ test.describe('focus returns', () => {
       await page.goto('/');
       const card = page.getByRole('article').filter({ hasText: 'Acme' });
       if (how === 'keyboard') { await card.focus(); await page.keyboard.press('Enter'); } else await card.click();
-      // Archive is behind ⋯ now, in a Portal'd menu: the keyboard arm opens it (its first item focused) and walks down to Archive,
-      // the last of the four. Radix moves focus on an arrow behind a timer, so every press waits the two frames. The landing below is unchanged.
-      // ponytail: the three arrows are a fixed count because the fixture's job 1 (support.ts: url, byHand false, scoreDetail) holds all four menu actions with Archive last; DetailSheet.spec.tsx:1001-1018 pins the menu order over seven states, Archive last in each.
-      // upgrade path: walk the arrows until Archive is focused, if the menu ever grows past one screen or reorders.
-      const more = page.getByRole('button', { name: 'More actions' });
+      // Archive is behind ⋯, in a Portal'd menu: the keyboard arm opens it (its first item focused) and goes to its last item, Archive.
+      // Radix moves focus on a key behind a timer, so every press waits the two frames.
+      const more = page.getByRole('button', { name: /^More actions/ });
       const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
       if (how === 'keyboard') {
         await more.focus(); await page.keyboard.press('Enter'); await frames(page);
-        for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowDown'); await frames(page); }
+        await page.keyboard.press('End'); await frames(page);
+        await expect(archive).toBeFocused();
         await page.keyboard.press('Enter');
       } else { await more.click(); await archive.click(); }
       await expect(card).toHaveCount(0);
@@ -318,13 +307,14 @@ test.describe('focus returns', () => {
       await page.getByRole('article').filter({ hasText: 'Acme' }).click();
       const sheet = page.locator('[data-slot="sheet-content"]');
       if (move === 'Archive') {
-        await page.getByRole('button', { name: 'More actions' }).click();
+        await page.getByRole('button', { name: /^More actions/ }).click();
         await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
       } else if (move === 'Snooze') {
         await sheet.getByRole('button', { name: /^Snooze for / }).click();
       } else {
-        await sheet.getByRole('combobox', { name: 'Status' }).click();
-        await page.getByRole('option', { name: 'Applied' }).click();
+        await sheet.getByRole('button', { name: /^More actions/ }).click();
+        await page.getByRole('menuitem', { name: 'Change stage or finish' }).click();
+        await page.getByRole('menuitem', { name: 'Applied' }).click();
       }
       await expect(sheet).toHaveCount(0);
       await undo(page, 'Acme', how);
