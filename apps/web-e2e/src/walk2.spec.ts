@@ -185,18 +185,18 @@ async function searches(page: Page, profile?: object) {
 }
 
 test.describe('Searches', () => {
-  test('a run under a minute reads its seconds, and each reason chip sets its count apart', async ({ page }) => {
+  test('a run under a minute reads its seconds, and each skipped reason sets its count apart', async ({ page }) => {
     await searches(page);
-    const card = page.getByRole('button', { name: /links found/ });
-    await expect(card).toContainText('35 s');
-    await expect(card).not.toContainText('0 min');
-    await expect(page.getByRole('list', { name: 'Reasons' }).getByRole('listitem')).toHaveText('Pay below your minimum · 2');
+    const facts = page.getByText(/links found,/);
+    await expect(facts).toContainText('35 s');
+    await expect(facts).not.toContainText('0 min');
+    await expect(page.getByRole('button', { name: 'Pay below your minimum 2' })).toBeVisible();
   });
 
   test('Delete search: Keep it takes focus, Escape cancels back to Delete search', async ({ page }) => {
     await searches(page);
-    await page.getByRole('button', { name: 'Edit setup' }).click();
-    const del = page.getByRole('button', { name: 'Delete search' });
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const del = page.getByRole('button', { name: 'Delete search...' });
     await press(page, del);
     const confirm = page.getByRole('alert').filter({ hasText: 'Delete this search?' });
     await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused();
@@ -209,8 +209,8 @@ test.describe('Searches', () => {
     test(`${colorScheme}: the Delete button in the delete-search confirm reads at 4.5:1`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
       await searches(page);
-      await page.getByRole('button', { name: 'Edit setup' }).click();
-      await press(page, page.getByRole('button', { name: 'Delete search' }));
+      await page.getByRole('button', { name: 'Edit', exact: true }).click();
+      await press(page, page.getByRole('button', { name: 'Delete search...' }));
       const sure = page.getByRole('alert').filter({ hasText: 'Delete this search?' }).getByRole('button', { name: 'Delete', exact: true });
       expect(await sure.evaluate((e) => getComputedStyle(e).backgroundColor)).toMatch(/^rgb\(/);
       expect(await contrast(sure)).toBeGreaterThanOrEqual(4.5);
@@ -237,7 +237,7 @@ test.describe('Searches', () => {
       await page.getByRole('tab', { name: /^Searches/ }).click();
       await page.getByRole('list', { name: 'Saved searches' }).getByRole('button', { name: /Walk2 empty query/ }).click();
       await page.getByRole('button', { name: 'Run now' }).click();
-      await expect(page.getByText('Search failed: Nothing to search for. Add a line under Searches, or set target titles or locations in Profile & settings.')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText('Nothing to search for. Add a line under Searches, or set target titles or locations in Profile & settings.')).toBeVisible({ timeout: 20_000 });
       const { runs: [run] } = (await (await request.get(`/api/searches/${made.id}/runs`)).json()) as { runs: { costUsd: number | null; found: number }[] };
       expect(run).toMatchObject({ costUsd: null, found: 0 });
     } finally {

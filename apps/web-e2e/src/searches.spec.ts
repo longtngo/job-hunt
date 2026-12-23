@@ -1,41 +1,49 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { jobBox } from './support';
 
 const FOUND = ['https://boards.greenhouse.io/acme/jobs/1', 'https://jobs.lever.co/beta/2'];
+const list = (page: Page) => page.getByRole('list', { name: 'Saved searches' });
+const runs = (page: Page) => page.getByRole('list', { name: 'Runs' });
+
+// The tests share one database and one run at a time: in file order, one worker.
+test.describe.configure({ mode: 'default' });
 
 // Scheduled search end to end on the fake AI (two hits: Acme, Beta) and the fake reader. A new search is not due yet, so Run now.
 test('a run with a cap of 1 adds one job, and Add anyway adds the one over the cap', async ({ page }) => {
+  test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
   await page.getByRole('tab', { name: /^Searches/ }).click();
   await page.getByRole('button', { name: 'New search' }).click();
   await page.getByLabel('Name').fill('Remote roles');
   await page.locator('#search-queries').fill('remote typescript roles'); // an empty line needs profile titles, which this project does not own
-  await page.getByRole('complementary', { name: 'Where to look' }).getByRole('button', { name: 'Add jobs.lever.co' }).click();
+  await page.getByRole('group', { name: 'Suggested sites' }).getByRole('button', { name: 'Add Lever (jobs.lever.co)' }).click();
   await expect(page.locator('#search-sites')).toHaveValue(/jobs\.lever\.co/);
-  await expect(page.getByRole('group', { name: 'Suggested sites' })).toBeHidden(); // wide: the panel, not the chips
-  await page.getByLabel('How often').selectOption({ label: 'Daily' });
-  await page.getByLabel('Up to this many new jobs per run').fill('1');
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByRole('list', { name: 'Saved searches' }).getByText('Remote roles')).toBeVisible();
+  await page.getByLabel('How often').selectOption({ label: 'Once a day' });
+  await page.getByLabel('Most new jobs in one run').fill('1');
+  await page.getByRole('button', { name: 'Save search' }).click();
+  const saved = list(page).getByRole('button', { name: /^Remote roles/ });
+  await expect(saved).toHaveAttribute('aria-current', 'true');
+  // the one just made is the one Edit opens
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.getByLabel('Name')).toHaveValue('Remote roles');
+  await page.getByRole('button', { name: 'Cancel' }).click();
 
   await page.getByRole('button', { name: 'Run now' }).click();
-  // The rows below rely on the newest run opening by itself (nothing here clicks its card).
-  await expect(page.getByRole('button', { name: /2 links found/ })).toHaveAttribute('aria-expanded', 'true', { timeout: 60_000 });
-  const row = (company: string) => page.getByRole('listitem').filter({ hasText: `${company} - ` });
-  await expect(row('Acme')).toContainText('Senior Engineer', { timeout: 60_000 });
-  await expect(page.getByText('2 links found, 1 added, 0 dropped.', { exact: false })).toBeVisible();
-  await expect(row('Acme').getByRole('button', { name: 'Open' })).toBeVisible();
-  await expect(row('Acme').getByRole('button', { name: 'Add anyway' })).toHaveCount(0);
-  await row('Acme').getByRole('button', { name: 'Open' }).click(); // opens the job it added
+  // The newest run shows by itself (nothing here presses its row).
+  await expect(runs(page).getByRole('button', { name: /1 new job, 2 links found/ })).toHaveAttribute('aria-current', 'true', { timeout: 60_000 });
+  await expect(page.getByText(/The search "Remote roles" finished\. 1 new job\./)).toHaveCount(1);
+  const added = page.getByRole('region', { name: 'Search details' }).getByRole('button', { name: /Acme/ });
+  await expect(added).toContainText('Senior Engineer', { timeout: 60_000 });
+  await added.click(); // opens the job it added
   // Other specs' jobs are Acme too: the search's own job is the one whose original post is the link found.
   await expect(jobBox(page).getByRole('link', { name: 'Open post' })).toHaveAttribute('href', FOUND[0]);
   await page.goBack(); // the job opened in the Inbox; Back is the way to the search again
-  await expect(row('Beta').getByRole('button', { name: 'Open' })).toHaveCount(0);
 
-  await row('Beta').getByRole('button', { name: 'Add anyway' }).click();
-  await expect(row('Beta').getByRole('button', { name: 'Open' })).toBeVisible();
-  await expect(row('Beta').getByRole('button', { name: 'Add anyway' })).toHaveCount(0);
+  await page.getByRole('button', { name: /^Over the cap/ }).click();
+  await page.getByRole('button', { name: 'Add anyway: Beta' }).click();
+  await expect(page.getByRole('button', { name: 'Open Beta' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Add anyway: Beta' })).toHaveCount(0);
 
   // The Inbox is shared with the other specs (other Acme jobs), so the two jobs are told apart by their links.
   await page.getByRole('tab', { name: /^Inbox/ }).click();
@@ -45,12 +53,121 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   }, { timeout: 30_000 }).toEqual(FOUND);
 });
 
-test('a narrow new-search form shows the chips, not the panel', async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 800 });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Searches/ }).click();
-  await page.getByRole('button', { name: 'New search' }).click();
-  await page.locator('#search-queries').fill('remote typescript roles');
-  await expect(page.getByRole('group', { name: 'Suggested sites' })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Where to look' })).toBeHidden();
+// Every write answered late and refused: what was typed stays, and nothing moves.
+test('a save, a run and a delete refused late say so where they were pressed', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect((await page.request.post('/api/searches', { headers: { 'x-job-hunt': '1' }, data: { name: 'Refused', queries: 'x', sites: '', everyHours: null, cap: 5 } })).ok()).toBe(true);
+  await page.route('**/api/searches**', async (route) => {
+    if (route.request().method() === 'GET') return route.continue();
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.fulfill({ status: 500, json: { message: 'The server said no.' } });
+  });
+  await page.goto('/?tab=searches');
+  await list(page).getByRole('button', { name: /^Refused/ }).click();
+  const run = page.getByRole('button', { name: /^(Run now|Searching\.\.\.)$/ });
+  await run.click();
+  await expect(run).toHaveText('Searching...');
+  await expect(run).toBeFocused();
+  await expect(page.getByRole('alert')).toHaveText('The server said no.');
+  await expect(run).toHaveText('Run now');
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel('Name').fill('Refused, renamed');
+  const save = page.getByRole('button', { name: 'Save search' });
+  await save.click();
+  await expect(save).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('alert')).toHaveText('The server said no.');
+  await expect(page.getByLabel('Name')).toHaveValue('Refused, renamed');
+
+  await page.getByRole('button', { name: 'Delete search...' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(list(page).getByRole('button', { name: /^Refused/ })).toBeVisible();
+
+  // and gone elsewhere meanwhile: the refusal is still said
+  await save.click();
+  await page.getByRole('tab', { name: /^Inbox/ }).click();
+  await expect(page.getByText('The search "Refused, renamed" was not saved. The server said no.')).toBeVisible();
+  await page.unroute('**/api/searches**');
+});
+
+// Try again and Add anyway on answered data, each answered late and refused.
+test('Try again and Add anyway refused late say so, and keep focus', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const at = new Date().toISOString();
+  const run = (id: number, o: object) => ({ id, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.1, found: 1, added: 0, startedAt: at, finishedAt: at, counts: { added: 0, dropped: 0, overCap: 1 }, adapters: [], aiSkipped: false, ...o });
+  await page.route('**/api/searches**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() !== 'GET') {
+      await new Promise((r) => setTimeout(r, 1500));
+      return route.fulfill({ status: 500, json: { message: 'The server said no.' } });
+    }
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Late', queries: 'x', sites: '', everyHours: null, cap: 1, nextRunAt: null, running: false, last: { at, state: 'failed', added: 0 }, adapters: [] }] } });
+    if (path.endsWith('/hits')) return route.fulfill({ json: [{ id: 9, url: 'https://example.com/9', title: 'Engineer', company: 'Gamma', verdict: 'over_cap', reason: null, text: 'Over the cap', jobId: null, canAdd: true }] });
+    return route.fulfill({ json: { runs: [run(2, { state: 'failed', error: 'boom' }), run(1, {})], olderCount: 0 } });
+  });
+  await page.goto('/?tab=searches');
+  const again = page.getByRole('button', { name: 'Try again' });
+  await again.click();
+  await expect(again).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('alert')).toHaveText('The server said no.');
+  await expect(again).toBeFocused();
+
+  await runs(page).getByRole('button').nth(1).click();
+  await page.getByRole('button', { name: /^Over the cap/ }).click();
+  const add = page.getByRole('button', { name: 'Add anyway: Gamma' });
+  await add.click();
+  await expect(add).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: 'The server said no.' })).toBeVisible();
+  await expect(add).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(add).toBeFocused();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test.describe('phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test('the list, then a search or run as a page, with Back and the browser Back', async ({ page }) => {
+    test.setTimeout(90_000);
+    // Another search first: the one saved below must be shown selected over it.
+    expect((await page.request.post('/api/searches', { headers: { 'x-job-hunt': '1' }, data: { name: 'Older', queries: 'x', sites: '', everyHours: null, cap: 5 } })).ok()).toBe(true);
+    await page.goto('/?tab=searches');
+    await page.getByRole('button', { name: 'New search' }).tap();
+    await page.getByLabel('Name').fill('Phone roles');
+    await page.locator('#search-queries').fill('remote typescript roles');
+    // The browser's Back leaves the page; what was typed waits.
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: 'Your searches' })).toBeVisible();
+    await page.getByRole('button', { name: 'New search' }).tap();
+    await expect(page.getByLabel('Name')).toHaveValue('Phone roles');
+    await page.getByRole('button', { name: 'Save search' }).tap();
+    const saved = list(page).getByRole('button', { name: /^Phone roles/ });
+    await expect(saved).toHaveAttribute('aria-current', 'true');
+    await expect(saved).toBeFocused();
+
+    await page.getByRole('button', { name: 'Run now' }).tap();
+    const row = runs(page).getByRole('button', { name: /links? found/ });
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.tap();
+    await expect(page.getByRole('heading', { name: 'Where it looked' }).or(page.getByRole('heading', { name: 'Skipped' })).first()).toBeVisible();
+    await expect(list(page)).toHaveCount(0);
+    await page.getByRole('tabpanel').getByRole('button', { name: 'Searches', exact: true }).tap();
+    await expect(list(page)).toBeVisible();
+    await expect(row).toBeFocused();
+    await row.tap();
+    await expect(list(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(list(page)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Edit', exact: true }).tap();
+    await page.getByLabel('Name').fill('Phone roles 2');
+    await page.getByRole('button', { name: 'Cancel' }).tap();
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeFocused();
+    await page.getByRole('button', { name: 'Edit', exact: true }).tap();
+    await expect(page.getByLabel('Name')).toHaveValue('Phone roles');
+    await page.getByRole('button', { name: 'Delete search...' }).tap();
+    await page.getByRole('button', { name: 'Delete', exact: true }).tap();
+    await expect(page.getByRole('button', { name: /^Phone roles/ })).toHaveCount(0);
+  });
 });
