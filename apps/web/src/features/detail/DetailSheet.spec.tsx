@@ -409,7 +409,7 @@ describe('DetailSheet', () => {
 
   it('renders nothing when id is null', () => {
     renderWithClient(<DetailSheet id={null} onClose={vi.fn()} />);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('tabs in order: Why, Job post, Company, Progress, and History only with other jobs', async () => {
@@ -1009,28 +1009,6 @@ describe('DetailSheet', () => {
 
     // Archive from the menu: the menu closes, the patch runs, and the panel hands focus to where the page behind it rests — the section's
     // heading, which apps/web-e2e/src/focus.spec.ts already checks for the in-sheet button this replaces. Not <body>.
-    it('Archive from the menu closes the menu, patches and leaves focus on the page behind it', async () => {
-      serve(detail(1));
-      // The card that opened the panel leaves the list with it, so the panel hands focus to the section's resting heading.
-      const Host = () => {
-        const [id, setId] = useState<number | null>(null);
-        const [listed, setListed] = useState(true);
-        return (<div role="tabpanel" data-state="active">
-          <h2 tabIndex={-1} data-focus-home>To decide</h2>
-          {listed && <article data-job-id="1" tabIndex={0} onClick={() => setId(1)}>card</article>}
-          <DetailSheet id={id} onClose={() => { setId(null); setListed(false); }} />
-        </div>);
-      };
-      renderWithClient(<Host />);
-      const card = screen.getByRole('article');
-      card.focus(); // what the panel hands focus back from: the card that opened it
-      fireEvent.click(card);
-      await screen.findByRole('button', { name: 'Close' });
-      fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Archive' }));
-      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-      await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: '/api/jobs/1', body: { archived: true } }));
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'To decide' })));
-    });
   });
 
   it('actions: research and score from the menu post runs; Open post links the url; Archive patches then closes', async () => {
@@ -2324,7 +2302,7 @@ describe('DetailSheet', () => {
     // Focus left on nothing after Score it goes to the Why, until the user moves it out of the Why; a change to the job re-renders the view.
     it.each([
       ['left on Score it', false, 'why'],
-      ['moved out of the Why first', true, 'body'],
+      ['moved out of the Why first', true, 'box'],
     ] as const)('after Score it, focus %s, then lost', async (_n, moveOut, want) => {
       await mounted(hand());
       const btn = screen.getByRole('button', { name: copy.yours.scoreIt });
@@ -2335,7 +2313,8 @@ describe('DetailSheet', () => {
       (document.activeElement as HTMLElement).blur();
       await again();
       const a = document.activeElement as HTMLElement;
-      expect(a === document.body ? 'body' : a.dataset.testid).toBe(want);
+      // `box`: the pane holds focus that was lost in it (never the body), and it does not go on to the Why.
+      expect(a.hasAttribute('data-job-host') ? 'box' : a.dataset.testid).toBe(want);
     });
     it('focus goes to the Why once: lost again later, it stays where it fell', async () => {
       await mounted(hand());
@@ -2347,11 +2326,12 @@ describe('DetailSheet', () => {
       const focus = vi.spyOn(HTMLElement.prototype, 'focus');
       await again();
       expect((document.activeElement as HTMLElement).dataset.testid).toBe('why');
-      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+      expect((focus.mock.contexts as HTMLElement[]).filter((e) => e.dataset.testid === 'why')).toHaveLength(1);
       focus.mockRestore();
       (document.activeElement as HTMLElement).blur();
       await again();
-      expect(document.activeElement).toBe(document.body);
+      // The pane holds focus that was lost in it; it does not go back to the Why.
+      expect(document.activeElement).toBe(document.querySelector('[data-job-host]'));
     });
     it('a Score it that failed can be pressed again, and its failure pulls no focus later', async () => {
       server.use(http.post('*/api/jobs/:id/run', rec('POST', () => HttpResponse.json({ message: 'boom' }, { status: 500 }))));
@@ -2363,7 +2343,8 @@ describe('DetailSheet', () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
       btn.blur();
       await again();
-      expect(document.activeElement).toBe(document.body);
+      // The pane holds focus that was lost in it; it does not go back to the Why.
+      expect(document.activeElement).toBe(document.querySelector('[data-job-host]'));
       fireEvent.click(screen.getByRole('button', { name: copy.yours.scoreIt }));
       await waitFor(() => expect(calls.filter((c) => c.url === '/api/jobs/1/run')).toHaveLength(2));
     });
@@ -2419,13 +2400,13 @@ describe('DetailSheet', () => {
       });
     });
 
-    it('Ask about opens the job\'s chat, then closes the popup', async () => {
+    it('Ask about opens the job\'s chat, and the job stays', async () => {
       const onChat = vi.fn(), onClose = vi.fn();
       serve(detail(1, { status: 'ingested' }));
       renderWithClient(<DetailSheet id={1} onClose={onClose} onChat={onChat} />);
       fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
       expect(onChat).toHaveBeenCalledWith(1);
-      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
     });
 
     it('a job with no open run has no Open run', async () => {
@@ -2477,12 +2458,12 @@ describe('a job that does not load', () => {
     renderWithClient(<DetailSheet id={9} onClose={vi.fn()} />);
     const region = await screen.findByRole('status');
     expect(region.textContent).toBe('Loading');
-    expect(screen.getByText('Job detail')).toBeTruthy(); // the dialog is named while it loads
+    expect(screen.getByRole('heading', { name: 'Job detail' })).toBeTruthy(); // headed while it loads
     release();
     expect(await screen.findByText("This job isn't here any more")).toBeTruthy(); // and by the visible title once it is gone
     expect(screen.getByRole('status')).toBe(region); // the same element, not a new one that mounted with its text
     expect(region.textContent).toMatch(/^It was deleted/);
-    expect(screen.getByRole('dialog', { name: "This job isn't here any more" })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Open job' })).getByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
   });
 
   it('404 with no onInbox: no Back to Inbox button (it would do nothing)', async () => {

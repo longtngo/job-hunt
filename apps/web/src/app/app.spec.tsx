@@ -234,7 +234,7 @@ describe('App shell', () => {
     try {
       const o = { state: 'closed', reason: 'timed-out' };
       const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
-      serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
+      serve({ jobs: [job(1, { status: 'applied', applying: { runId: 1, state: 'review' } })] });
       server.use(
         http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
         http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
@@ -309,7 +309,7 @@ describe('App shell', () => {
   });
 
   it('a Board card\'s 💬 opens that job\'s chat tab', async () => {
-    serve({ jobs: [job(1, { company: 'Acme' })] });
+    serve({ jobs: [job(1, { company: 'Acme', status: 'applied' })] });
     server.use(
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
       http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Acme' }))),
@@ -580,7 +580,7 @@ describe('App shell', () => {
     expect(row.textContent).toBe('7.0Co5EngineerRemote');
     fireEvent.click(row);
     // Screening is on the Board: the job opens there, and the results make way.
-    await waitFor(() => expect(window.location.search).toBe('?tab=board&job=5'));
+    await waitFor(() => expect(window.location.search).toBe('?tab=board&stage=screening&job=5'));
     expect((box as HTMLInputElement).value).toBe('');
     act(() => window.history.back());
     await waitFor(() => expect((box as HTMLInputElement).value).toBe(' ENGINEER '));
@@ -739,7 +739,8 @@ describe('App shell', () => {
       const resume = screen.getByRole('button', { name: 'Resume' });
       resume.focus();
       fireEvent.click(resume);
-      await waitFor(() => expect(document.activeElement).toBe(nav().getByRole('button', { name: 'Board' })));
+      // The phone Board's resting place: the stage on show.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Applied 0' })));
     });
 
     it('the bottom bar shows the new jobs as a bare number, "99+" from 100, spoken in full', async () => {
@@ -810,12 +811,13 @@ describe('App shell', () => {
     });
 
     it('a job opened by a link over the side panel: closing it, with the page out of reach, focuses the panel\'s tab', async () => {
-      serve({ jobs: [job(1)] });
+      serve({ jobs: [job(1, { status: 'applied' })] });
       window.history.replaceState(null, '', '/?tab=board&job=1&chat=1');
       renderApp();
-      const dialog = await screen.findByRole('dialog');
+      const dialog = await screen.findByRole('region', { name: 'Open job' });
       // As on a phone, where the panel covers the page and nothing of it can take focus.
       document.querySelectorAll('[data-focus-home]').forEach((e) => e.removeAttribute('data-focus-home'));
+      document.querySelectorAll('article[data-job-id]').forEach((e) => e.removeAttribute('data-job-id'));
       fireEvent.click(await within(dialog).findByRole('button', { name: 'Close' }));
       await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
       expect(document.activeElement?.closest('aside')).toBeTruthy();
@@ -1085,48 +1087,6 @@ describe('App shell', () => {
       expect(li.hasAttribute('data-flash')).toBe(true);
     } finally { Element.prototype.scrollIntoView = orig; }
   });
-
-  // Opens a job, presses See what the scorer learned, and holds the panel's exit animation until `then` ends it.
-  const seeLearnedWithHeldPanel = async (then: (panel: HTMLElement, heading: HTMLElement) => Promise<void>) => {
-    serve({ jobs: [job(1)] });
-    const learning = { kind: 'below', rated: 3, deletedGone: null };
-    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...job(1), notes: '', parse: null, companyResearch: null, scoreDetail: { score: 7, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, yourScores: {}, rounds: [], timeline: [], noProfile: false, learning })));
-    // jsdom draws no animation, so the panel would go at once: give it an exit animation that ends only when the test says so.
-    const real = window.getComputedStyle;
-    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, p) => {
-      if (!(el instanceof HTMLElement) || el.getAttribute('role') !== 'dialog') return real(el, p);
-      return { display: 'flex', get animationName() { return el.dataset.state === 'closed' ? 'exit' : 'enter'; } } as CSSStyleDeclaration;
-    });
-    vi.stubGlobal('CSS', { escape: (x: string) => x }); // Radix's animation end reads it; jsdom has none
-    try {
-      window.history.replaceState(null, '', '/?tab=board&job=1'); // the side sheet: the Board's
-      renderApp();
-      fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
-      // The open panel hides the page from the accessibility tree, so the heading is found by its place.
-      const heading = await waitFor(() => document.querySelector('#learning h2') as HTMLElement);
-      await act(() => new Promise((r) => setTimeout(r, 100)));
-      const panel = document.querySelector('[role="dialog"]') as HTMLElement;
-      expect(panel).toBeTruthy();
-      expect(document.activeElement).not.toBe(heading);
-      await then(panel, heading);
-    } finally { spy.mockRestore(); vi.unstubAllGlobals(); }
-  };
-
-  it('See what the scorer learned waits for the panel to finish closing before it focuses the heading', () =>
-    seeLearnedWithHeldPanel(async (panel, heading) => {
-      fireEvent(panel, Object.assign(new Event('animationend'), { animationName: 'exit' }));
-      await waitFor(() => expect(document.activeElement).toBe(heading));
-    }));
-
-  it('a panel still closing after 2 s does not get its focus moved later', async () => {
-    await seeLearnedWithHeldPanel(async (panel, heading) => {
-      await act(() => new Promise((r) => setTimeout(r, 2100)));
-      fireEvent(panel, Object.assign(new Event('animationend'), { animationName: 'exit' }));
-      await act(() => new Promise((r) => setTimeout(r, 100)));
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(document.activeElement).not.toBe(heading);
-    });
-  }, 10_000);
 
   it('See what the scorer learned from a job opened on Settings > Integrations lands on the Profile sub-tab and its heading', async () => {
     serve({ jobs: [job(1)] });

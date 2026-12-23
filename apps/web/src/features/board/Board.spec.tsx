@@ -7,6 +7,8 @@ import { job, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
 import { localDay } from '@jh/shared';
 import { useJobs } from '../../api/hooks';
+import { useState } from 'react';
+import { boardLists, type Stage } from '@/lib/lists';
 import { Board } from './Board';
 
 let onDragEnd: (e: DragEndEvent) => void;
@@ -19,7 +21,7 @@ vi.mock('@dnd-kit/core', async (orig) => {
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 // dnd-kit's live region shows the latest announcement: in jsdom every rect is zero-size, so the card is "moved over" a column at once.
-const LIFTED = /Picked up|was moved over/;
+const LIFTED = /Picked up|is over /;
 const DAY = 86_400_000;
 const ago = (d: number) => new Date(Date.now() - d * DAY).toISOString();
 let store: ReturnType<typeof job>[];
@@ -29,12 +31,13 @@ let qcRef: ReturnType<typeof useQueryClient>;
 function Harness({ onOpen = () => undefined, onChat = () => undefined }: { onOpen?: (id: number) => void; onChat?: (id: number) => void }) {
   qcRef = useQueryClient();
   const { data } = useJobs();
-  return data ? <Board jobs={data.jobs} onOpen={onOpen} onChat={onChat} /> : null;
+  const [stage, setStage] = useState<Stage>('applied');
+  return data ? <Board lists={boardLists(data.jobs, { today: localDay(), rejected: data.rejected ?? [], duplicates: data.duplicates })} all={data.jobs} stage={stage} onStage={setStage} selectedId={null} onOpen={onOpen} onChat={onChat} /> : null;
 }
 const view = async (jobs: typeof store, onOpen?: (id: number) => void) => {
   store = jobs;
   renderWithClient(<Harness onOpen={onOpen} />);
-  await screen.findAllByText('Applied');
+  await screen.findByRole('heading', { name: 'Applications' });
 };
 const col = (name: string) => screen.getByRole('region', { name, hidden: true });
 const drop = (id: number, over: string | null) => act(async () => onDragEnd({ active: { id }, over: over ? { id: over } : null } as never));
@@ -59,83 +62,33 @@ afterEach(() => localStorage.clear());
 describe('Board', () => {
   it('a card\'s 💬 opens that job\'s chat and not the detail', async () => {
     const onOpen = vi.fn(), onChat = vi.fn();
-    store = [job(7, { company: 'Acme', hasChat: true })];
+    store = [job(7, { company: 'Acme', hasChat: true, status: 'applied' })];
     renderWithClient(<Harness onOpen={onOpen} onChat={onChat} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Acme' }));
     expect(onChat).toHaveBeenCalledWith(7);
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it('renders 9 columns with name, count and own empty copy; Initialized and Ingested say automatic', async () => {
-    await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
-    const names = ['Being read', 'Inbox', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Snoozed', 'Done'];
-    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(names);
-    expect(within(col('Inbox')).getByText('2')).toBeTruthy();
-    expect(within(col('Being read')).getByText('0')).toBeTruthy();
-    // Empty columns collapse on a wide screen; their copy is the strip button's tooltip.
-    expect(within(col('Being read')).getByRole('button').title).toBe('Open Being read. Links you add appear here while they are read and researched.');
-    expect(within(col('Applied')).getByRole('button').title).toBe('Open Applied. Drag a card here after you apply.');
-    expect(within(col('Screening')).getByRole('button').title).toBe('Open Screening. Nothing here.');
-    expect(within(col('Snoozed')).getByRole('button').title).toBe('Open Snoozed. Nothing snoozed.');
-    expect(within(col('Inbox')).getByText('automatic')).toBeTruthy();
-    expect(within(col('Applied')).queryByText('automatic')).toBeNull();
+  it('has the five stages only, each open even when empty, and an undecided, snoozed or filtered job is nowhere on it', async () => {
+    const mine = { jobId: 6 }, copy = { jobId: 7 };
+    store = [job(1, { status: 'ingested' }), job(2, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
+      job(3, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }), job(4, { status: 'snoozed' }),
+      job(5, { status: 'ingested', followUpOn: localDay() }), job(6, { status: 'done' }), job(7, { status: 'done' }),
+      job(8, { status: 'applied', followUpOn: localDay() }), job(9, { status: 'done' })];
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: store, rejected: [mine], duplicates: [copy] })));
+    await view(store);
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation']);
+    // A due application is in Follow up and in its column.
+    expect(screen.getAllByRole('article').map((a) => a.getAttribute('data-job-id'))).toEqual(['8']);
+    expect(screen.getByRole('button', { name: 'Finished 1' })).toBeTruthy();
+    for (const c of ['Screening', 'Negotiation']) expect(col(c).hasAttribute('data-collapsed')).toBe(false);
+    expect(within(col('Screening')).getByText('Nothing here.')).toBeTruthy();
   });
 
-  it('a system column says how many of its jobs are new instead of automatic', async () => {
-    await view([job(1, { status: 'ingested', isNew: true }), job(2, { status: 'ingested', isNew: true }), job(3, { status: 'ingested' }),
-      job(4, { status: 'initialized', isNew: true, progress: { step: 1, label: 'Reading' } }), job(5, { status: 'applied', isNew: true }),
-      job(6, { status: 'initialized', isNew: true, error: { run: 'read', kind: 'removed', message: 'read failed' } })]);
-    expect(within(col('Inbox')).getByText('3 new')).toBeTruthy();
-    expect(within(col('Inbox')).queryByText('automatic')).toBeNull();
-    expect(within(col('Being read')).getByText('1 new')).toBeTruthy();
-    expect(within(col('Applied')).queryByText(/new$/)).toBeNull();
-  });
-
-  it('a non-empty Being read column with none new says automatic', async () => {
-    await view([job(1, { status: 'initialized', progress: { step: 1, label: 'Reading' } })]);
-    expect(within(col('Being read')).getByText('automatic')).toBeTruthy();
-  });
-
-  describe('wide screen: empty columns collapse', () => {
-    it('empty columns are narrow strips with name and 0 that stay drop targets; columns with cards keep their width', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
-      const collapsed = screen.getAllByRole('region').filter((r) => r.hasAttribute('data-collapsed')).map((r) => r.getAttribute('aria-label'));
-      expect(collapsed).toEqual(['Being read', 'Applied', 'Screening', 'Offered', 'Negotiation', 'Snoozed', 'Done']);
-      expect(col('Inbox').className).toContain('w-64');
-      expect(col('Applied').className).not.toContain('w-64');
-      expect(within(col('Applied')).getByText('Applied')).toBeTruthy();
-      expect(within(col('Applied')).getByText('0')).toBeTruthy();
-      await drop(1, 'screening');
-      await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'ingested' } }]));
-      expect(within(col('Screening')).getByText('Co1')).toBeTruthy();
-      expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
-    });
-    // m6: opening every strip at a drag's start pushed Done past the right edge at 1280. Nothing changes width mid-drag now,
-    // so Done stays where it was (its live rect is measured in Chrome: the b5 report's m6 script).
-    it('a drag changes no column: strips stay strips that take the drop, open columns keep their classes', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
-      const classes = () => screen.getAllByRole('region', { hidden: true }).map((r) => [r.getAttribute('aria-label'), r.hasAttribute('data-collapsed'), r.className.replace(/ ?opacity-55/, '')]);
-      const before = classes();
-      act(() => onDragStart({ active: { id: 1 } }));
-      expect(classes()).toEqual(before);
-      await drop(1, 'done'); // Done, still a strip, asks for the outcome
-      expect(screen.getByRole('dialog')).toBeTruthy();
-    });
-    it('open columns may shrink to 184 px (6 open columns fit at 1280) before the board scrolls sideways', async () => {
-      // jsdom cannot lay out: the widths at 1280 with 5 and 6 open columns are measured in Chrome (walk-3 batch-6 report).
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'interviewing' })]);
-      for (const c of [col('Inbox'), col('Interviewing')]) expect(c.className.split(' ')).toEqual(expect.arrayContaining(['w-64', 'shrink', 'min-w-46']));
-      expect(col('Applied').className.split(' ')).toEqual(expect.arrayContaining(['w-10', 'shrink-0']));
-    });
-    it('Done holding only hidden old jobs stays open, so Show is reachable', async () => {
-      await view([job(1, { status: 'done', statusChangedAt: ago(30) })]);
-      expect(col('Done').hasAttribute('data-collapsed')).toBe(false);
-      expect(within(col('Done')).getByRole('button', { name: 'Show' })).toBeTruthy();
-    });
-    it('no column picker on a wide screen', async () => {
-      await view([job(1, { status: 'ingested' })]);
-      expect(screen.queryByRole('group', { name: 'Column' })).toBeNull();
-    });
+  it('a column shows what is due first, the most overdue first, then best fit', async () => {
+    await view([job(1, { status: 'applied', score: 9 }), job(2, { status: 'applied', score: 2, followUpOn: localDay() }), job(3, { status: 'applied', score: 1, followUpOn: '2026-01-01' }),
+      job(4, { status: 'applied', score: 5 }), job(5, { status: 'applied', score: 7, followUpOn: '2099-01-01' })]);
+    expect(within(col('Applied')).getAllByRole('article').map((a) => a.getAttribute('data-job-id'))).toEqual(['3', '2', '1', '5', '4']);
   });
 
   describe('drops are gated by canMove', () => {
@@ -185,14 +138,15 @@ describe('Board', () => {
         expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
       });
       const answer = (status: number, body: object) => server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => { patches.push({ id: String(params.id), body: (await request.json()) as Record<string, unknown> }); return HttpResponse.json(body, { status }); }));
-      it('a snooze toasts "Snoozed <company> until <time>." with Undo, and Undo sends the move\'s event; a plain move toasts nothing', async () => {
+      it('a snooze toasts "Snoozed <company> until <time>." with Undo, and Undo sends the move\'s event; a a plain move toasts with Undo too', async () => {
         answer(200, { eventId: 7 });
         const undone: unknown[] = [];
         server.use(http.post('*/api/jobs/:id/status/undo', async ({ request }) => { undone.push(await request.json()); return HttpResponse.json({}); }));
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         await drop(2, 'screening');
-        await waitFor(() => expect(patches).toHaveLength(1));
-        expect(toast).not.toHaveBeenCalled();
+        await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(toast).mock.calls[0]).toMatchObject(['Moved Co2 to Screening.', { action: { label: 'Undo' } }]);
+        vi.mocked(toast).mockClear();
         await drop(1, 'snoozed');
         fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^3 hours/ }));
         await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
@@ -217,7 +171,7 @@ describe('Board', () => {
         answer(500, { message: 'Server is busy.' });
         store = [job(1, { status: 'applied' })];
         const r = renderWithClient(<Harness />);
-        await screen.findAllByText('Applied');
+        await screen.findByRole('heading', { name: 'Applications' });
         await drop(1, 'snoozed');
         fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Until I bring it back' }));
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
@@ -286,7 +240,7 @@ describe('Board', () => {
         answer(500, { message: 'Server is busy.' });
         store = [job(1, { status: 'applied' })];
         const r = renderWithClient(<Harness />);
-        await screen.findAllByText('Applied');
+        await screen.findByRole('heading', { name: 'Applications' });
         await drop(1, 'snoozed');
         fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^1 hour/ }));
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
@@ -297,25 +251,6 @@ describe('Board', () => {
         act(() => again());
         await waitFor(() => expect(patches).toHaveLength(2));
         expect(patches[1].body).toMatchObject({ status: 'snoozed', from: 'applied', snoozeUntil: new Date(NOW.getTime() + 600_000 + 3_600_000).toISOString() });
-      });
-      describe('on a phone', () => {
-        const real = window.matchMedia;
-        beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)' || q === '(width < 840px) or (height < 480px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
-        afterEach(() => { window.matchMedia = real; sessionStorage.clear(); });
-        it('the choices are a bottom sheet; a choice sends the move, and closing it sends nothing and puts focus back on the card', async () => {
-          await view([job(1, { status: 'ingested' })]);
-          await drop(1, 'snoozed');
-          const sheet = await screen.findByRole('dialog', { name: 'Snooze Co1 for' });
-          expect(sheet.getAttribute('data-side')).toBe('bottom');
-          expect(screen.queryByRole('menu')).toBeNull();
-          fireEvent.keyDown(sheet, { key: 'Escape' });
-          await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-          await waitFor(() => expect(document.activeElement).toBe(card()));
-          expect(patches).toEqual([]);
-          await drop(1, 'snoozed');
-          fireEvent.click(within(await screen.findByRole('dialog', { name: 'Snooze Co1 for' })).getByRole('button', { name: /^1 day/ }));
-          await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'snoozed', from: 'ingested', snoozeUntil: new Date(NOW.getTime() + 24 * 3_600_000).toISOString() } }]));
-        });
       });
       it('a keyboard drop takes the same path and its move carries from', async () => {
         await view([job(1, { status: 'screening' })]);
@@ -343,89 +278,38 @@ describe('Board', () => {
       await view([job(1, { status: 'applied' })]);
       server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'This job has moved since you opened it.' }, { status: 409 })));
       await drop(1, 'screening');
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('moved since you opened it')));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('moved since you opened it'), expect.not.objectContaining({ action: expect.anything() })));
       expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
     });
-    it('a Done job cannot be dropped on Snoozed', async () => {
-      await view([job(1, { status: 'done' })]);
-      await drop(1, 'snoozed');
-      await keyDrop(1, 'snoozed');
-      expect(patches).toEqual([]);
-    });
-    it('a snoozed job can be dropped back on Applied', async () => {
-      await view([job(1, { status: 'snoozed' })]);
-      await drop(1, 'applied');
-      await waitFor(() => expect(patches).toEqual([{ id: '1', body: expect.objectContaining({ status: 'applied' }) }]));
-    });
-    it('nothing moves to Being read from the board', async () => {
+    it('nothing moves to Being read or To decide from the board', async () => {
       await view([job(1, { status: 'applied' })]);
       await drop(1, 'initialized');
-      expect(patches).toEqual([]);
-    });
-    it('a copy the AI moved to Done is not dropped back on To decide: no request, no toast, the card stays', async () => {
-      await view([job(1, { status: 'done', moved: { eventId: 5, confidence: 92 } }), job(2, { status: 'done' })]);
       await drop(1, 'ingested');
       expect(patches).toEqual([]);
-      expect(toast.error).not.toHaveBeenCalled();
-      await drop(2, 'ingested');
-      await waitFor(() => expect(patches).toEqual([{ id: '2', body: expect.objectContaining({ status: 'ingested' }) }]));
     });
-    it('Inbox and Being read stay non-drop targets; every other column takes drops', async () => {
+    it('the targets are the five stages, Snooze and Finished', async () => {
       await view([job(1, { status: 'applied' })]);
-      expect(Object.fromEntries(droppables)).toEqual({ initialized: true, ingested: true, applied: false, screening: false, interviewing: false, offered: false, negotiation: false, snoozed: false, done: false });
+      expect([...droppables.keys()].sort()).toEqual(['applied', 'done', 'interviewing', 'negotiation', 'offered', 'screening', 'snoozed']);
     });
   });
 
   describe('wide screen: a column title folds and opens it', () => {
     beforeEach(() => localStorage.removeItem('jh.boardFolded'));
     const stored = () => localStorage.getItem('jh.boardFolded');
-    it('the title folds an open column and opens it again', async () => {
-      await view([job(1, { status: 'ingested' })]);
-      const fold = within(col('Inbox')).getByRole('button', { name: /^Inbox\s*\d/ });
-      expect(fold.getAttribute('aria-expanded')).toBe('true');
+    it('the title folds an open column to a strip with its count, and the strip opens it', async () => {
+      await view([job(1, { status: 'applied', followUpOn: localDay(), isNew: true })]);
+      const fold = within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ });
+      expect([fold.getAttribute('aria-expanded'), fold.title]).toEqual(['true', 'Fold Applied']);
       fireEvent.click(fold);
-      expect(col('Inbox').hasAttribute('data-collapsed')).toBe(true);
-      expect(within(col('Inbox')).getByText('1')).toBeTruthy();
-      fireEvent.click(within(col('Inbox')).getByRole('button', { name: 'Open Inbox' }));
-      expect(col('Inbox').hasAttribute('data-collapsed')).toBe(false);
-    });
-    it('an empty strip names its empty copy and opens on click, remembered', async () => {
-      await view([job(1, { status: 'ingested' })]);
-      expect(within(col('Screening')).getByRole('button', { name: 'Open Screening. Nothing here.' })).toBeTruthy();
-      const applied = within(col('Applied')).getByRole('button', { name: 'Open Applied. Drag a card here after you apply.' });
-      expect(applied.getAttribute('aria-expanded')).toBe('false');
-      fireEvent.click(applied);
+      expect(col('Applied').hasAttribute('data-collapsed')).toBe(true);
+      expect(within(col('Applied')).queryByRole('article')).toBeNull();
+      expect(stored()).toBe('{"applied":true}');
+      fireEvent.click(within(col('Applied')).getByRole('button', { name: 'Open Applied, 1 job, 1 to follow up, 1 new' }));
       expect(col('Applied').hasAttribute('data-collapsed')).toBe(false);
-      expect(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }).getAttribute('aria-expanded')).toBe('true');
       expect(stored()).toBe('{"applied":false}');
     });
-    it('Snoozed is folded by default with jobs in it and remembers an open', async () => {
-      await view([job(1, { status: 'snoozed' }), job(2, { status: 'ingested' })]);
-      expect(col('Snoozed').hasAttribute('data-collapsed')).toBe(true);
-      expect(within(col('Snoozed')).queryByText('Co1')).toBeNull();
-      expect(col('Inbox').hasAttribute('data-collapsed')).toBe(false);
-      fireEvent.click(within(col('Snoozed')).getByRole('button', { name: 'Open Snoozed' }));
-      expect(col('Snoozed').hasAttribute('data-collapsed')).toBe(false);
-      expect(within(col('Snoozed')).getByText('Co1')).toBeTruthy();
-      expect(stored()).toBe('{"snoozed":false}');
-    });
-    it('an open Snoozed stays open on the next visit', async () => {
-      localStorage.setItem('jh.boardFolded', '{"snoozed":false}');
-      await view([job(1, { status: 'snoozed' })]);
-      expect(col('Snoozed').hasAttribute('data-collapsed')).toBe(false);
-    });
-    it('the open header keeps its count in its accessible name', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
-      expect(within(col('Inbox')).getByRole('button', { name: /^Inbox\s*2/ }).title).toBe('Fold Inbox');
-    });
-    it('a folded Done holding only hidden old jobs offers just Open, not "Nothing here"', async () => {
-      localStorage.setItem('jh.boardFolded', '{"done":true}');
-      await view([job(1, { status: 'done', statusChangedAt: ago(30) })]);
-      expect(col('Done').hasAttribute('data-collapsed')).toBe(true);
-      expect(within(col('Done')).getByRole('button').getAttribute('aria-label')).toBe('Open Done');
-    });
     it('a card dropped on a folded column lands and the column stays folded with the new count', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+      await view([job(1, { status: 'negotiation' }), job(2, { status: 'applied' })]);
       fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
       await drop(1, 'applied');
       await waitFor(() => expect(patches).toEqual([{ id: '1', body: expect.objectContaining({ status: 'applied' }) }]));
@@ -434,7 +318,7 @@ describe('Board', () => {
     });
     describe('a keyboard drop onto a folded column', () => {
       const foldedApplied = async () => {
-        await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+        await view([job(1, { status: 'negotiation' }), job(2, { status: 'applied' })]);
         fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
         await keyDrop(1, 'applied');
         await waitFor(() => expect(within(col('Applied')).getByText('2')).toBeTruthy());
@@ -457,13 +341,13 @@ describe('Board', () => {
       });
     });
     it('a keyboard drop into an empty (rule-folded) column focuses the moved card', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+      await view([job(1, { status: 'negotiation' }), job(2, { status: 'applied' })]);
       await keyDrop(1, 'screening');
       await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
       await waitFor(() => expect(document.activeElement).toBe(within(col('Screening')).getByText('Co1').closest('article')));
     });
     it('a rejected keyboard drop leaves nothing pending: a later pointer move of the job there does not steal focus', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' })]);
+      await view([job(1, { status: 'negotiation' }), job(2, { status: 'applied' })]);
       let reject = true;
       server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
         if (reject) return HttpResponse.json({ message: 'Cannot move there' }, { status: 400 });
@@ -473,7 +357,7 @@ describe('Board', () => {
       }));
       await keyDrop(1, 'screening');
       await waitFor(() => expect(toast.error).toHaveBeenCalled());
-      await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
+      await waitFor(() => expect(within(col('Negotiation')).getByText('Co1')).toBeTruthy());
       reject = false;
       await drop(1, 'screening');
       await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
@@ -481,7 +365,7 @@ describe('Board', () => {
       expect(document.activeElement).not.toBe(within(col('Screening')).getByText('Co1').closest('article'));
     });
     it('a rejected keyboard drop does not clear another card\'s pending keyboard drop: that card still gets focus', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' }), job(3, { status: 'applied' })]);
+      await view([job(1, { status: 'negotiation' }), job(2, { status: 'negotiation' }), job(3, { status: 'applied' })]);
       let releaseA!: () => void; const gateA = new Promise<void>((r) => { releaseA = r; });
       let releaseB!: () => void; const gateB = new Promise<void>((r) => { releaseB = r; });
       server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
@@ -500,7 +384,7 @@ describe('Board', () => {
       expect(document.activeElement).toBe(within(col('Screening')).getByText('Co2').closest('article'));
     });
     it('a rejected keyboard drop superseded by another move still leaves nothing pending: a later move there does not steal focus', async () => {
-      await view([job(1, { status: 'ingested' }), job(2, { status: 'applied' }), job(3, { status: 'ingested' })]);
+      await view([job(1, { status: 'negotiation' }), job(2, { status: 'applied' }), job(3, { status: 'negotiation' })]);
       let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
       let rejectOne = true;
       server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
@@ -514,7 +398,7 @@ describe('Board', () => {
       await waitFor(() => expect(within(col('Applied')).getByText('Co3')).toBeTruthy());
       release();
       await waitFor(() => expect(toast.error).toHaveBeenCalled());
-      await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
+      await waitFor(() => expect(within(col('Negotiation')).getByText('Co1')).toBeTruthy());
       (document.activeElement as HTMLElement | null)?.blur();
       rejectOne = false;
       await drop(1, 'screening');
@@ -956,18 +840,18 @@ describe('Board', () => {
         await rejectedBack();
         expect(document.activeElement).toBe(card('Applied', 'Co1'));
       });
-      it('a keyboard drop to Done keeps focus on the card in Done', async () => {
+      it('a keyboard drop to Finished moves focus to the card beside the one that left', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         await keyDrop(1, 'done');
-        fireEvent.click(await screen.findByRole('button', { name: 'Move to Done' }));
-        await waitFor(() => expect(document.activeElement).toBe(card('Done', 'Co1')));
+        fireEvent.click(await screen.findByRole('button', { name: 'Rejected' }));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
       });
-      it('a rejected keyboard drop to Done puts focus on the card back in its column', async () => {
+      it('a rejected keyboard drop to Finished puts focus on the card back in its column', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         const release = gated();
         await keyDrop(1, 'done');
-        fireEvent.click(await screen.findByRole('button', { name: 'Move to Done' }));
-        await waitFor(() => expect(document.activeElement).toBe(card('Done', 'Co1')));
+        fireEvent.click(await screen.findByRole('button', { name: 'Rejected' }));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
         release();
         await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
@@ -1001,184 +885,71 @@ describe('Board', () => {
       await view([job(2, { status: 'applied' })]);
       expect(col('Applied').hasAttribute('data-collapsed')).toBe(false);
     });
-    it('a folded strip says how many are new and how many need attention', async () => {
-      await view([job(1, { status: 'ingested', isNew: true }), job(2, { status: 'ingested', isNew: true })]);
-      fireEvent.click(within(col('Inbox')).getByRole('button', { name: /^Inbox\s*\d/ }));
-      expect(within(col('Inbox')).getByRole('button', { name: 'Open Inbox, 2 new' })).toBeTruthy();
-    });
-    it('a folded strip counts failed jobs as needing attention', async () => {
-      await view([job(3, { status: 'ingested' }), job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
-      fireEvent.click(within(col('Inbox')).getByRole('button', { name: /^Inbox\s*\d/ }));
-      expect(within(col('Inbox')).getByRole('button').getAttribute('aria-label')).toBe('Open Inbox, 1 need attention');
-    });
     it('a folded column with cards has no section tooltip', async () => {
       await view([job(2, { status: 'applied' })]);
       fireEvent.click(within(col('Applied')).getByRole('button', { name: /^Applied\s*\d/ }));
       expect(col('Applied').getAttribute('title')).toBeNull();
     });
-    it('a phone ignores a stored fold and shows no fold button', async () => {
-      const real = window.matchMedia;
-      window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-      try {
-        localStorage.setItem('jh.boardFolded', '{"ingested":true}');
-        await view([job(2, { status: 'ingested' })]);
-        expect(col('Inbox').hasAttribute('data-collapsed')).toBe(false);
-        expect(within(col('Inbox')).queryByRole('button', { name: /^(Fold|Open) Inbox/ })).toBeNull();
-      } finally { window.matchMedia = real; sessionStorage.clear(); }
-    });
   });
 
-  describe('phone: one column at a time', () => {
+  describe('phone: one list at a time', () => {
     const real = window.matchMedia;
-    beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 640px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
-    afterEach(() => { window.matchMedia = real; sessionStorage.clear(); vi.restoreAllMocks(); });
-    const chips = () => within(screen.getByRole('group', { name: 'Column' })).getAllByRole('button');
-    const jobs = () => [job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }), job(2, { status: 'ingested' }), job(3, { status: 'ingested' }), job(4, { status: 'applied' }), job(5, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })];
+    beforeEach(() => { window.matchMedia = ((q: string) => ({ matches: q === '(width < 840px) or (height < 480px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never; });
+    afterEach(() => { window.matchMedia = real; });
+    const stages = () => within(screen.getByRole('group', { name: 'Stage' })).getAllByRole('button');
+    const jobs = () => [job(1, { status: 'applied', followUpOn: localDay() }), job(2, { status: 'screening' }), job(3, { status: 'ingested' }), job(4, { status: 'done', ended: 'withdrew' })];
+    const listed = () => screen.queryAllByRole('article').map((a) => a.getAttribute('data-job-id'));
 
-    it('a chip per column with its count; the Inbox is picked by default and is the only column shown', async () => {
+    it('a button per stage and Finished, with counts; one list shows, as rows, and nothing drags', async () => {
       await view(jobs());
-      expect(chips().map((c) => c.textContent)).toEqual(['Being read 1', 'Inbox 3', 'Applied 1', 'Screening 0', 'Interviewing 0', 'Offered 0', 'Negotiation 0', 'Snoozed 0', 'Done 0']);
-      expect(chips().filter((c) => c.getAttribute('aria-pressed') === 'true').map((c) => c.textContent)).toEqual(['Inbox 3']);
-      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Inbox']);
-      expect(col('Inbox').className).toContain('w-full');
-    });
-    it('picking a chip shows that column, even when empty, with its copy; the pick is remembered for the session', async () => {
-      await view(jobs());
-      fireEvent.click(chips()[3]);
-      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Screening']);
-      expect(within(col('Screening')).getByText('Nothing here.')).toBeTruthy();
-      expect(col('Screening').hasAttribute('data-collapsed')).toBe(false);
-      expect(sessionStorage.getItem('jh.boardColumn')).toBe('screening');
-    });
-    it('the picked chip is scrolled into view sideways on mount and on each pick, never the page vertically', async () => {
-      sessionStorage.setItem('jh.boardColumn', 'done');
-      const into = vi.spyOn(Element.prototype, 'scrollIntoView');
-      await view(jobs());
-      const calls = () => into.mock.contexts.map((el, i) => [(el as Element).textContent, into.mock.calls[i][0]]);
-      const opts = { inline: 'nearest', block: 'nearest' };
-      expect(calls()).toEqual([['Done 0', opts]]);
-      into.mockClear();
-      fireEvent.click(chips()[3]);
-      expect(calls()).toEqual([['Screening 0', opts]]);
-    });
-    it('opens on the column remembered this session', async () => {
-      sessionStorage.setItem('jh.boardColumn', 'applied');
-      await view(jobs());
-      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Applied']);
-    });
-    it('blocked storage still shows the Inbox and a pick still works', async () => {
-      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
-      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
-      await view(jobs());
-      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Inbox']);
-      fireEvent.click(chips()[2]);
-      expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Applied']);
-    });
-    it('cards are not draggable, so touch scrolling is left alone: no drag attributes, no touch-none, Space does not lift, Enter opens', async () => {
-      const onOpen = vi.fn();
-      sessionStorage.setItem('jh.boardColumn', 'applied');
-      await view(jobs(), onOpen);
-      const card = within(col('Applied')).getByRole('article');
-      expect(card.closest('[aria-roledescription]')).toBeNull();
-      expect(card.closest('.touch-none')).toBeNull();
-      expect(card.className).not.toContain('cursor-grab');
-      fireEvent.keyDown(card, { key: ' ', code: 'Space' });
-      fireEvent.pointerDown(card, { isPrimary: true, button: 0, clientX: 0, clientY: 0 });
-      fireEvent.pointerMove(document, { isPrimary: true, clientX: 0, clientY: 40 });
-      expect(document.body.textContent).not.toMatch(LIFTED);
-      fireEvent.pointerUp(document);
-      fireEvent.keyDown(card, { key: 'Enter', code: 'Enter' });
-      expect(onOpen).toHaveBeenCalledWith(4);
-    });
-    it('an empty Applied column on a phone does not say to drag', async () => {
-      sessionStorage.setItem('jh.boardColumn', 'applied');
-      await view([job(2, { status: 'ingested' })]);
-      expect(within(col('Applied')).queryByText(/Drag/)).toBeNull();
-      expect(within(col('Applied')).getByText('Jobs you mark as applied appear here.')).toBeTruthy();
+      expect(stages().map((b) => b.textContent)).toEqual(['Applied 1', 'Screening 1', 'Interviewing 0', 'Offered 0', 'Negotiation 0', 'Finished 1']);
+      expect(stages().filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent)).toEqual(['Applied 1']);
+      expect(listed()).toEqual(['1']);
+      expect(screen.getByRole('button', { name: 'Follow up with Co1' })).toBeTruthy();
+      expect(screen.queryAllByRole('region')).toEqual([]);
+      expect(document.querySelector('[aria-roledescription], .touch-none')).toBeNull();
+      fireEvent.click(stages()[1]);
+      expect(listed()).toEqual(['2']);
+      fireEvent.click(stages()[5]);
+      expect(listed()).toEqual(['4']);
+      expect(screen.getByText(/^Withdrew [A-Z][a-z]{2} \d+$/)).toBeTruthy();
+      fireEvent.click(stages()[2]);
+      expect(screen.getByRole('heading', { name: 'Nothing in Interviewing' })).toBeTruthy();
     });
   });
 
-  it('the Inbox column sorts best fit first, unscored last, like the Inbox page', async () => {
-    await view([job(1, { status: 'ingested', score: 1 }), job(2, { status: 'ingested', score: null }), job(3, { status: 'ingested', score: 7 }), job(4, { status: 'ingested', score: 3 }), job(5, { status: 'ingested', score: 8, ratedByYou: 2 })]);
-    // Job 5's 8 is the score your ratings make (the summary's score), so it leads.
-    expect(within(col('Inbox')).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent)).toEqual(['Co5', 'Co3', 'Co4', 'Co1', 'Co2']);
+  it('Finished is its own list, newest first, each with how it ended and the date, and a way back', async () => {
+    const at = (d: number) => `2026-12-${String(d).padStart(2, '0')}T12:00:00Z`;
+    store = [job(1, { status: 'done', ended: 'rejected', statusChangedAt: at(2) }), job(2, { status: 'done', ended: 'noReply', statusChangedAt: at(20) }),
+      job(3, { status: 'done', ended: 'accepted', statusChangedAt: at(9) }), job(4, { status: 'done', sameCopy: true, statusChangedAt: at(1) }), job(5, { status: 'done', statusChangedAt: at(1) })];
+    renderWithClient(<Harness />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Finished 5' }));
+    expect(screen.getByRole('heading', { name: 'Finished 5' })).toBeTruthy();
+    expect(screen.getAllByRole('article').map((a) => a.querySelector('[data-line]')!.textContent)).toEqual(['No reply Dec 20', 'Accepted Dec 9', 'Rejected Dec 2', 'Same job as another Dec 1', 'Filtered Dec 1']);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to applications' }));
+    expect(screen.getByRole('region', { name: 'Applied' })).toBeTruthy();
   });
 
-  it('a failed job leaves Being read for the Inbox column\'s "Needs your attention" section at the top; a re-run in flight stays', async () => {
+  it('a card says the one thing to know: overdue, the interview, the follow-up day, else its age', async () => {
     await view([
-      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
-      job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }),
-      job(3, { status: 'ingested', score: 5 }),
-      job(4, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' }, error: { run: 'read', kind: 'removed', message: 'old' } }),
+      job(1, { status: 'applied', followUpOn: '2026-01-01' }),
+      job(2, { status: 'applied', nextRound: { n: 1, kind: 'Onsite', scheduledAt: '2099-03-04T12:00:00Z' }, followUpOn: '2099-01-01' }),
+      job(3, { status: 'applied', followUpOn: '2099-01-02' }),
+      job(4, { status: 'applied', statusChangedAt: ago(3) }),
+      job(5, { status: 'applied', error: { run: 'research', kind: 'ai_timeout', message: 'slow' } }),
     ]);
-    const names = (c: HTMLElement) => within(c).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent);
-    expect(names(col('Being read'))).toEqual(['Co1', 'Co4']);
-    expect(within(col('Being read')).getByText('2')).toBeTruthy();
-    expect(names(col('Inbox'))).toEqual(['Co2', 'Co3']);
-    expect(within(col('Inbox')).getByText('2')).toBeTruthy();
-    const heading = within(col('Inbox')).getByText('Needs your attention (1)');
-    expect(heading.compareDocumentPosition(screen.getByText('Co2')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(col('Inbox')).getByText('To decide (1)')).toBeTruthy();
-    expect(screen.getByText('Co2').closest('article')?.className).not.toContain('cursor-grab');
+    const says = (id: number, words: RegExp) => expect(within(document.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)!).getByText(words)).toBeTruthy();
+    says(1, /days overdue$/); says(2, /^Interview Mar 4$/); says(3, /^Follow up Jan 2/); says(4, /^3 days ago$/); says(5, /^Research failed$/);
   });
 
-  it('an Inbox column holding only a failed job shows the section, no empty copy and no To decide heading', async () => {
-    await view([job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } })]);
-    expect(within(col('Inbox')).getByText('Needs your attention (1)')).toBeTruthy();
-    expect(within(col('Inbox')).queryByText('Researched jobs wait in your Inbox.')).toBeNull();
-    expect(within(col('Inbox')).queryByText(/To decide/)).toBeNull();
-    expect(within(col('Being read')).getByRole('button').title).toBe('Open Being read. Links you add appear here while they are read and researched.');
-  });
-
-  it('a possible duplicate sits in the Inbox column\'s "Needs your attention" section with its note and both buttons', async () => {
-    await view([
-      job(1, { status: 'ingested', score: 5 }),
-      job(2, { status: 'initialized', score: null, duplicateOf: { id: 1, company: 'Co1', companySource: 'post', via: [], url: 'https://x.com/1', status: 'ingested', archived: false, title: 'Engineer', history: [] } }),
-    ]);
-    const names = (c: HTMLElement) => within(c).getAllByRole('article').map((a) => within(a).getByText(/^Co\d$/).textContent);
-    expect(names(col('Inbox'))).toEqual(['Co2', 'Co1']);
-    expect(within(col('Inbox')).getByText('Needs your attention (1)')).toBeTruthy();
-    expect(within(col('Being read')).queryAllByRole('article')).toEqual([]);
-    const card = document.querySelector('article[data-job-id="2"]') as HTMLElement;
-    expect(within(card).getByText(/^Looks like the same role as/)).toBeTruthy();
-    expect(within(card).getByRole('button', { name: 'Co1 - Engineer' })).toBeTruthy();
-    expect(within(card).getByRole('button', { name: 'Different' })).toBeTruthy();
-  });
-
-  it('a similar role shows its note on the Board card too', async () => {
-    await view([job(1, { status: 'ingested', score: 5, similarApplied: { id: 9, company: 'Rula', companySource: 'post', via: [], url: 'https://x.com/9', status: 'applied', archived: false, title: 'Senior Engineer', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } })]);
-    expect(within(document.querySelector('article[data-job-id="1"]') as HTMLElement).getByText(/^You applied for another Rula role:/)).toBeTruthy();
-  });
-
-  it('no attention section when nothing failed', async () => {
-    await view([job(1, { status: 'ingested' })]);
-    expect(screen.queryByText(/Needs your attention/)).toBeNull();
-    expect(screen.queryByText(/To decide/)).toBeNull();
-  });
-
-  it('a non-draggable card carries no aria-disabled, so its Retry button is not announced disabled; a draggable card keeps the drag attributes', async () => {
-    await view([
-      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
-      job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'unknown', message: 'slow' } }),
-      job(3, { status: 'applied' }),
-    ]);
-    expect(screen.getByText('Co1').closest('[aria-disabled]')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Retry' }).closest('[aria-disabled]')).toBeNull();
-    expect(screen.getByText('Co3').closest('[aria-roledescription]')).not.toBeNull();
-  });
-
-  it('only Initialized cards are not draggable; a re-run in flight does not freeze an Ingested card', async () => {
-    await view([
-      job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'Reading' } }),
-      job(2, { status: 'initialized', score: null, error: { run: 'read', kind: 'removed', message: 'gone' } }),
-      job(3, { status: 'ingested', progress: { step: 4, label: 'Scoring' } }),
-      job(4, { status: 'applied' }),
-    ]);
-    const cls = (c: string) => screen.getByText(c).closest('article')!.className;
-    expect(cls('Co1')).not.toContain('cursor-grab');
-    expect(cls('Co2')).not.toContain('cursor-grab');
-    expect(cls('Co3')).toContain('cursor-grab');
-    expect(cls('Co4')).toContain('cursor-grab');
+  it('a card carries its drag instructions, so a screen reader hears them on the card', async () => {
+    await view([job(4, { status: 'applied' })]);
+    const card = screen.getByText('Co4').closest('article')!;
+    expect(document.getElementById(card.getAttribute('aria-describedby')!)!.textContent).toMatch(/press Space.*arrow keys.*Escape cancels/);
+    fireEvent.keyDown(card, { key: ' ', code: 'Space' });
+    await waitFor(() => expect(document.body.textContent).toMatch(/Co4 is over |Picked up Co4/));
+    fireEvent.keyDown(card, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(document.body.textContent).toContain('Cancelled. Co4 did not move.'));
   });
 
   it('a click opens the card', async () => {
@@ -1228,69 +999,75 @@ describe('Board', () => {
   });
 
   it('dropping on a column PATCHes the new status and the card moves', async () => {
-    await view([job(1, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' })]);
     await drop(1, 'screening');
     await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
-    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'ingested' } }]));
+    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'negotiation' } }]));
   });
 
-  it('drops on Initialized, Ingested, the same column, or nowhere send nothing', async () => {
+  it('drops on the same column or nowhere send nothing', async () => {
     await view([job(1, { status: 'applied' })]);
-    for (const o of ['initialized', 'ingested', 'applied', null]) await drop(1, o);
+    for (const o of ['applied', null]) await drop(1, o);
     expect(patches).toEqual([]);
     expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
   });
 
-  it('an Initialized card cannot be dropped; an Ingested card mid re-run can', async () => {
-    await view([job(1, { status: 'initialized', score: null, progress: { step: 1, label: 'x' } }), job(2, { status: 'ingested', progress: { step: 2, label: 'x' } })]);
-    await drop(1, 'applied');
-    expect(patches).toEqual([]);
-    await drop(2, 'applied');
-    await waitFor(() => expect(patches).toEqual([{ id: '2', body: { status: 'applied', from: 'ingested', today: localDay() } }]));
-  });
-
-  it('drop on Done opens the dialog; the card stays until confirmed; Cancel sends nothing', async () => {
+  it('a drop on Finished asks how it ended; the card stays until one is picked; Keep it where it is sends nothing and returns to the card', async () => {
     await view([job(1, { status: 'applied' })]);
     await drop(1, 'done');
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    const box = screen.getByRole('dialog', { name: 'How did Co1 end?' });
+    expect(within(box).getAllByRole('button').map((b) => b.textContent).filter((t) => t !== 'Close')).toEqual(['Rejected', 'No reply', 'I withdrew', 'Accepted', 'Keep it where it is']);
+    expect(document.activeElement).toBe(within(box).getByRole('button', { name: 'Keep it where it is' }));
     expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Keep in Applied' }));
+    fireEvent.click(within(box).getByRole('button', { name: 'Keep it where it is' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('article[data-job-id="1"]')));
     expect(patches).toEqual([]);
-    expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
   });
 
-  it('confirming the dialog PATCHes done with outcome and note', async () => {
+  it.each([
+    ['Rejected', { outcome: 'Rejected' }, 'Finished Co1: rejected.', 'Add a note'],
+    ['No reply', { outcome: 'Abandoned', ending: 'noReply' }, 'Finished Co1: no reply.', 'Add a note'],
+    ['I withdrew', { outcome: 'Abandoned', ending: 'withdrew' }, 'Finished Co1: I withdrew.', 'Add a reason'],
+    ['Accepted', { outcome: 'Accepted' }, 'Finished Co1: accepted.', 'Add a note'],
+  ])('%s at the drop finishes the job, with Undo and the offer of a word', async (pick, body, said, offer) => {
+    server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => { patches.push({ id: String(params.id), body: (await request.json()) as Record<string, unknown> }); return HttpResponse.json({ eventId: 7 }); }));
+    const undone: unknown[] = [];
+    server.use(http.post('*/api/jobs/:id/status/undo', async ({ request }) => { undone.push(await request.json()); return HttpResponse.json({}); }));
     await view([job(1, { status: 'applied' })]);
     await drop(1, 'done');
-    fireEvent.click(screen.getByLabelText('Accepted'));
-    fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: ' no reply ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
-    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'done', from: 'applied', outcome: 'Accepted', note: 'no reply' } }]));
-    await waitFor(() => expect(within(col('Done')).getByText('Co1')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'done', from: 'applied', ...body } }]));
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void }; cancel: { label: string; onClick: () => void } }];
+    expect([text, opts.action.label, opts.cancel.label]).toEqual([said, 'Undo', offer]);
+    act(() => opts.cancel.onClick());
+    expect(await screen.findByRole('dialog', { name: /(Note|Reason) for Co1/ })).toBeTruthy();
+    opts.action.onClick();
+    await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
   });
 
   it('a 400 puts the card back and toasts the server message', async () => {
-    await view([job(1, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' })]);
     server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'Cannot move there' }, { status: 400 })));
     await drop(1, 'offered');
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Cannot move there')));
-    expect(within(col('Inbox')).getByText('Co1')).toBeTruthy();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Cannot move there'), expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })));
+    expect(within(col('Negotiation')).getByText('Co1')).toBeTruthy();
     expect(within(col('Offered')).queryByText('Co1')).toBeNull();
   });
 
   it('one failed move shows exactly one toast (production client wiring)', async () => {
-    await view([job(1, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' })]);
     server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ message: 'Cannot move there' }, { status: 400 })));
     await drop(1, 'offered');
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
+    await waitFor(() => expect(within(col('Negotiation')).getByText('Co1')).toBeTruthy());
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
   it('first of two quick moves of one job refused before the second is sent: the card ends where the second answer puts it, with focus', async () => {
-    await view([job(1, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' })]);
     let fail!: () => void;
     const gate = new Promise<void>((r) => { fail = r; });
     let calls = 0;
@@ -1309,20 +1086,20 @@ describe('Board', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
     expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
-    expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
+    expect(within(col('Negotiation')).queryByText('Co1')).toBeNull();
     expect(document.activeElement).toBe(within(col('Applied')).getByText('Co1').closest('article'));
   });
 
   it('after a failed move the list is refetched, so a change made elsewhere meanwhile shows', async () => {
-    await view([job(1, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' })]);
     server.use(http.patch('*/api/jobs/:id/status', () => { store = [job(1, { status: 'screening' })]; return HttpResponse.json({ message: 'nope' }, { status: 400 }); }));
     await drop(1, 'offered');
     await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
-    expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
+    expect(within(col('Negotiation')).queryByText('Co1')).toBeNull();
   });
 
   it('a failed move does not undo another card\'s settled move (multi-card): only its own row is restored', async () => {
-    await view([job(1, { status: 'ingested' }), job(2, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' }), job(2, { status: 'negotiation' })]);
     let fail!: () => void;
     const gate = new Promise<void>((r) => { fail = r; });
     server.use(http.patch('*/api/jobs/:id/status', async ({ params }) => {
@@ -1335,32 +1112,18 @@ describe('Board', () => {
     await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
     fail();
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    await waitFor(() => expect(within(col('Inbox')).getByText('Co1')).toBeTruthy());
+    await waitFor(() => expect(within(col('Negotiation')).getByText('Co1')).toBeTruthy());
     expect(within(col('Applied')).getByText('Co2')).toBeTruthy();
     expect(within(col('Offered')).queryByText('Co1')).toBeNull();
   });
 
-  it('the optimistic Done card shows its outcome and is not hidden as old while the PATCH is pending', async () => {
-    await view([job(1, { status: 'applied', statusChangedAt: ago(20) })]);
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.patch('*/api/jobs/:id/status', async () => { await gate; return HttpResponse.json({}); }));
-    await drop(1, 'done');
-    fireEvent.click(screen.getByLabelText('Accepted'));
-    fireEvent.click(screen.getByRole('button', { name: 'Move to Done' }));
-    await waitFor(() => expect(within(col('Done')).getByText('Co1')).toBeTruthy());
-    expect(within(col('Done')).getByText('Accepted')).toBeTruthy();
-    expect(within(col('Done')).getByText('Today in Done')).toBeTruthy();
-    release();
-  });
-
   it('drag survives refetch: an old-status refetch during the mutation does not leave the card behind once it settles', async () => {
-    await view([job(1, { status: 'ingested' })]);
+    await view([job(1, { status: 'negotiation' })]);
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     let gets = 0;
     server.use(
-      http.get('*/api/jobs', () => { gets += 1; return HttpResponse.json({ jobs: gets === 1 ? [job(1, { status: 'ingested' })] : store }); }),
+      http.get('*/api/jobs', () => { gets += 1; return HttpResponse.json({ jobs: gets === 1 ? [job(1, { status: 'negotiation' })] : store }); }),
       http.patch('*/api/jobs/:id/status', async () => {
         await gate;
         store = [job(1, { status: 'applied' })];
@@ -1373,79 +1136,33 @@ describe('Board', () => {
     release();
     await waitFor(() => expect(gets).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy());
-    expect(within(col('Inbox')).queryByText('Co1')).toBeNull();
+    expect(within(col('Negotiation')).queryByText('Co1')).toBeNull();
   });
 
-  describe('inner buttons are drag-safe', () => {
-    // A draggable card (status applied) that shows the error buttons; Initialized columns dim while a drag is live.
-    const errored = () => job(1, { status: 'applied', error: { run: 'read', kind: 'removed', message: 'gone' } });
+  describe('the chat icon is drag-safe', () => {
     const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-    const dimmed = () => col('Being read').className.includes('opacity-55');
+    const lifted = () => LIFTED.test(document.body.textContent!);
 
     it('control: Space on the card itself lifts it (the probe can see a drag)', async () => {
-      const onOpen = vi.fn();
-      await view([errored()], onOpen);
-      const card = within(col('Applied')).getByRole('article');
-      card.focus();
-      fireEvent.keyDown(card, { code: 'Space', key: ' ' });
+      await view([job(1, { status: 'applied' })]);
+      fireEvent.keyDown(within(col('Applied')).getByRole('article'), { code: 'Space', key: ' ' });
       await settle();
-      expect(dimmed()).toBe(true);
+      expect(lifted()).toBe(true);
     });
-    it.each(['Space', 'Enter'])('%s on Retry starts no drag and opens nothing', async (code) => {
+    it.each(['Space', 'Enter'])('%s on it starts no drag and opens nothing', async (code) => {
       const onOpen = vi.fn();
-      await view([errored()], onOpen);
-      for (const name of ['Retry']) {
-        const b = within(col('Applied')).getByRole('button', { name });
-        b.focus();
-        fireEvent.keyDown(b, { code, key: code === 'Space' ? ' ' : 'Enter' });
-        await settle();
-        expect(dimmed()).toBe(false);
-      }
+      await view([job(1, { status: 'applied' })], onOpen);
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Side chat about Co1' }), { code, key: code === 'Space' ? ' ' : 'Enter' });
+      await settle();
+      expect(lifted()).toBe(false);
       expect(onOpen).not.toHaveBeenCalled();
     });
-    it('pointer-down then a move on an inner button starts no drag', async () => {
-      await view([errored()]);
-      const b = within(col('Applied')).getByRole('button', { name: 'Retry' });
-      fireEvent.pointerDown(b, { pointerId: 1, isPrimary: true, button: 0, clientX: 0, clientY: 0 });
+    it('pointer-down then a move on it starts no drag', async () => {
+      await view([job(1, { status: 'applied' })]);
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Side chat about Co1' }), { pointerId: 1, isPrimary: true, button: 0, clientX: 0, clientY: 0 });
       fireEvent.pointerMove(document, { pointerId: 1, isPrimary: true, clientX: 40, clientY: 40 });
       await settle();
-      expect(dimmed()).toBe(false);
-    });
-  });
-
-  describe('Done filter', () => {
-    const doneJobs = () => [
-      job(1, { status: 'done', statusChangedAt: ago(6) }),
-      job(2, { status: 'done', statusChangedAt: ago(8) }),
-      job(3, { status: 'done', statusChangedAt: ago(30) }),
-    ];
-    it('hides jobs finished more than 7 days ago with a footer; Show reveals, Hide them hides', async () => {
-      await view(doneJobs());
-      expect(within(col('Done')).getByText('Co1')).toBeTruthy();
-      expect(within(col('Done')).queryByText('Co2')).toBeNull();
-      expect(within(col('Done')).getByText('1')).toBeTruthy();
-      expect(within(col('Done')).getByText(/2 finished more than 7 days ago hidden\./)).toBeTruthy();
-      fireEvent.click(within(col('Done')).getByRole('button', { name: 'Show' }));
-      expect(within(col('Done')).getByText('Co3')).toBeTruthy();
-      expect(within(col('Done')).getByText(/Showing 2 finished more than 7 days ago\./)).toBeTruthy();
-      fireEvent.click(within(col('Done')).getByRole('button', { name: 'Hide them' }));
-      expect(within(col('Done')).queryByText('Co3')).toBeNull();
-    });
-    it('footer reads "1 finished ..." and uses the stored day count', async () => {
-      localStorage.setItem('jh.doneHideDays', '3');
-      await view([job(1, { status: 'done', statusChangedAt: ago(4) }), job(2, { status: 'done', statusChangedAt: ago(1) })]);
-      expect(within(col('Done')).getByText(/^1 finished more than 3 days ago hidden\./)).toBeTruthy();
-    });
-    it('footer says "1 day" for a one-day window, plural otherwise', async () => {
-      localStorage.setItem('jh.doneHideDays', '1');
-      await view([job(1, { status: 'done', statusChangedAt: ago(4) })]);
-      expect(within(col('Done')).getByText(/^1 finished more than 1 day ago hidden\./)).toBeTruthy();
-      fireEvent.click(within(col('Done')).getByRole('button', { name: 'Show' }));
-      expect(within(col('Done')).getByText(/^Showing 1 finished more than 1 day ago\./)).toBeTruthy();
-    });
-    it('no footer when nothing is old', async () => {
-      await view([job(1, { status: 'done', statusChangedAt: ago(1) })]);
-      expect(within(col('Done')).queryByRole('button', { name: /^(Show|Hide them)$/ })).toBeNull();
+      expect(lifted()).toBe(false);
     });
   });
 });

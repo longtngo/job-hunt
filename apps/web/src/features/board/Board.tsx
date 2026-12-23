@@ -1,23 +1,32 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
-import { canMove, isSystemStatus, Outcome, STATUSES, Status, type JobSummary } from '@jh/shared';
+import { useQueryClient } from '@tanstack/react-query';
+import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDroppable, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
+import { AlarmClockIcon, ChevronLeftIcon } from 'lucide-react';
+import { canMove, localDay, Status, statusLabel, type Ended, type JobSummary } from '@jh/shared';
 import { useSetStatus, useUndoMove } from '@/api/hooks';
-import { jobInSentence, plural } from '@/lib/format';
-import { afterGone, focusLost, watchMoved } from '@/lib/return-focus';
-import { useMounted } from '@/lib/use-mounted';
-import { cn } from '@/lib/utils';
-import { statusLabel } from '@/features/shared/MetaLine';
-import { OutcomeDialog } from '@/features/shared/OutcomeDialog';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import type { AfterActs } from '@/features/detail/afterMove';
+import { ENDING } from '@/features/detail/JobView';
+import { NoteDialog, type NoteRequest } from '@/features/detail/MoveNote';
+import { moveFailedToast, moveToast, snoozeToast } from '@/features/detail/moveToast';
+import { scoresNotSaved } from '@/features/detail/Sections';
 import { SnoozeMenu } from '@/features/detail/SnoozeMenu';
 import { SpecifyDialog } from '@/features/detail/SpecifyDialog';
 import { snoozeBody, untilFor, type SnoozeKey } from '@/features/detail/snooze';
-import { moveFailedToast, snoozeToast } from '@/features/detail/moveToast';
-import { Column, canDrag } from './Column';
+import { FollowDialog } from '@/features/inbox/Inbox';
+import { JobRow, type RowActs } from '@/features/inbox/JobRow';
+import { companyNotes } from '@/lib/company';
+import { jobInSentence } from '@/lib/format';
+import { BOARD_STAGES, isBoardStage, type Stage } from '@/lib/lists';
+import { afterGone, focusAfterUndo, focusLost, watchMoved } from '@/lib/return-focus';
+import { useCompact } from '@/lib/use-compact';
+import { useMounted } from '@/lib/use-mounted';
+import { cn } from '@/lib/utils';
+import { Column } from './Column';
 import { JobCard } from './JobCard';
-import { inboxGroups } from '@/features/inbox/groups';
-import { doneHideDays, isOld, visibleDone } from './doneFilter';
-import { collision, phoneColumn, savePhoneColumn, usePhone } from './layout';
+import { collision, toTarget } from './layout';
 
 // A press since now: the user acting. A window switch blurs with no press; opening and refolding a column (one button) is a press.
 const pressedSince = () => {
@@ -32,34 +41,63 @@ const pressedSince = () => {
   return () => pressed;
 };
 
-export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[]; onOpen: (id: number) => void; onChat: (id: number) => void; noProfile?: boolean }) {
-  const setStatus = useSetStatus();
-  // A snooze says when it wakes (with Undo) or why it failed, as in the detail panel: silent, so the failure toasts once, here.
-  const snoozer = useSetStatus({ silent: true });
+type Move = Omit<Parameters<ReturnType<typeof useSetStatus>['mutate']>[0], 'id' | 'status' | 'from'>;
+const stageName = (s: Stage) => (s === 'finished' ? 'Finished' : statusLabel(s));
+/** A drop target in words: the columns, and the two above them. */
+const targetName = (id: unknown) => (id === 'done' ? 'Finished' : id === 'snoozed' ? 'Snooze' : statusLabel(String(id)));
+const ENDS: [Ended, string][] = [['rejected', 'Rejected'], ['noReply', 'No reply'], ['withdrew', 'I withdrew'], ['accepted', 'Accepted']];
+const INSTRUCTIONS = 'To move a card, press Space, choose a column with the left and right arrow keys, or Snooze and Finished with the up arrow, then press Space. Escape cancels. Enter opens the job.';
+
+export interface BoardProps {
+  /** Every column and Finished, in order (`boardLists`). */
+  lists: Record<Stage, JobSummary[]>;
+  /** Every job, archived ones too: what a row's (i) counts. */
+  all: JobSummary[];
+  /** Finished, or the list a phone shows. On a desktop every other value is the columns. */
+  stage: Stage;
+  onStage: (s: Stage) => void;
+  selectedId: number | null;
+  onOpen: (id: number) => void;
+  onChat: (jobId: number) => void;
+  /** A decision made by a drop: what it does to the job beside the Board. Nothing when that is another job. */
+  onDecide?: (id: number) => AfterActs | undefined;
+  noProfile?: boolean;
+}
+
+/** A target above the columns, for a card being dragged (`to`: its status). After a keyboard drop it can hold focus, as a folded column does. */
+function Target({ to, className, children }: { to: 'done' | 'snoozed'; className?: string; children: React.ReactNode }) {
+  const { setNodeRef, isOver } = useDroppable({ id: to });
+  return <div ref={setNodeRef} data-status={to} data-collapsed className={cn('rounded-lg', isOver && 'outline-2 outline-primary outline-dashed', className)}>{children}</div>;
+}
+
+/** The applications: a column per stage (a phone shows one list at a time), and Finished. */
+export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, onDecide, noProfile }: BoardProps) {
+  // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
+  const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
-  const [showOld, setShowOld] = useState(false);
-  const [dragging, setDragging] = useState(false);
+  const qc = useQueryClient();
+  const compact = useCompact();
+  const today = localDay();
+  const been = useMemo(() => companyNotes(all), [all]);
+  const jobs = BOARD_STAGES.flatMap((s) => lists[s]);
   const [held, setHeld] = useState<JobSummary | null>(null);
-  const [pending, setPending] = useState<{ job: JobSummary; keyboard: boolean } | null>(null);
-  // A card dropped on Snoozed: the time menu is open over the column (`at`, its box when dropped) and nothing is sent until a time is chosen.
+  // A card dropped on Finished: how it ended is asked, and nothing is sent until then.
+  const [ending, setEnding] = useState<{ job: JobSummary; keyboard: boolean } | null>(null);
+  // A card dropped on Snooze: the time menu is open there (`at`, its box) and nothing is sent until a time is chosen.
   // `specify`: the Specify dialog has taken over from the menu.
   const [snoozing, setSnoozing] = useState<{ job: JobSummary; keyboard: boolean; at: DOMRect | undefined; specify: boolean; initial?: Date } | null>(null);
-  const phone = usePhone();
-  const [picked, setPicked] = useState(phoneColumn);
-  const pick = (s: Status) => { setPicked(s); savePhoneColumn(s); };
-  // The strip remounts at its start when the tab comes back: bring the picked chip into view, sideways only.
-  const chipStrip = useRef<HTMLDivElement>(null);
-  useEffect(() => { chipStrip.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }, [picked, phone]);
+  const [noting, setNoting] = useState<NoteRequest | null>(null);
+  const note = useRef<string | undefined>(undefined);
+  const [follow, setFollow] = useState<{ id: number; focus: 'date' | 'reason' } | null>(null);
   // 5 px before a pointer drag starts, so a click still opens the card; only Space lifts by keyboard (Enter opens).
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space'] } }),
+    useSensor(KeyboardSensor, { keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space'] }, coordinateGetter: toTarget }),
   );
   const board = useRef<HTMLDivElement>(null);
-  const onDragStart = ({ active }: DragStartEvent) => {
-    setHeld(jobs.find((x) => x.id === active.id) ?? null);
-    setDragging(true);
-  };
+  const card = (id: number) => board.current?.querySelector<HTMLElement>(`article[data-job-id="${id}"]`) ?? null;
+  const cardNow = useRef(card);
+  cardNow.current = card;
 
   // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows (or on the strip of a folded one).
   const dropped = useRef<{ id: number; to: Status; nth: number } | null>(null);
@@ -71,65 +109,95 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
   const mounted = useMounted();
   useEffect(() => {
     const d = dropped.current;
-    // Decide only once the move shows: an empty column folds by rule and opens when the card lands.
+    // Decide only once the move shows.
     if (!d || jobs.find((j) => j.id === d.id)?.status !== d.to) return;
     const column = board.current?.querySelector<HTMLElement>(`[data-status="${d.to}"]`);
     // A folded column renders no cards: focus its strip instead of waiting for a card that will not come.
     if (column?.hasAttribute('data-collapsed')) { dropped.current = null; column.querySelector<HTMLElement>('button')?.focus(); stripped.current = { nth: d.nth, moved: pressedSince() }; return; }
-    const card = column?.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`);
-    if (card) { dropped.current = null; card.focus(); }
+    const moved = column?.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`);
+    if (moved) { dropped.current = null; moved.focus(); }
   });
 
+  const onDragStart = ({ active }: DragStartEvent) => setHeld(jobs.find((x) => x.id === active.id) ?? null);
   const onDragEnd = ({ active, over, activatorEvent }: DragEndEvent) => {
-    setDragging(false);
     setHeld(null);
     const to = Status.safeParse(over?.id);
     const j = jobs.find((x) => x.id === active.id);
-    // Only a known column, a move the user may make (canMove), and a draggable card go through. A copy the AI moved to Done is answered, not moved back (the server refuses it too).
-    if (!to.success || !j || !canMove(j.status, to.data) || !canDrag(j) || (to.data === 'ingested' && j.moved)) return;
+    if (!to.success || !j || !canMove(j.status, to.data)) return;
     const keyboard = activatorEvent instanceof KeyboardEvent;
-    if (to.data === 'done') setPending({ job: j, keyboard });
+    if (to.data === 'done') setEnding({ job: j, keyboard });
     else if (to.data === 'snoozed') askSnooze(j, keyboard);
     else send(j, to.data, {}, keyboard);
   };
   const askSnooze = (j: JobSummary, keyboard: boolean, initial?: Date) => setSnoozing({ job: j, keyboard, at: board.current?.querySelector('[data-status="snoozed"]')?.getBoundingClientRect(), specify: !!initial, initial });
+
   // `from`: the status the user saw the card in, so the server refuses (409) a drag of a card that has moved since.
   // `choice`: the menu key a snooze came from (none from Specify), so its Try again can pick a fresh time.
-  const send = (j: JobSummary, to: Status, extra: { outcome?: Outcome; note?: string; snoozeUntil?: string; snoozeForever?: true }, keyboard: boolean, choice?: SnoozeKey) => {
-    const body = { id: j.id, status: to, from: j.status, ...extra };
+  const send = (j: JobSummary, to: Status, extra: Move, keyboard: boolean, opts: { choice?: SnoozeKey; ended?: Ended } = {}) => {
+    const { choice, ended } = opts;
     const until = extra.snoozeUntil ? new Date(extra.snoozeUntil) : null;
-    // A snooze's toasts hang off a chain of their own, so the keyboard path below still sees the rejection. A 409 offers no Try again; Try again reopens the time menu,
-    // or Specify filled with the time typed (the same time could be past, or refused again), and a click, not a keyboard drop, brings it. With the Board gone
-    // (another page), it sends at once: a menu choice from now, a typed time as typed.
-    const retry = () => {
-      if (mounted.current) return askSnooze(j, false, choice ? undefined : until!);
-      send(j, 'snoozed', snoozeBody(choice ? untilFor(choice, new Date()) : until), false, choice);
-    };
-    const told = (p: ReturnType<typeof snoozer.mutateAsync>) => void p.then(
-      (r) => snoozeToast(j, until, r.eventId, (eventId) => void undoMove.mutateAsync({ id: j.id, eventId }).catch(() => undefined)),
-      (e: Error) => moveFailedToast(j, e, retry, 'snooze'),
-    );
     const isSnooze = to === 'snoozed';
-    const run = () => { if (!isSnooze) return setStatus.mutateAsync(body); const p = snoozer.mutateAsync(body); told(p); return p; };
-    if (!keyboard) return void (isSnooze ? run().catch(() => undefined) : setStatus.mutate(body));
+    // Finished and snoozed leave the Board: what is open decides what is next before the card goes.
+    const leaving = to === 'done' || isSnooze;
+    const after = leaving ? onDecide?.(j.id) : undefined;
+    const column = leaving && isBoardStage(j.status) ? lists[j.status].map((x) => x.id) : [];
+    const at = column.indexOf(j.id);
+    const near = column[at + 1] ?? column[at - 1];
+    // A 409 offers no Try again; a snooze's Try again reopens the time menu, or Specify filled with the time typed (the same time could be
+    // past, or refused again), and a click, not a keyboard drop, brings it. With the Board gone (another page), it sends at once: a menu
+    // choice from now, a typed time as typed.
+    const retry = () => {
+      if (!isSnooze) return send(j, to, extra, false, opts);
+      if (mounted.current) return askSnooze(j, false, choice ? undefined : until!);
+      send(j, to, snoozeBody(choice ? untilFor(choice, new Date()) : until), false, opts);
+    };
+    const undo = (eventId: number) => {
+      const back = undoMove.mutateAsync({ id: j.id, eventId });
+      const arrive = after?.reopen?.();
+      if (arrive) void back.then(arrive, () => undefined);
+      else focusAfterUndo(() => cardNow.current(j.id), back);
+      void back.catch(() => undefined); // the MutationCache toasts a refusal
+    };
+    const run = setStatus.mutateAsync({ id: j.id, status: to, from: j.status, ...extra });
+    void run.then(
+      (r) => {
+        after?.go();
+        if (isSnooze) return snoozeToast(j, until, r.eventId, undo);
+        moveToast(j, to, r.eventId, undo, ended && {
+          ended,
+          note: (eventId) => {
+            // Sonner hands focus back as it leaves the message; let it before the box takes focus.
+            const a = document.activeElement;
+            if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
+            setNoting({ id: j.id, eventId, old: '', ended, name: jobInSentence(j) });
+          },
+        });
+      },
+      (e: Error) => moveFailedToast(j, e, retry, isSnooze ? 'snooze' : 'move'),
+    );
+    if (leaving) {
+      // The card goes: focus left on nothing goes to the card beside it, else the heading.
+      afterGone(() => !cardNow.current(j.id), () => { const beside = near === undefined ? null : cardNow.current(near); if (beside) beside.focus(); else board.current?.querySelector<HTMLElement>('[data-focus-home]')?.focus({ preventScroll: true }); }, () => false);
+      if (keyboard) void run.catch(() => afterGone(() => !!cardNow.current(j.id), () => cardNow.current(j.id)?.focus(), watchMoved(), () => focusLost(null) || (near !== undefined && document.activeElement === cardNow.current(near))));
+      return;
+    }
+    if (!keyboard) return void run.catch(() => undefined);
     const nth = ++keyDrops.current;
     const mine = { id: j.id, to, nth };
     dropped.current = mine;
     inFlight.current.add(nth);
-    // A rejected move rolls back: drop its focus claim so a later move of the card there does not steal focus. Per-call mutate
-    // callbacks run only for the latest call, so a superseded move would keep the claim; each promise settles on its own.
-    // A plain move's error toasts from the MutationCache, a snooze's from `told`. Each move leaves `inFlight` in its own handler: a rejection still sees a later one.
-    run().then(() => void inFlight.current.delete(nth), () => {
+    // A rejected move rolls back: drop its focus claim so a later move of the card there does not steal focus. Each promise settles on its
+    // own, and each move leaves `inFlight` in its own handler: a rejection still sees a later one.
+    run.then(() => void inFlight.current.delete(nth), () => {
       inFlight.current.delete(nth);
       if (dropped.current === mine) dropped.current = null;
       const moved = watchMoved();
-      const card = () => board.current?.querySelector<HTMLElement>(`article[data-job-id="${j.id}"]`);
       // Rescue only the card that has focus at its rejection, or focus on nothing when no later keyboard move is still in flight.
-      const own = (focusLost(null) && ![...inFlight.current].some((n) => n > nth)) || document.activeElement === card();
+      const own = (focusLost(null) && ![...inFlight.current].some((n) => n > nth)) || document.activeElement === cardNow.current(j.id);
       // Rescue focus only once the card is back outside `to`: until then it is the shown move's card, and its focus is not lost.
       afterGone(
-        () => { const c = card(); return !!c && c.closest('[data-status]')?.getAttribute('data-status') !== to; },
-        () => card()?.focus(),
+        () => { const c = cardNow.current(j.id); return !!c && c.closest('[data-status]')?.getAttribute('data-status') !== to; },
+        () => cardNow.current(j.id)?.focus(),
         moved,
         // Lost: on nothing when this card owns it, or on the folded target's strip this drop focused, with no press by the user since.
         () => (own && focusLost(null)) || (stripped.current?.nth === nth && !stripped.current.moved() && document.activeElement === board.current?.querySelector(`[data-status="${to}"][data-collapsed] button`)),
@@ -137,75 +205,112 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
     });
   };
 
-  const snoozeAt = (until: Date | null, choice?: SnoozeKey) => { if (snoozing) send(snoozing.job, 'snoozed', snoozeBody(until), snoozing.keyboard, choice); setSnoozing(null); };
+  const snoozeAt = (until: Date | null, choice?: SnoozeKey) => { if (snoozing) send(snoozing.job, 'snoozed', snoozeBody(until), snoozing.keyboard, { choice }); setSnoozing(null); };
   // No time chosen (Escape, a click outside, Cancel): nothing is sent and focus goes back to the card, once the menu is gone.
   const cancelSnooze = () => {
-    const id = snoozing?.job.id;
+    const id = snoozing!.job.id;
     setSnoozing(null);
-    setTimeout(() => board.current?.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)?.focus(), 0);
+    setTimeout(() => cardNow.current(id)?.focus(), 0);
   };
+  const finish = (ended: Ended) => { send(ending!.job, 'done', ENDING[ended], ending!.keyboard, { ended }); setEnding(null); };
 
-  // As on the Inbox page: a failed job is not being read, so it waits at the top of the Inbox column.
-  const { ready, failed, working } = inboxGroups(jobs);
-  const now = Date.now();
-  const days = doneHideDays();
-  const span = plural(days, 'day');
-  const columns = STATUSES.map((s) => {
-    const all = s === 'ingested' ? ready : s === 'initialized' ? working : jobs.filter((j) => j.status === s);
-    const old = s === 'done' ? all.filter((j) => isOld(j, now, days)).length : 0;
-    const attention = s === 'ingested' ? failed : undefined;
-    const shown = s === 'done' ? visibleDone(all, now, days, showOld) : all;
-    return { status: s, jobs: shown, attention, count: shown.length + (attention?.length ?? 0), old };
-  });
-  return (
-    <>
-      <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => { setDragging(false); setHeld(null); }}>
+  // One object for the life of the Board, so a row draws again only when its own data changes. A Board row has no Pass, tick or filtered answer.
+  const latest = useRef({ onOpen, onChat });
+  latest.current = { onOpen, onChat };
+  const [acts] = useState<RowActs>(() => ({
+    open: (id) => latest.current.onOpen(id),
+    chat: (id) => latest.current.onChat(id),
+    followDialog: (id, focus) => setFollow({ id, focus }),
+    decide: () => undefined, pass: () => undefined, tick: () => undefined, begin: () => false, end: () => undefined, say: () => undefined,
+  }));
+  const followJob = follow && all.find((j) => j.id === follow.id);
+  const notSaved = (id: number) => selectedId !== id && scoresNotSaved(qc, id);
+  // ponytail: Finished draws every row; page it, as Filtered does, if it grows into the thousands.
+  const rows = (of: Stage) => lists[of].map((j) => (
+    <JobRow key={j.id} job={j} list={of === 'finished' ? 'finished' : 'stage'} acts={acts} today={today} been={been.get(j.id)} line={0} noProfile={!!noProfile} applyOn={false} selected={!compact && selectedId === j.id} notSaved={notSaved(j.id)} />
+  ));
+  const blank = (title: string, words: string) => (
+    <div className="mx-auto max-w-md px-6 py-12 text-center">
+      <h2 className="text-xl font-semibold">{title}</h2>
+      <p className="mt-2 text-muted-foreground">{words}</p>
+    </div>
+  );
+
+  let body: React.ReactNode;
+  if (compact) {
+    body = (
+      <div className="min-h-full bg-card">
+        {/* The title bar says the page; this is where the list's own heading is. */}
+        <h2 className="sr-only">Applications</h2>
+        <div role="group" aria-label="Stage" className="sticky top-0 z-10 grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-0.5 border-b bg-card p-2">
+          {[...BOARD_STAGES, 'finished' as const].map((s) => (
+            <Button key={s} variant="ghost" aria-pressed={s === stage} data-focus-home={s === stage || undefined} onClick={() => onStage(s)}
+              className="h-auto min-h-11 flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground">
+              <span>{stageName(s)}</span> <span className="tabular-nums">{lists[s].length}</span>
+            </Button>
+          ))}
+        </div>
+        {lists[stage].length ? <div data-focus-group>{rows(stage)}</div>
+          : blank(`Nothing in ${stageName(stage)}`, stage === 'applied' ? 'Jobs you mark as applied appear here.' : 'Open a job and change its stage to move it here.')}
+      </div>
+    );
+  } else if (stage === 'finished') {
+    body = (
+      <div className="min-h-full bg-card">
+        <div className="sticky top-0 z-10 flex min-h-13 items-center gap-2 border-b bg-card px-2">
+          <Button variant="ghost" className="size-9" aria-label="Back to applications" title="Back to applications" onClick={() => onStage('applied')}><ChevronLeftIcon /></Button>
+          <h1 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none">Finished <span className="font-normal text-muted-foreground tabular-nums">{lists.finished.length}</span></h1>
+        </div>
+        {lists.finished.length ? <div data-focus-group>{rows('finished')}</div> : blank('Nothing finished yet', 'Applications that ended are listed here, with how they ended.')}
+      </div>
+    );
+  } else {
+    const shared = { onOpen, onChat, today, noProfile };
+    body = (
+      <DndContext
+        sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setHeld(null)}
+        accessibility={{
+          screenReaderInstructions: { draggable: INSTRUCTIONS },
+          announcements: {
+            onDragStart: ({ active }) => `Picked up ${nameOf(active.id)}.`,
+            onDragOver: ({ active, over }) => (over ? `${nameOf(active.id)} is over ${targetName(over.id)}.` : `${nameOf(active.id)} is over no column.`),
+            onDragEnd: ({ active, over }) => (over ? `Dropped ${nameOf(active.id)} on ${targetName(over.id)}.` : `Dropped ${nameOf(active.id)}. It did not move.`),
+            onDragCancel: ({ active }) => `Cancelled. ${nameOf(active.id)} did not move.`,
+          },
+        }}
+      >
         <div className="flex h-full min-h-0 flex-col">
-          {phone && (
-            <div ref={chipStrip} role="group" aria-label="Column" className="flex scroll-px-4 gap-1.5 overflow-x-auto px-4 pt-3 pb-1">
-              {columns.map((c) => (
-                <button
-                  key={c.status}
-                  type="button"
-                  aria-pressed={c.status === picked}
-                  data-focus-home={c.status === picked || undefined}
-                  onClick={() => pick(c.status)}
-                  className={cn('shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[13px] whitespace-nowrap', c.status === picked ? 'border-primary bg-primary text-primary-foreground' : 'bg-card')}
-                >
-                  {statusLabel(c.status)} <span className="tabular-nums opacity-75">{c.count}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          <div ref={board} className={cn('flex min-h-0 flex-1 py-3.5', phone ? 'px-4' : 'gap-2 overflow-x-auto overflow-y-hidden px-4')}>
-            {columns.filter((c) => !phone || c.status === picked).map(({ status: s, jobs: shown, attention, old }) => (
-              <Column
-                key={s}
-                status={s}
-                system={isSystemStatus(s)}
-                dragging={dragging}
-                jobs={shown}
-                attention={attention}
-                onOpen={onOpen}
-                onChat={onChat}
-                noProfile={noProfile}
-                phone={phone}
-                footer={old > 0 && (
-                  <>
-                    {showOld ? `Showing ${old} finished more than ${span} ago. ` : `${old} finished more than ${span} ago hidden. `}
-                    <button className="cursor-pointer text-primary underline" onClick={() => setShowOld(!showOld)}>{showOld ? 'Hide them' : 'Show'}</button>
-                  </>
-                )}
-              />
+          <div className="flex min-h-13 flex-wrap items-center gap-2 border-b bg-card px-4 py-2">
+            <h1 data-focus-home tabIndex={-1} className="mr-auto text-xl font-semibold outline-none">Applications</h1>
+            {/* There while a card is in the air; its place is kept, so nothing moves under the pointer. */}
+            <Target to="snoozed" className={cn('flex min-h-9 items-center gap-2 border border-dashed px-3', !held && 'invisible')}><AlarmClockIcon aria-hidden className="size-4" />Snooze</Target>
+            <Target to="done" className={cn(held && 'outline-1 outline-border outline-dashed')}>
+              <Button variant="outline" className="h-9" onClick={() => onStage('finished')}>Finished <span className="text-muted-foreground tabular-nums">{lists.finished.length}</span></Button>
+            </Target>
+          </div>
+          <div className="flex min-h-0 flex-1 gap-2 overflow-x-auto overflow-y-hidden px-4 py-3">
+            {BOARD_STAGES.map((s) => (
+              <Column key={s} status={s} jobs={lists[s]} narrow={selectedId !== null} {...shared}
+                card={(j) => ({ selected: selectedId === j.id, been: been.get(j.id), notSaved: notSaved(j.id) })} />
             ))}
           </div>
         </div>
         {/* In <body>, so the moving card shows above every column instead of being clipped by its own column's scroll box. */}
         {createPortal(
-          <DragOverlay dropAnimation={null}>{held && <div aria-hidden className="rotate-1 shadow-lg"><JobCard job={held} onOpen={() => undefined} draggable noProfile={noProfile} /></div>}</DragOverlay>,
+          <DragOverlay dropAnimation={null}>{held && <div aria-hidden className="rotate-1 shadow-lg"><JobCard job={held} onOpen={() => undefined} today={today} draggable noProfile={noProfile} /></div>}</DragOverlay>,
           document.body,
         )}
       </DndContext>
+    );
+  }
+  function nameOf(id: unknown) {
+    const j = jobs.find((x) => x.id === id);
+    return j ? jobInSentence(j) : 'the card';
+  }
+
+  return (
+    <div ref={board} className="h-full min-h-0">
+      {body}
       {snoozing && !snoozing.specify && (
         <SnoozeMenu
           company={jobInSentence(snoozing.job)}
@@ -213,19 +318,31 @@ export function Board({ jobs, onOpen, onChat, noProfile }: { jobs: JobSummary[];
           onCancel={cancelSnooze}
           onPick={(key) => snoozeAt(untilFor(key, new Date()), key)}
           onSpecify={() => setSnoozing({ ...snoozing, specify: true })}
-          // A fixed, zero-height span over the column: the menu opens at the column's top edge (a phone's sheet ignores it).
-          trigger={(p) => <span {...p} style={{ position: 'fixed', left: snoozing.at?.left ?? 0, top: snoozing.at?.top ?? 0, width: snoozing.at?.width ?? 0, height: 0 }} />}
+          // A fixed, zero-height span under the drop zone: the menu opens there (a phone's sheet ignores it).
+          trigger={(p) => <span {...p} style={{ position: 'fixed', left: snoozing.at?.left ?? 0, top: snoozing.at?.bottom ?? 0, width: snoozing.at?.width ?? 0, height: 0 }} />}
         />
       )}
       {snoozing?.specify && <SpecifyDialog company={jobInSentence(snoozing.job)} initial={snoozing.initial} onSnooze={(until) => snoozeAt(until)} onCancel={cancelSnooze} />}
-      {pending && (
-        <OutcomeDialog
-          job={pending.job}
-          preset="Rejected"
-          onCancel={() => setPending(null)}
-          onConfirm={(outcome: Outcome, note) => { send(pending.job, 'done', { outcome, ...(note && { note }) }, pending.keyboard); setPending(null); }}
-        />
-      )}
-    </>
+      {ending && <EndedDialog name={jobInSentence(ending.job)} onPick={finish} onCancel={() => { setEnding(null); setTimeout(() => cardNow.current(ending.job.id)?.focus(), 0); }} />}
+      {followJob && <FollowDialog job={followJob} focus={follow!.focus} onClose={() => setFollow(null)} />}
+      {noting && <NoteDialog request={noting} draft={note.current} onDraft={(t) => { note.current = t; }} onClose={() => setNoting(null)} />}
+    </div>
+  );
+}
+
+/** A card dropped on Finished: how it ended, then the move; or the card stays. */
+function EndedDialog({ name, onPick, onCancel }: { name: string; onPick: (e: Ended) => void; onCancel: () => void }) {
+  const keep = useRef<HTMLButtonElement>(null);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onCancel()}>
+      {/* Opens on the way out: no press that opened it can finish the job. */}
+      <DialogContent aria-describedby={undefined} onOpenAutoFocus={(e) => { e.preventDefault(); keep.current?.focus(); }} onCloseAutoFocus={(e) => e.preventDefault()}>
+        <DialogHeader><DialogTitle>How did {name} end?</DialogTitle></DialogHeader>
+        <div className="grid gap-2">
+          {ENDS.map(([ended, label]) => <Button key={ended} variant="outline" className="h-9 max-sm:h-11" onClick={() => onPick(ended)}>{label}</Button>)}
+        </div>
+        <DialogFooter><Button ref={keep} variant="ghost" className="h-9 max-sm:h-11" onClick={onCancel}>Keep it where it is</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

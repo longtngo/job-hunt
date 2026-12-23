@@ -2,9 +2,9 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
-import type { JobDetail, JobSummary } from '@jh/shared';
+import type { JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
-import { detail, job, openActions, testQueryClient } from '../../test/fixtures';
+import { detail, openActions, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import { readAfterMove } from './afterMove';
 
@@ -18,7 +18,13 @@ const onOpen = vi.fn();
 const onClose = vi.fn();
 const clickUndo = (i = 0) => act(() => (vi.mocked(toast).mock.calls[i][1] as unknown as { action: { onClick: () => void } }).action.onClick());
 
-const mount = async (d: JobDetail, { mode = 'stay', list = LIST, reading = [] as number[], cached = [] as JobSummary[], delay }: { mode?: string; list?: string; reading?: number[]; cached?: JobSummary[]; delay?: Promise<void> } = {}) => {
+// The ids of the section that holds `id`: the list the host passes. None for a job in no list.
+const listOf = (html: string, id: number) => {
+  const el = document.createElement('div');
+  el.innerHTML = html;
+  return [...(el.querySelector(`[data-job-id="${id}"]`)?.parentElement?.querySelectorAll<HTMLElement>('[data-job-id]') ?? [])].map((a) => Number(a.dataset.jobId));
+};
+const mount = async (d: JobDetail, { mode = 'stay', list = LIST, delay }: { mode?: string; list?: string; delay?: Promise<void> } = {}) => {
   localStorage.setItem('jh.afterMove', JSON.stringify(mode));
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
   server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
@@ -27,11 +33,11 @@ const mount = async (d: JobDetail, { mode = 'stay', list = LIST, reading = [] as
     return d.title === 'FAIL' ? HttpResponse.json({ message: 'no' }, { status: 500 }) : HttpResponse.json({ ...d, eventId: 7 });
   }));
   const qc = testQueryClient();
-  qc.setQueryData(['jobs'], { jobs: [...reading.map((id) => job(id, { status: 'initialized' })), ...cached], noProfile: false });
+  qc.setQueryData(['jobs'], { jobs: [], noProfile: false });
   render(
     <QueryClientProvider client={qc}>
       <div role="tabpanel" data-state="active" dangerouslySetInnerHTML={{ __html: list }} />
-      <DetailSheet id={d.id} onClose={onClose} onOpen={onOpen} />
+      <DetailSheet id={d.id} onClose={onClose} onOpen={onOpen} rows={listOf(list, d.id)} />
     </QueryClientProvider>,
   );
   await screen.findByRole('button', { name: 'Close' });
@@ -57,21 +63,6 @@ describe('after a move: next', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('skips a row still being read (initialized in the cache)', async () => {
-    await mount(detail(12, { status: 'applied' }), { mode: 'next', reading: [13] });
-    moveTo('Offered');
-    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(14));
-  });
-
-  it.each([
-    ['failed', { error: { run: 'research', kind: 'ai_timeout', message: 'Timed out.' } }],
-    ['stopped copy', { stopped: true }],
-  ] as const)('opens a %s initialized next row: it waits on the user', async (_l, o) => {
-    await mount(detail(12, { status: 'applied' }), { mode: 'next', cached: [job(13, { status: 'initialized', ...o })] });
-    moveTo('Offered');
-    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
-  });
-
   it('from the last row of a section opens the one before it, not into the next section', async () => {
     await mount(detail(14, { status: 'applied' }), { mode: 'next' });
     moveTo('Offered');
@@ -79,11 +70,6 @@ describe('after a move: next', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('only rendered rows are candidates (a filter hid 13)', async () => {
-    await mount(detail(12, { status: 'applied' }), { mode: 'next', list: `<section>${rows([11, 12, 14])}</section>` });
-    moveTo('Offered');
-    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(14));
-  });
 
   it('a job not on screen closes', async () => {
     await mount(detail(99, { status: 'applied' }), { mode: 'next' });
@@ -215,7 +201,7 @@ describe.each(['read', 'research'] as const)('after a move: Archive on a failed 
 
   it('next opens a failed neighbour', async () => {
     const error = { run: failed, kind: 'ai_timeout', message: 'Timed out.' } as const;
-    await mount(detail(12, { status: 'initialized', error }), { mode: 'next', cached: [job(13, { status: 'initialized', error })] });
+    await mount(detail(12, { status: 'initialized', error }), { mode: 'next' });
     fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith(13));
     expect(onClose).not.toHaveBeenCalled();
@@ -256,7 +242,7 @@ describe('an archived job offers Restore where it offered Archive', () => {
     ["a failed research's panel", { status: 'initialized', error: error('research') }, false],
   ] as const)('%s: Restore sends archived false and the panel stays', async (_l, o, menu) => {
     await mount(detail(12, { ...o, archived: true }), { mode: 'next' });
-    const at = within(menu ? await openActions() : screen.getByRole('dialog'));
+    const at = within(menu ? await openActions() : screen.getByRole('region', { name: 'Open job' }));
     const role = menu ? 'menuitem' : 'button';
     expect(at.queryByRole(role, { name: 'Archive' })).toBeNull();
     fireEvent.click(at.getByRole(role, { name: 'Restore' }));

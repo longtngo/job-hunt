@@ -1,12 +1,13 @@
 import type { SettingsTab } from '@/features/profile/SettingsPage';
 import type { JobSummary } from '@jh/shared';
-import { inboxLists, type ListId, type PlaceContext } from '@/lib/lists';
+import { inboxLists, stageOf, type ListId, type PlaceContext, type Stage } from '@/lib/lists';
 
 export type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
 
 // Where the user is in the app, as the URL's query string spells it. `section` is the Settings sub-tab, only set when tab is 'profile'.
-// `list` is the Inbox list, only set on the Inbox and when it is not To decide.
-export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'> };
+// `list` is the Inbox list, only set on the Inbox and when it is not To decide. `stage` is the Board's: Finished, or the list a phone
+// shows, only set on the Board and when it is not Applied.
+export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'> };
 
 const LISTS = new Map<string, NonNullable<Place['list']>>([['follow', 'follow'], ['snoozed', 'snoozed'], ['filtered', 'filtered'], ['unread', 'unread']]);
 // The Inbox's sections of before the four lists, as an address may still name one.
@@ -16,6 +17,7 @@ const ANCHORS = new Map<string, NonNullable<Place['list']>>([
 ]);
 
 export const anchorList = (hash: string) => ANCHORS.get(hash);
+const STAGES = new Map<string, NonNullable<Place['stage']>>((['screening', 'interviewing', 'offered', 'negotiation', 'finished'] as const).map((s) => [s, s]));
 
 // URL spelling -> Tab. The inbox is the default (no `tab=`) and 'profile' is spelled `settings`, so neither is a key here.
 // A Map, not an object: `?tab=constructor` must not find Object.prototype members.
@@ -35,7 +37,8 @@ export function parsePlace(search: string, hash = ''): Place {
   const chat = id(q.get('chat'));
   // A chat is a run's conversation window, so the two never show together; the chat wins.
   const list = tab === 'inbox' ? (LISTS.get(q.get('list') ?? '') ?? ANCHORS.get(hash)) : undefined;
-  return { tab, section, job: id(q.get('job')), chat, run: chat === null ? id(q.get('run')) : null, ...(list && { list }) };
+  const stage = tab === 'board' ? STAGES.get(q.get('stage') ?? '') : undefined;
+  return { tab, section, job: id(q.get('job')), chat, run: chat === null ? id(q.get('run')) : null, ...(list && { list }), ...(stage && { stage }) };
 }
 
 export function formatPlace(p: Place): string {
@@ -43,6 +46,7 @@ export function formatPlace(p: Place): string {
   if (p.tab !== 'inbox') q.push(`tab=${p.tab === 'profile' ? 'settings' : p.tab}`);
   if (p.tab === 'profile') q.push(`section=${p.section ?? 'profile'}`);
   if (p.tab === 'inbox' && p.list) q.push(`list=${p.list}`);
+  if (p.tab === 'board' && p.stage) q.push(`stage=${p.stage}`);
   if (p.job !== null) q.push(`job=${p.job}`);
   if (p.chat !== null) q.push(`chat=${p.chat}`);
   else if (p.run !== null) q.push(`run=${p.run}`);
@@ -56,9 +60,13 @@ export const replaces = (a: Place, b: Place): boolean => {
   return flat(a) === flat(b);
 };
 
-/** Where a followed link opens a job: the Inbox list it is in (the one asked for, when it is in that one), else the Board. */
-export function locate(jobs: readonly JobSummary[], id: number, ctx: PlaceContext, list: ListId): { tab: 'inbox'; list: ListId } | { tab: 'board' } {
+/** Where a followed link opens a job: the Inbox list it is in (the one asked for, when it is in that one), else the Board. Null for a job
+ * that is in neither (archived, or with the agent). */
+export function locate(jobs: readonly JobSummary[], id: number, ctx: PlaceContext, list: ListId): { tab: 'inbox'; list: ListId } | { tab: 'board'; stage: Stage } | null {
   const lists = inboxLists(jobs, ctx);
   const found = ([list, 'decide', 'follow', 'snoozed', 'filtered', 'unread'] as const).find((k) => lists[k].some((j) => j.id === id));
-  return found ? { tab: 'inbox', list: found } : { tab: 'board' };
+  if (found) return { tab: 'inbox', list: found };
+  const job = jobs.find((j) => j.id === id);
+  const stage = job && stageOf(job, ctx);
+  return stage ? { tab: 'board', stage } : null;
 }

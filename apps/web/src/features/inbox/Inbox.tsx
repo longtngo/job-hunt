@@ -56,7 +56,7 @@ const LINK = `px-0 underline underline-offset-4 ${H}`;
 const PRESS_GAP = 350;
 
 /** The follow-up box for a row's "Pick a date" or reason: kept here, since a day in the future takes the row off the list. */
-function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 'date' | 'reason'; onClose: () => void }) {
+export function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 'date' | 'reason'; onClose: () => void }) {
   const follow = useFollowUp(job, true);
   return <FollowUpDialog d={job} focus={focus} onSave={follow.save} onClose={onClose} />;
 }

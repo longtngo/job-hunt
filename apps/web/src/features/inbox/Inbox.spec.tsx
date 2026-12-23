@@ -141,7 +141,7 @@ describe('the four lists', () => {
     expect(line(10)).toMatch(/^1 day overdue\. Back in Applied \w{3} \d+$/); // its due follow-up shows on the Snoozed row
     press('Filtered 2');
     expect(line(11)).toBe('Below your score line of 5');
-    expect(row(11).querySelector('[data-line]')!.getAttribute('title')).toMatch(/^Fit 3\.0 is below your line of 5\. Moved to Done /);
+    expect(row(11).querySelector('[data-line]')!.getAttribute('title')).toMatch(/^Fit 3\.0 is below your line of 5\. Filtered \w{3} \d/);
   });
 
   it('a filtered job names the rule, the dealbreaker or the copy that put it there', async () => {

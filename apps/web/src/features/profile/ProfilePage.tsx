@@ -9,7 +9,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
 import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
-import { doneHideDays } from '@/features/board/doneFilter';
 import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -17,7 +16,6 @@ import { ApplicationDetails } from './ApplicationDetails';
 import { Learning } from './Learning';
 import { SavedAnswers } from './SavedAnswers';
 
-const DAYS_KEY = 'jh.doneHideDays';
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -341,7 +339,7 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
           onClick={() => { if (shown.enabled && !put.isPending) save(withDraft({ ...shown, quiet: !shown.quiet })); }}
           className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
         <span>Skip confirmation</span>
-        <span id={quietHint} className="text-muted-foreground">Jobs dismissed for a low score go straight to Done instead of waiting under Filtered.</span>
+        <span id={quietHint} className="text-muted-foreground">Jobs dismissed for a low score go straight to Finished instead of waiting under Filtered.</span>
       </div>
       <p className="mt-2.5 text-sm text-muted-foreground">
         {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
@@ -357,32 +355,9 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
           <Button size="sm" variant="outline" disabled={busy} onClick={dismiss}>{sweep.isPending ? 'Dismissing…' : `Dismiss ${n} now`}</Button>
         </div>
       ) : null}
-      <div role="status">{sweep.isSuccess && !(n > 0 && draft === null) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Done as Abandoned.</div>}</div>
+      <div role="status">{sweep.isSuccess && !(n > 0 && draft === null) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Finished as Abandoned.</div>}</div>
       <DupRow saved={dup} />
       <Answers answers={answers} />
-    </Box>
-  );
-}
-
-function Board() {
-  const [days, setDays] = useState(() => String(doneHideDays()));
-  // A whole number of 1 or more ("007" and "10.0" too) is stored plainly, as doneHideDays reads it; anything else says so
-  // and leaves the stored value alone.
-  const whole = (v: string) => (v.trim() !== '' && Number.isSafeInteger(Number(v)) && Number(v) >= 1 ? String(Number(v)) : null);
-  const valid = whole(days) !== null;
-  const errId = useId();
-  const change = (v: string) => {
-    setDays(v);
-    const n = whole(v);
-    if (n) try { localStorage.setItem(DAYS_KEY, n); } catch { /* storage unavailable: the setting just does not persist */ }
-  };
-  return (
-    <Box title="Board">
-      <Label htmlFor="days" className="mb-1.5">Hide finished jobs after this many days in Done</Label>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
-        <Input id="days" type="number" min={1} className="w-28" aria-invalid={!valid} aria-describedby={valid ? undefined : errId} value={days} onChange={(e) => change(e.target.value)} />
-        <span id={errId} role="status" className="text-destructive empty:absolute">{!valid && `Enter a whole number of 1 or more. Still hiding after ${plural(doneHideDays(), 'day')}.`}</span>
-      </div>
     </Box>
   );
 }
@@ -426,7 +401,6 @@ export function ProfilePage() {
       <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
       {applyOn && <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>}
       <Box id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Box>
-      <Board />
       <JobDetailBox />
     </div>
   );

@@ -8,7 +8,7 @@ const press = (b: HTMLElement) => fireEvent.click(b);
 describe('ChatButton', () => {
   it('on a card, a click opens the chat and not the card', () => {
     const onOpen = vi.fn(), onChat = vi.fn();
-    renderWithClient(<JobCard job={job(4, { company: 'Acme' })} onOpen={onOpen} onChat={onChat} draggable={false} />);
+    renderWithClient(<JobCard job={job(4, { company: 'Acme' })} today="2026-12-23" onOpen={onOpen} onChat={onChat} />);
     press(screen.getByRole('button', { name: 'Side chat about Acme' }));
     expect(onChat).toHaveBeenCalledWith(4);
     expect(onOpen).not.toHaveBeenCalled();
@@ -27,10 +27,10 @@ describe('ChatButton', () => {
     expect(up).toHaveBeenCalledTimes(1);
   });
 
-  it('says what it does, and is filled only when the job has a chat', () => {
+  it('says what it does, and is tinted only when the job has a chat', () => {
     const { rerender } = render(<ChatButton jobId={1} company="Acme" hasChat={false} onChat={vi.fn()} />);
-    expect(screen.getByTitle('Side chat about this job').className).not.toContain('bg-primary');
+    expect(screen.getByTitle('Side chat about this job').className).not.toContain('fill-accent');
     rerender(<ChatButton jobId={1} company="Acme" hasChat onChat={vi.fn()} />);
-    expect(screen.getByTitle('Open the side chat').className).toContain('bg-primary');
+    expect(screen.getByTitle('Open the side chat').className).toContain('fill-accent');
   });
 });

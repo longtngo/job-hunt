@@ -57,3 +57,25 @@ export function inboxLists(jobs: readonly JobSummary[], ctx: PlaceContext) {
   lists.filtered.sort((a, b) => at.get(b.id)!.localeCompare(at.get(a.id)!));
   return lists;
 }
+
+/** The Board's columns, then Finished (its own list). */
+export const BOARD_STAGES = ['applied', 'screening', 'interviewing', 'offered', 'negotiation'] as const;
+export type Stage = (typeof BOARD_STAGES)[number] | 'finished';
+export const isBoardStage = (s: string): s is (typeof BOARD_STAGES)[number] => (BOARD_STAGES as readonly string[]).includes(s);
+
+/** Where a job is on the Board; null for one that is not on it: undecided, snoozed, filtered or with the agent, each in its own place. */
+export function stageOf(j: JobSummary, ctx: PlaceContext): Stage | null {
+  // A job in a stage is always in its column, though Follow up (due) or Applying (an open run) has it too.
+  if (isBoardStage(j.status)) return j.status;
+  return placeOf(j, ctx) === 'finished' ? 'finished' : null;
+}
+
+/** Each column in its order (what is due first, the most overdue first, then best fit), and Finished newest first. */
+export function boardLists(jobs: readonly JobSummary[], ctx: PlaceContext) {
+  const lists: Record<Stage, JobSummary[]> = { applied: [], screening: [], interviewing: [], offered: [], negotiation: [], finished: [] };
+  for (const j of jobs) { const s = stageOf(j, ctx); if (s) lists[s].push(j); }
+  const due = (j: JobSummary) => (inFollowUp(j, ctx.today) ? j.followUpOn! : '9999');
+  for (const s of BOARD_STAGES) lists[s].sort((a, b) => due(a).localeCompare(due(b)) || byFit(a, b));
+  lists.finished.sort((a, b) => Date.parse(b.statusChangedAt) - Date.parse(a.statusChangedAt));
+  return lists;
+}

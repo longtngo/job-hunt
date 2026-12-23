@@ -96,8 +96,15 @@ describe('where a followed link opens a job', () => {
     expect(locate(jobs, 1, ctx, 'follow')).toEqual({ tab: 'inbox', list: 'follow' });
     expect(locate(jobs, 2, ctx, 'decide')).toEqual({ tab: 'inbox', list: 'snoozed' });
   });
-  it('the Board for a job in no Inbox list', () => {
-    expect(locate(jobs, 3, ctx, 'decide')).toEqual({ tab: 'board' });
-    expect(locate(jobs, 4, ctx, 'snoozed')).toEqual({ tab: 'board' });
+  it('the Board for a job in no Inbox list, at its stage; nowhere for one that is in neither', () => {
+    expect(locate(jobs, 3, ctx, 'decide')).toEqual({ tab: 'board', stage: 'applied' });
+    expect(locate(jobs, 4, ctx, 'snoozed')).toEqual({ tab: 'board', stage: 'finished' });
+    expect(locate([job(5, { archived: true, status: 'applied' })], 6, ctx, 'decide')).toBeNull();
+    expect(locate([job(7, { applying: { runId: 1, state: 'queued' } })], 7, ctx, 'decide')).toBeNull();
+  });
+  it('the Board stage and Finished are in the address, only on the Board', () => {
+    expect(parsePlace('?tab=board&stage=finished&job=4')).toMatchObject({ tab: 'board', stage: 'finished', job: 4 });
+    expect(formatPlace(parsePlace('?tab=board&stage=offered'))).toBe('?tab=board&stage=offered');
+    for (const q of ['?stage=finished', '?tab=board&stage=ingested', '?tab=board&stage=constructor', '?tab=board&stage=applied']) expect(parsePlace(q).stage).toBeUndefined();
   });
 });

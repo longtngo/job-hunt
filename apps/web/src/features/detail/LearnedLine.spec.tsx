@@ -179,7 +179,8 @@ describe('LearnedLine actions', () => {
     job = { ...job, learning: { kind: 'noAdjust', state: 'done' } };
     await act(() => qc.invalidateQueries());
     await within(screen.getByTestId('learned-line')).findByRole('button', { name: L.adjustAgain });
-    expect(document.activeElement).toBe(document.body);
+    // The pane holds focus that was lost in it; it does not go back to the line.
+    expect(document.activeElement).toBe(document.querySelector('[data-job-host]'));
   });
 
   it('a failed Don\'t adjust says so in the panel and keeps the button', async () => {

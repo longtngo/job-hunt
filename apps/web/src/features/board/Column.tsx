@@ -1,119 +1,95 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core';
-import type { JobSummary, Status } from '@jh/shared';
-import { useState } from 'react';
+import { statusLabel, type JobSummary } from '@jh/shared';
+import { useState, type ReactNode } from 'react';
+import { inFollowUp } from '@/lib/lists';
 import { cn } from '@/lib/utils';
-import { statusLabel } from '@/features/shared/MetaLine';
-import { JobCard } from './JobCard';
-import { collapses, foldedColumn, saveFolded } from './layout';
+import { JobCard, type JobCardProps } from './JobCard';
+import { foldedColumn, saveFolded } from './layout';
 
-const EMPTY: Partial<Record<Status, string>> = {
-  initialized: 'Links you add appear here while they are read and researched.',
-  ingested: 'Researched jobs wait in your Inbox.',
-  applied: 'Drag a card here after you apply.',
-  snoozed: 'Nothing snoozed.',
-};
+export type CardProps = Omit<JobCardProps, 'job' | 'draggable' | 'describedBy'>;
 
-// Only Initialized (still being read, or its read failed) is frozen: a re-run in flight must not pin an Applied card.
-export const canDrag = (j: JobSummary) => j.status !== 'initialized';
-
-// A phone moves cards through the detail status menu instead, so its cards leave touch scrolling to the browser.
-function DraggableCard({ job, onOpen, onChat, selectedId, noProfile, phone }: { job: JobSummary; onOpen: (id: number) => void; onChat: (id: number) => void; selectedId?: number | null; noProfile?: boolean; phone: boolean }) {
-  const drag = canDrag(job) && !phone;
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: job.id, disabled: !drag });
+function DraggableCard({ job, ...p }: CardProps & { job: JobSummary }) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: job.id });
   // The article inside is the focus target and opens on Enter; the wrapper only carries the drag listeners.
-  // A frozen card gets no drag attributes: their aria-disabled would announce its Retry and Give PDF or text buttons as disabled.
-  // A key or pointer press that lands on an inner button/link (Retry, Give PDF or text) belongs to that control, not to the drag.
+  // A key or pointer press that lands on an inner button belongs to that control, not to the drag.
   const guarded = Object.fromEntries(
     Object.entries(listeners ?? {}).map(([k, h]) => [k, (e: React.SyntheticEvent) => { if (!(e.target as Element).closest('button, a, input, select, textarea')) (h as (e: React.SyntheticEvent) => void)(e); }]),
   );
   return (
-    <div
+    <li
       ref={setNodeRef}
-      {...(drag && attributes)}
       {...guarded}
-      role={undefined}
-      tabIndex={undefined}
       // The moving copy is the Board's drag overlay (above every column); the card left behind is dimmed.
-      className={cn(drag && 'touch-none', isDragging && 'opacity-40')}
+      className={cn('min-w-0 touch-none', isDragging && 'opacity-40')}
     >
-      <JobCard job={job} onOpen={onOpen} onChat={onChat} draggable={drag} selected={selectedId === job.id} noProfile={noProfile} />
-    </div>
+      <JobCard job={job} draggable describedBy={attributes['aria-describedby']} {...p} />
+    </li>
   );
 }
 
-export interface ColumnProps {
-  status: Status;
+export interface ColumnProps extends Omit<CardProps, 'selected' | 'been' | 'notSaved'> {
+  status: (typeof import('@/lib/lists').BOARD_STAGES)[number];
   jobs: JobSummary[];
-  system: boolean;
-  dragging: boolean;
-  onOpen: (id: number) => void;
-  onChat: (id: number) => void;
-  footer?: React.ReactNode;
-  noProfile?: boolean;
-  /** Failed jobs listed at the top under "Needs your attention" (the Inbox column). */
-  attention?: JobSummary[];
-  /** One full-width column with no dragging (below 640 px). */
-  phone?: boolean;
+  /** The job is open beside the Board: the columns give up some width. */
+  narrow: boolean;
+  card: (job: JobSummary) => Pick<CardProps, 'selected' | 'been' | 'notSaved'>;
 }
 
-const Heading = ({ children }: { children: React.ReactNode }) => <div className="px-1 pt-0.5 text-xs font-semibold text-muted-foreground">{children}</div>;
+const EMPTY = { applied: 'Drag a card here after you apply.' } as Partial<Record<string, string>>;
 
-export function Column({ status, jobs, system, dragging, onOpen, onChat, footer, noProfile, attention = [], phone = false }: ColumnProps) {
-  const { setNodeRef, isOver } = useDroppable({ id: status, disabled: system });
-  const count = attention.length + jobs.length;
-  const newCount = [...attention, ...jobs].filter((j) => j.isNew).length;
-  const empty = phone && status === 'applied' ? 'Jobs you mark as applied appear here.' : (EMPTY[status] ?? 'Nothing here.');
-  // The user's own fold (kept on this device) beats the count, and Snoozed starts folded (parked jobs are out of the way); a phone shows one full column and never folds.
-  const [mine, setMine] = useState(() => foldedColumn(status));
-  const shut = !phone && (mine ?? (status === 'snoozed' || collapses({ count, footer: !!footer })));
-  const toggle = () => { setMine(!shut); saveFolded(status, !shut); };
-  const label = `Open ${statusLabel(status)}${newCount ? `, ${newCount} new` : ''}${attention.length ? `, ${attention.length} need attention` : ''}${count === 0 && !footer ? `. ${empty}` : ''}`;
-  const head = 'flex items-baseline gap-1.5 px-3 pb-1.5 pt-2.5 font-semibold';
-  // Wide: the title row folds the column. Phone: a plain row, the chips pick the column.
-  const header = (c: React.ReactNode) => phone
-    ? <div className={head}>{c}</div>
-    : <button type="button" aria-expanded title={`Fold ${statusLabel(status)}`} onClick={toggle} className={cn(head, 'w-full cursor-pointer text-left')}>{c}</button>;
-  const card = (j: JobSummary) => <DraggableCard key={j.id} job={j} onOpen={onOpen} onChat={onChat} noProfile={noProfile} phone={phone} />;
+/** One stage. Its name folds it to a strip with its count, which still takes dropped cards. */
+export function Column({ status, jobs, narrow, card, ...shared }: ColumnProps) {
+  const { setNodeRef, isOver } = useDroppable({ id: status });
+  const [shut, setShut] = useState(() => !!foldedColumn(status));
+  const toggle = () => { setShut(!shut); saveFolded(status, !shut); };
+  const name = statusLabel(status);
+  const count = jobs.length;
+  const due = jobs.filter((j) => inFollowUp(j, shared.today)).length;
+  const fresh = jobs.filter((j) => j.isNew).length;
+  const empty = EMPTY[status] ?? 'Nothing here.';
+  const label = `Open ${name}, ${count === 1 ? '1 job' : `${count} jobs`}${due ? `, ${due} to follow up` : ''}${fresh ? `, ${fresh} new` : ''}`;
+  let body: ReactNode;
+  if (shut) {
+    body = (
+      <h2 className="flex flex-1">
+        <button type="button" aria-expanded={false} aria-label={label} title={label} onClick={toggle} className="flex w-full cursor-pointer flex-col items-center gap-2 rounded-lg py-3 outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50">
+          <span className="text-muted-foreground tabular-nums">{count}</span>
+          {due > 0 && <span aria-hidden className="size-2 rounded-full bg-mid" />}
+          <span className="font-semibold whitespace-nowrap [writing-mode:vertical-rl]">{name}</span>
+        </button>
+      </h2>
+    );
+  } else {
+    body = (
+      <>
+        <h2 className="pb-1">
+          <button type="button" aria-expanded title={`Fold ${name}`} onClick={toggle} className="min-h-7 w-full cursor-pointer truncate rounded p-1 text-left font-semibold outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50">
+            {name} <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+          </button>
+        </h2>
+        {count ? (
+          <ul className="grid min-h-0 flex-1 auto-rows-max grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] content-start gap-2 overflow-y-auto">
+            {jobs.map((j) => <DraggableCard key={j.id} job={j} {...shared} {...card(j)} />)}
+          </ul>
+        ) : <p className="px-1 text-xs text-muted-foreground">{empty}</p>}
+      </>
+    );
+  }
   return (
     <section
       ref={setNodeRef}
-      aria-label={statusLabel(status)}
+      aria-label={name}
       data-status={status}
       data-collapsed={shut || undefined}
       className={cn(
         'flex min-h-0 flex-col rounded-lg bg-muted',
-        // An open column gives up to 56 px before the board scrolls sideways.
-        shut ? 'w-10 shrink-0 items-center gap-2 py-2.5' : phone ? 'w-full shrink-0' : 'w-64 shrink min-w-46',
+        shut ? 'w-10 shrink-0' : count ? cn('p-2', narrow ? 'min-w-46 basis-46' : 'min-w-52 basis-52') : cn('shrink-0 py-2', narrow ? 'w-27 px-1' : 'w-31 px-2'),
         isOver && 'outline-2 -outline-offset-2 outline-primary outline-dashed',
-        dragging && system && 'opacity-55',
       )}
+      // The columns with cards share what the others leave, the fuller ones more of it.
+      style={!shut && count ? { flexGrow: Math.min(count, 4) } : undefined}
     >
-      {shut ? (
-        <button type="button" aria-expanded={false} aria-label={label} title={label} onClick={toggle} className="flex w-full flex-1 cursor-pointer flex-col items-center gap-2">
-          <span className="text-muted-foreground tabular-nums">{count}</span>
-          <span className="font-semibold whitespace-nowrap [writing-mode:vertical-rl]">{statusLabel(status)}</span>
-        </button>
-      ) : (
-        <>
-        {header(
-          <>
-            {statusLabel(status)} <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
-            {system && <span className="ml-auto text-xs font-normal text-muted-foreground">{newCount ? `${newCount} new` : 'automatic'}</span>}
-          </>,
-        )}
-        <div className="flex min-h-10 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5 pt-1">
-          {attention.length > 0 && (
-            <>
-              <Heading>Needs your attention ({attention.length})</Heading>
-              {attention.map(card)}
-              {jobs.length > 0 && <Heading>To decide ({jobs.length})</Heading>}
-            </>
-          )}
-          {jobs.length ? jobs.map(card) : !attention.length && <div className="px-1.5 py-2 text-[12.5px] text-muted-foreground">{empty}</div>}
-        </div>
-        {footer && <div className="px-3 pb-2.5 pt-1.5 text-[12.5px] text-muted-foreground">{footer}</div>}
-        </>
-      )}
+      {body}
     </section>
   );
 }

@@ -180,7 +180,7 @@ describe('finishing acts at once, with no dialog', () => {
   ])('%s writes the status, outcome and ending, and offers "%s"', async (item, body, offer, text) => {
     await mount(detail(1, { status: 'screening' }));
     await stage(item);
-    expect(screen.queryAllByRole('dialog')).toHaveLength(1); // the job's own panel
+    expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: 'jobs/1/status', body: { status: 'done', from: 'screening', ...body } }]));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     expect([vi.mocked(toast).mock.calls[0][0], cancelOf().label]).toEqual([text, offer]);
@@ -303,7 +303,7 @@ const serve = async (start: JobDetail, props: { lists?: Lists; onClose?: () => v
   await screen.findByRole('toolbar', { name: `Actions for ${start.company}` });
   return { qc, set: (o: Partial<JobDetail>) => { cur = { ...cur, ...o }; } };
 };
-const panel = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+const panel = () => document.querySelector<HTMLElement>('[data-job-host]')!;
 const lastToast = (): [string, { action?: { onClick: () => void }; cancel?: { onClick: () => void } }] => vi.mocked(toast).mock.calls.at(-1) as never;
 const undoToast = () => act(async () => { lastToast()[1].action!.onClick(); });
 const named = (name: string | RegExp) => screen.getByRole('button', { name });

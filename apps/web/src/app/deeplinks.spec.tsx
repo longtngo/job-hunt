@@ -64,7 +64,9 @@ const calls = (s: ReturnType<typeof spies>) => [s.push.mock.calls.length, s.rep.
 const pick = async (name: RegExp | string) => fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0 });
 const selected = (name: RegExp | string) => screen.findByRole('tab', { name, selected: true, hidden: true });
 const openJob = async (id: number) => fireEvent.click(await waitFor(() => { const a = document.querySelector(`article[data-job-id="${id}"]`); if (!a) throw new Error('no card'); return a; }));
-const dialog = () => screen.findByRole('dialog');
+const dialog = () => screen.findByRole('region', { name: 'Open job' });
+/** Job 1 as an application, so it is on the Board (an undecided one opens in the Inbox). */
+const onBoard = () => server.use(http.get('*/api/jobs', () => HttpResponse.json({ ...JOBS, jobs: [{ ...job(1), status: 'applied' }, job(2)] })));
 /** The browser's Back: the address changes, then popstate. */
 const popTo = (url: string) => act(() => { window.history.replaceState(null, '', url); dispatchEvent(new PopStateEvent('popstate')); });
 /** The same through the prototype's replaceState, which the history spies do not see: for a test that counts the app's own writes. */
@@ -109,6 +111,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('closing the job from ?tab=board&job=1 pushes ?tab=board', async () => {
+    onBoard();
     at('/?tab=board&job=1');
     renderApp();
     await dialog();
@@ -119,6 +122,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('a path that starts with //: closing the job leaves the address without ?job, on this origin', async () => {
+    onBoard();
     weird('?tab=board&job=1');
     renderApp();
     await dialog();
@@ -222,6 +226,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('reload restores the whole place without a history entry', async () => {
+    onBoard();
     at('/?tab=board&job=1&chat=1');
     const s = spies();
     renderApp();
@@ -257,6 +262,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   it('?tab=board&section=apply drops the section by one replace', () => cleaned('?tab=board&section=apply', '?tab=board'));
 
   it('Back restores the previous place and writes nothing', async () => {
+    onBoard();
     renderApp();
     await pick(/^Board/);
     await openJob(1);
@@ -271,6 +277,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('Back to a hidden-panel place names nothing', async () => {
+    onBoard();
     renderApp();
     await pick(/^Board/);
     fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
@@ -286,6 +293,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('Back and Forward to a chat place show its panel again, writing nothing', async () => {
+    onBoard();
     renderApp();
     await pick(/^Board/);
     fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
@@ -352,6 +360,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 
   it('deep link through first run: finishing setup lands on the linked place', async () => {
+    onBoard();
     at('/?tab=board&job=1');
     let done = false;
     server.use(
@@ -1039,6 +1048,7 @@ describe('deep links while Apply for me is off', () => {
     expect(window.location.search).toBe('?chat=2');
   });
   it('off with only a hidden run tab, a chat opened, then on: the old run does not appear beside it', async () => {
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ ...JOBS, jobs: [{ ...job(1), status: 'applied' }, { ...job(2), status: 'applied' }] })));
     at('/?run=7');
     const qc = testQueryClient();
     renderApp(qc);

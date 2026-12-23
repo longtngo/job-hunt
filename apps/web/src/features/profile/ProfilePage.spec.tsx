@@ -304,91 +304,6 @@ describe('ProfilePage', () => {
     expect(screen.getAllByText('Could not save.')).toHaveLength(1);
     expect(toast.error).not.toHaveBeenCalled();
   });
-
-  it('Done-hide days is read from and persists to localStorage; junk is not stored', async () => {
-    localStorage.setItem('jh.doneHideDays', '14');
-    serve();
-    renderWithClient(<ProfilePage />);
-    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
-    expect(days.value).toBe('14');
-    fireEvent.change(days, { target: { value: '30' } });
-    expect(localStorage.getItem('jh.doneHideDays')).toBe('30');
-    fireEvent.change(days, { target: { value: '0' } });
-    expect(localStorage.getItem('jh.doneHideDays')).toBe('30');
-    fireEvent.change(days, { target: { value: '' } });
-    expect(localStorage.getItem('jh.doneHideDays')).toBe('30');
-  });
-
-  it('F9: the Done-hide days field is described by its error while invalid, and by nothing once valid', async () => {
-    localStorage.setItem('jh.doneHideDays', '14');
-    serve();
-    renderWithClient(<ProfilePage />);
-    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
-    expect(days.hasAttribute('aria-describedby')).toBe(false);
-    fireEvent.change(days, { target: { value: '0' } });
-    expect(screen.getByRole('spinbutton', { name: /Hide finished jobs/, description: 'Enter a whole number of 1 or more. Still hiding after 14 days.' })).toBe(days);
-    fireEvent.change(days, { target: { value: '3' } });
-    expect(days.hasAttribute('aria-describedby')).toBe(false);
-  });
-
-  it('an invalid Done-hide days says so inline and what still applies, never reverting silently; a valid one clears it', async () => {
-    localStorage.setItem('jh.doneHideDays', '14');
-    serve();
-    renderWithClient(<ProfilePage />);
-    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
-    for (const v of ['0', '', '2.5', '-3']) {
-      fireEvent.change(days, { target: { value: v } });
-      expect(days.value).toBe(v);
-      expect(days.getAttribute('aria-invalid')).toBe('true');
-      expect(screen.getByText(/^Enter a whole number of 1/).textContent).toBe('Enter a whole number of 1 or more. Still hiding after 14 days.');
-    }
-    fireEvent.change(days, { target: { value: '1' } });
-    expect(days.getAttribute('aria-invalid')).toBe('false');
-    expect(screen.queryByText(/Enter a whole number/)).toBeNull();
-    fireEvent.change(days, { target: { value: '0' } });
-    expect(screen.getByText(/^Enter a whole number of 1/).textContent).toBe('Enter a whole number of 1 or more. Still hiding after 1 day.');
-  });
-
-  it('a whole number written with leading zeros or a zero decimal is accepted and stored plainly', async () => {
-    serve();
-    renderWithClient(<ProfilePage />);
-    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
-    for (const [v, stored] of [['007', '7'], ['10.0', '10']]) {
-      fireEvent.change(days, { target: { value: v } });
-      expect(days.getAttribute('aria-invalid')).toBe('false');
-      expect(screen.queryByText(/Enter a whole number/)).toBeNull();
-      expect(localStorage.getItem('jh.doneHideDays')).toBe(stored);
-    }
-  });
-
-  it('a number too large to store exactly is refused, not stored as "1e+21"', async () => {
-    serve();
-    renderWithClient(<ProfilePage />);
-    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
-    fireEvent.change(days, { target: { value: '5' } });
-    for (const v of ['1e21', '1234567890123456789012']) {
-      fireEvent.change(days, { target: { value: v } });
-      expect(days.getAttribute('aria-invalid')).toBe('true');
-      expect(localStorage.getItem('jh.doneHideDays')).toBe('5');
-    }
-  });
-
-  it('a throwing localStorage does not break the page', async () => {
-    serve();
-    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
-    renderWithClient(<ProfilePage />);
-    await sectionsLoaded();
-    const days = (await screen.findByLabelText(/Hide finished jobs/)) as HTMLInputElement;
-    const errors: unknown[] = [];
-    const onError = (e: ErrorEvent) => { errors.push(e.error); e.preventDefault(); };
-    window.addEventListener('error', onError); // React reports a throwing handler asynchronously, not out of fireEvent
-    fireEvent.change(days, { target: { value: '9' } });
-    await new Promise((r) => setTimeout(r, 20));
-    window.removeEventListener('error', onError);
-    set.mockRestore();
-    expect(errors).toEqual([]);
-    expect(days.value).toBe('9');
-  });
 });
 
 
@@ -443,7 +358,7 @@ describe('Auto-dismiss card', () => {
     expect(quiet().hasAttribute('disabled')).toBe(false);
     fireEvent.click(quiet());
     expect(quiet().getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByText('Jobs dismissed for a low score go straight to Done instead of waiting under Filtered.')).toBeTruthy();
+    expect(screen.getByText('Jobs dismissed for a low score go straight to Finished instead of waiting under Filtered.')).toBeTruthy();
     expect(quiet().getAttribute('aria-describedby')).toBe(screen.getByText(/^Jobs dismissed for a low score/).id);
     fireEvent.click(sw());
     await waitFor(() => expect(quiet().getAttribute('aria-disabled')).toBeNull());
@@ -718,7 +633,7 @@ describe('Auto-dismiss card', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 3 now' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Dismissing…' }).getAttribute('aria-disabled')).toBe('true'));
     release();
-    expect(await screen.findByText('Moved 3 jobs to Done as Abandoned.')).toBeTruthy();
+    expect(await screen.findByText('Moved 3 jobs to Finished as Abandoned.')).toBeTruthy();
     expect(posts).toEqual([{ below: 6 }]);
     expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
   });
@@ -1276,17 +1191,8 @@ describe('status lines are mounted before their text arrives (some screen reader
     was(before, 'Enter a whole number from 1 to 10.');
     fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '5' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 1 now' }, { timeout: 2000 }));
-    await screen.findByText('Moved 1 job to Done as Abandoned.');
-    was(before, 'Moved 1 job to Done as Abandoned.');
-  });
-
-  it('the Board days warning', async () => {
-    serve();
-    renderWithClient(<ProfilePage />);
-    await screen.findByLabelText(/Hide finished jobs/);
-    const before = regions();
-    fireEvent.change(screen.getByLabelText(/Hide finished jobs/), { target: { value: '0' } });
-    was(before, /Enter a whole number of 1 or more/);
+    await screen.findByText('Moved 1 job to Finished as Abandoned.');
+    was(before, 'Moved 1 job to Finished as Abandoned.');
   });
 
   it('the stale-scores banner', async () => {

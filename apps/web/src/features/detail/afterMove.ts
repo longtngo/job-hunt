@@ -10,13 +10,6 @@ export function saveAfterMove(v: AfterMove) {
   try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* storage unavailable: the choice does not persist */ }
 }
 
-/** The jobs in the section of `id`'s row on screen, in order: the Board's column. Empty with no row on screen.
- * ponytail: reads the rendered DOM; the Inbox passes its list instead. */
-export function columnOf(id: number): number[] {
-  const row = document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${id}"]`);
-  return [...(row?.closest('section')?.querySelectorAll<HTMLElement>('article[data-job-id]') ?? [])].map((r) => Number(r.dataset.jobId));
-}
-
 /** What a decision on job `id` does in the list `ids`: stay on it, open another, or close with `focus` on a row (null: no other). The job
  * beside it is the following one, else the one before. Archive closes under Stay too. */
 export function decision(ids: readonly number[], id: number, setting: AfterMove, archiving = false): { to: 'stay' } | { to: 'open'; id: number } | { to: 'close'; focus: number | null } {

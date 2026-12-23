@@ -34,12 +34,12 @@ import { SearchesPage } from '@/features/searches/SearchesPage';
 import { TopBar } from '@/features/shell/TopBar';
 import { BottomNav, PAGE_NAMES } from '@/features/shell/BottomNav';
 import { matchCount, SearchResults } from '@/features/shell/SearchResults';
-import { inboxLists, rowIds, type ListId, type PlaceContext } from '@/lib/lists';
+import { BOARD_STAGES, boardLists, inboxLists, isBoardStage, rowIds, stageOf, type ListId, type PlaceContext, type Stage } from '@/lib/lists';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { afterMove } from '@/features/detail/afterMove';
 import { UnreadSide } from '@/features/inbox/UnreadLinks';
-import { useListWidth } from '@/lib/resize';
+import { useSplit } from '@/lib/resize';
 import { useCompact } from '@/lib/use-compact';
 
 const ABOVE_NAV = { bottom: '4rem' };
@@ -70,6 +70,8 @@ export function App() {
   const [selectedId, setSelectedId] = useState<number | null>(linked.job);
   // The Inbox list, named in the URL while the Inbox shows.
   const [list, setList] = useState<ListId>(linked.list ?? anchorList(window.location.hash) ?? 'decide');
+  // The Board's: Finished, or the list a phone shows. Kept while you look elsewhere; named in the URL while the Board shows.
+  const [stage, setStage] = useState<Stage>(linked.stage ?? 'applied');
   // The search text, and (phone layout) whether its box was opened. Neither is in the URL.
   const [filter, setFilter] = useState('');
   const [finding, setFinding] = useState(false);
@@ -77,7 +79,7 @@ export function App() {
   // The person closed the job beside this list: the first one does not take its place.
   const [shut, setShut] = useState(false);
   // The job shown beside the list before any was opened, and where it stands in the list.
-  const first = useRef<{ id: number; list: ListId; held?: boolean } | null>(null);
+  const first = useRef<{ id: number; list: ListId | 'finished'; held?: boolean } | null>(null);
   const at = useRef(0);
   // A job the user opened, or the address names: its heading takes focus once it is on screen.
   const focusJob = useRef<number | null>(linked.job);
@@ -86,7 +88,6 @@ export function App() {
   // How the next address is written: a followed link is a new place, a move between lists or jobs otherwise is not.
   const push = useRef(false);
   const swap = useRef(false);
-  const split = useListWidth();
   const compact = useCompact();
   // Held here so the filters survive switching tabs and go on reload.
   const [activity, setActivity] = useState(DEFAULT_FILTERS);
@@ -185,7 +186,7 @@ export function App() {
   const rawOf = (s: PanelState, link: { id: number } | null): Place => {
     const at = s.open ? standIn(s) : null;
     const item = at !== null ? s.tabs[at] : undefined;
-    return { tab, section: settingsTab, ...(tab === 'inbox' && list !== 'decide' && { list }), job: selectedId, chat: link ? null : item?.kind === 'chat' ? item.jobId : null, run: link?.id ?? (item?.kind === 'apply' ? item.runId : null) };
+    return { tab, section: settingsTab, ...(tab === 'inbox' && list !== 'decide' && { list }), ...(tab === 'board' && stage !== 'applied' && { stage }), job: selectedId, chat: link ? null : item?.kind === 'chat' ? item.jobId : null, run: link?.id ?? (item?.kind === 'apply' ? item.runId : null) };
   };
   const placeOf = (s: PanelState, link: { id: number } | null) => fallback(rawOf(s, link));
   const search = formatPlace(placeOf(state, linkRun));
@@ -243,9 +244,9 @@ export function App() {
     const searched = entry()?.q;
     if (searched) { setFilter(searched); setFinding(true); }
     // Back closing a job leaves it closed beside the same list; arriving anywhere else starts as usual.
-    setShut(p.job === null && selectedId !== null && p.tab === tab && (p.list ?? 'decide') === list);
+    setShut(p.job === null && selectedId !== null && p.tab === tab && (p.list ?? 'decide') === list && (p.stage ?? 'applied') === stage);
     if (p.job !== null && p.job !== selectedId) focusJob.current = p.job;
-    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); setSelectedId(p.job); setPopped((n) => n + 1);
+    setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); if (p.tab === 'board') setStage(p.stage ?? 'applied'); setSelectedId(p.job); setPopped((n) => n + 1);
     const inPanel = state.tabs.find((t): t is Extract<PanelTab, { kind: 'apply' }> => t.kind === 'apply' && t.runId === p.run);
     if (p.chat !== null) { setLinkRun(null); dispatch({ type: 'openChat', jobId: p.chat }); }
     // Off, a run that is not shown is no place to go: the panel stays as it is and the address is replaced by the one shown (no link to wait for).
@@ -272,7 +273,7 @@ export function App() {
       if (restoring.current) { restoring.current = false; pos.current = n; return; }
       // Back with the Add jobs box open closes it: it has an entry of its own.
       if (adding && !entry()?.add) { pos.current = n; return setAdding(false); }
-      const open = compact && document.querySelector('[role="menu"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"]:not([data-job-sheet])');
+      const open = compact && document.querySelector('[role="menu"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"]');
       // Forward goes where it says, and takes nothing open with it. Back closes what is open and stays.
       if (open && forward) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       const over = open && !forward;
@@ -346,11 +347,19 @@ export function App() {
   const { decide: toDecide, follow } = lists;
   const inboxCount = new Set([...toDecide, ...follow]).size;
   const inboxNew = toDecide.filter((j) => j.isNew).length;
-  // The Inbox's job sits beside its list, or is the phone's page; anywhere else (the Board) it is the side sheet.
+  // The job sits beside what is on screen, or is the phone's page. Beside a list (the Inbox's, Finished) the list has the width and one job
+  // is always there; beside the Board (or any other page) the job has the width, shows once opened and can be closed.
   const inbox = tab === 'inbox' && (!data || !!live.length);
-  const mode = !inbox ? 'sheet' : compact ? 'page' : 'pane';
-  // The jobs previous and next step through: the shown list's rows (one being read is a line, not a row).
-  const rows = rowIds(lists, list);
+  const finished = tab === 'board' && stage === 'finished';
+  const listPage = inbox || (finished && !compact && !!live.length);
+  const mode = compact ? 'page' : 'pane';
+  const split = useSplit(listPage ? 'list' : 'job');
+  const board = boardLists(live, placeCtx);
+  const column = tab === 'board' && !finished ? BOARD_STAGES.find((s) => board[s].some((j) => j.id === selectedId)) : undefined;
+  // The jobs "After you decide", previous and next step through: the shown list's rows (one being read is a line, not a row), or the
+  // open job's column on the Board.
+  const rows = tab !== 'board' ? rowIds(lists, list) : (finished ? board.finished : column ? board[column] : []).map((j) => j.id);
+  const shownList = finished ? 'finished' : list;
   // On arrival the first job shows beside the list, without a word to the address or the job, until the user acts in it. It holds
   // while its job is in the list, so a poll that brings a better one does not swap what is being read.
   let auto: number | null = null;
@@ -358,13 +367,13 @@ export function App() {
   const squeeze = mode === 'pane' && shownSide && split.tight;
   const aside = squeeze && !q && !!data && selectedId !== null;
   // Held only for this look at it: leaving the Inbox, or opening another job, lets the first one go.
-  if (first.current?.held && (!inbox || (selectedId !== null && selectedId !== first.current.id))) first.current.held = false;
-  if (mode === 'pane' && data && !q && selectedId === null && !shut && !squeeze && list !== 'unread') {
-    const kept = first.current?.list === list ? first.current : null;
+  if (first.current?.held && (!listPage || (selectedId !== null && selectedId !== first.current.id))) first.current.held = false;
+  if (mode === 'pane' && listPage && data && !q && selectedId === null && !shut && !squeeze && shownList !== 'unread') {
+    const kept = first.current?.list === shownList ? first.current : null;
     // Once the person is over it (pointer, scroll, focus), it stays though it left the list: what they would press is what they see.
     const held = !!kept?.held && live.some((j) => j.id === kept.id);
     auto = kept && (held || rows.includes(kept.id)) ? kept.id : (rows[Math.min(kept ? at.current : 0, rows.length - 1)] ?? null);
-    first.current = auto === null ? null : { id: auto, list, held: kept?.id === auto && kept.held };
+    first.current = auto === null ? null : { id: auto, list: shownList, held: kept?.id === auto && kept.held };
   }
   const hold = () => { if (auto !== null && first.current) first.current.held = true; };
   const shownId = selectedId ?? auto;
@@ -375,7 +384,7 @@ export function App() {
   const pageUp = mode === 'page' && !q && (shownId !== null || unreadSide);
   // Which place the person is at. An answer that comes after they moved (another job, list, page or search) moves them nowhere.
   const nav = useRef({ key: '', n: 0 });
-  const here = `${tab} ${list} ${shownId} ${q}`;
+  const here = `${tab} ${list} ${stage} ${shownId} ${q}`;
   if (nav.current.key !== here) nav.current = { key: here, n: nav.current.n + 1 };
   const still = () => { const n = nav.current.n; return () => nav.current.n === n; };
   // A held first job that left its list was answered elsewhere: read it again, so the pane says so. (A job the user opened is left
@@ -399,19 +408,19 @@ export function App() {
     if (!had.current) return;
     let tries = 10, timer: ReturnType<typeof setTimeout>;
     const look = () => {
-      if (document.querySelector('[role="menu"], [role="dialog"]:not([data-job-sheet])')) { if (--tries) timer = setTimeout(look, 100); return; }
+      if (document.querySelector('[role="menu"], [role="dialog"]')) { if (--tries) timer = setTimeout(look, 100); return; }
       const a = document.activeElement;
       if (!a || a === document.body || a.closest('[inert], [hidden]') || a.checkVisibility?.() === false) focusShown();
     };
     timer = setTimeout(look, 150);
     return () => clearTimeout(timer);
-  }, [compact, popped, adding, shownSide, shownId, tab, !!q, escaped]);
+  }, [compact, popped, adding, shownSide, shownId, tab, stage, !!q, escaped]);
   // A search typed wide keeps its box when the screen turns to a phone, so clearing it does not take the box from under the fingers.
   useEffect(() => { if (compact && filter && !finding) setFinding(true); }, [compact]);
   /** The user opening a job from its row, or from where the list has it. */
   // Armed only when something will render: left armed on the open job, a later render would take focus from what is being typed.
   const openRow = (id: number) => { if (id !== selectedId || q) focusJob.current = id; setShut(false); setSelectedId(id); };
-  /** A link to a job from anywhere else: the Inbox list it is in, else the Board. A job in neither (archived) opens over this page. */
+  /** A link to a job from anywhere else: the Inbox list it is in, else the Board. A job in neither (archived) opens beside this page. */
   const openJob = (id: number) => {
     const found = live.some((j) => j.id === id) ? locate(live, id, placeCtx, list) : null;
     if (id !== selectedId) push.current = true;
@@ -420,20 +429,23 @@ export function App() {
       try { window.history.replaceState({ ...entry(), q: filter }, ''); } catch { /* Back then shows the page without the search */ }
       closeSearch();
     }
-    if (found) { setTab(found.tab); if (found.tab === 'inbox') setList(found.list); }
+    if (found) show(found);
     openRow(id);
   };
-  // The address the page was opened with names a job that is not in the list it shows: go to where it is, once.
+  const show = (found: NonNullable<ReturnType<typeof locate>>) => { setTab(found.tab); if (found.tab === 'inbox') setList(found.list); else setStage(found.stage); };
+  // The address the page was opened with names a job that is not in the list it shows: go to where it is, once. A job the Board no longer
+  // shows (undecided, snoozed, filtered) is in its Inbox list.
   const placed = useRef(linked.job === null);
   useLayoutEffect(() => {
     if (placed.current || !data) return;
     placed.current = true;
-    if (tab !== 'inbox' || selectedId !== linked.job || selectedId === null || !live.some((j) => j.id === selectedId)) return;
-    const found = locate(live, selectedId, placeCtx, list);
-    if (found.tab === tab && found.list === list) return;
+    const job = live.find((j) => j.id === selectedId);
+    if ((tab !== 'inbox' && tab !== 'board') || selectedId !== linked.job || !job) return;
+    const on = tab === 'board' && stageOf(job, placeCtx);
+    const found = on ? { tab: 'board' as const, stage: on } : locate(live, job.id, placeCtx, list);
+    if (!found || (found.tab === tab && (found.tab === 'inbox' ? found.list === list : found.stage === stage))) return;
     swap.current = true;
-    setTab(found.tab);
-    if (found.tab === 'inbox') setList(found.list);
+    show(found);
   });
   // The first job becomes the user's at their first press or key in it.
   const adopt = () => { if (auto !== null) setSelectedId(auto); };
@@ -448,14 +460,12 @@ export function App() {
   const closeJob = (next?: unknown) => {
     // A number: the row beside the one decided on. null: it was the only one. Anything else (a button's press): the job's own row.
     closedTo.current = typeof next === 'number' || next === null ? next : undefined;
-    if (mode === 'sheet') return goBack(() => setSelectedId(null));
     goBack(() => { setShut(true); setSelectedId(null); });
   };
   const wasShown = useRef(shownId);
   useEffect(() => {
     const was = wasShown.current;
     wasShown.current = shownId;
-    if (mode === 'sheet') return; // the sheet hands focus back itself
     if (was !== null && shownId === null) {
       const target = closedTo.current === undefined ? was : closedTo.current;
       closedTo.current = undefined;
@@ -471,10 +481,13 @@ export function App() {
     if (tab !== 'inbox' && tab !== 'board') return;
     const now = qc.getQueryData<JobsData>(['jobs']);
     const jobs = (now?.jobs ?? []).filter((j) => !j.archived);
-    if (jobs.some((j) => j.id === id)) {
-      const found = locate(jobs, id, { today: localDay(), rejected: now?.rejected ?? [], duplicates: now?.duplicates }, list);
-      setTab(found.tab);
-      if (found.tab === 'inbox') setList(found.list);
+    const job = jobs.find((j) => j.id === id);
+    if (job) {
+      const ctx = { today: localDay(), rejected: now?.rejected ?? [], duplicates: now?.duplicates };
+      // On the Board a job it shows stays there: a due one is in Follow up too, and that is not where the person was.
+      const on = tab === 'board' && stageOf(job, ctx);
+      const found = on ? { tab: 'board' as const, stage: on } : locate(jobs, id, ctx, list);
+      if (found) show(found);
     }
     if (focus && id !== selectedId) focusJob.current = id;
     setShut(false);
@@ -489,7 +502,7 @@ export function App() {
   // Previous, "<i> of <n>", next. A job that has left the list (kept open after a decision) offers the next one instead.
   const stepTo = (id: number) => { focusJob.current = id; setSelectedId(id); };
   const icon = compact ? 'size-11' : 'size-9';
-  const step = mode === 'sheet' || shownId === null || list === 'unread' || !rows.length ? undefined
+  const step = !(inbox ? list !== 'unread' : finished) || shownId === null || !rows.length ? undefined
     : place < 0 ? <Button variant="ghost" className={compact ? 'h-11' : 'h-9'} onClick={() => stepTo(rows[Math.min(at.current, rows.length - 1)])}>Next job<ChevronRightIcon /></Button>
     : rows.length > 1 ? (
       <div data-step className={cn('flex shrink-0 items-center whitespace-nowrap', !compact && !aside && '@max-[560px]:hidden')}>
@@ -529,7 +542,7 @@ export function App() {
   );
   let body: React.ReactNode;
   // The list takes its own width beside the job (and keeps it, laid out, while the job takes its place); anything else takes the row.
-  const beside = mode === 'pane' && !!data && !q && !(squeeze && selectedId === null);
+  const beside = mode === 'pane' && !!data && !q && !(squeeze && selectedId === null) && (listPage || selectedId !== null);
   if (isError && !data) body = <ErrorScreen onRetry={() => refetch()} />;
   else if (!data) body = <LoadingScreen />;
   else body = (
@@ -544,7 +557,7 @@ export function App() {
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
         <>
           <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
-          <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board jobs={live} onOpen={setSelectedId} onChat={openChat} noProfile={data.noProfile} /></TabsContent>
+          <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board lists={board} all={data.jobs} stage={stage} onStage={(s) => { if (s !== stage) { setSelectedId(null); setShut(false); } setStage(s); }} selectedId={shownId} onOpen={openRow} onChat={openChat} onDecide={(id) => (id === selectedId ? passedOpen(id) : undefined)} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
       <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} /></TabsContent>
@@ -573,15 +586,15 @@ export function App() {
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
             <div inert={pageUp} className="contents">{banners}</div>
             <div ref={split.row} className="flex min-h-0 flex-1">
-              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside ? 'shrink-0 border-r' : 'flex-1', aside && 'invisible absolute')} style={beside ? { width: split.width } : undefined}>{body}</div>
+              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute')} style={beside && listPage ? { width: split.width } : undefined}>{body}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {unreadSide && !q ? (
                 <section aria-label="Links that could not be read" className={cn('bg-card', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>
                   <UnreadSide jobs={live} unread={lists.unread} onOpen={openRow} onBack={mode === 'page' ? () => goBack(() => setList('decide')) : undefined} />
                 </section>
               ) : null}
-              <DetailSheet mode={mode} id={shownId} lists={data} onClose={closeJob} onOpen={stepTo} rows={mode === 'sheet' ? undefined : rows} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
-                back={came ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || (squeeze && selectedId === null)}
+              <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} onClose={closeJob} onOpen={stepTo} rows={rows} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
+                back={came ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || (squeeze && selectedId === null) || (!listPage && shownId === null)}
                 empty={mode === 'pane' && rows.length > 0 && (
                   <div className="m-auto max-w-md px-6 text-center">
                     <h2 className="text-xl font-semibold">Pick a job</h2>

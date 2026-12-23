@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ElementType, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ChevronLeft, InfoIcon, XIcon } from 'lucide-react';
@@ -31,14 +31,14 @@ import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
-import { afterMove, columnOf } from './afterMove';
+import { afterMove } from './afterMove';
 import { useArchive } from './useArchive';
 import { jobControl, jobPanel } from './job-control';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Timeline, Why } from './Sections';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the view renders or opens.
 const staleAsked = new Set<number>();
-const ENDING: Record<Ended, { outcome: 'Abandoned' | 'Accepted' | 'Rejected'; ending?: 'noReply' | 'withdrew' }> = {
+export const ENDING: Record<Ended, { outcome: 'Abandoned' | 'Accepted' | 'Rejected'; ending?: 'noReply' | 'withdrew' }> = {
   passed: { outcome: 'Abandoned' }, noReply: { outcome: 'Abandoned', ending: 'noReply' }, withdrew: { outcome: 'Abandoned', ending: 'withdrew' }, accepted: { outcome: 'Accepted' }, rejected: { outcome: 'Rejected' },
 };
 type TabKey = 'why' | 'post' | 'company' | 'progress' | 'history';
@@ -50,8 +50,10 @@ export interface JobViewProps {
   lists?: Lists;
   /** Closes the job. After a move that closes it, given the job that was next in the list: its row takes focus. */
   onClose: (next?: unknown) => void;
-  /** The list the job is in, in its order; none on the Board, which is read from the screen. */
+  /** The list or column the job is in, in its order. */
   rows?: number[];
+  /** A move to this status keeps the job open (DetailSheet). */
+  stays?: (to: Status) => boolean;
   /** Marks where the person is; the answer says later whether they are still there. */
   still?: () => () => boolean;
   /** Where an Undo takes the person: the job, in its own list. */
@@ -60,7 +62,7 @@ export interface JobViewProps {
   onOpen: (id: number) => void;
   /** Follows a link to another job (the same company, a possible copy): a place to go Back from. */
   onLink?: (id: number) => void;
-  /** The words of the control that closes the job; none where nothing closes it (the pane beside the list). Unset: the sheet's X. */
+  /** The words of the control that closes the job; none where nothing closes it (the pane beside the list). Unset: an X. */
   back?: string | null;
   /** Previous and next in the list the job is in. */
   step?: ReactNode;
@@ -75,8 +77,6 @@ export interface JobViewProps {
   onNote: (r: NoteRequest) => void;
   /** When the last decision was pressed: the host's, so it holds across the jobs it shows. */
   lastPress: RefObject<number>;
-  /** The job's heading element: a host that is a dialog passes its title part. */
-  Title?: ElementType;
 }
 
 // Under the title: the company, the posters it came through (never a name twice), or that the client is not named.
@@ -134,7 +134,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, Title = 'h2' }: JobViewProps) {
+export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, stays }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const today = localDay();
@@ -201,11 +201,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // Where the host goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked (none under Stay).
   // Archive closes under Stay too.
   const qc = useQueryClient();
-  const after = (archiving = false) => afterMove({
-    // The Board has no list to pass: its column on screen, without the jobs still being read.
-    ids: rows ?? columnOf(d.id).filter((n) => n === d.id || qc.getQueryData<JobsData>(['jobs'])?.jobs.some((j) => j.id === n && j.status === 'initialized' && !j.error && !j.stopped) !== true),
-    id: d.id, archiving, still, open: onOpen, close: onClose, back: onReturn,
-  });
+  const after = (archiving = false) => afterMove({ ids: rows ?? [], id: d.id, archiving, still, open: onOpen, close: onClose, back: onReturn });
   const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
   const setStatus = useSetStatus({ silent: true });
@@ -220,7 +216,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     void back.then(() => { setUndone(d.status); arrive?.(); }, () => undefined);
   };
   const move = (to: Status, finish?: Ended) => {
-    const { go, reopen } = after();
+    // A job that only changed columns on the Board stays open, whatever the setting says.
+    const { go, reopen } = stays?.(to) ? { go: () => undefined, reopen: undefined } : after();
     void setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...(finish && ENDING[finish]) }).then(
       (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => {
         // Sonner hands focus back as it leaves the message; let it before the box takes focus, or it takes it from the box.
@@ -431,7 +428,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   ];
   const shown = tabs.some((t) => t.k === tab) ? tab : 'why';
 
-  // No words: the phone's page says where Back goes, the sheet has its X, the pane has neither.
+  // Words: the phone's page says where Back goes. Unset: an X. Null: nothing closes it (the pane beside a list).
   const close = backLabel === null ? null
     : backLabel !== undefined && compact ? <Button variant="ghost" className="h-11 max-w-40" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
     : compact ? <Button variant="ghost" className="h-11" aria-label="Close" onClick={() => onClose()}><ChevronLeft />Back</Button>
@@ -458,7 +455,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         <div className="mx-auto max-w-[760px]">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <Title tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</Title>
+            <h2 tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</h2>
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
             <div className="mt-1 flex flex-wrap items-center gap-x-3">
               <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>

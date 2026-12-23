@@ -89,7 +89,8 @@ describe('focus return', () => {
     details[1] = detail(1, jobs[0]);
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
-    fireEvent.click(await screen.findByText('Acme'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Finished 1' }));
+    fireEvent.click((await screen.findAllByText('Acme'))[0]);
     fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Clear follow-up' }));
     await waitFor(() => expect(screen.queryByText(/Not in Follow up while/)).toBeNull());
     expect(focused()).toBe(screen.getByRole('button', { name: 'More actions for Acme' }));

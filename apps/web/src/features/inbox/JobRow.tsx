@@ -2,7 +2,7 @@ import { memo, useRef, useState, type ReactNode } from 'react';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { toast } from 'sonner';
 import { BanIcon, BellIcon, CopyMinusIcon, InboxIcon, InfoIcon } from 'lucide-react';
-import { copy, daysSince, statusLabel, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { copy, daysSince, endedWord, statusLabel, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { UNDO_MS, useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
 import { ChatButton } from '@/features/chat/ChatButton';
@@ -14,7 +14,7 @@ import { paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { companyLabel, jobInSentence, linkLabel, shortDate } from '@/lib/format';
-import type { ListId } from '@/lib/lists';
+import { inFollowUp, type ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 
@@ -39,7 +39,8 @@ export interface RowActs {
 
 export interface JobRowProps {
   job: JobSummary;
-  list: ListId;
+  /** `stage` and `finished`: the Board's lists (a phone's stages, and Finished). */
+  list: ListId | 'stage' | 'finished';
   acts: RowActs;
   /** `localDay()` of this render. */
   today: string;
@@ -81,6 +82,8 @@ const place = (j: JobSummary) => [...new Set([j.workMode, j.location === copy.no
 function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfile, applyOn }: JobRowProps): { body: ReactNode; full: string; aside?: ReactNode } {
   const plain = (full: string, tone?: string) => ({ body: <span className={tone}>{full}</span>, full });
   if (notSaved) return plain('Scores not saved', 'text-mid');
+  // How it ended and when. A job with no ending of yours is one the app put aside.
+  if (list === 'finished') return plain(`${j.sameCopy ? 'Same job as another' : endedWord(j.ended)} ${shortDate(j.statusChangedAt)}`);
   if (j.error && !j.progress) {
     const failed = j.error.run === 'read' ? "Couldn't read the post" : copy.failed[j.error.run];
     return { body: <span className="text-mid">{failed}</span>, full: `${failed}. ${j.error.message}` };
@@ -129,13 +132,13 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
   };
 }
 
-/** The row's one mark, the first that applies. */
-function mark({ job: j, list }: JobRowProps): ReactNode {
+/** The row's or Board card's one mark, the first that applies. */
+export function mark({ job: j, list }: Pick<JobRowProps, 'job' | 'list'>): ReactNode {
   const word = (text: string, tone = 'text-muted-foreground', title?: string) => <span className={cn('shrink-0 text-xs font-semibold', tone)} title={title}>{text}</span>;
   // Back from snooze says more than New does (the row stays pale blue while it is unopened).
   if (j.wokeAt) return <WokeBadge id={j.id} />;
   // New and "Moved back" belong to To decide: "Mark <n> new as seen" is there.
-  if (list === 'decide' && j.isNew) return <NewChip />;
+  if ((list === 'decide' || list === 'stage') && j.isNew) return <NewChip />;
   if (list === 'decide' && j.movedBack && j.status === 'ingested') return word(copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today'));
   if (j.stale) return word('Old score', 'text-mid', 'Scored against an older profile');
   if (j.dealbreakerHit && list !== 'filtered') return <Badge className="flex-none bg-lo-soft text-lo">Dealbreaker</Badge>;
@@ -240,10 +243,10 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       <div className="-my-3 -mr-2 flex shrink-0 cursor-default flex-col items-center justify-between py-0.5" onClick={(e) => e.stopPropagation()}>
         {list === 'decide' && (j.status === 'ingested' || (j.status === 'initialized' && j.error && !j.progress)) && !j.stopped ? (
           <Button variant="ghost" className={ICON} data-act="pass" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
-        ) : list === 'follow' ? <FollowBell job={j} acts={acts} />
+        ) : list === 'follow' || (list === 'stage' && inFollowUp(j, p.today)) ? <FollowBell job={j} acts={acts} />
           : list === 'filtered' && (p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.entry} duplicate={p.duplicate} acts={acts} />
             : <span />}
-        <ChatButton icon className={ICON} jobId={j.id} company={name} hasChat={j.hasChat} onChat={acts.chat} />
+        <ChatButton className={ICON} jobId={j.id} company={name} hasChat={j.hasChat} onChat={acts.chat} />
       </div>
     </article>
   );
