@@ -28,13 +28,13 @@ const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingest
 /** A status in the user's words, everywhere one is shown: the system statuses are "Being read" and "Inbox". */
 export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
 
-const TAIL = ' | stderr (tail): ';
 // The bundled Claude CLI writes this stderr line on every call to a model id it does not know; remove once the bundled SDK knows claude-sonnet-5-6.
+// The Agent SDK's own exit text holds it too (newline-split), ahead of the provider's tail ('; '-split).
+const MODEL_LINE = /(?:; |\n)\[claude-code:unrecognized_model\] \{[^{}]*\}|\[claude-code:unrecognized_model\] \{[^{}]*\}(?:; |\n)?/g;
+const EMPTY_MARKER = /(?:\. stderr: | \| stderr \(tail\): )(?=$| \| stderr \(tail\): )/g;
 function withoutModelLine(message: string): string {
-  const at = message.indexOf(TAIL);
-  if (at < 0) return message;
-  const lines = message.slice(at + TAIL.length).split('; ').filter((line) => !line.startsWith('[claude-code:unrecognized_model] '));
-  return message.slice(0, at) + (lines.length ? TAIL + lines.join('; ') : '');
+  const rest = message.replace(MODEL_LINE, '');
+  return rest === message ? message : rest.replace(EMPTY_MARKER, '');
 }
 
 export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {

@@ -181,4 +181,17 @@ describe("the CLI's unrecognized-model line", () => {
     expect(e('ai_config', { message })).toBe('Claude configuration problem: unknown. Fix it, then Resume.');
     expect(e('unknown', { message })).toBe('Something went wrong.');
   });
+
+  it("is dropped from the SDK's own text when a signal killed the CLI", () => {
+    const message = `Claude Code process terminated by signal SIGKILL. stderr: ${line}`;
+    expect(e('unknown', { message })).toBe('Claude Code process terminated by signal SIGKILL');
+    expect(e('ai_config', { message })).toBe('Claude configuration problem: Claude Code process terminated by signal SIGKILL. Fix it, then Resume.');
+  });
+
+  it("is dropped from both the SDK's part and the provider's tail, last or first", () => {
+    const kept = 'Claude Code process exited with code 1. stderr: genuine one | stderr (tail): genuine one';
+    const exited = 'Claude Code process exited with code 1. stderr: ';
+    expect(e('unknown', { message: `${exited}genuine one\n${line} | stderr (tail): genuine one` })).toBe(kept);
+    expect(e('unknown', { message: `${exited}${line}\ngenuine one | stderr (tail): genuine one` })).toBe(kept);
+  });
 });
