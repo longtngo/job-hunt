@@ -148,3 +148,37 @@ describe('extension copy', () => {
     expect(copy.extension.updateSteps).toEqual(['Unzip the new download and replace the files inside your old job-hunt-extension folder.', 'Press the reload icon on the Job hunt card.']);
   });
 });
+
+describe("the CLI's unrecognized-model line", () => {
+  const e = copy.errorMessage;
+  const line = '[claude-code:unrecognized_model] {"model":"claude-sonnet-5-6","query_source":"sdk"}';
+  const failed = (...lines: string[]) => `API Error: fake 429 | stderr (tail): ${lines.join('; ')}`;
+
+  it('is dropped with its marker when it stands alone, for each kind that shows the message', () => {
+    const message = failed(line);
+    expect(e('ai_quota', { message })).toBe('Claude usage limit reached. Resume when it resets. API Error: fake 429');
+    expect(e('ai_billing', { message })).toBe('Claude billing problem: API Error: fake 429. Fix it, then Resume.');
+    expect(e('ai_config', { message })).toBe('Claude configuration problem: API Error: fake 429. Fix it, then Resume.');
+    expect(e('unknown', { message })).toBe('API Error: fake 429');
+  });
+
+  it('leaves the other stderr lines, first, middle or last', () => {
+    const kept = 'API Error: fake 429 | stderr (tail): one; two';
+    expect(e('unknown', { message: failed(line, 'one', 'two') })).toBe(kept);
+    expect(e('unknown', { message: failed('one', line, 'two') })).toBe(kept);
+    expect(e('unknown', { message: failed('one', 'two', line) })).toBe(kept);
+  });
+
+  it('leaves a message without it unchanged', () => {
+    const message = failed('one; two', '', 'three | stderr (tail): four ');
+    expect(e('unknown', { message })).toBe(message);
+  });
+
+  it('acts like no message when nothing is left', () => {
+    const message = ` | stderr (tail): ${line}`;
+    expect(e('ai_quota', { message })).toBe('Claude usage limit reached. Resume when it resets.');
+    expect(e('ai_billing', { message })).toBe('Claude billing problem: unknown. Fix it, then Resume.');
+    expect(e('ai_config', { message })).toBe('Claude configuration problem: unknown. Fix it, then Resume.');
+    expect(e('unknown', { message })).toBe('Something went wrong.');
+  });
+});

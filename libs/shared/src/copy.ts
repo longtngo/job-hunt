@@ -28,6 +28,15 @@ const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingest
 /** A status in the user's words, everywhere one is shown: the system statuses are "Being read" and "Inbox". */
 export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
 
+const TAIL = ' | stderr (tail): ';
+// The bundled Claude CLI writes this stderr line on every call to a model id it does not know; remove once the bundled SDK knows claude-sonnet-5-6.
+function withoutModelLine(message: string): string {
+  const at = message.indexOf(TAIL);
+  if (at < 0) return message;
+  const lines = message.slice(at + TAIL.length).split('; ').filter((line) => !line.startsWith('[claude-code:unrecognized_model] '));
+  return message.slice(0, at) + (lines.length ? TAIL + lines.join('; ') : '');
+}
+
 export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
   switch (kind) {
     case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
@@ -40,8 +49,8 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
     case 'interrupted': return 'Interrupted by restart.';
     case 'ai_timeout': return `Timed out after ${ctx.minutes ?? 5} minutes.`;
     case 'ai_auth': case 'ai_cli_missing': return banner[kind]();
-    case 'ai_quota': case 'ai_billing': case 'ai_config': return banner[kind](ctx.message);
-    case 'unknown': return ctx.message || 'Something went wrong.';
+    case 'ai_quota': case 'ai_billing': case 'ai_config': return banner[kind](withoutModelLine(ctx.message ?? '') || undefined);
+    case 'unknown': return withoutModelLine(ctx.message ?? '') || 'Something went wrong.';
   }
 }
 
