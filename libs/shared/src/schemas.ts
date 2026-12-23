@@ -341,6 +341,8 @@ export interface JobSummary {
   /** Which branch `company` came from: the client research since the read found; that research found none ("Client not named"); the post
    * (its employer, or its own company); or the post's own company that is one of its posters by companyKey. Null with no read. */
   companySource: 'client' | 'notNamed' | 'post' | 'poster' | null;
+  /** The server's own key for the employer, as History groups by it; absent when there is none (not named, a placeholder). */
+  companyKey?: string;
   /** The intermediaries the post came through, poster first; [] for a direct post or an old parse. */
   via: string[];
   title: string | null;

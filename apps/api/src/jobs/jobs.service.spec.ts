@@ -4726,6 +4726,13 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     return id;
   };
   const apply = (id: number) => { f.svc.markIngested(id); f.svc.setStatus(id, 'applied', 'user'); };
+  it('the summary carries the company key History groups by: spellings share it, a typed client keys, a client not named has none', () => {
+    const [a, b, c] = [add('Acme', 'Staff Eng'), add('ACME, Inc.', 'Data Eng'), add('Confidential', 'Eng')];
+    expect([sum(a).companyKey, sum(b).companyKey]).toEqual([companyKey('Acme'), companyKey('Acme')]);
+    expect('companyKey' in sum(c)).toBe(false);
+    f.handle.db.update(jobs).set({ clientOverride: 'Acme' }).where(eq(jobs.id, c)).run();
+    expect(sum(c).companyKey).toBe(companyKey('Acme'));
+  });
 
   it('B dismissed against A, B applied, C (same role) is blocked by B', () => {
     const [A, B] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng')];

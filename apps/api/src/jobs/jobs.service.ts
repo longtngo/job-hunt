@@ -1877,6 +1877,7 @@ export class JobsService implements OnModuleInit {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       ...(j.status === 'done' && endedOf(j.outcome as Outcome | null, newest)),
       ...(j.status === 'done' && !(newest && isUsersDone(newest)) && { appMoved: true as const }),
+      ...(idx.company.has(j.id) && { companyKey: idx.company.get(j.id) }),
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
       techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,
