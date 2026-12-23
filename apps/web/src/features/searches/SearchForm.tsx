@@ -123,7 +123,7 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: S
       {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" className={h} disabled={flow.busy}>{flow.busy && !del.isPending ? 'Saving...' : 'Save search'}</Button>
-        <Button type="button" variant="outline" className={h} onClick={() => { const kept = drafts.get(key); flow.drop(); onCancel(kept); }}>Cancel</Button>
+        <Button type="button" variant="outline" className={h} disabled={flow.busy} onClick={() => { const kept = drafts.get(key); flow.drop(); onCancel(kept); }}>Cancel</Button>
         <span className="flex-1" />
         {search && <Button ref={deleteRef} type="button" variant="ghost" className={cn('text-destructive', h)} onClick={() => setConfirm(true)}>Delete search...</Button>}
       </div>

@@ -71,21 +71,6 @@ describe.each(SITES)('$name', (site) => {
   });
 });
 
-describe('Add a round', () => {
-  it('failing after its form was cancelled: one toast, the form holding the error is gone', async () => {
-    const h = hold();
-    const d = withRound();
-    await open(d);
-    server.use(http.post('*/api/jobs/:id/rounds', fail(h.gate)));
-    SITES[0].act();
-    await settle();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    h.open();
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(copy.lost.roundAdd(jobInSentence(d)), expect.anything()));
-    expect(toast.error).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('a round outcome', () => {
   it('an older change failing after the panel closed, with a newer one saved: no toast', async () => {
     const h = hold();
@@ -107,17 +92,18 @@ describe('a round outcome', () => {
 });
 
 describe('a round edit and its outcome', () => {
-  it('an edit failing after its form was cancelled, with a later outcome change saved: one toast for the edit', async () => {
+  it('an edit failing after the panel was opened again, with a later outcome change saved: one toast for the edit', async () => {
     const h = hold();
     const d = withRound();
     let n = 0;
-    const { unmount } = await open(d);
+    const first = await open(d);
     server.use(http.patch('*/api/rounds/:id', async () => (++n === 1 ? fail(h.gate)() : HttpResponse.json({}))));
     fireEvent.click(screen.getByRole('button', { name: 'Edit round 1' }));
     fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Onsite' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
     await settle();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    first.unmount();
+    const { unmount } = await open(d);
     fireEvent.click(screen.getByRole('combobox', { name: 'Outcome of round 1' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Passed' }));
     await waitFor(() => expect(n).toBe(2));
@@ -141,36 +127,28 @@ describe('a round edit and its outcome', () => {
   });
 });
 
-// A save made from a form that was closed and opened again settles for the opening it was made from.
+// Cancel, then Add a round again, would make a second round: Cancel waits for the answer, as Save does.
 describe.each([
-  ['Add a round', () => fireEvent.click(screen.getByRole('button', { name: 'Add a round' }))],
-  ['Edit', () => fireEvent.click(screen.getByRole('button', { name: 'Edit round 1' }))],
-] as const)('%s form opened again while its first save is out', (name, openForm) => {
-  const route = (gate: Promise<void>, status: number) => name === 'Add a round'
-    ? http.post('*/api/jobs/:id/rounds', async () => { await gate; return status < 400 ? HttpResponse.json({}) : HttpResponse.json({ message: 'late boom' }, { status }); })
-    : http.patch('*/api/rounds/:id', async () => { await gate; return status < 400 ? HttpResponse.json({}) : HttpResponse.json({ message: 'late boom' }, { status }); });
-  const firstSaveThenReopen = async (status: number) => {
+  ['Add a round', 'post', '*/api/jobs/:id/rounds'],
+  ['Edit round 1', 'patch', '*/api/rounds/:id'],
+] as const)('%s while its save is out', (button, method, path) => {
+  it('Cancel is unavailable, and works again once the save is refused', async () => {
     const h = hold();
     await open(withRound());
-    server.use(route(h.gate, status));
-    openForm();
-    fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'First' } });
+    server.use(http[method](path, fail(h.gate)));
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Tech' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save round' }));
     await settle();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    openForm();
-    fireEvent.change(screen.getByLabelText('What kind of round'), { target: { value: 'Typed again' } });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(cancel.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(cancel);
+    expect(screen.getByLabelText('What kind of round')).toBeTruthy();
     h.open();
     await settle(60);
-  };
-  it('its late success leaves the reopened form and its text alone', async () => {
-    await firstSaveThenReopen(200);
-    expect((screen.getByLabelText('What kind of round') as HTMLInputElement).value).toBe('Typed again');
-  });
-  it('its late failure toasts and does not show in the reopened form', async () => {
-    await firstSaveThenReopen(500);
-    expect(screen.queryByText('late boom')).toBeNull();
-    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(cancel.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(cancel);
+    expect(screen.queryByLabelText('What kind of round')).toBeNull();
   });
 });
 
@@ -185,21 +163,6 @@ describe.each([
   ['Add a round', 'post', () => fireEvent.click(screen.getByRole('button', { name: 'Add a round' }))],
   ['Edit', 'patch', () => fireEvent.click(screen.getByRole('button', { name: 'Edit round 1' }))],
 ] as const)('%s: a save that fails after a later one saved', (_name, method, openForm) => {
-  it('from a form closed and opened again, still toasts', async () => {
-    const h = hold();
-    await open(withRound());
-    server.use(firstFails(method, h.gate));
-    openForm();
-    saveAs('First');
-    await settle();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    openForm();
-    saveAs('Second');
-    await settle(60);
-    h.open();
-    await settle(60);
-    expect(toast.error).toHaveBeenCalledTimes(1);
-  });
   it('from a panel closed and opened again, still toasts', async () => {
     const h = hold();
     const first = await open(withRound());

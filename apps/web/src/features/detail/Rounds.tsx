@@ -116,7 +116,7 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, form
       <div><Button ref={addRef} type="button" variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}><Plus />Add an interviewer</Button></div>
       <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" readOnly={pending} {...flag(named === 'notes')} rows={2} value={notes} onChange={(e) => change('notes', e.target.value)} /></div>
       {serverText && <p id={serverId} role="alert" className="text-xs text-lo">{serverText}</p>}
-      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || !kind.trim()}>{pending ? 'Saving...' : 'Save round'}</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={onCancel}>Cancel</Button></div>
+      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || !kind.trim()}>{pending ? 'Saving...' : 'Save round'}</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending} onClick={onCancel}>Cancel</Button></div>
     </form>
   );
 }

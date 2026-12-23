@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { useRunSearch, useSearchRuns, useSearches } from '@/api/hooks';
 import { useDrafts } from '@/lib/drafts';
 import { dateTime, plural } from '@/lib/format';
-import { useListWidth } from '@/lib/resize';
+import { useSplit } from '@/lib/resize';
 import { afterGone, focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useMounted } from '@/lib/use-mounted';
@@ -50,7 +50,7 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
   const qc = useQueryClient();
   useEffect(() => watchRuns(qc), [qc]);
   const compact = useCompact();
-  const split = useListWidth();
+  const split = useSplit('list');
   const { data, isError, refetch } = useSearches();
   const [at, setAt] = useState<At>(() => marked() ?? { view: null, search: null, run: null });
   const drafts = useDrafts<unknown>();
