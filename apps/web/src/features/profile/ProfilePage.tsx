@@ -1,264 +1,176 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { useIsMutating, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
-import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePatchProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
-import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
+import { useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
+import { useDraft, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
-import { toast } from '@/lib/messages';
 import { cn } from '@/lib/utils';
-import { ApplicationDetails } from './ApplicationDetails';
-import { Learning } from './Learning';
-import { SavedAnswers } from './SavedAnswers';
+import { useUnsaved } from './leave';
+import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable } from './SettingRow';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-const Box = ({ id, title, hint, children }: { id?: string; title: string; hint?: string; children: React.ReactNode }) => (
-  <section id={id} className="mb-4 scroll-mt-4 rounded-xl border bg-card p-4">
-    {/* A section someone is sent to (See what the scorer learned) takes focus on its heading. */}
-    <h2 tabIndex={id ? -1 : undefined} className="text-base font-semibold outline-none">{title}</h2>
-    {hint && <p className="mb-3 text-sm text-muted-foreground">{hint}</p>}
-    {children}
-  </section>
-);
-const Field = ({ label, children }: { label: string; children: (id: string) => React.ReactNode }) => (
-  <div className="grid gap-1.5"><Label htmlFor={`f-${label}`}>{label}</Label>{children(`f-${label}`)}</div>
-);
+/** A profile field as it will stand once the saves now out have landed: a choice or a Save sends the whole object it belongs to, so it
+ * starts from this and never takes back what was pressed before it. (PUTs run one at a time, in order.) */
+function latest<K extends 'preferences' | 'autoDismiss' | 'dupAuto'>(qc: QueryClient, key: K): ProfileData[K] {
+  const out = qc.getMutationCache().findAll({ status: 'pending' }).map((m) => (m.state.variables as Partial<ProfileData> | undefined)?.[key]).filter((v) => v !== undefined);
+  return (out.at(-1) ?? qc.getQueryData<ProfileData>(['profile'])?.[key] ?? (key === 'dupAuto' ? DUP_AUTO_DEFAULT : undefined)) as ProfileData[K];
+}
+const whole = (p: Partial<Preferences>): Preferences => ({ minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '', ...p });
+
+/** A saved choice: acts at once, says so with its Undo, and a refused one goes back by itself. `write` sends one value. */
+function useChoice<T>(id: string, label: string, write: (v: T) => Promise<unknown>) {
+  const track = useLostSave();
+  const [failed, setFailed] = useState(false);
+  const change = (next: T, was: T) => {
+    setFailed(false);
+    const s = track(`${id}-save`, `Couldn't save ${label}. Your choice was undone.`);
+    write(next).then(() => undoable(label, id, () => write(was)), () => { setFailed(true); s.failed(); });
+  };
+  return { change, error: failed ? "Couldn't save. Your choice was undone." : undefined };
+}
 
 function Resume({ p }: { p: ProfileData }) {
   const up = useUploadResume();
   const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
   return (
-    <Box title="Resume" hint="PDF or Word (.docx). The text is used for fit scoring.">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="rounded-full bg-muted px-2.5 py-0.5 text-sm">{p.resumeFile ?? 'No resume yet'}</span>
-        <Button variant="outline" disabled={up.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : p.resumeFile ? 'Replace' : 'Upload resume'}</Button>
+    <Section title="Resume" hint="PDF or Word (.docx). Every job is compared with it.">
+      <div className="flex flex-wrap items-center gap-3 border-b py-2.5 text-sm">
+        <span className="min-w-0 flex-1 basis-40 wrap-anywhere">{p.resumeFile ?? 'No resume yet'}{p.resumeFile && p.resumeImportedAt != null && <span className="block text-muted-foreground">added {shortDate(new Date(p.resumeImportedAt).toISOString())}</span>}</span>
+        <Button variant={p.resumeFile ? 'outline' : 'default'} className={CONTROL} disabled={up.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : p.resumeFile ? 'Replace' : 'Upload resume'}</Button>
         <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutateAsync(f).catch(track('resume-upload', "Couldn't upload your resume. Nothing was changed.").failed); e.target.value = ''; }} />
-        {up.isError && <span className="text-sm text-destructive">{errText(up.error)}</span>}
+        {up.isError && <span role="alert" className="basis-full text-destructive">{errText(up.error)}</span>}
       </div>
-    </Box>
+    </Section>
   );
 }
 
 const WORK_MODES: [Preferences['workMode'], string][] = [['remote-or-hybrid', 'Remote or hybrid'], ['remote-only', 'Remote only'], ['any', 'Any']];
+const LINE_DEBOUNCE_MS = 300;
 
-// Its own save, apart from Save preferences: a city picked here never sends the form's other fields. The select is never
-// disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
-function HomeCity({ saved, done, setDone }: { saved: string | null; done: boolean; setDone: (v: boolean) => void }) {
-  const put = usePatchProfile();
+// The select is never disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
+function HomeCity({ saved }: { saved: string | null }) {
+  const put = usePutProfile();
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const track = useLostSave(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
+  // What was saved before the changes now waiting: what Undo goes back to.
+  const before = useRef(saved);
   // The draft, else the profile's, so a failed save reverts by itself. A draft is cleared only by its own save settling,
   // so a newer choice queued behind it keeps showing.
   const shown = draft ?? saved ?? '';
   const change = (v: string) => {
-    setDone(false); setDraft(v); const s = track('home-city-save', "Couldn't save your Home city. Your choice was undone."); clearTimeout(timer.current);
+    if (draft === undefined) before.current = saved;
+    setDraft(v); const s = track('home-city-save', "Couldn't save your Home city. Your choice was undone."); clearTimeout(timer.current);
     // mutateAsync, not mutate's callbacks: those fire only for the newest call, and an older queued save settles on its own.
-    timer.current = setTimeout(() => put.mutateAsync({ homeCity: v || null }).then(() => s.newest() && setDone(true), s.failed)
-      .finally(() => s.newest() && setDraft(undefined)), LINE_DEBOUNCE_MS);
+    timer.current = setTimeout(() => { const was = before.current; put.mutateAsync({ homeCity: v || null }).then(() => { if (s.newest()) undoable('Home city', 'home-city', () => put.mutateAsync({ homeCity: was })); }, s.failed)
+      .finally(() => s.newest() && setDraft(undefined)); }, LINE_DEBOUNCE_MS);
   };
   const failed = put.isError && draft === undefined;
   return (
-    <Field label="Home city">{(id) => (
-      <>
-        <select id={id} value={shown} className="h-9 rounded-md border bg-transparent px-2 text-sm" onChange={(e) => change(e.target.value)}>
-          <option value="">Not set</option>
-          {HOME_CITY_NAMES.map((n) => <option key={n} value={n}>{n}</option>)}
-        </select>
-        {/* One line: Saved or the error takes the hint's place, so neither moves what is below. The status is mounted before its text,
-            so a screen reader hears it. */}
-        <span className="text-xs">
-          <span role="status">{done && 'Saved'}</span>
-          {failed && <span role="alert" className="text-destructive">Couldn't save. Your choice was undone.</span>}
-          {!done && !failed && <span className="text-muted-foreground">Picks the band when a salary is split by location.</span>}
-        </span>
-      </>
-    )}</Field>
+    <SettingRow id="home-city" label="Home city" hint="Picks the band when a salary is split by location." error={failed ? "Couldn't save. Your choice was undone." : undefined}>
+      <select id="home-city" value={shown} aria-describedby="home-city-h" className={SELECT} onChange={(e) => change(e.target.value)}>
+        <option value="">Not set</option>
+        {HOME_CITY_NAMES.map((n) => <option key={n} value={n}>{n}</option>)}
+      </select>
+    </SettingRow>
   );
 }
 
-function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeCity: string | null }) {
-  const put = usePatchProfile();
-  const track = useLostSave();
-  const [f, setF] = useState({
-    minSalary: initial.minSalary ?? '', workMode: initial.workMode ?? DEFAULT_WORK_MODE, locations: (initial.locations ?? []).join(', '),
-    titles: initial.titles ?? '', companySize: initial.companySize ?? '', preferredTech: (initial.preferredTech ?? []).join(', '), note: initial.note ?? '',
-  });
-  const [chips, setChips] = useState(initial.dealbreakers ?? []);
-  // The values it opened with, then the ones it last saved: a save sends only what differs from these.
-  const sent = (v: typeof f) => ({ ...v, workMode: v.workMode as Preferences['workMode'], locations: list(v.locations), preferredTech: list(v.preferredTech) });
-  const [opened] = useState(() => ({ fields: sent(f), chips }));
-  const base = useRef(opened);
-  const [draft, setDraft] = useState('');
-  // One "Saved" at a time, whichever save finished last: Home city's own, or the preferences'.
-  const [flash, setFlash] = useState<{ by: 'city' | 'prefs' } | null>(null); // a new object per save, so a second save restarts the clock
-  const saved = flash?.by ?? null;
-  const setSaved = (by: 'city' | 'prefs' | null) => setFlash(by && { by });
-  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 2500); return () => clearTimeout(t); }, [flash]);
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((o) => ({ ...o, [k]: e.target.value }));
+function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
+  const put = usePutProfile();
+  const qc = useQueryClient();
+  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { ...whole(latest(qc, 'preferences')), workMode } }));
+  const shown = put.isPending ? put.variables.preferences!.workMode : saved;
+  return (
+    <SettingRow id="work-mode" label="Work mode" error={choice.error}>
+      <select id="work-mode" value={shown} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'], shown)}>
+        {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+    </SettingRow>
+  );
+}
 
+const PREF_FIELDS = [['minSalary', 'Lowest base salary'], ['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
+
+function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeCity: string | null }) {
+  const put = usePutProfile();
+  const track = useLostSave();
+  const qc = useQueryClient();
+  const key = 'settings:preferences';
+  const saved = whole(initial);
+  const { value: f, set, clear, dirty } = useDraft(key, {
+    minSalary: saved.minSalary, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
+    chips: saved.dealbreakers, add: '',
+  });
+  const flow = useSave(key, () => { clear(); toTitle(); });
+  const addBox = useRef<HTMLInputElement>(null);
   // Trim, ignore empties, dedupe case-insensitively.
   const withChip = (cur: string[], raw: string) => {
     const v = raw.trim();
     return !v || cur.some((c) => c.toLowerCase() === v.toLowerCase()) ? cur : [...cur, v];
   };
-  const add = () => { setChips((c) => withChip(c, draft)); setDraft(''); };
-  const save = () => {
-    const dealbreakers = withChip(chips, draft); // text typed but not yet added must not be lost
-    setChips(dealbreakers); setDraft('');
-    const next = { fields: sent(f), chips: dealbreakers };
-    const was = base.current;
-    const fields = Object.fromEntries(Object.entries(next.fields).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(was.fields[k as keyof typeof f])));
-    const add = next.chips.filter((c) => !was.chips.includes(c));
-    const remove = was.chips.filter((c) => !next.chips.includes(c));
-    put.mutateAsync({ preferences: { ...fields, ...((add.length || remove.length) && { dealbreakers: { add, remove } }) } })
-      .then(() => { base.current = next; setSaved('prefs'); }, track('prefs-save', "Couldn't save your preferences. Nothing was changed.").failed);
-  };
-
+  const add = () => { if (flow.busy) return; set('chips', withChip(f.chips, f.add)); set('add', ''); };
+  const save = () => new Promise<boolean>((done) => {
+    if (flow.busy) return done(false);
+    const preferences: Preferences = {
+      workMode: whole(latest(qc, 'preferences')).workMode, minSalary: f.minSalary, titles: f.titles, companySize: f.companySize, note: f.note,
+      locations: list(f.locations), preferredTech: list(f.preferredTech), dealbreakers: withChip(f.chips, f.add), // text typed but not yet added must not be lost
+    };
+    const s = track('prefs-save', "Couldn't save your preferences. Nothing was changed.");
+    flow.save(() => put.mutateAsync({ preferences }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
+  });
+  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
+  useUnsaved(dirty, { name: 'Resume and preferences', save, discard });
+  const text = (k: keyof typeof f) => (e: { target: { value: string } }) => set(k, e.target.value);
   return (
-    <Box id="preferences" title="Preferences" hint="Dealbreakers cap the fit score at 2.">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Minimum base salary">{(id) => <Input id={id} value={f.minSalary} onChange={set('minSalary')} />}</Field>
-        <Field label="Work mode">{(id) => (
-          <select id={id} value={f.workMode} onChange={set('workMode')} className="h-9 rounded-md border bg-transparent px-2 text-sm">
-            {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-        )}</Field>
-        <Field label="Locations">{(id) => <Input id={id} value={f.locations} onChange={set('locations')} />}</Field>
-        <Field label="Target titles and level">{(id) => <Input id={id} value={f.titles} onChange={set('titles')} />}</Field>
-        <Field label="Company size">{(id) => <Input id={id} value={f.companySize} onChange={set('companySize')} />}</Field>
-        <Field label="Preferred tech">{(id) => <Input id={id} value={f.preferredTech} onChange={set('preferredTech')} />}</Field>
-        <HomeCity saved={homeCity} done={saved === 'city'} setDone={(v) => setSaved(v ? 'city' : null)} />
-      </div>
-      <div className="mt-3 grid gap-1.5">
-        <Label htmlFor="new-dealbreaker">Dealbreakers</Label>
-        <div className="flex flex-wrap items-center gap-2">
-          {chips.map((c) => (
-            <span key={c} data-testid="chip" className="inline-flex items-center gap-1 rounded-full bg-lo-soft px-2.5 py-0.5 text-sm">{c}
-              <button type="button" aria-label={`Remove ${c}`} onClick={() => setChips((x) => x.filter((y) => y !== c))}>×</button>
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
+      <Section title="What you want">
+        {PREF_FIELDS.slice(0, 1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
+        <WorkMode saved={saved.workMode} />
+        {PREF_FIELDS.slice(1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
+        <HomeCity saved={homeCity} />
+        <div className="grid gap-1.5 py-2.5">
+          <Label htmlFor="f-note">Anything else</Label>
+          <Textarea id="f-note" rows={3} readOnly={flow.busy} className={BOX} value={f.note} onChange={text('note')} />
+        </div>
+      </Section>
+      <Section id="preferences" title="Never show me" hint="A job that breaks one of these scores 2 at most.">
+        <div className="flex flex-wrap gap-2 py-1">
+          {f.chips.map((c) => (
+            <span key={c} data-testid="chip" className="inline-flex min-w-0 items-center gap-1 rounded-full border pl-3 text-sm wrap-anywhere">{c}
+              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { set('chips', f.chips.filter((y) => y !== c)); addBox.current?.focus(); }}>×</Button>
             </span>
           ))}
-          <Input id="new-dealbreaker" aria-label="New dealbreaker" className="max-w-56" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), add())} />
-          <Button type="button" size="sm" variant="outline" onClick={add}>Add</Button>
         </div>
-      </div>
-      <div className="mt-3 grid gap-1.5">
-        <Label htmlFor="f-note">Anything else the scorer should know</Label>
-        <Textarea id="f-note" rows={3} value={f.note} onChange={set('note')} />
-      </div>
-      <div className="mt-3 flex items-center gap-3">
-        <Button onClick={save} disabled={put.isPending}>Save preferences</Button>
-        <span role="status" className="text-sm empty:absolute">{saved === 'prefs' && 'Saved'}</span>
-        {put.isError && <span className="text-sm text-destructive">{errText(put.error)}</span>}
-      </div>
-    </Box>
-  );
-}
-
-// Its own save, and no stale banner: a weight is not an AI input, so the score is recomputed at read time and nothing
-// is re-scored. The save leaves profile.version alone (invariant 3), so a bump would mark every scored job stale.
-function WeightsCard({ saved }: { saved: ProfileData['scoreWeights'] }) {
-  const put = usePatchProfile();
-  const track = useLostSave(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
-  // Nothing stored yet reads all 1: the reader's default (DEFAULT_WEIGHTS), not a second copy of it.
-  const [draft, setDraft] = useState<Record<BreakdownKey, string>>(() => Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, String((saved ?? DEFAULT_WEIGHTS)[k])])) as Record<BreakdownKey, string>);
-  // The schema is the only holder of the 0.5 step (an input's `step` attribute holds nothing), and it refuses an empty
-  // field as NaN, so a cleared input fails the save with its own error instead of storing 0.
-  const parsed = scoreWeights.safeParse(Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, draft[k].trim() === '' ? NaN : Number(draft[k])])));
-  // 0 also when all six are 0: no share is claimed then, the same safe side as an invalid draft.
-  // ponytail: the shares are the DRAFT's, and only while all six are valid - one wrong field hides all six rather than
-  // showing a total that cannot be true. Ceiling: no partial readout while typing. Upgrade: divide by each field's own
-  // value when it is finite, if a live per-field share is wanted.
-  const total = parsed.success ? BREAKDOWN_KEYS.reduce((s, k) => s + parsed.data[k], 0) : 0;
-  const errId = useId();
-  const base = useRef(saved ?? DEFAULT_WEIGHTS); // opened with, then last saved: a save sends only the weights that differ
-  // A3: the schema names the field it refused, so only that field is marked invalid and described by the error; a valid weight
-  // beside it is left alone (main's per-field convention, 93c118456). A server refusal is save-level, not one of these fields.
-  const bad = parsed.success ? null : parsed.error;
-  const refused = (k: BreakdownKey) => !!bad?.issues.some((i) => i.path[0] === k);
-  const save = () => {
-    if (!parsed.success) return; // the error line is already showing; nothing is sent, so no partial map is stored
-    const next = parsed.data;
-    const changed = Object.fromEntries(BREAKDOWN_KEYS.filter((k) => next[k] !== base.current[k]).map((k) => [k, next[k]]));
-    put.mutateAsync({ scoreWeights: changed }).then(() => { base.current = next; }, track('weights-save', "Couldn't save your score weights. Nothing was changed.").failed);
-  };
-  return (
-    <Box title="Score weights">
-      <div className="grid gap-2 sm:grid-cols-2">
-        {BREAKDOWN_KEYS.map((k) => (
-          <div key={k} className="flex items-center gap-2">
-            <Label htmlFor={`weight-${k}`} className="flex-1">{SCORE_LABEL[k]}</Label>
-            <Input id={`weight-${k}`} type="number" min={0} max={5} step={0.5} className="w-20" aria-invalid={refused(k) || undefined} aria-describedby={refused(k) ? errId : undefined}
-              value={draft[k]} onChange={(e) => setDraft((o) => ({ ...o, [k]: e.target.value }))} />
-            <span className="w-32 text-xs text-muted-foreground">{parsed.success && total > 0 ? `${Math.round((parsed.data[k] / total) * 100)}% of the score` : ''}</span>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="grid min-w-0 flex-1 basis-40 gap-1.5">
+            <Label htmlFor="new-dealbreaker">Add one</Label>
+            <Input ref={addBox} id="new-dealbreaker" readOnly={flow.busy} className={cn(CONTROL, BOX)} value={f.add} onChange={text('add')} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} />
           </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center gap-3">
-        <Button onClick={save} disabled={put.isPending}>{put.isPending ? 'Saving…' : 'Save weights'}</Button>
-        {/* Every status region stays mounted, so a screen reader hears its text arrive; empty, it takes no room. */}
-        <span role="status" className="text-sm empty:absolute">{put.isSuccess && 'Saved'}</span>
-        {!parsed.success ? <span id={errId} role="alert" className="text-sm text-destructive">Enter a number from 0 to 5 for each criterion, in steps of 0.5.</span>
-          : put.isError ? <span id={errId} role="alert" className="text-sm text-destructive">{errText(put.error)}</span> : null}
-      </div>
-      <p className="mt-2 text-sm text-muted-foreground">Changes apply to the scores straight away.</p>
-    </Box>
+          <Button type="button" variant="outline" className={CONTROL} disabled={flow.busy} onClick={add}>Add</Button>
+        </div>
+      </Section>
+      {(dirty || flow.busy) && <SaveBar name="Resume and preferences" busy={flow.busy} error={put.isError && errText(put.error)} onSave={() => void save()} onDiscard={discard} />}
+    </form>
   );
 }
 
-const LINE_DEBOUNCE_MS = 300;
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
+const validMin = (v: string) => DupAuto.shape.min.safeParse(Number(v)).success; // '' and blanks read as 0: refused
 
 const ANSWER_PAGE = 10;
 const pill = 'rounded-full px-2 py-px text-xs font-semibold';
-
-/** Row 2 of the card: the switch and the least confidence that moves a copy. The number saves on Enter or when it loses focus. */
-function DupRow({ saved }: { saved: DupAuto }) {
-  const put = usePatchProfile();
-  const track = useLostSave();
-  const [draft, setDraft] = useState<string | null>(null);
-  const sent = useRef<Partial<DupAuto>>({}); // what is on its way, shown until it lands
-  const shown = put.isPending ? { ...saved, ...sent.current } : saved;
-  const valid = (v: string) => DupAuto.shape.min.safeParse(Number(v)).success; // '' and blanks read as 0: refused
-  const invalid = draft !== null && !valid(draft);
-  const statusId = useId();
-  const save = (dupAuto: Partial<DupAuto>) => {
-    sent.current = { ...(put.isPending && sent.current), ...dupAuto };
-    setDraft(null);
-    const s = track('dup-auto-save', "Couldn't save your copies setting. Your change was undone.");
-    // A number saved behind a switch does not carry it, and the card then shows that save's own outcome.
-    put.mutateAsync({ dupAuto }).catch(() => (!s.newest() && 'enabled' in dupAuto ? toast.error("Couldn't save your copies switch. Your change was undone.", { id: 'dup-auto-switch' }) : s.failed()));
-  };
-  const commit = () => { if (draft !== null && valid(draft) && Number(draft) !== shown.min) save({ min: Number(draft) }); else if (draft !== null && !invalid) setDraft(null); };
-  const failing = invalid || put.isError;
-  return (
-    <>
-      <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2.5 border-t pt-3.5 text-sm">
-        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Move copies automatically" aria-disabled={put.isPending || undefined} aria-describedby={put.isError && !invalid ? statusId : undefined}
-          onClick={() => { if (!put.isPending) save({ enabled: !shown.enabled }); }}
-          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
-        <Label htmlFor="dup-min">Move copies when the AI is at least</Label>
-        <Input id="dup-min" type="number" min={50} max={100} className="w-20" disabled={!shown.enabled}
-          aria-invalid={invalid} aria-describedby={failing ? statusId : undefined} value={draft ?? String(shown.min)}
-          onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit(); }} />
-        <span className="text-muted-foreground">% sure</span>
-        <span id={statusId} role="status" className="text-sm empty:absolute">
-          {invalid ? <span className="text-destructive">Enter a whole number from 50 to 100.</span> : put.isPending ? <span className="text-muted-foreground">Saving…</span> : put.isError ? <span className="text-destructive">Couldn't save. Your change was undone.</span> : put.isSuccess ? <span className="text-hi">Saved</span> : null}
-        </span>
-      </div>
-      <p className="mt-2.5 text-sm text-muted-foreground">{shown.enabled ? copy.copies.settingsNote : copy.copies.settingsOff}</p>
-    </>
-  );
-}
 
 /** How the AI's confident calls compared with the user's answers: collapsed, the 10 newest when opened, 10 more at a time. */
 function Answers({ answers }: { answers: DupAnswer[] }) {
@@ -289,7 +201,7 @@ function Answers({ answers }: { answers: DupAnswer[] }) {
                   </li>
                 ))}
               </ul>
-              {shown < n ? <Button size="sm" variant="outline" className="mt-2" onClick={() => setShown(shown + ANSWER_PAGE)}>Load more</Button> : <p className="mt-2 text-[13px] text-muted-foreground">{copy.copies.showingAll(n)}</p>}
+              {shown < n ? <Button type="button" variant="outline" className={cn('mt-2', CONTROL)} onClick={() => setShown(shown + ANSWER_PAGE)}>Load more</Button> : <p className="mt-2 text-[13px] text-muted-foreground">{copy.copies.showingAll(n)}</p>}
             </div>
           )}
         </>
@@ -299,31 +211,50 @@ function Answers({ answers }: { answers: DupAnswer[] }) {
   );
 }
 
-function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: DupAuto; answers: DupAnswer[] }) {
-  const put = usePatchProfile();
+/** Weights, the filter line and copies. Switches act at once with what is saved; the sliders and numbers wait for Save. A weight is not
+ * an AI input, so no score goes stale: it is worked out again when read. */
+function Scoring({ p }: { p: ProfileData }) {
+  const put = usePutProfile();
+  const choicePut = usePutProfile();
   const sweep = useAutoDismissNow();
   const { data } = useJobs();
   const qc = useQueryClient();
-  const [draft, setDraft] = useState<string | null>(null); // the typed line until it is saved (or while it is invalid)
-  // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
-  const sent = useRef<Partial<AutoDismiss>>({});
-  const shown = put.isPending ? { ...saved, ...sent.current } : saved;
-  const invalid = draft !== null && !validLine(draft);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const track = useLostSave();
-  // mutateAsync, not mutate's callbacks: those never fire once the card is gone, and a line saved after leaving must still report a failure.
-  const save = (autoDismiss: Partial<AutoDismiss>) => {
-    sent.current = { ...(put.isPending && sent.current), ...autoDismiss };
-    clearTimeout(timer.current); setDraft(null); sweep.reset();
-    const s = track('auto-dismiss-save', "Couldn't save your auto-dismiss setting. Your change was undone.");
-    put.mutateAsync({ autoDismiss }).catch(() => (!s.newest() && ('enabled' in autoDismiss || 'quiet' in autoDismiss) ? toast.error("Couldn't save your auto-dismiss switch. Your change was undone.", { id: 'auto-dismiss-switch' }) : s.failed()));
-  };
-  // The line saves 300 ms after the last keystroke, so typing 10 never saves 1 first. A line still waiting is saved
-  // with a switch change, and its timer still fires after the card unmounts.
-  const withDraft = (s: Partial<AutoDismiss>) => (draft !== null && validLine(draft) ? { ...s, below: Number(draft) } : s);
-  const flush = useRef(() => undefined as void);
-  flush.current = () => { if (draft !== null && validLine(draft)) save(withDraft({})); };
-  const change = (v: string) => { setDraft(v); clearTimeout(timer.current); if (validLine(v)) timer.current = setTimeout(() => flush.current(), LINE_DEBOUNCE_MS); };
+  const saved = p.autoDismiss;
+  const dup = p.dupAuto ?? DUP_AUTO_DEFAULT;
+  const key = 'settings:scoring';
+  // Nothing stored yet reads all 1: the reader's default (DEFAULT_WEIGHTS), not a second copy of it.
+  const { value: f, set, clear, dirty } = useDraft(key, { weights: p.scoreWeights ?? DEFAULT_WEIGHTS, below: String(saved.below), min: String(dup.min) });
+  const flow = useSave(key, () => { clear(); toTitle(); });
+  // Any save out: a switch pressed now would be sent with the numbers of before it.
+  const busy = useIsMutating({ mutationKey: ['form-save', key] }) > 0;
+  const badLine = !validLine(f.below), badMin = !validMin(f.min);
+  const total = BREAKDOWN_KEYS.reduce((s, k) => s + f.weights[k], 0);
+  const save = () => new Promise<boolean>((done) => {
+    if (flow.busy) return done(false);
+    if (badLine || badMin) { document.getElementById(badLine ? 'ad-below' : 'dup-min')?.focus(); return done(false); }
+    const parsed = scoreWeights.safeParse(f.weights);
+    const body = {
+      ...(JSON.stringify(f.weights) !== JSON.stringify(p.scoreWeights ?? DEFAULT_WEIGHTS) && parsed.success && { scoreWeights: parsed.data }),
+      ...(Number(f.below) !== saved.below && { autoDismiss: { ...latest(qc, 'autoDismiss'), below: Number(f.below) } }),
+      ...(Number(f.min) !== dup.min && { dupAuto: { ...latest(qc, 'dupAuto')!, min: Number(f.min) } }),
+    };
+    const s = track('scoring-save', "Couldn't save your scoring settings. Nothing was changed.");
+    sweep.reset();
+    flow.save(() => put.mutateAsync(body), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
+  });
+  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
+  useUnsaved(dirty, { name: 'Scoring', save, discard });
+
+  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { ...latest(qc, 'autoDismiss'), enabled } }));
+  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { ...latest(qc, 'autoDismiss'), quiet } }));
+  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled) => choicePut.mutateAsync({ dupAuto: { ...latest(qc, 'dupAuto')!, enabled } }));
+  // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
+  const shown = (choicePut.isPending && choicePut.variables.autoDismiss) || saved;
+  const shownDup = (choicePut.isPending && choicePut.variables.dupAuto) || dup;
+  const held = choicePut.isPending || busy;
+  const flip = (c: typeof line, was: boolean) => { sweep.reset(); c.change(!was, was); };
+
   const n = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)).length; // the SAVED line, never the field; the server skips any job with an open run
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
   const dismiss = () => {
@@ -332,96 +263,94 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
   };
   // Resend only a plain failure at the line still saved; a 409 or a moved line clears the error so the fresh count shows first.
   const retry = () => (sweep.variables === saved.below && !(sweep.error instanceof ApiError && sweep.error.status === 409) ? dismiss() : sweep.reset());
-  const busy = sweep.isPending || put.isPending || draft !== null; // never sweep at a line that is still being typed or saved
-  const status = invalid ? <span className="text-destructive">Enter a whole number from 1 to 10.</span>
-    : put.isPending ? <span className="text-muted-foreground">Saving…</span>
-    : put.isError ? <span className="text-destructive">Couldn't save. Your change was undone.</span>
-    : put.isSuccess ? <span className="text-hi">Saved</span> : null;
-  const statusId = useId();
-  const quietHint = useId();
-  const failing = invalid || put.isError; // the status line holds an error: the switch and the number point at it (Saving… and Saved are not errors)
   const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
+  const num = (k: 'below' | 'min') => (e: React.ChangeEvent<HTMLInputElement>) => { sweep.reset(); set(k, e.target.value); };
   return (
-    <Box id="auto-dismiss" title="Auto-dismiss" hint={copy.copies.autoDismissHint}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 text-sm">
-        <button type="button" role="switch" aria-checked={shown.enabled} aria-label="Auto-dismiss low scores" aria-disabled={put.isPending || undefined} aria-describedby={put.isError && !invalid ? statusId : undefined}
-          onClick={() => { if (!put.isPending) save(withDraft({ enabled: !shown.enabled })); }}
-          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
-        <Label htmlFor="ad-below">Dismiss jobs scoring below</Label>
-        <Input id="ad-below" type="number" min={1} max={10} aria-label="Dismiss below" className="w-18" disabled={!shown.enabled}
-          aria-invalid={invalid} aria-describedby={failing ? statusId : undefined} value={draft ?? String(shown.below)} onChange={(e) => change(e.target.value)} />
-        <span className="text-muted-foreground">out of 10</span>
-        {/* Every status region here stays mounted, so a screen reader hears its text arrive; empty, it takes no room in the row. */}
-        <span id={statusId} role="status" className="empty:absolute">{status}</span>
-      </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-        <button type="button" role="switch" aria-checked={shown.quiet} aria-label="Skip confirmation for auto-dismissed jobs" aria-describedby={`${quietHint}${put.isError && !invalid ? ` ${statusId}` : ''}`} aria-disabled={!shown.enabled || put.isPending || undefined}
-          onClick={() => { if (shown.enabled && !put.isPending) save(withDraft({ quiet: !shown.quiet })); }}
-          className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
-        <span>Skip confirmation</span>
-        <span id={quietHint} className="text-muted-foreground">Jobs dismissed for a low score go straight to Finished instead of waiting under Filtered.</span>
-      </div>
-      <p className="mt-2.5 text-sm text-muted-foreground">
-        {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
-      </p>
-      {sweep.isError && draft === null ? (
-        <div className={callout}>
-          <span role="alert" className="text-destructive">Couldn't dismiss them: {errText(sweep.error)}. Nothing was moved.</span>
-          <Button size="sm" variant="outline" onClick={retry}>Try again</Button>
-        </div>
-      ) : n > 0 && draft === null ? (
-        <div className={callout}>
-          <span>{plural(n, 'job')} in your Inbox already score below {saved.below}.</span>
-          <Button size="sm" variant="outline" disabled={busy} onClick={dismiss}>{sweep.isPending ? 'Dismissing…' : `Dismiss ${n} now`}</Button>
-        </div>
-      ) : null}
-      <div role="status">{sweep.isSuccess && !(n > 0 && draft === null) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Finished as Abandoned.</div>}</div>
-      <DupRow saved={dup} />
-      <Answers answers={answers} />
-    </Box>
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
+      <Section title="What counts most" hint="Saved scores change as soon as you save.">
+        {BREAKDOWN_KEYS.map((k) => (
+          <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
+            <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
+            <input id={`weight-${k}`} type="range" min={0} max={5} step={0.5} value={f.weights[k]} aria-disabled={flow.busy || undefined} aria-valuetext={`${f.weights[k]} of 5`}
+              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11" onChange={(e) => { if (!flow.busy) set('weights', { ...f.weights, [k]: Number(e.target.value) }); }} />
+            <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{total > 0 ? `${Math.round((f.weights[k] / total) * 100)}%` : ''}</output>
+          </div>
+        ))}
+      </Section>
+      <Section id="auto-dismiss" title="Filter out jobs for me">
+        <SettingRow id="ad-on" label="Filter out low scores" hint="They move to Filtered in your Inbox, with the reason." error={line.error} width="w-auto">
+          <Toggle id="ad-on" on={shown.enabled} label="Filter out low scores" describedBy={line.error ? 'ad-on-h ad-on-m' : 'ad-on-h'} disabled={held} onFlip={() => flip(line, shown.enabled)} />
+        </SettingRow>
+        <SettingRow id="ad-below" label="Lowest score to keep, out of 10" error={badLine ? 'Enter a whole number from 1 to 10.' : undefined} width="w-28">
+          <Input id="ad-below" type="number" min={1} max={10} readOnly={flow.busy} disabled={!shown.enabled} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={badLine || undefined} aria-describedby={badLine ? 'ad-below-m' : undefined} value={f.below} onChange={num('below')} />
+        </SettingRow>
+        <SettingRow id="ad-quiet" label="Do not ask me to confirm" hint="Jobs dismissed for a low score go straight to Finished instead of waiting under Filtered." error={quiet.error} width="w-auto">
+          <Toggle id="ad-quiet" on={shown.quiet} label="Do not ask me to confirm" describedBy={quiet.error ? 'ad-quiet-h ad-quiet-m' : 'ad-quiet-h'} disabled={!shown.enabled || held} onFlip={() => flip(quiet, shown.quiet)} />
+        </SettingRow>
+        <SettingRow id="dup-on" label="Filter out copies of jobs I have" hint={shownDup.enabled ? copy.copies.settingsNote : copy.copies.settingsOff} error={copies.error} width="w-auto">
+          <Toggle id="dup-on" on={shownDup.enabled} label="Filter out copies of jobs I have" describedBy={copies.error ? 'dup-on-h dup-on-m' : 'dup-on-h'} disabled={held} onFlip={() => flip(copies, shownDup.enabled)} />
+        </SettingRow>
+        <SettingRow id="dup-min" label="How sure the AI must be, in %" hint="Less sure copies wait for your answer." error={badMin ? 'Enter a whole number from 50 to 100.' : undefined} width="w-28">
+          <Input id="dup-min" type="number" min={50} max={100} readOnly={flow.busy} disabled={!shownDup.enabled} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={badMin || undefined} aria-describedby={badMin ? 'dup-min-h dup-min-m' : 'dup-min-h'} value={f.min} onChange={num('min')} />
+        </SettingRow>
+        <p className="mt-2.5 text-sm text-muted-foreground">
+          {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
+        </p>
+        {sweep.isError && !dirty ? (
+          <div className={callout}>
+            <span role="alert" className="text-destructive">Couldn't dismiss them: {errText(sweep.error)}. Nothing was moved.</span>
+            <Button type="button" variant="outline" className={CONTROL} onClick={retry}>Try again</Button>
+          </div>
+        ) : n > 0 ? (
+          dirty ? <p className="mt-2 text-sm text-muted-foreground">Save first to filter jobs already in your Inbox.</p> : (
+            <div className={callout}>
+              <span>{plural(n, 'job')} in your Inbox already score below {saved.below}.</span>
+              <Button type="button" variant="outline" className={CONTROL} disabled={held || sweep.isPending} onClick={dismiss}>{sweep.isPending ? 'Dismissing…' : `Dismiss ${n} now`}</Button>
+            </div>
+          )
+        ) : null}
+        <div role="status">{sweep.isSuccess && !(n > 0) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Finished as Abandoned.</div>}</div>
+        <Answers answers={p.dupAnswers ?? []} />
+      </Section>
+      {(dirty || flow.busy) && <SaveBar name="Scoring" busy={flow.busy} error={put.isError && errText(put.error)} onSave={() => void save()} onDiscard={discard} />}
+    </form>
   );
 }
 
-const AFTER_MOVE: [AfterMove, string][] = [['stay', 'Stay on the job'], ['close', 'Close the job'], ['next', 'Go to the next job']];
-function JobDetailBox() {
-  const [v, setV] = useState(readAfterMove);
+/** The profile, or what stands in for it while it loads. */
+export function useProfilePage(children: (p: ProfileData) => React.ReactNode) {
+  const { data: p, isError } = useProfile();
+  if (isError && !p) return <div className="py-4 text-sm">Couldn't load your profile.</div>;
+  if (!p) return <div className="py-4"><Skeleton className="h-40 w-full" /></div>;
+  return <>{children(p)}</>;
+}
+
+/** Old and missing scores, over the preferences that made them old. */
+function StaleScores({ p }: { p: ProfileData }) {
+  const rescore = useRescoreStale();
+  const dismissAll = useStaleOkAll();
   return (
-    <Box title="Job detail">
-      <RadioGroup aria-labelledby="after-move-label" value={v} onValueChange={(x) => { const a = x as AfterMove; setV(a); saveAfterMove(a); }}>
-        <p id="after-move-label" className="mb-1 text-sm font-medium">After moving a job</p>
-        {AFTER_MOVE.map(([k, label]) => (
-          <div key={k} className="flex items-center gap-2 text-sm"><RadioGroupItem value={k} id={`after-move-${k}`} /><Label htmlFor={`after-move-${k}`}>{label}</Label></div>
-        ))}
-      </RadioGroup>
-    </Box>
+    <div role="status">{p.staleCount + p.unscoredCount > 0 && (
+      <div className="my-2 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
+        {p.staleCount > 0 && <span>{copy.staleScores(p.staleCount)}</span>}
+        {p.unscoredCount > 0 && <span>{copy.unscoredJobs(p.unscoredCount)}</span>}
+        <Button variant="outline" className={CONTROL} disabled={rescore.isPending} onClick={() => rescore.mutate(undefined)}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(p.staleCount + p.unscoredCount, 'job')}</Button>
+        {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={() => dismissAll.mutate(undefined)}>{copy.staleOk.all}</Button>}
+      </div>
+    )}</div>
   );
 }
 
 export function ProfilePage() {
-  const { data: p, isError } = useProfile();
-  const rescore = useRescoreStale();
-  const dismissAll = useStaleOkAll();
-  const applyOn = useApplyEnabled(); // off: the details box is hidden, the data is kept
-  if (isError && !p) return <div className="p-4 text-sm">Couldn't load your profile.</div>;
-  if (!p) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>;
-  return (
-    <div className="w-full">
-      <div role="status">{p.staleCount + p.unscoredCount > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
-          {p.staleCount > 0 && <span>{copy.staleScores(p.staleCount)}</span>}
-          {p.unscoredCount > 0 && <span>{copy.unscoredJobs(p.unscoredCount)}</span>}
-          {p.staleCount > 0 && <Button size="sm" variant="outline" disabled={dismissAll.isPending} onClick={() => dismissAll.mutate(undefined)}>{copy.staleOk.all}</Button>}
-          <Button size="sm" disabled={rescore.isPending} onClick={() => rescore.mutate(undefined)}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(p.staleCount + p.unscoredCount, 'job')}</Button>
-        </div>
-      )}</div>
+  return useProfilePage((p) => (
+    <>
+      <StaleScores p={p} />
       <Resume p={p} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
-      <WeightsCard saved={p.scoreWeights} />
-      <AutoDismissCard saved={p.autoDismiss} dup={p.dupAuto ?? DUP_AUTO_DEFAULT} answers={p.dupAnswers ?? []} />
-      <Box id="learning" title={copy.learning.title} hint={copy.learning.hint}><Learning /></Box>
-      {applyOn && <Box id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them."><ApplicationDetails p={p} /></Box>}
-      <Box id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Box>
-      <JobDetailBox />
-    </div>
-  );
+    </>
+  ));
+}
+
+export function ScoringPage() {
+  return useProfilePage((p) => <Scoring p={p} />);
 }

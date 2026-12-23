@@ -73,6 +73,9 @@ export const openSettings = async (page: Page, item: 'Profile & settings' | 'Int
   await page.getByRole('menuitem', { name: item }).click();
 };
 
+/** A page in the list of Settings pages, by the start of its name. */
+export const settingsPage = (page: Page, name: string) => page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: new RegExp(`^${name}`) });
+
 /** A finger, as real touch events (Chromium only): down at `at` (0-1 along `on`), 12 moves by dx/dy, up. A tap with dx = dy = 0. */
 export async function touch(page: Page) {
   const cdp = await page.context().newCDPSession(page);

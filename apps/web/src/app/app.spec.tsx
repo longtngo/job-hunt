@@ -170,11 +170,11 @@ describe('App shell', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
     const side = await screen.findByRole('complementary', { name: 'Apply for me' });
     fireEvent.click(await within(side).findByRole('button', { name: link }));
-    expect((await screen.findByRole('tab', { name: 'Apply for me' })).getAttribute('aria-selected')).toBe('true');
+    expect((await screen.findByRole('button', { name: /^Application answers/ })).getAttribute('aria-current')).toBe('page');
     expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
     await goTo('Profile & settings');
-    expect((await screen.findByRole('tab', { name: 'Profile' })).getAttribute('aria-selected')).toBe('true');
+    expect((await screen.findByRole('button', { name: /^Resume and preferences/ })).getAttribute('aria-current')).toBe('page');
   });
 
 
@@ -253,7 +253,7 @@ describe('App shell', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
     expect(await screen.findByRole('button', { name: 'Next' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'AI tools' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: /^Chat and AI tools/ }).getAttribute('aria-current')).toBe('page');
   });
 
   it('Add a source… left unopened (AI tools still loading) does not open the form on a later visit', async () => {
@@ -269,11 +269,11 @@ describe('App shell', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
     fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Chat' }), { button: 0 });
-    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^App(?!lication)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^App(?!lication)/ }));
     release();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'AI tools' }), { button: 0 });
-    fireEvent.click(screen.getByRole('tab', { name: 'AI tools' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Chat and AI tools/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Chat and AI tools/ }));
     expect(await screen.findByRole('button', { name: 'Add server' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
   });
@@ -760,17 +760,17 @@ describe('App shell', () => {
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 1', 'Applying 0', 'Board', 'Searches', 'Activity']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
     await goTo('Profile & settings');
-    expect(await screen.findByRole('button', { name: 'Save preferences' })).toBeTruthy();
+    expect(await screen.findByLabelText('Lowest base salary')).toBeTruthy();
     expect(profileButton().getAttribute('aria-current')).toBe('page');
     expect(profileButton().hasAttribute('aria-pressed')).toBe(false);
     await goTo('Profile & settings'); // choosing it again stays on the page it names
     expect(profileButton().getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('button', { name: 'Save preferences' })).toBeTruthy();
+    expect(screen.getByLabelText('Lowest base salary')).toBeTruthy();
     for (const name of ['Board', 'Inbox 1']) {
       fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0 });
       await waitFor(() => expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true'));
       expect(profileButton().getAttribute('aria-current')).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Save preferences' })).toBeNull();
+      expect(screen.queryByLabelText('Lowest base salary')).toBeNull();
       await goTo('Profile & settings');
     }
   });
@@ -944,7 +944,7 @@ describe('App shell', () => {
       fireEvent.click(await screen.findByRole('article'));
       fireEvent.click(await screen.findByRole('button', { name: 'Lowered from 5.0 to 4.0 by what it learned from you' }));
       fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
-      const heading = await screen.findByRole('heading', { name: copy.learning.title });
+      const heading = await screen.findByRole('heading', { name: 'What it learned' });
       await waitFor(() => expect(document.activeElement).toBe(heading));
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(scroll.mock.contexts).toContain(heading);
@@ -972,7 +972,24 @@ describe('App shell', () => {
     } finally { Element.prototype.scrollIntoView = orig; }
   });
 
-  it('See what the scorer learned from a job opened on Settings > Integrations lands on the Profile sub-tab and its heading', async () => {
+  it.each([
+    ['See the limit', {}, '#auto-dismiss h2', 'Scoring', 'Filter out jobs for me'],
+    ['See the rule', { dealbreaker: 'no onsite' }, '#preferences h2', 'Resume and preferences', 'Never show me'],
+  ])('%s (%o) lands on its own Settings page, the section marked', async (link, why, target, page, heading) => {
+    serve({ jobs: [job(1, { status: 'done', outcome: 'Abandoned', score: 3 })], rejected: [{ ...entry(1), ...why }] });
+    server.use(http.get('*/api/jobs/1', () => HttpResponse.json(detail(1, { status: 'done', outcome: 'Abandoned', score: 3 }))));
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Filtered 1' }));
+    fireEvent.click(await screen.findByRole('article'));
+    fireEvent.click((await screen.findAllByRole('button', { name: link }))[0]);
+    const h = await waitFor(() => { const el = document.querySelector<HTMLElement>(target); if (!el) throw new Error('not there'); return el; });
+    await waitFor(() => expect(document.activeElement).toBe(h));
+    expect(h.textContent).toBe(heading);
+    expect(h.closest('section')!.hasAttribute('data-flash')).toBe(true);
+    expect(screen.getByRole('button', { name: new RegExp(`^${page}`) }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('See what the scorer learned from a job opened on Settings > Integrations lands on What it learned and its heading', async () => {
     serve({ jobs: [job(1)] });
     const learning = { kind: 'below', rated: 3, deletedGone: null };
     server.use(
@@ -982,17 +999,17 @@ describe('App shell', () => {
     );
     renderApp();
     await goTo('Profile & settings');
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Integrations' }), { button: 0 });
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
+    fireEvent.click(await screen.findByRole('button', { name: /^Accounts/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Accounts/ }).getAttribute('aria-current')).toBe('page'));
     // Add jobs is the one way to open a job while Settings shows: Open on a link already on the board.
     fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
     fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://x.test/1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
-    const heading = await screen.findByRole('heading', { name: copy.learning.title });
+    const heading = await screen.findByRole('heading', { name: 'What it learned' });
     await waitFor(() => expect(document.activeElement).toBe(heading));
-    expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: /^What it learned/ }).getAttribute('aria-current')).toBe('page');
   });
 
   it('Settings opens on its Profile sub-tab each time you come back to it', async () => {
@@ -1000,22 +1017,22 @@ describe('App shell', () => {
     integrations();
     renderApp();
     await goTo('Profile & settings');
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Integrations' }), { button: 0 });
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
+    fireEvent.click(await screen.findByRole('button', { name: /^Accounts/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Accounts/ }).getAttribute('aria-current')).toBe('page'));
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
     await goTo('Profile & settings');
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Resume and preferences/ }).getAttribute('aria-current')).toBe('page'));
   });
 
   describe('profile menu', () => {
-    const selected = (name: string) => screen.getByRole('tab', { name }).getAttribute('aria-selected');
+    const current = (name: RegExp) => screen.getByRole('button', { name }).getAttribute('aria-current');
 
     it('Integrations in the menu opens Settings on its Integrations sub-tab', async () => {
       serve({ jobs: [job(1)] });
       integrations();
       renderApp();
       await goTo('Integrations');
-      await waitFor(() => expect(selected('Integrations')).toBe('true'));
+      await waitFor(() => expect(current(/^Accounts/)).toBe('page'));
       expect(profileButton().getAttribute('aria-current')).toBe('page');
     });
 
@@ -1024,9 +1041,9 @@ describe('App shell', () => {
       integrations();
       renderApp();
       await goTo('Integrations');
-      await waitFor(() => expect(selected('Integrations')).toBe('true'));
+      await waitFor(() => expect(current(/^Accounts/)).toBe('page'));
       await goTo('Profile & settings');
-      await waitFor(() => expect(selected('Profile')).toBe('true'));
+      await waitFor(() => expect(current(/^Resume and preferences/)).toBe('page'));
     });
 
     it('a saved name shows its initial on the avatar', async () => {
@@ -1051,7 +1068,7 @@ describe('App shell', () => {
     renderApp();
     await screen.findByText('No jobs yet');
     fireEvent.click(screen.getByRole('button', { name: 'Set up your profile first' }));
-    expect(await screen.findByLabelText('Minimum base salary')).toBeTruthy();
+    expect(await screen.findByLabelText('Lowest base salary')).toBeTruthy();
     expect(screen.queryByText('No jobs yet')).toBeNull();
   });
 

@@ -45,9 +45,9 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
 
   // A dealbreaker is a profile: the banner goes, and the two unscored jobs offer a re-score.
   await openSettings(page);
-  await page.getByLabel('New dealbreaker').fill('unpaid');
-  await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible(WAIT);
+  await page.getByLabel('Add one').fill('unpaid');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible(WAIT);
   await expect(page.getByText('Fit scores need a profile')).toHaveCount(0);
   await page.getByRole('button', { name: 'Score 2 jobs' }).click();
   await page.getByRole('tab', { name: /^Inbox/ }).click();

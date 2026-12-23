@@ -1,44 +1,46 @@
-import { useId, useState } from 'react';
-import { Bubble } from '@/features/chat/SideChat';
-import { MessageMeta } from '@/features/chat/MessageMeta';
+import { useState } from 'react';
+import { useTheme } from 'next-themes';
+import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
 import { setChatMeta, useChatMeta, type ChatMeta } from '@/features/chat/chatMeta';
-import { cn } from '@/lib/utils';
+import { RemoveApp } from '@/features/firstrun/FirstRun';
+import { Section, SELECT, SettingRow, Toggle, undoable } from './SettingRow';
 
-const OPTS: [ChatMeta, string, string][] = [
-  ['hover', 'On hover', 'Default. They show when you point at a message. On a touch screen they always show.'],
-  ['always', 'Always', 'Under every message, all the time.'],
+const AFTER_MOVE: [AfterMove, string, string][] = [
+  ['next', 'Open the next job', 'In your Inbox.'],
+  ['stay', 'Stay on the same job', 'In your Inbox. A Next job button takes you on.'],
+  ['close', 'Close the job', 'In your Inbox. You pick the next one from the list.'],
 ];
+const THEMES: [string, string][] = [['light', 'Light'], ['dark', 'Dark'], ['system', 'Same as system']];
 
-export function ChatSettings() {
+/** What this browser remembers about how the app behaves. Every choice acts at once, with its Undo. */
+export function AppSettings() {
+  const [after, setAfter] = useState(readAfterMove);
+  const { theme = 'system', setTheme } = useTheme();
   const meta = useChatMeta();
-  const id = useId();
-  const [at] = useState(() => new Date(new Date().setHours(9, 41, 0, 0)).toISOString()); // 9:41 AM today
-  const ask = 'Have I done anything like their event-sourcing work?';
-  const answer = 'Yes, two close matches: atlas and resource-broker.';
+  function choose<T>(id: string, label: string, was: T, next: T, write: (v: T) => void) {
+    write(next);
+    undoable(label, id, () => { write(was); return Promise.resolve(); });
+  }
+  const afterWrite = (v: AfterMove) => { setAfter(v); saveAfterMove(v); };
+  const metaWrite = (v: ChatMeta) => setChatMeta(v);
   return (
-    <div>
-      <h2 className="text-lg font-semibold">Chat</h2>
-      <p className="mb-3 text-sm text-muted-foreground">How the side chat looks.</p>
-      <div role="radiogroup" aria-labelledby={`${id}-h`} className="mb-4 grid gap-2 rounded-xl border bg-card p-4">
-        <h3 id={`${id}-h`} className="text-base font-semibold">Show copy and time under messages</h3>
-        {OPTS.map(([v, t, d], i) => (
-          <label key={v} className={cn('flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-sm max-sm:min-h-10', meta === v && 'border-primary')}>
-            <input type="radio" name={id} className="mt-1" checked={meta === v} aria-labelledby={`${id}-${i}`} aria-describedby={`${id}-${i}-d`} onChange={() => setChatMeta(v)} />
-            <span><b id={`${id}-${i}`}>{t}</b><span id={`${id}-${i}-d`} className="block text-xs text-muted-foreground">{d}</span></span>
-          </label>
-        ))}
-        <div role="group" aria-label="Preview" className="mt-1 grid gap-1 rounded-lg border bg-background p-3 text-sm">
-          <span className="text-xs text-muted-foreground">Preview</span>
-          <div className="group/msg grid justify-items-end gap-1">
-            <Bubble text={ask} />
-            <MessageMeta at={at} text={ask} side="user" />
-          </div>
-          <div className="group/msg grid gap-1">
-            <p>{answer}</p>
-            <MessageMeta at={at} text={answer} side="assistant" />
-          </div>
-        </div>
-      </div>
-    </div>
+    <>
+      <Section>
+        <SettingRow id="after-move" label="After you decide on a job" hint={AFTER_MOVE.find(([v]) => v === after)![2]}>
+          <select id="after-move" aria-describedby="after-move-h" className={SELECT} value={after} onChange={(e) => choose('after-move', 'After you decide on a job', after, e.target.value as AfterMove, afterWrite)}>
+            {AFTER_MOVE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </SettingRow>
+        <SettingRow id="theme" label="Theme">
+          <select id="theme" className={SELECT} value={theme} onChange={(e) => choose('theme', 'Theme', theme, e.target.value, setTheme)}>
+            {THEMES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </SettingRow>
+        <SettingRow id="chat-meta" label="Always show the copy button and time under chat messages" hint="When off, they show when you point at a message. On a touch screen they always show." width="w-auto">
+          <Toggle id="chat-meta" on={meta === 'always'} label="Always show the copy button and time under chat messages" describedBy="chat-meta-h" onFlip={() => choose('chat-meta', 'Copy button and time under chat messages', meta, meta === 'always' ? 'hover' : 'always', metaWrite)} />
+        </SettingRow>
+      </Section>
+      <RemoveApp />
+    </>
   );
 }

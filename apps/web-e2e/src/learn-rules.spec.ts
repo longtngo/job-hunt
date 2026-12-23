@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { openSettings, jobBox } from './support';
+import { openSettings, jobBox, settingsPage } from './support';
 
 // Learning from comments on the real e2e API (fake AI): five jobs are scored, passed with a FAKE-RULE comment, the learn run writes one rule
 // ("Post title says rule-hit"), a new rule-hit/ post is rejected by it, and the Rejected card, the Learning row and the delete are driven.
@@ -29,6 +29,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
 
     await page.goto('/');
     await openSettings(page);
+    await settingsPage(page, 'What it learned').click();
     const section = page.locator('#learning');
     await section.getByRole('button', { name: 'Learn now', exact: true }).click();
     const row = section.locator('li[id^="rule-"]').filter({ hasText: RULE });
@@ -43,7 +44,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     await expect(card(1)).toContainText('Rule: ', WAIT);
     await expect(card(1).locator('[data-line]')).toHaveAttribute('title', /Backed by 5 comments\. Moved back 0 of 2\./);
 
-    // The rule link: the Profile tab opens on the row, in view and focused.
+    // The rule link: What it learned opens on the row, in view and focused.
     await card(1).click();
     await jobBox(page).getByRole('button', { name: 'See the rule' }).first().click(); // the line above the tabs and the score's own say the same
     const ruleRow = page.locator('li[id^="rule-"]').filter({ hasText: RULE });
@@ -57,6 +58,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     await card(2).getByRole('button', { name: /^Move to Inbox/ }).click();
 
     await openSettings(page);
+    await settingsPage(page, 'What it learned').click();
     await expect(ruleRow).toContainText('Paused: you moved back 2 jobs it rejected', WAIT);
     await expect(ruleRow.getByRole('switch')).toHaveAttribute('aria-disabled', 'true');
 

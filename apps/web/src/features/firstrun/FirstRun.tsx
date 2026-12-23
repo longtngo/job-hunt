@@ -242,11 +242,6 @@ const OPENING = 'Opening the folder...';
 
 /** Settings, desktop app only: who job-hunt is signed in as, Sign out of Claude (asks first), and how to remove the app. */
 export function ClaudeAccount() {
-  // Set by the desktop app's preload only; a plain browser has none, so the button is not shown there.
-  const jobHunt = (window as { jobHunt?: { openDataFolder: () => Promise<string | void> } }).jobHunt;
-  const clearNote = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(clearNote.current), []);
-  const [folderNote, setFolderNote] = useState<string | null>(null); // a short flash, or the OS's reason it did not open
   const qc = useQueryClient();
   const shell = !!useHealth().data?.shell;
   const auth = useAiAuth(shell).data;
@@ -255,21 +250,12 @@ export function ClaudeAccount() {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!shell || !auth) return null;
-  const openFolder = () => {
-    clearTimeout(clearNote.current); // a stale clear must not wipe what this click shows
-    setFolderNote(OPENING);
-    jobHunt?.openDataFolder().then(
-      (failed) => (failed ? setFolderNote(failed) : void (clearNote.current = setTimeout(() => setFolderNote(null), 2000))),
-      () => setFolderNote('Could not open the folder'),
-    );
-  };
   const signOut = () => {
     setError(null);
     api('POST', 'ai/auth/logout').then(() => { setAsking(false); void qc.invalidateQueries({ queryKey: ['ai-auth'] }); void qc.invalidateQueries({ queryKey: ['jobs'] }); }, (e: Error) => setError(e.message));
   };
   return (
-    <>
-      <section className="mb-4 rounded-xl border bg-card p-4">
+    <section className="mb-4 rounded-xl border bg-card p-4">
         <h2 className="text-base font-semibold">Claude account</h2>
         <p className="mb-3 text-sm text-muted-foreground">job-hunt uses this to {applyOn ? 'read jobs and write applications' : 'read and score job posts'}.</p>
         {auth.loggedIn ? (
@@ -292,17 +278,37 @@ export function ClaudeAccount() {
             <SignInBody s={signin} size="default" />
           </div>
         )}
-      </section>
-      <section className="mb-4 rounded-xl border bg-card p-4">
-        <h2 className="text-base font-semibold">Remove job-hunt</h2>
-        <p className="text-sm text-muted-foreground">To remove it, first sign out of Claude above (this removes the sign-in from your Keychain). Then click the job-hunt menu bar icon, turn off Start when I log in, and choose Quit job-hunt. Last, drag job-hunt from Applications to the Trash. Your jobs and resume stay in the data folder until you delete it.</p>
-        {jobHunt && (
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <Button variant="outline" onClick={openFolder}>Open data folder</Button>
-            {folderNote && <span role="status" className={cn('text-sm', folderNote === OPENING ? 'text-muted-foreground' : 'text-destructive')}>{folderNote}</span>}
-          </div>
-        )}
-      </section>
-    </>
+    </section>
+  );
+}
+
+/** How to take the desktop app off this computer; in a browser there is nothing to remove. */
+export function RemoveApp() {
+  // Set by the desktop app's preload only; a plain browser has none, so the button is not shown there.
+  const jobHunt = (window as { jobHunt?: { openDataFolder: () => Promise<string | void> } }).jobHunt;
+  const clearNote = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(clearNote.current), []);
+  const [folderNote, setFolderNote] = useState<string | null>(null); // a short flash, or the OS's reason it did not open
+  const shell = !!useHealth().data?.shell;
+  if (!shell) return null;
+  const openFolder = () => {
+    clearTimeout(clearNote.current); // a stale clear must not wipe what this click shows
+    setFolderNote(OPENING);
+    jobHunt?.openDataFolder().then(
+      (failed) => (failed ? setFolderNote(failed) : void (clearNote.current = setTimeout(() => setFolderNote(null), 2000))),
+      () => setFolderNote('Could not open the folder'),
+    );
+  };
+  return (
+    <section className="py-3">
+      <h2 className="text-base font-semibold">Remove job-hunt</h2>
+      <p className="text-sm text-muted-foreground">To remove it, first sign out of Claude under Accounts (this removes the sign-in from your Keychain). Then click the job-hunt menu bar icon, turn off Start when I log in, and choose Quit job-hunt. Last, drag job-hunt from Applications to the Trash. Your jobs and resume stay in the data folder until you delete it.</p>
+      {jobHunt && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button variant="outline" onClick={openFolder}>Open data folder</Button>
+          {folderNote && <span role="status" className={cn('text-sm', folderNote === OPENING ? 'text-muted-foreground' : 'text-destructive')}>{folderNote}</span>}
+        </div>
+      )}
+    </section>
   );
 }

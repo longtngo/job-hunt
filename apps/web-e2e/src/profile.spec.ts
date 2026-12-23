@@ -1,35 +1,128 @@
-import { expect, test } from '@playwright/test';
-import { openSettings } from './support';
+import { expect, test, type Page } from '@playwright/test';
+import { noOverflow, openSettings, settingsPage } from './support';
 
+// It writes the shared profile's preferences and Home city, and puts them back.
+test.describe.configure({ mode: 'serial' });
 const H = { 'x-job-hunt': '1' };
+const onBody = (page: Page) => page.evaluate(() => !document.activeElement || document.activeElement === document.body);
+const prefs = async (page: Page) => ((await (await page.request.get('/api/profile')).json()) as { preferences: Record<string, unknown>; homeCity: string | null });
+const NO_PREFS = { minSalary: '', workMode: 'remote-or-hybrid', locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '' };
+test.afterAll(async ({ request }) => {
+  await request.put('/api/profile', { headers: H, data: { preferences: NO_PREFS, homeCity: null } });
+});
 
-// The Home city "Saved" line, and its error, take the hint's line, so they never move what is below and no empty line is kept for them.
-// It writes the profile's Home city and clears it after.
-for (const width of [1280, 360])
-  for (const outcome of ['saves', 'fails'] as const)
-    test(`Home city ${outcome} at ${width}: nothing below moves, and no empty line is kept`, async ({ page, request }) => {
-      await page.setViewportSize({ width, height: 900 });
-      if (outcome === 'fails') await page.route('**/api/profile', (r) => (r.request().method() === 'PATCH' ? r.fulfill({ status: 500, json: { message: 'boom' } }) : r.continue()));
-      try {
-        await page.goto('/');
-        await openSettings(page);
-        const city = page.getByLabel('Home city');
-        const field = city.locator('xpath=..');
-        const top = () => page.locator('label[for="new-dealbreaker"]').evaluate((e) => e.getBoundingClientRect().top + window.scrollY);
-        // Every line of the field shows something: an empty box kept for later would be a gap.
-        const empty = () => field.evaluate((f) => [...f.children].filter((c) => c.getBoundingClientRect().height > 0 && !c.textContent?.trim()).length);
-        const before = await top();
-        expect(await empty()).toBe(0);
-        await city.selectOption('Austin, TX');
-        const line = outcome === 'saves' ? page.getByRole('status').filter({ hasText: /^Saved$/ }) : page.getByRole('alert').filter({ hasText: "Couldn't save. Your choice was undone." });
-        await expect(line).toBeVisible();
-        expect(await top()).toBe(before);
-        expect(await empty()).toBe(0);
-        if (outcome === 'saves') {
-          await expect(line).toHaveCount(0, { timeout: 5000 }); // it clears after 2.5 s
-          expect(await top()).toBe(before);
-        }
-      } finally {
-        await request.put('/api/profile', { headers: H, data: { homeCity: null } });
-      }
-    });
+test('a choice acts at once with Undo, which leaves typed text alone; every way out asks, and Back and tab close do too', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await openSettings(page);
+  await page.getByLabel('Places').fill('Oslo');
+  await page.getByLabel('Work mode').selectOption('any');
+  await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('any');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('remote-or-hybrid');
+  await expect(page.getByLabel('Places')).toHaveValue('Oslo');
+  await expect(page.getByLabel('Work mode')).toBeFocused();
+  expect((await prefs(page)).preferences['locations'] ?? []).toEqual([]);
+
+  const ask = page.getByRole('dialog', { name: 'Save your changes?' });
+  // A tab of the app, another Settings page, the search box and the browser's Back.
+  for (const way of [() => page.getByRole('tab', { name: /^Inbox/ }).click(), () => settingsPage(page, 'Scoring').click(), () => page.getByRole('searchbox', { name: 'Find a job' }).fill('x'), () => page.evaluate(() => history.back())]) {
+    await way();
+    await expect(ask).toBeVisible();
+    await ask.getByRole('button', { name: 'Stay here' }).click();
+    await expect(ask).toHaveCount(0);
+    await expect.poll(() => onBody(page)).toBe(false);
+    await expect(page).toHaveURL(/section=/);
+    await expect(page.getByLabel('Places')).toHaveValue('Oslo');
+  }
+  const closing = page.waitForEvent('dialog');
+  void page.close({ runBeforeUnload: true });
+  const native = await closing;
+  expect(native.type()).toBe('beforeunload');
+  await native.dismiss();
+
+  // Back, then Save: it saves and goes where Back was going.
+  await page.evaluate(() => history.back());
+  await ask.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(async () => (await prefs(page)).preferences['locations']).toEqual(['Oslo']);
+  await expect(page).not.toHaveURL(/tab=settings/);
+  await expect.poll(() => onBody(page)).toBe(false);
+
+  // Discard: off the page, and from the Save bar itself.
+  await openSettings(page);
+  await page.getByLabel('Company size').fill('50+');
+  await page.getByRole('tab', { name: 'Board' }).click();
+  await ask.getByRole('button', { name: 'Discard' }).click();
+  await expect(page).not.toHaveURL(/tab=settings/);
+  await expect.poll(() => onBody(page)).toBe(false);
+  await openSettings(page);
+  await page.getByLabel('Company size').fill('50+');
+  await page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(page.getByRole('heading', { name: 'Resume and preferences' })).toBeFocused();
+});
+
+test.describe('on a phone, by touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test('the list, a page, Back and the Save bar', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Profile menu/ }).tap();
+    await page.getByRole('menuitem', { name: 'Profile & settings' }).tap();
+    const list = page.getByRole('navigation', { name: 'Settings pages' });
+    await expect(list.getByRole('button')).toHaveCount(9);
+    await settingsPage(page, 'Resume and preferences').tap();
+    await expect(page.getByRole('heading', { name: 'Resume and preferences' })).toBeFocused();
+    await expect(list).toBeHidden();
+    // Every control is at least 44 px high.
+    for (const c of [page.getByLabel('Work mode'), page.getByLabel('Places'), page.getByRole('button', { name: 'Settings' })]) expect((await c.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    await expect(settingsPage(page, 'Resume and preferences')).toBeFocused();
+    await settingsPage(page, 'Scoring').tap();
+    await page.goBack();
+    await expect(list).toBeVisible();
+
+    await settingsPage(page, 'Resume and preferences').tap();
+    await page.getByLabel('Company size').fill('50+');
+    await page.goBack();
+    const ask = page.getByRole('dialog', { name: 'Save your changes?' });
+    await expect(ask).toBeVisible();
+    await ask.getByRole('button', { name: 'Stay here' }).tap();
+    await expect(page.getByLabel('Company size')).toHaveValue('50+');
+    await page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: 'Discard' }).tap();
+    await expect(page.getByLabel('Company size')).toHaveValue('');
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    await expect(list).toBeVisible();
+  });
+});
+
+test('the old Chat address lands on the App page', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/?tab=settings&section=chat');
+  await expect(settingsPage(page, 'App Theme')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByLabel('After you decide on a job')).toHaveValue('next');
+});
+
+// Sizes and large text: nothing scrolls sideways and no button is cut.
+const SIZES = [[320, 256], [390, 844], [844, 390], [900, 700], [1024, 768], [1440, 900]] as const;
+const PAGES = ['list', 'profile', 'scoring', 'learned', 'apply', 'app', 'labs', 'integrations', 'ai-tools', 'extension'];
+const cut = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[role="tabpanel"][data-state="active"] :is(button, select, input, label, h2)')]
+  .filter((e) => e.checkVisibility() && !e.closest('.sr-only') && !e.matches('.sr-only'))
+  .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > window.innerWidth + 0.5 || r.left < -0.5 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible')); })
+  .map((e) => `${e.tagName} ${e.textContent?.slice(0, 30) || e.id}`));
+const wide = (page: Page) => page.evaluate(() => [...document.querySelectorAll('[role="tabpanel"][data-state="active"] *')]
+  .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1).slice(0, 4).map((e) => `${e.tagName}.${e.getAttribute('class')?.slice(0, 60)} ${e.textContent?.slice(0, 30)}`).join(' | '));
+for (const [width, height, zoom] of [...SIZES.map(([w, h]) => [w, h, 1] as const), [390, 844, 2] as const, [1440, 900, 2] as const]) {
+  test(`every page fits at ${width}x${height}${zoom > 1 ? ' with text at 200%' : ''}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const bad: string[] = [];
+    for (const section of PAGES) {
+      await page.goto(`/?tab=settings&section=${section}`);
+      if (zoom > 1) await page.addStyleTag({ content: 'html { font-size: 32px; }' });
+      await expect(page.locator('[role="tabpanel"][data-state="active"] h2').first()).toBeAttached();
+      await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0); // the page's data is in
+      if (!(await noOverflow(page))) bad.push(`${section} scrolls sideways: ${await wide(page)}`);
+      bad.push(...(await cut(page)).map((c) => `${section} cut: ${c}`));
+    }
+    expect(bad).toEqual([]);
+  });
+}

@@ -33,8 +33,7 @@ describe('LabsSettings', () => {
   it('shows the Labs copy, the Beta badge and the switch', async () => {
     serve(() => data({ enabled: false }));
     renderWithClient(<LabsSettings />);
-    expect(await screen.findByRole('heading', { name: 'Labs' })).toBeTruthy();
-    expect(screen.getByText('Features still being tried out. They are off until you turn them on.')).toBeTruthy();
+    expect(await screen.findByText('Features still being tried out. They are off until you turn them on.')).toBeTruthy(); // the page's title is SettingsPage's
     expect(screen.getByRole('heading', { name: /Apply for me/ }).textContent).toContain('Beta');
     expect(screen.getByText(/stops for you to review before submitting\./)).toBeTruthy();
     expect(screen.getByText('Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.')).toBeTruthy();

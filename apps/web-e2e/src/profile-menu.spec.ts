@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, settingsPage } from './support';
 
 const DARK = 'rgb(17, 22, 21)';
 const LIGHT = 'rgb(244, 246, 245)';
@@ -48,11 +48,11 @@ test('profile menu: System follows the computer', async ({ page }) => {
   await expect.poll(() => isDark(page)).toBe(false);
 });
 
-test('profile menu: Profile & settings and Integrations open their Settings tabs', async ({ page }) => {
+test('profile menu: Profile & settings and Integrations open their Settings pages', async ({ page }) => {
   await page.goto('/');
   await openSettings(page, 'Integrations');
-  await expect(page.getByRole('tab', { name: 'Integrations' })).toHaveAttribute('data-state', 'active');
+  await expect(settingsPage(page, 'Accounts')).toHaveAttribute('aria-current', 'page');
   await openSettings(page);
-  await expect(page.getByRole('tab', { name: 'Profile', exact: true })).toHaveAttribute('data-state', 'active');
+  await expect(settingsPage(page, 'Resume and preferences')).toHaveAttribute('aria-current', 'page');
   await expect(page.getByLabel('Home city')).toBeVisible();
 });

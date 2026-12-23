@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, settingsPage } from './support';
 
 // The learning scorer on the real e2e API (fake AI): five jobs are scored by the fake pipeline, rated in the detail panel, and the
 // Profile section is driven. It writes the profile (a dealbreaker, so jobs get scored) and puts it back at the end.
@@ -50,9 +50,11 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     }
 
     await openSettings(page);
+    await settingsPage(page, 'What it learned').click();
     const section = page.locator('#learning');
     await expect(section.getByText('Jobs rated or commented on')).toBeVisible(WAIT);
     await expect(section.getByText('Jobs rated or commented on').locator('xpath=following-sibling::div[1]')).toHaveText('5');
+    await section.getByText('What it learns from').click(); // a fold
     await expect(section.getByText(/^Learned from 5 ratings, /)).toBeVisible();
 
     // Learn now hands focus to the status line when GET /learning answers at once (the local case; jsdom cannot see this timing).
@@ -114,7 +116,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await expect(own.getByRole('cell').nth(2)).toHaveText('5');
 
     // Add, edit, delete, add again.
-    const list = section.getByRole('list', { name: 'What it learned' });
+    const list = section.getByRole('list', { name: 'What it thinks you like' });
     await section.getByRole('button', { name: 'Add a preference' }).click();
     await section.getByRole('textbox', { name: 'Add a preference' }).fill('Small teams are fine');
     await section.getByRole('button', { name: 'Add', exact: true }).click();
@@ -143,6 +145,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await expect(section.getByText('Off: jobs are scored on your profile alone.')).toBeVisible();
     await page.reload();
     await openSettings(page);
+    await settingsPage(page, 'What it learned').click();
     await expect(page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' })).toHaveAttribute('aria-checked', 'false', WAIT);
     await page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' }).click();
     await expect(page.locator('#learning').getByRole('switch', { name: 'Use these when scoring' })).toHaveAttribute('aria-checked', 'true');
@@ -184,7 +187,7 @@ test.describe('focus never falls to the page when the learning data changes unde
     const a = document.activeElement;
     res(!a || a === document.body ? 'BODY' : a.tagName === 'H2' ? `heading ${a.textContent}` : a.tagName === 'UL' ? `list ${a.getAttribute('aria-labelledby')}` : `${a.getAttribute('role') ?? a.tagName} ${a.textContent}`);
   }))));
-  const open = async (page: Page) => { await page.goto('/'); await openSettings(page); return page.locator('#learning'); };
+  const open = async (page: Page) => { await page.goto('/'); await openSettings(page); await settingsPage(page, 'What it learned').click(); return page.locator('#learning'); };
 
   test('Try again after a failed load, when the reload works: the section heading', async ({ page }) => {
     answer = () => FAIL; // twice: the query retries once
@@ -195,7 +198,7 @@ test.describe('focus never falls to the page when the learning data changes unde
     await again.focus();
     await again.click();
     await section.getByText('What it learns from').waitFor();
-    expect(await focused(page)).toBe('heading How the scorer learns from you');
+    expect(await focused(page)).toBe('heading What it learned');
   });
 
   test('Try again whose reload fails again: the button stays, focused', async ({ page }) => {
@@ -209,24 +212,6 @@ test.describe('focus never falls to the page when the learning data changes unde
     await expect.poll(() => failedGets).toBe(before + 2); // the reload and its one retry
     await expect(again).not.toHaveAttribute('aria-disabled', 'true');
     expect(await focused(page)).toBe('BUTTON Try again');
-  });
-
-  test('the heading it falls back to is focused without scrolling the page', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 400 });
-    answer = () => FAIL;
-    const section = await open(page);
-    const again = section.getByRole('button', { name: 'Try again' });
-    await again.waitFor({ timeout: 15_000 });
-    // The page scrolls inside its own scroller, at its top here, so the section (heading included) is below the fold.
-    const scroller = () => page.evaluate(() => { let e = document.querySelector('#learning')?.parentElement; while (e && !(e.scrollHeight > e.clientHeight && /auto|scroll/.test(getComputedStyle(e).overflowY))) e = e.parentElement; return e ? [e.scrollTop, e.getBoundingClientRect().bottom] : null; });
-    const [y, bottom] = (await scroller())!;
-    expect(await section.locator('h2').evaluate((h) => h.getBoundingClientRect().top)).toBeGreaterThan(bottom);
-    answer = () => ({ json: L });
-    await again.evaluate((b) => b.focus({ preventScroll: true }));
-    await page.keyboard.press('Enter');
-    await section.getByText('What it learns from').waitFor();
-    expect(await focused(page)).toBe('heading How the scorer learns from you');
-    expect((await scroller())![0]).toBe(y);
   });
 
   // The running line empties when the run ends: done hands focus to what was learned, failed to Try again.

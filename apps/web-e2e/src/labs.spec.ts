@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { noOverflow, jobBox } from './support';
+import { noOverflow, jobBox, settingsPage } from './support';
 
 // Settings, Labs: "Apply for me (Beta)" is off on a fresh server. One API and one profile row: this file is in the shared-profile
 // project (one worker, after the parallel files) so its on/off flips never reach a spec that needs the switch on.
@@ -68,7 +68,10 @@ test('a fresh server has Apply for me off: it is hidden and the API refuses to s
   await labs(page);
   await expect(sw(page)).not.toBeChecked();
   await expect(page.getByText('Off', { exact: true })).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'Apply for me' })).toHaveCount(0); // the Settings tab too
+  // Application answers keeps the saved answers, without anything of Apply for me.
+  await settingsPage(page, 'Application answers').click();
+  await expect(page.getByRole('heading', { name: 'Saved answers' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Before Submit' })).toHaveCount(0);
 });
 
 test('turning it on in Labs shows the Applying tab, Select on the Inbox and Apply for me on a job', async ({ page }) => {
@@ -77,7 +80,8 @@ test('turning it on in Labs shows the Applying tab, Select on the Inbox and Appl
   await sw(page).click();
   await expect(sw(page)).toBeChecked(WAIT);
   await expect(page.getByText('On', { exact: true })).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'Apply for me' })).toBeVisible(); // Settings tab
+  await settingsPage(page, 'Application answers').click();
+  await expect(page.getByRole('heading', { name: 'Before Submit' })).toBeVisible();
   await expect(page.getByRole('tab', { name: /^Applying/ })).toBeVisible();
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await expect(page.getByRole('button', { name: 'Select' })).toBeVisible(WAIT);

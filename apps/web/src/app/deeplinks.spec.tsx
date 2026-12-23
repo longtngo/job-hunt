@@ -62,6 +62,9 @@ const renderApp = (qc = testQueryClient()) => render(<StrictMode><QueryClientPro
 const spies = () => ({ push: vi.spyOn(window.history, 'pushState'), rep: vi.spyOn(window.history, 'replaceState') });
 const calls = (s: ReturnType<typeof spies>) => [s.push.mock.calls.length, s.rep.mock.calls.length];
 const pick = async (name: RegExp | string) => fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0 });
+const pickPage = async (name: RegExp) => fireEvent.click(await screen.findByRole('button', { name }));
+/** The Settings page shown: its row in the list is the current one. */
+const onPage = (name: RegExp) => waitFor(() => expect(screen.getByRole('button', { name, hidden: true }).getAttribute('aria-current')).toBe('page'));
 const selected = (name: RegExp | string) => screen.findByRole('tab', { name, selected: true, hidden: true });
 const openJob = async (id: number) => fireEvent.click(await waitFor(() => { const a = document.querySelector(`article[data-job-id="${id}"]`); if (!a) throw new Error('no card'); return a; }));
 const dialog = () => screen.findByRole('region', { name: 'Open job' });
@@ -88,15 +91,15 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     expect(calls(s)).toEqual([1, 0]);
   });
 
-  it('avatar → Settings pushes ?tab=settings&section=profile, then picking Apply for me replaces with ?tab=settings&section=apply', async () => {
+  it('avatar → Settings pushes ?tab=settings&section=profile, then picking Application answers replaces with ?tab=settings&section=apply', async () => {
     renderApp();
     await selected(/^Inbox/);
     const s = spies();
     await openProfileMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Profile & settings' }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=list'));
     expect(calls(s)).toEqual([1, 0]);
-    await pick('Apply for me');
+    await pickPage(/^Application answers/);
     await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=apply'));
     expect(calls(s)).toEqual([1, 1]);
   });
@@ -348,11 +351,11 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   it('Back into a Settings section shows it, and Back out of it resets the section', async () => {
     at('/?tab=settings&section=integrations');
     renderApp();
-    await selected('Integrations');
+    await onPage(/^Accounts/);
     popTo('/?tab=board');
     await selected(/^Board/);
     popTo('/?tab=settings&section=apply');
-    await selected('Apply for me');
+    await onPage(/^Application answers/);
     expect(window.location.search).toBe('?tab=settings&section=apply');
   });
 
@@ -640,14 +643,16 @@ describe('deep links while Apply for me is off', () => {
     expect(calls(s)).toEqual([0, 1]);
     expect(applyRun('Co1')).toBeNull();
   });
-  it('off: section=apply becomes section=profile by replace', async () => {
+  it('off: section=apply stays, for the saved answers', async () => {
     applyIs(false);
     at('/?tab=settings&section=apply');
     const s = spies();
     renderOff();
-    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
+    expect(await screen.findByRole('heading', { name: 'Saved answers' })).toBeTruthy();
     await settle();
-    expect(calls(s)).toEqual([0, 1]);
+    expect(window.location.search).toBe('?tab=settings&section=apply');
+    expect(screen.queryByRole('heading', { name: 'Before Submit' })).toBeNull();
+    expect(calls(s)).toEqual([0, 0]);
   });
   it('off: a run link alone is dropped by replace and no tab piles up for when the switch comes on', async () => {
     applyIs(false);
@@ -740,7 +745,7 @@ describe('deep links while Apply for me is off', () => {
     await settle();
     expect(calls(s)).toEqual([0, 1]);
   });
-  it('turning the switch off on section=apply cleans it by replace', async () => {
+  it('turning the switch off on section=apply keeps the page', async () => {
     at('/?tab=settings&section=apply');
     const qc = testQueryClient();
     renderApp(qc);
@@ -748,9 +753,9 @@ describe('deep links while Apply for me is off', () => {
     const s = spies();
     applyIs(false);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=apply'));
     await settle();
-    expect(calls(s)).toEqual([0, 1]);
+    expect(calls(s)).toEqual([0, 0]);
   });
 
   // A failed read is not "off": the links are kept, and a later good read judges them.
@@ -777,7 +782,7 @@ describe('deep links while Apply for me is off', () => {
     await settle();
     expect(window.location.search).toBe('?tab=settings&section=apply');
   });
-  it('off: Back/Forward onto ?tab=applying, ?run=8 or section=apply is cleaned by replace', async () => {
+  it('off: Back/Forward onto ?tab=applying or ?run=8 is cleaned by replace, and section=apply stays', async () => {
     const qc = testQueryClient();
     renderApp(qc);
     await selected(/^Inbox/);
@@ -792,8 +797,9 @@ describe('deep links while Apply for me is off', () => {
     await waitFor(() => expect(window.location.search).toBe(''));
     expect(calls(s)).toEqual([0, 2]);
     act(() => { History.prototype.pushState.call(window.history, null, '', '/?tab=settings&section=apply'); dispatchEvent(new PopStateEvent('popstate')); });
-    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=profile'));
-    expect(calls(s)).toEqual([0, 3]);
+    await settle();
+    expect(window.location.search).toBe('?tab=settings&section=apply');
+    expect(calls(s)).toEqual([0, 2]);
   });
   it('the last confirm run answered while on ?tab=applying&run=7: replaced away, then navigation pushes', async () => {
     applyIs(false, [7]);
@@ -843,5 +849,82 @@ describe('deep links while Apply for me is off', () => {
     go();
     expect(await findRun('Co1')).toBeTruthy();
     expect(window.location.search).toBe('?tab=applying&run=7');
+  });
+});
+
+// Text typed in Settings and not saved: every way out asks first.
+describe('unsaved text in Settings', () => {
+  const dialogAsk = () => screen.queryByRole('dialog', { name: 'Save your changes?' });
+  const places = () => screen.getByLabelText('Places') as HTMLInputElement;
+  const puts: unknown[] = [];
+  beforeEach(() => {
+    puts.length = 0;
+    server.use(http.put('*/api/profile', async ({ request }) => { puts.push(await request.json()); return HttpResponse.json(PROFILE); }));
+  });
+  const typed = async () => {
+    renderApp();
+    await selected(/^Inbox/);
+    await openProfileMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Profile & settings' }));
+    fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Oslo' } });
+  };
+  const asks = () => screen.findByRole('dialog', { name: 'Save your changes?' });
+  const press = (name: string) => fireEvent.click(within(dialogAsk()!).getByRole('button', { name }));
+  const WAYS: [string, () => void | Promise<void>][] = [
+    ['another page', () => void fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 })],
+    ['another settings page', () => pickPage(/^Scoring/)],
+    ['the search box', () => void fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'Co' } })],
+    ["the browser's Back", () => act(() => { window.history.back(); })],
+  ];
+
+  it.each(WAYS)('%s asks first; Stay here keeps the page and the text', async (_name, leaveBy) => {
+    await typed();
+    await leaveBy();
+    await asks();
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=list')); // a Back is taken back first
+    press('Stay here');
+    await waitFor(() => expect(dialogAsk()).toBeNull());
+    expect(places().value).toBe('Oslo');
+    expect(window.location.search).toBe('?tab=settings&section=list');
+    expect(puts).toEqual([]);
+  });
+
+  it.each(WAYS)('%s: Discard goes there and drops the text', async (name, leaveBy) => {
+    await typed();
+    await leaveBy();
+    await asks();
+    press('Discard');
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
+    if (name !== 'the search box') await waitFor(() => expect(window.location.search).not.toBe('?tab=settings&section=list'));
+    expect(puts).toEqual([]);
+    expect(dialogAsk()).toBeNull();
+  });
+
+  it('Save in the question saves, then goes', async () => {
+    await typed();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
+    await asks();
+    press('Save');
+    await selected('Board');
+    expect(puts).toHaveLength(1);
+  });
+
+  it('a refused Save in the question stays on the page with the text and says why', async () => {
+    server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })));
+    await typed();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
+    await asks();
+    press('Save');
+    expect(await screen.findByText('disk full')).toBeTruthy();
+    await waitFor(() => expect(dialogAsk()).toBeNull());
+    expect(places().value).toBe('Oslo');
+  });
+
+  it('closing the tab asks while there is unsaved text, and not after Discard', async () => {
+    await typed();
+    const close = () => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; };
+    expect(close()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(close()).toBe(false));
   });
 });

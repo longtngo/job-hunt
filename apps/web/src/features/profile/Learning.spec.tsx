@@ -1,13 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from '@/lib/messages';
+import { toast } from 'sonner';
 import { copy, type LearnedRule, type LearningData } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Learning } from './Learning';
 
-vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const L = copy.learning;
 const PREFS: LearningData['prefs'] = [
@@ -50,9 +50,12 @@ function serve(d: LearningData, writes: Record<string, (body: unknown, id?: stri
     http.post('*/api/learning/run', write('POST')),
     http.post('*/api/learning/prefs', write('POST')),
     http.patch('*/api/learning/prefs/:id', write('PATCH')),
-    http.patch('*/api/profile', write('PATCH')),
+    http.put('*/api/profile', write('PUT')),
   );
 }
+/** The list of preferences, under its own heading. */
+const LIKES = 'What it thinks you like';
+const saveTyped = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 const show = async (d: LearningData, writes?: Parameters<typeof serve>[1]) => {
   serve(d, writes);
   renderWithClient(<Learning />);
@@ -94,7 +97,7 @@ describe('Learning', () => {
     expect(screen.getByText(L.few(3))).toBeTruthy();
     expect(screen.getByText('2 more and the scorer starts using them.')).toBeTruthy();
     expect(screen.getByText(`${L.ratingsOf5(3)} · Trase Systems, Datadog, Stripe`)).toBeTruthy();
-    expect(screen.queryByText(L.learnedTitle)).toBeNull();
+    expect(screen.queryByText(LIKES)).toBeNull();
   });
 
   it('25 ratings: the stats, the trend, where you differ and the signal weights', async () => {
@@ -133,7 +136,7 @@ describe('Learning', () => {
     await show(learning({ rated: 31, agreement: { ...learning().agreement, dropped: { within: 5, of: 10, wasWithin: 6, wasOf: 6 } } }));
     expect(screen.getByText(L.droppedTitle).closest('[role="status"]')?.textContent).toContain('The scorer is matching you less well lately: within 1 point of your ratings on average on 5 of your last 10 rated jobs, down from 6 of 6.');
     fireEvent.click(screen.getByRole('button', { name: L.review }));
-    expect(document.activeElement).toBe(screen.getByRole('list', { name: L.learnedTitle }));
+    expect(document.activeElement).toBe(screen.getByRole('list', { name: LIKES }));
     fireEvent.click(screen.getByRole('button', { name: 'Learn again from all 31 ratings' }));
     await waitFor(() => expect(sent).toEqual([{ method: 'POST', path: 'learning/run', body: { fresh: true } }]));
   });
@@ -191,7 +194,7 @@ describe('Learning', () => {
 
   it('the switch: its hint follows it, and a flip saves useLearned', async () => {
     const g = gate(() => { data = { ...data, use: false }; });
-    await show(learning(), { 'PATCH profile': g.fn });
+    await show(learning(), { 'PUT profile': g.fn });
     expect(screen.getByText(L.useOn)).toBeTruthy();
     const sw = screen.getByRole('switch', { name: L.use });
     expect(sw.getAttribute('aria-checked')).toBe('true');
@@ -203,7 +206,7 @@ describe('Learning', () => {
     g.open();
     await waitFor(() => expect(sw.getAttribute('aria-disabled')).toBe('false'));
     expect(document.activeElement).toBe(sw);
-    expect(sent).toEqual([{ method: 'PATCH', path: 'profile', body: { useLearned: false } }]);
+    expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { useLearned: false } }]);
     expect(sw.getAttribute('aria-checked')).toBe('false');
   });
 
@@ -374,10 +377,10 @@ describe('Learning', () => {
         rule({ id: 17, text: 'Rule despite newer.', block: 'newer', blockWhy: 'remote is fine' }),
         rule({ id: 18, text: 'Rule unverified.', state: 'off', on: false, block: 'conflict', conflictWith: null, blockWhy: 'The learn run says it conflicts' }),
       ] }));
-      const lis = [...document.querySelectorAll('ul[aria-labelledby="learned-title"] > li')];
+      const lis = [...document.querySelectorAll('ul[aria-labelledby="rules-title"] > li, ul[aria-labelledby="learned-title"] > li')];
       expect(lis[0].id).toBe('rule-10');
       expect(lis[0].className).toMatch(/\bfocus:ring-2\b/); // a focus cue that needs no flash, so reduced motion keeps it
-      expect(lis.at(-2)?.textContent).toContain(PREFS[0].text); // prefs follow the rules, in one list
+      expect(lis.at(-2)?.textContent).toContain(PREFS[0].text); // prefs follow the rules, each in its own list
       const r = (t: string) => within(row(t));
       expect(r('Rule rejecting.').getByText(L.chip.rejecting)).toBeTruthy();
       expect(sw('Rule rejecting.').getAttribute('aria-checked')).toBe('true');
@@ -515,14 +518,14 @@ describe('Learning', () => {
     });
 
     it('the setting error is linked to the input while invalid and when the save failed', async () => {
-      await show(learning(), { 'PATCH profile': () => fail(500, 'boom') });
+      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
       const box = screen.getByLabelText(L.ruleMinLabel);
       expect(box.getAttribute('aria-describedby')?.split(' ')).toHaveLength(1);
       fireEvent.change(box, { target: { value: '0' } });
       fireEvent.blur(box);
       expect(screen.getByRole('spinbutton', { name: L.ruleMinLabel, description: new RegExp(L.ruleMinInvalid) })).toBe(box);
       fireEvent.change(box, { target: { value: '4' } });
-      fireEvent.blur(box);
+      saveTyped();
       await screen.findByText(L.ruleMinLost);
       expect(screen.getByRole('spinbutton', { name: L.ruleMinLabel, description: new RegExp(L.ruleMinLost.slice(0, 20)) })).toBe(box);
     });
@@ -550,7 +553,7 @@ describe('Learning', () => {
       expect(screen.queryByText(L.sourceRated('Engineer', 'Globex', 2))).toBeNull();
     });
 
-    it('the setting saves learnRuleMin on blur; 0 and 11 show the error and send nothing', async () => {
+    it('the setting waits for Save; 0 and 11 show the error and send nothing', async () => {
       await show(learning());
       const box = screen.getByLabelText(L.ruleMinLabel) as HTMLInputElement;
       expect(box.value).toBe('2');
@@ -566,28 +569,31 @@ describe('Learning', () => {
       expect(sent).toEqual([]);
       fireEvent.change(box, { target: { value: '3' } });
       fireEvent.blur(box);
-      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'profile', body: { learnRuleMin: 3 } }]));
+      expect(sent).toEqual([]); // leaving the field sends nothing
+      saveTyped();
+      await waitFor(() => expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { learnRuleMin: 3 } }]));
       expect(screen.queryByText(L.ruleMinInvalid)).toBeNull();
     });
 
     it('the setting unchanged sends nothing; Enter saves', async () => {
       await show(learning());
       const box = screen.getByLabelText(L.ruleMinLabel);
-      fireEvent.change(box, { target: { value: '02' } }); // the same number, typed differently
-      fireEvent.blur(box);
       fireEvent.change(box, { target: { value: '4' } });
-      fireEvent.keyDown(box, { key: 'Enter' });
-      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'profile', body: { learnRuleMin: 4 } }]));
+      fireEvent.change(box, { target: { value: '2' } }); // back to what is saved: nothing to save
+      expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+      fireEvent.change(box, { target: { value: '4' } });
+      fireEvent.submit(box.closest('form')!); // Enter
+      await waitFor(() => expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { learnRuleMin: 4 } }]));
     });
 
     it('a lost save of the setting says so, by toast once the section is gone', async () => {
       const g = gate(() => fail(500, 'boom'));
-      serve(learning(), { 'PATCH profile': g.fn });
+      serve(learning(), { 'PUT profile': g.fn });
       const { unmount } = renderWithClient(<Learning />);
       await screen.findByText(L.signalsTitle);
       const box = screen.getByLabelText(L.ruleMinLabel);
       fireEvent.change(box, { target: { value: '4' } });
-      fireEvent.blur(box);
+      saveTyped();
       await waitFor(() => expect(sent.length).toBe(1));
       unmount();
       g.open();
@@ -596,12 +602,12 @@ describe('Learning', () => {
 
     it('setting raised: refetched data shows rules waiting', async () => {
       await show(learning({ dealbreakers: [rule({ text: 'On rule.', support: 2 })] }), {
-        'PATCH profile': () => { data = { ...data, ruleMin: 3, dealbreakers: [rule({ text: 'On rule.', support: 2, state: 'waiting', on: false })] }; },
+        'PUT profile': () => { data = { ...data, ruleMin: 3, dealbreakers: [rule({ text: 'On rule.', support: 2, state: 'waiting', on: false })] }; },
       });
       expect(within(row('On rule.')).getByText(L.chip.rejecting)).toBeTruthy();
       const box = screen.getByLabelText(L.ruleMinLabel);
       fireEvent.change(box, { target: { value: '3' } });
-      fireEvent.blur(box);
+      saveTyped();
       expect(await within(row('On rule.')).findByText(L.chip.waiting(2, 3))).toBeTruthy();
       expect((screen.getByLabelText(L.ruleMinLabel) as HTMLInputElement).value).toBe('3');
     });
@@ -710,7 +716,7 @@ describe('Learning', () => {
       await show(learning({ rated: 31, agreement: { ...learning().agreement, dropped: { within: 5, of: 10, wasWithin: 8, wasOf: 10 } } }),
         { 'POST learning/run': () => { data = { ...data, agreement: { ...data.agreement, dropped: null }, run: { state: 'done', at: '2026-11-26T10:05:00.000Z' } }; } });
       press(screen.getByRole('button', { name: 'Learn again from all 31 ratings' }));
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('list', { name: L.learnedTitle })));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('list', { name: LIKES })));
     });
 
     it('a run that is done before the page looks again leaves focus on Learn now, which stays', async () => {
@@ -850,7 +856,7 @@ describe('Learning', () => {
       data = { ...data, rated: 26, lessons: 26 };
       refetch();
       await screen.findByText('26');
-      expect(document.activeElement).not.toBe(screen.getByRole('list', { name: L.learnedTitle }));
+      expect(document.activeElement).not.toBe(screen.getByRole('list', { name: LIKES }));
     });
 
     it('a learn refused shows its reason', async () => {
@@ -883,12 +889,12 @@ describe('Learning', () => {
     });
 
     it('F9: the switch is described by its save error while it shows', async () => {
-      await show(learning(), { 'PATCH profile': () => fail(500, 'boom') });
+      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
       const sw = screen.getByRole('switch', { name: L.use });
-      expect(sw.hasAttribute('aria-describedby')).toBe(false);
+      expect(screen.getByRole('switch', { name: L.use, description: L.useOn })).toBe(sw); // the hint alone
       fireEvent.click(sw);
       await screen.findByRole('alert');
-      expect(screen.getByRole('switch', { name: L.use, description: "Couldn't save. Your change was undone." })).toBe(sw);
+      expect(screen.getByRole('switch', { name: L.use, description: `${L.useOn} Couldn't save. Your change was undone.` })).toBe(sw);
     });
 
     it('a failed edit keeps the typed text and says so; the other rows are untouched', async () => {
@@ -925,7 +931,7 @@ describe('Learning', () => {
     });
 
     it('a failed switch save reverts and says so', async () => {
-      await show(learning(), { 'PATCH profile': () => fail(500, 'boom') });
+      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
       const sw = screen.getByRole('switch', { name: L.use });
       fireEvent.click(sw);
       expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save. Your change was undone.");
@@ -936,7 +942,7 @@ describe('Learning', () => {
 
     it('a switch save that fails after you left tells by toast', async () => {
       const g = gate(() => fail(500, 'boom'));
-      serve(learning(), { 'PATCH profile': g.fn });
+      serve(learning(), { 'PUT profile': g.fn });
       const { unmount } = renderWithClient(<Learning />);
       fireEvent.click(await screen.findByRole('switch', { name: L.use }));
       await waitFor(() => expect(sent.length).toBe(1));

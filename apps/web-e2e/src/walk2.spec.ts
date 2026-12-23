@@ -43,18 +43,22 @@ const onBody = (page: Page) => page.evaluate(() => document.activeElement === do
 
 test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
 
-test('Save preferences keeps focus while it saves, and a second press sends nothing', async ({ page }) => {
-  const put = await hold(page, '/api/profile', 'PATCH');
+test('the Save bar keeps focus while it saves, a second press sends nothing, and focus goes to the title once it leaves', async ({ page }) => {
+  const put = await hold(page, '/api/profile', 'PUT');
   await page.goto('/');
   await openSettings(page);
-  const save = page.getByRole('button', { name: 'Save preferences' });
+  const note = page.getByLabel('Anything else');
+  await note.fill('walk2 note');
+  const save = page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: /^Sav/ });
   await press(page, save);
   await expect(save).toBeFocused();
   await page.keyboard.press('Enter');
   expect(put.hits).toBe(1);
+  expect(await note.getAttribute('readonly')).not.toBeNull();
   put.release();
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
-  await expect(save).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Resume and preferences' })).toBeFocused();
+  await expect(save).toHaveCount(0);
 });
 
 // The three runs are menu items behind ⋯ now. Radix closes the menu on select and gives focus back to the trigger, so a second Enter

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, settingsPage } from './support';
 
 // The Side chat with a ticked Reports server, against the real API: the fake chat model answers the FAKE-TOOLS, FAKE-DOWN and FAKE-TOOL-FAIL markers
 // with the tool calls a real answer would make, and the stub reports-mcp (first on PATH) stands in for the server.
@@ -65,15 +65,15 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   await expect(page.getByText('Reports', { exact: true })).toBeVisible();
   await expect(page.getByText('MCP server', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add a source…' }).click();
-  await expect(page.getByRole('tab', { name: 'AI tools', selected: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Next' })).toBeVisible();
+  await expect(settingsPage(page, 'Chat and AI tools')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible();
 
-  // Settings → Chat → Always: the copy button under a message shows without hover. (Opacity, not visibility: Playwright counts opacity 0 as visible.)
+  // Settings, App, Always show: the copy button under a message shows without hover. (Opacity, not visibility: Playwright counts opacity 0 as visible.)
   await openSettings(page);
-  await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+  await settingsPage(page, 'App Theme').click();
   const meta = page.locator('[data-side="assistant"]').last();
   await expect(meta).toHaveCSS('opacity', '0'); // hover is the default: the same check fails before the setting
-  await page.getByLabel('Always', { exact: true }).check();
+  await page.getByRole('switch', { name: /^Always show the copy button/ }).click();
   await expect(meta.getByRole('button', { name: 'Copy message' })).toBeVisible();
   await expect(meta).toHaveCSS('opacity', '1');
 

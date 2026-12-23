@@ -1,13 +1,20 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { copy, LEARN_MIN, LEARN_RUN_SAYS, PREF_TEXT_MAX, SCORE_LABEL, SIGNAL_WEIGHT, type LearnedRule, type LearningData } from '@jh/shared';
+import { copy, LEARN_MIN, LEARN_RUN_SAYS, PREF_TEXT_MAX, SCORE_LABEL, SIGNAL_WEIGHT, type LearnedRule, type LearningData, type RejectedEntry } from '@jh/shared';
+import { flushSync } from 'react-dom';
+import { toast } from 'sonner';
 import { ChevronDown, Pencil, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiError, inputRefused } from '@/api/client';
-import { useAddPref, useLearn, useLearning, useLostSave, usePatchPref, usePatchProfile } from '@/api/hooks';
+import { api, ApiError, inputRefused } from '@/api/client';
+import { UNDO_MS, useAddPref, useApi, useJobs, useLearn, useLearning, useLostSave, usePatchPref, usePutProfile } from '@/api/hooks';
+import { useDraft, useSave } from '@/lib/drafts';
+import { plural } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
+import { cn } from '@/lib/utils';
+import { useUnsaved } from './leave';
+import { BOX, CONTROL, SaveBar, SettingRow, toTitle, Toggle, undoable } from './SettingRow';
 
 const L = copy.learning;
 type Pref = LearningData['prefs'][number];
@@ -42,7 +49,8 @@ function Signals({ s, lessons }: { s: LearningData['signals']; lessons: number }
   const td = 'border-b px-1.5 py-1';
   return (
     <>
-      <H3>{L.signalsTitle}</H3>
+      <details className="mt-3">
+      <summary className="cursor-pointer py-1 text-sm font-semibold max-[839px]:py-2.5">{L.signalsTitle}</summary>
       <p className="mb-1.5 text-sm">{L.learnedFrom(s.rated, s.applied, s.pass, s.ok, s.movedBack)} {lessons >= LEARN_MIN ? L.weighted(s.weight) : L.notYet}</p>
       <table className="my-2 w-full border-collapse text-[13px]">
         <thead><tr><th className={th}>{L.signalHead.signal}</th><th className={`${th} text-right`}>{L.signalHead.counts}</th><th className={`${th} text-right`}>{L.signalHead.soFar}</th><th className={th}>{L.signalHead.why}</th></tr></thead>
@@ -52,6 +60,7 @@ function Signals({ s, lessons }: { s: LearningData['signals']; lessons: number }
           ))}
         </tbody>
       </table>
+      </details>
     </>
   );
 }
@@ -60,8 +69,9 @@ function Signals({ s, lessons }: { s: LearningData['signals']; lessons: number }
 const reason = (e: unknown) => (e instanceof Error ? e.message.replace(/^text: /, '') : String(e));
 // A refusal (4xx) carries the reason in plain words; anything else gets the plain line alone.
 const withReason = (line: string, e: unknown) => (e instanceof ApiError && e.status < 500 ? `${line} ${reason(e)}` : line);
-const textProps = { className: 'h-8 min-w-0 flex-[1_1_240px] text-[13px]', required: true, maxLength: PREF_TEXT_MAX };
-const rowBox = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border px-2.5 py-2 text-[13px]';
+const textProps = { className: cn('min-w-0 flex-[1_1_240px]', CONTROL, BOX), required: true, maxLength: PREF_TEXT_MAX };
+const rowBox = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b py-2.5 text-sm';
+const iconBox = 'size-9 max-[839px]:size-11';
 
 /** Focuses `ref` when `open` turns false and focus went nowhere (the field or button that had it is gone). */
 function useReturnFocus(open: boolean, ref: React.RefObject<HTMLElement | null>) {
@@ -84,17 +94,24 @@ function PrefRow({ p }: { p: Pref }) {
   // Pending presses are ignored rather than disabled: a disabled button drops the focus it holds.
   // The rejections below are handled: the row shows the error from `failed` and the mutation's state.
   // Unchanged (as the API trims it): nothing to send, and sending would make a learned one yours.
-  const save = (text: string) => { if (patch.isPending) return; setFailed(null); if (text.trim() === p.text) return setDraft(null); const at = opening.current; const mine = () => opening.current === at; const s = track(`pref-${p.id}`, L.saveLost(p.text), mine); patch.mutateAsync({ id: p.id, text }).then(() => { if (mine()) setDraft(null); }, () => { if (mine()) setFailed('save'); s.failed(); }); };
+  const save = (text: string): Promise<boolean> => {
+    if (patch.isPending) return Promise.resolve(false);
+    setFailed(null);
+    if (text.trim() === p.text) { setDraft(null); return Promise.resolve(true); }
+    const at = opening.current; const mine = () => opening.current === at; const s = track(`pref-${p.id}`, L.saveLost(p.text), mine);
+    return patch.mutateAsync({ id: p.id, text }).then(() => { if (mine()) setDraft(null); return true; }, () => { if (mine()) setFailed('save'); s.failed(); return false; });
+  };
   const del = () => { if (patch.isPending) return; setFailed(null); const s = track(`pref-${p.id}`, L.deleteLost(p.text)); patch.mutateAsync({ id: p.id, state: 'deleted' }).catch(() => { setFailed('delete'); s.failed(); }); };
   const deleting = patch.isPending && patch.variables && 'state' in patch.variables && patch.variables.state === 'deleted';
   const cancel = () => { opening.current++; setDraft(null); setFailed(null); };
+  useUnsaved(draft !== null && draft.trim() !== p.text, { name: 'What it learned', save: () => save(draft ?? p.text), discard: cancel });
   if (draft !== null)
     return (
       <li>
         <form className={rowBox} onSubmit={(e) => { e.preventDefault(); save(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') cancel(); }}>
-          <Input {...textProps} autoFocus aria-label={L.editLabel} aria-invalid={(failed === 'save' && inputRefused(patch.error)) || undefined} aria-describedby={failed === 'save' ? errId : undefined} value={draft} onChange={(e) => setDraft(e.target.value)} />
-          <Button type="submit" size="sm" aria-disabled={patch.isPending}>{L.save}</Button>
-          <Button type="button" size="sm" variant="outline" onClick={cancel}>{L.cancel}</Button>
+          <Input {...textProps} autoFocus readOnly={patch.isPending} aria-label={L.editLabel} aria-invalid={(failed === 'save' && inputRefused(patch.error)) || undefined} aria-describedby={failed === 'save' ? errId : undefined} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Button type="submit" variant="outline" className={CONTROL} aria-disabled={patch.isPending}>{L.save}</Button>
+          <Button type="button" variant="ghost" className={CONTROL} onClick={cancel}>{L.cancel}</Button>
           {failed === 'save' && <div className="basis-full"><Alert id={errId}>{withReason(L.saveError, patch.error)}</Alert></div>}
         </form>
       </li>
@@ -104,8 +121,8 @@ function PrefRow({ p }: { p: Pref }) {
       <span className="min-w-0 flex-[1_1_220px]"><span id={textId}>{p.text}</span><br /><span className="text-[11.5px] text-muted-foreground">{p.origin === 'user' || p.support == null ? L.writtenByYou : L.fromRated(p.support)}</span></span>
       <span className="flex flex-none gap-2">
         {/* Ignored while this row's delete is out (as Delete is while a save is): its error shows only with the editor closed. */}
-        <Button ref={editBtn} size="sm" variant="outline" aria-label={L.editLabel} title={L.editLabel} aria-disabled={deleting} onClick={() => { if (deleting) return; setDraft(p.text); setFailed(null); }}><Pencil className="size-4" aria-hidden /></Button>
-        <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deletePref} title={L.deletePref} variant="destructive" aria-disabled={patch.isPending} aria-describedby={textId} onConfirm={del} />
+        <Button ref={editBtn} variant="ghost" size="icon" className={iconBox} aria-label={L.editLabel} title={L.editLabel} aria-disabled={deleting} onClick={() => { if (deleting) return; setDraft(p.text); setFailed(null); }}><Pencil className="size-4" aria-hidden /></Button>
+        <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deletePref} title={L.deletePref} variant="ghost" className={iconBox} aria-disabled={patch.isPending} aria-describedby={textId} onConfirm={del} />
       </span>
       {failed === 'delete' && <div className="basis-full"><Alert>{L.deleteError}</Alert></div>}
     </li>
@@ -125,82 +142,101 @@ function AddPref() {
   // The rejection is handled: the form shows the mutation's error and keeps the text, or a toast says it once the form is gone. Adds
   // add up, so each text is its own save: a later add of other text must not silence it.
   // close() resets the mutation, so an add closed while out never shows its error in a form opened later.
-  const submit = (text: string) => {
-    if (add.isPending) return;
+  const submit = (text: string): Promise<boolean> => {
+    if (add.isPending) return Promise.resolve(false);
     const at = opening.current; const mine = () => opening.current === at;
-    add.mutateAsync(text).then(() => { if (mine()) close(); }, track(`learning-add-${text}`, L.addLost(text), mine).failed);
+    const s = track(`learning-add-${text}`, L.addLost(text), mine);
+    return add.mutateAsync(text).then(() => { if (mine()) close(); return true; }, () => { s.failed(); return false; });
   };
-  if (draft === null) return <Button ref={btn} size="sm" variant="outline" onClick={() => setDraft('')}>{L.addPref}</Button>;
+  useUnsaved(!!draft?.trim(), { name: 'What it learned', save: () => submit(draft ?? ''), discard: close });
+  if (draft === null) return <Button ref={btn} variant="outline" className={CONTROL} onClick={() => setDraft('')}>{L.addPref}</Button>;
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
-      <Input {...textProps} autoFocus aria-label={L.addPref} aria-invalid={(add.isError && inputRefused(add.error)) || undefined} aria-describedby={add.isError ? errId : undefined} placeholder={L.addPlaceholder} value={draft} onChange={(e) => setDraft(e.target.value)} />
-      <Button type="submit" size="sm" aria-disabled={add.isPending}>{L.add}</Button>
+      <Input {...textProps} autoFocus readOnly={add.isPending} aria-label={L.addPref} aria-invalid={(add.isError && inputRefused(add.error)) || undefined} aria-describedby={add.isError ? errId : undefined} placeholder={L.addPlaceholder} value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <Button type="submit" variant="outline" className={CONTROL} aria-disabled={add.isPending}>{L.add}</Button>
+      <Button type="button" variant="ghost" className={CONTROL} onClick={close}>{L.cancel}</Button>
       {add.isError && <div className="basis-full"><Alert id={errId}>{withReason(L.saveError, add.error)}</Alert></div>}
     </form>
   );
 }
 
-/** A switch that keeps focus: presses are ignored while `disabled`, never blocked by the element. */
-function Switch({ checked, label, disabled, title, describedBy, onFlip }: { checked: boolean; label: string; disabled?: boolean; title?: string; describedBy?: string; onFlip: () => void }) {
-  return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label} title={title} aria-disabled={disabled} aria-describedby={describedBy} onClick={() => { if (!disabled) onFlip(); }}
-      className="relative h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
-  );
-}
-
 function UseSwitch({ on }: { on: boolean }) {
-  const put = usePatchProfile();
+  const put = usePutProfile();
   const track = useLostSave();
-  const errId = useId();
   const shown = put.isPending && put.variables.useLearned !== undefined ? put.variables.useLearned : on;
   // Ignored while saving, never disabled, so it keeps focus.
-  const flip = () => put.mutateAsync({ useLearned: !shown }).catch(track('use-learned-save', L.switchLost).failed);
+  const flip = () => {
+    const was = shown, s = track('use-learned-save', L.switchLost);
+    put.mutateAsync({ useLearned: !was }).then(() => undoable(L.use, 'use-learned', () => put.mutateAsync({ useLearned: was })), s.failed);
+  };
   return (
-    <>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <h3 id="learned-title" className="text-sm font-semibold">{L.learnedTitle}</h3>
-        <label className="flex items-center gap-2 text-sm">
-          <Switch checked={shown} label={L.use} disabled={put.isPending} describedBy={put.isError ? errId : undefined} onFlip={flip} />
-          {L.use}
-        </label>
-      </div>
-      <p className="mt-0.5 mb-1.5 text-xs text-muted-foreground">{shown ? L.useOn : L.useOff}</p>
-      {put.isError && <Alert id={errId}>{L.switchError}</Alert>}
-    </>
+    <SettingRow id="use-learned" label={L.use} hint={shown ? L.useOn : L.useOff} error={put.isError ? L.switchError : undefined} width="w-auto">
+      <Toggle id="use-learned" on={shown} label={L.use} disabled={put.isPending} describedBy={put.isError ? 'use-learned-h use-learned-m' : 'use-learned-h'} onFlip={flip} />
+    </SettingRow>
   );
 }
 
-/** The comments a rule needs before it rejects. Saves on blur or Enter when valid and changed (the DupRow pattern, ProfilePage). */
-function RuleMinSetting({ value }: { value: number }) {
-  const put = usePatchProfile();
+/** The comments a rule needs before it rejects: typed, so it waits for Save. */
+function RuleMin({ value }: { value: number }) {
+  const put = usePutProfile();
   const track = useLostSave();
-  const [draft, setDraft] = useState<string | null>(null);
-  const id = useId();
-  const n = Number(draft);
-  const invalid = draft !== null && !(Number.isInteger(n) && n >= 1 && n <= 10 && draft.trim() !== ''); // '' reads as 0
-  const commit = () => {
-    if (draft === null || invalid) return;
-    setDraft(null);
-    if (n !== value) put.mutateAsync({ learnRuleMin: n }).catch(track('rule-min-save', L.ruleMinLost).failed);
-  };
-  const shown = put.isPending && put.variables.learnRuleMin !== undefined ? put.variables.learnRuleMin : value;
+  const key = 'settings:learned';
+  const { value: f, set, clear, dirty } = useDraft(key, { min: String(value) });
+  const flow = useSave(key, () => { clear(); toTitle(); });
+  const n = Number(f.min);
+  const invalid = !(Number.isInteger(n) && n >= 1 && n <= 10 && f.min.trim() !== ''); // '' reads as 0
+  const save = () => new Promise<boolean>((done) => {
+    if (flow.busy) return done(false);
+    if (invalid) { document.getElementById('rule-min')?.focus(); return done(false); }
+    const s = track('rule-min-save', L.ruleMinLost);
+    flow.save(() => put.mutateAsync({ learnRuleMin: n }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
+  });
+  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
+  useUnsaved(dirty, { name: 'What it learned', save, discard });
   return (
-    <div className="mt-3 text-sm">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <label htmlFor={id}>{L.ruleMinLabel}</label>
-        <Input id={id} type="number" min={1} max={10} className="w-20" aria-invalid={invalid} aria-describedby={`${id}-help${invalid || put.isError ? ` ${id}-err` : ''}`} value={draft ?? String(shown)}
-          onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit(); }} />
-      </div>
-      <p id={`${id}-help`} className="mt-1 text-xs text-muted-foreground">{L.ruleMinHelp}</p>
-      {invalid ? <Alert id={`${id}-err`}>{L.ruleMinInvalid}</Alert> : put.isError && <Alert id={`${id}-err`}>{L.ruleMinLost}</Alert>}
-    </div>
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
+      <SettingRow id="rule-min" label={L.ruleMinLabel} hint={L.ruleMinHelp} error={invalid ? L.ruleMinInvalid : put.isError ? L.ruleMinLost : undefined} width="w-28">
+        <Input id="rule-min" type="number" min={1} max={10} readOnly={flow.busy} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={invalid || undefined} aria-describedby={invalid || put.isError ? 'rule-min-h rule-min-m' : 'rule-min-h'} value={f.min} onChange={(e) => set('min', e.target.value)} />
+      </SettingRow>
+      {(dirty || flow.busy) && <SaveBar name="What it learned" busy={flow.busy} onSave={() => void save()} onDiscard={discard} />}
+    </form>
+  );
+}
+
+/** The jobs a switched-off rule filtered and that are still in Filtered: one press brings them all back, with one Undo. */
+function BringBack({ r }: { r: LearnedRule }) {
+  const { data } = useJobs();
+  const mine = (data?.rejected ?? []).filter((e) => e.rule?.id === r.id && data!.jobs.some((j) => j.id === e.jobId && !j.archived));
+  const move = useApi(async (items: RejectedEntry[]) => {
+    const done = await Promise.allSettled(items.map((e) => api('POST', `jobs/${e.jobId}/move-back`, { eventId: e.eventId })));
+    return items.filter((_, i) => done[i].status === 'fulfilled').map((e) => e.jobId);
+  });
+  const undo = useApi((ids: number[]) => Promise.all(ids.map((id) => api('POST', `jobs/${id}/move-back/undo`))), [], { silent: true });
+  const bring = () => {
+    if (move.isPending) return;
+    move.mutateAsync(mine).then((moved) => {
+      // The button goes with the jobs: focus stays on the rule.
+      if (focusLost(null)) document.getElementById(`rule-${r.id}`)?.focus();
+      if (moved.length < mine.length) toast.error(`Couldn't bring back ${plural(mine.length - moved.length, 'job')}. Try again.`);
+      if (!moved.length) return;
+      const id = `bring-${r.id}`;
+      toast(`Moved ${plural(moved.length, 'job')} back to your Inbox`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+        undo.mutateAsync(moved).then(() => toast(`Moved ${plural(moved.length, 'job')} back to Filtered`, { id }), () => toast.error("Couldn't undo that move.", { id }));
+      } } });
+    }, () => undefined);
+  };
+  if (!mine.length) return null;
+  return (
+    <p className="basis-full text-muted-foreground">
+      It filtered {plural(mine.length, 'job')} still in Filtered. <Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:min-h-11" aria-disabled={move.isPending || undefined} onClick={bring}>Bring {mine.length > 1 ? 'them' : 'it'} back</Button>
+    </p>
   );
 }
 
 /** "From n comments": opens the jobs that back a rule (the list itself sits under the row, see SourceList). */
 function Sources({ r, open, controls, onToggle }: { r: LearnedRule; open: boolean; controls: string; onToggle: () => void }) {
   return (
-    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="ml-2 inline-flex items-center gap-0.5 align-baseline text-xs text-muted-foreground underline-offset-2 hover:underline">
+    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="inline-flex items-center gap-0.5 text-muted-foreground underline-offset-2 hover:underline max-[839px]:min-h-11">
       {L.fromComments(r.support)}<ChevronDown className={`size-3.5 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
     </button>
   );
@@ -242,23 +278,28 @@ function RuleRow({ r, min }: { r: LearnedRule; min: number }) {
   const locked = r.state === 'waiting' || r.state === 'paused';
   const title = r.state === 'waiting' ? L.ruleTitle.waiting(r.support, min) : r.state === 'paused' ? L.ruleTitle.paused : r.on ? L.ruleTitle.on : L.ruleTitle.off;
   // Pending presses are ignored rather than disabled, so the control keeps focus; the rejections are handled by the row or a toast.
-  const flip = () => { setFailed(null); const s = track(`pref-${r.id}`, L.ruleSwitchLost(r.text)); patch.mutateAsync({ id: r.id, on: !r.on }).catch(() => { setFailed('switch'); s.failed(); }); };
+  const flip = () => {
+    setFailed(null);
+    const was = r.on, s = track(`pref-${r.id}`, L.ruleSwitchLost(r.text));
+    patch.mutateAsync({ id: r.id, on: !was }).then(() => undoable(`rule switched ${was ? 'off' : 'on'}`, `rule-switch-${r.id}`, () => patch.mutateAsync({ id: r.id, on: was })), () => { setFailed('switch'); s.failed(); });
+  };
   const del = () => { if (patch.isPending) return; setFailed(null); const s = track(`pref-${r.id}`, L.deleteLost(r.text)); patch.mutateAsync({ id: r.id, state: 'deleted' }).catch(() => { setFailed('delete'); s.failed(); }); };
   return (
-    <li id={`rule-${r.id}`} tabIndex={-1} className={`${rowBox} items-start outline-none focus:ring-2 focus:ring-ring`}>
+    <li id={`rule-${r.id}`} data-mark tabIndex={-1} className={`${rowBox} items-start outline-none focus:ring-2 focus:ring-ring`}>
       <div className="flex w-full items-start gap-2.5">
         <div className="min-w-0 flex-1 wrap-anywhere">
           <span id={textId}>{r.text}</span>
-          <span className="ml-2 inline-block rounded-full bg-muted px-2 py-0.5 align-baseline text-[11.5px] text-muted-foreground">{chip}</span>
-          <Sources r={r} open={open} controls={listId} onToggle={() => setOpen(!open)} />
+          <span className="block"><Sources r={r} open={open} controls={listId} onToggle={() => setOpen(!open)} /></span>
+          <span className={cn('block', r.state === 'rejecting' ? 'text-hi' : r.state === 'paused' ? 'text-mid' : 'text-muted-foreground')}>{chip}</span>
         </div>
         <span className="flex flex-none items-center gap-2">
-          <Switch checked={r.on} label={L.ruleSwitch} title={title} disabled={locked || patch.isPending} describedBy={failed === 'switch' ? `${textId} ${errId}` : textId} onFlip={flip} />
-          <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deleteRule} title={L.deleteRule} variant="destructive" aria-disabled={patch.isPending} aria-describedby={failed === 'delete' ? `${textId} ${errId}` : textId} onConfirm={del} />
+          <Toggle id={`rule-switch-${r.id}`} on={r.on} label={L.ruleSwitch} title={title} disabled={locked || patch.isPending} describedBy={failed === 'switch' ? `${textId} ${errId}` : textId} onFlip={flip} />
+          <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deleteRule} title={L.deleteRule} variant="ghost" className={iconBox} aria-disabled={patch.isPending} aria-describedby={failed === 'delete' ? `${textId} ${errId}` : textId} onConfirm={del} />
         </span>
       </div>
       {open && <SourceList r={r} id={listId} />}
       {warn && <p className={`basis-full text-xs ${r.state === 'paused' ? 'text-lo' : 'text-mid'}`}>{warn}</p>}
+      {!r.on && <BringBack r={r} />}
       {failed && <div className="basis-full"><Alert id={errId}>{failed === 'switch' ? L.ruleSwitchLost(r.text) : L.deleteLost(r.text)}</Alert></div>}
     </li>
   );
@@ -299,7 +340,6 @@ function Learned({ d }: { d: LearningData }) {
   const status = run?.state === 'running' ? L.learning : justLearned ? L.justLearned : null;
   return (
     <>
-      <RuleMinSetting value={d.ruleMin} />
       <div role="status">{a.dropped && (
         <div className={`${callout} mt-3 bg-mid-soft text-mid`}>
           <b>{L.droppedTitle}</b> {L.dropped(a.dropped.within, a.dropped.of, a.dropped.wasWithin, a.dropped.wasOf)}
@@ -309,13 +349,7 @@ function Learned({ d }: { d: LearningData }) {
           </span>
         </div>
       )}</div>
-      <div ref={runningLine} data-run-line tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
-      {run?.state === 'running' ? null
-        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
-        // Learning is on demand (design section 2): Learn now whenever no run runs; the ready line only before the first run.
-        // One key for Try again and Learn now: a run done before the page looks again turns one into the other in place, keeping focus.
-        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
-      {learn.isError && <div className="mt-2"><Alert>{learn.error instanceof ApiError && learn.error.status === 409 ? reason(learn.error) : L.learnError}</Alert></div>}
+      <h3 className="mt-3 text-base font-semibold">How well it matches you</h3>
       <div className="mt-3 flex flex-wrap gap-2.5">
         <div className="min-w-0 flex-[1_1_200px] rounded-lg border px-3 py-2.5">
           <div className="text-xs text-muted-foreground">{L.jobsRated}</div><div className="text-[22px] font-bold">{d.lessons}</div>
@@ -349,19 +383,31 @@ function Learned({ d }: { d: LearningData }) {
           </ul>
         </>
       )}
-      <UseSwitch on={d.use} />
+      <h3 id="rules-title" className="mt-5 text-base font-semibold">Rules that filter jobs out</h3>
       {d.dealbreakers.length === 0 && <p className={`${muted} mt-1.5`}>{d.comments === 0 ? L.nothingYet : L.noRulesYet}</p>}
-      <ul ref={list} tabIndex={-1} aria-labelledby="learned-title" className="my-1.5 grid gap-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <ul aria-labelledby="rules-title">
         {d.dealbreakers.map((r) => <RuleRow key={r.id} r={r} min={d.ruleMin} />)}
+      </ul>
+      <RuleMin value={d.ruleMin} />
+      <h3 id="learned-title" className="mt-5 text-base font-semibold">What it thinks you like</h3>
+      <UseSwitch on={d.use} />
+      <ul ref={list} tabIndex={-1} aria-labelledby="learned-title" className="mb-2 outline-none focus-visible:ring-2 focus-visible:ring-ring">
         {d.prefs.map((p) => <PrefRow key={p.id} p={p} />)}
       </ul>
       <AddPref />
+      <div ref={runningLine} data-run-line tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
+      {run?.state === 'running' ? null
+        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
+        // Learning is on demand (design section 2): Learn now whenever no run runs; the ready line only before the first run.
+        // One key for Try again and Learn now: a run done before the page looks again turns one into the other in place, keeping focus.
+        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
+      {learn.isError && <div className="mt-2"><Alert>{learn.error instanceof ApiError && learn.error.status === 409 ? reason(learn.error) : L.learnError}</Alert></div>}
     </>
   );
 }
 
-/** The Profile's "How the scorer learns from you" body; ProfilePage gives it its box. */
-export function Learning() {
+/** The "What it learned" page under its title. `onInbox`: the start, before there is enough to learn from, sends you to rate some. */
+export function Learning({ onInbox }: { onInbox?: () => void }) {
   const { data: d } = useLearning();
   const root = useRef<HTMLDivElement>(null);
   const last = useRef<Element | null>(null); // what had focus in the section
@@ -378,7 +424,7 @@ export function Learning() {
     const target = d?.run?.state === 'running' ? line
       : emptied ? el.querySelector<HTMLElement>(d?.run?.state === 'failed' ? '[data-learn]' : 'ul[aria-labelledby="learned-title"]')
       : null;
-    (target ?? el.closest('section')?.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
+    (target ?? el.closest('section, [data-mark]')?.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
   }, [d]);
   // A blur whose control is still on the page a moment later was the user's move; one removed by a render is not. A move inside the
   // section has already set `last` to the new control.
@@ -386,14 +432,14 @@ export function Learning() {
     const t = e.target;
     setTimeout(() => { if (t.isConnected && last.current === t) last.current = null; });
   };
-  return <div ref={root} onFocus={(e) => { last.current = e.target; }} onBlur={left}><Content /></div>;
+  return <div ref={root} onFocus={(e) => { last.current = e.target; }} onBlur={left}><Content onInbox={onInbox} /></div>;
 }
 
 /** An API older than this bundle answers without the rule fields: read them as none, and the lessons as the rated jobs. */
 const compatible = (d: LearningData | undefined): LearningData | undefined =>
   d && { ...d, dealbreakers: d.dealbreakers ?? [], lessons: d.lessons ?? d.rated, comments: d.comments ?? 0, ruleMin: d.ruleMin ?? 2 };
 
-function Content() {
+function Content({ onInbox }: { onInbox?: () => void }) {
   const { data: raw, isError, refetch, isFetching, errorUpdatedAt } = useLearning();
   // A reload with no data puts the query back to pending: the error stays shown (with Try again, so it keeps focus) until it answers.
   const d = compatible(raw);
@@ -408,6 +454,9 @@ function Content() {
       </div>
       <div className="mt-3 h-2 max-w-[260px] overflow-hidden rounded bg-muted"><i className="block h-full bg-primary" style={{ width: `${(d.lessons / LEARN_MIN) * 100}%` }} /></div>
       <p className="text-xs text-muted-foreground">{[L.ratingsOf5(d.lessons), d.ratedNames.join(', ')].filter(Boolean).join(' · ')}</p>
+      {onInbox && <Button className={cn('mt-3', CONTROL)} onClick={onInbox}>Go to Inbox</Button>}
+      <h3 className="mt-5 text-base font-semibold">Rules that filter jobs out</h3>
+      <p className="text-sm text-muted-foreground">None yet. Pass on a job with a short reason ("low salary", "no ruby experience"): repeated reasons become rules.</p>
       <Signals s={d.signals} lessons={d.lessons} />
     </>
   );

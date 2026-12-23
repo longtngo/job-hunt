@@ -1,110 +1,181 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import type { Mock } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { toast } from 'sonner';
 import { server } from '../../test/setup';
-import { noLearning, renderWithClient } from '../../test/fixtures';
+import { job, noLearning, renderWithClient } from '../../test/fixtures';
+import { readAfterMove } from '../detail/afterMove';
 import { SettingsPage } from './SettingsPage';
 
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+
 const realMatchMedia = window.matchMedia;
-const realScroll = Element.prototype.scrollIntoView;
-afterEach(() => { window.matchMedia = realMatchMedia; Element.prototype.scrollIntoView = realScroll; });
+afterEach(() => { window.matchMedia = realMatchMedia; });
+const phone = () => { window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }); };
 
 const applyData = (enabled: boolean) => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled, needsYou: 0 });
+const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: { fullName: 'Alex Rivera' }, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
 
-beforeEach(() => server.use(
-  http.get('*/api/apply', () => applyData(true)),
-  http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
-  http.get('*/api/apply/answers', () => HttpResponse.json([])),
-  http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
-  http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-  http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: { state: 'none', at: null, readOkAt: null }, profile: null, task: null, view: 'none' } })),
-));
+beforeEach(() => {
+  localStorage.clear();
+  vi.mocked(toast).mockClear();
+  server.use(
+    http.get('*/api/apply', () => applyData(true)),
+    http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
+    http.get('*/api/apply/answers', () => HttpResponse.json([])),
+    http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
+    http.get('*/api/learning', () => HttpResponse.json(noLearning)),
+    http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: { state: 'none', at: null, readOkAt: null }, profile: null, task: null, view: 'none' } })),
+  );
+});
+
+const PAGES = ['Resume and preferences', 'Scoring', 'What it learned', 'Application answers', 'Accounts', 'Chat and AI tools', 'App', 'Browser extension', 'Labs'];
+const nav = () => screen.getByRole('navigation', { name: 'Settings pages' });
+const rows = () => within(nav()).getAllByRole('button');
+const rowFor = (name: string) => rows().find((b) => b.querySelector('span span')!.textContent === name)!;
+const current = () => rows().filter((b) => b.getAttribute('aria-current') === 'page').map((b) => b.querySelector('span span')!.textContent);
 
 describe('SettingsPage', () => {
-  it('has a vertical tab list Profile, Apply for me, Integrations, AI tools, Chat and Labs; Profile has no LinkedIn card; each tab shows its page', async () => {
+  it('lists the nine pages beside the first one, which is marked current', async () => {
     renderWithClient(<SettingsPage />);
-    const list = screen.getByRole('tablist');
-    expect(list.getAttribute('aria-orientation')).toBe('vertical');
-    await screen.findByRole('tab', { name: 'Apply for me' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Profile', 'Apply for me', 'Integrations', 'AI tools', 'Chat', 'Labs', 'Extension']);
-    expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true');
+    expect(rows().map((b) => b.querySelector('span span')!.textContent)).toEqual(PAGES);
+    expect(current()).toEqual(['Resume and preferences']);
     expect(await screen.findByLabelText('Resume file')).toBeTruthy();
     expect(screen.queryByText('LinkedIn profile')).toBeNull();
-    expect(screen.queryByLabelText('LinkedIn PDF')).toBeNull();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Apply for me' }), { button: 0 });
-    expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
-    expect(screen.queryByLabelText('Resume file')).toBeNull();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Integrations' }), { button: 0 });
-    expect(await screen.findByText('No integrations yet')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Before Submit' })).toBeNull();
   });
 
-  it('while Apply for me is off its tab is gone, Labs is last, and a deep link to apply shows Profile', async () => {
-    server.use(http.get('*/api/apply', () => applyData(false)));
-    renderWithClient(<SettingsPage tab="apply" />);
-    await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Profile', 'Integrations', 'AI tools', 'Chat', 'Labs', 'Extension']));
-    expect(screen.getByRole('tab', { name: 'Profile' }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.queryByRole('heading', { name: 'Before Submit' })).toBeNull();
-  });
-
-  it('the Labs tab shows the switch', async () => {
+  it.each([
+    ['Scoring', () => screen.findByRole('heading', { name: 'What counts most' })],
+    ['What it learned', () => screen.findByText(/Rate or comment on a few jobs/)],
+    ['Accounts', () => screen.findByText('No integrations yet')],
+    ['App', () => screen.findByLabelText('After you decide on a job')],
+    ['Labs', () => screen.findByRole('switch')],
+  ] as const)('%s shows its own page', async (name, shown) => {
     renderWithClient(<SettingsPage />);
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Labs' }), { button: 0 });
-    expect(await screen.findByRole('switch')).toBeTruthy();
+    fireEvent.click(rowFor(name));
+    expect(await shown()).toBeTruthy();
+    expect(current()).toEqual([name]);
+    expect(screen.queryByLabelText('Resume file')).toBeNull();
   });
 
-  it("the App's tab choice opens Apply for me, and a tab press reports it", async () => {
+  it("the App's choice opens its page, and a press reports the other", async () => {
     const onTab = vi.fn();
     renderWithClient(<SettingsPage tab="apply" onTab={onTab} />);
-    await screen.findByRole('tab', { name: 'Apply for me' });
-    expect(screen.getByRole('tab', { name: 'Apply for me' }).getAttribute('aria-selected')).toBe('true');
+    expect(current()).toEqual(['Application answers']);
     expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Profile' }), { button: 0 });
-    expect(onTab).toHaveBeenCalledWith('profile');
+    fireEvent.click(rowFor('Labs'));
+    expect(onTab).toHaveBeenCalledWith('labs');
   });
 
-  it('under 640 px the active tab is scrolled into view on mount and on change; not on a wide screen', () => {
-    const into = vi.fn();
-    Element.prototype.scrollIntoView = into;
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    renderWithClient(<SettingsPage />);
-    expect(into).toHaveBeenLastCalledWith({ inline: 'nearest', block: 'nearest' });
-    expect(into.mock.contexts.at(-1)).toBe(screen.getByRole('tab', { name: 'Profile' }));
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Extension' }), { button: 0 });
-    expect(into.mock.contexts.at(-1)).toBe(screen.getByRole('tab', { name: 'Extension' }));
-    into.mockClear();
-    window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    renderWithClient(<SettingsPage />);
-    expect(into).not.toHaveBeenCalled();
+  it.each([[false, 0, 'Answers you saved earlier. Essays are never saved.'], [true, 1, 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.']])('Application answers with Apply for me enabled=%s: %s details section, and the saved answers always', async (enabled, n, hint) => {
+    server.use(http.get('*/api/apply', () => applyData(enabled)));
+    renderWithClient(<SettingsPage tab="apply" />);
+    expect(await screen.findByText(hint)).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByRole('heading', { name: 'Application details' })).toHaveLength(n));
+    expect(screen.queryAllByRole('heading', { name: 'Before Submit' })).toHaveLength(n);
+    expect(screen.getByRole('heading', { name: 'Saved answers' }).closest('section')?.id).toBe('saved-answers');
+    if (enabled) expect((await screen.findByRole('link', { name: 'Saved answers' })).getAttribute('href')).toBe('#saved-answers');
   });
 
-  describe('the re-scroll once the web font loads', () => {
-    let release: () => void;
-    let into: Mock<() => void>;
-    beforeEach(() => {
-      const ready = new Promise<void>((resolve) => { release = resolve; });
-      Object.defineProperty(document, 'fonts', { value: { ready }, configurable: true });
-      into = vi.fn<() => void>();
-      Element.prototype.scrollIntoView = into;
-      window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    });
-    afterEach(() => { Reflect.deleteProperty(document, 'fonts'); });
-    const settle = () => act(async () => { release(); await Promise.resolve(); await Promise.resolve(); });
-
-    it('runs once, for the tab that is active when the font arrives, not for a tab left behind', async () => {
-      renderWithClient(<SettingsPage />);
-      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Extension' }), { button: 0 });
-      into.mockClear();
-      await settle();
-      expect(into).toHaveBeenCalledTimes(1);
-      expect(into.mock.contexts[0]).toBe(screen.getByRole('tab', { name: 'Extension' }));
-    });
+  it('a phone shows the list first; a page replaces it with its title focused, and Back returns to its row', async () => {
+    phone();
+    renderWithClient(<SettingsPage />);
+    expect(current()).toEqual([]);
+    expect(screen.queryByLabelText('Resume file')).toBeNull();
+    rowFor('Scoring').focus();
+    fireEvent.click(rowFor('Scoring'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Scoring' })));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await waitFor(() => expect(document.activeElement).toBe(rowFor('Scoring')));
+    expect(screen.queryByRole('heading', { name: 'Scoring' })).toBeNull();
   });
 
-  it.each([[true, 'horizontal'], [false, 'vertical']])('under 640 px (%s) the tab list is %s for aria and arrow keys', (narrow, want) => {
-    window.matchMedia = vi.fn().mockReturnValue({ matches: narrow, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  it('what links look for is there: the heading of the learned page, of the filter line and of the never-show list', async () => {
+    const r = renderWithClient(<SettingsPage tab="learned" />);
+    expect(document.querySelector('#learning h2')!.textContent).toBe('What it learned');
+    r.unmount();
+    const s = renderWithClient(<SettingsPage tab="scoring" />);
+    await waitFor(() => expect(document.querySelector('#auto-dismiss h2')!.textContent).toBe('Filter out jobs for me'));
+    s.unmount();
     renderWithClient(<SettingsPage />);
-    expect(screen.getByRole('tablist').getAttribute('aria-orientation')).toBe(want);
-    expect(window.matchMedia).toHaveBeenCalledWith('(max-width: 639px)');
+    await waitFor(() => expect(document.querySelector('#preferences h2')!.textContent).toBe('Never show me'));
+  });
+
+  it('before there is enough to learn from: Go to Inbox', async () => {
+    const onInbox = vi.fn();
+    renderWithClient(<SettingsPage tab="learned" onInbox={onInbox} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Go to Inbox' }));
+    expect(onInbox).toHaveBeenCalled();
+  });
+});
+
+describe('App page', () => {
+  const after = () => screen.getByLabelText('After you decide on a job') as HTMLSelectElement;
+  const undoOf = (label: string) => (vi.mocked(toast).mock.calls.find((c) => c[0] === `Saved: ${label}`)![1] as unknown as { action: { onClick: () => void } }).action.onClick;
+
+  it('After you decide opens the next job by default; a choice acts at once and Undo puts the old one back', () => {
+    renderWithClient(<SettingsPage tab="app" />);
+    expect(after().value).toBe('next');
+    expect([...after().options].map((o) => o.text)).toEqual(['Open the next job', 'Stay on the same job', 'Close the job']);
+    fireEvent.change(after(), { target: { value: 'close' } });
+    expect(readAfterMove()).toBe('close');
+    act(() => undoOf('After you decide on a job')());
+    expect(readAfterMove()).toBe('next');
+    expect(after().value).toBe('next');
+  });
+
+  it.each([['stay'], ['close']])('a stored %s wins', (v) => {
+    localStorage.setItem('jh.afterMove', JSON.stringify(v));
+    renderWithClient(<SettingsPage tab="app" />);
+    expect(after().value).toBe(v);
+  });
+
+  it('has a Theme drop-down and no switch for old jobs or for shortcuts the app does not have', () => {
+    renderWithClient(<SettingsPage tab="app" />);
+    expect([...(screen.getByLabelText('Theme') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Light', 'Dark', 'Same as system']);
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByText(/Show old|shortcut/i)).toBeNull();
+  });
+});
+
+describe('a rule that was switched off', () => {
+  const rule = { id: 7, text: 'No agencies.', kind: 'dealbreaker', origin: 'learned', state: 'off', on: false, support: 2, moveBacks: 0, block: null, conflictWith: null, blockWhy: null, sources: [] };
+  const learned = (r: object) => ({ ...noLearning, rated: 6, lessons: 6, ruleMin: 2, dealbreakers: [r] });
+  const rejected = (jobId: number) => ({ jobId, eventId: 100 + jobId, score: 2, below: 5, refresh: false, at: '2026-12-01T00:00:00Z', rule: { id: 7, text: 'No agencies.', why: null, support: 2, movedBack: 0, min: 2, deleted: false } });
+  const sent: string[] = [];
+  beforeEach(() => {
+    sent.length = 0;
+    server.use(
+      http.get('*/api/learning', () => HttpResponse.json(learned(rule))),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1), job(2), job(3, { archived: true })], rejected: [rejected(1), rejected(2), rejected(3)], noProfile: false })),
+      http.post('*/api/jobs/:id/move-back', async ({ params, request }) => { sent.push(`back ${params.id} ${((await request.json()) as { eventId: number }).eventId}`); return HttpResponse.json({}); }),
+      http.post('*/api/jobs/:id/move-back/undo', ({ params }) => { sent.push(`undo ${params.id}`); return HttpResponse.json({}); }),
+    );
+  });
+
+  it('says how many jobs it filtered are still there and brings them back, with one Undo', async () => {
+    renderWithClient(<SettingsPage tab="learned" />);
+    expect(await screen.findByText(/It filtered 2 jobs still in Filtered/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Bring them back' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 2 jobs back to your Inbox', expect.anything()));
+    expect(sent.sort()).toEqual(['back 1 101', 'back 2 102']);
+    const undo = (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }).action.onClick;
+    act(() => undo());
+    await waitFor(() => expect(sent.filter((s) => s.startsWith('undo')).sort()).toEqual(['undo 1', 'undo 2']));
+  });
+
+  it('a job that could not be brought back is said, and Undo takes back only the others', async () => {
+    server.use(http.post('*/api/jobs/2/move-back', () => HttpResponse.json({ message: 'no' }, { status: 409 })));
+    renderWithClient(<SettingsPage tab="learned" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Bring them back' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 1 job back to your Inbox', expect.anything()));
+    expect(toast.error).toHaveBeenCalledWith("Couldn't bring back 1 job. Try again.");
+  });
+
+  it('a rule that is on offers nothing', async () => {
+    server.use(http.get('*/api/learning', () => HttpResponse.json(learned({ ...rule, state: 'rejecting', on: true }))));
+    renderWithClient(<SettingsPage tab="learned" />);
+    await screen.findByText('No agencies.');
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.queryByRole('button', { name: /^Bring/ })).toBeNull();
   });
 });

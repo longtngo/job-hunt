@@ -1,67 +1,124 @@
 import { useEffect, useRef, useState } from 'react';
-import { copy } from '@jh/shared';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ClaudeAccount } from '@/features/firstrun/FirstRun';
 import { useApplyEnabled } from '@/api/hooks';
+import { useCompact } from '@/lib/use-compact';
+import { cn } from '@/lib/utils';
+import { ApplicationDetails } from './ApplicationDetails';
 import { ApplySettings } from './ApplySettings';
-import { ChatSettings } from './ChatSettings';
-import { LabsSettings } from './LabsSettings';
+import { AppSettings } from './ChatSettings';
 import { ExtensionSettings } from './ExtensionSettings';
-import { ProfilePage } from './ProfilePage';
+import { LabsSettings } from './LabsSettings';
+import { Learning } from './Learning';
+import { ProfilePage, ScoringPage, useProfilePage } from './ProfilePage';
+import { SavedAnswers } from './SavedAnswers';
+import { Section } from './SettingRow';
 
-const NARROW = '(max-width: 639px)';
-// Radix needs the real orientation for aria and arrow keys; CSS alone would leave it vertical on a phone.
-const useNarrow = () => {
-  const [narrow, setNarrow] = useState(() => !!window.matchMedia?.(NARROW).matches);
-  useEffect(() => {
-    const m = window.matchMedia?.(NARROW);
-    if (!m) return;
-    const on = () => setNarrow(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
-  return narrow;
-};
-
+/** `list`: no page chosen. A phone shows the list of pages; wider, the first page. */
 export type SettingsTab = 'list' | 'profile' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
 
-// Under 640 px the tab list is a row above the content; from sm up it is a column on the left. `tab`: the App's choice (See what the
-// scorer learned must land on Profile, Change when it stops on Apply for me); without it the page keeps its own.
-export function SettingsPage({ tab, onTab, addSource, onAddSourceDone }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void }) {
-  const narrow = useNarrow();
-  const applyOn = useApplyEnabled();
-  const list = useRef<HTMLDivElement>(null);
-  const [picked, setPicked] = useState(tab); // the page's own choice when the App gives none
-  // Under 640 px the strip scrolls sideways: keep the active tab in view on mount and when it changes.
-  useEffect(() => {
-    if (!narrow) return;
-    let cancelled = false;
-    const show = () => list.current?.querySelector('[data-state="active"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-    show();
-    // The web font changes the tab widths; scroll again once it is in, unless the tab, the width or the page changed first.
-    document.fonts?.ready.then(() => { if (!cancelled) show(); });
-    return () => { cancelled = true; };
-  }, [narrow, tab, picked]);
+type PageId = Exclude<SettingsTab, 'list'>;
+const PAGES: [PageId, string, string][] = [
+  ['profile', 'Resume and preferences', 'What you want in a job'],
+  ['scoring', 'Scoring', 'Weights and the filter line'],
+  ['learned', 'What it learned', 'Rules from your choices'],
+  ['apply', 'Application answers', 'What forms ask you for'],
+  ['integrations', 'Accounts', 'LinkedIn, Greenhouse, Claude'],
+  ['ai-tools', 'Chat and AI tools', 'What the chat may use'],
+  ['app', 'App', 'Theme, next job, chat'],
+  ['extension', 'Browser extension', 'Send links from any page'],
+  ['labs', 'Labs', 'Features on trial'],
+];
+// These bring their own heading.
+const OWN_TITLE: PageId[] = ['integrations', 'ai-tools', 'extension'];
+
+// The pages kept as they were: their buttons and rows may wrap, so nothing is cut at large text.
+const WRAP = 'grid grid-cols-[minmax(0,1fr)] wrap-anywhere [&_.flex]:flex-wrap [&_.grid]:grid-cols-[minmax(0,1fr)] [&_[data-slot=button]]:h-auto [&_[data-slot=button]]:min-h-9 [&_[data-slot=button]]:max-w-full [&_[data-slot=button]]:shrink [&_[data-slot=button]]:whitespace-normal';
+
+const Answers = () => {
+  const applyOn = useApplyEnabled(); // off: the details are hidden, the data is kept
+  const details = useProfilePage((p) => <ApplicationDetails p={p} />);
   return (
-    <Tabs value={tab === 'apply' && !applyOn ? 'profile' : tab} onValueChange={(v) => { setPicked(v as SettingsTab); onTab?.(v as SettingsTab); }} defaultValue="profile" orientation={narrow ? 'horizontal' : 'vertical'} className="mx-auto w-full max-w-4xl flex-col gap-0 p-4 sm:flex-row sm:gap-6">
-      <TabsList ref={list} className="w-full max-sm:justify-start max-sm:overflow-x-auto group-data-vertical/tabs:flex-row sm:w-40 sm:group-data-vertical/tabs:flex-col">
-        <TabsTrigger value="profile">Profile</TabsTrigger>
-        {applyOn && <TabsTrigger value="apply">Apply for me</TabsTrigger>}
-        <TabsTrigger value="integrations">Integrations</TabsTrigger>
-        <TabsTrigger value="ai-tools">AI tools</TabsTrigger>
-        <TabsTrigger value="chat">Chat</TabsTrigger>
-        <TabsTrigger value="labs">Labs</TabsTrigger>
-        <TabsTrigger value="extension">{copy.extension.tab}</TabsTrigger>
-      </TabsList>
-      <TabsContent value="profile" className="min-w-0"><ClaudeAccount /><ProfilePage /></TabsContent>
-      {applyOn && <TabsContent value="apply" className="min-w-0"><ApplySettings /></TabsContent>}
-      <TabsContent value="integrations" className="min-w-0"><IntegrationsPage /></TabsContent>
-      <TabsContent value="ai-tools" className="min-w-0"><AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} /></TabsContent>
-      <TabsContent value="chat" className="min-w-0"><ChatSettings /></TabsContent>
-      <TabsContent value="labs" className="min-w-0"><LabsSettings /></TabsContent>
-      <TabsContent value="extension" className="min-w-0"><ExtensionSettings /></TabsContent>
-    </Tabs>
+    <>
+      {applyOn && <ApplySettings />}
+      {applyOn && <Section id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them.">{details}</Section>}
+      <Section id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Section>
+    </>
+  );
+};
+
+/** `tab`: the App's choice, which the address names; without it the page keeps its own. */
+export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void }) {
+  const compact = useCompact();
+  const [picked, setPicked] = useState<SettingsTab>(tab ?? 'list');
+  const at = tab ?? picked;
+  const page: PageId = at === 'list' ? 'profile' : at;
+  const open = !compact || at !== 'list';
+  const go = (t: SettingsTab) => { setPicked(t); onTab?.(t); };
+
+  const pane = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const title = PAGES.find(([id]) => id === page)![1];
+  // On a phone the list and a page replace each other: focus goes to the page's title, and back to the row it was opened from.
+  const was = useRef({ open, page });
+  useEffect(() => {
+    const before = was.current;
+    was.current = { open, page };
+    if (before.page !== page) pane.current?.scrollTo?.(0, 0);
+    if (!compact || before.open === open) return;
+    // Focus already in what now shows (the screen turned) stays where it is.
+    if ((open ? pane.current : list.current)?.contains(document.activeElement)) return;
+    (open ? pane.current?.querySelector<HTMLElement>('h2') : list.current?.querySelector<HTMLElement>(`[data-page="${before.page}"]`))?.focus();
+  }, [open, page, compact]);
+  const pick = (t: PageId) => {
+    if (t === at) return;
+    // A phone's page stands on a history entry of its own, so the browser's Back returns to the list. (The App writes its address into it.)
+    if (compact && onTab) {
+      const state = window.history.state as { n?: number } | null;
+      window.history.pushState({ ...state, n: (state?.n ?? 0) + 1, jhSet: true }, '');
+    }
+    go(t);
+  };
+  const back = () => { if ((window.history.state as { jhSet?: boolean } | null)?.jhSet) window.history.back(); else go('list'); };
+
+  return (
+    <div className={cn('flex bg-card', compact ? 'min-h-full flex-col' : 'h-full min-h-0')}>
+      <div ref={list} className={cn(compact ? (open ? 'hidden' : '') : 'w-70 max-w-[40%] shrink-0 overflow-auto border-r')}>
+        <h2 tabIndex={-1} data-focus-home={compact || undefined} className={cn(compact ? 'sr-only' : 'border-b px-4 py-4 text-xl font-semibold outline-none')}>Settings</h2>
+        <nav aria-label="Settings pages">
+          {PAGES.map(([id, name, hint]) => (
+            <button key={id} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
+              className={cn('flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm wrap-anywhere', !compact && id === page ? 'bg-accent' : 'hover:bg-muted')}>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className="block text-muted-foreground">{hint}</span></span>
+              {compact && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+            </button>
+          ))}
+        </nav>
+      </div>
+      {open && (
+        <div ref={pane} className={cn('min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
+          {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
+          {/* Outline buttons are white with a border, as in the prototype. */}
+          <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
+            {/* `learned`: what a job's "See what the scorer learned" looks for. */}
+            <div id={page === 'learned' ? 'learning' : undefined} data-mark className="rounded-lg">
+              {!OWN_TITLE.includes(page) && <h2 tabIndex={-1} data-focus-home={!compact || undefined} className="py-2 text-xl font-semibold outline-none">{title}</h2>}
+              {page === 'learned' && <Learning onInbox={onInbox} />}
+            </div>
+            {page === 'profile' && <ProfilePage />}
+            {page === 'scoring' && <ScoringPage />}
+            {page === 'apply' && <Answers />}
+            {page === 'integrations' && <div className={WRAP}><IntegrationsPage /><ClaudeAccount /></div>}
+            {page === 'ai-tools' && <AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} />}
+            {page === 'app' && <AppSettings />}
+            {page === 'extension' && <div className={WRAP}><ExtensionSettings /></div>}
+            {page === 'labs' && <LabsSettings />}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

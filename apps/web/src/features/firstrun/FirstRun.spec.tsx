@@ -584,7 +584,8 @@ describe('App: desktop-only pieces', () => {
 });
 
 describe('Settings: Claude account', () => {
-  const tab = () => renderWithClient(<SettingsPage />);
+  // The account is on the Accounts page; how to remove the app is on the App page.
+  const tab = (page: 'integrations' | 'app' = 'integrations') => renderWithClient(<SettingsPage tab={page} />);
   beforeEach(() => server.use(http.get('*/api/jobs', () => HttpResponse.json(jobsBody)), http.get('*/api/learning', () => HttpResponse.json(noLearning)), http.get('*/api/apply/answers', () => HttpResponse.json([])), http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } }))));
 
   it('off the shell: no account row and no Remove job-hunt line, and /ai/auth and /browser are never asked', async () => {
@@ -594,8 +595,11 @@ describe('Settings: Claude account', () => {
       http.get('*/api/ai/auth', () => { asked.push('ai/auth'); return new HttpResponse(null, { status: 404 }); }),
       http.get('*/api/browser', () => { asked.push('browser'); return new HttpResponse(null, { status: 404 }); }),
     );
+    tab('app');
+    await screen.findByLabelText('Theme');
+    cleanup();
     tab();
-    await screen.findByLabelText('Resume file');
+    await screen.findByText('No integrations yet');
     await new Promise((r) => setTimeout(r, 150));
     expect(screen.queryByText('Claude account')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Sign out of Claude' })).toBeNull();
@@ -613,13 +617,13 @@ describe('Settings: Claude account', () => {
   it('Open data folder: shown only when the desktop preload exists, and it calls the bridge', async () => {
     const openDataFolder = vi.fn().mockResolvedValue(undefined);
     auth = { loggedIn: true, method: 'claude.ai' };
-    tab();
+    tab('app');
     await screen.findByText('Remove job-hunt');
     expect(screen.queryByRole('button', { name: 'Open data folder' })).toBeNull(); // no window.jobHunt
     cleanup();
     (window as unknown as { jobHunt: unknown }).jobHunt = { openDataFolder };
     try {
-      tab();
+      tab('app');
       fireEvent.click(await screen.findByRole('button', { name: 'Open data folder' }));
       expect(openDataFolder).toHaveBeenCalledTimes(1);
       expect(await screen.findByText('Opening the folder...')).toBeTruthy();
@@ -638,9 +642,13 @@ describe('Settings: Claude account', () => {
     tab();
     expect(await screen.findByText('Signed in')).toBeTruthy();
     expect(screen.getByText('sam.rivera@gmail.com')).toBeTruthy();
-    const remove = screen.getByText(/^To remove it, first sign out of Claude above/).textContent ?? '';
+    cleanup();
+    tab('app');
+    const remove = (await screen.findByText(/^To remove it, first sign out of Claude under Accounts/)).textContent ?? '';
     expect(remove).toMatch(/removes the sign-in from your Keychain.*turn off Start when I log in.*choose Quit job-hunt.*drag job-hunt from Applications to the Trash/); // in this order
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out of Claude' }));
+    cleanup();
+    tab();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out of Claude' }));
     expect(screen.getByText(/Apply for me will pause until you sign in again\. Your jobs and resume stay\./)).toBeTruthy();
     expect(count('ai/auth/logout')).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));

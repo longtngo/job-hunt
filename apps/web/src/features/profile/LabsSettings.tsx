@@ -5,6 +5,7 @@ import { useApply, useSetApplyEnabled } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { undoable } from './SettingRow';
 
 /** What to tell the user about the live run after Stop: nothing when it closed, was stopped or was submitted (the job already shows as Applied); a confirm may have sent; any other state is still closing. */
 const endNotice = (end: string | null, at: string) => {
@@ -48,11 +49,13 @@ export function LabsSettings() {
   const toggle = (enabled: boolean) => {
     if (!enabled && ids.length) return setAsk(true);
     setNotice(null);
-    set.mutate({ enabled }, { onError: reread });
+    set.mutate({ enabled }, { onError: reread, onSuccess: () => offerUndo(enabled) });
   };
+  // Turning it back off while a run has started meanwhile is refused (409), and `reread` then asks.
+  const offerUndo = (enabled: boolean) => undoable(`Apply for me ${enabled ? 'on' : 'off'}`, 'labs-switch', () => set.mutateAsync({ enabled: !enabled }).catch((e: Error) => { reread(e); throw e; }));
   const stop = () => {
     set.mutate({ enabled: false, stopRuns: ids }, {
-      onSuccess: (r) => { setAsk(false); const text = endNotice(r.liveEnd, liveAt); if (open.current) due.current = text; else setNotice(text); },
+      onSuccess: (r) => { offerUndo(false); setAsk(false); const text = endNotice(r.liveEnd, liveAt); if (open.current) due.current = text; else setNotice(text); },
       // Anything but that refusal shows on the card.
       onError: (e) => { if (!reread(e)) setAsk(false); },
     });
@@ -60,17 +63,16 @@ export function LabsSettings() {
 
   return (
     <div className="w-full">
-      <h2 className="text-lg font-semibold">Labs</h2>
-      <p className="mb-3 text-sm text-muted-foreground">Features still being tried out. They are off until you turn them on.</p>
-      <div className="mb-4 grid gap-2 rounded-xl border bg-card p-4">
-        <div className="flex items-center justify-between gap-2">
+      <p className="mb-1 text-sm text-muted-foreground">Features still being tried out. They are off until you turn them on.</p>
+      <div className="grid gap-2 border-b py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id="labs-apply" className="flex items-center gap-2 text-base font-semibold">Apply for me <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-muted-foreground">Beta</span></h3>
           <label className="flex items-center gap-2 text-sm">
             {set.isPending && <span aria-hidden="true" className="inline-block size-[13px] animate-spin rounded-full border-2 border-current border-t-transparent" />}
             {shown ? 'On' : 'Off'}
             <Switch.Root aria-labelledby="labs-apply" checked={shown} disabled={set.isPending} onCheckedChange={toggle}
-              className="inline-flex h-6 w-11 items-center rounded-full bg-input p-0.5 transition-colors data-[state=checked]:bg-primary disabled:opacity-50 max-sm:h-8 max-sm:w-14">
-              <Switch.Thumb className="block size-5 rounded-full bg-background transition-transform data-[state=checked]:translate-x-5 max-sm:size-7 max-sm:data-[state=checked]:translate-x-6" />
+              id="labs-switch" className="inline-flex h-6 w-11 items-center rounded-full border border-muted-foreground bg-card p-px transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary disabled:opacity-50 max-sm:h-8 max-sm:w-14">
+              <Switch.Thumb className="block size-5 rounded-full bg-muted-foreground transition-transform data-[state=checked]:bg-white data-[state=checked]:translate-x-5 max-sm:size-7 max-sm:data-[state=checked]:translate-x-6" />
             </Switch.Root>
           </label>
           <span role="status" className="sr-only">{set.isPending && 'Saving'}</span>

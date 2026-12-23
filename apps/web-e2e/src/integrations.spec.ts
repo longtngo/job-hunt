@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openSettings } from './support';
+import { openSettings, settingsPage } from './support';
 
 // The e2e API's LinkedIn browser is real: Log in, Check now, Read my profile and Log out are never pressed here.
 test('Integrations: add LinkedIn without a login, paste a profile, remove it', async ({ page }) => {
@@ -20,7 +20,7 @@ test('Integrations: add LinkedIn without a login, paste a profile, remove it', a
 
   await page.goto('/');
   await openSettings(page);
-  await page.getByRole('tab', { name: 'Integrations' }).click();
+  await settingsPage(page, 'Accounts').click();
   await expect(page.getByText('No integrations yet')).toBeVisible();
 
   await page.getByRole('button', { name: 'Add integration' }).click();
