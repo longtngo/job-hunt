@@ -520,6 +520,7 @@ describe('App shell', () => {
     expect(box.getAttribute('placeholder')).toBe('Find a job');
     fireEvent.change(box, { target: { value: 'kotlin' } });
     expect(screen.getByRole('heading', { name: 'No jobs match "kotlin"' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'No jobs match "kotlin"' }).matches('[data-focus-home][tabindex="-1"]')).toBe(true);
     expect(screen.getByText('The search looks at company, title, technology, place, pay and link, in all your jobs.')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'To decide' })).toBeNull(); // the page is hidden from the tree
     fireEvent.click(results().getByRole('button', { name: 'Clear search' }));

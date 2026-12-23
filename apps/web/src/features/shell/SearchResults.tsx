@@ -24,7 +24,7 @@ export function SearchResults({ jobs, query, ctx, onOpen, onClear }: SearchResul
   const compact = useCompact();
   if (!jobs.length) return (
     <div className="flex min-h-full flex-col items-center justify-center gap-2 p-8 text-center">
-      <h2 className="text-xl font-semibold [overflow-wrap:anywhere]">No jobs match "{query}"</h2>
+      <h2 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none [overflow-wrap:anywhere]">No jobs match "{query}"</h2>
       <p className="max-w-sm text-sm text-muted-foreground">The search looks at company, title, technology, place, pay and link, in all your jobs.</p>
       <Button variant="outline" className={cn('mt-2', compact ? 'h-11' : 'h-9')} onClick={onClear}>Clear search</Button>
     </div>

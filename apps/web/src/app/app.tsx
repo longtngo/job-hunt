@@ -20,7 +20,7 @@ import { useWakeToasts } from './useWakeToasts';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
-import { afterGone, focusFallback, focusLost, focusRest, focusShown } from '@/lib/return-focus';
+import { afterGone, focusFallback, focusLost, focusRest, focusShown, undoOwnsFocus } from '@/lib/return-focus';
 import { ApplyPanel } from '@/features/applying/ApplyPanel';
 import { SidePanel } from '@/features/side-panel/SidePanel';
 import { sidePanelReducer, useSidePanel, visible, type PanelAction, type PanelState, type PanelTab } from '@/features/side-panel/useSidePanel';
@@ -409,6 +409,8 @@ export function App() {
     let tries = 10, timer: ReturnType<typeof setTimeout>;
     const look = () => {
       if (document.querySelector('[role="menu"], [role="dialog"]')) { if (--tries) timer = setTimeout(look, 100); return; }
+      // A pending Undo places focus itself, on what it brings back.
+      if (undoOwnsFocus()) { timer = setTimeout(look, 100); return; }
       const a = document.activeElement;
       if (!a || a === document.body || a.closest('[inert], [hidden]') || a.checkVisibility?.() === false) focusShown();
     };
@@ -487,7 +489,8 @@ export function App() {
       // On the Board a job it shows stays there: a due one is in Follow up too, and that is not where the person was.
       const on = tab === 'board' && stageOf(job, ctx);
       const found = on ? { tab: 'board' as const, stage: on } : locate(jobs, id, ctx, list);
-      if (found) show(found);
+      // Wide, every column shows at once: which one the job is in is no place of its own, so none is written to the address.
+      if (found) show(!compact && found.tab === 'board' && found.stage !== 'finished' && stage !== 'finished' ? { tab: 'board', stage } : found);
     }
     if (focus && id !== selectedId) focusJob.current = id;
     setShut(false);

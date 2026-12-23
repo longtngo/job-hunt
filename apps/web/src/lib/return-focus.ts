@@ -107,6 +107,10 @@ export function afterGone(gone: () => boolean, act: () => void, moved: () => boo
   requestAnimationFrame(look);
 }
 
+// Undos that have yet to place focus: the app's resting places wait for them.
+let owed = 0;
+export const undoOwnsFocus = () => owed > 0;
+
 /** Call from a toast's Undo, at the press, with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling,
  * unless the user has moved focus since. Moved: a user focus move since the press, or focus on something other than body, what had it when
  * Undo was pressed, what sonner hands it back to, or `also` (where the caller's own code may have put it meanwhile). Waits for sonner's
@@ -114,22 +118,33 @@ export function afterGone(gone: () => boolean, act: () => void, moved: () => boo
 export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: Promise<unknown>, also: () => (Element | null)[] = () => []) {
   const kept = new Set<Element | null>([null, document.body, document.activeElement, beforeToasts]);
   const moved = moves; // the Undo's own press (and its focus) comes before its click
+  const find = () => (typeof sel === 'string' ? (panel() ?? document).querySelector<HTMLElement>(sel) : sel());
+  owed++;
   void undo.then(() => {
     let tries = 40;
     const settle = () => {
       const a = document.activeElement;
-      const el = typeof sel === 'string' ? (panel() ?? document).querySelector<HTMLElement>(sel) : sel();
+      const el = find();
       if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
+      owed--;
       // Its card never showed (another view, or one behind the chat) and the pressed button went with its message: rest, not nothing.
       if (!el && moves === moved && focusLost(null)) return focusRest();
       const handed = !!a && fromToasts.has(a);
       if (!el || moves !== moved || !(kept.has(a) || handed || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
       el.focus({ preventScroll: true });
+      const from = moves;
+      // A list can draw after this (an answer is cached before it is rendered), which takes the card away: follow it for a second.
+      const follow = (on: HTMLElement, left: number) => setTimeout(() => {
+        if (moves !== from || !left) return;
+        const next = !on.isConnected && focusLost(null) ? find() : null;
+        next?.focus({ preventScroll: true });
+        follow(next ?? on, left - 1);
+      }, 50);
+      follow(el, 20);
       // Sonner hands focus back from an effect cleanup that runs once its list unmounts, late on a busy machine: after the card has it.
       // Armed only while that hand-back is still to come (focus was not already on what it hands back to), it undoes it once, within
       // 2 s, and stands down at the user's first focus move.
       if (!beforeToasts || handed) return;
-      const from = moves;
       const undoHandBack = (e: FocusEvent) => {
         if (moves !== from) return stop();
         if (!(e.target instanceof Element && fromToasts.has(e.target)) || e.relatedTarget !== el) return;
@@ -141,7 +156,7 @@ export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: P
       const t = setTimeout(stop, 2000);
     };
     settle();
-  }, () => undefined);
+  }, () => void owed--);
 }
 
 type P = { onOpenAutoFocus?: (e: Event) => void; onCloseAutoFocus?: (e: Event) => void };

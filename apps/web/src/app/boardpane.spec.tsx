@@ -121,6 +121,42 @@ it('finishing the open job by dragging its card follows the setting too', async 
   expect(window.location.search).toBe('?tab=board&job=2');
 });
 
+it('dragging the open job\'s card to another stage keeps it open', async () => {
+  renderApp();
+  await open(1);
+  await shows('Acme');
+  await act(async () => onDragEnd({ active: { id: 1 }, over: { id: 'interviewing' } } as never));
+  await waitFor(() => expect(jobs[0].status).toBe('interviewing'));
+  await later();
+  expect(window.location.search).toBe('?tab=board&job=1');
+});
+
+it('Undo of a decision made in another column writes no stage into the address and adds no history entry', async () => {
+  server.use(http.post('*/api/jobs/:id/status/undo', ({ params }) => {
+    jobs = jobs.map((j) => (j.id === Number(params.id) ? { ...j, status: 'screening' } : j));
+    return HttpResponse.json({});
+  }));
+  renderApp();
+  await open(3);
+  await shows('Cyan');
+  await fromStage('Finish: rejected');
+  await waitFor(() => expect(jobs[2].status).toBe('done'));
+  await later();
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await shows('Cyan');
+  await later();
+  expect(window.location.search).toBe('?tab=board&job=3');
+});
+
+it('arriving at a job\'s address brings its card into view', async () => {
+  const seen = vi.spyOn(Element.prototype, 'scrollIntoView');
+  window.history.replaceState(null, '', '/?tab=board&job=3');
+  renderApp();
+  await shows('Cyan');
+  await waitFor(() => expect(seen.mock.contexts).toContain(card(3)));
+  seen.mockRestore();
+});
+
 it('Finished shows its first job beside the list, with the place in it', async () => {
   window.history.replaceState(null, '', '/?tab=board&stage=finished');
   renderApp();

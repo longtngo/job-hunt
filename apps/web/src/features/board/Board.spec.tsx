@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import type { DragEndEvent } from '@dnd-kit/core';
+import type { Announcements, DragEndEvent } from '@dnd-kit/core';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
 import { toast } from 'sonner';
@@ -13,10 +13,11 @@ import { Board } from './Board';
 
 let onDragEnd: (e: DragEndEvent) => void;
 let onDragStart: (e: { active: { id: number } }) => void;
+let announce: Announcements;
 const droppables = new Map<string, boolean | undefined>();
 vi.mock('@dnd-kit/core', async (orig) => {
   const m = await orig<typeof import('@dnd-kit/core')>();
-  return { ...m, useDroppable: (a: Parameters<typeof m.useDroppable>[0]) => { droppables.set(String(a.id), a.disabled); return m.useDroppable(a); }, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; onDragStart = p.onDragStart as never; return <m.DndContext {...p} />; } };
+  return { ...m, useDroppable: (a: Parameters<typeof m.useDroppable>[0]) => { droppables.set(String(a.id), a.disabled); return m.useDroppable(a); }, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; onDragStart = p.onDragStart as never; announce = p.accessibility!.announcements!; return <m.DndContext {...p} />; } };
 });
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
@@ -927,6 +928,21 @@ describe('Board', () => {
       fireEvent.click(stages()[2]);
       expect(screen.getByRole('heading', { name: 'Nothing in Interviewing' })).toBeTruthy();
     });
+
+    it('moving an overdue follow-up with the row\'s bell leaves focus on the row', async () => {
+      server.use(http.patch('*/api/jobs/:id', async ({ request }) => {
+        const body = (await request.json()) as { followUpOn: string };
+        store = store.map((j) => (j.id === 1 ? { ...j, followUpOn: body.followUpOn } : j));
+        return HttpResponse.json({});
+      }));
+      await view(jobs());
+      const bell = screen.getByRole('button', { name: 'Follow up with Co1' });
+      bell.focus();
+      fireEvent.keyDown(bell, { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Follow up with Co1' })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('article')));
+    });
   });
 
   it('Finished is its own list, newest first, each with how it ended and the date, and a way back', async () => {
@@ -939,6 +955,60 @@ describe('Board', () => {
     expect(screen.getAllByRole('article').map((a) => a.querySelector('[data-line]')!.textContent)).toEqual(['No reply Dec 20', 'Accepted Dec 9', 'Rejected Dec 2', 'Same job as another Dec 1', 'Filtered Dec 1']);
     fireEvent.click(screen.getByRole('button', { name: 'Back to applications' }));
     expect(screen.getByRole('region', { name: 'Applied' })).toBeTruthy();
+  });
+
+  describe('Try again after a refused drop', () => {
+    const refuseOnce = () => {
+      let refused = false;
+      server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => {
+        if (!refused) { refused = true; return HttpResponse.json({ message: 'nope' }, { status: 500 }); }
+        const body = (await request.json()) as Record<string, unknown>;
+        store = store.map((j) => (String(j.id) === params.id ? { ...j, status: body.status as never } : j));
+        return HttpResponse.json({ eventId: 7 });
+      }));
+    };
+    const tryAgain = async () => {
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      const action = (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action;
+      // The pressed button has focus, and goes with its message a moment later.
+      const toaster = document.body.appendChild(Object.assign(document.createElement('ol'), { innerHTML: '<li><button>Try again</button></li>' }));
+      toaster.setAttribute('data-sonner-toaster', '');
+      act(() => toaster.querySelector('button')!.focus());
+      await act(async () => action.onClick());
+      await act(() => new Promise((r) => setTimeout(r, 200)));
+      toaster.remove();
+    };
+    const card = (name: string, co: string) => within(col(name)).getByText(co).closest('article');
+
+    it.each([['mouse', drop], ['keyboard', keyDrop]] as const)('a %s move to a stage leaves focus on the card in its new column', async (_, how) => {
+      await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
+      refuseOnce();
+      await how(1, 'screening');
+      await tryAgain();
+      await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co1')));
+    });
+    it.each([['mouse', drop], ['keyboard', keyDrop]] as const)('a %s drop to Finished leaves focus on the card beside the one that left', async (_, how) => {
+      await view([job(1, { status: 'applied', score: 9 }), job(2, { status: 'applied', score: 8 })]);
+      refuseOnce();
+      await how(1, 'done');
+      fireEvent.click(await screen.findByRole('button', { name: 'Rejected' }));
+      await tryAgain();
+      await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
+    });
+  });
+
+  describe('the card goes while it is in the air', () => {
+    it('says it moved elsewhere, sends nothing, and focuses the next card', async () => {
+      await view([job(1, { status: 'applied', company: 'Acme', score: 9 }), job(2, { status: 'applied', score: 8 })]);
+      act(() => onDragStart({ active: { id: 1 } }));
+      store = store.map((j) => (j.id === 1 ? { ...j, status: 'done' as const } : j));
+      await act(async () => { await qcRef.refetchQueries({ queryKey: ['jobs'] }); });
+      await waitFor(() => expect(within(col('Applied')).queryByText('Acme')).toBeNull());
+      expect(announce.onDragEnd!({ active: { id: 1 }, over: { id: 'screening' } } as never)).toBe('Acme moved elsewhere, so it was not dropped.');
+      await drop(1, 'screening');
+      expect(patches).toEqual([]);
+      await waitFor(() => expect(document.activeElement).toBe(within(col('Applied')).getByText('Co2').closest('article')));
+    });
   });
 
   it('a card says the one thing to know: overdue, the interview, the follow-up day, else its age', async () => {
@@ -999,12 +1069,12 @@ describe('Board', () => {
   it('a pointer press that moves under 5 px does not lift the card; 10 px does', async () => {
     await view([job(4, { status: 'applied' })]);
     const card = screen.getByText('Co4').closest('article')!;
-    fireEvent.pointerDown(card, { isPrimary: true, button: 0, clientX: 0, clientY: 0 });
-    fireEvent.pointerMove(document, { isPrimary: true, clientX: 3, clientY: 0 });
+    fireEvent.mouseDown(card, { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.mouseMove(document, { clientX: 3, clientY: 0 });
     expect(document.body.textContent).not.toMatch(LIFTED);
-    fireEvent.pointerMove(document, { isPrimary: true, clientX: 10, clientY: 0 });
+    fireEvent.mouseMove(document, { clientX: 10, clientY: 0 });
     await waitFor(() => expect(document.body.textContent).toMatch(LIFTED));
-    fireEvent.pointerUp(document);
+    fireEvent.mouseUp(document);
     // dnd-kit swallows clicks (document capture listener) for 50 ms after a drag ends; wait it out so the next test's clicks are not eaten.
     await act(() => new Promise((r) => setTimeout(r, 60)));
   });
@@ -1170,8 +1240,8 @@ describe('Board', () => {
     });
     it('pointer-down then a move on it starts no drag', async () => {
       await view([job(1, { status: 'applied' })]);
-      fireEvent.pointerDown(screen.getByRole('button', { name: 'Side chat about Co1' }), { pointerId: 1, isPrimary: true, button: 0, clientX: 0, clientY: 0 });
-      fireEvent.pointerMove(document, { pointerId: 1, isPrimary: true, clientX: 40, clientY: 40 });
+      fireEvent.mouseDown(screen.getByRole('button', { name: 'Side chat about Co1' }), { button: 0, clientX: 0, clientY: 0 });
+      fireEvent.mouseMove(document, { clientX: 40, clientY: 40 });
       await settle();
       expect(lifted()).toBe(false);
     });

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, detail, jobBox, job, noOverflow } from './support';
+import { contrast, detail, frames, jobBox, job, noOverflow } from './support';
 
 // The API is answered here (see mark-viewed.spec.ts), so the layout is measured on known jobs.
 async function serve(page: Page, jobs: object[], apply: object = {}) {
@@ -106,6 +106,95 @@ test.describe('Board on a phone, by finger', () => {
     await button(/^Offered 0$/).tap();
     await expect(page.getByRole('heading', { name: 'Nothing in Offered' })).toBeVisible();
     expect(await noOverflow(page)).toBe(true);
+  });
+});
+
+test('Board: a card dropped on a folded column moves there', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const jobs = [job(1, 'Acme', { status: 'applied' })];
+  const sent: string[] = [];
+  await serve(page, jobs);
+  await page.route('**/api/jobs/1/status', (route) => {
+    sent.push(route.request().postDataJSON().status);
+    jobs[0].status = sent[0];
+    return route.fulfill({ json: { eventId: 1 } });
+  });
+  await page.goto('/?tab=board');
+  const screening = page.getByRole('region', { name: 'Screening' });
+  await screening.getByRole('button', { name: /^Screening/ }).click();
+  await expect(screening).toHaveAttribute('data-collapsed', 'true');
+  const [a, b] = [await box(page.locator('article[data-job-id="1"]')), await box(screening)];
+  await page.mouse.move(a.x + 40, a.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 60, a.y + 40, { steps: 5 });
+  await page.mouse.move(b.x + b.width / 2, b.y + 60, { steps: 15 });
+  await page.mouse.up();
+  await expect.poll(() => sent).toEqual(['screening']);
+  await expect(page.getByRole('button', { name: /^Open Screening, 1 job/ })).toBeVisible();
+});
+
+test('Board: the open card\'s grey text reads at 4.5 or more', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const acme = job(1, 'Acme', { status: 'applied' });
+  await serve(page, [acme]);
+  await page.route('**/api/jobs/1', (route) => route.fulfill({ json: detail(acme) }));
+  await page.goto('/?tab=board&job=1');
+  const card = page.locator('article[data-job-id="1"]');
+  await expect(card).toHaveAttribute('aria-current', 'true');
+  expect(await contrast(card.getByText('Berlin'))).toBeGreaterThanOrEqual(4.5);
+});
+
+test.describe('Board on a phone, the follow-up bell by finger', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('moving an overdue follow-up leaves focus on its row, not on nothing', async ({ page }) => {
+    const acme = job(1, 'Acme', { status: 'applied', followUpOn: '2026-01-01' });
+    await serve(page, [acme]);
+    await page.route('**/api/jobs/1', (route) => {
+      Object.assign(acme, route.request().postDataJSON());
+      return route.fulfill({ json: detail(acme) });
+    });
+    await page.goto('/?tab=board');
+    await page.getByRole('button', { name: /^Follow up with Acme/ }).tap();
+    await page.getByRole('menuitem', { name: /^In 1 week/ }).tap();
+    await expect(page.getByRole('button', { name: /^Follow up with Acme/ })).toHaveCount(0);
+    await expect(page.locator('article[data-job-id="1"]')).toBeFocused();
+  });
+});
+
+test.describe('Board on a tablet, by finger', () => {
+  test.use({ hasTouch: true, viewport: { width: 1024, height: 768 } });
+
+  test('a swipe on the cards scrolls the column; press and hold, then move, drags', async ({ page }) => {
+    const jobs = Array.from({ length: 25 }, (_, i) => job(i + 1, `Co${i + 1}`, { status: 'applied', score: 9 - i / 10 }));
+    const sent: string[] = [];
+    await serve(page, jobs);
+    await page.route('**/api/jobs/*/status', (route) => { sent.push(route.request().postDataJSON().status); return route.fulfill({ json: { eventId: 1 } }); });
+    await page.goto('/?tab=board');
+    const list = page.getByRole('region', { name: 'Applied' }).getByRole('list');
+    const first = page.locator('article[data-job-id="1"]');
+    await expect(first).toBeVisible();
+    const cdp = await page.context().newCDPSession(page);
+    const finger = async (from: { x: number; y: number }, to: { x: number; y: number }, hold: number) => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+      if (hold) await page.waitForTimeout(hold);
+      for (let i = 1; i <= 12; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + ((to.x - from.x) * i) / 12, y: from.y + ((to.y - from.y) * i) / 12 }] });
+        await frames(page);
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const l = await box(list);
+    await finger({ x: l.x + 60, y: l.y + l.height - 60 }, { x: l.x + 60, y: l.y + 40 }, 0);
+    await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBeGreaterThan(100);
+    expect(sent).toEqual([]);
+
+    await list.evaluate((e) => e.scrollTo(0, 0));
+    await page.waitForTimeout(500); // the swipe's own momentum
+    await list.evaluate((e) => e.scrollTo(0, 0));
+    const [a, b] = [await box(first), await box(page.getByRole('region', { name: 'Screening' }))];
+    await finger({ x: a.x + 40, y: a.y + 20 }, { x: b.x + b.width / 2, y: b.y + 60 }, 400);
+    await expect.poll(() => sent).toEqual(['screening']);
   });
 });
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDroppable, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
+import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, useDroppable, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { AlarmClockIcon, ChevronLeftIcon } from 'lucide-react';
 import { canMove, localDay, Status, statusLabel, type Ended, type JobSummary } from '@jh/shared';
 import { useSetStatus, useUndoMove } from '@/api/hooks';
@@ -89,15 +89,20 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
   const [noting, setNoting] = useState<NoteRequest | null>(null);
   const note = useRef<string | undefined>(undefined);
   const [follow, setFollow] = useState<{ id: number; focus: 'date' | 'reason' } | null>(null);
-  // 5 px before a pointer drag starts, so a click still opens the card; only Space lifts by keyboard (Enter opens).
+  // 5 px before a mouse drag starts, so a click still opens the card; a finger presses and holds, so that a swipe scrolls the column;
+  // only Space lifts by keyboard (Enter opens).
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }),
     useSensor(KeyboardSensor, { keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space'] }, coordinateGetter: toTarget }),
   );
   const board = useRef<HTMLDivElement>(null);
   const card = (id: number) => board.current?.querySelector<HTMLElement>(`article[data-job-id="${id}"]`) ?? null;
   const cardNow = useRef(card);
   cardNow.current = card;
+  // The open job's card in sight, on arrival too: its column can lie behind the job.
+  const openHere = jobs.some((j) => j.id === selectedId);
+  useEffect(() => { if (openHere) cardNow.current(selectedId!)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [selectedId, openHere]);
 
   // A keyboard drop keeps focus on the card, re-rendered in its new column once the move shows (or on the strip of a folded one).
   const dropped = useRef<{ id: number; to: Status; nth: number } | null>(null);
@@ -118,9 +123,21 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
     if (moved) { dropped.current = null; moved.focus(); }
   });
 
-  const onDragStart = ({ active }: DragStartEvent) => setHeld(jobs.find((x) => x.id === active.id) ?? null);
+  // The other cards of the held card's column, the next first: where focus goes if the card goes while it is in the air.
+  const beside = useRef<number[]>([]);
+  const onDragStart = ({ active }: DragStartEvent) => {
+    const j = jobs.find((x) => x.id === active.id) ?? null;
+    const ids = j && isBoardStage(j.status) ? lists[j.status].map((x) => x.id) : [];
+    const at = ids.indexOf(Number(active.id));
+    beside.current = [...ids.slice(at + 1), ...ids.slice(0, at).reverse()];
+    setHeld(j);
+  };
+  // Moved by something else (a refetch) while in the air: the drop is not for the job as it is now.
+  const movedAway = held && jobs.find((x) => x.id === held.id)?.status !== held.status;
+  const restNear = () => afterGone(() => true, () => (beside.current.map((id) => cardNow.current(id)).find(Boolean) ?? board.current?.querySelector<HTMLElement>('[data-focus-home]'))?.focus({ preventScroll: true }), () => false);
   const onDragEnd = ({ active, over, activatorEvent }: DragEndEvent) => {
     setHeld(null);
+    if (movedAway) return restNear();
     const to = Status.safeParse(over?.id);
     const j = jobs.find((x) => x.id === active.id);
     if (!to.success || !j || !canMove(j.status, to.data)) return;
@@ -134,7 +151,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
 
   // `from`: the status the user saw the card in, so the server refuses (409) a drag of a card that has moved since.
   // `choice`: the menu key a snooze came from (none from Specify), so its Try again can pick a fresh time.
-  const send = (j: JobSummary, to: Status, extra: Move, keyboard: boolean, opts: { choice?: SnoozeKey; ended?: Ended } = {}) => {
+  const send = (j: JobSummary, to: Status, extra: Move, keyboard: boolean, opts: { choice?: SnoozeKey; ended?: Ended; retried?: boolean } = {}) => {
     const { choice, ended } = opts;
     const until = extra.snoozeUntil ? new Date(extra.snoozeUntil) : null;
     const isSnooze = to === 'snoozed';
@@ -148,7 +165,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
     // past, or refused again), and a click, not a keyboard drop, brings it. With the Board gone (another page), it sends at once: a menu
     // choice from now, a typed time as typed.
     const retry = () => {
-      if (!isSnooze) return send(j, to, extra, false, opts);
+      if (!isSnooze) return send(j, to, extra, false, { ...opts, retried: true });
       if (mounted.current) return askSnooze(j, false, choice ? undefined : until!);
       send(j, to, snoozeBody(choice ? untilFor(choice, new Date()) : until), false, opts);
     };
@@ -176,6 +193,11 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
       },
       (e: Error) => moveFailedToast(j, e, retry, isSnooze ? 'snooze' : 'move'),
     );
+    // Try again was pressed in a message that goes: focus to the card wherever it ends up (a folded column's strip), else beside it.
+    if (opts.retried) {
+      focusAfterUndo(() => cardNow.current(j.id) ?? board.current?.querySelector<HTMLElement>(`section[data-status="${to}"][data-collapsed] button`)
+        ?? (near === undefined ? null : cardNow.current(near)) ?? board.current?.querySelector<HTMLElement>('[data-focus-home]') ?? null, run.then(() => undefined, () => undefined));
+    }
     if (leaving) {
       // The card goes: focus left on nothing goes to the card beside it, else the heading.
       afterGone(() => !cardNow.current(j.id), () => { const beside = near === undefined ? null : cardNow.current(near); if (beside) beside.focus(); else board.current?.querySelector<HTMLElement>('[data-focus-home]')?.focus({ preventScroll: true }); }, () => false);
@@ -269,13 +291,13 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
     const shared = { onOpen, onChat, today, noProfile };
     body = (
       <DndContext
-        sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setHeld(null)}
+        sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => { setHeld(null); if (movedAway) restNear(); }}
         accessibility={{
           screenReaderInstructions: { draggable: INSTRUCTIONS },
           announcements: {
             onDragStart: ({ active }) => `Picked up ${nameOf(active.id)}.`,
             onDragOver: ({ active, over }) => (over ? `${nameOf(active.id)} is over ${targetName(over.id)}.` : `${nameOf(active.id)} is over no column.`),
-            onDragEnd: ({ active, over }) => (over ? `Dropped ${nameOf(active.id)} on ${targetName(over.id)}.` : `Dropped ${nameOf(active.id)}. It did not move.`),
+            onDragEnd: ({ active, over }) => (movedAway ? `${jobInSentence(held)} moved elsewhere, so it was not dropped.` : over ? `Dropped ${nameOf(active.id)} on ${targetName(over.id)}.` : `Dropped ${nameOf(active.id)}. It did not move.`),
             onDragCancel: ({ active }) => `Cancelled. ${nameOf(active.id)} did not move.`,
           },
         }}

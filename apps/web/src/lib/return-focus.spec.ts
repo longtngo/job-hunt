@@ -1,5 +1,5 @@
 import { fireEvent, renderHook } from '@testing-library/react';
-import { focusAfterUndo, useReturnFocus } from './return-focus';
+import { focusAfterUndo, undoOwnsFocus, useReturnFocus } from './return-focus';
 
 // The page around a toast's Undo: Filter (what had focus before the toast), a toast with its Undo, the restored card in the tab panel.
 let filter: HTMLInputElement, toaster: HTMLElement, undo: HTMLButtonElement, card: HTMLElement, other: HTMLButtonElement;
@@ -34,6 +34,30 @@ it('a card that never shows leaves focus on the page\'s resting place, not on no
   (document.activeElement as HTMLElement).blur();
   await wait(2300); // the card is waited for first
   expect(document.activeElement).toBe(home);
+});
+
+it('a card drawn again after it was focused (the list redraws late) is focused where it ends up', async () => {
+  focusAfterUndo(SEL, Promise.resolve());
+  toaster.remove();
+  (document.activeElement as HTMLElement).blur();
+  await wait(10);
+  const panel = card.parentElement!;
+  card.remove();
+  const redrawn = panel.appendChild(Object.assign(document.createElement('article'), { tabIndex: 0 }));
+  redrawn.dataset.jobId = '1';
+  await wait(150);
+  expect(document.activeElement).toBe(redrawn);
+});
+
+it('a pending undo owns focus until it has placed it', async () => {
+  let land = () => undefined as void;
+  expect(undoOwnsFocus()).toBe(false);
+  focusAfterUndo(SEL, new Promise<void>((r) => { land = r; }));
+  expect(undoOwnsFocus()).toBe(true);
+  toaster.remove();
+  land();
+  await wait(100);
+  expect(undoOwnsFocus()).toBe(false);
 });
 
 it('a late hand-back from the card to Filter is undone, once', async () => {

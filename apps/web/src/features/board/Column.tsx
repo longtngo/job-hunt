@@ -20,7 +20,7 @@ function DraggableCard({ job, ...p }: CardProps & { job: JobSummary }) {
       ref={setNodeRef}
       {...guarded}
       // The moving copy is the Board's drag overlay (above every column); the card left behind is dimmed.
-      className={cn('min-w-0 touch-none', isDragging && 'opacity-40')}
+      className={cn('min-w-0 touch-manipulation pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', isDragging && 'opacity-40')}
     >
       <JobCard job={job} draggable describedBy={attributes['aria-describedby']} {...p} />
     </li>

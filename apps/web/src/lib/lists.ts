@@ -18,7 +18,8 @@ export const inFollowUp = (j: JobSummary, today: string) => upNext([j], today).l
 
 /** The one place a job is in. */
 export function placeOf(j: JobSummary, { today, rejected, duplicates = [] }: PlaceContext): JobPlace {
-  if (awayApplying(j)) return 'applying';
+  // What the user said last, Finished or Snoozed, wins over a run left open: the job must be where they put it.
+  if (awayApplying(j) && j.status !== 'done' && j.status !== 'snoozed') return 'applying';
   if (!isSystemStatus(j.status) && inFollowUp(j, today)) return 'follow';
   // ponytail: a scan per job; index the ids if the rejected list ever grows into the thousands.
   const mine = (e: { jobId: number }) => e.jobId === j.id;

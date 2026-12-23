@@ -1,6 +1,6 @@
 import { STATUSES, type JobSummary } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
-import { inFollowUp, PLACE_NAMES, PLACES, placeOf, type JobPlace } from './lists';
+import { inFollowUp, PLACE_NAMES, PLACES, placeOf, type JobPlace, boardLists } from './lists';
 
 const TODAY = '2026-12-22';
 const job = (o: Partial<JobSummary> = {}) => ({ id: 1, status: 'ingested', archived: false, followUpOn: null, stopped: false, ...o }) as JobSummary;
@@ -44,6 +44,12 @@ describe('placeOf', () => {
   });
   it.each([['starting', 'applying'], ['running', 'applying'], ['waiting', 'applying'], ['review', 'applying'], ['submitting', 'applying'], ['queued', 'applying'], ['confirm', 'applying'], ['stopped', 'decide']] as const)('a %s apply run puts the job in %s', (state, place) => {
     expect(at({ applying: { runId: 1, state }, followUpOn: TODAY })).toBe(place);
+  });
+  it('Finished and Snoozed win over an open apply run, as a stage does on the Board', () => {
+    const run = { runId: 1, state: 'confirm' as const };
+    expect(at({ status: 'done', applying: run })).toBe('finished');
+    expect(at({ status: 'snoozed', applying: run })).toBe('snoozed');
+    expect(boardLists([job({ status: 'done', applying: run })], { today: TODAY, rejected: [] }).finished).toHaveLength(1);
   });
   it('only a failed read is a link that could not be read: failed research or scoring is one to decide', () => {
     for (const run of ['research', 'score', 'screen', 'match'] as const) expect(at({ status: 'initialized', error: { run, kind: 'unknown', message: 'x' } })).toBe('decide');

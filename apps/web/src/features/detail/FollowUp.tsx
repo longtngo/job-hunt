@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { usePatchJob } from '@/api/hooks';
 import { dayLabel } from '@/lib/follow-up';
 import { jobAndTitle, jobInSentence } from '@/lib/format';
-import { focusAfterUndo } from '@/lib/return-focus';
+import { afterGone, focusAfterUndo } from '@/lib/return-focus';
 import type { Item } from './ActionMenu';
 import { jobControl, jobPanel } from './job-control';
 
@@ -71,9 +71,14 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
     focusAfterUndo(() => (fromRow ? null : jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]')) ?? document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`), back, jobPanel);
   };
   /** Rejects when the save was refused, so the date box sends the same day again. */
-  const save = (followUpOn: string | null) => patch.mutateAsync({ id: d.id, followUpOn }).then(() => {
+  const save = (followUpOn: string | null) => {
+    const row = fromRow ? document.querySelector(`article[data-job-id="${d.id}"] [data-act="bell"]`)?.closest('article') : null;
+    return patch.mutateAsync({ id: d.id, followUpOn }).then(() => {
+    // A row that stays but is no longer due loses its bell, and with it focus: to the row.
+    if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
     toast(followUpOn ? `Follow up with ${jobInSentence(d)} on ${dayLabel(followUpOn)}.` : `No follow-up for ${jobAndTitle(d)}.`, { id: `follow-${d.id}`, duration: 6000, action: { label: 'Undo', onClick: undo } });
-  });
+    });
+  };
   const pick = (on: string | null) => { save(on).catch(() => undefined); };
   return { save, pick, inDays: (n: number) => pick(addDays(localDay(), n)), pending: patch.isPending };
 }
