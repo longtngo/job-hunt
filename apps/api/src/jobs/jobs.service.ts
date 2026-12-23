@@ -15,7 +15,7 @@ import type { DbHandle } from '../db/db';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
-import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned } from '../learning/state';
+import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs, newestRun as newestLearnRun } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -1111,7 +1111,7 @@ export class JobsService implements OnModuleInit {
       left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
-          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, ending: opts.ending ?? null, at, followUpSet,
+          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note?.trim() || null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
           undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
@@ -1135,19 +1135,19 @@ export class JobsService implements OnModuleInit {
     return { eventId };
   }
 
-  /** Another outcome, or another ending, for a job already Done; true when its note starts to teach the scorer by it. `ending` undefined
-   * keeps the stored one under the same outcome; a new outcome drops it. */
+  /** Another outcome, or another ending, for a job already Done; true when what the learner counts changed. `ending` undefined keeps the
+   * stored one under the same outcome; a new outcome drops it. */
   private editOutcome(j: JobRow, outcome: Outcome, ending: Ending | null | undefined): boolean {
     const e = this.newestEvent(j.id);
     const was = e?.ending ?? null;
     const now = ending !== undefined ? ending : j.outcome === outcome ? was : null;
-    if (j.outcome !== outcome) this.db.update(jobs).set({ outcome }).where(eq(jobs.id, j.id)).run();
-    if (!e) return false;
-    if (now !== was) this.db.update(statusEvents).set({ ending: now }).where(eq(statusEvents.id, e.id)).run();
-    const teaches = (o: string | null, how: Ending | null) => o === 'Abandoned' && how !== 'noReply';
-    if (!e.note?.trim() || teaches(j.outcome, was) || !teaches(outcome, now)) return false;
-    this.markComment(j.id, e.id);
-    return true;
+    const write = () => {
+      if (j.outcome !== outcome) this.db.update(jobs).set({ outcome }).where(eq(jobs.id, j.id)).run();
+      if (e && now !== was) this.db.update(statusEvents).set({ ending: now }).where(eq(statusEvents.id, e.id)).run();
+    };
+    if (e) return this.relearn(j.id, e.id, write);
+    write();
+    return false;
   }
 
   /** The note of the user's newest move to Done, added, changed or (blank) removed; its Undo is the same call with the old note. */
@@ -1158,16 +1158,31 @@ export class JobsService implements OnModuleInit {
       if (!last || last.id !== eventId || !isUsersDone(last)) throw new ConflictException('This job has moved since you opened it.');
       const text = note.trim() || null;
       if (text === last.note) return false;
-      this.db.update(statusEvents).set({ note: text }).where(eq(statusEvents.id, eventId)).run();
-      this.markComment(jobId, eventId);
-      return true;
+      return this.relearn(jobId, eventId, () => this.db.update(statusEvents).set({ note: text }).where(eq(statusEvents.id, eventId)).run());
     });
     if (changed) this.lessonsChanged();
   }
 
-  /** What tells the learner a note is new though its event is old (commentJobs, newLessons); an Undo of the move deletes it with the event. */
-  private markComment(jobId: number, eventId: number): void {
-    this.db.insert(ratingEvents).values({ jobId, kind: 'comment', by: 'user', statusEventId: eventId, at: new Date(this.now()) }).run();
+  /** Runs `write` and tells the learner when the note it counts changed though the event is old: a 'comment' rating row, holding the note
+   * counted before (commentJobs takes its time and id, newLessons the id). Back at what the newest learn run read, the rows since that run
+   * go, so a round trip nets 0 and the note keeps its old time. An Undo of the move deletes the rows with the event. */
+  private relearn(jobId: number, eventId: number, write: () => void): boolean {
+    // ponytail: reads every comment job twice per edit; fine for one user. Upgrade path: a job id filter on commentJobs.
+    const counted = () => commentJobs(this.handle).find((c) => c.jobId === jobId)?.note ?? null;
+    const before = counted();
+    write();
+    // Written before `after` is read: the row is also what marks an old move with no undo record as the user's.
+    const { id } = this.db.insert(ratingEvents).values({ jobId, kind: 'comment', by: 'user', note: before, statusEventId: eventId, at: new Date(this.now()) })
+      .returning({ id: ratingEvents.id }).get();
+    const after = counted();
+    if (after === before) {
+      this.db.delete(ratingEvents).where(eq(ratingEvents.id, id)).run();
+      return false;
+    }
+    const since = and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'comment'), eq(ratingEvents.statusEventId, eventId), gt(ratingEvents.id, newestLearnRun(this.handle)?.maxEventId ?? 0));
+    const read = this.db.select({ note: ratingEvents.note }).from(ratingEvents).where(since).orderBy(asc(ratingEvents.id)).limit(1).get();
+    if (read && read.note === after) this.db.delete(ratingEvents).where(since).run();
+    return true;
   }
 
   /** Ids of the snoozed, unarchived jobs whose wake time has come; a null wake time counts as due (a row from before the column) unless the job is snoozed with no wake date. A wake time wins over the flag. */
@@ -1844,6 +1859,7 @@ export class JobsService implements OnModuleInit {
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       ...(j.status === 'done' && endedOf(j.outcome as Outcome | null, newest)),
+      ...(j.status === 'done' && !(newest && isUsersDone(newest)) && { appMoved: true as const }),
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
       techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,

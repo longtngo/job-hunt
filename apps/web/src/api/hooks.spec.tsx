@@ -916,6 +916,26 @@ describe('how a job ended: the calls', () => {
     await waitFor(() => expect(hook.result.current.jobs.data?.jobs.map((x) => x.ended)).toEqual(['withdrew', 'passed', 'noReply', 'passed', undefined]));
   });
 
+  it('a job the app moved, edited to Rejected and back, has no `ended` while the move is out, as the server says', async () => {
+    const rows = [
+      { id: 1, status: 'done', outcome: 'Rejected', ended: 'rejected', appMoved: true }, { id: 2, status: 'done', outcome: 'Rejected', ended: 'rejected', appMoved: true },
+      { id: 3, status: 'done', outcome: 'Abandoned', appMoved: true },
+    ];
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: rows, noProfile: false, rejected: [], line: 5 })), http.patch('*/api/jobs/:id/status', () => new Promise<never>(() => undefined)));
+    const hook = renderHook(() => ({ jobs: useJobs(), set: useSetStatus() }), { wrapper: wrap(testQueryClient()) });
+    await waitFor(() => expect(hook.result.current.jobs.data?.jobs).toHaveLength(3));
+    act(() => {
+      const { mutate } = hook.result.current.set;
+      mutate({ id: 1, status: 'done', outcome: 'Abandoned' });
+      mutate({ id: 2, status: 'done', outcome: 'Abandoned', ending: 'withdrew' });
+      mutate({ id: 3, status: 'ingested' });
+    });
+    await waitFor(() => expect(hook.result.current.jobs.data?.jobs[2].status).toBe('ingested'));
+    act(() => { hook.result.current.set.mutate({ id: 3, status: 'done', outcome: 'Abandoned' }); });
+    // the user's own move now: a pass, and no longer the app's
+    await waitFor(() => expect(hook.result.current.jobs.data?.jobs.map((x) => [x.ended, x.appMoved])).toEqual([[undefined, true], ['withdrew', true], ['passed', undefined]]));
+  });
+
   it('the note and the PDF file go to their own routes', async () => {
     const got: string[] = [];
     server.use(

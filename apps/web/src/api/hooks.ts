@@ -125,12 +125,16 @@ type MoveResult = JobDetail & { eventId: number | null };
  * `ending`: with outcome Abandoned only. On a job already Done, null clears it (a pass) and leaving it out keeps it.
  */
 type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string; from?: Status; snoozeUntil?: string; snoozeForever?: true; ending?: Ending | null };
-/** `ended` as the server will send it: a Done job edited with no word on its ending keeps it under the same outcome. */
-const endedAfter = (j: JobSummary, { status, outcome, ending }: SetStatus): JobSummary['ended'] =>
-  status !== 'done' ? undefined : ending === undefined && j.status === 'done' && j.outcome === outcome ? j.ended : endedBy(outcome ?? null, ending);
+/** `ended` as the server will send it: a Done job edited with no word on its ending keeps it under the same outcome, and one the app
+ * moved, edited to Abandoned with no ending, has none. */
+const endedAfter = (j: JobSummary, { status, outcome, ending }: SetStatus): JobSummary['ended'] => {
+  if (status !== 'done') return undefined;
+  if (j.status === 'done' && ending === undefined && j.outcome === outcome) return j.ended;
+  return j.appMoved && outcome === 'Abandoned' && !ending ? undefined : endedBy(outcome ?? null, ending);
+};
 function setStatusIn(d: JobsData, v: SetStatus, at: number): JobsData {
   const { id, status, outcome, snoozeUntil, snoozeForever } = v;
-  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, ended: endedAfter(j, v), snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
+  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, ended: endedAfter(j, v), appMoved: status === 'done' && j.status === 'done' ? j.appMoved : undefined, snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
 }
 
 // Per client, so one client's held PATCH never blocks another's.

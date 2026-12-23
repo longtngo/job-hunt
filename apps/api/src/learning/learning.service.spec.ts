@@ -3066,6 +3066,96 @@ describe('how a job ended, and a note added afterwards', () => {
     expect(fence(await run())).toEqual(['added now']);
   });
 
+  describe('a change that ends where it began', () => {
+    const RULE = 'Post requires Java';
+    const learn = async (dealbreakers: unknown[] = []) => {
+      const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+      await ai.release({ preferences: [], dealbreakers });
+      await settled(runId);
+    };
+    const item = (jobId: number) => [{ text: RULE, jobs: [jobId], from: null, replaces: null, conflict: null }];
+    const status = (id: number, outcome: 'Abandoned' | 'Rejected', ending?: 'noReply' | null) => f.svc.setStatus(id, 'done', 'user', { outcome, ending });
+    /** A job with note A that a run made a rule of; the user then deleted the rule. */
+    const setup = async () => {
+      rated(5);
+      const id = passed('wants java');
+      await learn(item(id));
+      expect(activeRules(f.handle).map((r) => r.text)).toEqual([RULE]);
+      f.clock.t += 1000;
+      svc.setPrefState(activeRules(f.handle)[0].id, 'deleted');
+      f.clock.t += 1000;
+      return { id, at: commentJobs(f.handle)[0].at };
+    };
+    it.each<[string, (id: number) => void]>([
+      ['A to B and back to A', (id) => { note(id, 'other'); f.clock.t += 1000; note(id, 'wants java'); }],
+      ['removed and put back', (id) => { note(id, ''); f.clock.t += 1000; note(id, 'wants java'); }],
+      ['Rejected and back to Abandoned', (id) => { status(id, 'Rejected'); f.clock.t += 1000; status(id, 'Abandoned'); }],
+      ['No reply and back', (id) => { status(id, 'Abandoned', 'noReply'); f.clock.t += 1000; status(id, 'Abandoned', null); }],
+      ['through two changes and back', (id) => { note(id, 'other'); status(id, 'Rejected'); note(id, 'wants java'); status(id, 'Abandoned'); }],
+    ])('%s: nothing new, the same time, and the deleted rule stays deleted', async (_, roundTrip) => {
+      const { id, at } = await setup();
+      roundTrip(id);
+      expect(fresh()).toBe(0);
+      expect(commentJobs(f.handle)[0]).toMatchObject({ note: 'wants java', at });
+      await learn(item(id));
+      expect(activeRules(f.handle)).toEqual([]);
+    });
+
+    it('a real change after a round trip counts once and can bring the rule back', async () => {
+      const { id } = await setup();
+      note(id, 'other');
+      note(id, 'wants java');
+      f.clock.t += 1000;
+      note(id, 'java, really');
+      expect(fresh()).toBe(1);
+      expect(commentJobs(f.handle)[0]).toMatchObject({ note: 'java, really', at: f.clock.t });
+      await learn(item(id));
+      expect(activeRules(f.handle).map((r) => r.text)).toEqual([RULE]);
+    });
+  });
+
+  it('a note changed, learned and changed again is new again, at the newer time', async () => {
+    rated(5);
+    const id = passed('one');
+    await run();
+    note(id, 'two');
+    await run();
+    f.clock.t += 1000;
+    note(id, 'three');
+    expect(fresh()).toBe(1);
+    expect(commentJobs(f.handle)[0]).toMatchObject({ note: 'three', at: f.clock.t });
+  });
+
+  it('going back to words the last run no longer read is a change, not a round trip', async () => {
+    rated(5);
+    const id = passed('one');
+    await run();
+    note(id, 'two');
+    await run();
+    note(id, 'one');
+    expect(fresh()).toBe(1);
+  });
+
+  it('a move stores its note trimmed, so sending the same words back writes nothing', async () => {
+    const id = passed('  too junior \n');
+    expect(move(id).note).toBe('too junior');
+    expect(move(passed('  ')).note).toBeNull();
+    note(id, 'too junior');
+    expect(db().select().from(ratingEvents).where(eq(ratingEvents.kind, 'comment')).all()).toEqual([]);
+  });
+
+  it('Same copy stores a word that is not a comment; a note written on it later is one', async () => {
+    const [a, b] = [job(), job()];
+    db().update(jobs).set({ status: 'initialized', duplicateOf: a }).where(eq(jobs.id, b)).run();
+    f.svc.sameCopy(b);
+    expect(move(b).note).toBe('duplicate');
+    expect(commentJobs(f.handle)).toEqual([]);
+    note(b, 'wants java');
+    expect(commentJobs(f.handle)).toMatchObject([{ jobId: b, note: 'wants java' }]);
+    note(b, 'duplicate'); // the Undo of that note
+    expect(commentJobs(f.handle)).toEqual([]);
+  });
+
   it('a late note is inside the cap of comments a run carries, however old its event', async () => {
     rated(5);
     const old = passed();

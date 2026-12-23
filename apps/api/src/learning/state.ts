@@ -132,6 +132,8 @@ export const commentJobs = (handle: DbHandle): CommentJob[] =>
     // the event's newest 'comment' row, in the same statement: every reader of the comment jobs reads them in one
     .leftJoin(ratingEvents, sql`${ratingEvents.id} = (select max(c.id) from rating_events c where c.job_id = ${statusEvents.jobId} and c.status_event_id = ${statusEvents.id} and c.kind = 'comment')`)
     .where(and(
+      // "Same copy" closes a waiting copy with this word for a note: not the user's comment. A note they write on it later is one.
+      sql`not (${statusEvents.fromStatus} is 'initialized' and ${statusEvents.note} is 'duplicate')`,
       sql`${statusEvents.id} = (select max(s.id) from status_events s where s.job_id = ${statusEvents.jobId})`,
       eq(statusEvents.toStatus, 'done'), sql`exists (select 1 from jobs j where j.id = ${statusEvents.jobId} and j.outcome = 'Abandoned')`, isNotNull(statusEvents.note), isNull(statusEvents.dismissScore), isNull(statusEvents.dupRun),
       or(isNull(statusEvents.ending), eq(statusEvents.ending, 'withdrew')),

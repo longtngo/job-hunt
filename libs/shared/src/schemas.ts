@@ -333,6 +333,8 @@ export interface JobSummary {
   outcome: Outcome | null;
   /** Set only on a Done job; absent when the app moved it (and the user has not said otherwise). */
   ended?: Ended;
+  /** A Done job whose move was the app's (auto-dismiss, moved copy): an outcome edit back to Abandoned leaves it without `ended`. */
+  appMoved?: true;
   company: string | null;
   /** Which branch `company` came from: the client research since the read found; that research found none ("Client not named"); the post
    * (its employer, or its own company); or the post's own company that is one of its posters by companyKey. Null with no read. */

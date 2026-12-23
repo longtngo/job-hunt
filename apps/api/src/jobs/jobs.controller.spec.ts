@@ -741,12 +741,16 @@ describe('Dismiss score stale: stale-ok and its Undo', () => {
     f.svc.setStatus(copyOf, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: f.handle.db.select().from(runs).all().at(-1)!.id });
     for (const id of [dismissed, copyOf]) {
       const d = (await call('GET', `/jobs/${id}`)).body;
-      expect([d.status, d.ended, d.doneMove]).toEqual(['done', undefined, undefined]);
+      expect([d.status, d.ended, d.doneMove, d.appMoved]).toEqual(['done', undefined, undefined, true]);
       const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
       expect((await note(id, eventId, 'mine')).status).toBe(409);
     }
     await status(dismissed, { status: 'done', outcome: 'Rejected' });
     expect(await ended(dismissed)).toBe('rejected');
+    await status(dismissed, { status: 'done', outcome: 'Abandoned' });
+    expect(await ended(dismissed)).toBeUndefined();
+    const mine = await finished('https://b.com/j/9', { outcome: 'Abandoned' });
+    expect(mine.body.appMoved).toBeUndefined();
   });
 
   it('an outcome edit keeps the ending honest', async () => {
