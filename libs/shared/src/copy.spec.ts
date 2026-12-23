@@ -1,4 +1,4 @@
-import { copy } from './copy';
+import { copy, endedBy, endedWord } from './copy';
 import { ErrorKind } from './schemas';
 
 describe('quick check copy', () => {
@@ -196,5 +196,12 @@ describe("the CLI's unrecognized-model line", () => {
     const exited = 'Claude Code process exited with code 1. stderr: ';
     expect(e('unknown', { message: `${exited}genuine one\n${line} | stderr (tail): genuine one` })).toBe(kept);
     expect(e('unknown', { message: `${exited}${line}\ngenuine one | stderr (tail): genuine one` })).toBe(kept);
+  });
+});
+
+describe('how a job ended', () => {
+  it('one word for each ending; a job the app put aside has none and is Filtered', () => {
+    expect([endedBy('Abandoned'), endedBy('Abandoned', 'noReply'), endedBy('Abandoned', 'withdrew'), endedBy('Accepted'), endedBy('Rejected', 'noReply'), undefined].map(endedWord))
+      .toEqual(['Passed', 'No reply', 'Withdrew', 'Accepted', 'Rejected', 'Filtered']);
   });
 });

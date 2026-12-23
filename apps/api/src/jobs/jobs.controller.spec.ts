@@ -1,5 +1,6 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { copy, JOBS_BATCH_MAX } from '@jh/shared';
@@ -696,5 +697,137 @@ describe('Dismiss score stale: stale-ok and its Undo', () => {
   it('refuses a body without ids or with another key (400)', async () => {
     expect((await call('POST', '/jobs/stale-ok', {})).status).toBe(400);
     expect((await call('POST', '/jobs/stale-ok', { ids: [1], x: 1 })).status).toBe(400);
+  });
+
+  const made = async (url: string) => (await call('POST', '/jobs', { urls: [url] })).body.created[0].id as number;
+  const status = (id: number, body: object) => call('PATCH', `/jobs/${id}/status`, body);
+  const ready = async (url: string, to: 'ingested' | 'applied' = 'applied') => {
+    const id = await made(url);
+    f.handle.db.update(jobs).set({ status: to }).where(eq(jobs.id, id)).run();
+    return id;
+  };
+  const finished = async (url: string, body: object) => {
+    const id = await ready(url);
+    const r = await status(id, { status: 'done', ...body });
+    return { id, eventId: r.body.eventId as number, body: r.body };
+  };
+  const ended = async (id: number) => (await call('GET', `/jobs/${id}`)).body.ended;
+  const note = (id: number, eventId: number, text: string) => call('PATCH', `/jobs/${id}/status/note`, { eventId, note: text });
+
+  it('PATCH status takes an ending with Abandoned only, and every Done job says how it ended', async () => {
+    const id = await ready('https://a.com/j/1');
+    for (const bad of [{ status: 'done', outcome: 'Rejected', ending: 'noReply' }, { status: 'done', outcome: 'Accepted', ending: null }, { status: 'ingested', ending: 'withdrew' }, { status: 'done', outcome: 'Abandoned', ending: 'passed' }]) {
+      expect([bad, (await status(id, bad)).status]).toEqual([bad, 400]);
+    }
+    expect(await ended(id)).toBeUndefined(); // not Done
+    const all = [
+      [{ outcome: 'Abandoned' }, 'passed'], [{ outcome: 'Abandoned', ending: 'noReply' }, 'noReply'], [{ outcome: 'Abandoned', ending: 'withdrew' }, 'withdrew'],
+      [{ outcome: 'Accepted' }, 'accepted'], [{ outcome: 'Rejected' }, 'rejected'],
+    ] as const;
+    const ids = [];
+    for (const [i, [body, want]] of all.entries()) {
+      const d = await finished(`https://b.com/j/${i}`, body);
+      expect([want, d.body.ended, d.body.outcome]).toEqual([want, want, body.outcome]);
+      ids.push(d.id);
+    }
+    const list = (await call('GET', '/jobs')).body.jobs as { id: number; ended?: string }[];
+    expect(ids.map((i) => list.find((j) => j.id === i)!.ended)).toEqual(all.map(([, w]) => w));
+  });
+
+  it('a job the app moved has no ending and no note to change, until the user says how it ended', async () => {
+    const dismissed = await ready('https://a.com/j/1', 'ingested'), copyOf = await ready('https://a.com/j/2', 'ingested');
+    f.svc.setStatus(dismissed, 'done', 'system', { outcome: 'Abandoned', note: 'low', dismiss: { score: 2, below: 5, refresh: false } });
+    seedRun(f, { jobId: copyOf, kind: 'match', state: 'done', output: {} });
+    f.svc.setStatus(copyOf, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: f.handle.db.select().from(runs).all().at(-1)!.id });
+    for (const id of [dismissed, copyOf]) {
+      const d = (await call('GET', `/jobs/${id}`)).body;
+      expect([d.status, d.ended, d.doneMove]).toEqual(['done', undefined, undefined]);
+      const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
+      expect((await note(id, eventId, 'mine')).status).toBe(409);
+    }
+    await status(dismissed, { status: 'done', outcome: 'Rejected' });
+    expect(await ended(dismissed)).toBe('rejected');
+  });
+
+  it('an outcome edit keeps the ending honest', async () => {
+    const { id } = await finished('https://a.com/j/1', { outcome: 'Abandoned', ending: 'noReply' });
+    const edit = async (body: object) => {
+      expect((await status(id, { status: 'done', ...body })).body.eventId).toBeNull();
+      return [await ended(id), f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.ending];
+    };
+    expect(await edit({ outcome: 'Abandoned' })).toEqual(['noReply', 'noReply']); // nothing said: kept
+    expect(await edit({ outcome: 'Rejected' })).toEqual(['rejected', null]);
+    expect(await edit({ outcome: 'Abandoned' })).toEqual(['passed', null]); // the old No reply does not come back
+    expect(await edit({ outcome: 'Abandoned', ending: 'withdrew' })).toEqual(['withdrew', 'withdrew']);
+    expect(await edit({ outcome: 'Abandoned', ending: null })).toEqual(['passed', null]);
+  });
+
+  it('PATCH status/note changes the newest user move to Done and refuses any other event', async () => {
+    const { id, eventId, body } = await finished('https://a.com/j/1', { outcome: 'Rejected' });
+    expect(body.doneMove).toEqual({ eventId, note: null });
+    const set = await note(id, eventId, ' no visa ');
+    expect([set.status, set.body.doneMove, set.body.timeline.at(-1).note]).toEqual([200, { eventId, note: 'no visa' }, 'no visa']);
+    expect((await note(id, eventId, '')).body.doneMove).toEqual({ eventId, note: null });
+    expect((await call('PATCH', `/jobs/${id}/status/note`, { eventId })).status).toBe(400);
+    expect((await note(999, eventId, 'x')).status).toBe(404);
+    await status(id, { status: 'ingested' });
+    expect((await note(id, eventId, 'stale')).status).toBe(409); // no longer Done
+    const again = await status(id, { status: 'done', outcome: 'Abandoned' });
+    expect((await note(id, eventId, 'stale')).status).toBe(409); // Done again, by a newer move
+    expect((await note(id, again.body.eventId, 'now')).status).toBe(200);
+  });
+
+  it('Undo of the move still works after a note was changed, and restores the job', async () => {
+    const id = await ready('https://a.com/j/1');
+    f.handle.db.update(jobs).set({ followUpOn: '2027-01-05', followUpReason: 'ping' }).where(eq(jobs.id, id)).run();
+    const { eventId } = (await status(id, { status: 'done', outcome: 'Abandoned', ending: 'withdrew' })).body;
+    await note(id, eventId, 'first');
+    await note(id, eventId, 'second');
+    const u = await call('POST', `/jobs/${id}/status/undo`, { eventId });
+    expect([u.status, u.body.status, u.body.followUpOn, u.body.followUpReason, u.body.ended, u.body.doneMove]).toEqual([201, 'applied', '2027-01-05', 'ping', undefined, undefined]);
+    expect(f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all()).toEqual([]);
+  });
+
+  it('Undo of Same copy still takes its answer back after the note was changed', async () => {
+    const [a, b] = [await made('https://a.com/j/1'), await made('https://a.com/j/2')];
+    f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
+    seedRun(f, { jobId: b, kind: 'read', state: 'done', output: {} });
+    seedRun(f, { jobId: b, kind: 'match', state: 'done', output: { copyOf: a, checked: [a], failed: false } });
+    const { eventId } = (await call('POST', `/jobs/${b}/same`)).body;
+    expect(f.handle.db.select().from(duplicateAnswers).all()).toHaveLength(1);
+    await note(b, eventId, 'seen it');
+    expect((await call('POST', `/jobs/${b}/status/undo`, { eventId })).status).toBe(201);
+    expect(f.handle.db.select().from(duplicateAnswers).all()).toEqual([]);
+  });
+
+  const send = async (id: number, bytes: Buffer | null, header = true) => {
+    const form = new FormData();
+    if (bytes) form.append('file', new Blob([new Uint8Array(bytes)]), 'post.pdf');
+    const r = await fetch(`${base}/jobs/${id}/source/file`, { method: 'POST', headers: header ? { 'x-job-hunt': '1' } : {}, body: form });
+    const t = await r.text();
+    return [r.status, t ? (JSON.parse(t).message as string) : ''];
+  };
+  const PDF = readFileSync(join(__dirname, '../test/fixtures/job.pdf'));
+  const text = (id: number) => (f.handle.sqlite.prepare('SELECT source_text AS t FROM jobs WHERE id = ?').get(id) as { t: string | null }).t;
+
+  it('POST source/file reads an uploaded PDF as the path form does', async () => {
+    const id = await made('https://a.com/j/1');
+    f.calls.length = 0;
+    expect(await send(id, PDF)).toEqual([201, '']);
+    expect(text(id)!.trim()).not.toBe('');
+    expect(f.calls).toEqual([{ jobId: id, kind: 'read' }]);
+  });
+
+  it('POST source/file refuses a file that is not a PDF, is empty, has no text, is too big, is missing, or lacks the header', async () => {
+    const id = await made('https://a.com/j/1');
+    f.calls.length = 0;
+    expect(await send(id, Buffer.from('hello, not a pdf'))).toEqual([400, "Couldn't read that file as a PDF."]);
+    expect(await send(id, Buffer.alloc(0))).toEqual([400, "Couldn't read that file as a PDF."]);
+    expect(await send(id, readFileSync(join(__dirname, '../test/fixtures/blank.pdf')))).toEqual([400, "Couldn't find any text in that file."]);
+    expect(await send(id, Buffer.alloc(10 * 1024 * 1024 + 1))).toEqual([413, 'File is over 10 MB.']);
+    expect(await send(id, null)).toEqual([400, 'Upload a PDF file.']);
+    expect((await send(id, PDF, false))[0]).toBe(403);
+    expect((await send(999, PDF))[0]).toBe(404);
+    expect([text(id), f.calls]).toEqual([null, []]);
   });
 });

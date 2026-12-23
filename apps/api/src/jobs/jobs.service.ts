@@ -4,6 +4,7 @@ import {
   type Client, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
+  endedBy, type Ending,
 } from '@jh/shared';
 import { z } from 'zod';
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
@@ -26,6 +27,14 @@ export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
 type JobRow = typeof jobs.$inferSelect;
 type StatusEventRow = typeof statusEvents.$inferSelect;
+/** A move to Done the user made: the app's own two (an auto-dismiss, a moved copy) say so on the event. */
+const isUsersDone = (e: StatusEventRow) => e.toStatus === 'done' && e.dismissScore === null && e.dupRun === null;
+/** `JobDetail.doneMove`. */
+const doneMove = (e: StatusEventRow | undefined): Pick<JobDetail, 'doneMove'> =>
+  e && isUsersDone(e) ? { doneMove: { eventId: e.id, note: e.note } } : {};
+/** A Done job's `ended`, or nothing for one the app moved and the user has said nothing about. */
+const endedOf = (outcome: Outcome | null, e: StatusEventRow | null): Pick<JobSummary, 'ended'> =>
+  outcome !== 'Abandoned' || e?.ending || (e && isUsersDone(e)) ? { ended: endedBy(outcome, e?.ending) } : {};
 /** A moved copy per job id, with its match run's output and whether its run has an answer row. */
 type Moves = Map<number, Move & { answered: boolean; match: MatchOutput | null }>;
 
@@ -809,8 +818,9 @@ export class JobsService implements OnModuleInit {
       if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
       tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
       tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
-      // Same on a waiting copy (initialized -> done, 'duplicate') wrote its same=true answer at the event's own time: take it back too.
-      if (last.fromStatus === 'initialized' && last.toStatus === 'done' && last.note === 'duplicate') {
+      // Same on a waiting copy (initialized -> done) wrote its same=true answer at the event's own time: take it back too. Not told by the
+      // note, which the user can change after.
+      if (last.fromStatus === 'initialized' && last.toStatus === 'done') {
         tx.delete(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.same, true), eq(duplicateAnswers.at, last.at))).run();
       }
       tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
@@ -1033,9 +1043,10 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number } = {}): { eventId: number | null } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null } = {}): { eventId: number | null } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
+    if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
     if ((opts.snoozeUntil !== undefined || opts.snoozeForever) && to !== 'snoozed') throw new BadRequestException('A wake time or no wake date only goes with Snoozed');
     // True when the move wrote or dropped a signal: the lessons hook fires only then.
     let left = false;
@@ -1060,8 +1071,7 @@ export class JobsService implements OnModuleInit {
         // Change...: snoozed -> snoozed moves only the wake time (no event, like the outcome edit below).
         if (to === 'snoozed') tx.update(jobs).set({ snoozeUntil: until, snoozeForever: forever }).where(eq(jobs.id, jobId)).run();
         // Outcome edit on a Done job: not a move, so no event and statusChangedAt stays (I12).
-        if (to === 'done' && j.outcome !== opts.outcome) tx.update(jobs).set({ outcome: opts.outcome }).where(eq(jobs.id, jobId)).run();
-        return false;
+        return to === 'done' && this.editOutcome(j, opts.outcome!, opts.ending);
       }
       // The one user move to a system status besides Done/Snoozed back to To decide: undoing "I applied" (applied -> ingested), checked against the newest event below.
       if (by === 'user' && to === 'ingested' && j.status === 'applied') {
@@ -1101,7 +1111,7 @@ export class JobsService implements OnModuleInit {
       left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
-          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, at, followUpSet,
+          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note ?? null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
           undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
@@ -1123,6 +1133,41 @@ export class JobsService implements OnModuleInit {
     if (signalled) this.lessonsChanged();
     if (left) this.leftInbox(jobId);
     return { eventId };
+  }
+
+  /** Another outcome, or another ending, for a job already Done; true when its note starts to teach the scorer by it. `ending` undefined
+   * keeps the stored one under the same outcome; a new outcome drops it. */
+  private editOutcome(j: JobRow, outcome: Outcome, ending: Ending | null | undefined): boolean {
+    const e = this.newestEvent(j.id);
+    const was = e?.ending ?? null;
+    const now = ending !== undefined ? ending : j.outcome === outcome ? was : null;
+    if (j.outcome !== outcome) this.db.update(jobs).set({ outcome }).where(eq(jobs.id, j.id)).run();
+    if (!e) return false;
+    if (now !== was) this.db.update(statusEvents).set({ ending: now }).where(eq(statusEvents.id, e.id)).run();
+    const teaches = (o: string | null, how: Ending | null) => o === 'Abandoned' && how !== 'noReply';
+    if (!e.note?.trim() || teaches(j.outcome, was) || !teaches(outcome, now)) return false;
+    this.markComment(j.id, e.id);
+    return true;
+  }
+
+  /** The note of the user's newest move to Done, added, changed or (blank) removed; its Undo is the same call with the old note. */
+  setMoveNote(jobId: number, eventId: number, note: string): void {
+    const changed = this.db.transaction(() => {
+      this.job(jobId); // 404 before 409
+      const last = this.newestEvent(jobId);
+      if (!last || last.id !== eventId || !isUsersDone(last)) throw new ConflictException('This job has moved since you opened it.');
+      const text = note.trim() || null;
+      if (text === last.note) return false;
+      this.db.update(statusEvents).set({ note: text }).where(eq(statusEvents.id, eventId)).run();
+      this.markComment(jobId, eventId);
+      return true;
+    });
+    if (changed) this.lessonsChanged();
+  }
+
+  /** What tells the learner a note is new though its event is old (commentJobs, newLessons); an Undo of the move deletes it with the event. */
+  private markComment(jobId: number, eventId: number): void {
+    this.db.insert(ratingEvents).values({ jobId, kind: 'comment', by: 'user', statusEventId: eventId, at: new Date(this.now()) }).run();
   }
 
   /** Ids of the snoozed, unarchived jobs whose wake time has come; a null wake time counts as due (a row from before the column) unless the job is snoozed with no wake date. A wake time wins over the flag. */
@@ -1449,18 +1494,19 @@ export class JobsService implements OnModuleInit {
     return this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all().filter((r) => isPipelineKind(r.kind));
   }
 
-  async setSource(jobId: number, src: { pdfPath: string } | { text: string }): Promise<void> {
+  async setSource(jobId: number, src: { pdfPath: string } | { pdf: Buffer } | { text: string }): Promise<void> {
     this.job(jobId);
     let text: string;
     if ('text' in src) text = src.text;
     else {
-      const bad = new BadRequestException(`Couldn't read a PDF at that path: ${src.pdfPath}`);
+      const path = 'pdfPath' in src ? src.pdfPath : null;
+      const bad = (why: string) => new BadRequestException(path === null ? why : `Couldn't read a PDF at that path: ${path}`);
       try {
-        text = (await extractText(new Uint8Array(await readFile(src.pdfPath)), { mergePages: true })).text;
+        text = (await extractText(new Uint8Array('pdf' in src ? src.pdf : await readFile(src.pdfPath)), { mergePages: true })).text;
       } catch {
-        throw bad;
+        throw bad("Couldn't read that file as a PDF.");
       }
-      if (!text.trim()) throw bad;
+      if (!text.trim()) throw bad("Couldn't find any text in that file.");
     }
     this.db.transaction(() => {
       // Read here, not above: an Archive can land while the PDF is read.
@@ -1676,6 +1722,7 @@ export class JobsService implements OnModuleInit {
         fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
         note: e.note, at: e.at.toISOString(),
       })),
+      ...doneMove(events.at(-1)),
       noProfile,
       notes: j.notes ?? '',
       pasted: j.sourceText !== null,
@@ -1796,6 +1843,7 @@ export class JobsService implements OnModuleInit {
     const matchesFlag = j.duplicateOf !== null && (judged?.copyOf === j.duplicateOf || !!verdict);
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
+      ...(j.status === 'done' && endedOf(j.outcome as Outcome | null, newest)),
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
       techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,

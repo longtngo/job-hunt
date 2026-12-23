@@ -71,6 +71,8 @@ export const statusEvents = sqliteTable('status_events', {
   undoJson: text('undo_json'),
   /** Set only when the AI moved a copy to Done: the match run that judged it (its output holds copyOf and confidence). */
   dupRun: integer('dup_run').references(() => runs.id),
+  /** How the user finished a move to Done with outcome Abandoned; null for a pass, and on every older row. */
+  ending: text('ending').$type<'noReply' | 'withdrew'>(),
 }, (t) => [index('status_events_job_id_id_idx').on(t.jobId, t.id)]); // a job's newest event (the moved-copy reads)
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */

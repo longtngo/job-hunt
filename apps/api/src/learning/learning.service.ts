@@ -443,7 +443,7 @@ export class LearningService implements OnModuleInit {
       const ai = this.db.select().from(runs).where(and(eq(runs.jobId, c.jobId), eq(runs.kind, 'score'), eq(runs.state, 'done'))).orderBy(desc(runs.id)).all()
         .reduce<number | null>((got, r) => got ?? scoreOutput(r)?.score ?? null, null);
       return { c, ai, correction: ai !== null && ai >= line };
-    }).sort((a, b) => Number(b.correction) - Number(a.correction) || b.c.eventId - a.c.eventId).slice(0, COMMENTS_MAX)
+    }).sort((a, b) => Number(b.correction) - Number(a.correction) || b.c.at - a.c.at || b.c.eventId - a.c.eventId).slice(0, COMMENTS_MAX)
       .map(({ c, ai, correction }): CommentLesson => ({ ...this.brief(c.jobId), ai, line, comment: c.note, correction }));
     return { sent, evidence, sentComments };
   }

@@ -118,13 +118,14 @@ export const sameScores = (a: YourScores, b: YourScores) => SCORE_KEYS.every((k)
 
 /** Lessons since `cursor` (a rating_events id): +1 per job whose fold changed and is rated now, + each newer signal row's weight.
  * Back then Undo, or a flip-flop back to where it began, nets 0. Each comment past `commentCursor` (a status event id) adds 1, less the weight
- * of its own newer signal row (`statusEventId` = the comment's `eventId`), so a pass with a comment counts 1, not 1.5. */
-export function newLessons(rows: RatingRow[], cursor: number, comments: { jobId: number; eventId: number }[] = [], commentCursor = 0): number {
+ * of its own newer signal row (`statusEventId` = the comment's `eventId`), so a pass with a comment counts 1, not 1.5. A comment written or
+ * changed later keeps its old event id: it is new when its `markId` (the rating_events row that write left) is past `cursor`. */
+export function newLessons(rows: RatingRow[], cursor: number, comments: { jobId: number; eventId: number; markId?: number }[] = [], commentCursor = 0): number {
   // A data migration's rows count as already seen: what one cleared is not the user rating again.
   const before = lessons(rows.filter((r) => r.id <= cursor || r.source === 'migration'));
   let n = 0;
   for (const [jobId, now] of lessons(rows)) if (now.rated && !sameScores(before.get(jobId)?.ratings ?? {}, now.ratings)) n++;
-  const counted = new Set(comments.filter((c) => c.eventId > commentCursor).map((c) => c.eventId));
+  const counted = new Set(comments.filter((c) => c.eventId > commentCursor || (c.markId ?? 0) > cursor).map((c) => c.eventId));
   n += counted.size;
   for (const r of rows) {
     if (r.id <= cursor || !isSignal(r.kind)) continue;

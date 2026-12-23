@@ -120,18 +120,24 @@ export const ratingRows = (handle: DbHandle, jobId?: number): RatingRow[] =>
   handle.db.select().from(ratingEvents).where(jobId === undefined ? undefined : eq(ratingEvents.jobId, jobId)).orderBy(asc(ratingEvents.id)).all()
     .map((r) => ({ ...r, at: r.at.getTime() }));
 
-export type CommentJob = { jobId: number; eventId: number; note: string; at: number };
+/** `markId`: the newest 'comment' rating row, written when the user added or changed the note after the move (0 for none). */
+export type CommentJob = { jobId: number; eventId: number; note: string; at: number; markId: number };
 
 /** The jobs the user moved to Done with a note, newest event first: the job's newest status event is a user's Done move with a non-blank note and the job's CURRENT
- * outcome Abandoned (an outcome edit on Done moves no event, so the job row is the truth), not an auto-dismiss or a moved copy. A user's plain move carries `undoJson`; a legacy pass (before
- * undo_json) is told by its user `pass` signal row. The blank test is JS trim: SQLite's trim leaves a newline or tab. */
+ * outcome Abandoned (an outcome edit on Done moves no event, so the job row is the truth), not ended with No reply, not an auto-dismiss or a moved copy. A user's plain
+ * move carries `undoJson`; a legacy pass (before undo_json) is told by its user `pass` signal row, and a note added later by its `comment` row. `at` is when the note
+ * was written. The blank test is JS trim: SQLite's trim leaves a newline or tab. */
 export const commentJobs = (handle: DbHandle): CommentJob[] =>
-  handle.db.select().from(statusEvents).where(and(
-    sql`${statusEvents.id} = (select max(s.id) from status_events s where s.job_id = ${statusEvents.jobId})`,
-    eq(statusEvents.toStatus, 'done'), sql`exists (select 1 from jobs j where j.id = ${statusEvents.jobId} and j.outcome = 'Abandoned')`, isNotNull(statusEvents.note), isNull(statusEvents.dismissScore), isNull(statusEvents.dupRun),
-    or(isNotNull(statusEvents.undoJson), sql`exists (select 1 from rating_events r where r.status_event_id = ${statusEvents.id} and r.kind = 'pass' and r.by = 'user')`),
-  )).orderBy(desc(statusEvents.id)).all()
-    .map((e) => ({ jobId: e.jobId, eventId: e.id, note: (e.note ?? '').trim(), at: e.at.getTime() }))
+  handle.db.select({ e: statusEvents, markId: ratingEvents.id, markAt: ratingEvents.at }).from(statusEvents)
+    // the event's newest 'comment' row, in the same statement: every reader of the comment jobs reads them in one
+    .leftJoin(ratingEvents, sql`${ratingEvents.id} = (select max(c.id) from rating_events c where c.job_id = ${statusEvents.jobId} and c.status_event_id = ${statusEvents.id} and c.kind = 'comment')`)
+    .where(and(
+      sql`${statusEvents.id} = (select max(s.id) from status_events s where s.job_id = ${statusEvents.jobId})`,
+      eq(statusEvents.toStatus, 'done'), sql`exists (select 1 from jobs j where j.id = ${statusEvents.jobId} and j.outcome = 'Abandoned')`, isNotNull(statusEvents.note), isNull(statusEvents.dismissScore), isNull(statusEvents.dupRun),
+      or(isNull(statusEvents.ending), eq(statusEvents.ending, 'withdrew')),
+      or(isNotNull(statusEvents.undoJson), sql`exists (select 1 from rating_events r where r.status_event_id = ${statusEvents.id} and r.kind in ('pass', 'comment') and r.by = 'user')`),
+    )).orderBy(desc(statusEvents.id)).all()
+    .map(({ e, markId, markAt }) => ({ jobId: e.jobId, eventId: e.id, note: (e.note ?? '').trim(), at: (markAt ?? e.at).getTime(), markId: markId ?? 0 }))
     .filter((c) => c.note !== '');
 
 /** Jobs the scorer has learned from: rated ones plus comment jobs, each counted once. */

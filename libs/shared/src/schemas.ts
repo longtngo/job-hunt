@@ -27,6 +27,11 @@ export const canMove = (from: Status | string, to: Status | string): boolean =>
 
 export const Outcome = z.enum(['Accepted', 'Rejected', 'Abandoned']);
 export type Outcome = z.infer<typeof Outcome>;
+/** How the user finished a job that has outcome Abandoned, when it was not a pass. */
+export const Ending = z.enum(['noReply', 'withdrew']);
+export type Ending = z.infer<typeof Ending>;
+/** How a Done job ended, as the user says it (`endedWord`). */
+export type Ended = Ending | 'passed' | 'accepted' | 'rejected';
 export const RunKind = z.enum(['read', 'match', 'screen', 'research', 'score', 'round']);
 export type RunKind = z.infer<typeof RunKind>;
 const RunState = z.enum(['queued', 'running', 'done', 'failed', 'superseded']);
@@ -326,6 +331,8 @@ export interface JobSummary {
   url: string;
   status: Status;
   outcome: Outcome | null;
+  /** Set only on a Done job; absent when the app moved it (and the user has not said otherwise). */
+  ended?: Ended;
   company: string | null;
   /** Which branch `company` came from: the client research since the read found; that research found none ("Client not named"); the post
    * (its employer, or its own company); or the post's own company that is one of its posters by companyKey. Null with no read. */
@@ -468,6 +475,8 @@ export interface JobDetail extends JobSummary {
   /** What the agent sent when it applied for you; absent when it never submitted. */
   applyRecord?: { runId: number; at: string; record: ApplyRecord };
   timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string }[];
+  /** The user's move that left this job Done, while it is still the newest move: what PATCH jobs/:id/status/note changes. */
+  doneMove?: { eventId: number; note: string | null };
   /** Same as JobsData.noProfile: no resume, LinkedIn text or preferences yet. */
   noProfile: boolean;
   notes: string;

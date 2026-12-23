@@ -8,7 +8,7 @@ import { testQueryClient } from '../test/fixtures';
 import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
-  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove,
+  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove, useSetMoveNote, useSetSourceFile,
   usePutProfile, useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
 } from './hooks';
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -892,5 +892,40 @@ describe('useUndoMove', () => {
     await act(() => result.current.undo.mutateAsync({ id: 4, eventId: 77 }));
     expect(hits).toEqual(['4 {"eventId":77}']);
     await waitFor(() => expect(reads).toEqual({ jobs: 2, job: 2 }));
+  });
+});
+
+describe('how a job ended: the calls', () => {
+  it('a move still out shows `ended` as the server will send it', async () => {
+    const rows = [
+      { id: 1, status: 'applied' }, { id: 2, status: 'applied' }, { id: 3, status: 'done', outcome: 'Abandoned', ended: 'noReply' }, { id: 4, status: 'done', outcome: 'Abandoned', ended: 'noReply' },
+      { id: 5, status: 'done', outcome: 'Abandoned', ended: 'withdrew' },
+    ];
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: rows, noProfile: false, rejected: [], line: 5 })), http.patch('*/api/jobs/:id/status', () => new Promise<never>(() => undefined)));
+    const qc = testQueryClient();
+    const hook = renderHook(() => ({ jobs: useJobs(), set: useSetStatus() }), { wrapper: wrap(qc) });
+    await waitFor(() => expect(hook.result.current.jobs.data?.jobs).toHaveLength(5));
+    act(() => {
+      const { mutate } = hook.result.current.set;
+      mutate({ id: 1, status: 'done', outcome: 'Abandoned', ending: 'withdrew' });
+      mutate({ id: 2, status: 'done', outcome: 'Abandoned' });
+      mutate({ id: 3, status: 'done', outcome: 'Abandoned' });
+      mutate({ id: 4, status: 'done', outcome: 'Abandoned', ending: null });
+      mutate({ id: 5, status: 'ingested' });
+    });
+    await waitFor(() => expect(hook.result.current.jobs.data?.jobs.map((x) => x.ended)).toEqual(['withdrew', 'passed', 'noReply', 'passed', undefined]));
+  });
+
+  it('the note and the PDF file go to their own routes', async () => {
+    const got: string[] = [];
+    server.use(
+      http.patch('*/api/jobs/:id/status/note', async ({ request, params }) => { got.push(`${params.id} ${await request.text()}`); return HttpResponse.json({}); }),
+      // the multipart body itself is read by the API spec: jsdom's File cannot be read back here
+      http.post('*/api/jobs/:id/source/file', ({ request, params }) => { got.push(`${params.id} ${request.headers.get('content-type')?.split(';')[0]}`); return HttpResponse.json({}); }),
+    );
+    const hook = renderHook(() => ({ note: useSetMoveNote(), file: useSetSourceFile() }), { wrapper: wrap(testQueryClient()) });
+    await act(() => hook.result.current.note.mutateAsync({ id: 4, eventId: 77, note: 'why' }));
+    await act(() => hook.result.current.file.mutateAsync({ id: 4, file: new File(['%PDF'], 'post.pdf') }));
+    expect(got).toEqual(['4 {"eventId":77,"note":"why"}', '4 multipart/form-data']);
   });
 });

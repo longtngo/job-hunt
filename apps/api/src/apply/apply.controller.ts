@@ -1,9 +1,10 @@
-import { Body, Catch, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, ParseIntPipe, Patch, PayloadTooLargeException, Post, Query, Res, StreamableFile, UploadedFile, UseFilters, UseInterceptors, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, ParseIntPipe, Patch, Post, Query, Res, StreamableFile, UploadedFile, UseFilters, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AnswerInput, SavedAnswerInput, ViewInput } from '@jh/shared';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { parse } from '../parse';
+import { TooBig } from '../too-big.filter';
 import { MAX_UPLOAD } from '../profile/profile.controller';
 import { ApplyService } from './apply.service';
 import { SavedAnswers } from './saved-answers';
@@ -17,14 +18,6 @@ const Draft = z.strictObject({ fieldId: AnswerInput.shape.fieldId, mine: AnswerI
 const Take = z.strictObject({ take: z.boolean() });
 const Sent = z.strictObject({ sent: z.boolean() });
 const Saved = z.strictObject({ saved: z.literal(true) });
-
-/** Multer's size refusal, worded for the panel's card. */
-@Catch(PayloadTooLargeException)
-class TooBig implements ExceptionFilter {
-  catch(_e: PayloadTooLargeException, host: ArgumentsHost) {
-    host.switchToHttp().getResponse<ServerResponse & { status(n: number): { json(b: unknown): void } }>().status(413).json({ statusCode: 413, message: 'File is over 10 MB.', error: 'Payload Too Large' });
-  }
-}
 
 /** Every write is behind requestGuard (x-job-hunt); every run action re-checks the run's state in the service (409 when stale). */
 @Controller('apply')

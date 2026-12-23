@@ -1,5 +1,5 @@
 import type { SearchReason } from './search';
-import { JOBS_BATCH_MAX, LEARN_MIN, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type ErrorKind, type PipelineKind } from './schemas';
+import { JOBS_BATCH_MAX, LEARN_MIN, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type Ended, type Ending, type ErrorKind, type Outcome, type PipelineKind } from './schemas';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -36,6 +36,12 @@ function withoutModelLine(message: string): string {
   const rest = message.replace(MODEL_LINE, '');
   return rest === message ? message : rest.replace(EMPTY_MARKER, '');
 }
+
+const ENDED: Record<Ended, string> = { passed: 'Passed', noReply: 'No reply', withdrew: 'Withdrew', accepted: 'Accepted', rejected: 'Rejected' };
+/** How a job the user finished ended: the outcome, then what they said about an Abandoned one, else a pass. */
+export const endedBy = (outcome: Outcome | null, ending?: Ending | null): Ended => (outcome === 'Accepted' ? 'accepted' : outcome === 'Rejected' ? 'rejected' : (ending ?? 'passed'));
+/** The one word for how a Done job ended; a job with none is one the app put aside. */
+export const endedWord = (ended?: Ended) => (ended ? ENDED[ended] : 'Filtered');
 
 export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
   switch (kind) {

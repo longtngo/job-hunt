@@ -1,7 +1,10 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
-import { copy, IsoDate, JOBS_BATCH_MAX, LISTED_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
+import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query, UploadedFile, UseFilters, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { copy, Ending, IsoDate, JOBS_BATCH_MAX, LISTED_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
+import { MAX_UPLOAD } from '../profile/profile.controller';
+import { TooBig } from '../too-big.filter';
 import { JobsService } from './jobs.service';
 
 const CreateBody = z.object({ urls: z.array(z.string()).max(JOBS_BATCH_MAX, `at most ${JOBS_BATCH_MAX} links per request`), dryRun: z.boolean().optional() });
@@ -9,7 +12,8 @@ const PatchBody = z.object({
   notes: z.string().optional(), archived: z.boolean().optional(), followUpOn: IsoDate.nullable().optional(), followUpReason: z.string().max(120).optional(),
 });
 // `today`: the browser's calendar day, for the follow-up a move to Applied sets.
-const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional(), from: Status.optional(), snoozeUntil: z.string().optional(), snoozeForever: z.literal(true).optional() });
+const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional(), from: Status.optional(), snoozeUntil: z.string().optional(), snoozeForever: z.literal(true).optional(), ending: Ending.nullable().optional() });
+const NoteBody = z.strictObject({ eventId: z.int().positive(), note: z.string() });
 // `intent` and `client` (the employer the user typed) are research only, and one at a time. `client` has each run of whitespace
 // collapsed to one space and is trimmed before its length check, so what is stored and researched is one line.
 const RunBody = z.object({
@@ -104,8 +108,14 @@ export class JobsController {
 
   @Patch(':id/status') status(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(StatusBody, body);
-    const { eventId } = this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today, from: b.from, snoozeUntil: b.snoozeUntil, snoozeForever: b.snoozeForever });
+    const { eventId } = this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today, from: b.from, snoozeUntil: b.snoozeUntil, snoozeForever: b.snoozeForever, ending: b.ending });
     return { ...this.jobs.detail(id), eventId };
+  }
+
+  @Patch(':id/status/note') note(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const { eventId, note } = parse(NoteBody, body);
+    this.jobs.setMoveNote(id, eventId, note);
+    return this.jobs.detail(id);
   }
 
   @Post(':id/same') same(@Param('id', ParseIntPipe) id: number) {
@@ -165,5 +175,12 @@ export class JobsController {
 
   @Post(':id/source') async source(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     await this.jobs.setSource(id, parse(SourceBody, body));
+  }
+
+  /** The same, from a file chosen in the browser: multipart `file`. */
+  @Post(':id/source/file') @UseFilters(TooBig) @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_UPLOAD } }))
+  async sourceFile(@Param('id', ParseIntPipe) id: number, @UploadedFile() file?: { buffer: Buffer }) {
+    if (!file) throw new BadRequestException('Upload a PDF file.');
+    await this.jobs.setSource(id, { pdf: file.buffer });
   }
 }

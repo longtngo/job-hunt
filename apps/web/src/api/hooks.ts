@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { toast } from 'sonner';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
@@ -122,10 +122,15 @@ type MoveResult = JobDetail & { eventId: number | null };
  * `from`: the status the user saw when they chose the move; the server refuses (409) when the job is no longer there.
  * `snoozeUntil`: ISO with offset (`date.toISOString()`), sent for a move into Snoozed (and Change…, Snoozed to Snoozed); the server refuses it with any other target.
  * `snoozeForever`: a move into Snoozed with no wake date; never sent together with `snoozeUntil`.
+ * `ending`: with outcome Abandoned only. On a job already Done, null clears it (a pass) and leaving it out keeps it.
  */
-type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string; from?: Status; snoozeUntil?: string; snoozeForever?: true };
-function setStatusIn(d: JobsData, { id, status, outcome, snoozeUntil, snoozeForever }: SetStatus, at: number): JobsData {
-  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
+type SetStatus = { id: number; status: Status; outcome?: Outcome; note?: string; from?: Status; snoozeUntil?: string; snoozeForever?: true; ending?: Ending | null };
+/** `ended` as the server will send it: a Done job edited with no word on its ending keeps it under the same outcome. */
+const endedAfter = (j: JobSummary, { status, outcome, ending }: SetStatus): JobSummary['ended'] =>
+  status !== 'done' ? undefined : ending === undefined && j.status === 'done' && j.outcome === outcome ? j.ended : endedBy(outcome ?? null, ending);
+function setStatusIn(d: JobsData, v: SetStatus, at: number): JobsData {
+  const { id, status, outcome, snoozeUntil, snoozeForever } = v;
+  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, ended: endedAfter(j, v), snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
 }
 
 // Per client, so one client's held PATCH never blocks another's.
@@ -155,6 +160,8 @@ export function useSetStatus(meta?: { silent: true }) {
 }
 // The Undo on a move toast: the server takes back only the move that event recorded, and refuses (400) once the job has moved on. A refusal toasts from the MutationCache.
 export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }));
+/** The note of the move that left the job Done (`JobDetail.doneMove`); '' removes it, and its Undo is the same call with the old note. */
+export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b), ['learning'], { silent: true });
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
 // HandForm shows the error inline. A duplicate answer created nothing: it shows at once, with no list refetch to wait for.
 export function useCreateManual() {
@@ -181,6 +188,8 @@ const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
 export const usePatchJob = () => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], undefined, undefined, writesEvent);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
+/** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
+export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });
 export const useAddRound = () => useApi(({ id, input }: { id: number; input: RoundInput }) => api('POST', `jobs/${id}/rounds`, input), [], { silent: true }); // RoundForm shows the error inline
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline

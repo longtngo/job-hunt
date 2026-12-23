@@ -1,5 +1,5 @@
 import { ConflictException, Logger } from '@nestjs/common';
-import { COMMENTS_MAX, copy, DELETED_MAX, errorMessage, type Distilled, type DistilledRule, type ParseOutput } from '@jh/shared';
+import { COMMENTS_MAX, copy, DELETED_MAX, errorMessage, newLessons, type Distilled, type DistilledRule, type ParseOutput } from '@jh/shared';
 import { APICallError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { and, asc, eq } from 'drizzle-orm';
@@ -11,7 +11,7 @@ import { handlers } from '../pipeline/handlers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { FakeReader } from '../reader/page-reader';
 import { FAIL_WRITE_TRIES, LearningService, STALE_MARGIN_MS } from './learning.service';
-import { activeRules, commentJobs, learnedBias, moveBacksByLineage, ruleStates, scorePrefs } from './state';
+import { activeRules, commentCursor, commentJobs, learnedBias, moveBacksByLineage, ratingRows, ruleStates, scorePrefs } from './state';
 
 type Item = Distilled['preferences'][number];
 
@@ -2956,5 +2956,122 @@ describe('distill briefs only the comments it sends (sanitize r2 F)', () => {
     expect(brief.mock.calls.length).toBeLessThanOrEqual(COMMENTS_MAX);
     await ai.release({ preferences: [], dealbreakers: [] });
     await settled(runId);
+  });
+});
+
+describe('how a job ended, and a note added afterwards', () => {
+  const fence = (n: number) => (ai.prompts[n].split('<comments>\n')[1] ?? '').split('\n</comments>')[0].split('\n').filter(Boolean).map((l) => (JSON.parse(l) as { comment: string }).comment);
+  const run = async () => {
+    const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+    await ai.release({ preferences: [] });
+    await settled(runId);
+    return ai.prompts.length - 1;
+  };
+  const move = (id: number) => db().select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all().at(-1)!;
+  const note = (id: number, text: string) => f.svc.setMoveNote(id, move(id).id, text);
+  /** An application finished as `opts` says, with a note or none. */
+  const finished = (opts: { outcome: 'Abandoned' | 'Rejected' | 'Accepted'; ending?: 'noReply' | 'withdrew' }, text?: string) => {
+    const id = job();
+    f.svc.setStatus(id, 'applied', 'user');
+    f.svc.setStatus(id, 'done', 'user', { ...opts, note: text });
+    return id;
+  };
+  const passed = (text?: string) => {
+    const id = job();
+    f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned', note: text });
+    return id;
+  };
+  /** How many of the comment jobs would count as new to the next auto run. */
+  const fresh = () => {
+    const last = db().select().from(learnRuns).orderBy(asc(learnRuns.id)).all().at(-1)!;
+    return newLessons(ratingRows(f.handle).filter((r) => r.kind === 'comment'), last.maxEventId, commentJobs(f.handle), commentCursor(f.handle));
+  };
+
+  it('learns from a note on Passed and Withdrew, never from No reply, Rejected or Accepted', async () => {
+    rated(5);
+    passed('passed note');
+    finished({ outcome: 'Abandoned', ending: 'noReply' }, 'silent note');
+    finished({ outcome: 'Abandoned', ending: 'withdrew' }, 'withdrew note');
+    finished({ outcome: 'Rejected' }, 'rejected note');
+    finished({ outcome: 'Accepted' }, 'accepted note');
+    expect(fence(await run()).sort()).toEqual(['passed note', 'withdrew note']);
+    expect(svc.data()).toMatchObject({ comments: 2, lessons: 7 });
+  });
+
+  it('a note added later to an event behind the cursor is new once, and the next run reads it', async () => {
+    rated(5);
+    const id = passed();
+    passed('another'); // puts both cursors past `id`'s event
+    expect(fence(await run())).toEqual(['another']);
+    expect(fresh()).toBe(0);
+    expect(move(id).id).toBeLessThanOrEqual(commentCursor(f.handle));
+    f.clock.t += 1000;
+    note(id, 'too junior');
+    expect(commentJobs(f.handle).find((c) => c.jobId === id)).toMatchObject({ note: 'too junior', at: f.clock.t });
+    expect(fresh()).toBe(1);
+    expect(fence(await run())).toEqual(['too junior', 'another']);
+    expect(fresh()).toBe(0);
+  });
+
+  it('a changed note is new again and the run reads the new words only; the same words again write nothing', async () => {
+    rated(5);
+    const id = passed('old words');
+    await run();
+    note(id, '  old words ');
+    expect(fresh()).toBe(0);
+    note(id, 'new words');
+    expect(fresh()).toBe(1);
+    expect(fence(await run())).toEqual(['new words']);
+  });
+
+  it('five late notes start one auto run', async () => {
+    rated(5);
+    const ids = [1, 2, 3, 4, 5].map(() => finished({ outcome: 'Abandoned', ending: 'withdrew' }));
+    await run();
+    svc.onModuleInit();
+    ids.forEach((id, i) => note(id, `late ${i}`));
+    await tick();
+    expect(db().select().from(learnRuns).all()).toHaveLength(2);
+    expect(db().select().from(learnRuns).all().at(-1)).toMatchObject({ trigger: 'auto', state: 'running' });
+  });
+
+  it('a removed note leaves the prompt, the counts and the sources of a rule, which waits again', async () => {
+    rated(5);
+    const a = passed('wants java'), b = passed('java again');
+    seedRule(f, { text: 'Post requires Java', jobs: [a, b] });
+    expect(svc.data()).toMatchObject({ lessons: 7, comments: 2, dealbreakers: [{ support: 2, state: 'rejecting' }] });
+    expect(svc.data().dealbreakers[0].sources.map((s) => s.jobId).sort()).toEqual([a, b]);
+    note(b, ' ');
+    expect(move(b).note).toBeNull();
+    expect(svc.data()).toMatchObject({ lessons: 6, comments: 1, dealbreakers: [{ support: 1, state: 'waiting', sources: [{ jobId: a, comment: 'wants java' }] }] });
+    expect(fence(await run())).toEqual(['wants java']);
+  });
+
+  it('No reply stops a note counting; changing it to Withdrew, or Rejected back to Abandoned, makes it new', async () => {
+    rated(5);
+    const a = finished({ outcome: 'Abandoned', ending: 'noReply' }, 'a'), b = finished({ outcome: 'Rejected' }, 'b'), c = finished({ outcome: 'Abandoned' }, 'c');
+    expect(fence(await run())).toEqual(['c']);
+    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned', ending: 'withdrew' });
+    f.svc.setStatus(b, 'done', 'user', { outcome: 'Abandoned' });
+    f.svc.setStatus(c, 'done', 'user', { outcome: 'Abandoned', ending: 'withdrew' }); // counted before and counts still: not new
+    expect(fresh()).toBe(2);
+    expect(fence(await run()).sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('a pass from before Undo records existed, with no note then, is learned from once one is added', async () => {
+    rated(5);
+    const id = finished({ outcome: 'Abandoned' });
+    db().update(statusEvents).set({ undoJson: null }).where(eq(statusEvents.id, move(id).id)).run();
+    note(id, 'added now');
+    expect(fence(await run())).toEqual(['added now']);
+  });
+
+  it('a late note is inside the cap of comments a run carries, however old its event', async () => {
+    rated(5);
+    const old = passed();
+    for (let i = 0; i < COMMENTS_MAX; i++) passed(`n${i}`);
+    f.clock.t += 1000;
+    note(old, 'late');
+    expect(fence(await run())[0]).toBe('late');
   });
 });
