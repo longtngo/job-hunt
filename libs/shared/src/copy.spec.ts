@@ -172,6 +172,8 @@ describe("the CLI's unrecognized-model line", () => {
   it('leaves a message without it unchanged', () => {
     const message = failed('one; two', '', 'three | stderr (tail): four ');
     expect(e('unknown', { message })).toBe(message);
+    const emptyMarker = 'Claude Code process exited with code 1. stderr: ';
+    expect(e('unknown', { message: emptyMarker })).toBe(emptyMarker);
   });
 
   it('acts like no message when nothing is left', () => {
@@ -186,6 +188,7 @@ describe("the CLI's unrecognized-model line", () => {
     const message = `Claude Code process terminated by signal SIGKILL. stderr: ${line}`;
     expect(e('unknown', { message })).toBe('Claude Code process terminated by signal SIGKILL');
     expect(e('ai_config', { message })).toBe('Claude configuration problem: Claude Code process terminated by signal SIGKILL. Fix it, then Resume.');
+    expect(e('unknown', { message: `${message} | stderr (tail): ${line}` })).toBe('Claude Code process terminated by signal SIGKILL');
   });
 
   it("is dropped from both the SDK's part and the provider's tail, last or first", () => {
