@@ -146,7 +146,7 @@ test('a failed Keep all out keeps every row, frees the button and leaves focus o
   await frames(page);
   await expect(all).toBeFocused();
   await expect(rows(page)).toHaveCount(3);
-  expect(oks).toHaveLength(1);
+  expect(oks).toHaveLength(2); // the one retry, with the list read again
 });
 
 test('after Keep all out failed, a later refetch that takes a row away moves no focus', async ({ page }) => {
@@ -288,17 +288,18 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 test('200% text at 320px: the lists and their rows fit, with no sideways scroll', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
-  await serve(page, ids, { extra: [job(60, { isNew: true, wokeAt: null, company: 'A company with a very long name indeed' })] });
+  const links = Array.from({ length: 12 }, (_, i) => job(200 + i, { status: 'initialized', score: null, title: null, company: null, error: { run: 'read', kind: 'unknown', message: 'No posting.' } } as object));
+  await serve(page, ids, { extra: [job(60, { isNew: true, wokeAt: null, company: 'A company with a very long name indeed' }), ...links] });
   for (const path of ['/', toFiltered]) {
     await page.goto(path);
     await expect(rows(page).first()).toBeVisible();
-    await page.addStyleTag({ content: 'html { font-size: 200% }' });
+    await page.addStyleTag({ content: 'html { font-size: 200% } * { transition: none !important }' });
     await frames(page);
-    // The list alone (the app's top bar overflows at this size, from before). Polled: the buttons ease to their new size.
-    await expect.poll(() => page.evaluate(() => {
-      const p = document.querySelector('[role="tabpanel"][data-state="active"]')!;
-      return [...p.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > p.getBoundingClientRect().right + 1).map((e) => `${e.tagName} ${e.textContent?.slice(0, 30)}`);
-    }), path).toEqual([]);
+    if (path === '/') await expect(page.getByRole('button', { name: '12 links could not be read' })).toBeVisible();
+    // The whole page, the top bar too. Transitions are off: a poll would else pass while a button still eases to its new size.
+    await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('header *, [role="tabpanel"][data-state="active"] *')]
+      .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1 || (e.matches('button') && e.scrollWidth > e.clientWidth + 1)).map((e) => `${e.tagName} ${e.textContent?.slice(0, 30)}`)), path).toEqual([]);
+    expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.querySelector('[role="tabpanel"][data-state="active"]')!.scrollWidth])).toEqual([320, 320]);
   }
 });
 
@@ -364,4 +365,28 @@ test.describe('on a phone', () => {
     await expect.poll(() => posts.at(-1)).toEqual({ text: 'Rust engineer' });
     expect(await noOverflow(page)).toBe(true);
   });
+});
+
+test.describe('on a phone on its side', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
+
+  test('the list buttons and the line\'s buttons are 44 px', async ({ page }) => {
+    const link = job(61, { status: 'initialized', score: null, title: null, company: null, error: { run: 'read', kind: 'unknown', message: 'No posting.' } } as object);
+    await serve(page, ids, { extra: [link, job(62, { isNew: true })] });
+    await page.goto('/');
+    const heights = async (names: (string | RegExp)[]) => Promise.all(names.map(async (name) => (await page.getByRole('button', { name }).first().boundingBox())!.height));
+    for (const h of await heights([/^To decide/, /^Filtered/, '1 link could not be read', 'Select', /new as seen$/])) expect(h).toBeGreaterThanOrEqual(44);
+    await page.getByRole('button', { name: /^Filtered/ }).tap();
+    for (const h of await heights(['Keep all 3 out'])) expect(h).toBeGreaterThanOrEqual(44);
+  });
+});
+
+test('the small outline buttons of the unread links are white, with a border', async ({ page }) => {
+  const link = (id: number) => job(id, { status: 'initialized', score: null, title: null, company: null, error: { run: 'read', kind: 'unknown', message: 'No posting.' } } as object);
+  await serve(page, ids, { extra: [link(61), link(62)] });
+  await page.goto('/?list=unread');
+  for (const name of ['Archive all 2', /^Paste text or PDF/, /^Try again/]) {
+    const look = await page.getByRole('button', { name }).first().evaluate((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).borderTopWidth]);
+    expect(look).toEqual(['rgb(255, 255, 255)', '1px']);
+  }
 });

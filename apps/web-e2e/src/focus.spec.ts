@@ -60,6 +60,24 @@ async function expectFocus(page: Page, el: ReturnType<Page['locator']>) {
 test.describe('focus returns', () => {
   test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
 
+  test('after several Undos focus is on the row of the job that came back, not on another job\'s Pass', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Cyan'), job(4, 'Dune')]);
+    await page.goto('/');
+    const card = (name: string) => page.getByRole('article').filter({ hasText: name });
+    for (const name of ['Acme', 'Beta']) {
+      await card(name).getByRole('button', { name: /^Pass/ }).click();
+      await expect(card(name)).toHaveCount(0);
+      await page.waitForTimeout(400); // past a double click
+    }
+    for (const name of ['Beta', 'Acme']) {
+      await page.locator('[data-sonner-toast]').first().hover(); // open the stack
+      await page.locator('[data-sonner-toast]').filter({ hasText: `Passed on ${name}` }).getByRole('button', { name: 'Undo' }).click();
+      await expect(card(name)).toBeFocused();
+      await page.waitForTimeout(700); // the message leaves, and sonner hands focus back
+      await expect(card(name)).toBeFocused();
+    }
+  });
+
   test('the detail panel returns focus to the card that opened it, by Escape or Close', async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
     await page.goto('/');
@@ -83,6 +101,7 @@ test.describe('focus returns', () => {
     await card('Acme').getByRole('button', { name: /^Pass/ }).focus();
     await page.keyboard.press('Enter');
     await expectFocus(page, card('Beta'));
+    await page.waitForTimeout(400); // past a double press
     await card('Beta').getByRole('button', { name: /^Pass/ }).focus();
     await page.keyboard.press('Enter');
     await expectFocus(page, page.getByRole('heading', { name: 'Every job has a decision' }));
