@@ -1,3 +1,5 @@
+import type { ComponentProps } from 'react';
+import type { DndContext } from '@dnd-kit/core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -6,6 +8,12 @@ import { toast } from 'sonner';
 import { server } from '../test/setup';
 import { detail, job, testQueryClient } from '../test/fixtures';
 import App from './app';
+
+let onDragEnd: NonNullable<ComponentProps<typeof DndContext>['onDragEnd']>;
+vi.mock('@dnd-kit/core', async (actual) => {
+  const real = await actual<typeof import('@dnd-kit/core')>();
+  return { ...real, DndContext: (p: ComponentProps<typeof DndContext>) => { onDragEnd = p.onDragEnd!; return <real.DndContext {...p} />; } };
+});
 
 // The job beside the Board and beside Finished: what opens, what stays after a decision, and where old addresses land.
 let jobs: JobSummary[];
@@ -82,6 +90,17 @@ it('finishing the open job follows the setting: the next card of its column', as
   await open(1);
   await shows('Acme');
   await fromStage('Finish: rejected');
+  await shows('Beta');
+  expect(window.location.search).toBe('?tab=board&job=2');
+});
+
+it('finishing the open job by dragging its card follows the setting too', async () => {
+  renderApp();
+  await open(1);
+  await shows('Acme');
+  // jsdom has no layout, so the drop goes through dnd-kit's own handler, as in Board.spec.
+  await act(async () => onDragEnd({ active: { id: 1 }, over: { id: 'done' } } as never));
+  fireEvent.click(await screen.findByRole('button', { name: 'Rejected' }));
   await shows('Beta');
   expect(window.location.search).toBe('?tab=board&job=2');
 });

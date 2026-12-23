@@ -27,6 +27,7 @@ describe('the keyboard goes from target to target', () => {
     expect(step('ArrowLeft', 'screening', rect(410, 200, 90, 100))).toEqual({ x: 100, y: 90 });
   });
   it('at the end it stays', () => expect(step('ArrowLeft', 'applied', card)).toBeUndefined());
+  it('goes from the column the card is on, though the card lies at one end of it', () => expect(step('ArrowRight', 'applied', rect(0, 100, 90, 100))).toEqual({ x: 460, y: 90 }));
   it('up reaches the nearest of Snooze and Finished, then moves between them, and down comes back', () => {
     expect(step('ArrowUp', 'applied', card)).toEqual({ x: 445, y: -32 });
     expect(step('ArrowRight', 'snoozed', rect(445, 200, -32, 100))).toEqual({ x: 550, y: -32 });

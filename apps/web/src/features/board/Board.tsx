@@ -284,7 +284,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
             <h1 data-focus-home tabIndex={-1} className="mr-auto text-xl font-semibold outline-none">Applications</h1>
             {/* There while a card is in the air; its place is kept, so nothing moves under the pointer. */}
             <Target to="snoozed" className={cn('flex min-h-9 items-center gap-2 border border-dashed px-3', !held && 'invisible')}><AlarmClockIcon aria-hidden className="size-4" />Snooze</Target>
-            <Target to="done" className={cn(held && 'outline-1 outline-border outline-dashed')}>
+            <Target to="done" className={cn(held && '[&>button]:border-dashed [&>button]:border-ring')}>
               <Button variant="outline" className="h-9" onClick={() => onStage('finished')}>Finished <span className="text-muted-foreground tabular-nums">{lists.finished.length}</span></Button>
             </Target>
           </div>

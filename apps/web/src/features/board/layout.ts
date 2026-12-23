@@ -23,11 +23,12 @@ export const toTarget: KeyboardCoordinateGetter = (e, { context: { droppableRect
   const up = e.code === 'ArrowUp' || (e.code !== 'ArrowDown' && above(over?.id));
   const x = collisionRect.left + collisionRect.width / 2;
   const row = droppableContainers.getEnabled()
-    .flatMap((c) => { const r = droppableRects.get(c.id); return r && above(c.id) === up ? [{ r, mid: r.left + r.width / 2 }] : []; })
+    .flatMap((c) => { const r = droppableRects.get(c.id); return r && above(c.id) === up ? [{ id: c.id, r, mid: r.left + r.width / 2 }] : []; })
     .sort((a, b) => a.mid - b.mid);
-  const next = e.code === 'ArrowRight' ? row.find((t) => t.mid > x + 1)
-    : e.code === 'ArrowLeft' ? [...row].reverse().find((t) => t.mid < x - 1)
-    : [...row].sort((a, b) => Math.abs(a.mid - x) - Math.abs(b.mid - x))[0];
+  // Left and right go from the target the card is on, not from where the card sits in it (it may lie at one end of a wide column).
+  const side = e.code === 'ArrowRight' ? 1 : e.code === 'ArrowLeft' ? -1 : 0;
+  const on = row.findIndex((t) => t.id === over?.id);
+  const next = side && on >= 0 ? row[on + side] : [...row].sort((a, b) => Math.abs(a.mid - x) - Math.abs(b.mid - x))[0];
   if (!next) return undefined;
   const half = collisionRect.height / 2;
   return { x: next.mid - collisionRect.width / 2, y: up ? next.r.top + next.r.height / 2 - half : next.r.top + 40 };
