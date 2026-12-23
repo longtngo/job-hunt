@@ -1,9 +1,13 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { noOverflow, jobBox } from './support';
 
-// The Activity tab on the fake AI and reader. Other specs share this API, so the job is told apart by its unique link:
+const day = (back: number) => { const d = new Date(); d.setDate(d.getDate() - back); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const event = (back: number, text: string) => ({ at: `${day(back)}T00:0${back % 10}:00`, kind: 'search', who: 'app', jobId: null, failed: false, applied: false, text, detail: null });
+const picker = (page: Page, name: string) => page.locator(`button[title="${name}"]`);
+
+// The Activity page on the fake AI and reader. Other specs share this API, so the job is told apart by its unique link:
 // the fake reader gives every post the same name, and the row whose job link opens a dialog with our link is ours.
-test('a link added shows in Activity: AI work, Group by Job, the job dialog, and the phone filters', async ({ page }) => {
+test('a link added shows in Activity: AI work, grouped by job, the job, and the phone width', async ({ page }) => {
   const url = `https://boards.greenhouse.io/activity-e2e/jobs/${Date.now()}`;
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
@@ -14,10 +18,10 @@ test('a link added shows in Activity: AI work, Group by Job, the job dialog, and
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   await page.getByRole('tab', { name: /^Activity/ }).click();
-  const today = page.getByRole('region', { name: /^Today · / }); // rows count only inside the Today card
+  const today = page.getByRole('region', { name: /^Today, / }); // rows count only inside today
   const rows = (text: string) => today.getByRole('listitem').filter({ has: page.getByText(text, { exact: true }) });
   const original = jobBox(page).getByRole('link', { name: 'Open post' });
-  /** Opens each row's job until the dialog shows our link: true when one does. */
+  /** Opens each row's job until the job shown has our link: true when one does. */
   const ours = async (text: string) => {
     for (let i = 0, n = await rows(text).count(); i < n; i++) {
       await rows(text).nth(i).getByRole('button').click();
@@ -29,36 +33,111 @@ test('a link added shows in Activity: AI work, Group by Job, the job dialog, and
     return false;
   };
 
-  await expect.poll(() => ours('Link added'), { timeout: 60_000 }).toBe(true); // the dialog opening and closing is the job-link click
+  await expect.poll(() => ours('Link added'), { timeout: 60_000 }).toBe(true);
   await expect(rows('Read the post')).toHaveCount(0); // AI work is hidden by default
 
-  await page.getByRole('checkbox', { name: /^AI work/ }).check();
+  await picker(page, 'Kinds of event').click();
+  await page.getByRole('menuitemcheckbox', { name: /^AI work/ }).click();
+  await page.keyboard.press('Escape');
+  await expect(picker(page, 'Kinds of event')).toBeFocused();
   await expect.poll(() => ours('Read the post'), { timeout: 60_000 }).toBe(true);
 
-  // Which job a card is cannot be proven here (the fake reader names every job alike, a card has no job link): Task 4's unit tests pin job grouping.
-  await page.getByRole('radio', { name: 'Job', exact: true }).click(); // Group by Job
+  // Which job a group is cannot be proven here (the fake reader names every job alike): the unit tests pin job grouping.
+  await picker(page, 'Grouping').click();
+  await page.getByRole('menuitemradio', { name: 'Grouped by job' }).click();
   await expect(page.getByRole('button').filter({ hasText: 'Last activity' }).first()).toBeVisible();
-  await expect(page.getByRole('heading', { name: /^Today · / })).toHaveCount(0);
-  await page.getByRole('radio', { name: 'Day', exact: true }).click();
-  await expect(page.getByRole('heading', { name: /^Today · / })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Today, / })).toHaveCount(0);
+  await picker(page, 'Grouping').click();
+  await page.getByRole('menuitemradio', { name: 'Grouped by day' }).click();
+  await expect(page.getByRole('heading', { name: /^Today, / })).toBeVisible();
 
   await page.setViewportSize({ width: 360, height: 800 });
-  await expect(page.getByRole('button', { name: /^Filters/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Filter and totals' })).toBeVisible();
   expect(await noOverflow(page)).toBe(true);
 });
 
-// A year of days is 365 bars: on a phone the chart must still fit its card, with no gaps once there are more than 90 bars.
-test('a one-year custom range draws the per-day chart inside a phone screen', async ({ page }) => {
-  const day = (back: number) => { const d = new Date(); d.setDate(d.getDate() - back); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-  const event = (back: number, text: string) => ({ at: `${day(back)}T10:00:00`, kind: 'search', who: 'app', jobId: null, failed: false, applied: false, text, detail: null });
+// A year of days is 365 bars: on a phone the chart must still fit, with no gaps once there are more than 90 bars.
+test('a one-year range of your own draws the per-day chart inside a phone screen, and dates the wrong way round are refused', async ({ page }) => {
   // The shared API holds only a few days, so the report is answered with events a year apart.
   await page.route('**/api/activity', (route) => route.fulfill({ json: { events: [event(0, 'Ran search now'), event(364, 'Ran search a year ago')] } }));
   await page.setViewportSize({ width: 360, height: 800 });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ }).click();
-  await page.getByRole('button', { name: /^Filters/ }).click();
-  await page.getByLabel('From').fill(day(365));
-  await expect(page.getByRole('img', { name: 'Events per day' })).toBeVisible();
-  expect(await page.getByRole('img', { name: 'Events per day' }).locator('span').count()).toBeGreaterThan(90);
+  await page.goto('/?tab=activity');
+  await page.getByRole('button', { name: 'Filter and totals' }).click();
+  await picker(page, 'Time range').click();
+  await page.getByRole('menuitem', { name: 'Pick dates...' }).click();
+  const box = page.getByRole('dialog', { name: 'Pick dates' });
+  await box.getByLabel('From', { exact: true }).fill(day(1));
+  await box.getByLabel('To', { exact: true }).fill(day(3));
+  await box.getByRole('button', { name: 'Show' }).click();
+  await expect(box.getByRole('alert')).toHaveText('The end date is before the start.');
+  await box.getByLabel('From', { exact: true }).fill(day(365));
+  await box.getByLabel('To', { exact: true }).fill(day(0));
+  await box.getByRole('button', { name: 'Show' }).click();
+  await expect(box).toHaveCount(0);
+  await expect(picker(page, 'Time range')).toBeFocused();
+  const chart = page.getByRole('img', { name: /^Events per day/ });
+  expect(await chart.locator('[title]').count()).toBeGreaterThan(90);
   expect(await noOverflow(page)).toBe(true);
+});
+
+test.describe('on a phone, by touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test('filters open and close, a sheet picks nothing under the finger, and Back closes the sheet, then the filters', async ({ page }) => {
+    await page.route('**/api/activity', (route) => route.fulfill({ json: { events: [event(0, 'Ran search now'), event(1, 'Ran search before')] } }));
+    await page.goto('/');
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ }).tap();
+    const toggle = page.getByRole('button', { name: 'Filter and totals' });
+    await toggle.tap();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    for (const name of ['Time range', 'Kinds of event', 'Done by', 'Grouping']) {
+      const before = await picker(page, name).textContent();
+      await picker(page, name).tap();
+      await expect(page.getByRole('menu', { name })).toBeVisible();
+      await expect(picker(page, name)).toHaveText(before!); // the tap that opened it picked nothing
+      await page.goBack();
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true'); // Back took the sheet only
+    }
+
+    await picker(page, 'Done by').tap();
+    await page.getByRole('menuitemradio', { name: 'By you' }).tap();
+    await expect(page.getByText('Last 7 days, 0 events')).toBeVisible();
+    await page.getByRole('button', { name: 'Show everything' }).tap();
+    await expect(page.getByText('All time, 2 events')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Activity', level: 2 })).toBeFocused();
+
+    await picker(page, 'Time range').tap();
+    await page.getByRole('menuitem', { name: 'Pick dates...' }).tap();
+    await expect(page.getByRole('dialog', { name: 'Pick dates' })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    await page.goBack();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page).toHaveURL(/tab=activity/);
+
+    // Closed by its button, its history entry goes with it: the next Back leaves the page.
+    await toggle.tap();
+    await toggle.tap();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await page.goBack();
+    await expect(page).not.toHaveURL(/tab=activity/);
+  });
+
+  test('a slow refusal is said, and Retry leaves focus on the page', async ({ page }) => {
+    let refuse = true;
+    await page.route('**/api/activity', async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.fulfill(refuse ? { status: 500, json: { message: 'no' } } : { json: { events: [event(0, 'Ran search now')] } });
+    });
+    await page.goto('/?tab=activity');
+    await expect(page.getByRole('alert')).toContainText('Could not load your activity.', { timeout: 30_000 });
+    refuse = false;
+    await page.getByRole('button', { name: 'Retry' }).tap();
+    await expect(page.getByText('Ran search now')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('heading', { name: 'Activity', level: 2 })).toBeFocused();
+  });
 });
