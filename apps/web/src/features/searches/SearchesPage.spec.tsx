@@ -1,8 +1,9 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
 import { http, HttpResponse } from 'msw';
 import type { AdapterEntry, SearchesData, SearchHitView, SearchRunView, SearchView } from '@jh/shared';
+import { Toaster } from '@/components/ui/sonner';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Tabs } from '@/components/ui/tabs';
@@ -850,13 +851,286 @@ describe('what was typed, and runs that end', () => {
   });
 });
 
+/** An answer held until the test gives it. */
+function hold(method: 'post' | 'put' | 'delete', path: string) {
+  const out: ((status?: number, body?: object) => void)[] = [];
+  server.use(http[method](path, async ({ request }) => {
+    await record(request);
+    return new Promise<Response>((r) => out.push((status = 200, body = { message: 'no' }) => r(status === 204 ? new HttpResponse(null, { status }) : HttpResponse.json(body, { status }))));
+  }));
+  return async (status?: number, body?: object, i = 0) => {
+    await waitFor(() => expect(out.length).toBeGreaterThan(i));
+    await act(async () => { out[i](status, body); await new Promise((r) => setTimeout(r, 100)); });
+  };
+}
+const late = <T,>(v: () => T) => new Promise<T>((r) => setTimeout(() => r(v()), 1500));
+const rows = () => within(screen.getByRole('list', { name: 'Saved searches' })).getAllByRole('button');
+const toasted = (text: string) => toast.getHistory().filter((t) => 'title' in t && t.title === text).length;
+const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const valueOf = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+
+describe('fix round 1', () => {
+  // A toast left by an earlier test would offer its own Undo.
+  beforeEach(() => { toast.dismiss(); });
+  it('a refused Run now is said after the person picked another search', async () => {
+    const answer = hold('post', '*/api/searches/:id/run');
+    data = { searches: [search(1, { name: 'Picked away' }), search(2)] };
+    show();
+    await shownIs('Picked away');
+    fireEvent.click(runNow());
+    fireEvent.click(rows()[1]);
+    await answer(409, { message: 'A search is already running.' });
+    expect(toasted('The search "Picked away" did not start. A search is already running.')).toBe(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a refused Run now does not move the run being read', async () => {
+    const answer = hold('post', '*/api/searches/:id/run');
+    data = { searches: [search(1)] };
+    runs = { 1: [run(2, { found: 1, added: 1, hits: [hit(2)] }), run(1, { found: 1, added: 1, hits: [hit(1)] })] };
+    show();
+    await screen.findByRole('button', { name: /Co2 Title 2/ });
+    fireEvent.click(runNow());
+    fireEvent.click(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('button')[1]);
+    await answer(409);
+    expect(within(screen.getByRole('list', { name: 'Runs' })).getAllByRole('button')[1].getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('alert').textContent).toBe('no');
+  });
+
+  it('a refused Run now is said after the page is left', async () => {
+    const answer = hold('post', '*/api/searches/:id/run');
+    data = { searches: [search(1, { name: 'Left behind' })] };
+    const view = renderWithClient(<SearchesPage onOpen={vi.fn()} />);
+    await shownIs('Left behind');
+    fireEvent.click(runNow());
+    view.unmount();
+    await answer(409);
+    expect(toasted('The search "Left behind" did not start. no')).toBe(1);
+  });
+
+  it('a refused save is said after the person went to another search', async () => {
+    const answer = hold('put', '*/api/searches/:id');
+    data = { searches: [search(1), search(2)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    type('Name', 'Refused here');
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    fireEvent.click(rows()[1]);
+    await answer(500);
+    expect(toasted('The search "Refused here" was not saved. no')).toBe(1);
+  });
+
+  it('text typed while a save is out stays in the form', async () => {
+    const answer = hold('put', '*/api/searches/:id');
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    type('Name', 'Sent');
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    type('Sites, one on each line', 'typed.later');
+    data = { searches: [search(1, { name: 'Sent' })] };
+    await answer(200, data.searches[0]);
+    expect(valueOf('Sites, one on each line')).toBe('typed.later');
+  });
+
+  it('what is typed in a new search while its save is out goes on as an edit of the one just made', async () => {
+    const answer = hold('post', '*/api/searches');
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+    type('Name', 'Made');
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    type('Sites, one on each line', 'typed.later');
+    data = { searches: [search(1), search(9, { name: 'Made', sites: '' })] };
+    await answer(200, data.searches[1]);
+    expect(screen.getByRole('heading', { name: 'Edit search' })).toBeTruthy();
+    expect(valueOf('Name')).toBe('Made');
+    expect(valueOf('Sites, one on each line')).toBe('typed.later');
+    expect(toasted('Search saved')).toBeGreaterThan(0);
+  });
+
+  it('a new search saved, cancelled and typed in again keeps its text when the first save lands', async () => {
+    const answer = hold('post', '*/api/searches');
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+    type('Name', 'First');
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New search' }));
+    type('Name', 'Second');
+    await answer(200, search(9, { name: 'First' }));
+    fireEvent.click(rows()[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'New search' }));
+    expect(valueOf('Name')).toBe('Second');
+  });
+
+  it('Try again keeps focus while its answer is slow, then moves it to the new run', { timeout: 15_000 }, async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { state: 'failed', error: 'boom' })] };
+    server.use(http.post('*/api/searches/:id/run', async () => late(() => {
+      data = { searches: [search(1, { running: true })] };
+      runs = { 1: [run(2, { state: 'running', phase: 'searching', finishedAt: null }), ...runs[1]] };
+      return HttpResponse.json({ runId: 2 }, { status: 202 });
+    })));
+    show();
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByText('Searching the web', {}, { timeout: 5000 });
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    expect(document.activeElement?.closest('[aria-label="Search details"]')).toBeTruthy();
+  });
+
+  it('Load more whose answer is slow puts focus on the last run once its button goes', { timeout: 15_000 }, async () => {
+    const old = [run(2, {}), run(1, { startedAt: '2026-10-01T07:00:00.000Z' })];
+    server.use(http.get('*/api/searches/:id/runs', ({ request }) => (new URL(request.url).searchParams.get('days') === '7'
+      ? HttpResponse.json({ runs: old.slice(0, 1), olderCount: 1 }) : late(() => HttpResponse.json({ runs: old, olderCount: 0 })))));
+    data = { searches: [search(1)] };
+    show();
+    const more = await screen.findByRole('button', { name: /^Load more/ });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-run')).toBe('1'));
+  });
+
+  it('Load more refused late puts focus on Retry', { timeout: 15_000 }, async () => {
+    server.use(http.get('*/api/searches/:id/runs', ({ request }) => (new URL(request.url).searchParams.get('days') === '7'
+      ? HttpResponse.json({ runs: [run(2, {})], olderCount: 1 }) : late(() => HttpResponse.json({}, { status: 500 })))));
+    data = { searches: [search(1)] };
+    show();
+    const more = await screen.findByRole('button', { name: /^Load more/ });
+    more.focus();
+    fireEvent.click(more);
+    await screen.findByRole('alert', {}, { timeout: 5000 });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Retry'));
+  });
+
+  it('two Add anyway at once: each is busy until its own answer', async () => {
+    const answer = hold('post', '*/api/searches/hits/:id/add');
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    const a = screen.getByRole('button', { name: 'Add anyway: Co2' });
+    const b = screen.getByRole('button', { name: 'Add anyway: Co4' });
+    fireEvent.click(a);
+    fireEvent.click(b);
+    expect([a, b].map((x) => x.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+    fireEvent.click(a);
+    await answer(500, undefined, 1);
+    expect([a, b].map((x) => x.getAttribute('aria-disabled'))).toEqual(['true', null]);
+    expect(calls).toHaveLength(2);
+    await answer(500, undefined, 0);
+  });
+
+  it('Add anyway answered after the person moved on leaves focus where it is', async () => {
+    const answer = hold('post', '*/api/searches/hits/:id/add');
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED })] };
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(screen.getByRole('button', { name: 'Add anyway: Co4' }));
+    runNow().focus();
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED.map((h) => (h.id === 4 ? { ...h, jobId: 77, canAdd: false } : h)) })] };
+    await answer(200, { jobId: 77 });
+    await screen.findByRole('button', { name: 'Open Co4' });
+    expect(document.activeElement).toBe(runNow());
+  });
+
+  it('a delete that lands after the person left says so and does not move them', async () => {
+    const answer = hold('delete', '*/api/searches/:id');
+    data = { searches: [search(1, { name: 'Doomed' }), search(2)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(rows()[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    data = { searches: [search(2)] };
+    await answer(204);
+    expect(toasted('Deleted Doomed')).toBe(1);
+    expect(valueOf('Name')).toBe('Search 2');
+  });
+
+  it('names three boards as a list', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { adapters: ['a.com', 'b.com', 'c.com'].map((domain) => ({ domain, outcome: 'error' as const, observed: 0, raw: 0, found: 0, durationMs: 0, error: 'x' })) })] };
+    show();
+    expect(await screen.findByText(/a\.com, b\.com and c\.com could not be searched directly/)).toBeTruthy();
+  });
+
+  it('a job with no salary reads Pay not listed', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [{ id: 101, status: 'inbox', score: null, salaryShort: 'Not listed', location: 'Austin', workMode: null }], rejected: [], noProfile: false, line: 5 })));
+    show();
+    expect(await screen.findByText('Pay not listed, Austin')).toBeTruthy();
+  });
+
+  it('a run is said once: not again for the same answer, and once for one that came and went between two polls', async () => {
+    data = { searches: [search(1, { name: 'Between polls' })] };
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><SearchesPage onOpen={vi.fn()} /></QueryClientProvider>);
+    await shownIs('Between polls');
+    const said = () => toast.getHistory().filter((t) => 'title' in t && String(t.title).includes('"Between polls"')).length;
+    await act(async () => { qc.setQueryData(['searches'], { searches: [search(1, { name: 'Between polls', cap: 3 })] }); });
+    expect(said()).toBe(0);
+    await act(async () => { qc.setQueryData(['searches'], { searches: [search(1, { name: 'Between polls', last: { at: '2026-11-28T09:00:00.000Z', state: 'done', added: 0 } })] }); });
+    await waitFor(() => expect(said()).toBe(1));
+  });
+
+  it('Undo of Cancel puts the text back with focus in the form', async () => {
+    data = { searches: [search(1)] };
+    renderWithClient(<><SearchesPage onOpen={vi.fn()} /><Toaster /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    type('Name', 'Undo me');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    expect(valueOf('Name')).toBe('Undo me');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Edit search'));
+  });
+
+  it('Undo of Cancel does not replace newer text', async () => {
+    data = { searches: [search(1)] };
+    renderWithClient(<><SearchesPage onOpen={vi.fn()} /><Toaster /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    type('Name', 'Older');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    type('Name', 'Newer');
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    expect(valueOf('Name')).toBe('Newer');
+  });
+
+  it('a new search that was typed and left shows in the list and opens again', async () => {
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+    type('Name', 'Half typed');
+    fireEvent.click(rows()[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'New search, not saved' }));
+    expect(valueOf('Name')).toBe('Half typed');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: 'New search, not saved' })).toBeNull();
+  });
+});
+
 describe('the phone page', () => {
   const real = window.matchMedia;
+  let phone: boolean;
+  const listeners = new Set<() => void>();
+  const turn = (to: boolean) => act(async () => { phone = to; listeners.forEach((f) => f()); });
+  const entry = () => (window.history.state as { jhSearch?: { view: string; search: number; run: number | null } } | null)?.jhSearch;
   beforeEach(() => {
+    phone = true;
     window.history.replaceState(null, '');
-    window.matchMedia = ((q: string) => ({ ...real(q), matches: q.includes('840px'), addEventListener: () => undefined, removeEventListener: () => undefined })) as typeof window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...real(q), get matches() { return q.includes('840px') && phone; }, addEventListener: (_: string, f: () => void) => listeners.add(f), removeEventListener: (_: string, f: () => void) => listeners.delete(f) })) as unknown as typeof window.matchMedia;
   });
-  afterEach(() => { window.matchMedia = real; });
+  afterEach(() => { window.matchMedia = real; listeners.clear(); });
 
   it('the list, then a run as a page; Back and the browser Back both return to the list, on the row left', async () => {
     data = { searches: [search(1)] };
@@ -871,8 +1145,68 @@ describe('the phone page', () => {
       back();
       await screen.findByRole('heading', { name: 'Your searches' });
       await waitFor(() => expect(document.activeElement?.getAttribute('data-run')).toBe('1'));
-      expect((window.history.state as { jhSearch?: unknown } | null)?.jhSearch).toBeUndefined();
+      expect(entry()).toBeUndefined();
     }
+  });
+
+  it('two presses of Back before the browser answers go back one entry', async () => {
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined);
+    const button = screen.getByRole('button', { name: 'Searches' });
+    act(() => { button.click(); button.click(); });
+    expect(back).toHaveBeenCalledTimes(1);
+    back.mockRestore();
+  });
+
+  it('a page whose search is gone shows the list, never another search', async () => {
+    data = { searches: [search(2)] };
+    window.history.replaceState({ jhSearch: { view: 'edit', search: 1, run: null } }, '');
+    show();
+    expect(await screen.findByRole('heading', { name: 'Your searches' })).toBeTruthy();
+    expect(screen.queryByLabelText('Name')).toBeNull();
+  });
+
+  it('turning to the phone with Edit open gives the page its own entry', async () => {
+    phone = false;
+    data = { searches: [search(1)] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    type('Name', 'Turned');
+    expect(entry()).toBeUndefined();
+    await turn(true);
+    expect(entry()).toMatchObject({ view: 'edit', search: 1 });
+    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 50)); });
+    expect(screen.getByRole('heading', { name: 'Your searches' })).toBeTruthy();
+  });
+
+  it('after Try again the entry names the new run', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { state: 'failed', error: 'boom' })] };
+    server.use(http.post('*/api/searches/:id/run', () => {
+      runs = { 1: [run(2, { found: 1, added: 1, hits: [hit(2)] }), ...runs[1]] };
+      return HttpResponse.json({ runId: 2 }, { status: 202 });
+    }));
+    show();
+    fireEvent.click(await within(await screen.findByRole('list', { name: 'Runs' })).findByRole('button'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(entry()).toMatchObject({ view: 'run', run: 2 }));
+  });
+
+  it('Undo of Cancel pressed on another page adds no history entry', async () => {
+    data = { searches: [search(1)] };
+    const qc = testQueryClient();
+    const Both = ({ page }: { page: boolean }) => <QueryClientProvider client={qc}>{page && <SearchesPage onOpen={vi.fn()} />}<Toaster /></QueryClientProvider>;
+    const view = render(<Both page />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    type('Name', 'Away');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); await new Promise((r) => setTimeout(r, 50)); });
+    view.rerender(<Both page={false} />);
+    const push = vi.spyOn(window.history, 'pushState');
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    expect(push).not.toHaveBeenCalled();
+    push.mockRestore();
   });
 });
 

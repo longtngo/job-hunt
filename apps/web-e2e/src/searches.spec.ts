@@ -64,6 +64,8 @@ test('a save, a run and a delete refused late say so where they were pressed', a
   });
   await page.goto('/?tab=searches');
   await list(page).getByRole('button', { name: /^Refused/ }).click();
+  // Outline buttons are white, not the page's grey.
+  for (const name of ['New search', 'Edit']) await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   const run = page.getByRole('button', { name: /^(Run now|Searching\.\.\.)$/ });
   await run.click();
   await expect(run).toHaveText('Searching...');
@@ -128,18 +130,38 @@ test('Try again and Add anyway refused late say so, and keep focus', async ({ pa
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+  test('links in a skipped row and in the sites fold are 44 px tall', async ({ page }) => {
+    const at = new Date().toISOString();
+    await page.route('**/api/searches**', (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Links', queries: 'x', sites: '', everyHours: null, cap: 1, nextRunAt: null, running: false, last: null, adapters: [] }] } });
+      if (path.endsWith('/hits')) return route.fulfill({ json: [{ id: 9, url: 'https://example.com/9', title: 'Engineer', company: 'Gamma', verdict: 'over_cap', reason: null, text: 'Over the cap', jobId: null, canAdd: true }] });
+      return route.fulfill({ json: { runs: [{ id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.1, found: 1, added: 0, startedAt: at, finishedAt: at, counts: { added: 0, dropped: 0, overCap: 1 }, adapters: [], aiSkipped: false }], olderCount: 0 } });
+    });
+    const tall = async (name: RegExp) => expect((await page.getByRole('link', { name }).first().boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await page.goto('/?tab=searches');
+    await runs(page).getByRole('button').tap();
+    await page.getByRole('button', { name: /^Over the cap/ }).tap();
+    await tall(/Gamma Engineer/);
+    await page.getByRole('button', { name: 'Searches', exact: true }).and(page.getByRole('tabpanel').getByRole('button')).tap();
+    await page.getByRole('button', { name: 'Edit', exact: true }).tap();
+    await page.getByText('All sites, by group').tap();
+    await tall(/linkedin\.com/);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
   test('the list, then a search or run as a page, with Back and the browser Back', async ({ page }) => {
     test.setTimeout(90_000);
     // Another search first: the one saved below must be shown selected over it.
     expect((await page.request.post('/api/searches', { headers: { 'x-job-hunt': '1' }, data: { name: 'Older', queries: 'x', sites: '', everyHours: null, cap: 5 } })).ok()).toBe(true);
     await page.goto('/?tab=searches');
-    await page.getByRole('button', { name: 'New search' }).tap();
+    await page.getByRole('button', { name: 'New search', exact: true }).tap();
     await page.getByLabel('Name').fill('Phone roles');
     await page.locator('#search-queries').fill('remote typescript roles');
     // The browser's Back leaves the page; what was typed waits.
     await page.goBack();
     await expect(page.getByRole('heading', { name: 'Your searches' })).toBeVisible();
-    await page.getByRole('button', { name: 'New search' }).tap();
+    await page.getByRole('button', { name: 'New search, not saved' }).tap();
     await expect(page.getByLabel('Name')).toHaveValue('Phone roles');
     await page.getByRole('button', { name: 'Save search' }).tap();
     const saved = list(page).getByRole('button', { name: /^Phone roles/ });

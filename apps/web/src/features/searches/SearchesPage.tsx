@@ -8,7 +8,7 @@ import { useRunSearch, useSearchRuns, useSearches } from '@/api/hooks';
 import { useDrafts } from '@/lib/drafts';
 import { dateTime, plural } from '@/lib/format';
 import { useListWidth } from '@/lib/resize';
-import { afterGone, focusLost } from '@/lib/return-focus';
+import { afterGone, focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useMounted } from '@/lib/use-mounted';
 import { cn } from '@/lib/utils';
@@ -18,6 +18,8 @@ import { RUN_DAYS, readRunDays, saveRunDays, type RunDays } from './runDays';
 import { watchRuns } from './runNews';
 
 const EMPTY = 'A search looks on job sites for you, as often as you choose. New jobs are read, scored and put in your Inbox.';
+/** Outline buttons are white with a border, as in the prototype. */
+const WHITE = '[&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card';
 /** The row of the search shown, as a place for focus to land. */
 const ROW = '[data-search-row][aria-current="true"]';
 const WARN_TITLE = 'Adapter has failed 3 runs in a row; that board falls back to AI search';
@@ -77,6 +79,14 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
   });
   const now = useRef(at);
   now.current = at;
+  const shownRef = useRef<number>(undefined);
+  // The phone's page keeps its entry true: one is made when a page shows without it (the screen turned), and a reload reads what shows now.
+  useEffect(() => {
+    if (!compact || !at.view || backing.current) return;
+    const state = window.history.state as { n?: number } | null;
+    if (marked()) window.history.replaceState({ ...state, jhSearch: at }, '');
+    else window.history.pushState({ ...state, n: (state?.n ?? 0) + 1, jhSearch: at }, '');
+  }, [compact, at]);
   useEffect(() => {
     const pop = () => {
       backing.current = false;
@@ -95,10 +105,13 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
   // Shown only as a list; a failure, or a 200 that is not one (null included), is the error (a later failed poll keeps the list shown).
   if (!Array.isArray(data?.searches)) return data !== undefined || isError ? <div ref={root}><LoadError h={h} what="your searches" onRetry={() => void refetch()} /></div> : null;
   const searches = data.searches;
-  const sel = searches.find((s) => s.id === at.search) ?? searches[0];
-  const view = at.view === 'edit' && !sel ? null : at.view;
+  const found = searches.find((s) => s.id === at.search);
+  const sel = found ?? searches[0];
+  // An edit or run page is its own search's: with that one gone it is the list, never another search's page.
+  const view = (at.view === 'edit' || at.view === 'run') && !found ? null : at.view;
+  shownRef.current = sel?.id;
   const reason = blocked(data);
-  const running = run.isPending || !!sel?.running;
+  const running = (run.isPending && run.variables === sel?.id) || !!sel?.running;
 
   const open = (next: At) => {
     if (compact) {
@@ -114,39 +127,61 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
     setLand(focus);
     if (marked() && !backing.current) { backing.current = true; window.history.back(); }
   };
-  const pick = (id: number) => { if (id !== sel?.id) { setExtra(0); run.reset(); } setAt({ view: null, search: id, run: null }); };
+  const pick = (id: number) => { if (id !== sel?.id) { setExtra(0); if (!run.isPending) run.reset(); } setAt({ view: null, search: id, run: null }); };
   const start = (runId: number | null, button: HTMLElement) => {
     if (!sel || run.isPending || reason) return;
+    const s = sel;
     setFrom(runId);
-    // The run now going is the one to watch.
-    setAt((a) => ({ ...a, run: null }));
-    if (runId !== null) afterGone(() => !button.isConnected, () => root.current?.querySelector<HTMLElement>('[data-land="page"]')?.focus(), () => false, () => focusLost(null));
-    run.mutateAsync(sel.id).catch((e: Error) => {
-      setAt((a) => ({ ...a, run: runId }));
-      if (!mounted.current) toast.error(`The search "${sel.name}" did not start. ${e.message}`);
+    // Try again is pressed inside the run it names: that one stays shown until the answer.
+    const was = runId ?? at.run;
+    if (runId !== null) setAt((a) => ({ ...a, search: s.id, run: runId }));
+    run.mutateAsync(s.id).then((res) => {
+      // The run now going is the one to watch, unless the person has picked another meanwhile.
+      setAt((a) => (a.run === was && (a.search ?? s.id) === s.id ? { ...a, run: (res as { runId?: number } | null)?.runId ?? null } : a));
+      if (runId !== null) afterGone(() => !button.isConnected, () => root.current?.querySelector<HTMLElement>('[data-land="page"]')?.focus(), () => false, () => focusLost(null));
+    }, (e: Error) => {
+      // Beside the button while it is still there for this search; else said with the search's name.
+      if (mounted.current && button.isConnected && shownRef.current === s.id) return;
+      toast.error(`The search "${s.name}" did not start. ${e.message}`);
+      run.reset();
     });
   };
   const cancel = (id: number | null, kept: unknown) => {
     shut(at.search, id === null ? '[data-land="new"]' : '[data-land="edit"]');
-    if (kept) toast('Dropped your changes', { action: { label: 'Undo', onClick: () => { drafts.set(draftKey(id), kept); setUndone((n) => n + 1); open({ view: id === null ? 'new' : 'edit', search: id ?? sel?.id ?? null, run: null }); } } });
+    if (!kept) return;
+    const search = id ?? sel?.id ?? null;
+    toast('Dropped your changes', { action: { label: 'Undo', onClick: () => {
+      // Never over text typed since.
+      if (!drafts.has(draftKey(id))) drafts.set(draftKey(id), kept);
+      // Pressed on another page: the text waits there, and no history entry is made for a page not shown.
+      if (!mounted.current) return;
+      setUndone((n) => n + 1);
+      open({ view: id === null ? 'new' : 'edit', search, run: null });
+      focusAfterUndo(() => root.current?.querySelector<HTMLElement>('[data-land="page"]') ?? null, Promise.resolve());
+    } } });
   };
   // A save or a delete that lands moves the page only while its form is still the one shown.
-  const onForm = (id: number | null) => (id === null ? now.current.view === 'new' : now.current.view === 'edit' && (now.current.search ?? sel?.id) === id);
+  const onForm = (id: number | null) => mounted.current && (id === null ? now.current.view === 'new' : now.current.view === 'edit' && (now.current.search ?? sel?.id) === id);
+  const unsent = view !== 'new' && !!drafts.get(draftKey(null)) && (
+    <button type="button" onClick={() => open({ view: 'new', search: sel?.id ?? null, run: null })} className="w-full border-b px-4 py-2.5 text-left text-sm text-mid hover:bg-muted">New search, not saved</button>
+  );
 
   const newSearch = <Button data-land="new" variant={searches.length ? 'outline' : 'default'} className={h} onClick={() => open({ view: 'new', search: sel?.id ?? null, run: null })}><PlusIcon aria-hidden />New search</Button>;
   const form = (view === 'new' || view === 'edit') && (
     <SearchForm key={`${view}-${view === 'edit' ? sel.id : ''}-${undone}`} search={view === 'edit' ? sel : null} compact={compact}
       onClosed={() => shut(view === 'new' ? ((drafts.get(MADE) as number | undefined) ?? at.search) : sel.id, ROW)}
       onCancel={(kept) => cancel(view === 'edit' ? sel.id : null, kept)}
-      onDeleted={(id) => { if (onForm(id)) shut(null, ROW); }} />
+      onMade={(id) => { if (onForm(null)) open({ view: 'edit', search: id, run: null }); }}
+      onDeleted={(id, name) => { if (onForm(id)) shut(null, ROW); else toast(`Deleted ${name}`); }} />
   );
 
   if (!searches.length && view !== 'new') {
     return (
-      <div ref={root} className="grid min-h-full content-start justify-items-center gap-3 bg-card px-4 py-16 text-center">
+      <div ref={root} className={cn('grid min-h-full content-start justify-items-center gap-3 bg-card px-4 py-16 text-center', WHITE)}>
         <h2 tabIndex={-1} data-focus-home className={heading}>No searches yet</h2>
         <p className="max-w-md text-sm text-muted-foreground">{EMPTY}</p>
         {newSearch}
+        {unsent}
       </div>
     );
   }
@@ -157,6 +192,7 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
         <h2 tabIndex={-1} data-focus-home className="grow text-xl font-semibold outline-none">{compact ? 'Your searches' : 'Searches'}</h2>
         {newSearch}
       </div>
+      {unsent}
       <ul aria-label="Saved searches">
         {searches.map((s) => (
           <li key={s.id}>
@@ -198,7 +234,7 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
   if (compact) {
     const page = view !== null;
     return (
-      <div ref={root} className="min-h-full bg-card">
+      <div ref={root} className={cn('min-h-full bg-card', WHITE)}>
         {page ? (
           <>
             <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" onClick={() => shut(at.search, view === 'edit' ? '[data-land="edit"]' : view === 'new' ? '[data-land="new"]' : at.run === null ? '[data-run]' : `[data-run="${at.run}"]`)}><ChevronLeftIcon aria-hidden />Searches</Button></div>
@@ -209,7 +245,7 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
     );
   }
   return (
-    <div ref={(el) => { root.current = el; split.row(el); }} className="flex h-full min-h-0">
+    <div ref={(el) => { root.current = el; split.row(el); }} className={cn('flex h-full min-h-0', WHITE)}>
       <aside aria-label="Searches" style={{ width: split.width }} className="min-h-0 shrink-0 overflow-auto border-r bg-card">{list}</aside>
       <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />
       <section aria-label="Search details" className="min-h-0 min-w-0 flex-1 overflow-auto bg-card">{pane}</section>
@@ -228,14 +264,23 @@ function Runs({ search: s, days, base, compact, shown, root, onDays, onMore, onP
   const { list, data, isError, isPlaceholderData, refetch } = useRuns(s, days);
   const h = compact ? 'h-11' : 'h-9';
   const current = compact || shown === undefined ? undefined : (list?.runs.find((r) => r.id === shown) ?? list?.runs[0])?.id;
-  // The last page of older runs takes its button with it.
+  // The last page of older runs takes its button with it, and a refused one takes the whole list: focus waits for the answer, however slow.
+  const pressed = useRef<HTMLElement | null>(null);
+  const section = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const button = pressed.current;
+    if (!button || isPlaceholderData) return;
+    pressed.current = null;
+    if (button.isConnected || !focusLost(null)) return;
+    (list ? [...(root.current?.querySelectorAll<HTMLElement>('[data-run]') ?? [])].at(-1) : section.current?.querySelector<HTMLElement>('[role="alert"] button'))?.focus();
+  });
   const more = (button: HTMLElement) => {
     if (isPlaceholderData) return;
+    pressed.current = button;
     onMore();
-    afterGone(() => !button.isConnected, () => [...(root.current?.querySelectorAll<HTMLElement>('[data-run]') ?? [])].at(-1)?.focus(), () => false);
   };
   return (
-    <>
+    <div ref={section}>
       <p className="px-4 pt-2 text-xs text-muted-foreground">{setupSummary(s)}</p>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
         <h3 className="text-sm font-semibold">Runs</h3>
@@ -253,7 +298,7 @@ function Runs({ search: s, days, base, compact, shown, root, onDays, onMore, onP
         {list?.runs.map((r) => <li key={r.id}><RunRow run={r} current={r.id === current} onPick={() => onPick(r.id)} /></li>)}
       </ul>
       {list && list.olderCount > 0 && <div className="px-4 py-3"><Button variant="outline" className={cn(h, 'whitespace-normal')} aria-disabled={isPlaceholderData || undefined} onClick={(e) => more(e.currentTarget)}>Load more ({plural(list.olderCount, 'older run')})</Button></div>}
-    </>
+    </div>
   );
 }
 

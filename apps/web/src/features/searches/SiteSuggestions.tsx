@@ -25,7 +25,7 @@ function Row({ site, sites, li, onAdd, h }: { site: JobSite; sites: string; li: 
           {/* Company-page roots 404 or go to vendor marketing, so those domains are text only. */}
           {site.ats
             ? <span className="text-xs text-muted-foreground">{site.domain}</span>
-            : <a href={`https://${site.domain}`} target="_blank" rel="noreferrer noopener" className="text-xs text-muted-foreground underline">{site.domain} <span aria-hidden="true">↗</span><span className="sr-only"> (opens in new tab)</span></a>}
+            : <a href={`https://${site.domain}`} target="_blank" rel="noreferrer noopener" className={cn('text-xs text-muted-foreground underline', h === 'h-11' && 'inline-block min-h-11 content-center')}>{site.domain} <span aria-hidden="true">↗</span><span className="sr-only"> (opens in new tab)</span></a>}
         </div>
         <p className="text-xs text-muted-foreground">{site.why}</p>
         {note && <span className={`rounded px-1.5 py-0.5 text-xs ${isLi && li !== 'ok' ? 'bg-lo-soft text-lo' : 'bg-mid-soft text-mid'}`}>{note}</span>}

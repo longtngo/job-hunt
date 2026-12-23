@@ -38,12 +38,14 @@ export interface SearchFormProps {
   compact: boolean;
   /** `kept`: what had been typed and is now dropped, for its Undo. */
   onCancel: (kept: unknown) => void;
-  onDeleted: (id: number) => void;
+  onDeleted: (id: number, name: string) => void;
+  /** A new search was made and more was typed after its save was sent: that text now waits as an edit of it. */
+  onMade: (id: number) => void;
   /** A save or delete has landed with this form still shown (this view's own, or an earlier one's). */
   onClosed: () => void;
 }
 
-export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: SearchFormProps) {
+export function SearchForm({ search, compact, onCancel, onDeleted, onMade, onClosed }: SearchFormProps) {
   const id = search?.id ?? null;
   const key = draftKey(id);
   const drafts = useDrafts<unknown>();
@@ -65,7 +67,6 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: S
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (flow.busy) return;
     const name = f.name.trim();
     // The API's SearchInput refuses the same; checked here so the message is in the user's words and nothing is sent.
     const cap = /^\d+$/.test(f.cap.trim()) ? Number(f.cap) : NaN;
@@ -76,14 +77,21 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: S
       return;
     }
     const everyHours = f.every === 'off' ? null : (Number(f.every) as (typeof SEARCH_EVERY)[number]);
+    let made = 0;
     flow.save(
-      () => save.mutateAsync({ id, input: { name, queries: f.queries, sites: f.sites, everyHours, cap } }).then((s) => { if (id === null) drafts.set(MADE, s.id); }, said(`The search "${name}" was not saved.`)),
-      () => { drafts.delete(key); toast('Search saved'); },
+      () => save.mutateAsync({ id, input: { name, queries: f.queries, sites: f.sites, everyHours, cap } }).then((s) => { made = s.id; if (id === null) drafts.set(MADE, s.id); toast('Search saved'); }, said(`The search "${name}" was not saved.`)),
+      () => undefined,
+      undefined,
+      // A second Save of the New form would make a second search: what was typed since is the made one's.
+      id === null ? (rest) => { drafts.delete(key); drafts.set(draftKey(made), rest); onMade(made); } : undefined,
     );
   };
   const remove = () => {
     if (id === null || flow.busy) return;
-    flow.save(() => del.mutateAsync(id).catch(said(`The search "${search?.name}" was not deleted.`)), () => { drafts.delete(key); onDeleted(id); });
+    const name = search?.name ?? '';
+    // Deleted is deleted, whatever was typed meanwhile.
+    const gone = () => { drafts.delete(key); onDeleted(id, name); };
+    flow.save(() => del.mutateAsync(id).catch(said(`The search "${name}" was not deleted.`)), gone, undefined, gone);
   };
 
   const h = compact ? 'h-11' : 'h-9';

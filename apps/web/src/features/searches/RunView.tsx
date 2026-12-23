@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { copy, endedWord, type AdapterEntry, type JobSummary, type SearchHitView, type SearchRunView } from '@jh/shared';
 import { ChevronDownIcon, ChevronRightIcon, TriangleAlertIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useAddHit, useJobs, useRunHits } from '@/api/hooks';
+import { useAddHit, useJobs, useOnce, useRunHits } from '@/api/hooks';
 import { columnLabel } from '@/features/shared/MetaLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dateTime, linkLabel, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 const PAGE = 12;
+/** "a, b and c". */
+const listed = (x: string[]) => (x.length < 2 ? x.join('') : `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`);
 export const CATCH_UP = 'Missed while the app was closed, ran at start';
 const ESTIMATE = 'Research and scoring: about $0.80 per added job.';
 const STEPS = [['searching', 'Searching the web'], ['filtering', 'Filtering links'], ['adding', 'Adding new jobs']] as const;
@@ -91,7 +93,7 @@ export function RunView({ run, searchId, compact, legacy, canRun, pending, onRun
             {bad.length > 0 && (
               <p className={warn}>
                 <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-mid" aria-hidden />
-                <span className="min-w-0 break-words">{bad.map((e) => e.domain).join(' and ')} could not be searched directly, so the AI searched {bad.length > 1 ? 'them' : 'it'} instead.{bad.some((e) => e.outcome === 'no-session') && ' Check the login in Settings.'}</span>
+                <span className="min-w-0 break-words">{listed(bad.map((e) => e.domain))} could not be searched directly, so the AI searched {bad.length > 1 ? 'them' : 'it'} instead.{bad.some((e) => e.outcome === 'no-session') && ' Check the login in Settings.'}</span>
               </p>
             )}
             <Hits run={run} searchId={searchId} compact={compact} onOpen={onOpen} skippedRef={skippedRef} />
@@ -146,6 +148,7 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
   const { data, isError, refetch } = useRunHits(searchId, run.id, true);
   const jobs = useJobs().data?.jobs;
   const add = useAddHit();
+  const { once, pending } = useOnce(); // each row is busy until its own answer
   const [open, setOpen] = useState<string[]>([]);
   // Focus goes to the Open that replaces Add anyway. It shows once the refetched rows render, which can be after the save settles.
   const opens = useRef(new Map<number, HTMLButtonElement>());
@@ -191,12 +194,12 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
                     <Paged items={hits} compact={compact} row={(x) => (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                         <div className="min-w-0 flex-1 basis-56 text-sm">
-                          <a href={x.url} target="_blank" rel="noreferrer noopener" className="break-words underline-offset-4 hover:underline">{named(x)}<span className="sr-only"> (opens in new tab)</span></a>
+                          <a href={x.url} target="_blank" rel="noreferrer noopener" className={cn('break-words underline-offset-4 hover:underline', compact && 'block min-h-11 content-center')}>{named(x)}<span className="sr-only"> (opens in new tab)</span></a>
                           <div className="truncate text-xs text-muted-foreground" title={x.url}>{linkLabel(x.url)}</div>
                           <div className="text-xs break-words text-muted-foreground">{x.text}</div>
                         </div>
                         {x.jobId != null && <Button ref={(el) => { if (el) opens.current.set(x.id, el); else opens.current.delete(x.id); }} variant="outline" className={h} aria-label={`Open ${x.company ?? x.title}`} onClick={() => x.jobId != null && onOpen(x.jobId)}>Open</Button>}
-                        {x.canAdd && <Button variant="outline" className={h} aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={add.isPending && add.variables === x.id} onClick={() => { if (!(add.isPending && add.variables === x.id)) add.mutate(x.id, { onSuccess: () => setAdded(x.id) }); }}>Add anyway</Button>}
+                        {x.canAdd && <Button variant="outline" className={h} aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => add.mutateAsync(x.id).then(() => setAdded(x.id)))}>Add anyway</Button>}
                       </div>
                     )} />
                   </div>
@@ -231,7 +234,7 @@ function Added({ hit, job: j, onOpen }: { hit: SearchHitView; job?: JobSummary; 
   const now = !j ? '' : j.status === 'done' ? endedWord(j.ended) : columnLabel(j.status);
   // The API sends copy.notListed for a read post that gives none; an unread job has null.
   const missing = (v: string | null) => v == null || v === copy.notListed;
-  const facts = j ? [missing(j.salaryShort) ? copy.salaryNotListed : j.salaryShort, missing(j.location) ? (j.workMode ?? copy.locationNotListed) : j.location].join(', ') : linkLabel(hit.url);
+  const facts = j ? [missing(j.salaryShort) ? 'Pay not listed' : j.salaryShort, missing(j.location) ? (j.workMode ?? copy.locationNotListed) : j.location].join(', ') : linkLabel(hit.url);
   const body = (
     <>
       <ScoreTile className="h-6 w-10 shrink-0 rounded text-sm" score={j?.score ?? null} />
