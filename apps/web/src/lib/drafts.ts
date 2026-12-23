@@ -19,7 +19,9 @@ export function useDraft<T extends object>(key: string, saved: T) {
     if (Object.keys(next).length) drafts.set(key, next); else drafts.delete(key);
     return next;
   });
-  return { value: { ...saved, ...mine } as T, set, /** Found waiting: it takes no focus. */ left: !!left };
+  // For a form that stays on screen after it is saved or discarded.
+  const clear = () => { drafts.delete(key); setMine({}); };
+  return { value: { ...saved, ...mine } as T, set, clear, dirty: Object.keys(mine).length > 0, /** Found waiting: it takes no focus. */ left: !!left };
 }
 
 /** A save of the form at `key`, which belongs to the key and not to the view: every view of the form sees it is out, and when it lands

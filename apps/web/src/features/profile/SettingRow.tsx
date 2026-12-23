@@ -1,0 +1,72 @@
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { UNDO_MS } from '@/api/hooks';
+import { focusAfterUndo, focusLost } from '@/lib/return-focus';
+import { cn } from '@/lib/utils';
+
+/** Heights and text size of a settings control: taller, and 16 px text, in the phone layout. */
+export const CONTROL = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+export const BOX = 'text-sm max-[839px]:text-base md:text-sm max-[839px]:md:text-base';
+export const SELECT = cn('w-full min-w-0 rounded-lg border border-input bg-card px-2 aria-disabled:opacity-50', CONTROL, BOX);
+
+/** `data-mark`: what a link into Settings marks for a moment. Its heading is an h2: links look for `#<id> h2` and focus it. */
+export const Section = ({ id, title, hint, children }: { id?: string; title?: string; hint?: string; children: React.ReactNode }) => (
+  <section id={id} data-mark className="scroll-mt-4 rounded-lg py-3">
+    {title && <h2 tabIndex={-1} className="text-base font-semibold outline-none">{title}</h2>}
+    {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
+    <div className="mt-1">{children}</div>
+  </section>
+);
+
+/** One setting on one line: name and hint on the left, control on the right. Too narrow, the control takes the next line. */
+export function SettingRow({ id, label, hint, error, width = 'w-70 max-[839px]:w-44', children }: { id: string; label: React.ReactNode; hint?: React.ReactNode; error?: React.ReactNode; width?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b py-2.5 text-sm">
+      <div className="min-w-0 flex-1 basis-40 wrap-anywhere max-[839px]:basis-32">
+        <label id={`${id}-l`} htmlFor={id}>{label}</label>
+        {hint && <p id={`${id}-h`} className="text-muted-foreground">{hint}</p>}
+        {error && <p id={`${id}-m`} role="alert" className="text-destructive">{error}</p>}
+      </div>
+      <div className={cn('flex max-w-full justify-end', width)}>{children}</div>
+    </div>
+  );
+}
+
+/** A switch that keeps focus: presses are ignored while `disabled`, never blocked by the element. */
+/** A switch off is outlined, so its knob reads without colour. */
+export const TRACK = 'border border-muted-foreground bg-card after:bg-muted-foreground';
+
+export function Toggle({ id, on, label, disabled, title, describedBy, onFlip }: { id?: string; on: boolean; label: string; disabled?: boolean; title?: string; describedBy?: string; onFlip: () => void }) {
+  return (
+    <button id={id} type="button" role="switch" aria-checked={on} aria-label={label} title={title} aria-disabled={disabled} aria-describedby={describedBy} onClick={() => { if (!disabled) onFlip(); }}
+      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[3px] after:left-[3px] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[23px] aria-checked:after:bg-white aria-disabled:opacity-50 max-[839px]:before:absolute max-[839px]:before:-inset-x-0 max-[839px]:before:-inset-y-2.5 [@media(height<480px)]:before:absolute [@media(height<480px)]:before:-inset-y-2.5')} />
+  );
+}
+
+/** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns from the message. */
+export function undoable(label: string, control: string, undo: () => Promise<unknown>) {
+  const id = `set-${control}`;
+  toast(`Saved: ${label}`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+    const done = undo().then(
+      () => { toast(`Changed back: ${label}`, { id }); },
+      (e: unknown) => { toast.error(`Couldn't change back: ${label}.`, { id }); throw e; },
+    );
+    focusAfterUndo(`#${control}`, done);
+    done.catch(() => undefined);
+  } } });
+}
+
+/** Where focus goes when the Save bar leaves with it. Call once the bar is gone (`flushSync` what takes it away). */
+export const toTitle = () => { if (focusLost(null)) document.querySelector<HTMLElement>('[data-focus-home]')?.focus(); };
+
+/** The one Save for a page's typed fields. */
+export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string; busy: boolean; error?: React.ReactNode; onSave: () => void; onDiscard: () => void }) {
+  return (
+    <div role="region" aria-label="Unsaved changes" className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t bg-card px-4 py-2.5 text-sm">
+      <span className="min-w-0 flex-1 basis-32"><b>{name}:</b> not saved yet</span>
+      <Button type="button" variant="outline" className={CONTROL} disabled={busy} onClick={onDiscard}>Discard</Button>
+      <Button type="button" className={CONTROL} disabled={busy} onClick={onSave}>{busy ? 'Saving...' : 'Save'}</Button>
+      {error && <div role="alert" className="basis-full text-destructive">{error}</div>}
+    </div>
+  );
+}
