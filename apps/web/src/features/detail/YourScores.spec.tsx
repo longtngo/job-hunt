@@ -607,6 +607,10 @@ describe('Edit mode', () => {
     fireEvent(bar, new Event('change', { bubbles: true }));
     says(bar, '8.0');
     expect(row('Skills').querySelector('b')?.textContent).toBe('8.0');
+    finger(bar, 'pointerdown', 100, 100, 'mouse');
+    finger(bar, 'pointerup', 100, 100, 'mouse');
+    says(bar, '8.0');
+    expect(bar.style.backgroundImage).toContain(' 80%');
   });
 
   it.each([
