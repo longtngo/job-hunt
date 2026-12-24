@@ -873,7 +873,6 @@ describe('unsaved text in Settings', () => {
   const WAYS: [string, () => void | Promise<void>][] = [
     ['another page', () => void fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 })],
     ['another settings page', () => pickPage(/^Scoring/)],
-    ['the search box', () => void fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'Co' } })],
     ["the browser's Back", () => act(() => { window.history.back(); })],
   ];
 
@@ -895,9 +894,91 @@ describe('unsaved text in Settings', () => {
     await asks();
     press('Discard');
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
-    if (name !== 'the search box') await waitFor(() => expect(window.location.search).not.toBe('?tab=settings&section=list'));
+    await waitFor(() => expect(window.location.search).not.toBe('?tab=settings&section=list'));
     expect(puts).toEqual([]);
     expect(dialogAsk()).toBeNull();
+  });
+
+  const search = () => screen.getByRole('searchbox', { name: 'Find a job' }) as HTMLInputElement;
+  it('typing in search keeps every letter and asks nothing until a result is opened', async () => {
+    await typed();
+    for (const value of ['C', 'Co', 'Co2']) fireEvent.change(search(), { target: { value } });
+    expect(search().value).toBe('Co2');
+    expect(dialogAsk()).toBeNull();
+    fireEvent.click(await waitFor(() => { const a = document.querySelector('[data-search-results] article[data-job-id="2"] button'); if (!a) throw new Error('no result'); return a; }));
+    await asks();
+    press('Stay here');
+    await waitFor(() => expect(dialogAsk()).toBeNull());
+    expect(search().value).toBe('Co2');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(places().value).toBe('Oslo');
+  });
+
+  it('closing the Add jobs box asks nothing', async () => {
+    await typed();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add jobs' })[0]);
+    const box = await screen.findByRole('dialog', { name: /Add jobs/ });
+    const back = vi.spyOn(window.history, 'back');
+    fireEvent.click(within(box).getAllByRole('button', { name: /^(Close|Cancel)/ })[0]);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Add jobs/ })).toBeNull());
+    expect(back).toHaveBeenCalled();
+    await act(() => new Promise((r) => setTimeout(r, 100))); // the popstate of that Back
+    expect(dialogAsk()).toBeNull();
+    expect(places().value).toBe('Oslo');
+  });
+
+  it.each(['row', 'menu'])('pressing the page you are on (%s) asks nothing and keeps the text', async (way) => {
+    await typed();
+    if (way === 'row') await pickPage(/^Resume and preferences/);
+    else { await openProfileMenu(); fireEvent.click(screen.getByRole('menuitem', { name: 'Profile & settings' })); }
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(dialogAsk()).toBeNull();
+    expect(places().value).toBe('Oslo');
+  });
+
+  it.each(['Discard', 'Save'])('profile menu > Integrations, then %s: focus is not left on nothing', async (answer) => {
+    await typed();
+    await openProfileMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Integrations' }));
+    await asks();
+    press(answer);
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=integrations'));
+    await act(() => new Promise((r) => setTimeout(r, 100)));
+    expect(dialogAsk()).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('Stay on "See what the scorer learned" keeps the job beside it open', async () => {
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(2, { company: 'Co2', learning: { kind: 'below', rated: 3 } }))));
+    at('/?tab=settings&section=profile&job=2');
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Oslo' } });
+    await dialog();
+    await new Promise((r) => setTimeout(r, 300));
+    fireEvent.click(await screen.findByText('See what the scorer learned', undefined, { timeout: 4000 }));
+    await asks();
+    press('Stay here');
+    await waitFor(() => expect(dialogAsk()).toBeNull());
+    expect(screen.getByText('See what the scorer learned')).toBeTruthy();
+    expect(window.location.search).toContain('job=2');
+  });
+
+  it('Stay on "Add a source" leaves no form to open by itself later', async () => {
+    server.use(http.get('*/api/ai-tools', () => HttpResponse.json({ servers: [], customAllowed: true, reportsRoot: '/tmp/r' })));
+    at('/?tab=settings&section=profile&chat=2');
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Oslo' } });
+    fireEvent.click(await screen.findByText(/contexts available/, undefined, { timeout: 4000 }));
+    fireEvent.click(screen.getByText(/Add a source…/));
+    await asks();
+    press('Stay here');
+    await waitFor(() => expect(dialogAsk()).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await pickPage(/^Chat and AI tools/);
+    await onPage(/^Chat and AI tools/);
+    const add = await screen.findByRole('button', { name: 'Add server' }, { timeout: 4000 });
+    await act(() => new Promise((r) => setTimeout(r, 100)));
+    expect(add.matches(':disabled, [aria-disabled="true"]')).toBe(false); // the add form did not open
   });
 
   it('Save in the question saves, then goes', async () => {

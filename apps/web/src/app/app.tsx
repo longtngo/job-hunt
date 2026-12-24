@@ -88,6 +88,8 @@ export function App() {
   // A job the user opened, or the address names: its heading takes focus once it is on screen.
   const focusJob = useRef<number | null>(linked.job);
   // The user going to a page: its content shows, so the search closes, and no job comes along.
+  /** The settings page a section shows: wider than a phone, the list has the first page beside it. */
+  const shown = (s: SettingsTab | null | undefined) => (s === 'list' && !compact ? 'profile' : s);
   const goNow = (t: Tab) => { closeSearch(); if (t !== tab) { setSelectedId(null); setShut(false); setChatOn(false); } setTab(t); };
   // Every way out of Settings goes through `leave`, which asks first while something typed there is not saved.
   const go = (t: Tab) => (t === 'profile' ? goNow(t) : leave(() => goNow(t)));
@@ -389,8 +391,10 @@ export function App() {
         (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', ESCAPE));
         return;
       }
-      // Unsaved text in Settings: the address goes back to it, and Back (or Forward) happens once the person has answered.
-      if (unsaved() && n !== pos.current) {
+      // Unsaved text in Settings: the address goes back to it, and Back (or Forward) happens once the person has answered. A step that
+      // stays on the page loses nothing (closing the Add jobs box pops its own entry).
+      const to = parsePlace(window.location.search);
+      if (unsaved() && n !== pos.current && !(to.tab === tab && shown(to.section) === shown(settingsTab))) {
         const by = n - pos.current;
         restoring.current = true;
         window.history.go(-by);
@@ -398,7 +402,7 @@ export function App() {
         return;
       }
       pos.current = n;
-      applyPlace(parsePlace(window.location.search));
+      applyPlace(to);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -577,12 +581,14 @@ export function App() {
 
   // The box (on a phone it closes, and its icon) takes the focus the results had.
   const clearFromResults = () => { flushSync(closeSearch); document.querySelector<HTMLElement>('[data-search]')?.focus(); };
-  const goSettings = (section: SettingsTab) => {
-    const to = () => { goNow('profile'); setSettingsTab(section); };
-    if (tab === 'profile' && section === settingsTab) closeSearch(); else leave(to);
+  /** `then`: what goes with the move, done only once it happens (never after Stay). */
+  const goSettings = (section: SettingsTab, then?: () => void) => {
+    const to = () => { goNow('profile'); setSettingsTab(section); then?.(); };
+    // The page already shown loses nothing: no question.
+    if (tab === 'profile' && shown(section) === shown(settingsTab)) to(); else leave(to);
   };
   const toProfile = () => goSettings('profile');
-  const openAiTools = () => goSettings('ai-tools');
+  const openAiTools = (then?: () => void) => goSettings('ai-tools', then);
   const applyProps = { onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
   const applyingCount = !apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms;
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
@@ -649,7 +655,7 @@ export function App() {
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
         <div inert={under} className={expanded ? 'hidden' : 'contents'}>
-          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={(v) => (v ? leave(() => setFilter(v)) : setFilter(v))} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
+          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -675,14 +681,14 @@ export function App() {
                     <p className="mt-2 text-sm text-muted-foreground">It opens here. Settings has other choices for what happens after you decide.</p>
                   </div>
                 )}
-                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); goSettings('learned'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); goSettings(target.startsWith('#auto-dismiss') ? 'scoring' : target.startsWith('#preferences') ? 'profile' : 'learned'); setToLearning(target); }} />
+                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => goSettings('learned', () => { setSelectedId(null); setToLearning('#learning h2'); })} onRule={(target) => goSettings(target.startsWith('#auto-dismiss') ? 'scoring' : target.startsWith('#preferences') ? 'profile' : 'learned', () => { setSelectedId(null); setToLearning(target); })} />
               </JobBar.Provider>
               {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {chatShown && (
                 <div className={cn('flex min-h-0 flex-col', compact ? 'fixed inset-0 z-30' : !nar && !chatGone ? 'shrink-0 border-l' : chatGone || listPage || tab === 'applying' ? 'min-w-0 flex-1' : 'shrink-0')}
                   style={compact || chatGone || (nar && (listPage || tab === 'applying')) ? undefined : { width: nar ? split.width : chatSplit.width }}>
                   <SideChat key={chatJob} jobId={chatJob} page={compact || nar} back={tab === 'applying' ? 'Application' : 'Job'} bar={chatPage} focus={wantChat} onClose={chatGone ? closeJob : closeChat} onOpenChat={openChatAt}
-                    onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />
+                    onAddSource={() => openAiTools(() => setAddSource(true))} onManageSources={() => openAiTools()} />
                 </div>
               )}
             </main>
