@@ -33,7 +33,8 @@ import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
 import { ActivityPage } from '@/features/activity/ActivityPage';
 import { DEFAULT_FILTERS } from '@/features/activity/logic';
-import { SearchesPage } from '@/features/searches/SearchesPage';
+import { SearchesPage, type Found } from '@/features/searches/SearchesPage';
+import { watchRuns } from '@/features/searches/runNews';
 import { TopBar } from '@/features/shell/TopBar';
 import { BottomNav, PAGE_NAMES } from '@/features/shell/BottomNav';
 import { matchCount, SearchResults } from '@/features/shell/SearchResults';
@@ -135,6 +136,12 @@ export function App() {
   const homeCity = profile?.homeCity ?? null;
   const profileName = profile?.name ?? null; // older answers carry no name
   const searching = !!useSearches().data?.searches?.some((s) => s.running);
+  // A search run that ends is said wherever the person is, from the app's start.
+  useEffect(() => watchRuns(qc), [qc]);
+  // The saved search and run shown on Searches, named in the URL while it shows. A phone's search, form or run page has the screen.
+  const [found, setFound] = useState<Found>({ search: linked.search ?? null, run: linked.srun ?? null });
+  const [searchPage, setSearchPage] = useState(false);
+  const [newSearch, setNewSearch] = useState(false);
 
   // A job saved by hand sorts last, often below the fold, and the Inbox row renders a frame after the switch from the Board: look
   // for it frame by frame, then bring it into view and focus it (focus only, so it stays new).
@@ -286,6 +293,7 @@ export function App() {
   // Where the user is, as the URL names it.
   const placeNow = (): Place => fallback({
     tab, section: settingsTab, ...(tab === 'inbox' && list !== 'decide' && { list }), ...(tab === 'board' && stage !== 'applied' && { stage }), job: selectedId,
+    ...(tab === 'searches' && found.search !== null && { search: found.search }), ...(tab === 'searches' && found.run !== null && { srun: found.run }),
     // A run still being read has not said its job yet: the address keeps the chat it names.
     chat: !chatOn ? null : tab !== 'applying' ? shownId : run ? (runJobId ?? parsePlace(window.location.search).chat) : null,
     run: tab === 'applying' ? (run?.id ?? null) : null,
@@ -359,6 +367,7 @@ export function App() {
     if (p.job !== null && p.job !== selectedId) focusJob.current = p.job;
     setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); if (p.tab === 'board') setStage(p.stage ?? 'applied'); setSelectedId(p.job); setPopped((n) => n + 1);
     setChatOn(p.chat !== null);
+    if (p.tab === 'searches') setFound({ search: p.search ?? null, run: p.srun ?? null });
     // Off, a run that is not shown is no place to go.
     // The run stays open on Applying while the person is on another page.
     if (p.tab === 'applying') setRun(p.run === null || (apply && !runShown(p.run)) ? null : run?.id === p.run ? run : { id: p.run, mode: 'side', link: true });
@@ -603,7 +612,8 @@ export function App() {
       {signedOut && <SignedOutBanner />}
       {browser && !browser.installed && <BrowserBanner b={browser} />}
       {data.aiPaused && !(signedOut && data.aiPaused.kind === 'ai_auth') && <AiPausedBanner paused={data.aiPaused} />}
-      {data.noProfile && <NoProfileBanner onProfile={toProfile} />}
+      {/* With no jobs either, the page itself asks for the resume. */}
+      {data.noProfile && !(!live.length && (tab === 'inbox' || tab === 'board')) && <NoProfileBanner onProfile={toProfile} />}
     </>
   );
   let body: React.ReactNode;
@@ -620,13 +630,13 @@ export function App() {
         </div>
       )}
       <div hidden={!!q} className={q ? undefined : 'contents'}>
-      {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen onAdd={() => setAdding(true)} onProfile={toProfile} />) : (
+      {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen noProfile={data.noProfile} onAdd={() => setAdding(true)} onSearch={() => { setNewSearch(true); go('searches'); }} />) : (
         <>
           <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} /></TabsContent>
           <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board lists={board} all={data.jobs} stage={stage} onStage={(s) => { if (s !== stage) { setSelectedId(null); setShut(false); } setStage(s); }} selectedId={shownId} onOpen={openRow} onChat={openChat} onDecide={(id) => (id === selectedId ? passedOpen(id) : undefined)} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
-      <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} /></TabsContent>
+      <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} at={found} onAt={setFound} onPage={setSearchPage} startNew={newSearch} onStarted={() => setNewSearch(false)} /></TabsContent>
       {/* The list of runs (kept with no live jobs left, as Profile is), and the open run beside it or, where there is no room, in its place. */}
       <TabsContent value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
         {!(run && (expanded || oneColumn)) && <div className="min-h-0 min-w-0 flex-1 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={openJob} onInbox={() => setTab('inbox')} /></div>}
@@ -648,6 +658,8 @@ export function App() {
 
   // What a phone's page or chat covers is out of reach.
   const under = pageUp || (compact && chatShown);
+  // A phone's Settings page and search page have the screen to themselves: the app's bars and notices step aside, as for a job's.
+  const subPage = compact && !q && ((tab === 'profile' && settingsTab !== 'list') || (tab === 'searches' && searchPage));
 
   // scriptProps type=application/json: React 19 warns about a script element it will not run, and next-themes' never runs on the client.
   return (
@@ -657,7 +669,7 @@ export function App() {
       <ChatOn.Provider value={{ on: chatShown ? chatJob : null, close: closeChat }}>
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
-        <div inert={under} className={expanded ? 'hidden' : 'contents'}>
+        <div inert={under} className={expanded || subPage ? 'hidden' : 'contents'}>
           <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
         </div>
         <div className="flex min-h-0 flex-1">
@@ -665,7 +677,7 @@ export function App() {
             {/* Always mounted: a live region is only announced once it is on the page. */}
             <p role="status" className="sr-only">{q && data ? `${matchCount(hits.length)} found` : ''}</p>
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
-            <div inert={pageUp} className={expanded ? 'hidden' : 'contents'}>{banners}</div>
+            <div inert={pageUp} className={expanded || subPage ? 'hidden' : 'contents'}>{banners}</div>
             <main ref={row} className="flex min-h-0 flex-1">
               <div inert={pageUp || (compact && chatShown)} className={cn('flex min-h-0 min-w-0 flex-col', nar && tab === 'applying' && chatShown && 'hidden', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
@@ -695,7 +707,7 @@ export function App() {
                 </div>
               )}
             </main>
-            {compact && !expanded && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
+            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
           </div>
         </div>
         <LeaveDialog />

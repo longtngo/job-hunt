@@ -55,7 +55,8 @@ function serve({ status = (): Response | null => null, job = jobDetail(101, { st
     http.delete('*/api/apply/runs/:id', async ({ request }) => (await rec(request)) ? conflict() : new HttpResponse(null, { status: 204 })),
     http.post('*/api/apply', async ({ request }) => (await rec(request)) ? conflict() : HttpResponse.json({ queued: [{ jobId: 101, runId: 7 }], skipped: [] })),
     http.put('*/api/profile', async ({ request }) => (await rec(request)) ? conflict() : put() ?? new HttpResponse(null, { status: 204 })),
-    http.patch('*/api/profile', async ({ request }) => (await rec(request)) ? conflict() : put() ?? new HttpResponse(null, { status: 204 })),
+    // The server answers a PATCH with the whole profile and what it replaced.
+    http.patch('*/api/profile', async ({ request }) => (await rec(request)) ? conflict() : put() ?? HttpResponse.json({ apply: { linkedin: 'linkedin.com/in/alex', gender: 'Male' }, ...profile, replaced: {} })),
     http.patch('*/api/jobs/:id/status', async ({ request }) => (await rec(request)) ? conflict() : status() ?? new HttpResponse(null, { status: 204 })),
   );
   return hits;
@@ -834,7 +835,7 @@ describe('MissingBasics', () => {
     let stored: Record<string, unknown> = { fullName: 'Alex', gender: 'Male' };
     server.use(
       http.put('*/api/profile', async ({ request }) => { stored = ((await request.json()) as { apply: Record<string, unknown> }).apply; return new HttpResponse(null, { status: 204 }); }),
-      http.patch('*/api/profile', async ({ request }) => { stored = Object.fromEntries(Object.entries({ ...stored, ...((await request.json()) as { apply: Record<string, unknown> }).apply }).filter(([, v]) => v !== null)); return new HttpResponse(null, { status: 204 }); }),
+      http.patch('*/api/profile', async ({ request }) => { stored = Object.fromEntries(Object.entries({ ...stored, ...((await request.json()) as { apply: Record<string, unknown> }).apply }).filter(([, v]) => v !== null)); return HttpResponse.json({ apply: stored, replaced: {} }); }),
     );
     const p = show();
     await screen.findByLabelText('Phone');

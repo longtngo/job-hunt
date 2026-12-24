@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { AppErrorBoundary } from './CrashScreen';
 import { Box, EmptyScreen, ErrorScreen } from './StateScreens';
@@ -175,7 +176,7 @@ describe('AppErrorBoundary', () => {
     const outer = (ui: React.ReactElement) => render(ui).container.firstElementChild as HTMLElement;
     expect(outer(<Box title="t" className="px-4">x</Box>).className).toContain('px-4');
     expect(outer(<Box title="t" className="px-4">x</Box>).className).not.toContain('px-10');
-    for (const ui of [<ErrorScreen key="e" onRetry={() => undefined} />, <EmptyScreen key="m" onAdd={() => undefined} onProfile={() => undefined} />]) {
+    for (const ui of [<ErrorScreen key="e" onRetry={() => undefined} />, <QueryClientProvider key="m" client={new QueryClient()}><EmptyScreen noProfile={false} onAdd={() => undefined} onSearch={() => undefined} /></QueryClientProvider>]) {
       const el = outer(ui);
       expect(el.className).toBe('flex min-h-0 flex-1 justify-center overflow-y-auto p-10 max-sm:p-4');
       expect(el.firstElementChild?.className).toBe('my-auto h-fit max-w-md min-w-0 rounded-xl border bg-card p-6 text-center shadow-sm');

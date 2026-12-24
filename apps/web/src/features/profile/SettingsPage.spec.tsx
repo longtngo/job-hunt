@@ -1,3 +1,4 @@
+import { Shortcuts } from '@/features/shell/Shortcuts';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
@@ -129,11 +130,25 @@ describe('App page', () => {
     expect(after().value).toBe(v);
   });
 
-  it('has a Theme drop-down and no switch for old jobs or for shortcuts the app does not have', () => {
+  it('has a Theme drop-down and no switch for old jobs', () => {
     renderWithClient(<SettingsPage tab="app" />);
     expect([...(screen.getByLabelText('Theme') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Light', 'Dark', 'Same as system']);
     expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.queryByText(/Show old|shortcut/i)).toBeNull();
+    expect(screen.queryByText(/Show old/i)).toBeNull();
+  });
+
+  it('turns the single-letter shortcuts off with Undo, and lists them', async () => {
+    renderWithClient(<><SettingsPage tab="app" /><Shortcuts /></>);
+    const sw = screen.getByRole('switch', { name: 'Single-letter shortcuts' });
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+    sw.focus(); fireEvent.click(sw);
+    expect([sw.getAttribute('aria-checked'), localStorage.getItem('jh.shortcuts')]).toEqual(['false', 'off']);
+    act(() => { void undoOf('Single-letter shortcuts')(); });
+    await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'));
+    // Taken back from elsewhere, focus lands on a heading, never on the switch a second Enter would flip.
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    fireEvent.click(screen.getByRole('button', { name: 'See all shortcuts' }));
+    expect(await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })).toBeTruthy();
   });
 });
 

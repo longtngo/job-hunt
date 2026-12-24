@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { useUploadResume } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { cn } from 'cn';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -31,12 +33,28 @@ export const ErrorScreen = ({ onRetry }: { onRetry: () => void }) => (
   </Box>
 );
 
-export const EmptyScreen = ({ onAdd, onProfile }: { onAdd: () => void; onProfile: () => void }) => (
-  <Box title="No jobs yet">
-    <p className="mb-4 text-sm text-muted-foreground">Paste job links, one per line. Each one is read, the company researched, and your fit scored from 0 to 10.</p>
-    <div className="flex flex-wrap justify-center gap-2">
-      <Button className="h-auto min-h-9 whitespace-normal" onClick={onAdd}>Add jobs</Button>
-      <Button variant="ghost" className="h-auto min-h-9 whitespace-normal" onClick={onProfile}>Set up your profile first</Button>
-    </div>
-  </Box>
-);
+const ACT = 'h-auto min-h-9 whitespace-normal max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
+/** No jobs: with no resume or preferences to compare them with, that comes first. */
+export function EmptyScreen({ noProfile, onAdd, onSearch }: { noProfile: boolean; onAdd: () => void; onSearch: () => void }) {
+  const up = useUploadResume();
+  const file = useRef<HTMLInputElement>(null);
+  if (noProfile) {
+    return (
+      <Box title="Start with your resume">
+        <p className="mb-4 text-sm text-muted-foreground">Job hunt compares every job with your resume and preferences, then puts the best fits here.</p>
+        <Button className={ACT} aria-disabled={up.isPending || undefined} onClick={() => { if (!up.isPending) file.current?.click(); }}>{up.isPending ? 'Uploading...' : 'Upload resume'}</Button>
+        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutate(f); e.target.value = ''; }} />
+        {up.isError && <p role="alert" className="mt-3 text-sm text-destructive">{up.error.message}</p>}
+      </Box>
+    );
+  }
+  return (
+    <Box title="No jobs yet">
+      <p className="mb-4 text-sm text-muted-foreground">Paste links to job posts. Each one is read, the company is researched, and your fit is scored from 0 to 10. A search can find jobs for you too.</p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button className={ACT} onClick={onAdd}>Add jobs</Button>
+        <Button variant="outline" className={ACT} onClick={onSearch}>Set up a search</Button>
+      </div>
+    </Box>
+  );
+}

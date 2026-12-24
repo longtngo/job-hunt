@@ -45,7 +45,11 @@ export function Toggle({ id, on, label, disabled, title, describedBy, onFlip }: 
 
 /** A decision for the message's Undo button and for Z. `at`: what it was about, where focus goes once it is taken back. */
 export const undoOf = (said: string, failed: string, run: () => Promise<unknown>, at: string | (() => HTMLElement | null)): Undo =>
-  ({ said, failed, run: () => { const out = run(); focusAfterUndo(at, out); return out; } });
+  ({ said, failed, run: () => { const out = run(); focusAfterUndo(() => still(typeof at === 'string' ? document.querySelector<HTMLElement>(at) : at()), out); return out; } });
+
+/** Focus the app moves by itself never lands on a control that acts (a second Enter would press it): the heading of its section, else the
+ * page's title, stands in for a button or a switch. A field or a list to pick from keeps it. */
+const still = (el: HTMLElement | null) => (el?.matches('button, a') ? (el.closest('section, [data-mark]')?.querySelector<HTMLElement>('h2[tabindex]') ?? document.querySelector<HTMLElement>('[data-focus-home]')) : el);
 
 /** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns. */
 export function undoable(label: string, control: string, undo: () => Promise<unknown>) {

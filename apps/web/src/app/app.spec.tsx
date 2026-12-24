@@ -359,11 +359,29 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.queryByText(copy.fitNeedsProfile)).toBeNull());
   });
 
-  it('the no-profile banner also shows above the empty screen', async () => {
-    serve({ jobs: [], noProfile: true });
+  it('with no jobs and no profile the page asks for the resume, without the banner; an upload leads on to the empty list', async () => {
+    let noProfile = true;
+    let sent = 0;
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile, rejected: [], line: 5 })),
+      http.post('*/api/profile/resume', () => { sent++; noProfile = false; return HttpResponse.json({}); }),
+    );
     renderApp();
-    expect(await screen.findByText('No jobs yet')).toBeTruthy();
-    expect(screen.getByText(copy.fitNeedsProfile)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Start with your resume' })).toBeTruthy();
+    expect(screen.queryByText(copy.fitNeedsProfile)).toBeNull();
+    expect(screen.queryByText('No jobs yet')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Resume file'), { target: { files: [new File(['x'], 'cv.pdf')] } });
+    expect(await screen.findByRole('heading', { name: 'No jobs yet' })).toBeTruthy();
+    expect(sent).toBe(1);
+  });
+
+  it('No jobs yet: Set up a search opens Searches on a new search', async () => {
+    serve({ jobs: [] });
+    server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [] })));
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up a search' }));
+    expect(await screen.findByLabelText('What to search for, one on each line')).toBeTruthy();
+    expect(window.location.search).toBe('?tab=searches');
   });
 
   it('the server screen names no data path', async () => {
@@ -778,9 +796,9 @@ describe('App shell', () => {
   it('banners render above the empty screen when there are no live jobs', async () => {
     serve({ jobs: [job(1, { archived: true })], aiPaused: { kind: 'ai_auth', message: 'x' }, noProfile: true });
     renderApp();
-    expect(await screen.findByText('No jobs yet')).toBeTruthy();
+    expect(await screen.findByText('Start with your resume')).toBeTruthy();
     expect(screen.getByText(/Claude is logged out/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Set up profile' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Set up profile' })).toBeNull();
   });
 
   it('banners are status regions', async () => {
@@ -1067,7 +1085,7 @@ describe('App shell', () => {
     serve({ jobs: [] });
     renderApp();
     await screen.findByText('No jobs yet');
-    fireEvent.click(screen.getByRole('button', { name: 'Set up your profile first' }));
+    await goTo('Profile & settings');
     expect(await screen.findByLabelText('Lowest base salary')).toBeTruthy();
     expect(screen.queryByText('No jobs yet')).toBeNull();
   });
@@ -1516,5 +1534,69 @@ describe('App shell', () => {
       await waitFor(() => expect(screen.queryByLabelText('Run screen')).toBeNull());
       expect(shell().className).not.toMatch(/(^|\s)hidden(\s|$)/);
     });
+  });
+
+  it("a search run is in the address: a link opens it, and picking another replaces the entry", async () => {
+    const view = (id: number, name: string) => ({ id, name, queries: '', sites: '', everyHours: null, cap: 15, nextRunAt: null, running: false, adapters: [], last: null });
+    const run = (id: number, at: string) => ({ id, searchId: 2, trigger: 'manual', state: 'done', phase: null, startedAt: at, finishedAt: at, found: 0, added: 0, error: null, note: null, costUsd: null, adapters: [], aiSkipped: false, counts: { added: 0, dropped: 0, overCap: 0 } });
+    serve({ jobs: [job(1)] });
+    server.use(
+      http.get('*/api/searches', () => HttpResponse.json({ searches: [view(1, 'First'), view(2, 'Second')] })),
+      http.get('*/api/searches/:id/runs', () => HttpResponse.json({ runs: [run(8, '2026-12-02T10:00:00Z'), run(7, '2026-12-01T10:00:00Z')], olderCount: 0 })),
+    );
+    window.history.replaceState(null, '', '/?tab=searches&search=2&srun=7');
+    renderApp();
+    const row = async (name: RegExp) => screen.findByRole('button', { name });
+    await waitFor(async () => expect((await row(/^Second/)).getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(document.querySelector('[data-run="7"]')?.getAttribute('aria-current')).toBe('true'));
+    expect(window.location.search).toBe('?tab=searches&search=2&srun=7');
+    const before = window.history.length;
+    fireEvent.click(await row(/^First/));
+    await waitFor(() => expect(window.location.search).toMatch(/^\?tab=searches&search=1/));
+    expect(window.history.length).toBe(before);
+    window.history.replaceState(null, '', '/?tab=searches&search=2');
+    act(() => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    await waitFor(async () => expect((await row(/^Second/)).getAttribute('aria-current')).toBe('true'));
+  });
+
+  it("on a phone a Settings page and a search's page have the screen: the app's bars step aside", async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === COMPACT, media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+    try {
+      serve({ jobs: [job(1)] });
+      server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [] })));
+      const bars = () => [document.querySelector('header')?.closest('.hidden'), screen.queryByRole('navigation', { name: 'Main' })];
+      window.history.replaceState(null, '', '/?tab=settings&section=list');
+      renderApp();
+      await screen.findByRole('navigation', { name: 'Settings pages' });
+      expect(bars()[0]).toBeNull();
+      expect(bars()[1]).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /^Scoring/ }));
+      await waitFor(() => expect(bars()[0]).toBeTruthy());
+      expect(bars()[1]).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+      await waitFor(() => expect(bars()[0]).toBeNull());
+      window.history.replaceState(null, '', '/?tab=searches');
+      act(() => { window.dispatchEvent(new PopStateEvent('popstate')); });
+      fireEvent.click(await screen.findByRole('button', { name: 'New search' }));
+      await waitFor(() => expect(bars()[0]).toBeTruthy());
+      expect(bars()[1]).toBeNull();
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+
+  it('a scheduled run that ends before Searches was ever opened is said', async () => {
+    let last: object = { at: '2026-12-01T10:00:00Z', state: 'running', added: 0 };
+    let running = true;
+    serve({ jobs: [job(1)] });
+    server.use(http.get('*/api/searches', () => HttpResponse.json({ searches: [{ id: 1, name: 'Night', queries: '', sites: '', everyHours: 24, cap: 15, nextRunAt: null, running, adapters: [], last }] })));
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+    await waitFor(() => expect(qc.getQueryData(['searches'])).toBeTruthy());
+    running = false;
+    last = { at: '2026-12-01T10:00:00Z', state: 'done', added: 2 };
+    await act(() => qc.invalidateQueries({ queryKey: ['searches'] }));
+    expect(await screen.findByText('The search "Night" finished. 2 new jobs.')).toBeTruthy();
   });
 });

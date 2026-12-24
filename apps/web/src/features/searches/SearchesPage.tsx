@@ -43,16 +43,34 @@ const LoadError = ({ what, onRetry, h }: { what: string; onRetry: () => void; h:
 
 /** What shows beside the list, or on a phone as a page over it (null: the list). `run` null: the newest. */
 type At = { view: 'run' | 'edit' | 'new' | null; search: number | null; run: number | null };
-// A phone's page stands on a history entry of its own, so the browser's Back leaves it. The address has no words for a search or a run.
+// A phone's page stands on a history entry of its own, so the browser's Back leaves it. (The App writes its address into it.)
 const marked = () => (window.history.state as { jhSearch?: At } | null)?.jhSearch;
 
-export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
+/** The saved search and run shown, as the address names them. */
+export type Found = { search: number | null; run: number | null };
+
+/** `at`: what the address names, `onAt`: what shows now. `onPage`: a phone's page has the screen. `startNew`: open on a New search form. */
+export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onStarted }: { onOpen: (id: number) => void; at?: Found; onAt?: (f: Found) => void; onPage?: (page: boolean) => void; startNew?: boolean; onStarted?: () => void }) {
   const qc = useQueryClient();
   useEffect(() => watchRuns(qc), [qc]);
   const compact = useCompact();
   const split = useSplit('list');
   const { data, isError, refetch } = useSearches();
-  const [at, setAt] = useState<At>(() => marked() ?? { view: null, search: null, run: null });
+  const [at, setAt] = useState<At>(() => marked() ?? { view: startNew ? 'new' : compact && linked?.run != null ? 'run' : null, search: linked?.search ?? null, run: linked?.run ?? null });
+  const told = useRef<Found>(linked ?? { search: null, run: null });
+  const differs = (f: Found) => f.search !== told.current.search || f.run !== told.current.run;
+  // The address moved (Back, Forward): what it names shows.
+  useEffect(() => {
+    if (!linked || !differs(linked)) return;
+    told.current = linked;
+    setAt((a) => ({ ...a, search: linked.search, run: linked.run }));
+  }, [linked?.search, linked?.run]);
+  // What shows moved: the address says so.
+  useEffect(() => {
+    if (!differs(at)) return;
+    told.current = { search: at.search, run: at.run };
+    onAt?.(told.current);
+  }, [at.search, at.run]);
   const drafts = useDrafts<unknown>();
   // Drawn again as a save ends: what was typed is dropped then, and the row's "not saved" goes with it.
   useIsMutating({ mutationKey: ['form-save'] });
@@ -68,7 +86,13 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
   const root = useRef<HTMLDivElement>(null);
   const backing = useRef(false);
   // Where focus goes once it shows: a selector inside the page.
-  const [land, setLand] = useState<string | null>(null);
+  const [land, setLand] = useState<string | null>(startNew ? '[data-land="page"]' : null);
+  useEffect(() => { if (startNew) onStarted?.(); }, [startNew]);
+  // An edit or run page whose search is gone is the list.
+  const gone = (at.view === 'edit' || at.view === 'run') && !data?.searches?.some?.((s) => s.id === at.search);
+  const page = compact && at.view !== null && !gone;
+  useEffect(() => { onPage?.(page); }, [page]);
+  useEffect(() => () => onPage?.(false), []);
   useEffect(() => {
     const find = (q: string) => root.current?.querySelector<HTMLElement>(q);
     // The row to land on can be gone with the last search: New search, in the empty state.
@@ -231,7 +255,6 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
   ));
 
   if (compact) {
-    const page = view !== null;
     return (
       <div ref={root} className={cn('min-h-full bg-card', WHITE)}>
         {page ? (

@@ -6,8 +6,9 @@ export type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'pr
 
 // Where the user is in the app, as the URL's query string spells it. `section` is the Settings sub-tab, only set when tab is 'profile'.
 // `list` is the Inbox list, only set on the Inbox and when it is not To decide. `stage` is the Board's: Finished, or the list a phone
-// shows, only set on the Board and when it is not Applied.
-export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'> };
+// shows, only set on the Board and when it is not Applied. `search` is the saved search shown and `srun` its run, only on Searches
+// (`run` is an apply run's).
+export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number };
 
 const LISTS = new Map<string, NonNullable<Place['list']>>([['follow', 'follow'], ['snoozed', 'snoozed'], ['filtered', 'filtered'], ['unread', 'unread']]);
 // The Inbox's sections of before the four lists, as an address may still name one.
@@ -41,7 +42,9 @@ export function parsePlace(search: string, hash = ''): Place {
   // The chat stands beside the open job: a link to a chat alone opens its job. On Applying the job is the run's.
   const list = tab === 'inbox' ? (LISTS.get(q.get('list') ?? '') ?? ANCHORS.get(hash)) : undefined;
   const stage = tab === 'board' ? STAGES.get(q.get('stage') ?? '') : undefined;
-  return { tab, section, job: id(q.get('job')) ?? (tab === 'applying' ? null : chat), chat, run, ...(list && { list }), ...(stage && { stage }) };
+  const saved = tab === 'searches' ? id(q.get('search')) : null;
+  const srun = tab === 'searches' ? id(q.get('srun')) : null;
+  return { tab, section, job: id(q.get('job')) ?? (tab === 'applying' ? null : chat), chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }) };
 }
 
 export function formatPlace(p: Place): string {
@@ -50,6 +53,8 @@ export function formatPlace(p: Place): string {
   if (p.tab === 'profile') q.push(`section=${p.section ?? 'profile'}`);
   if (p.tab === 'inbox' && p.list) q.push(`list=${p.list}`);
   if (p.tab === 'board' && p.stage) q.push(`stage=${p.stage}`);
+  if (p.tab === 'searches' && p.search !== undefined) q.push(`search=${p.search}`);
+  if (p.tab === 'searches' && p.srun !== undefined) q.push(`srun=${p.srun}`);
   if (p.job !== null) q.push(`job=${p.job}`);
   if (p.tab === 'applying' && p.run !== null) q.push(`run=${p.run}`);
   if (p.chat !== null) q.push(`chat=${p.chat}`);
@@ -59,8 +64,8 @@ export function formatPlace(p: Place): string {
 // Whether moving from a to b should replace the history entry rather than push one: only a change of section or job
 // within the same screen. Appearing or vanishing job/chat/run, or a different tab, is a new place.
 export const replaces = (a: Place, b: Place): boolean => {
-  // The chat follows the open job, so its number changes with the job's.
-  const flat = (p: Place) => formatPlace({ ...p, section: null, job: p.job === null ? null : 1, chat: p.chat === null ? null : 1 });
+  // The chat follows the open job, so its number changes with the job's. Which search and run show is a choice within Searches.
+  const flat = (p: Place) => formatPlace({ ...p, section: null, job: p.job === null ? null : 1, chat: p.chat === null ? null : 1, search: undefined, srun: undefined });
   return flat(a) === flat(b);
 };
 

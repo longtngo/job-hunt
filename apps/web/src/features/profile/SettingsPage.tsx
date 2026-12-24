@@ -28,7 +28,7 @@ const PAGES: [PageId, string, string][] = [
   ['apply', 'Application answers', 'What forms ask you for'],
   ['integrations', 'Accounts', 'LinkedIn, Greenhouse, Claude'],
   ['ai-tools', 'Chat and AI tools', 'What the chat may use'],
-  ['app', 'App', 'Theme, next job, chat'],
+  ['app', 'App', 'Theme, shortcuts, next job'],
   ['extension', 'Browser extension', 'Send links from any page'],
   ['labs', 'Labs', 'Features on trial'],
 ];

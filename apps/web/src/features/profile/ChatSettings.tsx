@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { setShortcuts, showShortcuts, useShortcutsOn } from '@/features/shell/Shortcuts';
 import { useTheme } from 'next-themes';
 import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
 import { setChatMeta, useChatMeta, type ChatMeta } from '@/features/chat/chatMeta';
 import { RemoveApp } from '@/features/firstrun/FirstRun';
-import { Section, SELECT, SettingRow, Toggle, undoable } from './SettingRow';
+import { CONTROL, Section, SELECT, SettingRow, Toggle, undoable } from './SettingRow';
 
 const AFTER_MOVE: [AfterMove, string, string][] = [
   ['next', 'Open the next job', 'In your Inbox.'],
@@ -17,6 +19,7 @@ export function AppSettings() {
   const [after, setAfter] = useState(readAfterMove);
   const { theme = 'system', setTheme } = useTheme();
   const meta = useChatMeta();
+  const keys = useShortcutsOn();
   function choose<T>(id: string, label: string, was: T, next: T, write: (v: T) => void) {
     write(next);
     undoable(label, id, () => { write(was); return Promise.resolve(); });
@@ -39,6 +42,10 @@ export function AppSettings() {
         <SettingRow id="chat-meta" label="Always show the copy button and time under chat messages" hint="When off, they show when you point at a message. On a touch screen they always show." width="w-auto">
           <Toggle id="chat-meta" on={meta === 'always'} label="Always show the copy button and time under chat messages" describedBy="chat-meta-h" onFlip={() => choose('chat-meta', 'Copy button and time under chat messages', meta, meta === 'always' ? 'hover' : 'always', metaWrite)} />
         </SettingRow>
+        <SettingRow id="shortcuts" label="Single-letter shortcuts" width="w-auto">
+          <Toggle id="shortcuts" on={keys} label="Single-letter shortcuts" onFlip={() => choose('shortcuts', 'Single-letter shortcuts', keys, !keys, setShortcuts)} />
+        </SettingRow>
+        <Button variant="outline" className={`mt-3 ${CONTROL}`} onClick={showShortcuts}>See all shortcuts</Button>
       </Section>
       <RemoveApp />
     </>

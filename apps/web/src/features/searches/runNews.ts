@@ -8,8 +8,7 @@ const byId = (d: unknown) => new Map((Array.isArray((d as SearchesData | undefin
 const ended = (b: SearchView, s: SearchView) => !s.running && !!s.last && s.last.state !== 'running' && (b.running || b.last?.at !== s.last.at || b.last?.state !== s.last.state);
 
 /** Says once, good or bad, that a run ended. It listens to the search list itself, so it still speaks after the person has left the page.
- * ponytail: it starts at the first visit of Searches, so a scheduled run that ends before any visit says nothing; upgrade path: the app
- * calls it at start. */
+ * The app calls it at start, so a scheduled run is said wherever the person is. */
 export function watchRuns(qc: QueryClient) {
   if (watched.has(qc)) return;
   watched.add(qc);
