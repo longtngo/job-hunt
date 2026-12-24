@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { server } from '../../test/setup';
-import { Toaster } from '@/components/ui/sonner';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs, useProfile } from '@/api/hooks';
 import { copy } from '@jh/shared';
 import { job, renderWithClient } from '../../test/fixtures';
@@ -17,7 +17,7 @@ describe('WokeBadge', () => {
   });
 });
 
-const Live = () => <>{useJobs().data?.jobs.map((j) => j.stale && <StaleBadge key={j.id} id={j.id} />)}<Toaster /></>;
+const Live = () => <>{useJobs().data?.jobs.map((j) => j.stale && <StaleBadge key={j.id} id={j.id} />)}<MessageBar /></>;
 const Count = () => <i data-testid="n">{useProfile().data?.staleCount}</i>;
 describe('StaleBadge: dismissing an old score', () => {
   let stale: boolean, posts: { url: string; body: unknown }[], hold: Promise<void> | null, fail: boolean;
@@ -91,9 +91,9 @@ describe('StaleBadge: dismissing an old score', () => {
     renderWithClient(<Live />);
     fireEvent.click(await x());
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
-    expect(await screen.findByText(copy.staleOk.undoFailed)).toBeTruthy();
-    expect(screen.getAllByText(/Could not undo/)).toHaveLength(1);
-    expect(screen.queryByText('kaput')).toBeNull();
+    // One message, ours first, and the MutationCache adds none of its own.
+    expect(await screen.findByText(`${copy.staleOk.undoFailed} kaput`)).toBeTruthy();
+    expect(screen.getAllByText(/kaput/)).toHaveLength(1);
   });
 
   // The x stops its click so it does not open the card. Pointer and keyboard presses need no stop: the Board's drag sensors ignore

@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { EMPTY_TRACE, type ApplyRunDetail, type ChatMessage, type ChatSource, type Question, type ToolCall } from '@jh/shared';
 import { server } from '../../test/setup';
 import { company, detail, testQueryClient } from '../../test/fixtures';
-import { Toaster } from '@/components/ui/sonner';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
 import { setChatMeta } from './chatMeta';
@@ -72,7 +72,7 @@ function mount(jobId = 101, onClose: () => void = () => undefined) {
   const onRender = () => { for (const p of probes) (counts[p] ??= []).push(document.body.textContent!.split(p).length - 1); };
   const qc = testQueryClient(false);
   const view = render(
-    <QueryClientProvider client={qc}><Toaster /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
+    <QueryClientProvider client={qc}><MessageBar /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
   );
   return { ...view, qc, counts, probe: (p: string) => { probes.push(p); } };
 }

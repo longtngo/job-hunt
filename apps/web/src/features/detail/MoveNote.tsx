@@ -1,10 +1,10 @@
 import { useId, useRef, useState } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { Ended, JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
-import { useSetMoveNote } from '@/api/hooks';
+import { stillSo, useSetMoveNote } from '@/api/hooks';
 import { jobInSentence } from '@/lib/format';
 import { focusFallback, focusLost, focusRest } from '@/lib/return-focus';
 import { jobControl } from './job-control';
@@ -58,10 +58,11 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
     void save.mutateAsync({ id: r.id, eventId: r.eventId, note }).then(
       () => {
         done();
-        toast(!note ? `The ${reason ? 'reason' : 'note'} is removed.` : reason ? 'Reason saved.' : 'Note saved.', {
-          duration: 6000,
-          action: { label: 'Undo', onClick: () => void save.mutateAsync({ id: r.id, eventId: r.eventId, note: r.old }).catch((e: Error) => toast.error(e.message)) },
-        });
+        const word = reason ? 'reason' : 'note';
+        toast(!note ? `The ${word} is removed.` : reason ? 'Reason saved.' : 'Note saved.', { undo: {
+          said: r.old ? `The ${word} for ${r.name} is as it was.` : `The ${word} for ${r.name} is removed.`, failed: `Couldn't undo the ${word} for ${r.name}.`,
+          run: () => stillSo(r.id, (now) => userNote(now) === note).then(() => save.mutateAsync({ id: r.id, eventId: r.eventId, note: r.old })),
+        } });
       },
       () => undefined, // shown in the box, which keeps the text
     );

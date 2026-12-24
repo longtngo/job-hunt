@@ -1,13 +1,13 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy, type JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, renderWithClient, openTab } from '../../test/fixtures';
 import { jobInSentence } from '../../lib/format';
 import { DetailSheet } from './DetailSheet';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 // The detail's saves whose error shows only in the panel: failing once their card is gone (the panel closed), a toast says so, once;
 // failing while it shows, the panel says so and no toast does.

@@ -72,7 +72,7 @@ export function SnoozeSplit({ company, last, onPick, onSpecify, labelled = false
       <Button variant="outline" size={labelled ? 'default' : 'icon-sm'} className={cn('rounded-r-none', size)} title={`Snooze · ${snoozeLabel(last)}`} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" data-act={labelled ? 'delay' : undefined} onClick={() => onPick(last)}>
         <AlarmClockIcon />{labelled && <><span className="@max-[700px]:hidden">Snooze</span><span className="text-muted-foreground">{last}</span></>}
       </Button>
-      <SnoozeMenu company={company} onPick={onPick} onSpecify={onSpecify} trigger={(p) => <Button variant="outline" size={labelled ? 'icon-lg' : 'icon-sm'} className={cn('rounded-l-none', size)} aria-label="Choose snooze time" title="Snooze for another time" data-snooze-from="chevron" {...p}><ChevronDownIcon /></Button>} />
+      <SnoozeMenu company={company} onPick={onPick} onSpecify={onSpecify} trigger={(p) => <Button variant="outline" size={labelled ? 'icon-lg' : 'icon-sm'} className={cn('rounded-l-none', size)} aria-label="Choose snooze time" title="Snooze for another time" data-snooze-from="chevron" data-key="s" {...p}><ChevronDownIcon /></Button>} />
     </span>
   );
 }

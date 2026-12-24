@@ -5,7 +5,7 @@ import { applyCopy, type ApplyRunDetail, type ProfileData, type Question, type R
 import { server } from '../../test/setup';
 import { detail as jobDetail, testQueryClient } from '../../test/fixtures';
 import { useApplyRun } from '@/api/hooks';
-import { Toaster } from '@/components/ui/sonner';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { fullWake } from '../detail/snooze';
 import { Fields, MissingBasics, PanelCards } from './PanelCards';
 
@@ -649,7 +649,7 @@ describe('PanelCards: submitted', () => {
 
   it('the refusal shows once, on the card, not as a toast too', async () => {
     serve({ status: () => HttpResponse.json({ message: 'Too late to undo that move' }, { status: 400 }) });
-    mount(<><PanelCards run={done()} {...cbs()} /><Toaster /></>);
+    mount(<><PanelCards run={done()} {...cbs()} /><MessageBar /></>);
     fireEvent.click(await screen.findByRole('button', { name: 'Undo the move to Applied' }));
     expect(await screen.findByText('Too late to undo that move')).toBeTruthy();
     await wait(200);
@@ -936,7 +936,7 @@ describe('one write per click', () => {
     ['Undo the move to Applied', done, 'PATCH /api/jobs/101/status'],
   ] as const)('%s: two clicks in one tick send one request and no refusal; once it settles, a click sends again', async (name, r, want) => {
     const hits = serve({ once: true });
-    mount(<><PanelCards run={r} {...cbs()} /><Toaster /></>);
+    mount(<><PanelCards run={r} {...cbs()} /><MessageBar /></>);
     const b = await screen.findByRole('button', { name });
     fireEvent.click(b);
     fireEvent.click(b);
@@ -953,7 +953,7 @@ describe('one write per click', () => {
   it.each([['Save and start', ['PUT']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
     const hits = serve({ once: true });
     const onStarted = vi.fn();
-    mount(<><MissingBasics jobIds={[101]} onStarted={onStarted} onCancel={vi.fn()} /><Toaster /></>);
+    mount(<><MissingBasics jobIds={[101]} onStarted={onStarted} onCancel={vi.fn()} /><MessageBar /></>);
     await screen.findByLabelText('Phone');
     await waitFor(() => expect((btn(name) as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(btn(name));

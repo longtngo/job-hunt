@@ -1042,7 +1042,7 @@ describe('follow-up', () => {
     const archived = mk('https://b.com/j/1');
     f.svc.patch(archived, { followUpOn: '2026-12-10', followUpReason: 'Ask Priya' });
     f.svc.patch(archived, { archived: true });
-    expect(() => f.svc.patch(done, { followUpOn: '2026-12-10' })).toThrow('A Done job has no follow-up. Move it out of Done first.');
+    expect(() => f.svc.patch(done, { followUpOn: '2026-12-10' })).toThrow('A finished job has no follow-up. Move it out of Finished first.');
     expect(() => f.svc.patch(archived, { followUpOn: '2026-12-11' })).toThrow('Restore the job first.');
     expect(() => f.svc.patch(archived, { followUpReason: 'x' })).toThrow('Restore the job first.');
     expect(() => f.svc.patch(mk('https://c.com/j/1'), { archived: true, followUpOn: '2026-12-10' })).toThrow('Restore the job first.');

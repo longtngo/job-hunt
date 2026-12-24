@@ -34,9 +34,6 @@ export function afterMove({ ids, id, archiving, still, open, close, back }: {
     const here = still();
     return () => {
       if (!here()) return;
-      // Sonner hands focus back to the page behind when the panel takes it from the Undo button, so it goes before the panel opens.
-      const a = document.activeElement;
-      if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
       back(id);
     };
   };

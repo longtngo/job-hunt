@@ -4,12 +4,12 @@ import { copy, type JobDetail, type LearnedLine as Line } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { render } from '@testing-library/react';
 import { DetailSheet } from './DetailSheet';
 import { LearnedLine } from './LearnedLine';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const L = copy.learning;
 const PAY = { criterion: 'pay', net: -1, because: 'you care about base over equity' } as const;

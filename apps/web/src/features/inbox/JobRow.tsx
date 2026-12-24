@@ -1,10 +1,10 @@
 import { memo, useRef, useState, type ReactNode } from 'react';
 import type { AfterActs } from '@/features/detail/afterMove';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { BanIcon, BellIcon, CopyMinusIcon, InboxIcon, InfoIcon } from 'lucide-react';
 import { copy, daysSince, endedWord, statusLabel, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { UNDO_MS, useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
+import { useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
 import { ChatButton } from '@/features/chat/ChatButton';
 import { ActionMenu } from '@/features/detail/ActionMenu';
 import { followItems, useFollowUp } from '@/features/detail/FollowUp';
@@ -34,7 +34,6 @@ export interface RowActs {
   /** Asks to send a Filtered row's answer (false while Keep all out is out); `end` once it settles. */
   begin: () => boolean;
   end: () => void;
-  say: (text: string) => void;
 }
 
 export interface JobRowProps {
@@ -181,16 +180,15 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
     const eventId = (e ?? d)!.eventId;
     const after = acts.decide(j.id);
     const sent: Promise<unknown> = e ? back.mutateAsync({ eventId }) : answer.mutateAsync({ same: false, eventId });
-    const undo = () => {
+    const run = () => {
       const p: Promise<unknown> = e ? undoBack.mutateAsync(j.id) : undoAnswer.mutateAsync({ eventId });
-      acts.say('');
       focusAfterUndo(`article[data-job-id="${j.id}"]`, p);
-      p.then(() => acts.say(copy.rejected.undoBack(name)), () => undefined); // the MutationCache toasts a refusal
       const arrive = after?.reopen?.();
       if (arrive) void p.then(arrive, () => undefined);
+      return p;
     };
     sent.then(
-      () => { after?.go(); toast(copy.rejected.backToast(name), { duration: UNDO_MS, action: { label: 'Undo', onClick: undo } }); },
+      () => { after?.go(); toast(copy.rejected.backToast(name), { undo: { said: copy.rejected.undoBack(name), failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run } }); },
       () => undefined,
     ).finally(() => { busy.current = false; setOut(false); acts.end(); });
   };
@@ -211,11 +209,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       aria-current={selected || undefined}
       onClick={() => acts.open(j.id)}
       // preventDefault: the panel opens and focuses inside this keydown, and the Enter's keypress would click what it lands on.
-      onKeyDown={(e) => {
-        // J opens the row in focus while no job is open.
-        const jKey = e.key === 'j' && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector('[data-job-view]');
-        if (e.target === e.currentTarget && (e.key === 'Enter' || jKey)) { e.preventDefault(); acts.open(j.id); }
-      }}
+      onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
       className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', list === 'decide' && j.isNew && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
     >
       {ticked !== undefined && (
@@ -242,7 +236,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       {/* The click stays off the row; React bubbles the portalled menu's clicks here too. */}
       <div className="-my-3 -mr-2 flex shrink-0 cursor-default flex-col items-center justify-between py-0.5" onClick={(e) => e.stopPropagation()}>
         {list === 'decide' && (j.status === 'ingested' || (j.status === 'initialized' && j.error && !j.progress)) && !j.stopped ? (
-          <Button variant="ghost" className={ICON} data-act="pass" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
+          <Button variant="ghost" className={ICON} data-act="pass" data-key="p" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
         ) : list === 'follow' || (list === 'stage' && inFollowUp(j, p.today)) ? <FollowBell job={j} acts={acts} />
           : list === 'filtered' && (p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.entry} duplicate={p.duplicate} acts={acts} />
             : <span />}

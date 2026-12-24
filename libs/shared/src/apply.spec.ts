@@ -88,7 +88,7 @@ describe('apply', () => {
     const f = (state: ApplyState, reason: ApplyReason | null, filled = false, jobBack = false) => applyCopy.finished({ state, reason, filled, jobBack }, 'Nov 21, 16:05');
     const sub = (jobStatus: Status | null) => applyCopy.finished({ state: 'submitted', reason: null, filled: true, jobBack: false, jobStatus }, 'Nov 21, 16:05');
     expect(sub('applied')).toBe('Nov 21, 16:05 · now in Applied');
-    expect(sub('done')).toBe('Nov 21, 16:05 · now in Done');
+    expect(sub('done')).toBe('Nov 21, 16:05 · now in Finished');
     expect(sub('ingested')).toBe('Nov 21, 16:05 · now in Inbox');
     expect(sub('snoozed')).toBe('Nov 21, 16:05 · now in Snoozed');
     expect(sub(null)).toBe('Nov 21, 16:05');

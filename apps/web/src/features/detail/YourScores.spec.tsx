@@ -1,14 +1,14 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy, DEFAULT_WEIGHTS, effectiveScore, type BreakdownKey, type JobDetail, type ScoreOutput, type YourScores } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { jobInSentence } from '../../lib/format';
 import { DetailSheet } from './DetailSheet';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const AI: ScoreOutput = { score: 5, rationale: 'Fits well.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [], breakdown: { skills: 7, level: 6, location: 10, pay: 3, culture: 6 } };
 

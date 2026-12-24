@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { dayLabel } from '@/lib/follow-up';
 import { jobInSentence } from '@/lib/format';
 import { placeOf } from '@/lib/lists';
+import { Kbd } from '@/features/shell/Shortcuts';
 import { cn } from '@/lib/utils';
 import { ActionMenu, type Item } from './ActionMenu';
 import { followItems, type useFollowUp } from './FollowUp';
@@ -50,6 +51,8 @@ export interface BarProps {
   runs: { read: boolean; research: boolean; score: boolean; busy: boolean; sending: boolean };
 }
 
+// A narrow bar leaves the keys out, sooner at a large text size (rem).
+const NARROW = '@max-[43.75rem]:hidden';
 // A least height, not a height: at a large text size a label may take two lines rather than be cut.
 const H = (compact: boolean) => cn('h-auto max-w-full whitespace-normal', compact ? 'min-h-11' : 'min-h-9');
 const stageName = (s: Status) => (s === 'ingested' ? 'Inbox' : statusLabel(s));
@@ -79,7 +82,7 @@ function snoozeItems(act: Acts): Item[] {
 }
 
 const Post = ({ d, compact, icon, roomy, className }: { d: JobDetail; compact: boolean; /** The icon alone; the words stay in its name. */ icon?: boolean; /** A bar with many buttons: the words come back only where there is more room. */ roomy?: boolean; className?: string }) => d.url !== '' && (
-  <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} asChild>
+  <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} data-key="o" asChild>
     <a href={d.url} target="_blank" rel="noopener noreferrer" title="Open post">
       {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : roomy ? '@max-[820px]:sr-only' : '@max-[700px]:sr-only'}>Open post</span>
     </a>
@@ -143,14 +146,14 @@ export function PlaceButtons(p: BarProps) {
   const h = H(compact);
   // The job's open apply run is the step to take where the place has one.
   const run = runOpen && <Button key="run" className={h} onClick={act.openRun}>Open run</Button>;
-  const applied = (main: boolean) => <Button key="applied" variant={main ? 'default' : 'outline'} className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applied}>I applied</Button>;
+  const applied = (main: boolean) => <Button key="applied" data-key="a" variant={main ? 'default' : 'outline'} className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applied}>I applied<Kbd k="A" className={NARROW} /></Button>;
   switch (place) {
     case 'decide': case 'applying':
       return (
         <>
-          {d.status === 'ingested' && <Button key="pass" variant="outline" className={cn(h, compact && 'flex-1')} onClick={act.pass}><BanIcon />Pass</Button>}
+          {d.status === 'ingested' && <Button key="pass" variant="outline" className={cn(h, compact && 'flex-1')} data-key="p" onClick={act.pass}><BanIcon />Pass<Kbd k="P" className={NARROW} /></Button>}
           {SNOOZABLE.includes(d.status) && (compact
-            ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" {...t}><AlarmClockIcon /></Button>} />
+            ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" data-key="s" {...t}><AlarmClockIcon /></Button>} />
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
           {!(compact && canApply) && <>{!d.archived && <Bell key="bell" {...p} word={false} />}<Post key="post" d={d} compact={compact} icon={compact || canApply} roomy /></>}
           {run}
@@ -239,7 +242,7 @@ export function moreItems(p: BarProps): Item[] {
   const items: Item[] = [];
   const hidPost = compact && (place === 'follow' || (first && canApply));
   if (hidPost && d.url !== '') items.push({ label: 'Open post', href: d.url });
-  items.push({ label: 'Ask about this job', onSelect: act.ask });
+  items.push({ label: 'Ask about this job', key: 'C', onSelect: act.ask });
   const hasFollow = !d.archived && (place === 'stage' || (first && !(compact && canApply)) || (place === 'follow' && !compact));
   if (!hasFollow) {
     // Up next leaves out Done and archived jobs, so there a date the job already has can only be cleared.
@@ -267,7 +270,7 @@ export function JobTools(p: BarProps) {
   return (
     <>
       {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line. */}
-      <Button variant="ghost" className={cn(size, !compact && canApply && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" onClick={act.ask}><MessageCircleIcon /></Button>
+      <Button variant="ghost" className={cn(size, !compact && canApply && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
       <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );

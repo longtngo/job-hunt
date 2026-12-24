@@ -35,7 +35,8 @@ export function focusFallback(jobId?: string | null, near?: Near) {
  * covers the page), else the page's heading. */
 export function focusRest() {
   focusFallback();
-  for (const sel of ['aside:not([hidden]) [role="tab"][aria-selected="true"]', 'header h1']) {
+  // Last, the page itself: Finished, Settings and Activity have no heading that takes it.
+  for (const sel of ['aside:not([hidden]) [role="tab"][aria-selected="true"]', 'header h1', '[role="tabpanel"][data-state="active"]']) {
     if (!focusLost(null)) return;
     document.querySelector<HTMLElement>(sel)?.focus();
   }
@@ -51,22 +52,9 @@ export function focusShown() {
   focusRest();
 }
 
-// What had focus when focus went into the toasts: sonner focuses it again once they close (often the heading Archive itself focused).
-// Every one is remembered: with several messages sonner can keep the first (a button it removes sends it no blur) while focus has since
-// gone in from somewhere else.
-let beforeToasts: Element | null = null;
-const fromToasts = new WeakSet<Element>();
-document.addEventListener('focusin', (e) => {
-  const from = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-  if (e.target instanceof Element && e.target.closest('[data-sonner-toaster]') && !from?.closest('[data-sonner-toaster]')) {
-    beforeToasts = from;
-    if (from) fromToasts.add(from);
-  }
-}, true);
-
 // The user's focus moves: a focus change in the same task as a pointerdown or keydown (the browser moves focus as their default action),
 // never the app's to undo. A press that moves nothing (Shift, an arrow on a heading, a click on blank page) is not one. Typing in a field
-// is one too, where focus already was (sonner may have put it there): a key on an editable field, or text entered (a paste, IME).
+// is one too, where focus already was: a key on an editable field, or text entered (a paste, IME).
 let moves = 0;
 let pressing = false;
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches('input, textarea, select'));
@@ -74,17 +62,6 @@ for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => {
 document.addEventListener('focusin', () => { if (pressing) moves++; }, true);
 document.addEventListener('keydown', (e) => { if (editable(e.target)) moves++; }, true);
 document.addEventListener('input', () => { moves++; }, true);
-
-// A hand-back of focus the person did not cause (sonner's, when its last message leaves) never takes them off the control they moved to;
-// it lands only where focus would else be on nothing. `theirs`: that control. `acting`: inside their own press, where the app may move focus.
-let theirs: EventTarget | null = null;
-let acting = false;
-for (const t of ['pointerdown', 'pointerup', 'click', 'keydown']) document.addEventListener(t, () => { acting = true; setTimeout(() => { acting = false; }); }, true);
-for (const t of ['keydown', 'input']) document.addEventListener(t, (e) => { if (editable(e.target)) theirs = e.target; }, true);
-document.addEventListener('focusin', (e) => {
-  if (pressing) theirs = e.target;
-  else if (!acting && e.relatedTarget === theirs && theirs instanceof HTMLElement && theirs.isConnected && e.target instanceof Element && fromToasts.has(e.target)) theirs.focus({ preventScroll: true });
-}, true);
 
 /** Call at a press: returns a check, true once the user has moved focus off the pressed control while it was still on the page (a click
  * on another control or on blank page, a Tab). Focus lost because the control itself went away is not the user's move. */
@@ -111,26 +88,25 @@ export function afterGone(gone: () => boolean, act: () => void, moved: () => boo
 let owed = 0;
 export const undoOwnsFocus = () => owed > 0;
 
-/** Call from a toast's Undo, at the press, with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling,
+/** Call from an Undo, at the press, with the undo's promise: once the job is back, focus its card or row (`sel`) without scrolling,
  * unless the user has moved focus since. Moved: a user focus move since the press, or focus on something other than body, what had it when
- * Undo was pressed, what sonner hands it back to, or `also` (where the caller's own code may have put it meanwhile). Waits for sonner's
- * hand-back (up to 2 s), so it cannot take focus from the card afterwards. */
+ * Undo was pressed, the message, or `also` (where the caller's own code may have put it meanwhile). */
 export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: Promise<unknown>, also: () => (Element | null)[] = () => []) {
-  const kept = new Set<Element | null>([null, document.body, document.activeElement, beforeToasts]);
+  const kept = new Set<Element | null>([null, document.body, document.activeElement]);
   const moved = moves; // the Undo's own press (and its focus) comes before its click
   const find = () => (typeof sel === 'string' ? (panel() ?? document).querySelector<HTMLElement>(sel) : sel());
   owed++;
   void undo.then(() => {
     let tries = 40;
     const settle = () => {
-      const a = document.activeElement;
       const el = find();
-      if ((a?.closest('[data-sonner-toaster]') || !el) && --tries > 0) return void setTimeout(settle, 50);
+      if (!el && --tries > 0) return void setTimeout(settle, 50);
       owed--;
-      // Its card never showed (another view, or one behind the chat) and the pressed button went with its message: rest, not nothing.
-      if (!el && moves === moved && focusLost(null)) return focusRest();
-      const handed = !!a && fromToasts.has(a);
-      if (!el || moves !== moved || !(kept.has(a) || handed || a?.closest('[data-sonner-toaster]') || also().includes(a))) return;
+      const a = document.activeElement;
+      // Its card never showed (another view, or one behind the chat) and focus is on nothing: what is shown takes it.
+      // So too where the person moved meanwhile and what they moved to has gone (a second press of the Undo): never nothing.
+      if ((!el || moves !== moved) && focusLost(null)) return focusShown();
+      if (!el || moves !== moved || !(kept.has(a) || a?.closest('[data-message-bar]') || also().includes(a!))) return;
       el.focus({ preventScroll: true });
       const from = moves;
       // A list can draw after this (an answer is cached before it is rendered), which takes the card away: follow it for a second.
@@ -141,19 +117,6 @@ export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: P
         follow(next ?? on, left - 1);
       }, 50);
       follow(el, 20);
-      // Sonner hands focus back from an effect cleanup that runs once its list unmounts, late on a busy machine: after the card has it.
-      // Armed only while that hand-back is still to come (focus was not already on what it hands back to), it undoes it once, within
-      // 2 s, and stands down at the user's first focus move.
-      if (!beforeToasts || handed) return;
-      const undoHandBack = (e: FocusEvent) => {
-        if (moves !== from) return stop();
-        if (!(e.target instanceof Element && fromToasts.has(e.target)) || e.relatedTarget !== el) return;
-        stop();
-        el.focus({ preventScroll: true });
-      };
-      const stop = () => { document.removeEventListener('focusin', undoHandBack, true); clearTimeout(t); };
-      document.addEventListener('focusin', undoHandBack, true);
-      const t = setTimeout(stop, 2000);
     };
     settle();
   }, () => void owed--);

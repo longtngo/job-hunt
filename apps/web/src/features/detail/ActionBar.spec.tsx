@@ -2,14 +2,14 @@ import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import type { Lists } from './ActionBar';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const calls: { method: string; url: string; body: unknown }[] = [];
 // As a press reaches a menu's button: the desktop menu opens on the press, the phone layout's sheet on the click.
@@ -55,6 +55,7 @@ const nameOf = (e: Element) => {
   return c.textContent!;
 };
 const controls = () => [...bar().querySelectorAll('button, a')];
+const textOf = (e: Element) => { const c = e.cloneNode(true) as Element; c.querySelectorAll('kbd').forEach((x) => x.remove()); return c.textContent!; };
 const TOOLS = /^(Ask about |More actions for |Close$)/;
 const placeButtons = () => controls().filter((e) => !TOOLS.test(nameOf(e)));
 const main = () => controls().filter((e) => /(^| )bg-primary( |$)/.test(e.className)).map(nameOf);
@@ -64,11 +65,11 @@ const menuTree = async () => {
   const m = await openActions();
   const items = () => within(m).getAllByRole('menuitem');
   const tree: Record<string, string[] | null> = {};
-  for (const name of items().map((i) => i.textContent!)) {
-    const it = items().find((i) => i.textContent === name)!;
+  for (const name of items().map(textOf)) {
+    const it = items().find((i) => textOf(i) === name)!;
     if (!it.querySelector('.lucide-chevron-right')) { tree[name] = null; continue; }
     fireEvent.click(it);
-    tree[name] = items().map((i) => i.textContent!).filter((t) => t !== 'Back');
+    tree[name] = items().map(textOf).filter((t) => t !== 'Back');
     fireEvent.click(within(m).getByRole('menuitem', { name: 'Back' }));
   }
   fireEvent.keyDown(m, { key: 'Escape' });
@@ -168,7 +169,7 @@ describe('the submenus hold what the old header held', () => {
   });
 });
 
-const cancelOf = () => (vi.mocked(toast).mock.calls[0][1] as unknown as { cancel: { label: string; onClick: () => void } }).cancel;
+const cancelOf = () => (vi.mocked(toast).mock.calls[0][1] as unknown as { action: { label: string; onClick: () => void } }).action;
 const stage = async (item: string) => { press(screen.getByRole('button', { name: /^Stage: / })); fireEvent.click(await screen.findByRole('menuitem', { name: item })); };
 
 describe('finishing acts at once, with no dialog', () => {
@@ -186,13 +187,15 @@ describe('finishing acts at once, with no dialog', () => {
     expect([vi.mocked(toast).mock.calls[0][0], cancelOf().label]).toEqual([text, offer]);
     // The note goes to the move just made.
     act(() => cancelOf().onClick());
+    // The server holds the note from the Save on, which is what its Undo looks for.
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'done', doneMove: { eventId: 41, note: 'the team moved on' } }))));
     const box = await screen.findByRole('dialog', { name: /(Note|Reason) for Co1/ });
     fireEvent.change(within(box).getByRole('textbox'), { target: { value: '  the team moved on  ' } });
     fireEvent.click(within(box).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: 'jobs/1/status/note', body: { eventId: 41, note: 'the team moved on' } }));
     // Its Undo takes back the note alone, never the finish.
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
-    act(() => (vi.mocked(toast).mock.calls[1][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+    act(() => { (vi.mocked(toast).mock.calls[1][1] as unknown as { undo: { run: () => void } }).undo.run(); });
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: 'jobs/1/status/note', body: { eventId: 41, note: '' } }));
     expect(calls.filter((c) => c.url.endsWith('/undo'))).toEqual([]);
     expect(calls.filter((c) => c.url === 'jobs/1/status')).toHaveLength(1);
@@ -290,7 +293,7 @@ const serve = async (start: JobDetail, props: { lists?: Lists; onClose?: () => v
   let cur = start;
   server.use(
     http.get('*/api/jobs/:id', () => HttpResponse.json(cur)),
-    http.patch('*/api/jobs/:id', async ({ request }) => { const b = await request.json() as Partial<JobDetail>; calls.push({ method: 'PATCH', url: 'jobs/1', body: b }); cur = { ...cur, ...b }; return HttpResponse.json({}); }),
+    http.patch('*/api/jobs/:id', async ({ request }) => { const b = await request.json() as Partial<JobDetail>; calls.push({ method: 'PATCH', url: 'jobs/1', body: b }); cur = { ...cur, ...b, ...(b.followUpOn === null && { followUpReason: null }) }; return HttpResponse.json({}); }),
     http.patch('*/api/jobs/:id/status', async ({ request }) => {
       const b = await request.json() as Record<string, unknown>; calls.push({ method: 'PATCH', url: 'jobs/1/status', body: b });
       cur = { ...cur, ...props.answer?.(cur, b) };
@@ -304,8 +307,8 @@ const serve = async (start: JobDetail, props: { lists?: Lists; onClose?: () => v
   return { qc, set: (o: Partial<JobDetail>) => { cur = { ...cur, ...o }; } };
 };
 const panel = () => document.querySelector<HTMLElement>('[data-job-host]')!;
-const lastToast = (): [string, { action?: { onClick: () => void }; cancel?: { onClick: () => void } }] => vi.mocked(toast).mock.calls.at(-1) as never;
-const undoToast = () => act(async () => { lastToast()[1].action!.onClick(); });
+const lastToast = (): [string, { undo?: { run: () => void } }] => vi.mocked(toast).mock.calls.at(-1) as never;
+const undoToast = () => act(async () => { lastToast()[1].undo!.run(); });
 const named = (name: string | RegExp) => screen.getByRole('button', { name });
 const focused = (el: () => Element) => waitFor(() => expect(document.activeElement).toBe(el()));
 const menuItem = async (opener: HTMLElement, name: string | RegExp) => { press(opener); fireEvent.click(await screen.findByRole('menuitem', { name })); };
@@ -525,7 +528,7 @@ describe('Undo of an answer says what it put back', () => {
     fireEvent.click(named(name));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
     await undoToast();
-    await waitFor(() => expect(lastToast()[0]).toBe('Co1 is back in Filtered.'));
+    expect((lastToast()[1].undo as unknown as { said: string }).said).toBe('Co1 is back in Filtered.');
   });
 
   it('a refused Undo of "Different job" is said, not thrown', async () => {
@@ -533,7 +536,6 @@ describe('Undo of an answer says what it put back', () => {
     await mount(moved.d, { lists: moved.lists });
     fireEvent.click(named('Different job'));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
-    await undoToast();
-    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('This job has moved on.'));
+    await expect((lastToast()[1].undo!.run as () => unknown)()).rejects.toThrow('This job has moved on.');
   });
 });

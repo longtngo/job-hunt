@@ -274,8 +274,8 @@ describe('filter', () => {
     expect(jobCount()).toBe(before);
     expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([
       ['dropped', 'in_app', 'Arch - One (Archived)'],
-      ['dropped', 'in_app', 'Fin - Two (Done, Rejected)'],
-      ['dropped', 'in_app', 'Dis - Three (Done, Abandoned)'],
+      ['dropped', 'in_app', 'Fin - Two (Finished, Rejected)'],
+      ['dropped', 'in_app', 'Dis - Three (Finished, Abandoned)'],
       ['dropped', 'in_app', 'https://jobs.lever.co/a/4 (Being read)'],
     ]);
     expect(bare).toBeGreaterThan(0);

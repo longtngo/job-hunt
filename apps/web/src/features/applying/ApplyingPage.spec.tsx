@@ -160,7 +160,7 @@ describe('ApplyingPage', () => {
 
     const dd = row('Datadog');
     expect(within(dd).getByText('Submitted')).toBeTruthy();
-    expect(within(dd).getByText(/ · now in Done$/)).toBeTruthy();
+    expect(within(dd).getByText(/ · now in Finished$/)).toBeTruthy();
     fireEvent.click(within(dd).getByRole('button', { name: 'What was sent' }));
     expect(p.onOpenJob).toHaveBeenCalledWith(114);
 

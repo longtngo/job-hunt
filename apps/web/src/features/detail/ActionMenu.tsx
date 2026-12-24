@@ -3,10 +3,11 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useCompact } from '@/lib/use-compact';
+import { Kbd } from '@/features/shell/Shortcuts';
 
 export type Item =
   | { sep: true }
-  | { label: ReactNode; /** Shown small at the end; part of the item's name. */ hint?: string; onSelect?: () => void; href?: string; disabled?: boolean; sub?: Item[] };
+  | { label: ReactNode; /** Shown small at the end; part of the item's name. */ hint?: string; /** The single-letter shortcut, on a wide screen. */ key?: string; onSelect?: () => void; href?: string; disabled?: boolean; sub?: Item[] };
 
 const ROW = 'min-h-9 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
 // The item focus goes to when the menu's content is swapped for a submenu (or back): the one that had it is gone.
@@ -53,7 +54,7 @@ export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: 
         {list.map((it, i) => {
           if ('sep' in it) return <DropdownMenuSeparator key={i} />;
           const key = `${list === shown ? 'top' : String(sub)}-${i}`;
-          const body = <>{it.label}{it.hint && <span className="ml-auto pl-3 text-xs text-muted-foreground">{it.hint}</span>}</>;
+          const body = <>{it.label}{it.hint && <span className="ml-auto pl-3 text-xs text-muted-foreground">{it.hint}</span>}{it.key && <span className="ml-auto pl-3"><Kbd k={it.key} /></span>}</>;
           const now = entryNow(items, list === shown ? null : sub, it.label) ?? it;
           const first = swapped && list === shown && i === 0 ? take : undefined;
           if (it.href) return <DropdownMenuItem key={key} ref={first} className={ROW} asChild><a href={now.href ?? it.href} target="_blank" rel="noopener noreferrer">{body}</a></DropdownMenuItem>;

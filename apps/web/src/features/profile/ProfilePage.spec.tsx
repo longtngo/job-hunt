@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy, HOME_CITY_NAMES, LISTED_MAX } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
@@ -14,7 +14,7 @@ const need = <T,>(v: T | null | undefined, what: string): NonNullable<T> => {
   return v as NonNullable<T>;
 };
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
   resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false },
@@ -144,7 +144,7 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
     await waitFor(() => expect(hit).toBe(1));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) })));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.objectContaining({ undo: expect.anything() })));
     cleanup();
     serve({ staleCount: 0, unscoredCount: 2 });
     renderWithClient(<ProfilePage />);
@@ -163,8 +163,8 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.anything()));
-    const opts = need(vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done), 'Dismiss all toast call')[1] as unknown as { action: { onClick: () => void } };
-    opts.action.onClick();
+    const opts = need(vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done), 'Dismiss all toast call')[1] as unknown as { undo: { run: () => void } };
+    opts.undo.run();
     await waitFor(() => expect(posted.map((p) => p.length)).toEqual([LISTED_MAX, LISTED_MAX, 5]));
     expect(posted.flat()).toEqual(ids);
   });

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { CreateManualResult, ManualJobInput } from '@jh/shared';
 import { useCreateManual, useJobs } from '../../api/hooks';
 import { server } from '../../test/setup';
@@ -168,7 +168,7 @@ describe('HandForm', () => {
       fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, in Done (Abandoned) since Nov 20.');
+      expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, in Finished (Abandoned) since Nov 20.');
       expect(screen.getByText('Already on your board:').tagName).toBe('STRONG');
       expect(document.activeElement).toBe(screen.getByRole('alert')); // the fields were disabled while saving, so focus had dropped
       expect(saveBtn().getAttribute('aria-disabled')).toBe('true');
@@ -227,7 +227,7 @@ describe('HandForm', () => {
       fillLinear();
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('Already on your board: -<b>A</b> $x | [y] * · Eng\nineer, in Done (Abandoned) since Nov 20.');
+      expect(sentence()).toBe('Already on your board: -<b>A</b> $x | [y] * · Eng\nineer, in Finished (Abandoned) since Nov 20.');
       expect(screen.getByRole('alert').querySelector('b')).toBeNull();
     });
 

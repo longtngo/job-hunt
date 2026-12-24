@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { copy, localDay, type DuplicateEntry, type DupAuto, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
-import { type Enqueued, UNDO_MS, useApplyEnabled, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
+import { type Enqueued, useApplyEnabled, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { FollowUpDialog, useFollowUp } from '@/features/detail/FollowUp';
 import { NoteDialog, type NoteRequest } from '@/features/detail/MoveNote';
@@ -107,12 +107,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
         focusAfterUndo(`article[data-job-id="${j.id}"]`, back);
         const arrive = after?.reopen?.();
         if (arrive) void back.then(arrive, () => undefined);
+        return back;
       }, {
         ended: 'passed',
         note: (eventId) => {
-          // Sonner hands focus back as it leaves the message; let it before the box takes focus.
-          const a = document.activeElement;
-          if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
           // The job's row is gone: the box hands focus to the row now in its place.
           setNoting({ id: j.id, eventId, old: '', ended: 'passed', name: jobInSentence(j), back: () => { const all = rowsNow(); return all[Math.min(at, all.length - 1)]; } });
         },
@@ -128,7 +126,6 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const allOut = useRef(false);
   const rowsOut = useRef(0);
   const [out, setOut] = useState(0);
-  const [said, setSaid] = useState('');
   const keepAll = async () => {
     if (allOut.current || rowsOut.current) return;
     allOut.current = true;
@@ -147,11 +144,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
         await ok.mutateAsync({ items: sent });
       }
       const items = sent;
-      toast(copy.rejected.okAllToast(items.length), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+      toast(copy.rejected.okAllToast(items.length), { undo: { said: copy.rejected.undoBackAll(items.length), failed: "Couldn't undo Keep all out.", run: () => {
         const back = undoOk.mutateAsync({ items });
-        setSaid('');
         focusAfterUndo(`article[data-job-id="${items[0].jobId}"]`, back);
-        back.then(() => setSaid(copy.rejected.undoBackAll(items.length)), () => undefined);
+        return back;
       } } });
     } catch (e) {
       toast.error((e as Error).message);
@@ -188,7 +184,6 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     followDialog: (id, focus) => setFollow({ id, focus }),
     begin: () => { if (allOut.current) return false; setOut(++rowsOut.current); return true; },
     end: () => setOut(--rowsOut.current),
-    say: (text) => setSaid(text),
   }));
   const followJob = follow && all.find((j) => j.id === follow.id);
 
@@ -254,8 +249,6 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
 
   return (
     <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
-      {/* Always mounted: a live region is announced only once it is on the page. */}
-      <p role="status" className="sr-only">{said}</p>
       {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
           <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2">

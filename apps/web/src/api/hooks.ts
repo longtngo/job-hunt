@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
 
@@ -163,7 +163,12 @@ export function useSetStatus(meta?: { silent: true }) {
   });
 }
 // The Undo on a move toast: the server takes back only the move that event recorded, and refuses (400) once the job has moved on. A refusal toasts from the MutationCache.
-export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }));
+export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }), [], { silent: true });
+// Undo mutations are silent: the Undo's message says why it was refused (lib/messages).
+/** Before an Undo the server would not refuse (a plain write): throws once the job no longer holds what that decision left. */
+export async function stillSo(id: number, same: (now: JobDetail) => boolean) {
+  if (!same(await api<JobDetail>('GET', `jobs/${id}`))) throw new ApiError(409, 'It has changed since.');
+}
 /** The note of the move that left the job Done (`JobDetail.doneMove`); '' removes it, and its Undo is the same call with the old note. */
 export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b), ['learning'], { silent: true });
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
@@ -190,7 +195,7 @@ type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: s
 const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
-export const usePatchJob = () => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], undefined, undefined, writesEvent);
+export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], meta, undefined, writesEvent);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 /** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
 export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });
@@ -239,21 +244,19 @@ export function usePendingScores(d: Pick<JobDetail, 'id' | 'yourScores'>): YourS
 // editor passes `silent` and shows the error itself, the plain Not right button leaves it to the toast.
 type RejectedItem = { jobId: number; eventId: number; same?: true }; // `same`: OK on a moved copy, the user's agreement; OK all sends none (not counted)
 export const useOkRejected = (meta?: { silent: true }) => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b), [], meta);
-export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b));
+export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b), [], { silent: true });
 export const useMoveBack = (jobId: number, meta?: { silent: true }) =>
   useApi((b: { eventId: number; scores?: YourScoresPatch }) => api('POST', `jobs/${jobId}/move-back`, b), [], meta, { id: `scores-${jobId}` });
-export const useUndoMoveBack = () => useApi((jobId: number) => api('POST', `jobs/${jobId}/move-back/undo`));
+export const useUndoMoveBack = () => useApi((jobId: number) => api('POST', `jobs/${jobId}/move-back/undo`), [], { silent: true });
 // An answer on a moved copy: Not the same job (same false) or Same job, apply anyway (same true); `eventId` is the move's. Its Undo names the same move.
 export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer`, b));
-export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b));
+export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b), [], { silent: true });
 // Dismissing the "score stale" label (one job, or every stale one). The label goes at once and comes back if the request fails; one error toast
-// (silent: the MutationCache stays out), one Undo toast on success. ponytail: Undo sends back the ids the server changed; a refused undo is silent in the MutationCache and useStaleOkUndo toasts copy.staleOk.undoFailed itself.
+// (silent: the MutationCache stays out), one Undo toast on success. ponytail: Undo sends back the ids the server changed; a refused one is said by the message itself.
 const setStale = (qc: QueryClient, ids: Set<number>, stale: boolean) => {
   qc.setQueriesData<JobsData>({ queryKey: ['jobs'] }, (d) => d && { ...d, jobs: d.jobs.map((j) => (ids.has(j.id) ? { ...j, stale } : j)) });
   for (const id of ids) qc.setQueryData<JobDetail>(['job', id], (d) => d && { ...d, stale });
 };
-/** How long an Undo toast stays (shared with the Rejected section). */
-export const UNDO_MS = 6000;
 function useStaleOkUndo() {
   const qc = useQueryClient();
   return useMutation({
@@ -264,7 +267,6 @@ function useStaleOkUndo() {
       return { ids: out };
     },
     meta: { silent: true },
-    onError: () => { toast.error(copy.staleOk.undoFailed); },
     onSettled: () => Promise.all(['jobs', 'job', 'profile'].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
   });
 }
@@ -291,7 +293,7 @@ function useDismissStale<V>(send: (v: V) => Promise<{ ids: number[] }>, which: (
       }
       toast.error(copy.staleOk.failed);
     },
-    onSuccess: ({ ids }) => { if (ids.length) toast(copy.staleOk.done, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo.mutate({ ids }) } }); else toast(copy.staleOk.none); },
+    onSuccess: ({ ids }) => { if (ids.length) toast(copy.staleOk.done, { undo: { said: copy.staleOk.undone, failed: copy.staleOk.undoFailed, run: () => undo.mutateAsync({ ids }) } }); else toast(copy.staleOk.none); },
     onSettled: () => Promise.all(['jobs', 'job', 'profile'].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
   });
 }

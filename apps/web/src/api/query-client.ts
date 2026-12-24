@@ -1,5 +1,5 @@
 import { focusManager, MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { notFound } from './client';
 
 // TanStack only listens for visibilitychange, which does not fire when another window (a terminal, another browser window) had focus.

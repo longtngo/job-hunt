@@ -110,7 +110,7 @@ for (const width of [1280, 360]) {
   });
 }
 
-// Slowed 8x as well: sonner hands focus back from an effect that runs late on a busy machine, after the row has it.
+// Slowed 8x as well: the rows are drawn late on a busy machine, after the answer.
 for (const rate of [1, 8]) {
   test(`Keep all out's Undo brings the rows back and focuses the first${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {
     test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
@@ -128,7 +128,7 @@ for (const rate of [1, 8]) {
     await expect(page.getByRole('heading', { name: 'Nothing filtered out' })).toBeFocused(slow(rate));
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(card(page, 103)).toHaveCount(1, slow(rate));
-    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0); // the toast is gone, and with it sonner's hand-back
+    await expect(page.locator('[data-message-bar]')).toContainText('back'); // the message has changed to what came back
     await frames(page);
     await frames(page);
     await expect(card(page, 101)).toBeFocused(slow(rate));
@@ -141,7 +141,7 @@ test('a failed Keep all out keeps every row, frees the button and leaves focus o
   const all = page.getByRole('button', { name: 'Keep all 3 out' });
   await all.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
+  await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Rejected automatically.');
   await expect(all).not.toHaveAttribute('aria-disabled', 'true');
   await frames(page);
   await expect(all).toBeFocused();
@@ -155,7 +155,7 @@ test('after Keep all out failed, a later refetch that takes a row away moves no 
   const all = page.getByRole('button', { name: 'Keep all 3 out' });
   await all.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByText('That job is no longer in Rejected automatically.')).toBeVisible();
+  await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Rejected automatically.');
   server.drop(101);
   server.drop(102); // one left: Keep all out goes too
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -192,17 +192,16 @@ for (const rate of [1, 8]) {
   });
 }
 
-// Typing in the search box, where sonner handed focus back while the Undo was still on its way, is the user's: the row does not take focus mid-word.
+// Typing in the search box while the Undo is still on its way is the user's: the row does not take focus mid-word.
 test('typing in the search box while an Undo is on its way keeps focus and every letter in it', async ({ page }) => {
   await serve(page, ids, { undoMs: 1500 });
   await page.goto(toFiltered);
   await page.getByRole('button', { name: 'Keep all 3 out' }).click();
   await expect(card(page, 101)).toHaveCount(0);
   const filter = page.getByLabel('Find a job');
-  await filter.click();
   const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs/rejected/ok/undo');
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect(filter).toBeFocused(); // sonner's hand-back, before the undo lands
+  await filter.click(); // before the undo lands
   await page.keyboard.type('Co1'); // still matches Co101, so the row is there to take focus
   await undone;
   await frames(page);

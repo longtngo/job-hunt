@@ -1,14 +1,14 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { JobDetail, JobRef, Round, ScoreOutput } from '@jh/shared';
 import { server } from '../../test/setup';
 import { company, detail, openTab, parse, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import type { Lists } from './ActionBar';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const AI: ScoreOutput = { score: 5.8, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 4, level: 7, location: 10, pay: 4, bonus_equity: null, culture: 4 } }; // 29 / 5 = 5.8
 const calls: { method: string; path: string; body: unknown }[] = [];
@@ -44,7 +44,7 @@ let reopen: () => Promise<void>;
 const refetch = async (next: JobDetail) => { current = next; await act(() => qcRef.qc!.invalidateQueries()); };
 const panel = () => screen.getByRole('tabpanel');
 const sent = () => calls.filter((c) => !c.path.endsWith('/viewed') && !c.path.endsWith('/run'));
-const lastToast = () => vi.mocked(toast).mock.calls.at(-1) as unknown as [string, { action?: { onClick: () => void } }];
+const lastToast = () => vi.mocked(toast).mock.calls.at(-1) as unknown as [string, { undo?: { run: () => void } }];
 beforeEach(() => { calls.length = 0; fail = []; gate = null; onClose.mockClear(); vi.mocked(toast).mockClear(); vi.mocked(toast.error).mockClear(); });
 
 describe('the box that names the company', () => {
@@ -224,7 +224,7 @@ describe('scores on a job filtered for its score', () => {
     expect(sent()).toEqual([{ method: 'PUT', path: '/api/jobs/1/scores', body: { skills: 9 } }, { method: 'POST', path: '/api/jobs/1/move-back', body: { eventId: 70 } }]);
     calls.length = 0;
     current = job({ yourScores: { skills: 9 } }); // what the server holds now
-    act(() => lastToast()[1].action!.onClick());
+    act(() => { lastToast()[1].undo!.run(); });
     await waitFor(() => expect(sent()).toEqual([{ method: 'POST', path: '/api/jobs/1/move-back/undo', body: undefined }, { method: 'PUT', path: '/api/jobs/1/scores', body: { skills: null } }]));
   });
 
@@ -268,7 +268,7 @@ describe('scores on a job filtered for its score', () => {
     current = job({ yourScores: { skills: 9 } });
     calls.length = 0;
   };
-  const undo = () => act(() => lastToast()[1].action!.onClick());
+  const undo = () => act(() => { lastToast()[1].undo!.run(); });
 
   it('an Undo whose ratings cannot be put back says the job is back and the scores stayed', async () => {
     await moved();
@@ -282,7 +282,8 @@ describe('scores on a job filtered for its score', () => {
     await moved();
     current = job({ yourScores: { skills: 8 } });
     undo();
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sent().map((c) => c.path)).toEqual(['/api/jobs/1/move-back/undo']));
+    await new Promise((r) => setTimeout(r, 50));
     expect(sent().map((c) => c.path)).toEqual(['/api/jobs/1/move-back/undo']);
   });
 

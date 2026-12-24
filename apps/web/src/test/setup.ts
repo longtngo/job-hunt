@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll } from 'vitest';
+import { configure } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 
@@ -8,6 +9,10 @@ export const server = setupServer(
   http.get('*/api/health', () => HttpResponse.json({ ok: true, version: 'test', commit: 'test' })),
   http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
 );
+// A message is read out as well as shown: queries by text mean the shown one.
+configure({ defaultIgnore: 'script, style, [data-announcer], [data-announcer] *' });
+// Messages and the Undo stack live for the page's life: each test starts with none.
+afterEach(async () => (await import('@/lib/messages')).toast.dismiss?.());
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 // A theme a test picked (next-themes stores it and sets the class and colour-scheme) never leaks into the next test.
@@ -16,7 +21,7 @@ afterEach(() => { sessionStorage.removeItem('chat-contexts-open'); localStorage.
 afterEach(() => window.history.replaceState(null, '', '/'));
 afterAll(() => server.close());
 
-// jsdom has no matchMedia (sonner reads it; next-themes 0.4.6 also calls the legacy addListener/removeListener).
+// jsdom has no matchMedia (next-themes 0.4.6 also calls the legacy addListener/removeListener).
 const noop = () => undefined;
 window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener: noop, removeEventListener: noop, addListener: noop, removeListener: noop })) as never;
 

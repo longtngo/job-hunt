@@ -1,29 +1,22 @@
 import { fireEvent, renderHook } from '@testing-library/react';
 import { focusAfterUndo, undoOwnsFocus, useReturnFocus } from './return-focus';
 
-// The page around a toast's Undo: Filter (what had focus before the toast), a toast with its Undo, the restored card in the tab panel.
+// The page around a message's Undo: Filter (what had focus before), the message with its Undo, the restored card in the tab panel.
 let filter: HTMLInputElement, toaster: HTMLElement, undo: HTMLButtonElement, card: HTMLElement, other: HTMLButtonElement;
 beforeEach(() => {
-  document.body.innerHTML = `<input aria-label="Filter"><button>other</button><ol data-sonner-toaster><li><button>Undo</button></li></ol>
+  document.body.innerHTML = `<input aria-label="Filter"><button>other</button><div data-message-bar><button>Undo</button></div>
     <div role="tabpanel" data-state="active"><article tabindex="0" data-job-id="1"></article></div>`;
   [filter, other] = [document.querySelector('input')!, document.querySelector('button')!];
-  toaster = document.querySelector('[data-sonner-toaster]')!;
+  toaster = document.querySelector('[data-message-bar]')!;
   undo = toaster.querySelector('button')!;
   card = document.querySelector('article')!;
   filter.focus();
-  undo.focus(); // into the toasts from Filter
+  undo.focus(); // into the message from Filter
 });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SEL = 'article[data-job-id="1"]';
-// The Undo is pressed (its toast goes); sonner's hand-back to Filter comes `early` (before the card is focused) or after.
-const press = async (early: boolean) => {
-  focusAfterUndo(SEL, Promise.resolve());
-  toaster.remove();
-  if (early) filter.focus();
-  else (document.activeElement as HTMLElement).blur();
-  await wait(10);
-  expect(document.activeElement).toBe(card);
-};
+// The card is followed for a second after it takes focus: let that run out before the page goes.
+afterAll(() => wait(1100));
 
 it('a card that never shows leaves focus on the page\'s resting place, not on nothing', async () => {
   card.remove();
@@ -60,27 +53,6 @@ it('a pending undo owns focus until it has placed it', async () => {
   expect(undoOwnsFocus()).toBe(false);
 });
 
-it('a late hand-back from the card to Filter is undone, once', async () => {
-  await press(false);
-  filter.focus(); // sonner's late hand-back
-  expect(document.activeElement).toBe(card);
-  filter.focus(); // a second move is not the hand-back's
-  expect(document.activeElement).toBe(filter);
-});
-
-it('once the hand-back came early, a later move to Filter is left alone', async () => {
-  await press(true);
-  filter.focus();
-  expect(document.activeElement).toBe(filter);
-});
-
-it('after a press, a move to Filter is the user\'s and is left alone', async () => {
-  await press(false);
-  fireEvent.pointerDown(filter);
-  filter.focus();
-  expect(document.activeElement).toBe(filter);
-});
-
 it('a press before the undo lands leaves focus where the user put it, even on Filter', async () => {
   let land = () => undefined as void;
   focusAfterUndo(SEL, new Promise<void>((r) => { land = r; }));
@@ -106,13 +78,6 @@ it('focus the app moved to an `also` element meanwhile still goes to the card; e
   }
 });
 
-it("a hand-back-shaped move that comes from elsewhere (not the card) is left alone", async () => {
-  await press(false);
-  other.focus(); // the app moves focus elsewhere, no press
-  filter.focus(); // then on to Filter: not from the card, so not sonner's hand-back
-  expect(document.activeElement).toBe(filter);
-});
-
 it.each([['Shift', { key: 'Shift' }], ['ArrowDown', { key: 'ArrowDown' }]] as const)(
   'a %s that moves no focus while the undo is out still lets the card take it',
   async (_, key) => {
@@ -127,36 +92,6 @@ it.each([['Shift', { key: 'Shift' }], ['ArrowDown', { key: 'ArrowDown' }]] as co
   },
 );
 
-// Undo is pressed and its toast goes; sonner hands focus back to Filter at once (no press), and the undo lands once `meanwhile` ran.
-const landAfter = async (meanwhile: () => void) => {
-  let land = () => undefined as void;
-  focusAfterUndo(SEL, new Promise<void>((r) => { land = r; }));
-  toaster.remove();
-  filter.focus();
-  meanwhile();
-  land();
-  await wait(10);
-};
-
-it.each([
-  ['a key', () => { fireEvent.keyDown(filter, { key: 'L' }); fireEvent.input(filter, { target: { value: 'L' } }); }],
-  ['a caret key', () => fireEvent.keyDown(filter, { key: 'ArrowLeft' })],
-  ['a paste (text, no key)', () => fireEvent.input(filter, { target: { value: 'Lin' } })],
-])('typing in Filter, where sonner handed focus back, keeps it there: %s', async (_, type) => {
-  await landAfter(type);
-  expect(document.activeElement).toBe(filter);
-});
-
-it('Tab to Filter while the undo is out is the user\'s move, and focus stays', async () => {
-  await landAfter(() => { other.focus(); fireEvent.keyDown(other, { key: 'Tab' }); filter.focus(); });
-  expect(document.activeElement).toBe(filter);
-});
-
-it('with no typing, focus sonner handed back to Filter still goes to the card', async () => {
-  await landAfter(() => undefined);
-  expect(document.activeElement).toBe(card);
-});
-
 it('a pointerdown that moves no focus is not a move either', async () => {
   let land = () => undefined as void;
   focusAfterUndo(SEL, new Promise<void>((r) => { land = r; }));
@@ -166,25 +101,6 @@ it('a pointerdown that moves no focus is not a move either', async () => {
   land();
   await wait(10);
   expect(document.activeElement).toBe(card);
-});
-
-// The guard's window ends: inside 2 s it undoes a hand-back-shaped move to Filter, once past it that move is the user's. Fake timers so
-// the 2 s elapses without waiting; the `wait` above stays real for every other test in this file.
-describe('the late hand-back guard stops when its window ends', () => {
-  beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
-  it('past its window, a hand-back-shaped move to Filter is left alone', async () => {
-    let land = () => undefined as void;
-    focusAfterUndo(SEL, new Promise<void>((r) => { land = r; }));
-    toaster.remove();
-    (document.activeElement as HTMLElement).blur();
-    land();
-    await Promise.resolve(); // the resolved undo queues `settle`, which runs on that microtask
-    expect(document.activeElement).toBe(card); // `settle` took it; arming is pinned by "a late hand-back from the card to Filter is undone, once"
-    vi.advanceTimersByTime(2000); // the window ends, so `stop` has dropped the focusin listener
-    filter.focus(); // a hand-back-shaped move: Filter the target, the card its relatedTarget, and no press
-    expect(document.activeElement).toBe(filter);
-  });
 });
 
 describe('a panel closing after its opener card left the Rejected list', () => {
@@ -213,24 +129,10 @@ describe('a panel closing after its opener card left the Rejected list', () => {
   it('else the group heading', () => { const s = setup(2); s.gone(1, 2, 3); s.close(); expect(at()).toBe('g-h'); });
 });
 
-it('a hand-back nobody asked for does not take the person off what they moved to; inside their press the app may', async () => {
-  await press(false);
-  fireEvent.pointerDown(other);
-  other.focus();
-  await wait(10);
-  filter.focus(); // sonner, as its last message leaves
-  expect(document.activeElement).toBe(other);
-  fireEvent.click(other); // their press: the app moves focus on
+it('focus the app moved elsewhere with no press stays there', async () => {
+  focusAfterUndo(SEL, Promise.resolve());
+  toaster.remove();
   filter.focus();
-  expect(document.activeElement).toBe(filter);
-});
-
-it('a hand-back still lands where focus would be on nothing', async () => {
-  await press(false);
-  fireEvent.pointerDown(other);
-  other.focus();
   await wait(10);
-  other.blur();
-  filter.focus();
   expect(document.activeElement).toBe(filter);
 });

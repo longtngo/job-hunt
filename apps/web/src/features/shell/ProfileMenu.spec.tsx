@@ -79,7 +79,7 @@ describe('ProfileMenu', () => {
   it('opens with both pages; the header shows only with a name', async () => {
     mount({ name: 'Ada Lovelace' });
     const menu = await openProfileMenu();
-    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Profile & settings', 'Integrations']);
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Profile & settings', 'Integrations', 'Keyboard shortcuts?']);
     expect(menu.textContent).toContain('Ada Lovelace');
     expect(screen.getByText('Ada Lovelace').getAttribute('title')).toBe('Ada Lovelace');
     expect(screen.getByText('From your LinkedIn login')).toBeTruthy();
@@ -112,7 +112,7 @@ describe('ProfileMenu', () => {
   it('without onIntegrations there is no Integrations item', async () => {
     mount({ onIntegrations: undefined });
     await openProfileMenu();
-    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Profile & settings']);
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Profile & settings', 'Keyboard shortcuts?']);
   });
 
   it('System is checked by default; Dark applies at once and the menu stays open; Light removes it', async () => {

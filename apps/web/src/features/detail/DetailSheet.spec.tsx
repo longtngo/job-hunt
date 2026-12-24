@@ -3,7 +3,7 @@ import { QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/re
 import { useApply, useCreateJobs, useCreateManual, useJob, useSetNote, useSetStatus } from '../../api/hooks';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { canMove, copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, STATUSES, type JobDetail } from '@jh/shared';
 import { ApiError } from '../../api/client';
 import { createQueryClient } from '../../api/query-client';
@@ -11,7 +11,7 @@ import { server } from '../../test/setup';
 import { company, detail, openActions, openTab, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); }); // lets in-flight query results land inside act
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
@@ -108,11 +108,11 @@ describe('DetailSheet', () => {
       openHist();
       expect(screen.getByText(`1 other job: 1 ${word}. It is a different role.`)).toBeTruthy();
     });
-    it('a move the AI made as a copy reads "Moved to Done by the AI as a copy", not how it ended', async () => {
+    it('a move the AI made as a copy reads "Moved to Finished by the AI as a copy", not how it ended', async () => {
       const hist = [{ kind: 'done', outcome: 'Abandoned', byAi: true, at: '2026-12-16T12:00:00Z' }];
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
       const li = within(openHist()).getByRole('listitem');
-      expect(within(li).getByText('Moved to Done by the AI as a copy Dec 16')).toBeTruthy();
+      expect(within(li).getByText('Moved to Finished by the AI as a copy Dec 16')).toBeTruthy();
       expect(within(li).queryByText(/Passed|Filtered/)).toBeNull();
     });
     it('a title-matched same job reads "Same role", not the AI wording', async () => {
@@ -444,7 +444,7 @@ describe('DetailSheet', () => {
       return fail ? HttpResponse.json({ message: fail }, { status: 400 }) : HttpResponse.json({ ...detail(Number(params.id)), eventId });
     }));
     const undo = () => server.use(http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }));
-    const lastToast = () => vi.mocked(toast).mock.calls.at(-1)! as unknown as [string, { duration: number; action?: { label: string; onClick: () => void } }];
+    const lastToast = () => vi.mocked(toast).mock.calls.at(-1)! as unknown as [string, { undo?: { run: () => void } }];
 
     const ENDS = ['Finish: accepted', 'Finish: rejected', 'Finish: no reply', 'Finish: I withdrew'];
 
@@ -480,7 +480,7 @@ describe('DetailSheet', () => {
       await menu(detail(1, { status: 'screening' }));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
-      expect(lastToast()[1].action).toBeUndefined();
+      expect(lastToast()[1].undo).toBeUndefined();
     });
 
     it('resuming to where it was toasts "back to <state>"; to another state it does not', async () => {
@@ -536,7 +536,7 @@ describe('DetailSheet', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1));
       const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { duration: number; action: { label: string; onClick: () => void } }];
-      expect([text, o.action.label, o.duration]).toEqual(["Couldn't move Co1. Can't move a Done job to Offered", 'Try again', 6000]);
+      expect([text, o.action.label]).toEqual(["Couldn't move Co1. Can't move a Done job to Offered", 'Try again']);
       expect(vi.mocked(toast)).not.toHaveBeenCalled();
       status(8);
       act(() => o.action.onClick());
@@ -573,7 +573,7 @@ describe('DetailSheet', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
       await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
       calls.length = 0;
-      act(() => (vi.mocked(toast).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+      act(() => { (vi.mocked(toast).mock.calls[0][1] as unknown as { undo: { run: () => void } }).undo.run(); });
       await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/1/status/undo', body: { eventId: 100 } }]));
     });
   });
@@ -588,7 +588,7 @@ describe('DetailSheet', () => {
       return fail ? HttpResponse.json({ message: fail.message }, { status: fail.status }) : HttpResponse.json({ ...detail(Number(params.id)), eventId });
     }));
     const undo = () => server.use(http.post('*/api/jobs/:id/status/undo', async ({ request, params }) => { calls.push({ method: 'POST', url: `/api/jobs/${params.id}/status/undo`, body: await request.json() }); return HttpResponse.json(detail(Number(params.id))); }));
-    const toasts = () => vi.mocked(toast).mock.calls as unknown as [string, { duration: number; action?: { label: string; onClick: () => void } }][];
+    const toasts = () => vi.mocked(toast).mock.calls as unknown as [string, { undo?: { run: () => void } }][];
     const chevron = () => screen.getByRole('button', { name: 'Choose snooze time' });
     const openMenu = (el: HTMLElement = chevron()) => fireEvent.pointerDown(el, { button: 0, ctrlKey: false });
     const patches = () => calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
@@ -640,10 +640,10 @@ describe('DetailSheet', () => {
       fireEvent.click(await screen.findByRole('menuitem', { name: /^3 hours/ }));
       await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(3 * H), from: 'ingested' }]));
       await waitFor(() => expect(toasts()).toHaveLength(1));
-      expect([toasts()[0][0], toasts()[0][1].action?.label, toasts()[0][1].duration]).toEqual(['Snoozed Co1 until Thu, Dec 17, 1:00 PM.', 'Undo', 6000]);
+      expect([toasts()[0][0], !!toasts()[0][1].undo]).toEqual(['Snoozed Co1 until Thu, Dec 17, 1:00 PM.', true]);
       expect(localStorage.getItem('jh.snoozeLast')).toBe('"3h"');
       expect(screen.getByRole('button', { name: 'Snooze for 3 hours' })).toBeTruthy();
-      act(() => toasts()[0][1].action!.onClick());
+      act(() => { toasts()[0][1].undo!.run(); });
       await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/1/status/undo', body: { eventId: 41 } }));
     });
 
@@ -655,7 +655,7 @@ describe('DetailSheet', () => {
       expect(items.at(-1)!.textContent).toBe('Until I bring it back');
       fireEvent.click(items.at(-1)!);
       await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'ingested' }]));
-      await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action?.label]).toEqual(['Snoozed Co1, no wake date.', 'Undo']));
+      await waitFor(() => expect([toasts()[0][0], !!toasts()[0][1].undo]).toEqual(['Snoozed Co1, no wake date.', true]));
       expect(localStorage.getItem('jh.snoozeLast')).toBeNull();
       expect(screen.getByRole('button', { name: 'Snooze for 1 day' })).toBeTruthy();
     });
@@ -949,7 +949,7 @@ describe('DetailSheet', () => {
         await open(snoozed());
         fireEvent.click(screen.getByRole('button', { name: 'Move back to Screening' }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'screening', from: 'snoozed' }]));
-        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action?.label]).toEqual(['Moved Co1 back to Screening.', 'Undo']));
+        await waitFor(() => expect([toasts()[0][0], !!toasts()[0][1].undo]).toEqual(['Moved Co1 back to Screening.', true]));
       });
 
       it('Move back with no snoozedFrom goes to the Inbox', async () => {
@@ -965,7 +965,7 @@ describe('DetailSheet', () => {
         openMenu(screen.getByRole('button', { name: 'Change date' }));
         fireEvent.click(await screen.findByRole('menuitem', { name: /1 day/ }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: at(24 * H), from: 'snoozed' }]));
-        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', expect.objectContaining({ label: 'Undo' })]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].undo]).toEqual(['Snoozed Co1 until Fri, Dec 18, 10:00 AM.', expect.objectContaining({ said: 'The snooze of Co1 is as it was.' })]));
       });
 
       it('no wake date: Change… to Until I bring it back sends snoozeForever from snoozed, with an Undo', async () => {
@@ -974,7 +974,7 @@ describe('DetailSheet', () => {
         openMenu(screen.getByRole('button', { name: 'Change date' }));
         fireEvent.click(await screen.findByRole('menuitem', { name: 'Until I bring it back' }));
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeForever: true, from: 'snoozed' }]));
-        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].action]).toEqual(['Snoozed Co1, no wake date.', expect.objectContaining({ label: 'Undo' })]));
+        await waitFor(() => expect([toasts()[0][0], toasts()[0][1].undo]).toEqual(['Snoozed Co1, no wake date.', expect.objectContaining({ said: 'The snooze of Co1 is as it was.' })]));
       });
 
       it('no wake date: a snoozed job with no wake time reads "Snoozed, no wake date"', async () => {
@@ -1029,6 +1029,11 @@ describe('DetailSheet', () => {
   // The toast outlives the panel: Undo runs after the sheet has closed and its body unmounted.
   const archiveUndo = async (d: JobDetail, text: string, then?: () => void) => {
     serve(d);
+    let archived = false; // the server holds what was written, which is what the Undo looks for
+    server.use(
+      http.get('*/api/jobs/:id', () => HttpResponse.json({ ...d, archived })),
+      http.patch('*/api/jobs/:id', async ({ request, params }) => { const b = await request.json() as { archived: boolean }; calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}`, body: b }); archived = b.archived; return HttpResponse.json({}); }),
+    );
     // The job's card (on the page under the panel) and something else the user may move focus to.
     const Host = () => { const [id, setId] = useState<number | null>(d.id); return <><article data-job-id={d.id} tabIndex={0}>card</article><button>elsewhere</button><DetailSheet id={id} onClose={() => setId(null)} /></>; };
     renderWithClient(<Host />);
@@ -1042,10 +1047,9 @@ describe('DetailSheet', () => {
     expect(vi.mocked(toast)).toHaveBeenCalledTimes(1);
     const [msg, opts] = vi.mocked(toast).mock.calls[0];
     expect(msg).toBe(text);
-    const action = opts?.action as { label: string; onClick: () => void };
-    expect(action.label).toBe('Undo');
+    const undo = (opts as unknown as { undo: { run: () => void } }).undo;
     (document.activeElement as HTMLElement | null)?.blur(); // the toast's Undo button goes with the toast, leaving focus on body
-    act(() => { action.onClick(); });
+    act(() => { undo.run(); });
     then?.();
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: `/api/jobs/${d.id}`, body: { archived: false } }));
     await settle(50); // the Undo's focus lands in this test, not in the next one's open panel
@@ -2010,9 +2014,11 @@ describe('DetailSheet', () => {
       for (const n of [/^In 3 days/, /^In 1 week/, /^In 2 weeks/]) { await settle(360); await item(n); }
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-01' }, { followUpOn: '2026-12-05' }, { followUpOn: '2026-12-12' }]));
       await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(3));
-      const [text, o] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { onClick: () => void } }];
-      expect(text).toBe('Follow up with Co1 on Tue, Dec 1.');
-      act(() => o.action.onClick());
+      expect(vi.mocked(toast).mock.calls[0][0]).toBe('Follow up with Co1 on Tue, Dec 1.');
+      // The newest one's Undo, as the message offers: the server holds its day.
+      server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'applied', followUpOn: '2026-12-12' }))));
+      const last = vi.mocked(toast).mock.calls[2][1] as unknown as { undo: { run: () => void } };
+      act(() => { last.undo.run(); });
       await waitFor(() => expect(patches().at(-1)).toEqual({ followUpOn: null }));
     });
 

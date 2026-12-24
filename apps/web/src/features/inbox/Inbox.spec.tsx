@@ -2,9 +2,9 @@ import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { addDays, copy, DAY, daysSince, localDay, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
-import { Toaster } from '@/components/ui/sonner';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs } from '@/api/hooks';
 import { CompanyHistory } from '@/features/detail/CompanyHistory';
 import { companyNotes } from '@/lib/company';
@@ -68,6 +68,7 @@ beforeEach(() => {
   calls.length = 0; fail = null; data = EVERY(); before.clear(); localStorage.clear(); toast.dismiss();
   server.use(
     http.get('*/api/jobs', () => HttpResponse.json(data)),
+    http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(data.jobs.find((j) => j.id === Number(params.id)) ?? {})),
     write('patch', 'jobs/:id/status', (id, b) => { before.set(id, data.jobs.find((j) => j.id === id)!); change(id, { status: b.status as JobSummary['status'], outcome: (b.outcome ?? null) as JobSummary['outcome'] }); return { eventId: id * 100 }; }),
     write('post', 'jobs/:id/status/undo', (id) => change(id, before.get(id)!)),
     write('patch', 'jobs/:id', (id, b) => change(id, b as Partial<JobSummary>)),
@@ -89,8 +90,8 @@ function Live({ start = 'decide', ...p }: P & { start?: ListId }) {
   return <Inbox jobs={jobs} all={q.data.jobs} list={list} onList={setList} rejected={q.data.rejected} duplicates={q.data.duplicates} line={q.data.line} noProfile={q.data.noProfile} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />;
 }
 const live = async (p: P & { start?: ListId } = {}, qc = testQueryClient()) => {
-  const r = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Live {...p} /></div><Toaster /></QueryClientProvider>);
-  await screen.findByRole('status');
+  const r = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Live {...p} /></div><MessageBar /></QueryClientProvider>);
+  await waitFor(() => expect(r.container.querySelector('[role="tabpanel"] button')).toBeTruthy());
   return { ...r, qc };
 };
 const view = (jobs: JobSummary[], p: P = {}) =>
@@ -302,9 +303,13 @@ describe('Pass on a row', () => {
     await waitFor(() => expect(ids()).toEqual([3, 1]));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(calls.map((c) => c.body)).toEqual([{ status: 'done', from: 'ingested', outcome: 'Abandoned' }, { status: 'done', from: 'ingested', outcome: 'Abandoned' }]);
-    const said = (await screen.findByText('Passed on Co2.')).closest('li')!;
-    fireEvent.click(within(said).getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(ids()).toEqual([3, 2, 1]));
+    // Newest first: the message's Undo is the last pass, and what it then offers is the one before.
+    await screen.findByText('Passed on Co6.');
+    fireEvent.click(button('Undo'));
+    await screen.findByText('Co6 is back in To decide.');
+    expect(calls.at(-1)).toMatchObject({ path: '/api/jobs/6/status/undo', body: { eventId: 600 } });
+    fireEvent.click(button('Undo'));
+    await waitFor(() => expect(ids()).toEqual([3, 2, 6, 1]));
     expect(calls.at(-1)).toMatchObject({ path: '/api/jobs/2/status/undo', body: { eventId: 200 } });
   });
 
@@ -403,7 +408,7 @@ describe('the Filtered list', () => {
     press('Move to Inbox: Co11');
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/move-back', { eventId: 110 }], ['/api/jobs/11/move-back/undo', null]]));
-    expect(screen.getByText('Co11 moved back to To decide.')).toBeTruthy();
+    expect(await screen.findByText(copy.rejected.undoBack('Co11'))).toBeTruthy();
   });
 
   it('Different job answers the copy, and its Undo names that move', async () => {
@@ -561,7 +566,7 @@ describe('after the first round', () => {
     press('Read it');
     expect(await screen.findByText('Reading it now. The job shows up in To decide.')).toBeTruthy();
     unmount();
-    render(<Toaster />);
+    render(<MessageBar />);
     change(13, { status: 'ingested', progress: undefined, company: 'Acme' });
     await act(async () => { await qc.fetchQuery({ queryKey: ['jobs'], queryFn: () => Promise.resolve({ ...data }), staleTime: 0 }); });
     expect(await screen.findByText('Acme is in To decide.')).toBeTruthy();
@@ -578,7 +583,7 @@ describe('after the first round', () => {
     const qc = testQueryClient();
     qc.setQueryData(['jobs'], { ...data, jobs: [job(13, { company: 'Acme', status: 'initialized', progress: { step: 1, label: 'Reading' } })] });
     const onEnd = vi.fn();
-    render(<Toaster />);
+    render(<MessageBar />);
     act(() => sayWhenRead(qc, 13, 'x.test/13', noop, onEnd));
     act(() => { qc.setQueryData(['jobs'], { ...data, rejected: filteredOut ? [entry(13)] : [], jobs: [job(13, { company: 'Acme', ...o })] }); });
     if (said) expect(await screen.findByText(said)).toBeTruthy();

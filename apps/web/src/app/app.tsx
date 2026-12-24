@@ -3,9 +3,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { localDay } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
-import { Toaster } from '@/components/ui/sonner';
+import { Announcer, JobBar, MessageBar } from '@/features/shell/MessageBar';
+import { Shortcuts } from '@/features/shell/Shortcuts';
 import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
 import type { JobsData } from '@jh/shared';
@@ -40,9 +41,8 @@ import { Button } from '@/components/ui/button';
 import { afterMove } from '@/features/detail/afterMove';
 import { UnreadSide } from '@/features/inbox/UnreadLinks';
 import { useSplit } from '@/lib/resize';
-import { useCompact } from '@/lib/use-compact';
+import { useCompact, usePanelCovers } from '@/lib/use-compact';
 
-const ABOVE_NAV = { bottom: '4rem' };
 
 // What this app adds to a history entry. `back`: the entry under it is where it was opened from, so the phone's Back button can go there;
 // `from`: the words for it. `q`: the search that was up when a result was opened. `n`: its place among the entries, to tell Back from Forward.
@@ -89,6 +89,7 @@ export function App() {
   const push = useRef(false);
   const swap = useRef(false);
   const compact = useCompact();
+  const panelCovers = usePanelCovers();
   // Held here so the filters survive switching tabs and go on reload.
   const [activity, setActivity] = useState(DEFAULT_FILTERS);
   const [adding, setAdding] = useState(false);
@@ -572,10 +573,18 @@ export function App() {
     </>
   );
 
+  // Where the message's own row is: under the job where the job covers or stands apart from the list (a phone's page, the job in the list's
+  // place, the job beside the Board or another page), else under the list, the Board or the page.
+  // Out of sight behind the side panel or a run's own screen, the app draws none: those have their own.
+  const away = expanded || (shownSide && panelCovers);
+  const unreadBar = unreadSide && pageUp && !away;
+  const jobBar = !away && !unreadSide && !q && (pageUp || aside || (mode === 'pane' && !listPage && shownId !== null));
+
   // scriptProps type=application/json: React 19 warns about a script element it will not run, and next-themes' never runs on the client.
   return (
     <ThemeProvider attribute="class" scriptProps={{ type: 'application/json' }} defaultTheme="system" enableSystem disableTransitionOnChange>
-      {settingUp ? <LoadingScreen /> : firstRun ? <FirstRun onDone={() => { finishSetup(); setWelcome(true); }} /> : (
+      <Announcer />
+      {settingUp ? <LoadingScreen /> : firstRun ? <><FirstRun onDone={() => { finishSetup(); setWelcome(true); }} /><div className="sticky bottom-0"><MessageBar /></div></> : (
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window; the side panel sits beside the page under it. The panel replaces the app (bar included) below
             900 px, so See the Applying tab floats it there; the expanded run screen replaces it at any width. */}
@@ -589,13 +598,15 @@ export function App() {
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
             <div inert={pageUp} className="contents">{banners}</div>
             <div ref={split.row} className="flex min-h-0 flex-1">
-              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}</div>
+              <div inert={pageUp} className={cn('flex min-h-0 min-w-0 flex-col', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {unreadSide && !q ? (
-                <section aria-label="Links that could not be read" className={cn('bg-card', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>
+                <section aria-label="Links that could not be read" className={cn('flex min-h-0 flex-col bg-card [&>:first-child]:flex-1', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>
                   <UnreadSide jobs={live} unread={lists.unread} onOpen={openRow} onBack={mode === 'page' ? () => goBack(() => setList('decide')) : undefined} />
+                  {unreadBar && <MessageBar />}
                 </section>
               ) : null}
+              <JobBar.Provider value={jobBar}>
               <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} onClose={closeJob} onOpen={stepTo} rows={rows} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
                 back={came ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || (squeeze && selectedId === null) || (!listPage && shownId === null)}
                 empty={mode === 'pane' && rows.length > 0 && (
@@ -605,6 +616,7 @@ export function App() {
                   </div>
                 )}
                 onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
+              </JobBar.Provider>
             </div>
             {compact && <div inert={pageUp} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
           </div>
@@ -615,8 +627,7 @@ export function App() {
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { openJob(id); setAdding(false); }}
             onAdded={(id) => { setAdding(false); go('inbox'); setList('decide'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
-        {/* The phone layout's bottom bar stays clear of messages (`mobileOffset` is sonner's own narrow-screen one). */}
-        <Toaster {...(compact && { offset: ABOVE_NAV, mobileOffset: ABOVE_NAV })} />
+        <Shortcuts />
       </Tabs>
       )}
     </ThemeProvider>

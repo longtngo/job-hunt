@@ -174,7 +174,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
       const arrive = after?.reopen?.();
       if (arrive) void back.then(arrive, () => undefined);
       else focusAfterUndo(() => cardNow.current(j.id), back);
-      void back.catch(() => undefined); // the MutationCache toasts a refusal
+      return back;
     };
     const run = setStatus.mutateAsync({ id: j.id, status: to, from: j.status, ...extra });
     void run.then(
@@ -183,12 +183,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
         if (isSnooze) return snoozeToast(j, until, r.eventId, undo);
         moveToast(j, to, r.eventId, undo, ended && {
           ended,
-          note: (eventId) => {
-            // Sonner hands focus back as it leaves the message; let it before the box takes focus.
-            const a = document.activeElement;
-            if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
-            setNoting({ id: j.id, eventId, old: '', ended, name: jobInSentence(j) });
-          },
+          note: (eventId) => setNoting({ id: j.id, eventId, old: '', ended, name: jobInSentence(j) }),
         });
       },
       (e: Error) => moveFailedToast(j, e, retry, isSnooze ? 'snooze' : 'move'),
@@ -244,7 +239,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
     open: (id) => latest.current.onOpen(id),
     chat: (id) => latest.current.onChat(id),
     followDialog: (id, focus) => setFollow({ id, focus }),
-    decide: () => undefined, pass: () => undefined, tick: () => undefined, begin: () => false, end: () => undefined, say: () => undefined,
+    decide: () => undefined, pass: () => undefined, tick: () => undefined, begin: () => false, end: () => undefined,
   }));
   const followJob = follow && all.find((j) => j.id === follow.id);
   const notSaved = (id: number) => selectedId !== id && scoresNotSaved(qc, id);

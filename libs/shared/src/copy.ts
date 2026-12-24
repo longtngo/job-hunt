@@ -24,7 +24,7 @@ const waiting = {
   queued: { read: 'Waiting to read the post', match: 'Waiting to check for copies', screen: 'Waiting for the quick check', research: 'Waiting to research the company', score: 'Waiting to score the fit' },
 };
 
-const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingested: 'Inbox' };
+const SYSTEM_LABEL: Record<string, string> = { initialized: 'Being read', ingested: 'Inbox', done: 'Finished' };
 /** A status in the user's words, everywhere one is shown: the system statuses are "Being read" and "Inbox". */
 export const statusLabel = (status: string) => SYSTEM_LABEL[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
 
@@ -95,8 +95,8 @@ export const copy = {
     /** Confident duplicates (design 2026-12-16): the tile, the notes, and Settings. */
     sameTile: (c: number) => `${c}% same`,
     unsureTile: (c: number) => `${c}% unsure`,
-    movedByAi: (c: number) => `Moved to Done by the AI, ${c}% sure`,
-    movedHistory: 'Moved to Done by the AI as a copy',
+    movedByAi: (c: number) => `Moved to Finished by the AI, ${c}% sure`,
+    movedHistory: 'Moved to Finished by the AI as a copy',
     sameAs: (exact: boolean) => (exact ? 'Same title and same job as' : 'Same job as'),
     notSure: 'Not sure this is the same job as',
     looksSame: 'Looks like the same job as',
@@ -431,6 +431,6 @@ export const copy = {
   notScored: 'Not scored yet.',
   unscoredJobs: (n: number) => `${n} ${n === 1 ? 'job has' : 'jobs have'} no score yet.`,
   wokeDismiss: { aria: 'Dismiss woke' },
-  staleOk: { aria: 'Dismiss score stale', done: 'Stale label dismissed', failed: 'Could not dismiss - try again', undoFailed: 'Could not undo - try again', none: 'Nothing to dismiss', all: 'Dismiss all' },
+  staleOk: { aria: 'Dismiss score stale', done: 'Stale label dismissed', failed: 'Could not dismiss - try again', undoFailed: "Couldn't undo the dismissal.", undone: 'The stale label is back', none: 'Nothing to dismiss', all: 'Dismiss all' },
   staleScores: (n: number) => `You changed your profile since ${n} ${n === 1 ? 'score was' : 'scores were'} computed.`,
 };

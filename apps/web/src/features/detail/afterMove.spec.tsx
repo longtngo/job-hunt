@@ -1,14 +1,14 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, openActions, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import { readAfterMove } from './afterMove';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const rows = (ids: number[]) => ids.map((i) => `<article data-job-id="${i}" tabindex="0"></article>`).join('');
 // Two sections as the Inbox draws them: 11-14, then 21-22. `withList: false` is a job opened from Searches or Activity.
@@ -16,7 +16,7 @@ const LIST = `<section>${rows([11, 12, 13, 14])}</section><section>${rows([21, 2
 const calls: { method: string; url: string; body: unknown }[] = [];
 const onOpen = vi.fn();
 const onClose = vi.fn();
-const clickUndo = (i = 0) => act(() => (vi.mocked(toast).mock.calls[i][1] as unknown as { action: { onClick: () => void } }).action.onClick());
+const clickUndo = (i = 0) => act(() => { (vi.mocked(toast).mock.calls[i][1] as unknown as { undo: { run: () => void } }).undo.run(); });
 
 // The ids of the section that holds `id`: the list the host passes. None for a job in no list.
 const listOf = (html: string, id: number) => {
@@ -26,7 +26,8 @@ const listOf = (html: string, id: number) => {
 };
 const mount = async (d: JobDetail, { mode = 'stay', list = LIST, delay }: { mode?: string; list?: string; delay?: Promise<void> } = {}) => {
   localStorage.setItem('jh.afterMove', JSON.stringify(mode));
-  server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
+  // It follows an archive, which is what its Undo looks for.
+  server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ ...d, archived: calls.map((c) => (c.body as { archived?: boolean } | undefined)?.archived).filter((a) => a !== undefined).pop() ?? d.archived })));
   server.use(http.patch('*/api/jobs/:id/status', async ({ request, params }) => {
     calls.push({ method: 'PATCH', url: `/api/jobs/${params.id}/status`, body: await request.json() });
     await delay;

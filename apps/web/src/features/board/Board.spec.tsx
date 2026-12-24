@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import type { Announcements, DragEndEvent } from '@dnd-kit/core';
 import { server } from '../../test/setup';
 import { job, renderWithClient } from '../../test/fixtures';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { localDay } from '@jh/shared';
 import { useJobs } from '../../api/hooks';
 import { useState } from 'react';
@@ -19,7 +19,7 @@ vi.mock('@dnd-kit/core', async (orig) => {
   const m = await orig<typeof import('@dnd-kit/core')>();
   return { ...m, useDroppable: (a: Parameters<typeof m.useDroppable>[0]) => { droppables.set(String(a.id), a.disabled); return m.useDroppable(a); }, DndContext: (p: React.ComponentProps<typeof m.DndContext>) => { onDragEnd = p.onDragEnd as never; onDragStart = p.onDragStart as never; announce = p.accessibility!.announcements!; return <m.DndContext {...p} />; } };
 });
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 // dnd-kit's live region shows the latest announcement: in jsdom every rect is zero-size, so the card is "moved over" a column at once.
 const LIFTED = /Picked up|is over /;
@@ -146,15 +146,15 @@ describe('Board', () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
         await drop(2, 'screening');
         await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-        expect(vi.mocked(toast).mock.calls[0]).toMatchObject(['Moved Co2 to Screening.', { action: { label: 'Undo' } }]);
+        expect(vi.mocked(toast).mock.calls[0]).toMatchObject(['Moved Co2 to Screening.', { undo: { said: 'Co2 is back in Applied.' } }]);
         vi.mocked(toast).mockClear();
         await drop(1, 'snoozed');
         fireEvent.click(within(await menu()).getByRole('menuitem', { name: /^3 hours/ }));
         await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-        const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void } }];
+        const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { undo: { run: () => void } }];
         expect(text).toBe('Snoozed Co1 until Thu, Dec 17, 1:00 PM.');
-        expect(opts.action.label).toBe('Undo');
-        opts.action.onClick();
+        expect(opts.undo).toBeTruthy();
+        opts.undo.run();
         await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
       });
       it('no wake date: Until I bring it back sends snoozeForever with no snoozeUntil and toasts "Snoozed <job>, no wake date." with Undo', async () => {
@@ -165,8 +165,8 @@ describe('Board', () => {
         await waitFor(() => expect(patches).toHaveLength(1));
         expect(patches[0].body).toEqual({ status: 'snoozed', from: 'applied', snoozeForever: true });
         await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-        const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string } }];
-        expect([text, opts.action.label]).toEqual(['Snoozed Co1, no wake date.', 'Undo']);
+        const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { undo: object }];
+        expect([text, !!opts.undo]).toEqual(['Snoozed Co1, no wake date.', true]);
       });
       it('no wake date: Try again after a refused one reopens the menu, and a retry from another page resends snoozeForever', async () => {
         answer(500, { message: 'Server is busy.' });
@@ -972,7 +972,7 @@ describe('Board', () => {
       const action = (vi.mocked(toast.error).mock.calls[0][1] as unknown as { action: { onClick: () => void } }).action;
       // The pressed button has focus, and goes with its message a moment later.
       const toaster = document.body.appendChild(Object.assign(document.createElement('ol'), { innerHTML: '<li><button>Try again</button></li>' }));
-      toaster.setAttribute('data-sonner-toaster', '');
+      toaster.setAttribute('data-message-bar', '');
       act(() => toaster.querySelector('button')!.focus());
       await act(async () => action.onClick());
       await act(() => new Promise((r) => setTimeout(r, 200)));
@@ -1120,11 +1120,11 @@ describe('Board', () => {
     fireEvent.click(screen.getByRole('button', { name: pick }));
     await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'done', from: 'applied', ...body } }]));
     await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-    const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void }; cancel: { label: string; onClick: () => void } }];
-    expect([text, opts.action.label, opts.cancel.label]).toEqual([said, 'Undo', offer]);
-    act(() => opts.cancel.onClick());
+    const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void }; undo: { run: () => void } }];
+    expect([text, !!opts.undo, opts.action.label]).toEqual([said, true, offer]);
+    act(() => opts.action.onClick());
     expect(await screen.findByRole('dialog', { name: /(Note|Reason) for Co1/ })).toBeTruthy();
-    opts.action.onClick();
+    opts.undo.run();
     await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
   });
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { JobSummary } from '@jh/shared';
 import { targetLabel } from '@/features/detail/moveToast';
 import { jobInSentence } from '@/lib/format';
@@ -19,7 +19,7 @@ export function useWakeToasts(jobs: JobSummary[] | undefined) {
     const fresh = woke.filter(({ j, at }) => at > cutoff.current! && !shown.has(`wake-${j.id}-${j.wokeAt}`));
     for (const { j } of fresh) shown.add(`wake-${j.id}-${j.wokeAt}`);
     // Three or more in one refetch (the app was asleep) make one toast, not a stack.
-    if (fresh.length >= 3) return void toast(`${fresh.length} jobs are back from snooze.`, { id: `wake-batch-${fresh.map(({ j }) => `${j.id}-${j.wokeAt}`).join()}`, duration: 6000 });
-    for (const { j } of fresh) toast(`${jobInSentence(j, true)} is back in ${targetLabel(j.status)}.`, { id: `wake-${j.id}-${j.wokeAt}`, duration: 6000 });
+    if (fresh.length >= 3) return void toast(`${fresh.length} jobs are back from snooze.`, { id: `wake-batch-${fresh.map(({ j }) => `${j.id}-${j.wokeAt}`).join()}`, waits: true });
+    for (const { j } of fresh) toast(`${jobInSentence(j, true)} is back in ${targetLabel(j.status)}.`, { id: `wake-${j.id}-${j.wokeAt}`, waits: true });
   }, [jobs]);
 }

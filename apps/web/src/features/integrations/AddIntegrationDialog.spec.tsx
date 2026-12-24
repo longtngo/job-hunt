@@ -3,9 +3,9 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
 const V = '*/api/integrations/linkedin/view';
 // Unmount while this test's handlers still answer: a view start still in flight is closed once it answers, and that

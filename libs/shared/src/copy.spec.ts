@@ -89,7 +89,7 @@ describe('rejected copy', () => {
     expect(copy.rejected.reason(3, 5, false, true)).toBe('Fit 3.0 was below your line of 5 when it moved.');
     expect(copy.rejected.reason(2.5, 5, true, true)).toBe('Fit 2.5 was below your line of 5 when it moved, after a research refresh.');
     expect(copy.rejected.more(7)).toBe('Show 7 more');
-    expect(copy.rejected.movedOn('Nov 20')).toBe('Moved to Done Nov 20');
+    expect(copy.rejected.movedOn('Nov 20')).toBe('Filtered Nov 20');
     expect(copy.rejected.movedBack('today')).toBe('Moved back by you today');
   });
 
@@ -98,8 +98,8 @@ describe('rejected copy', () => {
     const r = copy.rejected;
     expect(r.undoBack('Acme')).toBe('Acme is back in Filtered.');
     expect(r.undoBackAll(3)).toBe('3 jobs are back in Filtered.');
-    expect(r.okToast('Acme')).toBe('Acme cleared from Filtered. It stays in Done on the Board (older ones under Show old).');
-    expect(r.okAllToast(3)).toBe('Kept 3 jobs out. They stay in Done on the Board (older ones under Show old).');
+    expect(r.okToast('Acme')).toBe('Acme cleared from Filtered. It stays in Finished.');
+    expect(r.okAllToast(3)).toBe('Kept 3 jobs out. They stay in Finished.');
     expect(r.backToast('Acme')).toBe('Acme moved back to To decide.');
   });
 });

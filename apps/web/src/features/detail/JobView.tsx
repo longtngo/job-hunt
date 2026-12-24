@@ -1,11 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { SAID, toast } from '@/lib/messages';
 import { ChevronLeft, InfoIcon, XIcon } from 'lucide-react';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { UNDO_MS, useApplyEnabled, useDupAnswer, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { api } from '@/api/client';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
@@ -16,7 +16,7 @@ import { ComparePosts, DuplicateNote } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { jobInSentence, linkLabel, shortDate } from '@/lib/format';
-import { afterGone, focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
+import { focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
 import { cn } from '@/lib/utils';
@@ -33,6 +33,7 @@ import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
 import { afterMove } from './afterMove';
 import { useArchive } from './useArchive';
+import { JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { jobControl, jobPanel } from './job-control';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Timeline, Why } from './Sections';
 
@@ -129,6 +130,8 @@ function followLine(d: JobDetail, place: BarPlace, today: string): { text: strin
 /** Where in Settings the thing that filtered the job is: the learned rule, the dealbreaker, else the score line. */
 const ruleTarget = (e: RejectedEntry) => (e.rule ? (e.rule.id === null || e.rule.deleted ? '#learning h2' : `#rule-${e.rule.id}`) : e.dealbreaker ? '#preferences h2' : '#auto-dismiss h2');
 
+const sameSecond = (iso: string | null | undefined, at: Date | null) => Math.floor((iso ? Date.parse(iso) : 0) / 1000) === Math.floor((at?.getTime() ?? 0) / 1000);
+
 function Block({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
@@ -137,6 +140,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, stays }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
+  const jobBar = useContext(JobBar);
   const today = localDay();
   const run = useRun();
   const applyOn = useApplyEnabled();
@@ -209,26 +213,22 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // With no view of a job left on screen, the job's row takes focus once it is back where it was; one that is open, or reopens, keeps focus itself.
   const backFocus = (back: Promise<unknown>) => {
     if (!document.querySelector('[data-job-view]')) return focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
-    // The pressed button goes with its message, and sonner hands nothing back while other messages stay: the job's title, not nothing.
-    afterGone(() => !document.activeElement?.closest('[data-sonner-toaster]'), focusShown, () => false);
+    // Pressed on the message: the job's title, not nothing. From a key, focus stays where it is.
+    void back.then(() => { if (focusLost(null) || document.activeElement?.closest('[data-message-bar]')) focusShown(); }, () => undefined);
   };
-  // mutateAsync: Undo runs after a later move or the view's close; a refused Undo toasts from the MutationCache.
+  // mutateAsync: Undo runs after a later move or the view's close; a refused one is said by the message.
   const undo = (eventId: number, reopen?: () => () => void) => {
     const back = undoMove.mutateAsync({ id: d.id, eventId });
     const arrive = reopen?.();
     if (!arrive) backFocus(back);
     void back.then(() => { setUndone(d.status); arrive?.(); }, () => undefined);
+    return back;
   };
   const move = (to: Status, finish?: Ended) => {
     // A job that only changed columns on the Board stays open, whatever the setting says.
     const { go, reopen } = stays?.(to) ? { go: () => undefined, reopen: undefined } : after();
     void setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...(finish && ENDING[finish]) }).then(
-      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => {
-        // Sonner hands focus back as it leaves the message; let it before the box takes focus, or it takes it from the box.
-        const a = document.activeElement;
-        if (a instanceof HTMLElement && a.closest('[data-sonner-toaster]')) a.blur();
-        onNote(noteRequest(d, eventId, finish));
-      } }); go(); },
+      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => onNote(noteRequest(d, eventId, finish)) }); go(); },
       (e: Error) => moveFailedToast(d, e, () => move(to, finish)),
     );
   };
@@ -242,7 +242,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     const { go, reopen } = again ? { go: () => undefined, reopen: undefined } : after();
     const send = (to: Date | null) => setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: again ? d.status : 'snoozed', ...snoozeBody(to) });
     const old = d.snoozeUntil ? new Date(d.snoozeUntil) : null;
-    const change = () => focusAfterUndo(() => jobControl('[data-act="delay"]'), send(old).catch((e: Error) => { moveFailedToast(d, e, change, 'snooze'); throw e; }), jobPanel);
+    const change = () => {
+      const back = stillSo(d.id, (now) => now.status === 'snoozed' && sameSecond(now.snoozeUntil, until)).then(() => send(old));
+      focusAfterUndo(() => jobControl('[data-act="delay"]'), back, jobPanel);
+      return back;
+    };
     void setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, ...snoozeBody(until) }).then(
       (r) => { snoozeToast(d, until, r.eventId, (id) => undo(id, reopen), again ? change : undefined); go(); },
       (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
@@ -270,17 +274,17 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const answered = (send: () => Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered', { go, reopen } = after()) => {
     void send().then(
       () => {
-        toast(text, { duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+        toast(text, { undo: { said: `${sentence} is back in ${where}.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => {
           const undone = takeBack();
           const arrive = reopen?.();
           if (arrive) void undone.then(arrive, () => undefined);
           else if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl('[data-act="delay"]', '[data-act="stage"]'), undone, jobPanel);
           else backFocus(undone);
-          void undone.then(() => toast(`${sentence} is back in ${where}.`, { duration: UNDO_MS }), () => undefined); // the MutationCache toasts a refusal
+          return undone;
         } } });
         go();
       },
-      () => undefined, // the MutationCache toasts the server's message
+      () => undefined, // the MutationCache toasts a refusal
     );
   };
   const keepOut = () => {
@@ -310,7 +314,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         if (Object.keys(restore).length) await putScores.mutateAsync(restore);
       } catch (e) {
         toast.error(`${sentence} is back in Filtered, but your new scores stayed. ${(e as Error).message}`);
-        throw e;
+        return SAID;
       }
     }, 'Filtered', at);
     return move.catch(() => undefined);
@@ -318,7 +322,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const sameJob = () => {
     if (d.stopped) {
       const { go, reopen } = after();
-      return void same.mutateAsync(d.id).then(({ eventId }) => { toast(copy.copies.sameToast(sentence), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undo(eventId, reopen) } }); go(); }, () => undefined);
+      return void same.mutateAsync(d.id).then(({ eventId }) => { toast(copy.copies.sameToast(sentence), { undo: { said: `${sentence} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => undo(eventId, reopen) } }); go(); }, () => undefined);
     }
     if (!listed) return;
     const items = [{ jobId: d.id, eventId: listed.eventId }];
@@ -444,7 +448,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const trigger = (from: string | undefined) => root.current?.querySelector<HTMLElement>(`[data-snooze-from="${from}"]`) ?? root.current?.querySelector<HTMLElement>('[data-act="delay"], [data-job-title]');
 
   return (
-    <div ref={root} data-job-view className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={focusIn} onBlurCapture={focusOut} onKeyDownCapture={noRepeat}>
+    <div ref={root} data-job-view={d.id} className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={focusIn} onBlurCapture={focusOut} onKeyDownCapture={noRepeat}>
       {compact ? (
         <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
       ) : (
@@ -528,7 +532,9 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
           )}
         </div>
       </div>
+      {compact && jobBar && <MessageBar />}
       {compact && !working && <Toolbar on label={toolbar} className="flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></Toolbar>}
+      {!compact && jobBar && <MessageBar />}
       {followAt && <FollowUpDialog d={d} focus={followAt} onSave={follow.save} onClose={() => setFollowAt(null)}
         // Opened from the bell, or from "..." where the bar has none.
         onCloseAutoFocus={(e) => { e.preventDefault(); jobControl('[data-act="bell"]', '[data-act="more"]')?.focus(); }} />}

@@ -1,8 +1,8 @@
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { ApiError } from './client';
 import { createQueryClient } from './query-client';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
 describe('production query retry', () => {
   const retry = createQueryClient().getDefaultOptions().queries?.retry as (n: number, e: Error) => boolean;

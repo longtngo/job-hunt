@@ -6,6 +6,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { cn } from '@/lib/utils';
 import { ApplyPanel } from '../applying/ApplyPanel';
 import { JobPicker } from './JobPicker';
+import { MessageBar } from '@/features/shell/MessageBar';
+import { usePanelCovers } from '@/lib/use-compact';
 import { clampWidth, visible, type useSidePanel } from './useSidePanel';
 
 type ApplyProps = Omit<React.ComponentProps<typeof ApplyPanel>, 'runId' | 'mode' | 'onMode' | 'onClose'>;
@@ -13,6 +15,7 @@ const STEP = 40;
 
 /** Right of the app: a strip of tabs (Apply runs and side chats) over the active tab's view. */
 export function SidePanel({ panel, expanded = false, renderChat, applyProps }: { panel: ReturnType<typeof useSidePanel>; /** A run fills the app area: below 900 px the panel steps aside (Back to side panel brings it back). */ expanded?: boolean; renderChat: (jobId: number, hidden: boolean) => React.ReactNode; applyProps: ApplyProps }) {
+  const covers = usePanelCovers();
   const { state, dispatch, width, setWidth } = panel;
   const jobs = useJobs().data?.jobs;
   const apply = useApply().data;
@@ -115,6 +118,8 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
             </div>
           );
         })}
+        {/* Below 900 px the panel stands where the app was, the message's row with it. */}
+        {covers && state.open && !expanded && <div className="mt-auto"><MessageBar /></div>}
       </aside>
       {picking && <JobPicker onClose={() => setPicking(false)} onPick={(jobId) => { dispatch({ type: 'openChat', jobId }); setPicking(false); }} />}
     </>

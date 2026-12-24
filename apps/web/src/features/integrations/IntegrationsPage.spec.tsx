@@ -5,9 +5,9 @@ import type { GreenhouseIntegration, LinkedinIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { IntegrationsPage } from './IntegrationsPage';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
 const NOW = Date.now();
 const li = (o: Partial<LinkedinIntegration> = {}): LinkedinIntegration => ({

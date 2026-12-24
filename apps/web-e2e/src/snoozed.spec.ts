@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { clickToast, frames, jobBox, stay } from './support';
+import { frames, jobBox, stay } from './support';
 
 // Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
 const H = { 'x-job-hunt': '1' };
@@ -48,7 +48,7 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Move back a
   await page.getByRole('button', { name: 'Choose snooze time' }).click();
   await expect(page.getByRole('menu').getByText(`Snooze ${a.company} for`)).toBeVisible();
   await chooseTime(page, '1 hour');
-  await expect(page.getByText(new RegExp(`^Snoozed ${a.company} until `))).toBeVisible(WAIT);
+  await expect(page.locator('[data-message-bar]')).toContainText(new RegExp(`Snoozed ${a.company} until `), WAIT);
   await expect(page.getByRole('button', { name: /^Snooze for / })).toHaveCount(0); // a snoozed job has no split button
   const first = Date.parse((await apiJob(request, a.id)).snoozeUntil!);
   expect(Math.abs(first - (Date.now() + 3_600_000))).toBeLessThan(120_000);
@@ -89,10 +89,10 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Move back a
   await ra.click();
   await page.waitForTimeout(400); // past the guard against a second press of the bar
   await page.getByRole('button', { name: 'Move back to Inbox' }).click();
-  const toast = page.locator('[data-sonner-toast]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
+  const toast = page.locator('[data-message-bar]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
   await expect(toast).toBeVisible(WAIT);
   await expect(ra).toHaveCount(0, WAIT);
-  await clickToast(page, toast, 'Undo');
+  await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(ra).toHaveCount(1, WAIT);
   await expect(ra).toContainText(BACK('\\d+:\\d\\d\\s?[AP]M'));
   expect((await apiJob(request, a.id)).status).toBe('snoozed');
@@ -133,14 +133,14 @@ test('Move back in the job\'s bar puts the job back in its state', async ({ page
   await expect.poll(async () => (await apiJob(request, id)), WAIT).toMatchObject({ status: 'ingested', snoozeUntil: null });
 });
 
-test('the detail menu offers the way back first, and moving a Done job to To decide clears the outcome', async ({ page, request }) => {
+test('the detail menu offers the way back first, and moving a Finished job to To decide clears the outcome', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const { id } = await add(request);
   expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status: 'done', outcome: 'Rejected' } })).ok()).toBe(true);
   await page.goto('/?tab=board&stage=finished');
   await page.locator(`article[data-job-id="${id}"]`).click({ timeout: 60_000 });
   await (await openAt(page, /^Back to Inbox.*clears the outcome/)).click();
-  await expect(page.getByText(/The outcome \(Rejected\) was cleared\./)).toBeVisible(WAIT);
+  await expect(page.locator('[data-message-bar]')).toContainText('The outcome (Rejected) was cleared.', WAIT);
   await expect.poll(() => apiJob(request, id), WAIT).toMatchObject({ status: 'ingested', outcome: null });
 
   // Snoozed from To decide by the split button's main part: the menu marks where it was.
@@ -178,7 +178,7 @@ test('a refetch of the job during a press on an open stage menu item does not mo
   await frames(page);
   expect(await tops.evaluate((s) => [...s]), 'the option moved under the pointer').toHaveLength(1);
   await page.mouse.up();
-  await expect(page.getByText(/The outcome \(Rejected\) was cleared\./)).toBeVisible(WAIT);
+  await expect(page.locator('[data-message-bar]')).toContainText('The outcome (Rejected) was cleared.', WAIT);
   await expect.poll(() => apiJob(request, id), WAIT).toMatchObject({ status: 'ingested', outcome: null });
   await page.unrouteAll({ behavior: 'ignoreErrors' }); // a later refetch may still be in the handler
 });

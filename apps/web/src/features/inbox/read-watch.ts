@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { localDay, type JobsData } from '@jh/shared';
 import { jobInSentence } from '@/lib/format';
 import { PLACE_NAMES, placeOf } from '@/lib/lists';
@@ -22,8 +22,8 @@ export function sayWhenRead(qc: QueryClient, id: number, label: string, open: (i
     stop();
     onEnd();
     if (!j || j.archived) return; // the person put it away: nothing to say of it
-    if (j.status === 'initialized' && j.error?.run === 'read') toast.error(`Could not read ${label}. ${j.error.message}`, { id: `read-${id}` });
-    else toast(`${jobInSentence(j, true)} is in ${PLACE_NAMES[placeOf(j, { today: localDay(), rejected: data.rejected, duplicates: data.duplicates })]}${j.stopped ? ', as a possible copy' : ''}.`, { id: `read-${id}`, action: { label: 'Open', onClick: () => open(id) } });
+    if (j.status === 'initialized' && j.error?.run === 'read') toast.error(`Could not read ${label}. ${j.error.message}`, { id: `read-${id}`, waits: true });
+    else toast(`${jobInSentence(j, true)} is in ${PLACE_NAMES[placeOf(j, { today: localDay(), rejected: data.rejected, duplicates: data.duplicates })]}${j.stopped ? ', as a possible copy' : ''}.`, { id: `read-${id}`, waits: true, action: { label: 'Open', onClick: () => open(id) } });
   };
   stop = qc.getQueryCache().subscribe(look);
   look();

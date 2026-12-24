@@ -12,7 +12,7 @@ import { CLOCK, labeller, matchOutput, runMessage, runsById } from '../jobs/jobs
 const DONE: Record<RunKind, string> = { read: 'Read the post', match: 'Checked for copies', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round' };
 const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed' };
 const MOVED = copy.copies.movedHistory;
-/** "Moved to Done by the AI as a copy: same job as <Company - Title>, 92% sure" from the move's match output and the original it names. */
+/** "Moved to Finished by the AI as a copy: same job as <Company - Title>, 92% sure" from the move's match output and the original it names. */
 const movedText = (o: ReturnType<typeof matchOutput>, label: ReturnType<typeof labeller>): string => {
   const orig = o?.copyOf == null ? undefined : label(o.copyOf);
   if (!o || !orig) return MOVED;
@@ -86,7 +86,7 @@ export class ActivityService {
         out.push(ev({ ...base, detail: r.note === text ? null : base.detail, kind: 'dismiss', who: 'app', text })); // the sweep stores the sentence as the note: shown once
       } else if (r.to === 'done') {
         const passed = r.from === 'ingested' && r.outcome === 'Abandoned';
-        out.push(ev({ ...base, kind: passed ? 'dismiss' : 'status', who: 'you', text: passed ? 'Passed' : r.outcome ? `Done: ${r.outcome}` : `Moved to ${statusLabel('done')}` }));
+        out.push(ev({ ...base, kind: passed ? 'dismiss' : 'status', who: 'you', text: passed ? 'Passed' : r.outcome ? `Finished: ${r.outcome}` : `Moved to ${statusLabel('done')}` }));
       } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.system) {
         out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: SNOOZE_WAKE_NOTE })); // the waker stores the sentence as the note: shown once
       } else if (typeof same === 'boolean') {

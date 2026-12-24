@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { ChevronLeftIcon } from 'lucide-react';
 import { copy, type JobSummary, type PipelineKind } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { useLostSave, usePatchJob, useRun, useSetSource, useSetSourceFile } from '@/api/hooks';
+import { stillSo, useLostSave, usePatchJob, useRun, useSetSource, useSetSourceFile } from '@/api/hooks';
 import { jobInSentence, linkLabel } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { retriesOf, sayWhenRead } from './read-watch';
@@ -74,6 +74,7 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
     }, () => undefined); // the MutationCache toasts a refusal
   };
   const patch = usePatchJob();
+  const putBack = usePatchJob({ silent: true }); // a refused Undo is said by the message itself
   const [pasting, setPasting] = useState<number | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const archived = useRef(-Infinity);
@@ -81,10 +82,12 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
     void Promise.allSettled(list.map((j) => patch.mutateAsync({ id: j.id, archived: true }).then(() => j))).then((done) => {
       const gone = done.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])); // a refusal toasts from the MutationCache
       if (!gone.length) return;
-      toast(gone.length === 1 ? `Archived ${linkLabel(gone[0].url) || jobInSentence(gone[0])}.` : `Archived ${gone.length} links.`, {
-        duration: 6000,
-        action: { label: 'Undo', onClick: () => focusAfterUndo(`article[data-job-id="${gone[0].id}"]`, Promise.all(gone.map((j) => patch.mutateAsync({ id: j.id, archived: false })))) },
-      });
+      const said = gone.length === 1 ? `The link ${linkLabel(gone[0].url) || jobInSentence(gone[0])} is back.` : `${gone.length} links are back.`;
+      toast(gone.length === 1 ? `Archived ${linkLabel(gone[0].url) || jobInSentence(gone[0])}.` : `Archived ${gone.length} links.`, { undo: { said, failed: "Couldn't undo the archiving.", run: () => {
+        const back = Promise.all(gone.map((j) => stillSo(j.id, (now) => now.archived).then(() => putBack.mutateAsync({ id: j.id, archived: false }))));
+        focusAfterUndo(`article[data-job-id="${gone[0].id}"]`, back);
+        return back;
+      } } });
     });
   };
   return (

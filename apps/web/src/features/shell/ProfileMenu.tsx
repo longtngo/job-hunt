@@ -1,4 +1,4 @@
-import { Monitor, Moon, Plug, Settings, Sun, UserRound } from 'lucide-react';
+import { Keyboard, Monitor, Moon, Plug, Settings, Sun, UserRound } from 'lucide-react';
 import { cn } from 'cn';
 import { useTheme } from 'next-themes';
 import { Button } from '@/components/ui/button';
@@ -7,6 +7,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useCompact } from '@/lib/use-compact';
 import { initialOf } from './initial';
+import { Kbd, showShortcuts } from './Shortcuts';
 
 const THEMES = [['light', 'Light', Sun], ['dark', 'Dark', Moon], ['system', 'System', Monitor]] as const;
 
@@ -49,6 +50,8 @@ export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name
         )}
         <DropdownMenuItem onSelect={onProfile} className={tall}><Settings />Profile &amp; settings</DropdownMenuItem>
         {onIntegrations && <DropdownMenuItem onSelect={onIntegrations} className={tall}><Plug />Integrations</DropdownMenuItem>}
+        {/* After the menu has gone: it gives focus back to its button, which the box then returns it to. */}
+        {!compact && <DropdownMenuItem onSelect={() => setTimeout(showShortcuts)} className={tall}><Keyboard />Keyboard shortcuts<span className="ml-auto"><Kbd k="?" /></span></DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={setTheme} aria-label="Theme" onKeyDown={step} className="flex gap-0.5 rounded-lg bg-muted p-0.5">

@@ -3,8 +3,8 @@ import { InfoIcon, TriangleAlertIcon } from 'lucide-react';
 import { copy, type HistoryItem, type JobRef, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
-import { toast } from 'sonner';
-import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useSameCopy, useUndoDupAnswer, useUndoMove, UNDO_MS } from '@/api/hooks';
+import { toast } from '@/lib/messages';
+import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useSameCopy, useUndoDupAnswer, useUndoMove } from '@/api/hooks';
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -139,7 +139,7 @@ function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: 
       {j.duplicateOf && !barred && (
         <>
           <Button size="sm" variant={j.matchFailed ? 'outline' : 'default'} disabled={same.isPending}
-            onClick={() => same.mutateAsync(j.id).then(({ eventId }) => toast(copy.copies.sameToast(jobInSentence(j, true)), { duration: UNDO_MS, action: { label: 'Undo', onClick: () => undoMove.mutate({ id: j.id, eventId }) } }), () => undefined /* the MutationCache toasts the refusal */)}>{copy.copies.same}</Button>
+            onClick={() => same.mutateAsync(j.id).then(({ eventId }) => toast(copy.copies.sameToast(jobInSentence(j, true)), { undo: { said: `${jobInSentence(j, true)} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run: () => undoMove.mutateAsync({ id: j.id, eventId }) } }), () => undefined /* the MutationCache toasts the refusal */)}>{copy.copies.same}</Button>
           <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>
         </>
       )}
@@ -186,8 +186,7 @@ export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSumm
   const answerWith = (same: boolean, text: string) => {
     if (!moved) return;
     answer.mutateAsync({ same, eventId: moved.eventId }).then(
-      // A refusal is toasted by the MutationCache; a done Undo is announced by a toast too (the card is gone, so it has no status line to say it).
-      () => toast(text, { duration: 6000, action: { label: 'Undo', onClick: () => void undoAnswer.mutateAsync({ eventId: moved.eventId }).then(() => toast(copy.rejected.undoBack(name)), () => undefined) } }),
+      () => toast(text, { undo: { said: copy.rejected.undoBack(name), failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run: () => undoAnswer.mutateAsync({ eventId: moved.eventId }) } }),
       () => undefined, // the MutationCache toasts the server's message
     );
   };

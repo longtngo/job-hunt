@@ -10,6 +10,7 @@ import { RunStatePill } from './ApplyingPage';
 import { FileAskCard, PanelCards, skippedText } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
+import { MessageBar } from '@/features/shell/MessageBar';
 
 export type PanelMode = 'side' | 'expanded' | 'floating' | 'tab';
 interface ApplyPanelProps {
@@ -261,6 +262,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         {cards}
         {steps}
       </aside>
+      <div className="sticky bottom-0 col-span-full self-end"><MessageBar /></div>
     </section>
   );
 

@@ -1036,14 +1036,14 @@ export class JobsService implements OnModuleInit {
     return index;
   }
 
-  /** "<company> - <title> (<status>)" as the job's card shows it (a done job: "Done, <outcome>"); its link while it has no read. */
+  /** "<company> - <title> (<status>)" as the job's card shows it (a finished job: "Finished, <outcome>"); its link while it has no read. */
   jobLabel(id: number): string {
     return this.label(this.job(id), this.pipelineRuns(id));
   }
 
   private label(j: JobRow, rs: RunRow[]): string {
     const p = out<ParseOutput>(newestDone(rs, 'read'));
-    // A done job shows its outcome: "Done, Rejected" (only Done carries one; every other status write clears it).
+    // A finished job shows its outcome: "Finished, Rejected" (only done carries one; every other status write clears it).
     const status = j.archivedAt ? copy.search.archived : `${statusLabel(j.status)}${j.outcome ? `, ${j.outcome}` : ''}`;
     return `${p ? `${cardCompany(rs, j.byHand)} - ${p.positionTitle}` : j.url} (${status})`;
   }
@@ -1255,7 +1255,7 @@ export class JobsService implements OnModuleInit {
     // Up next leaves out Done and archived jobs, so a follow-up set there would never remind; clearing one is still allowed.
     if (p.followUpOn != null || p.followUpReason !== undefined) {
       if (p.archived ?? j.archivedAt) throw new BadRequestException('Restore the job first.');
-      if (j.status === 'done') throw new BadRequestException('A Done job has no follow-up. Move it out of Done first.');
+      if (j.status === 'done') throw new BadRequestException('A finished job has no follow-up. Move it out of Finished first.');
     }
     const set: Partial<JobRow> = {};
     if (p.notes !== undefined) set.notes = p.notes;

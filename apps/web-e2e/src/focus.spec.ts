@@ -69,15 +69,16 @@ test.describe('focus returns', () => {
     await page.waitForTimeout(400); // past a double click
     await card('Beta').getByRole('button', { name: /^Pass/ }).click();
     await expect(card('Beta')).toHaveCount(0);
-    await page.locator('[data-sonner-toast]').first().hover(); // open the stack
-    await page.locator('[data-sonner-toast]').filter({ hasText: 'Passed on Acme' }).getByRole('button', { name: 'Undo' }).click();
-    await expect(card('Acme')).toBeFocused();
+    await page.getByRole('button', { name: 'Undo' }).click(); // the newest pass
+    await expect(card('Beta')).toBeFocused();
     const find = page.getByLabel('Find a job');
     await find.click();
-    await page.keyboard.type('  '); // blank: the list, and the row sonner remembers, stay on the page
-    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
-    await frames(page);
+    await page.keyboard.type('  '); // blank: the list stays on the page
+    await page.waitForTimeout(11_000); // past the message's own time: it waits while the box is typed in
     await expect(find).toBeFocused();
+    await expect(page.locator('[data-message-bar]')).toHaveCount(1);
+    await find.blur();
+    await expect(page.locator('[data-message-bar]')).toHaveCount(0, { timeout: 2000 });
   });
 
   test('after several Undos focus is on the row of the job that came back, not on another job\'s Pass', async ({ page }) => {
@@ -90,10 +91,9 @@ test.describe('focus returns', () => {
       await page.waitForTimeout(400); // past a double click
     }
     for (const name of ['Beta', 'Acme']) {
-      await page.locator('[data-sonner-toast]').first().hover(); // open the stack
-      await page.locator('[data-sonner-toast]').filter({ hasText: `Passed on ${name}` }).getByRole('button', { name: 'Undo' }).click();
+      await page.getByRole('button', { name: 'Undo' }).click(); // newest first
       await expect(card(name)).toBeFocused();
-      await page.waitForTimeout(700); // the message leaves, and sonner hands focus back
+      await page.waitForTimeout(700); // the message has changed to what came back
       await expect(card(name)).toBeFocused();
     }
   });
@@ -306,14 +306,13 @@ test.describe('focus returns', () => {
     await expectFocus(page, page.getByRole('article').filter({ hasText: 'Beta' }));
   });
 
-  // Sonner hands focus back to what had it before its toast (Archive's own "To decide" heading) once the toast closes: Undo must wait for
-  // that and still land on the job it restored. Checked after the toast has gone, so a focus the hand-back then takes away fails.
+  // Checked a moment after the message has changed, so that a focus something then takes away fails.
   const afterToasts = async (page: Page) => {
-    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+    await expect(page.locator('[data-message-bar]')).not.toContainText(/Archived|Follow up with/);
     await page.waitForTimeout(300);
   };
   const undo = async (page: Page, text: string, how: string) => {
-    const b = page.locator('[data-sonner-toast]').filter({ hasText: text }).getByRole('button', { name: 'Undo' });
+    const b = page.locator('[data-message-bar]').filter({ hasText: text }).getByRole('button', { name: 'Undo' });
     if (how === 'keyboard') { await b.focus(); await page.keyboard.press('Enter'); } else await b.click();
   };
 
@@ -357,8 +356,7 @@ test.describe('focus returns', () => {
     });
   }
 
-  // Under "close" the Undo is the only thing on screen that reopens the panel: sonner hands focus back to the page behind when the panel
-  // takes it from the Undo button, so only a real browser (and the real sonner) shows whether the panel keeps it.
+  // Under "close" the Undo is the only thing on screen that reopens the panel, so only a real browser shows whether the panel keeps focus.
   for (const [move, how] of [['Archive', 'mouse'], ['Archive', 'keyboard'], ['Snooze', 'mouse'], ['Status', 'mouse']]) {
     test(`under close, the panel the ${move} Undo (${how}) reopens takes and keeps focus`, async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem('jh.afterMove', '"close"'));
@@ -508,7 +506,7 @@ test.describe('focus returns', () => {
   const passed = async (page: Page, company: string) => {
     await row(page, company).getByRole('button', { name: /^Pass/ }).focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByText(`Passed on ${company}.`)).toBeVisible();
+    await expect(page.locator('[data-message-bar]')).toContainText(`Passed on ${company}.`);
   };
 
   test("the Pass toast's Undo focuses the restored row", async ({ page }) => {

@@ -4,9 +4,9 @@ import type { GreenhouseIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { GreenhouseRow } from './GreenhouseRow';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
 const NOW = Date.now();
 const gh = (o: Partial<GreenhouseIntegration> = {}): GreenhouseIntegration => ({ added: true, login: { state: 'ok', at: NOW - 3_600_000 }, task: null, view: 'none', ...o });

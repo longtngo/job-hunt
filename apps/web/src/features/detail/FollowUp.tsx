@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { addDays, localDay, MAX_DAY, MIN_DAY, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { usePatchJob } from '@/api/hooks';
+import { stillSo, usePatchJob } from '@/api/hooks';
 import { dayLabel } from '@/lib/follow-up';
 import { jobAndTitle, jobInSentence } from '@/lib/format';
 import { afterGone, focusAfterUndo } from '@/lib/return-focus';
@@ -16,12 +16,28 @@ type FollowJob = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | '
 const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
 /** Saved when the field is left, or when the panel closes with an edit not yet saved. */
-function Reason({ id, initial }: { id: number; initial: string }) {
+function Reason({ id, initial, name }: { id: number; initial: string; name: string }) {
   const [text, setText] = useState(initial);
   const patch = usePatchJob();
+  const putBack = usePatchJob({ silent: true });
   const dirty = useRef<string | null>(null);
+  const saved = useRef(initial);
   const save = useRef(() => undefined as void);
-  save.current = () => { if (dirty.current !== null) patch.mutate({ id, followUpReason: dirty.current }); dirty.current = null; };
+  // Its own message and Undo: what was there before comes back, the day stays.
+  save.current = () => {
+    const next = dirty.current?.trim();
+    dirty.current = null;
+    const old = saved.current;
+    if (next === undefined || next === old) return;
+    saved.current = next;
+    void patch.mutateAsync({ id, followUpReason: next }).then(
+      () => toast(next ? 'Follow-up reason saved.' : 'The follow-up reason is removed.', { undo: {
+        said: `The follow-up reason for ${name} is as it was.`, failed: `Couldn't undo the follow-up reason for ${name}.`,
+        run: () => stillSo(id, (now) => (now.followUpReason ?? '') === next).then(() => putBack.mutateAsync({ id, followUpReason: old })),
+      } }),
+      () => { saved.current = old; }, // the MutationCache says why
+    );
+  };
   useEffect(() => () => save.current(), []);
   return (
     <Input
@@ -66,9 +82,13 @@ function DateField({ saved, onSave }: { saved: string | null; onSave: (day: stri
 /** `fromRow`: asked from the job's row, so its Undo goes back there and not to the job on screen. */
 export function useFollowUp(d: FollowJob, fromRow = false) {
   const patch = usePatchJob();
-  const undo = () => {
-    const back = patch.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) });
+  const putBack = usePatchJob({ silent: true }); // a refused Undo is said by the message itself
+  // `set`: what this save left, so a date or reason changed since is not written over.
+  const undo = (set: { followUpOn: string | null; followUpReason: string | null }) => {
+    const back = stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason)
+      .then(() => putBack.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) }));
     focusAfterUndo(() => (fromRow ? null : jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]')) ?? document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`), back, jobPanel);
+    return back;
   };
   /** Rejects when the save was refused, so the date box sends the same day again. */
   const save = (followUpOn: string | null) => {
@@ -76,7 +96,9 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
     return patch.mutateAsync({ id: d.id, followUpOn }).then(() => {
     // A row that stays but is no longer due loses its bell, and with it focus: to the row.
     if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
-    toast(followUpOn ? `Follow up with ${jobInSentence(d)} on ${dayLabel(followUpOn)}.` : `No follow-up for ${jobAndTitle(d)}.`, { id: `follow-${d.id}`, duration: 6000, action: { label: 'Undo', onClick: undo } });
+    const set = { followUpOn, followUpReason: followUpOn ? d.followUpReason : null };
+    toast(followUpOn ? `Follow up with ${jobInSentence(d)} on ${dayLabel(followUpOn)}.` : `No follow-up for ${jobAndTitle(d)}.`, { id: `follow-${d.id}`,
+      undo: { said: `The follow-up with ${jobInSentence(d)} is as it was.`, failed: `Couldn't undo the follow-up with ${jobInSentence(d)}.`, run: () => undo(set) } });
     });
   };
   const pick = (on: string | null) => { save(on).catch(() => undefined); };
@@ -99,7 +121,7 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
       <DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[aria-label="Reason"]' : 'input[type="date"]')?.focus(); }}>
         <DialogHeader><DialogTitle>Follow up with {jobInSentence(d)}</DialogTitle></DialogHeader>
         <DateField saved={d.followUpOn} onSave={onSave} />
-        {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} />}
+        {d.followUpOn && <Reason id={d.id} initial={d.followUpReason ?? ''} name={jobInSentence(d)} />}
         <DialogFooter><Button onClick={onClose}>Done</Button></DialogFooter>
       </DialogContent>
     </Dialog>

@@ -52,7 +52,7 @@ describe('setStatus guard (canMove)', () => {
     const id = inbox();
     f.svc.setStatus(id, 'done', 'user', { outcome: 'Rejected' });
     const before = [evs(id).length, row(id).status, row(id).outcome];
-    expect(() => f.svc.setStatus(id, 'snoozed', 'user')).toThrow(new BadRequestException("Can't move a Done job to Snoozed"));
+    expect(() => f.svc.setStatus(id, 'snoozed', 'user')).toThrow(new BadRequestException("Can't move a Finished job to Snoozed"));
     throws400(() => f.svc.setStatus(id, 'initialized', 'user'));
     expect([evs(id).length, row(id).status, row(id).outcome]).toEqual(before);
   });

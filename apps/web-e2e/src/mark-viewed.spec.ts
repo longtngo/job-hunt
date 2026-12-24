@@ -48,7 +48,7 @@ test.describe('Mark all viewed keeps focus', () => {
     await expect(button(page)).toBeDisabled();
     await frames(page);
     release();
-    await expect(page.locator('[data-sonner-toast]').first()).toBeVisible();
+    await expect(page.locator('[data-message-bar]')).toBeVisible();
     await expect(button(page)).not.toHaveAttribute('aria-disabled', 'true');
     await expect(button(page)).toBeFocused();
   });

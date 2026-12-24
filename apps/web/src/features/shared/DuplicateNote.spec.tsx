@@ -1,9 +1,9 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy, type HistoryItem, type JobRef } from '@jh/shared';
-import { Toaster } from '@/components/ui/sonner';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { server } from '../../test/setup';
 import { useJobs } from '@/api/hooks';
 import { shortDate } from '@/lib/format';
@@ -21,7 +21,7 @@ const calls: { url: string; body: unknown }[] = [];
 const show = (o = {}, profile?: { enabled: boolean; min: number }, detail = false) => {
   const qc = testQueryClient();
   if (profile) qc.setQueryData(['profile'], { dupAuto: profile });
-  render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'done', outcome: 'Abandoned', duplicateOf: ref(), copyBlock: true, blockedBy: ref(), ...o })} onOpen={() => undefined} detail={detail} /><Toaster /></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><DuplicateNote job={job(1, { status: 'done', outcome: 'Abandoned', duplicateOf: ref(), copyBlock: true, blockedBy: ref(), ...o })} onOpen={() => undefined} detail={detail} /><MessageBar /></QueryClientProvider>);
 };
 let refuse: string | null = null;
 beforeEach(() => {
@@ -41,9 +41,9 @@ beforeEach(() => {
 });
 
 describe('DuplicateNote on a copy the AI moved to Done', () => {
-  it('says "Moved to Done by the AI, 92% sure" with the other job and its state, and the two answers', async () => {
+  it('says "Moved to Finished by the AI, 92% sure" with the other job and its state, and the two answers', async () => {
     show(moved());
-    expect(screen.getByText('Moved to Done by the AI, 92% sure.')).toBeTruthy();
+    expect(screen.getByText('Moved to Finished by the AI, 92% sure.')).toBeTruthy();
     expect(screen.getByText(/Same job as/).textContent).toContain('Zillow - Senior SDE (you applied Dec 4)');
     expect(screen.queryByText(copy.copies.off)).toBeNull(); // the applied-copy block line is not shown on a moved copy
     expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
@@ -59,9 +59,9 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
     expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
   });
 
-  it('an archived moved copy keeps "Moved to Done by the AI, N% sure" but offers no answer', () => {
+  it('an archived moved copy keeps "Moved to Finished by the AI, N% sure" but offers no answer', () => {
     show({ ...moved(), archived: true }, undefined, true);
-    expect(screen.getByText('Moved to Done by the AI, 92% sure.')).toBeTruthy();
+    expect(screen.getByText('Moved to Finished by the AI, 92% sure.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
     cleanup();
@@ -73,7 +73,7 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
   it('Not the same job answers same:false for the move and toasts with an Undo that names the move', async () => {
     show(moved());
     fireEvent.click(screen.getByRole('button', { name: 'Different' }));
-    const t = (await screen.findByText(copy.rejected.backToast('Co1'))).closest('li') as HTMLElement;
+    const t = (await screen.findByText(copy.rejected.backToast('Co1'))).closest('[data-message-bar]') as HTMLElement;
     expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: false, eventId: 10 } }]);
     fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/duplicate-answer/undo', body: { eventId: 10 } }));
@@ -84,24 +84,24 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
     show(moved(92), undefined, true);
     fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
-    const t = (await screen.findByText(copy.rejected.sameAnywayToast('Co1'))).closest('li') as HTMLElement;
+    const t = (await screen.findByText(copy.rejected.sameAnywayToast('Co1'))).closest('[data-message-bar]') as HTMLElement;
     expect(calls).toEqual([{ url: '/api/jobs/1/duplicate-answer', body: { same: true, eventId: 10 } }]);
     refuse = copy.rejected.undoRefused;
     fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
-    expect(await screen.findByText("Can't undo: this job has moved on")).toBeTruthy();
+    expect(await screen.findByText(`Couldn't undo the answer on Co1. ${copy.rejected.undoRefused}`)).toBeTruthy();
   });
 
 
   it('only for a copy whose summary names its move; any other keeps today\'s note', () => {
     show();
-    expect(screen.queryByText(/Moved to Done by the AI/)).toBeNull();
+    expect(screen.queryByText(/Moved to Finished by the AI/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
   });
 
   it('a listed move whose job names no original keeps today\'s note (nothing to name)', () => {
     show({ ...moved(), duplicateOf: null });
-    expect(screen.queryByText(/Moved to Done by the AI/)).toBeNull();
+    expect(screen.queryByText(/Moved to Finished by the AI/)).toBeNull();
     expect(screen.getByText(/Looks like the same role as/)).toBeTruthy();
   });
 
@@ -213,7 +213,7 @@ describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', 
   it('Same posts jobs/<id>/same and its toast Undo posts status/undo with that event', async () => {
     waiting({}, line);
     fireEvent.click(screen.getByRole('button', { name: 'Same' }));
-    const t = (await screen.findByText(copy.copies.sameToast('Co1'))).closest('li') as HTMLElement;
+    const t = (await screen.findByText(copy.copies.sameToast('Co1'))).closest('[data-message-bar]') as HTMLElement;
     expect(calls).toEqual([{ url: '/api/jobs/1/same', body: null }]);
     fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/status/undo', body: { eventId: 77 } }));
@@ -263,8 +263,8 @@ describe('the failed-check line follows the Apply for me switch', () => {
 
 describe('history lines', () => {
   const done = (o: Partial<HistoryItem>): HistoryItem => ({ kind: 'done', outcome: 'Abandoned', at: DEC16, ...o });
-  it('a move the AI made reads "Moved to Done by the AI as a copy", never "You set it aside"', () => {
-    expect(historyLine([done({ byAi: true })])).toBe('Moved to Done by the AI as a copy on Dec 16');
+  it('a move the AI made reads "Moved to Finished by the AI as a copy", never "You set it aside"', () => {
+    expect(historyLine([done({ byAi: true })])).toBe('Moved to Finished by the AI as a copy on Dec 16');
     expect(historyLine([done({})])).toBe('You set it aside on Dec 16');
   });
   it('paren(): the other job\'s state, rejection first, then application, then the Inbox; empty for none', () => {
@@ -283,7 +283,7 @@ describe('the notes on a job', () => {
   const Notes = ({ jobs, onOpen = noop }: { jobs: JobSummary[]; onOpen?: (id: number) => void }) => (
     <>{jobs.map((j) => <article key={j.id} data-job-id={j.id}><DuplicateNote job={j} onOpen={onOpen} /><SimilarNote job={j} onOpen={onOpen} /></article>)}</>
   );
-  const view = (jobs: JobSummary[], p: { onOpen?: (id: number) => void } = {}) => renderWithClient(<><Notes jobs={jobs} {...p} /><Toaster /></>);
+  const view = (jobs: JobSummary[], p: { onOpen?: (id: number) => void } = {}) => renderWithClient(<><Notes jobs={jobs} {...p} /><MessageBar /></>);
   const ref = (o: object = {}) => ({ id: 1, company: 'CircleCI', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Staff Engineer', history: [{ kind: 'applied' as const, at: '2026-12-04T12:00:00Z' }, { kind: 'done' as const, outcome: 'Rejected' as const, at: '2026-12-06T12:00:00Z' }], ...o });
     const card = (id: number) => {
       const c = document.querySelector(`article[data-job-id="${id}"]`);

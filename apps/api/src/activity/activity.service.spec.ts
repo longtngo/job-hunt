@@ -71,7 +71,7 @@ describe('status events', () => {
     f.svc.setStatus(u, 'ingested', 'user');
 
     expect(forJob(a).map((e) => [e.kind, e.who, e.text, e.detail, e.applied])).toEqual([
-      ['status', 'you', 'Done: Accepted', 'Note: Took it $5 | "x"\nline2', false],
+      ['status', 'you', 'Finished: Accepted', 'Note: Took it $5 | "x"\nline2', false],
       ['status', 'you', 'Moved to Interviewing', null, false],
       ['status', 'you', 'Moved to Applied', null, true],
       ['added', 'you', copy.linkAdded, null, false],
@@ -85,7 +85,7 @@ describe('status events', () => {
     expect(forJob(d)[0]).toMatchObject({ kind: 'dismiss', who: 'app', text: 'Auto-dismissed after a research refresh: fit score 3.0 is below your line of 5.' });
     expect(forJob(u).map((e) => e.text)).toEqual([copy.linkAdded]);
     expect(forJob(s).map((e) => e.text)).toEqual([`Moved to ${statusLabel('ingested')}`, copy.linkAdded]);
-    expect(forJob(g).map((e) => [e.kind, e.text])).toEqual([['status', 'Done: Abandoned'], ['status', 'Moved to Applied'], ['added', copy.linkAdded]]);
+    expect(forJob(g).map((e) => [e.kind, e.text])).toEqual([['status', 'Finished: Abandoned'], ['status', 'Moved to Applied'], ['added', copy.linkAdded]]);
     // Every event: ISO `at`, job id, flags; applied is true only for the move to Applied.
     expect(all().filter((e) => e.applied).map((e) => e.text)).toEqual(['Moved to Applied', 'Moved to Applied']);
     for (const e of all()) expect(e.at).toBe(new Date(e.at).toISOString());
@@ -110,7 +110,7 @@ describe('status events', () => {
     f.svc.setStatus(u, 'ingested', 'user', { note: SNOOZE_WAKE_NOTE });
     f.svc.setStatus(d, 'done', 'user', { outcome: 'Rejected', note: SNOOZE_WAKE_NOTE });
     expect(forJob(u)[0]).toMatchObject({ who: 'you', text: 'Moved to Inbox' });
-    expect(forJob(d)[0]).toMatchObject({ who: 'you', text: 'Done: Rejected' });
+    expect(forJob(d)[0]).toMatchObject({ who: 'you', text: 'Finished: Rejected' });
   });
 
   it('an auto-dismiss from the sweep shows its sentence once; a note of its own is kept', () => {
@@ -128,7 +128,7 @@ describe('status events', () => {
     expect(forJob(own)[0]).toMatchObject({ text: 'Auto-dismissed: fit score 3.0 is below your line of 5.', detail: 'Note: my own words' });
   });
 
-  it('a copy the AI moved reads "Moved to Done by the AI as a copy: same job as <Company - Title>, N% sure", hostile names kept verbatim; a user Done keeps its wording', () => {
+  it('a copy the AI moved reads "Moved to Finished by the AI as a copy: same job as <Company - Title>, N% sure", hostile names kept verbatim; a user Done keeps its wording', () => {
     const orig = mk(1);
     const own = mk(2);
     const odd = 'Ac me\nco $HOME | [x] *y* -z';
@@ -145,9 +145,9 @@ describe('status events', () => {
     const e = mk(5);
     copyJob(e, { copyOf: 9999, checked: [], failed: false, confidence: 92 }); // an original that is gone
     f.svc.setStatus(own, 'done', 'user', { outcome: 'Abandoned' });
-    expect(forJob(c)[0]).toMatchObject({ kind: 'status', who: 'app', text: `Moved to Done by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*, 92% sure` });
-    expect(forJob(d)[0].text).toBe(`Moved to Done by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*`);
-    expect(forJob(e)[0].text).toBe('Moved to Done by the AI as a copy');
+    expect(forJob(c)[0]).toMatchObject({ kind: 'status', who: 'app', text: `Moved to Finished by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*, 92% sure` });
+    expect(forJob(d)[0].text).toBe(`Moved to Finished by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*`);
+    expect(forJob(e)[0].text).toBe('Moved to Finished by the AI as a copy');
     expect(forJob(own)[0].text).toBe('Passed');
   });
 
@@ -164,7 +164,7 @@ describe('status events', () => {
       const seen: string[] = [];
       const prepare = f.handle.sqlite.prepare.bind(f.handle.sqlite) as (q: string) => unknown;
       const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((q: string) => (seen.push(q), prepare(q))) as never);
-      const texts = all().filter((e) => e.text.startsWith('Moved to Done by the AI')).map((e) => e.text);
+      const texts = all().filter((e) => e.text.startsWith('Moved to Finished by the AI')).map((e) => e.text);
       spy.mockRestore();
       return { reads: seen.filter((q) => q.includes('from "runs"')).length, texts };
     };
@@ -173,7 +173,7 @@ describe('status events', () => {
     move(3); move(4); move(5);
     const four = runReads();
     expect(one.texts).toHaveLength(1);
-    expect(four.texts).toEqual(Array(4).fill('Moved to Done by the AI as a copy: same job as Acme - Eng, 90% sure'));
+    expect(four.texts).toEqual(Array(4).fill('Moved to Finished by the AI as a copy: same job as Acme - Eng, 90% sure'));
     expect(four.reads).toBe(one.reads);
   });
 
@@ -262,7 +262,7 @@ describe('odd stored rows fall to the plain wording', () => {
     h.insert(ratingEvents).values({ jobId: id, kind: 'score', by: 'user', criterion: 'mystery', value: 4, score: null, at: at(3) }).run();
     addRun(id, { kind: 'round', finishedAt: f.clock.t + 4 });
     expect(forJob(id).slice(0, 5).map((e) => [e.text, e.detail])).toEqual([
-      ['Prepared for round', null], ['You rated mystery 4', null], ['Done: Rejected', null], ['Done: Rejected', null], ['Moved to Done', null],
+      ['Prepared for round', null], ['You rated mystery 4', null], ['Finished: Rejected', null], ['Finished: Rejected', null], ['Moved to Finished', null],
     ]);
   });
 });

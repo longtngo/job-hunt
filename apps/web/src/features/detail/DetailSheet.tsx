@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { useJob } from '@/api/hooks';
@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
 import type { Status } from '@jh/shared';
 import type { Lists } from './ActionBar';
+import { JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { JobView } from './JobView';
 import { NoteDialog, type NoteRequest } from './MoveNote';
 
@@ -97,6 +98,7 @@ export interface DetailSheetProps {
 /** The job, in the place `mode` names. It alone holds what the three share: the Escape rules, the note box and its unsaved text, and where
  * focus starts. `onOpen` switches to another job; `onLearned` takes you to what the scorer learned. */
 export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, back, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
+  const bar = useContext(JobBar);
   const qc = useQueryClient();
   const { data, error, refetch } = useJob(id);
   const gone = id != null && notFound(error);
@@ -173,6 +175,7 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
       // A click too: a screen reader's press comes with neither a pointer nor a key.
       onPointerDownCapture={onAct} onKeyDownCapture={onAct} onClickCapture={onAct}>
       {body}
+      {bar && !loaded && id != null && <MessageBar />}
     </section>
     {note && <NoteDialog key={note.eventId} request={note} draft={drafts.current.get(note.eventId)} onDraft={(t) => { if (t === undefined) drafts.current.delete(note.eventId); else drafts.current.set(note.eventId, t); }} onClose={() => setNote((n) => (n?.eventId === note.eventId ? null : n))} />}
     </>

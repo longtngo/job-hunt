@@ -6,7 +6,7 @@ import { copy, localDay, type JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
 import App from './app';
 import { COMPACT } from '@/lib/use-compact';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 
 const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
@@ -718,14 +718,13 @@ describe('App shell', () => {
       }
     });
 
-    it('messages sit above the bottom bar', async () => {
+    it('messages have their own row above the bottom bar', async () => {
       serve({ jobs: [job(1)] });
       renderApp();
-      await screen.findByRole('navigation', { name: 'Main' });
+      const nav = await screen.findByRole('navigation', { name: 'Main' });
       act(() => { toast('Saved'); });
-      const box = await waitFor(() => { const e = document.querySelector<HTMLElement>('[data-sonner-toaster]'); expect(e).toBeTruthy(); return e!; });
-      expect(box.style.getPropertyValue('--offset-bottom')).toBe('4rem');
-      expect(box.style.getPropertyValue('--mobile-offset-bottom')).toBe('4rem');
+      const bar = await waitFor(() => { const e = document.querySelector<HTMLElement>('[data-message-bar]'); expect(e).toBeTruthy(); return e!; });
+      expect(bar.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       act(() => { toast.dismiss(); });
     });
 
@@ -1196,7 +1195,7 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy());
     expect(screen.queryByText('Acme')).toBeNull();
     // This toast's Undo: an earlier test's toast may still be up.
-    fireEvent.click(within(screen.getByText('Passed on Acme.').closest('li') as HTMLElement).getByRole('button', { name: 'Undo' }));
+    fireEvent.click(within(screen.getByText('Passed on Acme.').closest('[data-message-bar]') as HTMLElement).getByRole('button', { name: /^Undo/ }));
     await waitFor(() => expect(patches).toEqual([{ status: 'done', from: 'ingested', outcome: 'Abandoned' }, { eventId: 9 }]));
     expect(await screen.findByText('Acme')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Inbox 2' })).toBeTruthy());
