@@ -14,7 +14,9 @@ function news(r: ApplyRunView): string | null {
   if (r.state === 'submitted') return `Application to ${r.company ?? 'the job'} submitted.`;
   if (r.state === 'waiting') {
     if (!r.turn) return null;
-    return r.turn === 'question' ? `${co}: the agent has a question for you.` : `${co}: ${applyCopy.turn[r.turn].title(r.company ?? 'The')}`;
+    if (r.turn === 'question') return `${co}: the agent has a question for you.`;
+    const { title } = applyCopy.turn[r.turn];
+    return `${co}: ${typeof title === 'string' ? title : title(co)}`;
   }
   if (r.state !== 'stopped' && r.state !== 'closed') return null;
   if (r.reason === 'by-you' || OWN.includes(r.reason ?? '')) return null;
