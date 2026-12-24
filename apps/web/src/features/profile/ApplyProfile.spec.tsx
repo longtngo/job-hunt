@@ -396,4 +396,47 @@ describe('SavedAnswers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit Question 1?' }));
     expect(screen.queryByRole('alert')).toBeNull(); // a new form starts without the last one's error
   });
+
+  const answerBox = () => screen.getByLabelText('Answer') as HTMLTextAreaElement;
+  const edit = (n: number) => fireEvent.click(screen.getByRole('button', { name: `Edit Question ${n}?` }));
+
+  it('typed text is kept while another answer or a new one is open; Cancel drops it', async () => {
+    serveAnswers([a(1), a(2)]);
+    renderWithClient(<SavedAnswers />);
+    await screen.findByRole('button', { name: 'Edit Question 1?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+    fireEvent.change(answerBox(), { target: { value: 'Half a new one' } });
+    edit(1);
+    fireEvent.change(answerBox(), { target: { value: 'Half an edit' } });
+    edit(2);
+    expect(answerBox().value).toBe('Answer 2');
+    edit(1);
+    expect(answerBox().value).toBe('Half an edit');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    edit(1);
+    expect(answerBox().value).toBe('Answer 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+    expect(answerBox().value).toBe('Half a new one');
+  });
+
+  it.each([
+    ['another form', () => edit(2), 'Answer 2'],
+    ['more typing in its own', () => fireEvent.change(answerBox(), { target: { value: 'Typed since' } }), 'Typed since'],
+  ])('a save that lands closes only its own form, not %s', async (_n, meanwhile, shown) => {
+    serveAnswers([a(1), a(2)]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let landed = false;
+    server.use(http.patch('*/api/apply/answers/:id', async () => { await gate; landed = true; return HttpResponse.json(a(1)); }));
+    renderWithClient(<SavedAnswers />);
+    await screen.findByRole('button', { name: 'Edit Question 1?' });
+    edit(1);
+    fireEvent.change(answerBox(), { target: { value: 'Sent' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save answer' }));
+    meanwhile();
+    release();
+    await waitFor(() => expect(landed).toBe(true));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(answerBox().value).toBe(shown);
+  });
 });
