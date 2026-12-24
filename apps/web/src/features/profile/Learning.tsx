@@ -208,7 +208,7 @@ function BringBack({ r }: { r: LearnedRule }) {
   const { data } = useJobs();
   const mine = (data?.rejected ?? []).filter((e) => e.rule?.id === r.id && data!.jobs.some((j) => j.id === e.jobId && !j.archived));
   const move = useApi(async (items: RejectedEntry[]) => {
-    const done = await Promise.allSettled(items.map((e) => api('POST', `jobs/${e.jobId}/move-back`, { eventId: e.eventId })));
+    const done = await Promise.allSettled(items.map((e) => api('POST', `jobs/${e.jobId}/move-back`, { eventId: e.eventId, housekeeping: true })));
     return items.filter((_, i) => done[i].status === 'fulfilled').map((e) => e.jobId);
   });
   const undo = useApi((ids: number[]) => Promise.all(ids.map((id) => api('POST', `jobs/${id}/move-back/undo`))), [], { silent: true });
@@ -224,7 +224,8 @@ function BringBack({ r }: { r: LearnedRule }) {
       toast(`Moved ${plural(moved.length, 'job')} back to your Inbox`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
         const done = undo.mutateAsync(moved);
         focusAfterUndo(`#rule-${r.id}`, done);
-        done.then(() => toast(`Moved ${plural(moved.length, 'job')} back to Filtered`, { id }), () => toast.error("Couldn't undo that move.", { id }));
+        // A new message: the pressed one is closing.
+        done.then(() => toast(`Moved ${plural(moved.length, 'job')} back to Filtered`), () => toast.error("Couldn't undo that move."));
       } } });
     }, () => undefined);
   };

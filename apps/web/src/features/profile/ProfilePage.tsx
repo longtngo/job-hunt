@@ -15,7 +15,7 @@ import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { useUnsaved } from './leave';
-import { usePatchProfile } from './usePatchProfile';
+import { usePatchProfile, type ProfilePatch } from './usePatchProfile';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves } from './SettingRow';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -65,7 +65,7 @@ function HomeCity({ saved }: { saved: string | null }) {
   const change = (v: string) => {
     setDraft(v); const s = track('home-city-save', "Couldn't save your Home city. Your choice was undone."); clearTimeout(timer.current);
     // mutateAsync, not mutate's callbacks: those fire only for the newest call, and an older queued save settles on its own.
-    timer.current = setTimeout(() => { put.mutateAsync({ homeCity: v || null }).then((was) => { if (s.newest()) undoable('Home city', 'home-city', () => put.mutateAsync({ homeCity: was.homeCity })); }, s.failed)
+    timer.current = setTimeout(() => { put.mutateAsync({ homeCity: v || null }).then((was) => { if (s.newest()) undoable('Home city', 'home-city', () => put.mutateAsync({ homeCity: was.homeCity ?? null })); }, s.failed)
       .finally(() => s.newest() && setDraft(undefined)); }, LINE_DEBOUNCE_MS);
   };
   const failed = put.isError && draft === undefined;
@@ -81,7 +81,7 @@ function HomeCity({ saved }: { saved: string | null }) {
 
 function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
   const put = usePatchProfile();
-  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { workMode } }).then((was) => was.preferences.workMode ?? DEFAULT_WORK_MODE));
+  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { workMode } }).then((was) => was.preferences!.workMode!));
   const shown = put.isPending ? put.variables.preferences!.workMode! : saved;
   return (
     <SettingRow id="work-mode" label="Work mode" error={choice.error}>
@@ -102,27 +102,36 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   const saved: Preferences = { minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '', ...initial };
   const { value: f, set, clear, dirty } = useDraft(key, {
     minSalary: saved.minSalary, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
-    chips: saved.dealbreakers, add: '',
+    more: [] as string[], gone: [] as string[], add: '',
   });
   const flow = useSave(key, () => { clear(); toTitle(); });
   const addBox = useRef<HTMLInputElement>(null);
   const bar = dirty || flow.busy;
   useLayoutEffect(() => onBar(bar), [bar, onBar]);
-  // Trim, ignore empties, dedupe case-insensitively.
-  const withChip = (cur: string[], raw: string) => {
+  // The chips as they will be: the stored ones less those removed here, plus those added here. Trim, ignore empties, dedupe
+  // case-insensitively.
+  const has = (list: string[], v: string) => list.some((c) => c.trim().toLowerCase() === v.toLowerCase());
+  const kept = saved.dealbreakers.filter((c) => !f.gone.includes(c));
+  const chips = [...kept, ...f.more.filter((c) => !has(kept, c))];
+  const withChip = (raw: string) => {
     const v = raw.trim();
-    return !v || cur.some((c) => c.toLowerCase() === v.toLowerCase()) ? cur : [...cur, v];
+    if (!v || has(chips, v)) return { more: f.more, gone: f.gone };
+    // Added again after it was removed here: it is just no longer removed.
+    return has(f.gone, v) ? { more: f.more, gone: f.gone.filter((c) => c.trim().toLowerCase() !== v.toLowerCase()) } : { more: [...f.more, v], gone: f.gone };
   };
-  const add = () => { if (flow.busy) return; set('chips', withChip(f.chips, f.add)); set('add', ''); };
+  const add = () => { if (flow.busy) return; const next = withChip(f.add); set('more', next.more); set('gone', next.gone); set('add', ''); };
+  const remove = (c: string) => { if (f.more.includes(c)) set('more', f.more.filter((y) => y !== c)); else set('gone', [...f.gone, c]); };
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
-    const all: Partial<Preferences> = {
+    const all: Partial<Omit<Preferences, 'dealbreakers'>> = {
       minSalary: f.minSalary, titles: f.titles, companySize: f.companySize, note: f.note,
-      locations: list(f.locations), preferredTech: list(f.preferredTech), dealbreakers: withChip(f.chips, f.add), // text typed but not yet added must not be lost
+      locations: list(f.locations), preferredTech: list(f.preferredTech),
     };
     // Only the fields the person changed.
-    const mine = Object.keys(drafts.get(key) ?? {}).map((k) => (k === 'chips' || k === 'add' ? 'dealbreakers' : k));
-    const preferences = Object.fromEntries(Object.entries(all).filter(([k]) => mine.includes(k))) as Partial<Preferences>;
+    const mine = Object.keys(drafts.get(key) ?? {});
+    const preferences: NonNullable<ProfilePatch['preferences']> = Object.fromEntries(Object.entries(all).filter(([k]) => mine.includes(k)));
+    const next = withChip(f.add); // text typed but not yet added must not be lost
+    if (mine.some((k) => k === 'more' || k === 'gone' || k === 'add')) preferences.dealbreakers = { add: next.more, remove: next.gone };
     const s = track('prefs-save', "Couldn't save your preferences. Nothing was changed.");
     flow.save(() => put.mutateAsync({ preferences }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
@@ -143,9 +152,9 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
       </Section>
       <Section id="preferences" title="Never show me" hint="A job that breaks one of these scores 2 at most.">
         <div className="flex flex-wrap gap-2 py-1">
-          {f.chips.map((c) => (
+          {chips.map((c) => (
             <span key={c} data-testid="chip" className="inline-flex min-w-0 items-center gap-1 rounded-full border pl-3 text-sm wrap-anywhere">{c}
-              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { set('chips', f.chips.filter((y) => y !== c)); addBox.current?.focus(); }}>×</Button>
+              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { remove(c); addBox.current?.focus(); }}>×</Button>
             </span>
           ))}
         </div>
@@ -245,9 +254,9 @@ function Scoring({ p }: { p: ProfileData }) {
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
   useUnsaved(dirty, { name: 'Scoring', busy: flow.busy, save, discard });
 
-  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { enabled } }).then((was) => was.autoDismiss.enabled));
-  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { quiet } }).then((was) => was.autoDismiss.quiet));
-  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled) => choicePut.mutateAsync({ dupAuto: { enabled } }).then((was) => (was.dupAuto ?? DUP_AUTO_DEFAULT).enabled));
+  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { enabled } }).then((was) => was.autoDismiss!.enabled!));
+  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { quiet } }).then((was) => was.autoDismiss!.quiet!));
+  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled) => choicePut.mutateAsync({ dupAuto: { enabled } }).then((was) => was.dupAuto!.enabled!));
   // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
   const shown = { ...saved, ...(choicePut.isPending && choicePut.variables.autoDismiss) };
   const shownDup = { ...dup, ...(choicePut.isPending && choicePut.variables.dupAuto) };
@@ -257,16 +266,20 @@ function Scoring({ p }: { p: ProfileData }) {
   const under = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)); // the SAVED line, never the field; the server skips any job with an open run
   const n = under.length;
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
-  const back = useApi((es: RejectedEntry[]) => Promise.all(es.map((e) => api('POST', `jobs/${e.jobId}/move-back`, { eventId: e.eventId }))), [], { silent: true });
+  // How many went back: one answered meanwhile is refused, and the rest still go.
+  const back = useApi(async (es: RejectedEntry[]) => (await Promise.allSettled(es.map((e) => api('POST', `jobs/${e.jobId}/move-back`, { eventId: e.eventId, housekeeping: true })))).filter((r) => r.status === 'fulfilled').length, [], { silent: true });
   // The sweep's message. A move to Filtered can be taken back, job by job; one to Finished ("Do not ask me to confirm") cannot: those
-  // are not in the rejected list, so there is nothing to build an Undo from.
+  // are not in the rejected list, so there is nothing to build an Undo from. An Undo's result is a new message: this one is closing.
   const filtered = (ids: Set<number>, moved: number, quiet: boolean) => {
-    const id = 'auto-dismiss';
     const es = (qc.getQueryData<JobsData>(['jobs'])?.rejected ?? []).filter((e) => ids.has(e.jobId));
-    toast(`Moved ${plural(moved, 'job')} to ${quiet ? 'Finished as Abandoned' : 'Filtered'}`, { id, duration: UNDO_MS, ...(moved > 0 && es.length === moved && { action: { label: 'Undo', onClick: () => {
+    toast(`Moved ${plural(moved, 'job')} to ${quiet ? 'Finished as Abandoned' : 'Filtered'}`, { id: 'auto-dismiss', duration: UNDO_MS, ...(moved > 0 && es.length === moved && { action: { label: 'Undo', onClick: () => {
       const done = back.mutateAsync(es);
       focusAfterUndo('#auto-dismiss h2', done);
-      done.then(() => toast(`Moved ${plural(moved, 'job')} back to your Inbox`, { id }), () => toast.error("Couldn't undo that move.", { id }));
+      done.then((n) => {
+        if (!n) return void toast.error("Couldn't undo that move.");
+        toast(`Moved ${plural(n, 'job')} back to your Inbox`);
+        if (n < es.length) toast.error(`Couldn't bring back ${plural(es.length - n, 'job')}.`);
+      }, () => toast.error("Couldn't undo that move."));
     } } }) });
   };
   const dismiss = (e: React.MouseEvent<HTMLButtonElement>) => {

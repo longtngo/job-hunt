@@ -19,6 +19,9 @@ const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locat
   resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false },
   apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
 const serve = (p: object = {}) => server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, ...p })));
+/** PATCH's answer: the profile, and what was stored for the fields sent. */
+const patched = (stored: Record<string, unknown>, sent: Record<string, unknown>) => ({ ...base, ...stored, replaced: Object.fromEntries(Object.entries(sent).map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.keys(v).map((f) => [f, (stored[k] as Record<string, unknown> | undefined)?.[f]])) : stored[k] ?? null])) });
 const chips = () => screen.getAllByTestId('chip').map((c) => c.textContent);
 
 const serveJobs = (jobs: object[] = []) => server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false })));
@@ -197,8 +200,9 @@ describe('ProfilePage', () => {
         const b = (await request.json()) as { preferences: Record<string, unknown> };
         sent.push(b.preferences.workMode);
         if (sent.length === 1) { await held; return HttpResponse.json({ message: 'no' }, { status: 500 }); }
+        const before = st.preferences;
         st.preferences = { ...st.preferences, ...b.preferences };
-        return HttpResponse.json({ ...base, preferences: st.preferences });
+        return HttpResponse.json(patched({ preferences: before }, b));
       }),
     );
     renderWithClient(<ProfilePage />);
@@ -238,7 +242,7 @@ describe('ProfilePage', () => {
     const puts: unknown[] = [];
     server.use(
       http.get('*/api/profile', () => HttpResponse.json({ ...base, preferences: st.preferences })),
-      http.patch('*/api/profile', async ({ request }) => { const b = (await request.json()) as { preferences: Record<string, unknown> }; puts.push(b); st.preferences = { ...st.preferences, ...b.preferences }; return HttpResponse.json(base); }),
+      http.patch('*/api/profile', async ({ request }) => { const b = (await request.json()) as { preferences: Record<string, unknown> }; puts.push(b); const before = st.preferences; st.preferences = { ...st.preferences, ...b.preferences }; return HttpResponse.json(patched({ preferences: before }, b)); }),
     );
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Berlin' } });
@@ -249,6 +253,24 @@ describe('ProfilePage', () => {
     await waitFor(() => expect(puts[1]).toEqual({ preferences: { workMode: 'remote-only' } }));
     expect((screen.getByLabelText('Places') as HTMLInputElement).value).toBe('Berlin');
     await waitFor(() => expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-only'));
+  });
+
+  it('chips go as what was added and removed; one removed and added back is no change', async () => {
+    serve({ preferences: { ...base.preferences, dealbreakers: ['Onsite', 'Travel'] } });
+    let body: unknown;
+    server.use(http.patch('*/api/profile', async ({ request }) => { body = await request.json(); return HttpResponse.json(base); }));
+    renderWithClient(<ProfilePage />);
+    const add = (v: string) => { fireEvent.change(screen.getByLabelText('Add one'), { target: { value: v } }); fireEvent.click(screen.getByRole('button', { name: 'Add' })); };
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Travel' }));
+    add(' travel ');
+    expect(chips()).toEqual(['Onsite×', 'Travel×']);
+    expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Onsite' }));
+    add('Crypto');
+    add('crypto');
+    expect(chips()).toEqual(['Travel×', 'Crypto×']);
+    save();
+    await waitFor(() => expect(body).toEqual({ preferences: { dealbreakers: { add: ['Crypto'], remove: ['Onsite'] } } }));
   });
 
   it('typed fields wait for Save, which PUTs them (the typed dealbreaker included) with the saved work mode', async () => {
@@ -262,7 +284,7 @@ describe('ProfilePage', () => {
     expect(body).toBeUndefined();
     save();
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Saved'));
-    expect(body).toEqual({ preferences: { locations: ['Berlin', 'Oslo'], dealbreakers: ['Onsite', 'Crypto'] } });
+    expect(body).toEqual({ preferences: { locations: ['Berlin', 'Oslo'], dealbreakers: { add: ['Crypto'], remove: [] } } });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
   });
 
@@ -340,8 +362,9 @@ describe('Scoring: the filter line', () => {
         st.puts.push(b);
         const r = await put?.();
         if (r) return r;
+        const before = st.autoDismiss;
         st.autoDismiss = { ...st.autoDismiss, ...b.autoDismiss };
-        return HttpResponse.json({ ...base, autoDismiss: st.autoDismiss });
+        return HttpResponse.json(patched({ autoDismiss: before }, b));
       }),
     );
     return st;
@@ -373,7 +396,7 @@ describe('Scoring: the filter line', () => {
     expect(line().disabled).toBe(false);
     act(() => undo());
     await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { enabled: false } }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Changed back: Filter out low scores', expect.anything()));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Changed back: Filter out low scores'));
     expect(sw().getAttribute('aria-checked')).toBe('false');
   });
 
@@ -520,7 +543,7 @@ describe('Scoring: the filter line', () => {
         if (!quiet) rejected = [entry(9), ...[1, 2, 3].slice(0, moved).map(entry)];
         return HttpResponse.json({ moved });
       }),
-      http.post('*/api/jobs/:id/move-back', async ({ params, request }) => { sent.push(`back ${params.id} ${((await request.json()) as { eventId: number }).eventId}`); return HttpResponse.json({}); }),
+      http.post('*/api/jobs/:id/move-back', async ({ params, request }) => { const b = (await request.json()) as { eventId: number; housekeeping?: boolean }; sent.push(`back ${params.id} ${b.eventId}${b.housekeeping ? '' : ' as an opinion'}`); return HttpResponse.json({}); }),
     );
     return { sent, release: () => release() };
   };
@@ -542,7 +565,7 @@ describe('Scoring: the filter line', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Filter out jobs for me' })));
     expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
     act(() => said('Moved 3 jobs to Filtered')!.action!.onClick());
-    await waitFor(() => expect(said('Moved 3 jobs back to your Inbox')).toBeTruthy());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 3 jobs back to your Inbox'));
     expect(w.sent[0]).toBe('sweep 6');
     expect(w.sent.slice(1).sort()).toEqual(['back 1 101', 'back 2 102', 'back 3 103']);
   });
@@ -554,6 +577,39 @@ describe('Scoring: the filter line', () => {
     w.release();
     await waitFor(() => expect(said('Moved 2 jobs to Finished as Abandoned')).toBeTruthy());
     expect(said('Moved 2 jobs to Finished as Abandoned')!.action).toBeUndefined();
+  });
+
+  it('Undo of the filter when one job was answered meanwhile says how many went back', async () => {
+    const w = sweepWorld(false);
+    server.use(http.post('*/api/jobs/2/move-back', () => HttpResponse.json({ message: 'no' }, { status: 409 })));
+    await sweepNow();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' })).toBeTruthy());
+    w.release();
+    await waitFor(() => expect(said('Moved 3 jobs to Filtered')?.action).toBeTruthy());
+    act(() => said('Moved 3 jobs to Filtered')!.action!.onClick());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 2 jobs back to your Inbox'));
+    expect(toast.error).toHaveBeenCalledWith("Couldn't bring back 1 job.");
+  });
+
+  it('Undo puts back what was stored, not what this page showed', async () => {
+    let stored = { enabled: false, below: 5, quiet: false }; // turned off elsewhere; the page still shows it on
+    const sent: unknown[] = [];
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { ...stored, enabled: sent.length ? stored.enabled : true } })),
+      http.patch('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { autoDismiss: Partial<typeof stored> };
+        sent.push(b);
+        const before = stored;
+        stored = { ...stored, ...b.autoDismiss };
+        return HttpResponse.json(patched({ autoDismiss: before }, b));
+      }),
+    );
+    await open();
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(sw());
+    const undo = await offered('Filter out low scores');
+    act(() => undo());
+    await waitFor(() => expect(sent).toEqual([{ autoDismiss: { enabled: false } }, { autoDismiss: { enabled: false } }]));
   });
 
   it('Enter in the filter line saves', async () => {
@@ -1294,7 +1350,7 @@ describe('a page whose values are old', () => {
     ['a text field', () => { set('Lowest base salary', '9'); save(); }, { preferences: { minSalary: '9' } }],
     ['work mode', () => set('Work mode', 'any'), { preferences: { workMode: 'any' } }],
     ['home city', () => set('Home city', HOME_CITY_NAMES[0]), { homeCity: HOME_CITY_NAMES[0] }],
-    ['a removed dealbreaker', () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Onsite' })); save(); }, { preferences: { dealbreakers: [] } }],
+    ['a removed dealbreaker', () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Onsite' })); save(); }, { preferences: { dealbreakers: { add: [], remove: ['Onsite'] } } }],
     ['the note', () => { set('Anything else', 'new'); save(); }, { preferences: { note: 'new' } }],
   ])('%s sends only itself', async (_name, act_, body) => {
     const sent = await open(<ProfilePage />, 'Work mode');

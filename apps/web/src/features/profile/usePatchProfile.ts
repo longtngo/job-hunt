@@ -3,16 +3,17 @@ import type { AutoDismiss, BreakdownKey, DupAuto, Preferences, ProfileData } fro
 import { api } from '@/api/client';
 import { useApi } from '@/api/hooks';
 
-/** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. */
-export type ProfilePatch = { preferences?: Partial<Preferences>; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null };
+/** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as what was
+ * added and removed. */
+export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null };
 
-/** The answer replaces the cached profile. It resolves to the profile as it was when this write was sent (writes go one at a time, so
- * after every earlier one): what an Undo goes back to. */
+/** The answer replaces the cached profile. It resolves to the stored values this write replaced, for the fields it sent: what an Undo
+ * sends back, whatever this page was showing. */
 export function usePatchProfile() {
   const qc = useQueryClient();
   return useApi(async (b: ProfilePatch) => {
-    const before = qc.getQueryData<ProfileData>(['profile'])!;
-    qc.setQueryData(['profile'], await api<ProfileData>('PATCH', 'profile', b));
-    return before;
+    const { replaced, ...profile } = await api<ProfileData & { replaced: ProfilePatch }>('PATCH', 'profile', b);
+    qc.setQueryData(['profile'], profile);
+    return replaced;
   }, ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' });
 }

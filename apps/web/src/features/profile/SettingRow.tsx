@@ -48,8 +48,9 @@ export function undoable(label: string, control: string, undo: () => Promise<unk
   const id = `set-${control}`;
   toast(`Saved: ${label}`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
     const done = undo().then(
-      () => { toast(`Changed back: ${label}`, { id }); },
-      (e: unknown) => { toast.error(`Couldn't change back: ${label}.`, { id }); throw e; },
+      // A new message: the pressed one is closing, and takes what is written into it along.
+      () => { toast(`Changed back: ${label}`); },
+      (e: unknown) => { toast.error(`Couldn't change back: ${label}.`); throw e; },
     );
     focusAfterUndo(`#${control}`, done);
     done.catch(() => undefined);
@@ -65,8 +66,12 @@ export const enterSaves = (dirty: boolean, save: () => unknown) => (e: React.Key
 
 /** Where focus goes when the Save bar leaves with it. Call once the bar is gone (`flushSync` what takes it away). */
 export const toTitle = () => {
-  // A page with a heading of its own has no marked title beside the list: its row in the list then.
-  if (focusLost(null)) (document.querySelector<HTMLElement>('[data-focus-home]') ?? document.querySelector<HTMLElement>('[data-page][aria-current="page"]'))?.focus();
+  // The first that takes it. A page with a heading of its own has no title to mark: its row in the list beside it, or on a phone (the
+  // list hidden) its way back to the list.
+  for (const sel of ['[data-focus-home]', '[data-page][aria-current="page"]', '[data-settings-back]']) {
+    if (!focusLost(null)) return;
+    document.querySelector<HTMLElement>(sel)?.focus();
+  }
 };
 
 /** The one Save for a page's typed fields. */

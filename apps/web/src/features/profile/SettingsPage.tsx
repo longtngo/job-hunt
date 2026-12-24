@@ -87,7 +87,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
   return (
     <div className={cn('flex bg-card', compact ? 'min-h-full flex-col' : 'h-full min-h-0')}>
       <div ref={list} className={cn(compact ? (open ? 'hidden' : '') : 'w-70 max-w-[40%] shrink-0 overflow-auto border-r')}>
-        <h2 tabIndex={-1} data-focus-home={compact || undefined} className={cn(compact ? 'sr-only' : 'border-b px-4 py-4 text-xl font-semibold outline-none')}>Settings</h2>
+        <h2 tabIndex={-1} data-focus-home={(compact && !open) || undefined} className={cn(compact ? 'sr-only' : 'border-b px-4 py-4 text-xl font-semibold outline-none')}>Settings</h2>
         <nav aria-label="Settings pages">
           {PAGES.map(([id, name, hint]) => (
             <button key={id} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
@@ -100,12 +100,12 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
       </div>
       {open && (
         <div ref={pane} className={cn('min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
-          {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
+          {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" data-settings-back onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
           {/* Outline buttons are white with a border, as in the prototype. */}
           <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
             {/* `learned`: what a job's "See what the scorer learned" looks for. */}
             <div id={page === 'learned' ? 'learning' : undefined} data-mark className="rounded-lg">
-              {!OWN_TITLE.includes(page) && <h2 tabIndex={-1} data-focus-home={!compact || undefined} className="py-2 text-xl font-semibold outline-none">{title}</h2>}
+              {!OWN_TITLE.includes(page) && <h2 tabIndex={-1} data-focus-home className="py-2 text-xl font-semibold outline-none">{title}</h2>}
               {page === 'learned' && <Learning onInbox={onInbox} />}
             </div>
             {page === 'profile' && <ProfilePage />}
