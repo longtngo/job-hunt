@@ -552,6 +552,18 @@ describe('SideChat', () => {
     expect(view.container.querySelectorAll('[data-answer]')).toHaveLength(1);
   });
 
+  it('Chat options: a printable key does nothing, a space picks nothing', async () => {
+    serve({ rows: [msg(1, 'user', 'Why?')] });
+    mount();
+    await screen.findByText('Why?');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat options' }), { key: 'Enter' });
+    const first = (await screen.findAllByRole('menuitem'))[0];
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    for (const key of ['c', ' ']) expect(fireEvent.keyDown(first, { key })).toBe(false);
+    await new Promise((r) => setTimeout(r, 60));
+    expect([document.activeElement, screen.queryByRole('menu') !== null, screen.queryByRole('dialog')]).toEqual([first, true, null]);
+  });
+
   it('no chips when the apply run is for another job', async () => {
     serve({ run: null });
     mount();

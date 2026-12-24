@@ -346,48 +346,135 @@ for (const [size, use] of [['desktop', { viewport: { width: 1440, height: 900 } 
   });
 }
 
-const SENTENCES = ['can I apply here as a contractor?', 'Compare pay please', '?what', '/apply', ' and the pay, as a space first?'];
-for (const [size, use] of [['1440', { viewport: { width: 1440, height: 900 } }], ['900', { viewport: { width: 900, height: 700 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
-  test(`${size}: whole sentences typed from anywhere in the chat stay in the box and do nothing else`, async ({ browser, request }) => {
-    test.setTimeout(120_000);
+const SENTENCES = ['can I apply here as a contractor?', 'pay seems low?', 'so what about /remote?', ' is it ok'];
+const SIZES = [['1440', { viewport: { width: 1440, height: 900 } }], ['900', { viewport: { width: 900, height: 700 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const;
+for (const [size, use] of SIZES) {
+  test(`${size}: with a chat on screen, whole sentences typed from anywhere stay in the box and decide nothing`, async ({ browser, request }) => {
+    test.setTimeout(240_000);
     const company = `Larch ${size}`;
     const id = await seed(request, company);
     const context = await browser.newContext(use);
     const page = await context.newPage();
     const writes: string[] = [];
-    const press = (of: Locator) => (size === 'phone' ? of.tap() : of.click());
+    const phone = size === 'phone';
+    const press = (of: Locator) => (phone ? of.tap() : of.click());
+    const at = (x: number, y: number) => (phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
     await page.goto(`/?job=${id}&chat=${id}`);
     await ask(page, 'pay');
     await expect(saved(page)).toBeVisible(WAIT);
-    page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
-    const reply = messages(page).getByText(`Fake reply about ${company}: pay`);
-    const blur = () => box(page).evaluate((e) => (e as HTMLElement).blur());
-    const closer = size === '1440' ? chat(page).getByRole('button', { name: 'Close chat' }) : chat(page).getByRole('button', { name: 'Back to the job' });
+    const job = async () => (await request.get(`/api/jobs/${id}`)).json() as Promise<{ status: string }>;
+    const before = await job();
+    page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/chat$/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+    const reload = async () => { await page.reload(); await expect(saved(page)).toBeVisible(WAIT); };
+    const blur = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const menu = async () => { await press(chat(page).getByRole('button', { name: 'Chat options' })); await expect(page.getByRole('menu')).toBeVisible(); };
+    const clearBox = async () => { await menu(); await press(page.getByRole('menuitem', { name: /^Clear this chat/ })); await expect(page.getByRole('dialog')).toBeVisible(); };
+    const messagesBox = async () => (await messages(page).boundingBox())!;
+    // The five places that broke it before.
     const from: [string, () => Promise<unknown>][] = [
-      ['Copy', () => press(saved(page))],
-      ['an empty press', () => press(chat(page).locator('[data-chat-title]'))],
-      ['a selection', async () => { const b = (await reply.boundingBox())!; await page.mouse.move(b.x + 2, b.y + b.height / 2); await page.mouse.down(); await page.mouse.move(b.x + 90, b.y + b.height / 2, { steps: 4 }); await page.mouse.up(); }],
-      ['the title', () => chat(page).locator('[data-chat-title]').focus()],
-      ['the close button', () => closer.focus()],
+      ['a press at the left edge of the chat', async () => { const b = await messagesBox(); await at(b.x + 1, b.y + b.height / 2); }],
+      ['a reload', reload],
+      ['a link', async () => { await page.goto(`/?job=${id}&chat=${id}`); await expect(saved(page)).toBeVisible(WAIT); }],
+      // A touch screen has no right press: a tap outside the menu.
+      ['a press outside the menu', async () => { const b = await messagesBox(); await menu(); await (phone ? page.touchscreen.tap(b.x + 20, b.y + b.height - 15) : page.mouse.click(b.x + 20, b.y + b.height - 15, { button: 'right' })); await expect(page.getByRole('menu')).toHaveCount(0); }],
+      ['the Clear box closed by Escape', async () => { await clearBox(); await page.keyboard.press('Escape'); }],
+      ['the Clear box closed by its button', async () => { await clearBox(); await press(page.getByRole('button', { name: 'Keep it' })); }],
+      ['nothing', blur],
+      ['a link in the chat bar', () => chat(page).getByRole('button', { name: /^Uses/ }).focus()],
     ];
-    for (const [where, go] of from) {
+    if (size === '1440') from.push(
+      ['the resize handle, dragged', async () => { const b = (await page.getByRole('separator', { name: /Resize the chat/ }).boundingBox())!; await page.mouse.move(b.x + 6, b.y + 300); await page.mouse.down(); await page.mouse.move(b.x - 60, b.y + 300, { steps: 4 }); await page.mouse.up(); }],
+      ['the Pass button', () => jobBox(page).getByRole('button', { name: 'Pass', exact: true }).focus()],
+      ['a row', () => row(page, id).focus()],
+      ['a link in the job', () => jobBox(page).getByRole('link').or(jobBox(page).locator('[data-job-title]')).first().focus()],
+    );
+    const sweep = async (where: string, go: () => Promise<unknown>) => {
       for (const sentence of SENTENCES) {
-        // A space first on a button or on the messages is their own key (press, scroll).
-        if (sentence.startsWith(' ') && where !== 'an empty press' && where !== 'the title') continue;
         await box(page).fill('');
         await blur();
         await go();
+        // A space first on a control is that control's own key (press, scroll).
+        if (sentence.startsWith(' ') && await page.evaluate(() => !!document.activeElement?.matches('button, a, [role="button"], [role="region"]'))) continue;
         await page.keyboard.type(sentence, { delay: 15 });
         await expect(box(page), `${where}: ${sentence}`).toHaveValue(sentence);
       }
-    }
-    await expect(chat(page)).toBeVisible();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(writes, where).toEqual([]);
+      expect(await job(), where).toEqual(before);
+    };
+    for (const [where, go] of from) await sweep(where, go);
+    // " pay" and Enter from the menu's button: no entry is picked by its letters, and the first entry decides nothing.
+    await box(page).fill('');
+    await menu();
+    await page.keyboard.press('Escape');
+    await expect(chat(page).getByRole('button', { name: 'Chat options' })).toBeFocused();
+    await page.keyboard.type(' pay', { delay: 70 });
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(600);
     expect(writes).toEqual([]);
-    expect(((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status).toBe('ingested');
+    expect(await job()).toEqual(before);
+    // An answer arriving in mid-sentence.
+    await page.goto(`/?job=${id}&chat=${id}`);
+    const release = await held(page, id);
+    await ask(page, 'slow one');
+    await blur();
+    await page.keyboard.type('can I apply, ', { delay: 15 });
+    release();
+    await page.keyboard.type('or pass?', { delay: 120 });
+    await expect(box(page)).toHaveValue('can I apply, or pass?');
+    expect(writes).toEqual([]);
+    expect(await job()).toEqual(before);
+    await context.close();
+  });
+
+  test(`${size}: the shortcuts are back at once after the chat's close button and Escape, and within 1.5 s after Back`, async ({ browser, request }) => {
+    const id = await seed(request, `Quince ${size}`);
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    const phone = size === 'phone';
+    const press = (of: Locator) => (phone ? of.tap() : of.click());
+    await page.goto(`/?job=${id}`);
+    const open = async () => {
+      await press(jobBox(page).getByRole('button', { name: `Ask about Quince ${size}` }));
+      await expect(box(page)).toBeFocused(WAIT);
+      if (size === '1440') await expect(jobBox(page).locator('kbd')).toHaveCount(0);
+      await page.keyboard.type('pay');
+    };
+    const list = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    const works = async () => {
+      await page.keyboard.press('?');
+      await expect(list).toBeVisible({ timeout: 1000 });
+      await page.keyboard.press('Escape');
+      await expect(list).toHaveCount(0);
+      await expect(chat(page)).toHaveCount(0);
+    };
+    await open();
+    await press(chat(page).getByRole('button', { name: size === '1440' ? 'Close chat' : 'Back to the job' }));
+    await works();
+    await open();
+    await box(page).press('Escape');
+    await works();
+    await open();
+    await page.goBack();
+    await expect(chat(page)).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    await page.keyboard.press('p');
+    await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('done');
     await context.close();
   });
 }
+
+test('at 900, after Back out of the chat, P decides the job as A does', async ({ page, request }) => {
+  const id = await seed(request, 'Sorrel Back');
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto(`/?job=${id}`);
+  await jobBox(page).getByRole('button', { name: 'Ask about Sorrel Back' }).click();
+  await expect(box(page)).toBeFocused(WAIT);
+  await page.goBack();
+  await expect(chat(page)).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Open job' })).toBeFocused();
+  await page.keyboard.press('p');
+  await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('done');
+});
 
 // The focus leaves the chat in the middle of a sentence: the rest of it must decide nothing.
 test('a sentence that goes on after the chat has lost the focus decides nothing', async ({ page, request }) => {
@@ -400,7 +487,9 @@ test('a sentence that goes on after the chat has lost the focus decides nothing'
   await expect(box(page)).toBeFocused(WAIT);
   page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/chat$/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
   const rest = async (how: string) => {
-    await page.keyboard.type(' pass as is, a solid offer?', { delay: 15 });
+    // A space first on a button is the button's own key.
+    const onButton = await page.evaluate(() => !!document.activeElement?.matches('button'));
+    await page.keyboard.type(`${onButton ? '' : ' '}pass as is, a solid offer?`, { delay: 15 });
     await page.waitForTimeout(600);
     expect(writes, how).toEqual([]);
     await expect(page.getByRole('dialog'), how).toHaveCount(0);
@@ -438,7 +527,8 @@ test('a sentence that goes on after the chat has lost the focus decides nothing'
   await page.goBack();
   await expect(chat(page)).toHaveCount(0);
   await rest('the chat closed by itself');
-  // A press outside the chat, and the shortcuts are the person's again.
+  // A moment later the shortcuts are the person's again.
+  await page.waitForTimeout(1500);
   await jobBox(page).getByRole('heading').first().click();
   await page.keyboard.press('p');
   await expect.poll(() => writes.length, WAIT).toBeGreaterThan(0);

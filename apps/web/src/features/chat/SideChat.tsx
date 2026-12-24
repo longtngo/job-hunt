@@ -268,18 +268,22 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           </Heading>
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button variant="ghost" className={icon} aria-label="Chat options" title="Chat options"><MoreHorizontal /></Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="max-w-[min(18rem,calc(100vw-2rem))] min-w-52">
-              {page && compact && job?.status === 'ingested' && !job.archived && (
-                <>
-                  <DropdownMenuItem className="min-h-11" onSelect={() => press('a')}>I applied</DropdownMenuItem>
-                  <DropdownMenuItem className="min-h-11" onSelect={() => press('p')}>Pass</DropdownMenuItem>
-                  {job.url !== '' && <DropdownMenuItem className="min-h-11" asChild><a href={job.url} target="_blank" rel="noopener noreferrer">Open post</a></DropdownMenuItem>}
-                  <DropdownMenuSeparator />
-                </>
-              )}
+            <DropdownMenuContent align="end" className="max-w-[min(18rem,calc(100vw-2rem))] min-w-52"
+              // Printable keys do nothing here: a sentence with a space and Enter must not pick an entry by its first letters.
+              onKeyDownCapture={(e) => { if (e.key.length === 1 && e.currentTarget.dataset.state !== 'closed') { e.preventDefault(); e.stopPropagation(); } }}
+            >
               <Recent jobId={jobId} onOpen={onOpenChat} />
               <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={onManageSources}>What the chat may use</DropdownMenuItem>
               {rows.length > 0 && <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={() => setClearing(true)}>Clear this chat...</DropdownMenuItem>}
+              {/* Last: the first entry, where an Enter falls, never decides on the job. */}
+              {page && compact && job?.status === 'ingested' && !job.archived && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem className="min-h-11" onSelect={() => press('a')}>I applied</DropdownMenuItem>
+                  <DropdownMenuItem className="min-h-11" onSelect={() => press('p')}>Pass</DropdownMenuItem>
+                  {job.url !== '' && <DropdownMenuItem className="min-h-11" asChild><a href={job.url} target="_blank" rel="noopener noreferrer">Open post</a></DropdownMenuItem>}
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           {!page && <Button variant="ghost" data-leave-chat className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}

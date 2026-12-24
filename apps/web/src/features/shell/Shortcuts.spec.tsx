@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClientProvider, useMutation } from '@tanstack/react-query';
 import { http } from 'msw';
 import { DECIDES, useDupAnswer, useMoveBack, useNotDuplicate, useOkRejected, usePatchJob, useSameCopy, useSetMoveNote, useSetStatus } from '@/api/hooks';
@@ -86,4 +86,54 @@ it.each([
   await act(() => vi.advanceTimersByTimeAsync(3000));
   expect(sent).toHaveBeenCalledTimes(pressed);
   vi.useRealTimers();
+});
+
+const chat = () => {
+  const c = add('<section data-chat="1"><textarea>ab</textarea><button data-leave-chat>X</button></section>');
+  decision();
+  return { box: c.querySelector('textarea')!, x: c.querySelector('button')!, gone: () => c.remove() };
+};
+
+it('with a chat on screen a letter goes to the end of its question and is no shortcut', () => {
+  mount();
+  const c = chat();
+  c.box.setSelectionRange(0, 0);
+  key('z', {}, document.body);
+  expect([document.activeElement, c.box.selectionStart, undone.mock.calls.length]).toEqual([c.box, 2, 0]);
+});
+
+it.each([['body', () => document.body], ['the box', (b: HTMLElement) => b]])('a chat gone while typing (from %s) swallows letters for 1.5 s after the last one typed for it, and no longer', (_, from) => {
+  vi.useFakeTimers();
+  mount();
+  const c = chat();
+  key('x', {}, from(c.box));
+  c.gone();
+  vi.advanceTimersByTime(1499);
+  expect(fireEvent.keyDown(document.body, { key: 'z' })).toBe(false);
+  expect(undone).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1); // a swallowed letter does not start the wait again
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
+});
+
+it.each([['the X', (x: HTMLElement) => x.click()], ['Escape', (x: HTMLElement) => key('Escape', {}, x)]])('%s ends that at once', (_, leave) => {
+  mount();
+  const c = chat();
+  key('x', {}, document.body);
+  leave(c.x);
+  c.gone();
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(1);
+});
+
+it('a menu on its way out no longer keeps the letter from the question; an open one does', () => {
+  mount();
+  const c = chat();
+  const menu = add('<div role="menu" data-state="open"></div>').firstElementChild as HTMLElement;
+  key('z', {}, document.body);
+  expect(document.activeElement).not.toBe(c.box);
+  menu.dataset.state = 'closed';
+  key('z', {}, document.body);
+  expect([document.activeElement, undone.mock.calls.length]).toEqual([c.box, 0]);
 });

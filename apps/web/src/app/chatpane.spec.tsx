@@ -248,27 +248,22 @@ it.each([
   expect(screen.queryByRole('menu')).toBeNull();
 });
 
-it('after a press on the chat\'s empty space a letter goes into the box; after one elsewhere it decides again', async () => {
+it('with a chat on screen a letter goes into the question wherever focus is, also after a press elsewhere; once closed it decides', async () => {
   await answered();
   const writes = decides();
-  fireEvent.pointerDown(chatRegion().querySelector('[data-chat-title]')!.parentElement!);
-  act(() => (document.activeElement as HTMLElement).blur());
-  type('p');
-  expect(box().value).toBe('p');
+  for (const from of [() => card(2), () => screen.getByRole('region', { name: 'Open job' }), () => document.body]) {
+    fireEvent.change(box(), { target: { value: '' } });
+    fireEvent.pointerDown(document.body);
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => from().focus());
+    type('p');
+    expect(box().value).toBe('p');
+  }
   expect(writes).toEqual([]);
-  fireEvent.pointerDown(document.body);
-  act(() => (document.activeElement as HTMLElement).blur());
-  type('p');
+  fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  act(() => screen.getByRole('region', { name: 'Open job' }).focus());
+  type('p'); // the X ends the swallowing at once, and the letters that decide work from the job's section too
   await waitFor(() => expect(writes.length).toBeGreaterThan(0));
-});
-
-it('a deciding key does nothing with focus outside the job, a row or a card', async () => {
-  await answered();
-  const writes = decides();
-  act(() => screen.getAllByRole('button', { name: /Find a job|Add job|Profile/ })[0].focus());
-  type('p');
-  await new Promise((r) => setTimeout(r, 80));
-  expect(writes).toEqual([]);
 });
 
 const pause = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
