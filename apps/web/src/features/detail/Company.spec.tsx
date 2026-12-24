@@ -638,6 +638,12 @@ describe('Company section', () => {
     const saving = await s.findByRole('button', { name: 'Saving...' });
     expect(saving.getAttribute('aria-disabled')).toBe('true');
     expect(box.readOnly).toBe(true);
+    // Cancel and Escape wait for the answer, as in the rounds.
+    const cancel = s.getByRole('button', { name: 'Cancel' });
+    expect(cancel.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(cancel);
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(s.getByRole('textbox', { name: 'Company name' })).toBe(box);
     await act(async () => answer());
     await s.findByRole('button', { name: 'Save and research' });
     expect([box.readOnly, box.value]).toEqual([false, 'Turing']);

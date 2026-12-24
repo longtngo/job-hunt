@@ -529,12 +529,12 @@ export function KnowClient({ id, draft = 'company', label, link = false, hidden 
       data-own-escape
       className="mt-2 grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5"
       onSubmit={(e) => { e.preventDefault(); if (ready) saving.save(() => run.mutateAsync({ id, kind: 'research', client: name }), close); }}
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); if (!saving.busy) close(); } }}
     >
       <div className="flex flex-wrap gap-1.5">
         <Input aria-label="Company name" placeholder="Company name" maxLength={120} readOnly={saving.busy} autoFocus={!left} value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => set('name', e.target.value)} />
         <Button type="submit" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={!ready}>{saving.busy ? 'Saving...' : 'Save and research'}</Button>
-        <Button type="button" size="sm" variant="ghost" className="h-9 max-[839px]:h-11" onClick={close}>Cancel</Button>
+        <Button type="button" size="sm" variant="ghost" className="h-9 max-[839px]:h-11" disabled={saving.busy} onClick={close}>Cancel</Button>
       </div>
       {run.error && <p id={errId} role="alert" className="text-xs text-lo">{run.error.message}</p>}
     </form>
