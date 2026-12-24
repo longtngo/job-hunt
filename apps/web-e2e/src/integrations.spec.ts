@@ -65,7 +65,10 @@ test.describe('phone', () => {
     // Every LinkedIn route that would start the browser is answered here.
     await page.route(/\/api\/integrations\/linkedin\/view(\/|\?|$)/, (route) => route.fulfill({ status: 409, json: { message: 'blocked in e2e' } }));
     const onBody = () => page.evaluate(() => new Promise<boolean>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(!document.activeElement || document.activeElement === document.body)))));
-    await page.goto('/?tab=settings&section=integrations');
+    // Reached from inside the app, so the browser's Back has a page to go to.
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Profile menu/ }).tap();
+    await page.getByRole('menuitem', { name: 'Integrations' }).tap();
     await page.getByRole('button', { name: 'Add account' }).tap();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: /^LinkedIn/ }).tap();
@@ -73,6 +76,11 @@ test.describe('phone', () => {
     await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(390);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
+    // The browser's Back does not end a login: the dialog and the address stay.
+    const at = page.url();
+    await page.goBack();
+    await expect(page).toHaveURL(at);
+    await expect(dialog.getByText('Log in to LinkedIn')).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel' }).tap();
     await expect(dialog).toBeHidden();
     expect(await onBody()).toBe(false);
@@ -81,9 +89,28 @@ test.describe('phone', () => {
     await dialog.getByRole('button', { name: /^Skip/ }).tap();
     await expect(page.getByText('Not logged in.')).toBeVisible();
     await expect.poll(onBody).toBe(false);
+    // What the menu opens takes the focus.
+    await page.getByRole('button', { name: 'Add it another way' }).tap();
+    await page.getByRole('menuitem', { name: 'Paste text' }).tap();
+    await expect(page.getByLabel('LinkedIn profile text')).toBeFocused();
+    await page.getByRole('button', { name: 'Add it another way' }).tap();
+    await page.getByRole('menuitem', { name: 'Upload a PDF' }).tap();
+    await expect(page.getByRole('button', { name: 'Choose file' })).toBeFocused();
     await page.getByRole('button', { name: 'Remove', exact: true }).tap();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).tap();
     await expect(page.getByText(/^No accounts yet/)).toBeVisible();
     await expect.poll(onBody).toBe(false);
+  });
+
+  test('a secret answer\'s Show is a finger wide and tall', async ({ page, request }) => {
+    const made = await request.post('/api/apply/answers', { headers: { 'x-job-hunt': '1' }, data: { question: 'Social Security Number (made up)', answer: '000-00-0000' } });
+    const { id } = (await made.json()) as { id: number };
+    try {
+      await page.goto('/?tab=settings&section=apply');
+      const box = (await page.getByRole('button', { name: /^Show answer to Social/ }).boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    } finally {
+      await request.delete(`/api/apply/answers/${id}`, { headers: { 'x-job-hunt': '1' } });
+    }
   });
 });

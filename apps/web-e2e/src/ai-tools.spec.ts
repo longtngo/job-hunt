@@ -1,7 +1,24 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { noOverflow, openSettings, settingsPage } from './support';
 
 test.describe.configure({ mode: 'serial' });
+
+/** The WCAG contrast of a control's text (or icon) on the paint behind it, translucent layers included: each is drawn over the last. */
+const ratio = (control: Locator) => control.evaluate((el) => {
+  const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+  const paint = (colour: string) => { c.fillStyle = colour; c.fillRect(0, 0, 1, 1); };
+  const read = () => [...c.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  const layers: string[] = [];
+  for (let e: Element | null = el; e; e = e.parentElement) layers.unshift(getComputedStyle(e).backgroundColor);
+  paint('white');
+  layers.forEach(paint);
+  const bg = read();
+  paint(getComputedStyle(el).color);
+  const fg = read();
+  const lum = (v: number[]) => { const [r, g, b] = v.map((x) => { const s = x / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const [x, y] = [lum(fg), lum(bg)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+});
 
 test('AI tools: add Reports, tick it for essays, turn it off, remove it', async ({ page }) => {
   // Essay drafts show only while Apply for me is on; the fresh e2e home has it off and the switch is shared, so only this page's read is on.
@@ -112,7 +129,19 @@ test.describe('phone', () => {
     await expect(use).toBeChecked();
     await expect.poll(onBody).toBe(false);
     expect(await noOverflow(page)).toBe(true);
+    // At 200% text the knob of an on switch still ends as far from the edge as it starts from it.
+    await page.addStyleTag({ content: 'html { font-size: 32px; }' });
+    // Polled: the knob slides to its new place.
+    await expect.poll(() => use.evaluate((e) => {
+      const knob = getComputedStyle(e, '::after');
+      return Math.abs(e.clientWidth - parseFloat(knob.left) - parseFloat(knob.width) - parseFloat(knob.top));
+    }), { message: 'the knob ends as far from the edge as it is from the top' }).toBeLessThanOrEqual(3);
+    await page.addStyleTag({ content: 'html { font-size: 16px; }' });
     await page.getByRole('button', { name: 'Change folders' }).tap();
+    // Remove reads in the dark: its text against what is painted behind it.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => { localStorage.setItem('theme', 'dark'); document.documentElement.classList.add('dark'); });
+    for (const name of ['Remove', 'Remove root reports']) expect(await ratio(page.getByRole('button', { name, exact: true })), name).toBeGreaterThanOrEqual(4.5);
     await page.getByRole('button', { name: 'Remove', exact: true }).tap();
     await page.getByRole('button', { name: 'Confirm?', exact: true }).tap();
     await expect(page.getByText(/^No tools yet/)).toBeVisible();
