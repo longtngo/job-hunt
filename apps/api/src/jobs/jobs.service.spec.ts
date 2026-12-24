@@ -3047,7 +3047,7 @@ describe('rejected automatically', () => {
 });
 
 describe('OK, move back and their Undos', () => {
-  const GONE = 'That job is no longer in Rejected automatically.';
+  const GONE = 'That job is no longer in Filtered.';
   const newest = (id: number) => allEvents(id).at(-1) ?? expect.unreachable('the job has no status event');
   const rows = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all();
   const kinds = (id: number) => rows(id).map((r) => r.kind);
@@ -3483,7 +3483,7 @@ describe('OK, move back and their Undos', () => {
     it('moveBack and undoMoveBack on a moved copy are 400, and nothing changes', () => {
       const orig = mk('https://o.com/j/1');
       const cp = moved('https://a.com/j/1', orig);
-      bad(() => f.svc.moveBack(cp.id, cp.ev), 'A moved copy is answered with OK or Not the same job, not moved back.');
+      bad(() => f.svc.moveBack(cp.id, cp.ev), 'A moved copy is answered with Same job or Different job, not moved back.');
       bad(() => f.svc.undoMoveBack(cp.id), 'Nothing to undo.');
       expect(status(cp.id)).toMatchObject({ status: 'done', outcome: 'Abandoned' });
       expect(dups()).toEqual([[cp.id, cp.ev, orig, 90]]);
@@ -3493,7 +3493,7 @@ describe('OK, move back and their Undos', () => {
       const orig = mk('https://o.com/j/1');
       const [cp, okd, other] = [moved('https://a.com/j/1', orig), moved('https://b.com/j/1', orig), moved('https://c.com/j/1', orig)];
       f.svc.okRejected([{ jobId: okd.id, eventId: okd.ev }]);
-      const MSG = 'A moved copy is answered with OK or Not the same job, not moved back.';
+      const MSG = 'A moved copy is answered with Same job or Different job, not moved back.';
       bad(() => f.svc.setStatus(cp.id, 'ingested', 'user'), MSG);
       bad(() => f.svc.setStatus(okd.id, 'ingested', 'user'), MSG);
       expect([status(cp.id).status, status(okd.id).status]).toEqual(['done', 'done']);

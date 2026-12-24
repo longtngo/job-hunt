@@ -451,7 +451,7 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
   it('OK then its Undo; a second OK is 409', async () => {
     const item = dismissed('https://a.com/j/1');
     expect(await call('POST', '/jobs/rejected/ok', { items: [item] })).toEqual({ status: 201, body: { cleared: 1 } });
-    expect(await call('POST', '/jobs/rejected/ok', { items: [item] })).toMatchObject({ status: 409, body: { message: 'That job is no longer in Rejected automatically.' } });
+    expect(await call('POST', '/jobs/rejected/ok', { items: [item] })).toMatchObject({ status: 409, body: { message: 'That job is no longer in Filtered.' } });
     expect(await call('POST', '/jobs/rejected/ok/undo', { items: [item] })).toEqual({ status: 201, body: { restored: 1 } });
     expect(await call('POST', '/jobs/rejected/ok/undo', { items: [item] })).toMatchObject({ status: 400, body: { message: 'Too late to undo that.' } });
   });

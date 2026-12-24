@@ -45,7 +45,7 @@ const UNDO_WINDOW = 10 * 60_000;
 /** The same for the agent's confirmed send (the Submitted card's Undo), and for a move-back Undo from a page too old to name its event. */
 const SHORT_UNDO = 60_000;
 /** The 400 for any hand move of a copy the AI moved to Done back to To decide. */
-const MOVED_COPY_REFUSAL = 'A moved copy is answered with OK or Not the same job, not moved back.';
+const MOVED_COPY_REFUSAL = 'A moved copy is answered with Same job or Different job, not moved back.';
 const SNOOZE_MAX = 366 * 86_400_000;
 const SnoozeIso = z.iso.datetime({ offset: true }); // an explicit offset; also rejects date-only and rolled-over days (2027-02-30)
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
@@ -634,13 +634,13 @@ export class JobsService implements OnModuleInit {
 
   /** The row a move back out of a listed Done leaves. `returned` is no signal, so no lesson, nothing against a rule and nothing towards the
    * next learn run: the app's own housekeeping (Bring them back, an Undo), or a job whose rule was off at that moment. */
-  /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force.
-   * `weights` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
   private movedBack(jobId: number, eventId: number, dismissedAt: Date, weights: Record<BreakdownKey, number>, housekeeping: boolean): void {
     const kind = housekeeping || ruleIsOff(this.handle, { jobId, at: dismissedAt }) ? 'returned' : 'moved_back';
     this.signal(jobId, kind, eventId, 'user', weights);
   }
 
+  /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force.
+   * `weights` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
   private signal(
     jobId: number,
     kind: SignalKind | 'returned',
@@ -662,7 +662,7 @@ export class JobsService implements OnModuleInit {
     const okd = batch?.okd ?? this.okEvents();
     const e = batch ? (batch.newest.get(jobId) ?? null) : this.newestEvent(jobId);
     const listed = e ? this.rejectedEntries([j], new Map([[jobId, e]]), okd) : [];
-    if (listed[0]?.eventId !== eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+    if (listed[0]?.eventId !== eventId) throw new ConflictException('That job is no longer in Filtered.');
   }
 
   private okEvents(): Set<number | null> {
@@ -679,7 +679,7 @@ export class JobsService implements OnModuleInit {
         const dup = batch.newest.get(jobId)?.dupRun != null ? listedDup(this.db, jobId) : null; // the batch's one event read says which items are moves
         if (dup) {
           // A moved copy: its answer row only, never a rating signal (I11). A repeated item finds its answer and falls to requireListed's 409.
-          if (dup.eventId !== eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+          if (dup.eventId !== eventId) throw new ConflictException('That job is no longer in Filtered.');
           writeDupAnswer(this.db, jobId, dup.runId, same ?? null, new Date(this.now()));
           continue;
         }
@@ -731,7 +731,7 @@ export class JobsService implements OnModuleInit {
   dupAnswer(jobId: number, same: boolean, eventId: number): void {
     this.db.transaction(() => {
       const m = movedCopy(this.db, jobId);
-      if (!m || eventId !== m.eventId) throw new ConflictException('That job is no longer in Rejected automatically.');
+      if (!m || eventId !== m.eventId) throw new ConflictException('That job is no longer in Filtered.');
       // an archived copy: notDuplicate / applyAgain refuse it below, and the transaction takes the answer back
       writeDupAnswer(this.db, jobId, m.runId, same, new Date(this.now()));
       this.setStatus(jobId, 'initialized', 'system');

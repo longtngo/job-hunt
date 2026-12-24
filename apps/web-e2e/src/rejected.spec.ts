@@ -41,7 +41,7 @@ async function serve(page: Page, listed = ids, opts: { failOk?: boolean; extra?:
     if (path === '/api/jobs/rejected/ok') {
       const body = req.postDataJSON() as { items: { jobId: number }[] };
       oks.push(body);
-      if (opts.failOk) return route.fulfill({ status: 409, json: { message: 'That job is no longer in Rejected automatically.' } });
+      if (opts.failOk) return route.fulfill({ status: 409, json: { message: 'That job is no longer in Filtered.' } });
       cleared.push(...rejected.filter((r) => body.items.some((i) => i.jobId === r.jobId)));
       rejected = rejected.filter((r) => !body.items.some((i) => i.jobId === r.jobId));
       return route.fulfill({ json: {} });
@@ -142,7 +142,7 @@ test('a failed Keep all out keeps every row, frees the button and leaves focus o
   const all = page.getByRole('button', { name: 'Keep all 3 out' });
   await all.focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Rejected automatically.');
+  await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Filtered.');
   await expect(all).not.toHaveAttribute('aria-disabled', 'true');
   await frames(page);
   await expect(all).toBeFocused();
@@ -156,7 +156,7 @@ test('after Keep all out failed, a later refetch that takes a row away moves no 
   const all = page.getByRole('button', { name: 'Keep all 3 out' });
   await all.focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Rejected automatically.');
+  await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Filtered.');
   server.drop(101);
   server.drop(102); // one left: Keep all out goes too
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());

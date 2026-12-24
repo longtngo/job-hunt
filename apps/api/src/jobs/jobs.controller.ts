@@ -31,8 +31,6 @@ const RejectedItem = z.strictObject({ jobId: z.int().positive(), eventId: z.int(
 const RejectedItems = z.strictObject({ items: z.array(RejectedItem).min(1).max(LISTED_MAX) });
 /** OK / OK all: a moved copy's item may carry `same: true` (the user agreed it is the same job); absent means OK all's null answer. */
 const OkItems = z.strictObject({ items: z.array(RejectedItem.extend({ same: z.literal(true).optional() })).min(1).max(LISTED_MAX) });
-/** A body-less action: any body is a client mistake, refused rather than ignored. */
-const NoBody = z.strictObject({});
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 /** `housekeeping`: the app putting jobs back (Bring them back, an Undo), which is no opinion of them. */

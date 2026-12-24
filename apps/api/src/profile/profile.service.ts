@@ -17,7 +17,6 @@ import { readResume } from './extract';
 export const PROFILE_HOME = Symbol('PROFILE_HOME');
 
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
-/** What a preference not yet stored reads as, so that one field can be saved on its own. */
 /** PATCH's body, as the controller parsed it: only what changed, chips as what to add and remove. */
 export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'preferences' | 'autoDismiss' | 'dupAuto' | 'scoreWeights' | 'apply'> & {
   /** A field sent null (or blank) is unset. */
@@ -32,6 +31,7 @@ const readFields = <T extends object>(shape: Record<string, { safeParse: (v: unk
     const r = field.safeParse((stored as Record<string, unknown> | null)?.[k]);
     return [k, r.success ? r.data : (fallback as Record<string, unknown>)[k]];
   })) as T;
+/** What a preference not yet stored reads as, so that one field can be saved on its own. */
 const NO_PREFERENCES: Preferences = { minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '' };
 /** Per active (not archived, R10; not snoozed, a paused job has no label, count, Dismiss or Re-score until it wakes) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
 const SCORES = `SELECT j.id AS jobId, j.stale_ok AS staleOk, r.id AS realId, r.profile_version AS version,
