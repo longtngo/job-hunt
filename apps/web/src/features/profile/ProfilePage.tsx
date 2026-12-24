@@ -11,6 +11,7 @@ import { ApiError } from '@/api/client';
 import { useApplyEnabled, useAutoDismissNow, useJobs, useLostSave, usePatchProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
 import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
 import { plural, shortDate } from '@/lib/format';
+import { toast } from '@/lib/messages';
 import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
 import { Learning } from './Learning';
@@ -233,7 +234,9 @@ function DupRow({ saved }: { saved: DupAuto }) {
   const save = (dupAuto: Partial<DupAuto>) => {
     sent.current = { ...(put.isPending && sent.current), ...dupAuto };
     setDraft(null);
-    put.mutateAsync({ dupAuto }).catch(track('dup-auto-save', "Couldn't save your copies setting. Your change was undone.").failed);
+    const s = track('dup-auto-save', "Couldn't save your copies setting. Your change was undone.");
+    // A number saved behind a switch does not carry it, and the card then shows that save's own outcome.
+    put.mutateAsync({ dupAuto }).catch(() => (!s.newest() && 'enabled' in dupAuto ? toast.error("Couldn't save your copies switch. Your change was undone.", { id: 'dup-auto-switch' }) : s.failed()));
   };
   const commit = () => { if (draft !== null && valid(draft) && Number(draft) !== shown.min) save({ min: Number(draft) }); else if (draft !== null && !invalid) setDraft(null); };
   const failing = invalid || put.isError;
@@ -312,7 +315,8 @@ function AutoDismissCard({ saved, dup, answers }: { saved: AutoDismiss; dup: Dup
   const save = (autoDismiss: Partial<AutoDismiss>) => {
     sent.current = { ...(put.isPending && sent.current), ...autoDismiss };
     clearTimeout(timer.current); setDraft(null); sweep.reset();
-    put.mutateAsync({ autoDismiss }).catch(track('auto-dismiss-save', "Couldn't save your auto-dismiss setting. Your change was undone.").failed);
+    const s = track('auto-dismiss-save', "Couldn't save your auto-dismiss setting. Your change was undone.");
+    put.mutateAsync({ autoDismiss }).catch(() => (!s.newest() && ('enabled' in autoDismiss || 'quiet' in autoDismiss) ? toast.error("Couldn't save your auto-dismiss switch. Your change was undone.", { id: 'auto-dismiss-switch' }) : s.failed()));
   };
   // The line saves 300 ms after the last keystroke, so typing 10 never saves 1 first. A line still waiting is saved
   // with a switch change, and its timer still fires after the card unmounts.

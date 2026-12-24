@@ -1630,3 +1630,32 @@ describe('two pages open: each keeps the other\'s change', () => {
     await waitFor(() => expect(st.scoreWeights).toEqual({ ...weights, pay: 3, skills: 4, level: 0.5 }));
   });
 });
+
+describe('a refused switch with a number saved behind it', () => {
+  it.each([
+    ['filter', () => screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs' }), () => fireEvent.change(screen.getByLabelText('Dismiss below'), { target: { value: '7' } }),
+      "Couldn't save your auto-dismiss switch. Your change was undone.", 'auto-dismiss-switch'],
+    ['copies', () => screen.getByRole('switch', { name: 'Move copies automatically' }), () => { const n = screen.getByLabelText('Move copies when the AI is at least'); fireEvent.change(n, { target: { value: '70' } }); fireEvent.blur(n); },
+      "Couldn't save your copies switch. Your change was undone.", 'dup-auto-switch'],
+  ])('%s: still says the switch was undone', async (_n, sw, typeNumber, text, id) => {
+    serve({ autoDismiss: { enabled: true, below: 5, quiet: false }, dupAuto: { enabled: true, min: 85 } });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    server.use(http.patch('*/api/profile', async () => {
+      if (++n > 1) return HttpResponse.json(base);
+      await gate;
+      return HttpResponse.json({ message: 'boom' }, { status: 500 });
+    }));
+    renderWithClient(<ProfilePage />);
+    await sectionsLoaded();
+    fireEvent.click(sw());
+    await waitFor(() => expect(n).toBe(1));
+    typeNumber();
+    await settle(500); // past the line's debounce: the number is queued behind the held switch
+    release();
+    await waitFor(() => expect(n).toBe(2));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text, { id }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
