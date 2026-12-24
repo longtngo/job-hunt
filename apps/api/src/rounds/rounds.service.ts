@@ -44,7 +44,7 @@ export class RoundsService {
         })
         .returning()
         .get();
-      if (BEFORE_INTERVIEWING.includes(job.status)) this.jobsSvc.setStatus(jobId, 'interviewing', 'user');
+      if (BEFORE_INTERVIEWING.includes(job.status)) this.jobsSvc.setStatus(jobId, 'interviewing', 'user', { keepFollowUp: true });
       return toRound(row);
     });
   }

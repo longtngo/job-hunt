@@ -32,6 +32,14 @@ describe('add', () => {
     expect(events(id)).toMatchObject([{ fromStatus: s, toStatus: 'interviewing' }]);
   });
 
+  it('keeps a follow-up that is due, and its words', () => {
+    const id = jobAt('screening');
+    f.handle.db.update(jobs).set({ followUpOn: '2000-01-01', followUpReason: 'ask Sam about the panel' }).where(eq(jobs.id, id)).run();
+    svc.add(id, { kind: 'Phone', people: [] });
+    expect(status(id)).toBe('interviewing');
+    expect(f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({ followUpOn: '2000-01-01', followUpReason: 'ask Sam about the panel' });
+  });
+
   it('leaves interviewing/offered unchanged and writes no event', () => {
     for (const s of ['interviewing', 'offered'] as const) {
       const id = f.svc.create([`https://b.com/${s}`], false).created[0].id;

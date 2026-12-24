@@ -1083,7 +1083,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets or a later stage clears; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null } = {}): { eventId: number | null; followUpCleared?: true } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true } = {}): { eventId: number | null; followUpCleared?: true } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
@@ -1146,7 +1146,8 @@ export class JobsService implements OnModuleInit {
       // Applied with no follow-up gets one a week out; Done needs none.
       const followUpSet = to === 'applied' && j.followUpOn === null;
       // The person's move on from a waiting stage answers a follow-up that is due: it goes with the move.
-      cleared = by === 'user' && (j.status === 'applied' || j.status === 'screening' || j.status === 'interviewing') && to !== 'snoozed' && to !== 'done'
+      // Not a round added (`keepFollowUp`): that move says nothing and offers no Undo.
+      cleared = by === 'user' && !opts.keepFollowUp && (j.status === 'applied' || j.status === 'screening' || j.status === 'interviewing') && to !== 'snoozed' && to !== 'done'
         && STATUSES.indexOf(to) > STATUSES.indexOf(j.status) && j.followUpOn !== null && j.followUpOn <= (opts.today ?? localDay(at));
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
         : to === 'done' || cleared ? { followUpOn: null, followUpReason: null } : {};
