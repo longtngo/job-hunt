@@ -43,7 +43,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
       <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact}
         className={cn('w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none', compact ? 'text-base' : 'text-sm')}
         onChange={(e) => onFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); clear(); } }} />
-      {(compact || filter) && <Button variant="ghost" size="icon" aria-label="Clear search" title="Clear search" className={compact ? 'size-10' : 'size-8'} onClick={clear}><X /></Button>}
+      {(compact || filter) && <Button variant="ghost" size="icon" aria-label="Clear search" title="Clear search" className={compact ? 'size-11' : 'size-8'} onClick={clear}><X /></Button>}
     </div>
   );
   const profile = <ProfileMenu key="profile" name={name ?? null} current={profileOpen} onProfile={onProfile} onIntegrations={onIntegrations} />;
