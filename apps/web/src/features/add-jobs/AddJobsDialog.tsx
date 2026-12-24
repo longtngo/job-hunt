@@ -242,7 +242,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
           </TabsContent>
         </Tabs>
         {/* The app's message bar is behind this box: its Undo (of a Clear) has to be pressed from here. */}
-        <MessageBar />
+        <div className="sticky bottom-0 empty:hidden"><MessageBar /></div>
       </DialogContent>
     </Dialog>
   );

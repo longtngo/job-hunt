@@ -410,3 +410,16 @@ for (const [width, height] of [[390, 844], [844, 390], [900, 700], [1440, 900]] 
     }
   });
 }
+
+// The full-screen box of a phone is longer than the screen: its bar stays at the bottom of it, not under the last button.
+test('on a phone, Add jobs shows its message without a scroll', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Add jobs?$/ }).first().tap();
+  await page.getByRole('tab', { name: 'Type it in' }).tap();
+  await page.getByRole('textbox', { name: 'Company', exact: true }).fill('Draft Co');
+  await page.getByRole('button', { name: 'Clear', exact: true }).tap();
+  await expect(page.getByRole('dialog').getByRole('button', { name: /^Undo/ })).toBeInViewport({ ratio: 1 });
+  await context.close();
+});
