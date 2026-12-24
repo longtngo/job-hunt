@@ -56,6 +56,7 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
         // The live login ends only through Cancel or the X: Escape goes to the LinkedIn page, and a click outside does nothing.
         // The first service that can be chosen takes focus, not an added one.
         onOpenAutoFocus={(e) => { const b = (e.currentTarget as HTMLElement).querySelector<HTMLElement>('[data-service]:not([aria-disabled])'); if (b) { e.preventDefault(); b.focus(); } }}
+        data-keeps-open={step === 2 || undefined}
         onEscapeKeyDown={(e) => { if (step === 2) e.preventDefault(); }}
         onInteractOutside={(e) => { if (step === 2) e.preventDefault(); }}
         // What opened it may be gone (the empty page's Add account): then the page's title.

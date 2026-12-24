@@ -382,13 +382,16 @@ export function App() {
       // Back with the Add jobs box open closes it: it has an entry of its own.
       if (adding && !entry()?.add) { pos.current = n; return setAdding(false); }
       const open = compact && document.querySelector('[role="menu"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-state="open"]');
-      // Forward goes where it says, and takes nothing open with it. Back closes what is open and stays.
-      if (open && forward) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', ESCAPE));
-      const over = open && !forward;
-      if (over) {
+      // Forward goes where it says, and takes nothing open with it. Back closes what is open and stays. A box that only its own
+      // buttons end (`data-keeps-open`, a login in progress) refuses the Escape, and then neither leaves the page.
+      const escape = () => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', ESCAPE));
+      const keeps = !!open && !!document.querySelector('[role="dialog"][data-state="open"][data-keeps-open]');
+      if (open && forward && !keeps) escape();
+      if (open && (!forward || keeps)) {
         restoring.current = true;
-        window.history.forward();
-        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', ESCAPE));
+        if (forward) window.history.go(pos.current - n);
+        else window.history.forward();
+        escape();
         return;
       }
       // Unsaved text in Settings: the address goes back to it, and Back (or Forward) happens once the person has answered. A step that
