@@ -228,7 +228,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     // A job that only changed columns on the Board stays open, whatever the setting says.
     const { go, reopen } = stays?.(to) ? { go: () => undefined, reopen: undefined } : after();
     void setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...(finish && ENDING[finish]) }).then(
-      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => onNote(noteRequest(d, eventId, finish)) }); go(); },
+      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => onNote(noteRequest(d, eventId, finish)) }, r.followUpCleared); go(); },
       (e: Error) => moveFailedToast(d, e, () => move(to, finish)),
     );
   };

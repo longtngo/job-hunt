@@ -9,15 +9,16 @@ export const targetLabel = (s: string) => (s === 'ingested' ? 'To decide' : stat
 
 /** The message after a move from the status menu or Resume. `j` is the job as it was before the move. A resume to where it was reads "back to";
  * a finished job sent to To decide says its outcome was cleared. `eventId` null: the move wrote nothing, so there is nothing to Undo.
+ * `followUpCleared`: the move answered a follow-up that was due, which the server then cleared.
  * `finish`: the user ended the job, said by how; `note` opens the box for a reason or a note, offered beside the Undo. */
-export function moveToast(j: JobSummary, to: Status, eventId: number | null, undo: (eventId: number) => Promise<unknown>, finish?: { ended: Ended; note: (eventId: number) => void }) {
+export function moveToast(j: JobSummary, to: Status, eventId: number | null, undo: (eventId: number) => Promise<unknown>, finish?: { ended: Ended; note: (eventId: number) => void }, followUpCleared?: boolean) {
   const name = jobInSentence(j);
   const text =
     finish ? (finish.ended === 'passed' ? `Passed on ${name}.` : `Finished ${name}: ${finish.ended === 'withdrew' ? 'I withdrew' : endedWord(finish.ended).toLowerCase()}.`)
     : j.status === 'done' && to === 'ingested' ? `Moved ${name} to ${targetLabel(to)}. The outcome${j.outcome ? ` (${j.outcome})` : ''} was cleared.`
     : j.status === 'snoozed' && to === (j.snoozedFrom ?? 'ingested') ? `Moved ${name} back to ${targetLabel(to)}.`
     : `Moved ${name} to ${targetLabel(to)}.`;
-  toast(text, typeof eventId === 'number' ? {
+  toast(followUpCleared ? `${text} Follow-up cleared.` : text, typeof eventId === 'number' ? {
     undo: { said: backIn(j), failed: `Couldn't undo the move of ${name}.`, run: () => undo(eventId) },
     ...(finish && { action: { label: noteLabel(finish.ended, false), onClick: () => finish.note(eventId) } }),
   } : {});

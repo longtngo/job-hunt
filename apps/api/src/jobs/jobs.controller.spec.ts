@@ -83,6 +83,10 @@ describe('routes', () => {
     const moved = await call('PATCH', `/jobs/${id}/status`, { status: 'applied' });
     expect(moved.status).toBe(200);
     expect(moved.body).toMatchObject({ status: 'applied', eventId: f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id });
+    // A due follow-up cleared by the move is said in the answer (the web's message).
+    await call('PATCH', `/jobs/${id}`, { followUpOn: '2000-01-01' });
+    expect((await call('PATCH', `/jobs/${id}/status`, { status: 'screening' })).body).toMatchObject({ followUpCleared: true, followUpOn: null });
+    await call('PATCH', `/jobs/${id}/status`, { status: 'applied', today: '2026-11-22' });
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied' })).body).toMatchObject({ eventId: null });
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'ingested' })).status).toBe(400);
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'initialized' })).status).toBe(400);

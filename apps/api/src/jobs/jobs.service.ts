@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
-import {
+import { STATUSES,
   addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile,
   type Client, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
   type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
@@ -825,7 +825,7 @@ export class JobsService implements OnModuleInit {
       const last = tx.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
       if (!last || last.id !== eventId || !last.fromStatus || j.archivedAt) throw nothing();
       // Positive parse: an unreadable record (or none: a system move, a move back) refuses rather than restoring garbage.
-      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil' | 'snoozeForever' | 'flagged', unknown>> | null;
+      let u: Partial<Record<'outcome' | 'followUpOn' | 'followUpReason' | 'statusChangedAt' | 'snoozeUntil' | 'snoozeForever' | 'flagged' | 'cleared', unknown>> | null;
       try { u = JSON.parse(last.undoJson ?? 'null'); } catch { throw nothing(); }
       const str = (v: unknown) => v === null || typeof v === 'string';
       if (!u || !str(u.outcome) || !str(u.followUpOn) || !str(u.followUpReason) || !Number.isFinite(u.statusChangedAt)) throw nothing();
@@ -845,7 +845,8 @@ export class JobsService implements OnModuleInit {
         tx.delete(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.same, true), eq(duplicateAnswers.at, last.at))).run();
       }
       tx.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
-      const followUp = last.followUpSet || last.toStatus === 'done' ? { followUpOn: u.followUpOn as string | null, followUpReason: u.followUpReason as string | null } : {};
+      // One the move cleared comes back only while the job still has none: a date set since stays.
+      const followUp = last.followUpSet || last.toStatus === 'done' || (u.cleared === true && j.followUpOn === null) ? { followUpOn: u.followUpOn as string | null, followUpReason: u.followUpReason as string | null } : {};
       tx.update(jobs).set({ status: last.fromStatus as Status, outcome: u.outcome as Outcome | null, statusChangedAt: new Date(u.statusChangedAt as number),
         snoozeUntil: last.fromStatus === 'snoozed' && u.snoozeUntil != null ? new Date(u.snoozeUntil as number) : null,
         snoozeForever: last.fromStatus === 'snoozed' && u.snoozeForever === true, ...followUp }).where(eq(jobs.id, jobId)).run();
@@ -1081,8 +1082,8 @@ export class JobsService implements OnModuleInit {
     return `${p ? `${cardCompany(rs, j.byHand)} - ${p.positionTitle}` : j.url} (${status})`;
   }
 
-  /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null } = {}): { eventId: number | null } {
+  /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets or a later stage clears; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null } = {}): { eventId: number | null; followUpCleared?: true } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
@@ -1090,6 +1091,7 @@ export class JobsService implements OnModuleInit {
     // True when the move wrote or dropped a signal: the lessons hook fires only then.
     let left = false;
     let eventId: number | null = null; // null when nothing was written
+    let cleared = false;
     const signalled = this.db.transaction((tx): boolean => {
       const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
@@ -1143,15 +1145,18 @@ export class JobsService implements OnModuleInit {
       const at = new Date(this.now());
       // Applied with no follow-up gets one a week out; Done needs none.
       const followUpSet = to === 'applied' && j.followUpOn === null;
+      // The person's move on from a waiting stage answers a follow-up that is due: it goes with the move.
+      cleared = by === 'user' && (j.status === 'applied' || j.status === 'screening' || j.status === 'interviewing') && to !== 'snoozed' && to !== 'done'
+        && STATUSES.indexOf(to) > STATUSES.indexOf(j.status) && j.followUpOn !== null && j.followUpOn <= (opts.today ?? localDay(at));
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
-        : to === 'done' ? { followUpOn: null, followUpReason: null } : {};
+        : to === 'done' || cleared ? { followUpOn: null, followUpReason: null } : {};
       tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, snoozeForever: forever, ...followUp }).where(eq(jobs.id, jobId)).run();
       left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note?.trim() || null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
-          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined }) : null,
+          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined, cleared: cleared || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
         })
         .returning({ id: statusEvents.id }).get();
@@ -1170,7 +1175,7 @@ export class JobsService implements OnModuleInit {
     });
     if (signalled) this.lessonsChanged();
     if (left) this.leftInbox(jobId);
-    return { eventId };
+    return cleared ? { eventId, followUpCleared: true } : { eventId };
   }
 
   /** Another outcome, or another ending, for a job already Done; true when what the learner counts changed. `ending` undefined keeps the

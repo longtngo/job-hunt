@@ -139,6 +139,12 @@ describe('Board', () => {
         expect(within(col('Applied')).getByText('Co1')).toBeTruthy();
       });
       const answer = (status: number, body: object) => server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => { patches.push({ id: String(params.id), body: (await request.json()) as Record<string, unknown> }); return HttpResponse.json(body, { status }); }));
+      it('a drop that cleared a due follow-up says so', async () => {
+        answer(200, { eventId: 7, followUpCleared: true });
+        await view([job(1, { status: 'applied' })]);
+        await drop(1, 'screening');
+        await waitFor(() => expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe('Moved Co1 to Screening. Follow-up cleared.'));
+      });
       it('a snooze toasts "Snoozed <company> until <time>." with Undo, and Undo sends the move\'s event; a a plain move toasts with Undo too', async () => {
         answer(200, { eventId: 7 });
         const undone: unknown[] = [];
@@ -1083,7 +1089,7 @@ describe('Board', () => {
     await view([job(1, { status: 'negotiation' })]);
     await drop(1, 'screening');
     await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
-    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'negotiation' } }]));
+    await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'screening', from: 'negotiation', today: expect.any(String) } }]));
   });
 
   it('drops on the same column or nowhere send nothing', async () => {

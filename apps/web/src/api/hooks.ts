@@ -121,7 +121,8 @@ export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[]
 }
 
 /** What a status PATCH answers: the job as the detail panel shows it, and the event the move wrote (null when nothing changed, so nothing to Undo). */
-type MoveResult = JobDetail & { eventId: number | null };
+type MoveResult = JobDetail & { eventId: number | null; followUpCleared?: true };
+const DATED: ReadonlySet<Status> = new Set<Status>(['applied', 'screening', 'interviewing', 'offered', 'negotiation']);
 /**
  * `from`: the status the user saw when they chose the move; the server refuses (409) when the job is no longer there.
  * `snoozeUntil`: ISO with offset (`date.toISOString()`), sent for a move into Snoozed (and Change…, Snoozed to Snoozed); the server refuses it with any other target.
@@ -152,10 +153,10 @@ export function useSetStatus(meta?: { silent: true }) {
   return useMutation({
     mutationKey: MOVES,
     meta, // silent: the caller shows the error inline; otherwise the toast comes from the app's MutationCache
-    // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
+    // A move to Applied sets a follow-up a week from the user's own calendar day, and a later stage clears a due one: both carry the browser's today.
     mutationFn: ({ id, ...b }: SetStatus) => {
       const moving = chains.get(qc) ?? chains.set(qc, new Map()).get(qc)!;
-      const send = () => api<MoveResult>('PATCH', `jobs/${id}/status`, b.status === 'applied' ? { ...b, today: localDay() } : b);
+      const send = () => api<MoveResult>('PATCH', `jobs/${id}/status`, DATED.has(b.status) ? { ...b, today: localDay() } : b);
       const run = (moving.get(id) ?? Promise.resolve()).then(send, send);
       moving.set(id, run);
       const done = () => { if (moving.get(id) === run) moving.delete(id); };

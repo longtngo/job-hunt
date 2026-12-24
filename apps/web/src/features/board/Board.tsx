@@ -184,7 +184,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
         moveToast(j, to, r.eventId, undo, ended && {
           ended,
           note: (eventId) => setNoting({ id: j.id, eventId, old: '', ended, name: jobInSentence(j) }),
-        });
+        }, r.followUpCleared);
       },
       (e: Error) => moveFailedToast(j, e, retry, isSnooze ? 'snooze' : 'move'),
     );

@@ -433,7 +433,15 @@ describe('DetailSheet', () => {
     await open(detail(1, { status: 'applied' }));
     await stageMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Screening' }));
-    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'screening', from: 'applied' } }]));
+    await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'screening', from: 'applied', today: expect.any(String) } }]));
+  });
+
+  it('a move that cleared a due follow-up says so', async () => {
+    server.use(http.patch('*/api/jobs/:id/status', () => HttpResponse.json({ ...detail(1, { status: 'screening' }), eventId: 5, followUpCleared: true })));
+    await open(detail(1, { status: 'applied', followUpOn: '2099-01-01' }));
+    await stageMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Screening' }));
+    await waitFor(() => expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe('Moved Co1 to Screening. Follow-up cleared.'));
   });
 
   describe('status menu moves', () => {
@@ -514,7 +522,7 @@ describe('DetailSheet', () => {
       await settle(360); // a press sooner is a double press
       await stageMenu();
       fireEvent.click(screen.getByRole('menuitem', { name: 'Offered' }));
-      await waitFor(() => expect(calls.map((c) => c.body)).toEqual([{ status: 'screening', from: 'applied' }, { status: 'offered', from: 'screening' }]));
+      await waitFor(() => expect(calls.map((c) => c.body)).toEqual([{ status: 'screening', from: 'applied', today: expect.any(String) }, { status: 'offered', from: 'screening', today: expect.any(String) }]));
     });
 
     it('the status menu sends the status the user saw; a 409 toasts the reason with no Try again', async () => {
@@ -963,7 +971,7 @@ describe('DetailSheet', () => {
         move(12);
         await open(snoozed());
         fireEvent.click(screen.getByRole('button', { name: 'Move back to Screening' }));
-        await waitFor(() => expect(patches()).toEqual([{ status: 'screening', from: 'snoozed' }]));
+        await waitFor(() => expect(patches()).toEqual([{ status: 'screening', from: 'snoozed', today: expect.any(String) }]));
         await waitFor(() => expect([toasts()[0][0], !!toasts()[0][1].undo]).toEqual(['Moved Co1 back to Screening.', true]));
       });
 

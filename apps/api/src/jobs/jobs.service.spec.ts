@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch } from '@jh/shared';
+import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch, type Status } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
@@ -960,6 +960,66 @@ describe('follow-up', () => {
     const other = inbox('https://b.com/j/1');
     f.svc.setStatus(other, 'screening', 'user', { today: '2026-11-22' });
     expect(fu(other)).toEqual({ on: null, reason: null });
+  });
+
+  /** A job at `from` with a follow-up of its own on `on`. */
+  const waiting = (from: Status, on: string | null, url?: string) => {
+    const id = inbox(url);
+    f.svc.setStatus(id, from, 'user', { today: '2026-11-01' });
+    f.svc.patch(id, on ? { followUpOn: on, followUpReason: 'Ask Priya' } : { followUpOn: null });
+    return id;
+  };
+
+  it.each([
+    ['applied', 'screening'], ['applied', 'interviewing'], ['applied', 'offered'], ['applied', 'negotiation'],
+    ['screening', 'interviewing'], ['screening', 'offered'], ['interviewing', 'offered'], ['interviewing', 'negotiation'],
+  ] as const)('the person\'s move %s -> %s clears a follow-up that is due, today or before, and Undo puts it back', (from, to) => {
+    for (const [i, on] of ['2026-11-22', '2026-11-02'].entries()) {
+      const id = waiting(from, on, `https://${i}.example.com/j/1`);
+      const r = f.svc.setStatus(id, to, 'user', { today: '2026-11-22' });
+      expect([r.followUpCleared, fu(id)]).toEqual([true, { on: null, reason: null }]);
+      f.svc.undoMove(id, r.eventId!);
+      expect([status(id).status, fu(id)]).toEqual([from, { on, reason: 'Ask Priya' }]);
+    }
+  });
+
+  it('a follow-up in the future stays, and a job with none is told nothing', () => {
+    const later = waiting('applied', '2026-11-23', 'https://a.com/j/1');
+    const none = waiting('applied', null, 'https://b.com/j/1');
+    expect(f.svc.setStatus(later, 'screening', 'user', { today: '2026-11-22' }).followUpCleared).toBeUndefined();
+    expect(f.svc.setStatus(none, 'screening', 'user', { today: '2026-11-22' }).followUpCleared).toBeUndefined();
+    expect([fu(later), fu(none)]).toEqual([{ on: '2026-11-23', reason: 'Ask Priya' }, { on: null, reason: null }]);
+  });
+
+  it('a move back, a move from the Inbox or from Offered, and the app\'s own move leave a due follow-up', () => {
+    const cases = [['screening', 'applied', 'user'], ['offered', 'negotiation', 'user'], ['applied', 'screening', 'system']] as const;
+    const ids = cases.map(([from, to, by], i) => {
+      const id = waiting(from, '2026-11-02', `https://${i}.example.com/j/1`);
+      f.svc.setStatus(id, to, by, { today: '2026-11-22' });
+      return id;
+    });
+    const fresh = inbox('https://z.com/j/1');
+    f.svc.patch(fresh, { followUpOn: '2026-11-02', followUpReason: 'Ask Priya' });
+    f.svc.setStatus(fresh, 'screening', 'user', { today: '2026-11-22' });
+    expect([...ids, fresh].map((id) => fu(id).on)).toEqual(['2026-11-02', '2026-11-02', '2026-11-02', '2026-11-02']);
+  });
+
+  it('Undo keeps a follow-up the person set since the move cleared one', () => {
+    const id = waiting('applied', '2026-11-02');
+    const r = f.svc.setStatus(id, 'screening', 'user', { today: '2026-11-22' });
+    f.svc.patch(id, { followUpOn: '2026-12-10', followUpReason: 'Call' });
+    f.svc.undoMove(id, r.eventId!);
+    expect([status(id).status, fu(id)]).toEqual(['applied', { on: '2026-12-10', reason: 'Call' }]);
+  });
+
+  it('with no client date (an old page) due is judged by the server\'s local day', () => {
+    // The fixture clock: 2023-11-14T22:13:20Z, the 15th in Tokyo.
+    const today = waiting('applied', '2023-11-15', 'https://a.com/j/1');
+    const after = waiting('applied', '2023-11-16', 'https://b.com/j/1');
+    process.env.TZ = 'Asia/Tokyo';
+    f.svc.setStatus(today, 'screening', 'user');
+    f.svc.setStatus(after, 'screening', 'user');
+    expect([fu(today).on, fu(after).on]).toEqual([null, '2023-11-16']);
   });
 
   it('a move to Done clears the date and reason, by the user and by auto-dismiss', () => {

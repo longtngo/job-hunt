@@ -11,7 +11,7 @@ const CreateBody = z.object({ urls: z.array(z.string()).max(JOBS_BATCH_MAX, `at 
 const PatchBody = z.object({
   notes: z.string().optional(), archived: z.boolean().optional(), followUpOn: IsoDate.nullable().optional(), followUpReason: z.string().max(120).optional(),
 });
-// `today`: the browser's calendar day, for the follow-up a move to Applied sets.
+// `today`: the browser's calendar day, for the follow-up a move sets or clears.
 const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional(), from: Status.optional(), snoozeUntil: z.string().optional(), snoozeForever: z.literal(true).optional(), ending: Ending.nullable().optional() });
 const NoteBody = z.strictObject({ eventId: z.int().positive(), note: z.string() });
 // `intent` and `client` (the employer the user typed) are research only, and one at a time. `client` has each run of whitespace
@@ -108,8 +108,8 @@ export class JobsController {
 
   @Patch(':id/status') status(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(StatusBody, body);
-    const { eventId } = this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today, from: b.from, snoozeUntil: b.snoozeUntil, snoozeForever: b.snoozeForever, ending: b.ending });
-    return { ...this.jobs.detail(id), eventId };
+    const moved = this.jobs.setStatus(id, b.status, 'user', { outcome: b.outcome, note: b.note, today: b.today, from: b.from, snoozeUntil: b.snoozeUntil, snoozeForever: b.snoozeForever, ending: b.ending });
+    return { ...this.jobs.detail(id), ...moved };
   }
 
   @Patch(':id/status/note') note(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

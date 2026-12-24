@@ -144,7 +144,7 @@ describe('hooks', () => {
     expect(act_).toBe(1); // a note writes no activity event
   });
 
-  it('a move to Applied sends the browser\'s calendar day as today; other moves send none', async () => {
+  it('a move to Applied or a later stage sends the browser\'s calendar day as today; other moves send none', async () => {
     const bodies: unknown[] = [];
     server.use(http.patch('*/api/jobs/1/status', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json({}); }));
     const { result } = renderHook(() => useSetStatus(), { wrapper: wrap(new QueryClient()) });
@@ -156,13 +156,14 @@ describe('hooks', () => {
       await act(() => result.current.mutateAsync({ id: 1, status: 'applied' }));
       process.env.TZ = 'Asia/Tokyo';
       await act(() => result.current.mutateAsync({ id: 1, status: 'applied' }));
-      await act(() => result.current.mutateAsync({ id: 1, status: 'screening' }));
+      for (const status of ['screening', 'interviewing', 'offered', 'negotiation', 'ingested'] as const) await act(() => result.current.mutateAsync({ id: 1, status }));
     } finally {
       vi.useRealTimers();
       if (TZ === undefined) delete process.env.TZ;
       else process.env.TZ = TZ;
     }
-    expect(bodies).toEqual([{ status: 'applied', today: '2026-11-21' }, { status: 'applied', today: '2026-11-22' }, { status: 'screening' }]);
+    const tokyo = (status: string) => ({ status, today: '2026-11-22' });
+    expect(bodies).toEqual([{ status: 'applied', today: '2026-11-21' }, ...['applied', 'screening', 'interviewing', 'offered', 'negotiation'].map(tokyo), { status: 'ingested' }]);
   });
 
   it('every mutation also refreshes the Activity report (a delete, status move, manual add)', async () => {
