@@ -83,7 +83,7 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
   const t = e.target instanceof Element ? e.target : null;
   const k = e.key.toLowerCase();
   // A text box and a picked-up card keep their keys.
-  if (textBox(t) || t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
+  if (textBox(t) || document.querySelector('[data-held]')) return;
   // With a chat on screen every character is its question's. Else what follows typing does nothing until a pause: a box that Enter closed, a
   // chat that went, leave the person in mid-sentence.
   const chat = all('[data-chat]').find(seen);
@@ -146,13 +146,22 @@ export function Shortcuts() {
       const t = e.target as Element;
       if (textBox(t)) setTimeout(() => { if (!away && (!t.isConnected || t.checkVisibility?.() === false || t.matches(':disabled'))) typed = Date.now(); });
     };
-    // Last, on the window: whatever has its own Escape has taken it by now. Else it closes the chat, from wherever focus is.
-    const close = (e: KeyboardEvent) => {
+    // Whose an Escape is, is asked before anything has acted on it; it closes the chat if nothing took it, last, on the window.
+    let chatClose: HTMLElement | undefined;
+    const whose = (e: KeyboardEvent) => {
       const t = e.target as Element;
-      if (e.key === 'Escape' && !e.defaultPrevented && !covered() && !typing(t) && !t.closest?.('[data-own-escape], [aria-pressed="true"][aria-roledescription="draggable"]')) all('[data-chat] [data-leave-chat]').find(seen)?.click();
+      if (e.key === 'Escape') chatClose = covered() || typing(t) || t.closest?.('[data-own-escape]') || document.querySelector('[data-held]') ? undefined : all('[data-chat] [data-leave-chat]').find(seen);
+    };
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) chatClose?.click(); };
+    // A select's button picks by the letters typed on it. With a chat on screen they are the chat's, before the select hears them.
+    const trigger = (e: KeyboardEvent) => {
+      const t = e.target as Element;
+      if (e.key.length !== 1 || e.key === ' ' || !t.matches?.('button[role="combobox"]') || document.querySelector(OPEN) || !(all('[data-chat]').find(seen) || Date.now() - typed < 1500)) return;
+      e.stopPropagation();
+      handle(e, qc);
     };
     window.addEventListener('keydown', close);
-    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', key, false]] as const;
+    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', whose, true], ['keydown', trigger, true], ['keydown', key, false]] as const;
     for (const h of heard) document.addEventListener(...(h as [string, EventListener, boolean]));
     return () => {
       openList = () => undefined;

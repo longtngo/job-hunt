@@ -19,6 +19,9 @@ function DraggableCard({ job, ...p }: CardProps & { job: JobSummary }) {
     <li
       ref={setNodeRef}
       {...guarded}
+      // In the air, Escape is the drag's: neither the job nor the chat closes under it.
+      data-held={isDragging || undefined}
+      data-own-escape={isDragging || undefined}
       // The moving copy is the Board's drag overlay (above every column); the card left behind is dimmed.
       className={cn('min-w-0 touch-manipulation pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', isDragging && 'opacity-40')}
     >

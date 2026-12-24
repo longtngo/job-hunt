@@ -151,7 +151,8 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const [putBack, setPutBack] = useState(false);
   const over = text.trim().length - CHAT_TEXT_MAX;
   const [clearing, setClearing] = useState(false);
-  const cleared = useRef(false); // confirmed, the server not yet heard from
+  const [sent, setSent] = useState(false); // Clear confirmed, the server not yet heard from
+  const keep = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const msgs = useRef<HTMLDivElement>(null);
   const live = useChats((all) => all[jobId]?.live ?? null);
@@ -173,6 +174,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const essays = useApplyRun(asking).data?.questions.filter((q) => q.kind === 'essay') ?? [];
   const stop = useStopChat(jobId);
   const clear = useClearChat(jobId);
+  useEffect(() => { if (clear.error) keep.current?.focus(); }, [clear.error]);
   const messages = chat.data?.messages;
   const busy = chat.data?.busy ?? false;
   const last = messages?.at(-1);
@@ -365,17 +367,17 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
       </>}
       {gone && bar && <MessageBar />}
       <Dialog open={clearing} onOpenChange={(o) => { if (!o && !clear.isPending) { setClearing(false); clear.reset(); } }}>
-        <DialogContent showCloseButton={false} onCloseAutoFocus={(e) => { e.preventDefault(); input.current?.focus(); }}
-          // Confirmed: what is typed now is the next question, though the box holds focus until the server has answered.
-          onKeyDown={(e) => { if (cleared.current && e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); setText(`${drafts.get(key) ?? ''}${e.key}`); } }}>
+        <DialogContent showCloseButton={false} onCloseAutoFocus={(e) => { e.preventDefault(); input.current?.focus(); }}>
           <DialogHeader>
             <DialogTitle>Clear this chat?</DialogTitle>
             <DialogDescription>{rows.length === 1 ? 'The one message' : `All ${rows.length} messages`} about {about} {rows.length === 1 ? 'is' : 'are'} deleted. This cannot be undone.</DialogDescription>
           </DialogHeader>
+          {/* Confirmed: what is typed now is the next question. The dialog holds focus, so it has its own box for it. */}
+          {sent && <textarea autoFocus aria-label="Your next question" className="sr-only" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />}
           {clear.error && <p role="alert" className="text-sm text-lo">{clear.error.message}</p>}
           <DialogFooter>
-            <Button variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>
-            <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { cleared.current = true; void clear.mutateAsync().then(() => setClearing(false), () => undefined).finally(() => { cleared.current = false; }); }}>Clear chat</Button>
+            <Button ref={keep} variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>
+            <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setSent(true); void clear.mutateAsync().then(() => setClearing(false), () => undefined).finally(() => setSent(false)); }}>Clear chat</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

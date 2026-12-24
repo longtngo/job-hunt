@@ -260,6 +260,96 @@ test('J works 1.5 s after a search left by Enter, and P at once after a press', 
   await expect.poll(async () => (await read(request, id)).status, WAIT).toBe('done');
 });
 
+test('one Escape does one thing with a chat open: a score edit, a search result, a picked-up card', async ({ page, request }) => {
+  const id = await seed(request, 'Linden Escape', 'applied');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  await jobBox(page).getByRole('button', { name: 'Edit scores' }).click();
+  await jobBox(page).getByRole('button', { name: 'Cancel' }).focus();
+  await page.keyboard.press('Escape');
+  await expect(jobBox(page).getByRole('button', { name: 'Edit scores' })).toBeVisible();
+  await expect(chat(page)).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Find a job' });
+  await search.fill('Linden');
+  await page.locator('[data-search-results]').getByRole('button').or(page.locator('[data-search-results] article')).first().focus();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-search-results]')).toHaveCount(0);
+  await expect(chat(page)).toBeVisible();
+  await page.goto(`/?tab=board&job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  const card = row(page, id);
+  await card.focus();
+  await page.keyboard.press('Space');
+  await expect(page.locator('[id^="DndLiveRegion"]')).toContainText('Linden Escape');
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[id^="DndLiveRegion"]')).toContainText('did not move');
+  await expect(chat(page)).toBeVisible();
+  await expect(box(page)).toHaveValue('');
+  // With the card down again, Escape is the chat's.
+  await page.keyboard.press('Escape');
+  await expect(chat(page)).toHaveCount(0);
+});
+
+test('a letter typed for the chat leaves a round\'s outcome alone', async ({ page, request }) => {
+  const id = await seed(request, 'Maple Round', 'applied');
+  const made = await request.post(`/api/jobs/${id}/rounds`, { headers: H, data: { kind: 'Phone', people: [] } });
+  const round = ((await made.json()) as { id: number }).id;
+  expect((await request.patch(`/api/rounds/${round}`, { headers: H, data: { outcome: 'Failed' } })).ok()).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  await jobBox(page).getByRole('tab', { name: /^Progress/ }).click();
+  const outcome = jobBox(page).getByRole('combobox', { name: 'Outcome of round 1' });
+  await outcome.focus();
+  const writes: string[] = [];
+  page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+  await page.keyboard.type('pay', { delay: 100 });
+  await expect(box(page)).toHaveValue('pay');
+  await page.waitForTimeout(500);
+  expect(writes).toEqual([]);
+  await expect(outcome).toHaveText('Failed');
+  // Space is the control's own key still.
+  await outcome.focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('listbox')).toBeVisible();
+});
+
+test('during a slow Clear, Backspace and paste work; after a failed one focus is on "Keep it"', async ({ page, request }) => {
+  const id = await seed(request, 'Olive Clear');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await box(page).fill('pay');
+  await expect(chat(page).getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
+  await box(page).press('Enter');
+  await expect(chat(page).getByRole('button', { name: 'Copy message' }).nth(1)).toBeVisible(WAIT);
+  let refuse = true;
+  await page.route(`**/api/jobs/${id}/chat`, async (r) => {
+    if (r.request().method() !== 'DELETE') return r.continue();
+    await new Promise((ok) => setTimeout(ok, 1500));
+    return refuse ? r.fulfill({ status: 409, json: { message: 'A reply is still coming.' } }) : r.continue();
+  });
+  const confirm = async () => {
+    await chat(page).getByRole('button', { name: 'Chat options' }).click();
+    await page.getByRole('menuitem', { name: /^Clear this chat/ }).click();
+    await page.getByRole('button', { name: 'Clear chat' }).click();
+  };
+  await confirm();
+  await expect(page.getByRole('button', { name: 'Keep it' })).toBeFocused(WAIT);
+  await page.getByRole('button', { name: 'Keep it' }).click();
+  refuse = false;
+  await page.evaluate(() => navigator.clipboard.writeText(' senior'));
+  await confirm();
+  await page.keyboard.type('payx', { delay: 50 });
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Control+v');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0, WAIT);
+  await expect(box(page)).toHaveValue('pay senior');
+});
+
 // Any delay before and after Enter: with the next word at once the rest is swallowed; a refetch that moves the box away counts as it going.
 test('a score note left by Enter after any delay, then typed on at any speed, decides nothing', async ({ page, request }) => {
   test.setTimeout(120_000);

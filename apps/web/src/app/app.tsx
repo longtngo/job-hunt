@@ -583,7 +583,7 @@ export function App() {
     <>
       {/* The results stand in for the page, which stays mounted but hidden: clearing returns to it as it was left (a half-filled form included). */}
       {q && (
-        <div data-search-results className="min-h-0 flex-1 overflow-auto" onKeyDown={(e) => { if (e.key === 'Escape') clearFromResults(); }}>
+        <div data-search-results className="min-h-0 flex-1 overflow-auto" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); clearFromResults(); } }}>
           <SearchResults jobs={hits} query={q} ctx={placeCtx} onOpen={openJob} onClear={clearFromResults} />
         </div>
       )}
