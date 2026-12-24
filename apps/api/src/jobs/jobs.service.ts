@@ -40,8 +40,10 @@ const endedOf = (outcome: Outcome | null, e: StatusEventRow | null): Pick<JobSum
 /** A moved copy per job id, with its match run's output and whether its run has an answer row. */
 type Moves = Map<number, Move & { answered: boolean; match: MatchOutput | null }>;
 
-/** How long after "I applied" its Undo is still taken. */
-const UNDO_WINDOW = 60_000;
+/** How long after a move or an answer its Undo is still taken. */
+const UNDO_WINDOW = 10 * 60_000;
+/** The same for the agent's confirmed send (the Submitted card's Undo), and for a move-back Undo from a page too old to name its event. */
+const SHORT_UNDO = 60_000;
 /** The 400 for any hand move of a copy the AI moved to Done back to To decide. */
 const MOVED_COPY_REFUSAL = 'A moved copy is answered with OK or Not the same job, not moved back.';
 const SNOOZE_MAX = 366 * 86_400_000;
@@ -702,6 +704,7 @@ export class JobsService implements OnModuleInit {
         const ok = this.db.select().from(ratingEvents)
           .where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'ok'), eq(ratingEvents.statusEventId, eventId))).get();
         if (!ok || this.now() - ok.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+        if (this.newestEvent(jobId)?.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused);
         this.db.delete(ratingEvents).where(eq(ratingEvents.id, ok.id)).run();
       }
       return { restored: unique.length };
@@ -755,7 +758,7 @@ export class JobsService implements OnModuleInit {
 
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
    * else 409 and nothing is saved. The writer of a done -> ingested event besides a user's own move (setStatus; isMovedBack reads both). No outcome (R7). */
-  moveBack(jobId: number, eventId: number, scores?: YourScoresPatch): void {
+  moveBack(jobId: number, eventId: number, scores?: YourScoresPatch): number {
     this.job(jobId);
     const sent = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
     if (sent && sent.dupRun !== null) throw new BadRequestException(MOVED_COPY_REFUSAL);
@@ -764,7 +767,7 @@ export class JobsService implements OnModuleInit {
     // and feeds both the weights and the line check below, so threading adds no second profile select.
     const p = this.profileRow();
     const weights = this.weights(p);
-    this.db.transaction(() => {
+    const moved = this.db.transaction(() => {
       this.requireListed(jobId, eventId);
       if (scores) {
         const { score } = this.writeScores(jobId, scores, weights);
@@ -776,23 +779,28 @@ export class JobsService implements OnModuleInit {
       const ev = this.db.insert(statusEvents).values({ jobId, fromStatus: 'done', toStatus: 'ingested', at, followUpSet: false })
         .returning({ id: statusEvents.id }).get();
       this.signal(jobId, 'moved_back', ev.id, 'user', weights);
+      return ev.id;
     });
     this.lessonsChanged();
+    return moved;
   }
 
-  /** A true undo of a move back, as I applied's: drops its event and signal and puts back Done as the dismissal left it, with no
-   * follow-up (a Done job has none). Ratings the save wrote stay (R8). */
-  undoMoveBack(jobId: number): void {
+  /** A true undo of a move back, as I applied's: drops its event and signal and puts back Done as the dismissal left it. A follow-up set
+   * meanwhile stays, and ratings the save wrote stay (R8). `eventId` is the move back's; without it the window is the short one. */
+  undoMoveBack(jobId: number, eventId?: number): void {
     this.db.transaction(() => {
       const j = this.job(jobId);
       const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
       const signal = last && this.db.select().from(ratingEvents)
         .where(and(eq(ratingEvents.kind, 'moved_back'), eq(ratingEvents.statusEventId, last.id))).get();
-      if (!isMovedBack(j, last ?? null) || !signal || !prior || prior.dismissScore === null || j.archivedAt) throw new BadRequestException('Nothing to undo.');
-      if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      if (!isMovedBack(j, last ?? null) || !signal || !prior || prior.dismissScore === null || j.archivedAt || (eventId !== undefined && last.id !== eventId)) throw new BadRequestException('Nothing to undo.');
+      if (this.now() - last.at.getTime() > (eventId === undefined ? SHORT_UNDO : UNDO_WINDOW)) throw new BadRequestException('Too late to undo that.');
+      const mayHaveSent = this.db.select({ id: applyRuns.id }).from(applyRuns)
+        .where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, ['confirm', 'submitting', 'submitted']), gte(applyRuns.startedAt, last.at))).get();
+      if (mayHaveSent) throw new BadRequestException('An application may have been sent since, so the job stays in your Inbox.');
       this.db.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
       this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
-      this.db.update(jobs).set({ status: 'done', outcome: prior.outcome, statusChangedAt: prior.at, followUpOn: null, followUpReason: null })
+      this.db.update(jobs).set({ status: 'done', outcome: prior.outcome, statusChangedAt: prior.at })
         .where(eq(jobs.id, jobId)).run();
     });
     this.lessonsChanged();
@@ -821,7 +829,7 @@ export class JobsService implements OnModuleInit {
       if (u.snoozeForever !== undefined && typeof u.snoozeForever !== 'boolean') throw nothing(); // a record without the key (an older move) restores no flag
       // A copy that was waiting when moved, its flag since cleared by Different: putting it back would leave it initialized with nothing queued and no way on.
       if (u.flagged === true && j.duplicateOf === null) throw nothing();
-      if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
+      this.requireUndoable(last);
       tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
       tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
       // Same on a waiting copy (initialized -> done) wrote its same=true answer at the event's own time: take it back too. Not told by the
@@ -838,6 +846,17 @@ export class JobsService implements OnModuleInit {
     });
     this.lessonsChanged();
     if (toStatus! === 'ingested') this.leftInbox(jobId); // back out of the Inbox
+  }
+
+  /** A move to Applied or any other is taken back within its window; a hand "I applied" not at all once an application went out after it. */
+  private requireUndoable(e: StatusEventRow): void {
+    let agent = false;
+    try { agent = JSON.parse(e.undoJson ?? 'null')?.agent === true; } catch { /* unreadable: the hand window */ }
+    if (this.now() - e.at.getTime() > (agent ? SHORT_UNDO : UNDO_WINDOW)) throw new BadRequestException('Too late to undo that move');
+    if (agent || e.toStatus !== 'applied') return;
+    const sent = this.db.select({ id: applyRuns.id }).from(applyRuns)
+      .where(and(eq(applyRuns.jobId, e.jobId), eq(applyRuns.state, 'submitted'), gt(applyRuns.endedAt, e.at))).get();
+    if (sent) throw new BadRequestException('An application was sent since, so the job stays in Applied.');
   }
 
   /** Every job's newest status event (by id), in one read; a job with none is absent. */
@@ -858,12 +877,12 @@ export class JobsService implements OnModuleInit {
     return newestOf;
   }
 
-  /** Ms the Submitted card's Undo has left, from now: 0 unless the job is in Applied, not archived, and the agent's send is its newest event (or the user's move from the Inbox), and the move is inside UNDO_WINDOW. Never above 0 where the server would refuse. */
+  /** Ms the Submitted card's Undo has left, from now: 0 unless the job is in Applied, not archived, and the agent's send is its newest event (or the user's move from the Inbox), and the move is inside SHORT_UNDO. Never above 0 where the server would refuse. */
   sendUndoMs(jobId: number): number {
     const j = this.job(jobId);
     const last = this.newestEvent(jobId);
     if (!(j.status === 'applied' && !j.archivedAt && !!last && (last.fromStatus === 'ingested' || sentWhileSnoozed(last)))) return 0;
-    return Math.max(0, UNDO_WINDOW - (this.now() - last.at.getTime()));
+    return Math.max(0, SHORT_UNDO - (this.now() - last.at.getTime()));
   }
 
   /** A job's newest status event (by id); null with none. */
@@ -1089,8 +1108,7 @@ export class JobsService implements OnModuleInit {
           throw new BadRequestException('Only a move from the Inbox to Applied can be undone');
         }
         if (j.archivedAt) throw new BadRequestException('An archived job cannot be moved back to the Inbox');
-        // The toast lasts about 6 s; this bounds an Undo from a stale second tab.
-        if (this.now() - last.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that move');
+        this.requireUndoable(last);
         // Its applied signal goes with it, unless the agent's confirmed send made the move: that application really went out, so the signal stays (detached from the event).
         tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
         const dropped = tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run().changes > 0; // foreign keys need it gone first
@@ -1119,7 +1137,7 @@ export class JobsService implements OnModuleInit {
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note?.trim() || null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
-          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined }) : null,
+          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
         })
         .returning({ id: statusEvents.id }).get();
@@ -1267,10 +1285,9 @@ export class JobsService implements OnModuleInit {
     if (p.archived !== undefined) set.archivedAt = p.archived ? (j.archivedAt ?? new Date(this.now())) : null;
     this.db.transaction(() => {
       if (Object.keys(set).length) this.db.update(jobs).set(set).where(eq(jobs.id, jobId)).run();
-      // A follow-up the user changed is theirs: undoing "I applied" no longer takes it back with the move.
-      if (p.followUpOn !== undefined || p.followUpReason !== undefined) {
-        this.db.update(statusEvents).set({ followUpSet: false }).where(and(eq(statusEvents.jobId, jobId), eq(statusEvents.followUpSet, true))).run();
-      }
+      // A follow-up the user changed is theirs: undoing "I applied" no longer takes it back with the move. Put back as the move set it (the
+      // edit's own Undo), it is the move's again.
+      if (p.followUpOn !== undefined || p.followUpReason !== undefined) this.markFollowUp(jobId);
       // An archived job must never hold an AI slot; restoring resumes what archive cut.
       if (p.archived) {
         this.enqueuer.cancelJob(jobId);
@@ -1279,6 +1296,16 @@ export class JobsService implements OnModuleInit {
       }
     });
     if (p.archived && !j.archivedAt) this.leftInbox(jobId);
+  }
+
+  private markFollowUp(jobId: number): void {
+    const now = this.job(jobId);
+    for (const e of this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).all()) {
+      let on: unknown;
+      try { on = JSON.parse(e.undoJson ?? 'null')?.setOn; } catch { /* unreadable: not the move's */ }
+      const mine = typeof on === 'string' && now.followUpOn === on && now.followUpReason === copy.followUpDefault;
+      if (mine !== e.followUpSet) this.db.update(statusEvents).set({ followUpSet: mine }).where(eq(statusEvents.id, e.id)).run();
+    }
   }
 
   /** "Same" on a copy waiting in Needs your attention: moves it to Done as a duplicate and, when its newest match named the job the flag

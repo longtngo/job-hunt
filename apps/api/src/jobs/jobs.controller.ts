@@ -36,6 +36,7 @@ const NoBody = z.strictObject({});
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
+const UndoMoveBackBody = z.strictObject({ eventId: z.int().positive().optional() });
 const DuplicateAnswerBody = z.strictObject({ same: z.boolean(), eventId: z.int().positive() });
 const ApplyAgainBody = z.strictObject({ on: z.boolean() });
 const AdjustBody = z.strictObject({ adjust: z.boolean() });
@@ -141,13 +142,12 @@ export class JobsController {
 
   @Post(':id/move-back') moveBack(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(MoveBackBody, body);
-    this.jobs.moveBack(id, b.eventId, b.scores);
-    return this.jobs.detail(id);
+    const eventId = this.jobs.moveBack(id, b.eventId, b.scores);
+    return { ...this.jobs.detail(id), eventId };
   }
 
   @Post(':id/move-back/undo') undoMoveBack(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
-    parse(NoBody, body ?? {});
-    this.jobs.undoMoveBack(id);
+    this.jobs.undoMoveBack(id, parse(UndoMoveBackBody, body ?? {}).eventId);
     return this.jobs.detail(id);
   }
 

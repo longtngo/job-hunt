@@ -191,13 +191,13 @@ describe('setStatus', () => {
       expect(allEvents(id).map((e) => [e.fromStatus, e.toStatus])).toEqual([[null, 'initialized'], ['initialized', 'ingested']]);
     });
 
-    it('is accepted up to 60 seconds after the apply and refused after', () => {
+    it('is accepted up to ten minutes after the apply and refused after', () => {
       const a = applied();
-      f.clock.t += 60_000;
+      f.clock.t += 600_000;
       f.svc.setStatus(a, 'ingested', 'user');
       expect(status(a).status).toBe('ingested');
       const b = applied('https://b.com/j/1');
-      f.clock.t += 60_001;
+      f.clock.t += 600_001;
       expect(() => f.svc.setStatus(b, 'ingested', 'user')).toThrow(BadRequestException);
       expect(status(b).status).toBe('applied');
       expect(events(b).at(-1)).toMatchObject({ fromStatus: 'ingested', toStatus: 'applied' });
@@ -3562,7 +3562,7 @@ describe('OK, move back and their Undos', () => {
         const { id, ev } = setup();
         bad(() => f.svc.undoDupAnswer(id, ev), 'Too late to undo that.');
         f.svc.dupAnswer(id, false, ev);
-        f.clock.t += 61_000;
+        f.clock.t += 601_000;
         bad(() => f.svc.undoDupAnswer(id, ev), 'Too late to undo that.');
         expect(answers(id)).toHaveLength(1);
       });
@@ -3573,7 +3573,7 @@ describe('OK, move back and their Undos', () => {
         f.svc.undoOk([{ jobId: id, eventId: ev }]);
         bad(() => f.svc.undoOk([{ jobId: id, eventId: ev }]), 'Too late to undo that.');
         f.svc.okRejected([{ jobId: id, eventId: ev }]);
-        f.clock.t += 61_000;
+        f.clock.t += 601_000;
         bad(() => f.svc.undoOk([{ jobId: id, eventId: ev }]), 'Too late to undo that.');
         expect(answers(id)).toHaveLength(1);
       });
@@ -3588,7 +3588,7 @@ describe('OK, move back and their Undos', () => {
         expect(f.svc.undoOk(items)).toEqual({ restored: 2 });
         expect([kinds(s), answers(id).length]).toEqual([[], 0]);
         f.svc.okRejected(items);
-        f.clock.t += 61_000;
+        f.clock.t += 601_000;
         bad(() => f.svc.undoOk(items), 'Too late to undo that.');
         expect([kinds(s), answers(id).length]).toEqual([['ok'], 1]);
       });
@@ -3653,7 +3653,7 @@ describe('OK, move back and their Undos', () => {
         it('apply-again off past the window is a 400 and never today\'s off: Apply anyway stays on', () => {
           const { id, ev } = setup();
           f.svc.dupAnswer(id, true, ev);
-          f.clock.t += 61_000;
+          f.clock.t += 601_000;
           bad(() => f.svc.applyAgain(id, false), 'Too late to undo that.');
           expect([sames(id), status(id).applyAgainAt !== null]).toEqual([[true], true]);
         });
@@ -3799,21 +3799,21 @@ describe('OK, move back and their Undos', () => {
   });
 
   describe('OK Undo (I6)', () => {
-    it('deletes the ok rows within 60 s: listed again with the same event; the others stay cleared (2-job fixture)', () => {
+    it('deletes the ok rows within ten minutes: listed again with the same event; the others stay cleared (2-job fixture)', () => {
       const [a, b] = [dismissed('https://a.com/j/1'), dismissed('https://b.com/j/1')];
       const [ia, ib] = [{ jobId: a, eventId: newest(a).id }, { jobId: b, eventId: newest(b).id }];
       f.svc.okRejected([ia, ib]);
-      f.clock.t += 60_000;
+      f.clock.t += 600_000;
       expect(f.svc.undoOk([ia])).toEqual({ restored: 1 });
       expect(listed()).toEqual([[a, ia.eventId]]);
       expect([kinds(a), kinds(b)]).toEqual([[], ['ok']]);
     });
 
-    it('at +61 s is 400 and the job stays cleared', () => {
+    it('past ten minutes is 400 and the job stays cleared', () => {
       const a = dismissed('https://a.com/j/1');
       const ia = { jobId: a, eventId: newest(a).id };
       f.svc.okRejected([ia]);
-      f.clock.t += 61_000;
+      f.clock.t += 601_000;
       bad(() => f.svc.undoOk([ia]), 'Too late to undo that.');
       expect(kinds(a)).toEqual(['ok']);
       expect(listed()).toEqual([]);
@@ -3919,12 +3919,12 @@ describe('OK, move back and their Undos', () => {
       return { id, dismissal };
     };
 
-    it('restores Done, its outcome and time, listed with the same event; no follow-up; no moved_back row; ratings kept', () => {
+    it('restores Done, its outcome and time, listed with the same event; a follow-up set meanwhile stays; no moved_back row; ratings kept', () => {
       const { id, dismissal } = moved();
       f.svc.patch(id, { followUpOn: '2026-12-10', followUpReason: 'Ask Priya' });
       f.clock.t += 60_000;
       f.svc.undoMoveBack(id);
-      expect(status(id)).toMatchObject({ status: 'done', outcome: 'Abandoned', statusChangedAt: dismissal.at, followUpOn: null, followUpReason: null });
+      expect(status(id)).toMatchObject({ status: 'done', outcome: 'Abandoned', statusChangedAt: dismissal.at, followUpOn: '2026-12-10', followUpReason: 'Ask Priya' });
       expect(newest(id).id).toBe(dismissal.id);
       expect(listed()).toEqual([[id, dismissal.id]]);
       expect(kinds(id)).toEqual(['score']);
@@ -5371,5 +5371,129 @@ describe('auto-dismiss: Skip confirmation (quiet)', () => {
     f.scoreDone(id, 2);
     f.svc.setStatus(id, 'ingested', 'user');
     expect(rating(id).filter((r) => r.kind === 'moved_back')).toHaveLength(1);
+  });
+});
+
+describe('Undo within ten minutes', () => {
+  const MIN = 60_000;
+  const newest = (id: number) => allEvents(id).at(-1)!;
+  const inbox = (url?: string) => { const id = mk(url); f.svc.setStatus(id, 'ingested', 'system'); f.clock.t += 1000; return id; };
+  const dismissed = () => {
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    const id = mk();
+    f.scoreDone(id, 3);
+    f.clock.t += 1000;
+    return { id, eventId: newest(id).id };
+  };
+  const movedBack = () => {
+    const { id, eventId: dismissal } = dismissed();
+    f.svc.moveBack(id, dismissal);
+    const eventId = newest(id).id;
+    f.clock.t += 1000;
+    return { id, eventId, dismissal };
+  };
+  const applyRun = (jobId: number, state: string) => f.handle.db.insert(applyRuns)
+    .values({ jobId, state, createdAt: new Date(f.clock.t), startedAt: new Date(f.clock.t), endedAt: state === 'submitted' ? new Date(f.clock.t) : null }).run();
+  const refused = (fn: () => unknown, message: string) => expect(fn).toThrow(new BadRequestException(message));
+
+  it('a hand move is taken back at ten minutes, and refused past it', () => {
+    const [a, b] = [inbox('https://a.com/j/1'), inbox('https://b.com/j/1')];
+    const ea = f.svc.setStatus(a, 'applied', 'user').eventId!;
+    f.clock.t += 10 * MIN;
+    f.svc.undoMove(a, ea);
+    expect(status(a).status).toBe('ingested');
+    const eb = f.svc.setStatus(b, 'applied', 'user').eventId!;
+    f.clock.t += 10 * MIN + 1;
+    refused(() => f.svc.undoMove(b, eb), 'Too late to undo that move');
+    refused(() => f.svc.setStatus(b, 'ingested', 'user'), 'Too late to undo that move');
+  });
+
+  it("the agent's own send keeps one minute", () => {
+    const id = inbox();
+    f.svc.setStatus(id, 'applied', 'user', { agentSignal: true });
+    f.clock.t += MIN + 1;
+    refused(() => f.svc.undoMove(id, newest(id).id), 'Too late to undo that move');
+    refused(() => f.svc.setStatus(id, 'ingested', 'user'), 'Too late to undo that move');
+  });
+
+  it('a hand "I applied" stays once an application was sent after it, by either way of undoing', () => {
+    const id = inbox();
+    applyRun(id, 'submitted'); // sent before the move: not this move's business
+    f.clock.t += 1000;
+    const first = f.svc.setStatus(id, 'applied', 'user').eventId!;
+    f.svc.undoMove(id, first);
+    const eventId = f.svc.setStatus(id, 'applied', 'user').eventId!;
+    f.clock.t += 1000;
+    applyRun(id, 'submitted');
+    refused(() => f.svc.undoMove(id, eventId), 'An application was sent since, so the job stays in Applied.');
+    refused(() => f.svc.setStatus(id, 'ingested', 'user'), 'An application was sent since, so the job stays in Applied.');
+    expect(status(id).status).toBe('applied');
+  });
+
+  it('a move back is taken back by its event id within ten minutes; with none, within one', () => {
+    const { id, eventId, dismissal } = movedBack();
+    f.clock.t += 5 * MIN;
+    refused(() => f.svc.undoMoveBack(id), 'Too late to undo that.');
+    refused(() => f.svc.undoMoveBack(id, dismissal), 'Nothing to undo.');
+    f.svc.undoMoveBack(id, eventId);
+    expect(status(id).status).toBe('done');
+  });
+
+  it('a move back past ten minutes stays', () => {
+    const { id, eventId } = movedBack();
+    f.clock.t += 10 * MIN;
+    refused(() => f.svc.undoMoveBack(id, eventId), 'Too late to undo that.');
+  });
+
+  it.each(['confirm', 'submitting', 'submitted'])('a move back stays once an apply run after it is %s', (state) => {
+    const { id, eventId } = movedBack();
+    applyRun(id, state);
+    refused(() => f.svc.undoMoveBack(id, eventId), 'An application may have been sent since, so the job stays in your Inbox.');
+    expect(status(id).status).toBe('ingested');
+  });
+
+  it('a queued run after a move back has sent nothing: the Undo is taken', () => {
+    const { id, eventId } = movedBack();
+    applyRun(id, 'queued');
+    f.svc.undoMoveBack(id, eventId);
+    expect(status(id).status).toBe('done');
+  });
+
+  it('OK is not taken back once the job has moved on from its event', () => {
+    const { id, eventId } = dismissed();
+    f.svc.okRejected([{ jobId: id, eventId }]);
+    f.svc.setStatus(id, 'ingested', 'user');
+    refused(() => f.svc.undoOk([{ jobId: id, eventId }]), copy.rejected.undoRefused);
+    expect(f.handle.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, id), eq(ratingEvents.kind, 'ok'))).all()).toHaveLength(1);
+  });
+
+  it('an auto-filter after the move refuses its Undo', () => {
+    const { id, eventId } = movedBack();
+    f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned' });
+    refused(() => f.svc.undoMoveBack(id, eventId), 'Nothing to undo.');
+    const other = inbox('https://b.com/j/1');
+    f.svc.setStatus(other, 'snoozed', 'user');
+    const back = f.svc.setStatus(other, 'ingested', 'user').eventId!;
+    f.svc.setStatus(other, 'done', 'system', { outcome: 'Abandoned' });
+    refused(() => f.svc.undoMove(other, back), 'Nothing to undo.');
+  });
+
+  it.each([['date', { followUpOn: '2027-01-05' }], ['reason', { followUpReason: 'Ask Priya' }]])(
+    'I applied, the follow-up %s changed, both undone: the Inbox job has none', (_, change) => {
+      const id = inbox();
+      const eventId = f.svc.setStatus(id, 'applied', 'user').eventId!;
+      const { followUpOn, followUpReason } = status(id);
+      f.svc.patch(id, change);
+      f.svc.patch(id, { followUpOn, followUpReason: followUpReason! }); // the Undo of the edit
+      f.svc.undoMove(id, eventId);
+      expect(status(id)).toMatchObject({ followUpOn: null, followUpReason: null });
+    });
+
+  it('a follow-up changed after I applied still stays when the move is undone', () => {
+    const id = inbox();
+    const eventId = f.svc.setStatus(id, 'applied', 'user').eventId!;
+    f.svc.patch(id, { followUpReason: 'Ask Priya' });
+    f.svc.undoMove(id, eventId);
+    expect(status(id).followUpReason).toBe('Ask Priya');
   });
 });

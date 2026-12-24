@@ -335,9 +335,9 @@ describe('undoMove', () => {
     expect([evs(id).length, sig(id)]).toEqual(before);
   });
   it('refuses past UNDO_WINDOW, accepts at it', () => {
-    const id = inbox(); f.svc.setStatus(id, 'snoozed', 'user'); f.clock.t += 60_000;
+    const id = inbox(); f.svc.setStatus(id, 'snoozed', 'user'); f.clock.t += 600_000;
     expect(() => undo(id)).not.toThrow();
-    f.svc.setStatus(id, 'snoozed', 'user'); f.clock.t += 60_001;
+    f.svc.setStatus(id, 'snoozed', 'user'); f.clock.t += 600_001;
     refuses(() => undo(id), 'Too late to undo that move');
     expect(row(id).status).toBe('snoozed');
   });

@@ -464,6 +464,11 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
       .toMatchObject({ status: 201, body: { id: jobId, status: 'ingested', movedBack: true, yourScores: { pay: 10, skills: 9 } } });
     expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 201, body: { id: jobId, status: 'done', outcome: 'Abandoned' } });
     expect(await call('POST', `/jobs/${jobId}/move-back/undo`)).toMatchObject({ status: 400, body: { message: 'Nothing to undo.' } });
+    // The move back answers with its event id, which the Undo names.
+    const again = await call('POST', `/jobs/${jobId}/move-back`, { eventId, scores: { pay: 10, skills: 9 } });
+    expect(again).toMatchObject({ status: 201, body: { eventId: expect.any(Number) } });
+    expect((await call('POST', `/jobs/${jobId}/move-back/undo`, { eventId })).status).toBe(400); // the dismissal's id is not the move's
+    expect((await call('POST', `/jobs/${jobId}/move-back/undo`, { eventId: again.body.eventId })).status).toBe(201);
     expect((await call('POST', '/jobs/999/move-back', { eventId })).status).toBe(404);
   });
 
