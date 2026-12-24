@@ -35,7 +35,7 @@ const BOXES: [string, 'applied' | undefined, (page: Page, press: Press) => Promi
   }],
   ['a company name', undefined, async (page, press) => {
     await press(page.getByRole('button', { name: /^Add jobs?$/ }).first());
-    await press(page.getByRole('tab', { name: 'Enter by hand' }));
+    await press(page.getByRole('tab', { name: 'Type it in' }));
     await page.getByRole('textbox', { name: 'Job title' }).fill('Engineer');
     await press(page.getByRole('textbox', { name: 'Company', exact: true }));
     await page.keyboard.type(`Typed ${Date.now()}`, { delay: 30 });

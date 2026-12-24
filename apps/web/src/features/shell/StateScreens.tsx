@@ -4,10 +4,11 @@ import { Button } from '@/components/ui/button';
 import { cn } from 'cn';
 import { Skeleton } from '@/components/ui/skeleton';
 
-type BoxProps = { title: string; children?: React.ReactNode; alert?: boolean; lead?: React.ReactNode; className?: string };
+type BoxProps = { title: string; children?: React.ReactNode; alert?: boolean; lead?: React.ReactNode; className?: string; home?: boolean };
 // With `alert`, only the heading and lead are announced; children (buttons, details) stay outside the live region.
-export const Box = ({ title, children, alert, lead, className }: BoxProps) => {
-  const head = <><h2 className="mb-2 text-lg font-semibold">{title}</h2>{lead}</>;
+/** `home`: the heading is the page's resting place for focus. */
+export const Box = ({ title, children, alert, lead, className, home }: BoxProps) => {
+  const head = <><h2 tabIndex={home ? -1 : undefined} data-focus-home={home || undefined} className="mb-2 text-lg font-semibold outline-none">{title}</h2>{lead}</>;
   return (
     <div className={cn('flex min-h-0 flex-1 justify-center overflow-y-auto p-10 max-sm:p-4', className)}>
       <div className={cn('my-auto h-fit max-w-md min-w-0 rounded-xl border bg-card p-6 text-center shadow-sm', alert && 'w-full')}>
@@ -40,7 +41,7 @@ export function EmptyScreen({ noProfile, onAdd, onSearch }: { noProfile: boolean
   const file = useRef<HTMLInputElement>(null);
   if (noProfile) {
     return (
-      <Box title="Start with your resume">
+      <Box title="Start with your resume" home>
         <p className="mb-4 text-sm text-muted-foreground">Job hunt compares every job with your resume and preferences, then puts the best fits here.</p>
         <Button className={ACT} aria-disabled={up.isPending || undefined} onClick={() => { if (!up.isPending) file.current?.click(); }}>{up.isPending ? 'Uploading...' : 'Upload resume'}</Button>
         <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutate(f); e.target.value = ''; }} />
@@ -49,7 +50,7 @@ export function EmptyScreen({ noProfile, onAdd, onSearch }: { noProfile: boolean
     );
   }
   return (
-    <Box title="No jobs yet">
+    <Box title="No jobs yet" home>
       <p className="mb-4 text-sm text-muted-foreground">Paste links to job posts. Each one is read, the company is researched, and your fit is scored from 0 to 10. A search can find jobs for you too.</p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button className={ACT} onClick={onAdd}>Add jobs</Button>

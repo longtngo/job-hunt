@@ -59,18 +59,23 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   const [at, setAt] = useState<At>(() => marked() ?? { view: startNew ? 'new' : compact && linked?.run != null ? 'run' : null, search: linked?.search ?? null, run: linked?.run ?? null });
   const told = useRef<Found>(linked ?? { search: null, run: null });
   const differs = (f: Found) => f.search !== told.current.search || f.run !== told.current.run;
+  // The page's own step back lands on an entry whose address was written before what it shows now.
+  const own = useRef(false);
+  const [landed, setLanded] = useState(0);
+  const seen = useRef(0);
   // The address moved (Back, Forward): what it names shows.
   useEffect(() => {
     if (!linked || !differs(linked)) return;
     told.current = linked;
-    setAt((a) => ({ ...a, search: linked.search, run: linked.run }));
+    if (!own.current) setAt((a) => ({ ...a, search: linked.search, run: linked.run }));
   }, [linked?.search, linked?.run]);
   // What shows moved: the address says so.
   useEffect(() => {
+    if (seen.current !== landed) { seen.current = landed; own.current = false; }
     if (!differs(at)) return;
     told.current = { search: at.search, run: at.run };
     onAt?.(told.current);
-  }, [at.search, at.run]);
+  }, [at.search, at.run, landed]);
   const drafts = useDrafts<unknown>();
   // Drawn again as a save ends: what was typed is dropped then, and the row's "not saved" goes with it.
   useIsMutating({ mutationKey: ['form-save'] });
@@ -114,6 +119,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   useEffect(() => {
     const pop = () => {
       backing.current = false;
+      if (own.current) setLanded((n) => n + 1);
       const was = now.current, to = marked();
       if (to) return setAt(to);
       // Over what is set, not what was drawn: a Save's own Back can land before React has drawn the saved search.
@@ -149,7 +155,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   const shut = (search: number | null, focus: string) => {
     setAt({ view: null, search, run: null });
     setLand(focus);
-    if (marked() && !backing.current) { backing.current = true; window.history.back(); }
+    if (marked() && !backing.current) { backing.current = true; own.current = true; window.history.back(); }
   };
   const pick = (id: number) => { if (id !== sel?.id) { setExtra(0); if (!run.isPending) run.reset(); } setAt({ view: null, search: id, run: null }); };
   const start = (runId: number | null, button: HTMLElement) => {

@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/api/client';
 import { useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { BOX, CONTROL, undoOf } from '@/features/profile/SettingRow';
 import { useDrafts } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
@@ -240,6 +241,8 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
               }} />
           </TabsContent>
         </Tabs>
+        {/* The app's message bar is behind this box: its Undo (of a Clear) has to be pressed from here. */}
+        <MessageBar />
       </DialogContent>
     </Dialog>
   );

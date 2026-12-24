@@ -35,11 +35,13 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await page.goto('/');
 
   // A fresh home has no profile: the banner shows, and jobs are read and researched but not scored.
-  await expect(page.getByText('Scores need your resume and what you want in a job.')).toBeVisible(WAIT);
+  // With no jobs yet the page itself asks for the resume; once there are jobs the banner does.
+  await expect(page.getByRole('heading', { name: 'Start with your resume' })).toBeVisible(WAIT);
   await page.getByRole('button', { name: 'Add jobs' }).first().click();
   await page.getByLabel('Job links').fill(LINKS.join('\n'));
   await page.getByRole('button', { name: 'Check 3 links' }).click();
   await page.getByRole('button', { name: 'Add 3 new jobs' }).click();
+  await expect(page.getByText('Scores need your resume and what you want in a job.')).toBeVisible(WAIT);
   await expect(page.getByRole('article').filter({ hasText: 'No score yet: set up your profile' })).toHaveCount(2, WAIT);
   await expect(page.getByRole('button', { name: '1 link could not be read' })).toBeVisible(WAIT);
 
@@ -47,7 +49,7 @@ test('add links, fix a login-gated one, apply, drag through the board, finish as
   await openSettings(page);
   await page.getByLabel('Add one').fill('unpaid');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible(WAIT);
+  await expect(page.locator('[data-message-bar]').getByText('Saved', { exact: true })).toBeVisible(WAIT);
   await expect(page.getByText('Scores need your resume and what you want in a job.')).toHaveCount(0);
   await page.getByRole('button', { name: 'Score 2 jobs' }).click();
   await page.getByRole('tab', { name: /^Inbox/ }).click();

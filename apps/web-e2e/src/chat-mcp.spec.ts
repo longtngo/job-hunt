@@ -61,6 +61,8 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   const contexts = page.getByRole('button', { name: /^Uses the post/ });
   // N counts what this job has: the post, the research, Reports and Web search (the brief's 6 also counts a score and a resume this job lacks).
   await expect(contexts).toHaveText('Uses the post and 3 more');
+  const meta = page.locator('[data-side="assistant"]').last();
+  await expect(meta).toHaveCSS('opacity', '0'); // hover is the default: the same check fails before the setting
   await contexts.click();
   await expect(page.getByText('Reports', { exact: true })).toBeVisible();
   await expect(page.getByText('MCP server', { exact: true })).toBeVisible();
@@ -71,16 +73,15 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   // Settings, App, Always show: the copy button under a message shows without hover. (Opacity, not visibility: Playwright counts opacity 0 as visible.)
   await openSettings(page);
   await settingsPage(page, 'App Theme').click();
-  const meta = page.locator('[data-side="assistant"]').last();
-  await expect(meta).toHaveCSS('opacity', '0'); // hover is the default: the same check fails before the setting
   await page.getByRole('switch', { name: /^Always show the copy button/ }).click();
-  await expect(meta.getByRole('button', { name: 'Copy message' })).toBeVisible();
-  await expect(meta).toHaveCSS('opacity', '1');
+  await expect(page.getByRole('switch', { name: /^Always show the copy button/ })).toBeChecked();
 
   // Reload: the three answers keep their rows (the saved trace). Going to Settings closed the chat.
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await page.getByRole('button', { name: /^Ask about Fennel Labs/ }).first().click();
   await expect(page).toHaveURL(/chat=\d+$/);
+  await expect(meta.getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT);
+  await expect(meta).toHaveCSS('opacity', '1');
   const place = new URL(page.url()).search;
   await page.reload();
   // The address names the place: the job and its chat come back, with no button to press.

@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test';
-import { noOverflow, openSettings, settingsPage } from './support';
+import { barReady, noOverflow, openSettings, settingsPage } from './support';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -125,6 +125,7 @@ test.describe('phone', () => {
     await expect.poll(onBody).toBe(false);
     await use.tap();
     await expect(use).not.toBeChecked();
+    await barReady(page); // the message bar ignores a pointer for its first 350 ms
     await page.getByRole('button', { name: 'Undo' }).tap();
     await expect(use).toBeChecked();
     await expect.poll(onBody).toBe(false);

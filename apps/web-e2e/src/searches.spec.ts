@@ -32,7 +32,7 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
   await page.getByRole('button', { name: 'Run now' }).click();
   // The newest run shows by itself (nothing here presses its row).
   await expect(runs(page).getByRole('button', { name: /1 new job, 2 links found/ })).toHaveAttribute('aria-current', 'true', { timeout: 60_000 });
-  await expect(page.getByText(/The search "Remote roles" finished\. 1 new job\./)).toHaveCount(1);
+  await expect(page.locator('[data-message-bar]').getByText(/The search "Remote roles" finished\. 1 new job\./)).toHaveCount(1);
   const added = page.getByRole('region', { name: 'Search details' }).getByRole('button', { name: /Acme/ });
   await expect(added).toContainText('Senior Engineer', { timeout: 60_000 });
   await added.click(); // opens the job it added
@@ -95,7 +95,7 @@ test('a save, a run and a delete refused late say so where they were pressed', a
   // and gone elsewhere meanwhile: the refusal is still said
   await save.click();
   await page.getByRole('tab', { name: /^Inbox/ }).click();
-  await expect(page.getByText('The search "Refused, renamed" was not saved. The server said no.')).toBeVisible();
+  await expect(page.locator('[data-message-bar]').getByText('The search "Refused, renamed" was not saved. The server said no.')).toBeVisible();
   await page.unroute('**/api/searches**');
 });
 
@@ -126,7 +126,7 @@ test('Try again and Add anyway refused late say so, and keep focus', async ({ pa
   const add = page.getByRole('button', { name: 'Add anyway: Gamma' });
   await add.click();
   await expect(add).toHaveAttribute('aria-disabled', 'true');
-  await expect(page.locator('[data-sonner-toast]').filter({ hasText: 'The server said no.' })).toBeVisible();
+  await expect(page.locator('[data-message-bar]').filter({ hasText: 'The server said no.' })).toBeVisible();
   await expect(add).not.toHaveAttribute('aria-disabled', 'true');
   await expect(add).toBeFocused();
   await page.unrouteAll({ behavior: 'ignoreErrors' });

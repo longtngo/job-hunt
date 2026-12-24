@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { noOverflow, openSettings, settingsPage } from './support';
+import { barReady, noOverflow, openSettings, settingsPage } from './support';
 
 // It writes the shared profile's preferences and Home city, and puts them back.
 test.describe.configure({ mode: 'serial' });
@@ -18,6 +18,7 @@ test('a choice acts at once with Undo, which leaves typed text alone; every way 
   await page.getByLabel('Places').fill('Oslo');
   await page.getByLabel('Work mode').selectOption('any');
   await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('any');
+  await barReady(page); // the message bar ignores a pointer for its first 350 ms
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('remote-or-hybrid');
   await expect(page.getByLabel('Places')).toHaveValue('Oslo');
@@ -127,13 +128,14 @@ test.describe('on a phone, by touch', () => {
       }
     }
     await page.goto('/?tab=settings&section=profile');
+    // A phone's page has no app bars: its own way back asks too.
     for (const answer of ['Discard', 'Save']) {
       await page.getByLabel('Company size').fill('50+');
-      await page.getByRole('button', { name: /^Profile menu/ }).tap();
-      await page.getByRole('menuitem', { name: 'Integrations' }).tap();
+      await expect(page.getByRole('button', { name: /^Profile menu/ })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Settings', exact: true }).tap();
       await page.getByRole('dialog', { name: 'Save your changes?' }).getByRole('button', { name: answer }).tap();
-      await expect(page).toHaveURL(/section=integrations/);
-      await expect.poll(() => onBody(page), `menu, ${answer}`).toBe(false);
+      await expect(page).toHaveURL(/section=list/);
+      await expect.poll(() => onBody(page), `back, ${answer}`).toBe(false);
       await page.goto('/?tab=settings&section=profile');
     }
   });

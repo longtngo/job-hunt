@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { frames } from './support';
+import { barReady, frames } from './support';
 
 // The guides in a real browser: setup, the browser extension and adding jobs. The API is answered here, so nothing is written to the
 // shared one, and every save can be held for 1.5 s and refused.
@@ -47,7 +47,7 @@ test.describe('add jobs on a phone, by touch', () => {
       await expect(links).toHaveValue('https://a.test/1');
     }
     await dialog.getByRole('button', { name: 'Check 1 link' }).tap();
-    await expect(page.getByText('Not this time')).toBeVisible();
+    await expect(page.locator('[data-message-bar]').getByText('Not this time')).toBeVisible();
     await expect(links).toHaveValue('https://a.test/1');
 
     await dialog.getByRole('tab', { name: 'Type it in' }).tap();
@@ -154,20 +154,24 @@ test.describe('against the real API, on a phone by touch', () => {
     await dialog.getByLabel('Job title').fill('Engineer');
     await dialog.getByLabel('Link to the post').fill(`https://example.com/undo/${Date.now()}`);
     await dialog.getByRole('button', { name: 'Save job' }).tap();
-    await expect(page.getByText(`Saved ${company}, Engineer to your Inbox.`)).toBeVisible();
+    await expect(page.locator('[data-message-bar]').getByText(`Saved ${company}, Engineer to your Inbox.`)).toBeVisible();
     const row = page.locator('article').filter({ hasText: company });
     await expect(row).toHaveCount(1);
+    await barReady(page); // the message bar ignores a pointer for its first 350 ms
     await page.getByRole('button', { name: 'Undo', exact: true }).tap();
-    await expect(page.getByText(`${company}, Engineer is taken out again. What you typed is in Add jobs.`)).toBeVisible();
+    await expect(page.locator('[data-message-bar]').getByText(`${company}, Engineer is taken out again. What you typed is in Add jobs.`)).toBeVisible();
     await expect(row).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Add jobs' }).first()).toBeFocused();
+    // Never a button that acts: the page's heading takes the focus.
+    await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-focus-home'))).toBe(true);
 
     await openAdd();
     await expect(dialog.getByLabel('Company')).toHaveValue(company);
     await dialog.getByRole('button', { name: 'Clear' }).tap();
     await expect(dialog.getByLabel('Company')).toHaveValue('');
     await expect(dialog.getByLabel('Company')).toBeFocused();
-    await page.getByText('Cleared what you typed').locator('xpath=ancestor::li').getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(page.locator('[data-message-bar]')).toContainText('Cleared what you typed');
+    await barReady(page); // the message bar ignores a pointer for its first 350 ms
+    await page.locator('[data-message-bar]').getByRole('button', { name: 'Undo', exact: true }).tap();
     await expect(dialog).toBeVisible(); // a press on the message leaves the box up
     await expect(dialog.getByLabel('Company')).toHaveValue(company);
     await expect(dialog.getByLabel('Company')).toBeFocused();
@@ -177,10 +181,12 @@ test.describe('against the real API, on a phone by touch', () => {
     // Taken back while the new job is the open one: it closes, not left as a job that is gone.
     await row.tap();
     await expect(page).toHaveURL(/job=\d+/);
-    await page.getByText(`Saved ${company}, Engineer to your Inbox.`).locator('xpath=ancestor::li').getByRole('button', { name: 'Undo', exact: true }).tap();
-    await expect(page.getByText(`${company}, Engineer is taken out again.`, { exact: false }).last()).toBeVisible();
+    await expect(page.locator('[data-message-bar]')).toContainText(`Saved ${company}, Engineer to your Inbox.`);
+    await barReady(page);
+    await page.locator('[data-message-bar]').getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(page.locator('[data-message-bar]').getByText(`${company}, Engineer is taken out again.`, { exact: false })).toBeVisible();
     await expect(row).toHaveCount(0);
     await expect(page.getByText("This job isn't here any more")).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Add jobs' }).first()).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-focus-home'))).toBe(true);
   });
 });

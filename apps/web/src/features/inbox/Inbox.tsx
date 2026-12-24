@@ -51,7 +51,8 @@ const NAMES: Record<ListId, string> = { decide: 'To decide', follow: 'Follow up'
 const PAGE = 20;
 // 44 px in the phone layout (`useCompact`'s query, so a phone on its side too).
 const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
-const LINK = `px-0 underline underline-offset-4 ${H}`;
+// At least 44 wide under a finger: "Select" alone is narrower in some fonts.
+const LINK = `px-0 underline underline-offset-4 pointer-coarse:min-w-11 max-[839px]:min-w-11 [@media(height<480px)]:min-w-11 ${H}`;
 /** Two presses this close are one: the second lands on what took the first one's place. */
 const PRESS_GAP = 350;
 

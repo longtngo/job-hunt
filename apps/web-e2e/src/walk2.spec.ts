@@ -56,7 +56,7 @@ test('the Save bar keeps focus while it saves, a second press sends nothing, and
   expect(put.hits).toBe(1);
   expect(await note.getAttribute('readonly')).not.toBeNull();
   put.release();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-message-bar]').getByText('Saved', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Resume and preferences' })).toBeFocused();
   await expect(save).toHaveCount(0);
 });

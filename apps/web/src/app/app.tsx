@@ -652,7 +652,8 @@ export function App() {
   // place, the job beside the Board or another page), else under the list, the Board or the page.
   // Out of sight behind the chat's page or a run's own screen, the app draws none: those have their own.
   const chatPage = chatShown && (compact || (nar && tab === 'applying'));
-  const away = expanded || chatPage;
+  // The Add jobs box draws the bar itself, above what it covers.
+  const away = expanded || chatPage || adding;
   const unreadBar = unreadSide && pageUp && !away;
   const jobBar = !away && !unreadSide && !q && !chatCovers && (pageUp || aside || (mode === 'pane' && !listPage && shownId !== null));
 
