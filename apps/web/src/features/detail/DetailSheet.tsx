@@ -181,6 +181,9 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
   const working = d.status === 'initialized' && (!!d.error || !!d.progress);
   const readFailed = working && d.error?.run === 'read';
 
+  // Shared by the header (a failed or in-progress job has no toolbar) and the toolbar; each site guards on d.url.
+  const openPost = <Button size="sm" variant="outline" className="max-sm:min-h-10" asChild><a href={d.url} target="_blank" rel="noopener noreferrer"><ArrowUpRight />Open post</a></Button>;
+
   const head = (
     // A wrapping row, not a grid: on a narrow screen the status menu and Close drop under the title instead of squeezing it letter by letter.
     <div className="sticky top-0 z-10 flex flex-wrap items-start gap-x-3.5 gap-y-3 border-b bg-popover px-5 pt-4 pb-3">
@@ -199,6 +202,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         {!working && SNOOZABLE.includes(d.status) && (
           <SnoozeSplit company={name} last={last} onPick={snoozeFor} onSpecify={() => setSpecify({ from: 'chevron' })} />
         )}
+        {working && d.url !== '' && openPost}
         <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
       </div>
     </div>
@@ -230,7 +234,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
         {/* The job's open apply run (queued through a stopped form) shows in the run panel; off, only one at "Did it go through?" does. */}
         {openRun && (applyOn || openRun.state === 'confirm') && <Button size="sm" className="max-sm:min-h-10" onClick={() => onOpenRun(openRun.runId, d.id)}>Open run</Button>}
         <Button size="sm" variant="outline" className="max-sm:min-h-10" onClick={() => { onChat(d.id); onClose(); }}>💬 Chat</Button>
-        {d.url !== '' && <Button size="sm" variant="outline" className="max-sm:min-h-10" asChild><a href={d.url} target="_blank" rel="noopener noreferrer"><ArrowUpRight />Open post</a></Button>}
+        {d.url !== '' && openPost}
         {/* The job's four actions, in the menu behind ⋯. A stopped copy is carried on only from its note: the three below would skip that
             decision, so its menu holds Archive alone — and no divider above it, which would draw an empty line. */}
         <DropdownMenu>

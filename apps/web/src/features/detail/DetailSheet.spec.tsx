@@ -2874,6 +2874,29 @@ describe('the Archived badge', () => {
   });
 });
 
+describe('Open post in every state', () => {
+  const url = 'https://www.linkedin.com/jobs/view/4505986417/';
+  const job = (o: Partial<JobDetail>) => detail(1, { url, status: 'initialized', score: null, scoreDetail: null, ...o });
+  const readError = { run: 'read' as const, kind: 'removed' as const, message: 'gone' };
+  it.each([
+    ['a failed read', job({ error: readError })],
+    ['failed research on an initialized job', job({ error: { run: 'research', kind: 'unknown', message: 'Reached maximum number of turns (12)' } })],
+    ['a job being read', job({ progress: { step: 1, label: 'Reading' } })],
+    ['the normal view', detail(1, { url })],
+  ])('%s: exactly one Open post, to the post in a new tab', async (_, d) => {
+    await open(d);
+    const links = screen.getAllByRole('link', { name: 'Open post' });
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute('href')).toBe(url);
+    expect(links[0]?.getAttribute('target')).toBe('_blank');
+    expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+  it('a failed job with no URL: no Open post', async () => {
+    await open(job({ url: '', error: readError }));
+    expect(screen.queryByText('Open post')).toBeNull(); // not a role query: React drops an empty href
+  });
+});
+
 // Invariant 10 over every fixture this file puts on screen whose breakdown makes the box average criteria: the tile shows
 // `d.score` to one decimal (ScoreTile.tsx:13,19) and the box shows effectiveScore(scoreDetail, yourScores, scoreWeights ??
 // DEFAULT_WEIGHTS).score to one decimal, so a literal the box would not show is a fixture no arm can
