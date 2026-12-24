@@ -35,26 +35,26 @@ const check = async () => { fireEvent.click(screen.getByRole('button', { name: /
 const row = (u: string) => screen.getByText(u).closest('li')!;
 
 describe('AddJobsDialog', () => {
-  it('opens on Paste links; Enter by hand shows its intro and form', () => {
+  it('opens on Paste links; Type it in shows its intro and form', () => {
     setup();
     expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByLabelText('Job links')).toBeTruthy();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Enter by hand' }), { button: 0 });
-    expect(screen.getByText('For a job with no link, or one you want on the board as is. Nothing is read, researched or scored.')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
+    expect(screen.getByText('For a job with no link, or one you want on the board as is. Only the first two are needed. Nothing is read, researched or scored.')).toBeTruthy();
     expect(screen.getByLabelText('Company')).toBeTruthy();
     expect(screen.queryByLabelText('Job links')).toBeNull();
   });
 
-  it('opens on Enter by hand when a typed draft is kept', () => {
+  it('opens on Type it in when a typed draft is kept', () => {
     setup(mixed, { ...EMPTY_DRAFT, company: 'Typed Co' });
-    expect(screen.getByRole('tab', { name: 'Enter by hand' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'Type it in' }).getAttribute('aria-selected')).toBe('true');
     expect((screen.getByLabelText('Company') as HTMLInputElement).value).toBe('Typed Co');
   });
 
-  it('pasted text survives a visit to Enter by hand', () => {
+  it('pasted text survives a visit to Type it in', () => {
     setup();
     type('https://a.test/1');
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Enter by hand' }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
     expect((screen.getByLabelText('Job links') as HTMLTextAreaElement).value).toBe('https://a.test/1');
   });
@@ -90,7 +90,7 @@ describe('AddJobsDialog', () => {
     it('the tabs cannot be switched, and the answer lands', async () => {
       await screen.findByRole('button', { name: 'Saving…' });
       fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
-      expect(screen.getByRole('tab', { name: 'Enter by hand' }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByRole('tab', { name: 'Type it in' }).getAttribute('aria-selected')).toBe('true');
       await lands();
     });
 
@@ -142,7 +142,7 @@ describe('AddJobsDialog', () => {
       server.use(http.post('*/api/jobs/manual', () => HttpResponse.json({ created: { id: 3 } }, { status: 201 })), http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })));
       renderWithClient(<Host />);
       const opener = open();
-      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Enter by hand' }), { button: 0 });
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
       fireEvent.change(screen.getByLabelText('Company'), { target: { value: 'Acme' } });
       fireEvent.change(screen.getByLabelText('Job title'), { target: { value: 'Engineer' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save job' }));
@@ -152,11 +152,125 @@ describe('AddJobsDialog', () => {
     });
   });
 
-  it('Cancel drops the typed draft and closes', () => {
+  it('Cancel closes and keeps the typed job', () => {
     const { onDraft, onClose } = setup(mixed, { ...EMPTY_DRAFT, company: 'Typed Co' });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(onDraft).toHaveBeenCalledWith(EMPTY_DRAFT);
+    expect(onDraft).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  describe('what was typed is kept until it is used', () => {
+    function Host({ onAdded = () => undefined }: { onAdded?: () => void }) {
+      const [open, setOpen] = useState(true);
+      const [draft, setDraft] = useState<HandDraft>(EMPTY_DRAFT);
+      return (
+        <>
+          <button onClick={() => setOpen((o) => !o)}>Toggle</button>
+          {open && <AddJobsDialog draft={draft} onDraft={setDraft} onClose={() => setOpen(false)} onOpen={vi.fn()} onAdded={() => { onAdded(); setOpen(false); }} />}
+        </>
+      );
+    }
+    const box = () => screen.getByLabelText('Job links') as HTMLTextAreaElement;
+    const toggle = () => fireEvent.click(screen.getByRole('button', { name: 'Toggle', hidden: true }));
+    const jobs = (answer: (b: { urls: string[]; dryRun?: boolean }) => CreateJobsResult | Promise<CreateJobsResult>) => server.use(
+      http.post('*/api/jobs', async ({ request }) => HttpResponse.json(await answer((await request.json()) as { urls: string[] }))),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })),
+    );
+    const add = async () => { fireEvent.click(screen.getByRole('button', { name: /^Check/ })); fireEvent.click(await screen.findByRole('button', { name: /^Add \d/ })); };
+
+    it('pasted links come back after Escape, Cancel and a click outside', async () => {
+      jobs(() => empty);
+      renderWithClient(<Host />);
+      type('https://a.test/1');
+      for (const close of [
+        () => fireEvent.keyDown(box(), { key: 'Escape' }),
+        () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })),
+        () => toggle(),
+      ]) {
+        close();
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        toggle();
+        expect(box().value).toBe('https://a.test/1');
+      }
+    });
+
+    it('once added, only the refused links stay', async () => {
+      jobs((b) => (b.dryRun ? { ...empty, new: ['https://a.test/1'], invalid: ['nope'] } : { ...empty, created: [{ url: 'https://a.test/1', id: 1 }] }));
+      const added = vi.fn();
+      renderWithClient(<Host onAdded={added} />);
+      type('https://a.test/1\nnope');
+      await add();
+      await waitFor(() => expect(added).toHaveBeenCalled());
+      toggle();
+      expect(box().value).toBe('nope');
+    });
+
+    it('a link that was not added after all keeps the box open and says why', async () => {
+      jobs((b) => (b.dryRun
+        ? { ...empty, new: ['https://a.test/1', 'https://a.test/2'] }
+        : { ...empty, created: [{ url: 'https://a.test/1', id: 1 }], duplicates: [{ url: 'https://a.test/2', id: 2, status: 'applied' }] }));
+      const added = vi.fn();
+      renderWithClient(<Host onAdded={added} />);
+      type('https://a.test/1\nhttps://a.test/2');
+      await add();
+      await screen.findByText('Already in Applied');
+      expect(screen.getByText('Added')).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: 'Open' })).toHaveLength(2);
+      expect(screen.queryByRole('button', { name: /^Add/ })).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThan(0);
+      expect(added).not.toHaveBeenCalled();
+    });
+
+    it('the box does not close while the links are being added', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      jobs(async (b) => { if (b.dryRun) return { ...empty, new: ['https://a.test/1'] }; await held; return { ...empty, created: [{ url: 'https://a.test/1', id: 1 }] }; });
+      const added = vi.fn();
+      renderWithClient(<Host onAdded={added} />);
+      type('https://a.test/1');
+      await add();
+      expect(screen.getByRole('button', { name: 'Adding...' })).toBeTruthy();
+      fireEvent.keyDown(box(), { key: 'Escape' });
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Cancel' }).getAttribute('aria-disabled')).toBe('true');
+      release();
+      await waitFor(() => expect(added).toHaveBeenCalled());
+    });
+
+    it('the box taken away mid-add (the phone Back): the answer still empties it and moves nobody', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      jobs(async (b) => { if (b.dryRun) return { ...empty, new: ['https://a.test/1'] }; await held; return { ...empty, created: [{ url: 'https://a.test/1', id: 1 }] }; });
+      const added = vi.fn();
+      renderWithClient(<Host onAdded={added} />);
+      type('https://a.test/1');
+      await add();
+      toggle();
+      release();
+      await new Promise((r) => setTimeout(r, 50));
+      toggle();
+      expect(box().value).toBe('');
+      expect(added).not.toHaveBeenCalled();
+    });
+
+    it('a typed job saved after its box was taken away lets the draft go and moves nobody', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      server.use(http.post('*/api/jobs/manual', async () => { await held; return HttpResponse.json({ created: { id: 3 } }, { status: 201 }); }), http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })));
+      const added = vi.fn();
+      renderWithClient(<Host onAdded={added} />);
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
+      fireEvent.change(screen.getByLabelText('Company'), { target: { value: 'Acme' } });
+      fireEvent.change(screen.getByLabelText('Job title'), { target: { value: 'Engineer' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save job' }));
+      await screen.findByRole('button', { name: 'Saving…' });
+      toggle();
+      release();
+      await new Promise((r) => setTimeout(r, 50));
+      toggle();
+      expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
+      expect(added).not.toHaveBeenCalled();
+    });
   });
 
   it('Check button counts non-empty lines, is disabled when empty', () => {
@@ -176,7 +290,7 @@ describe('AddJobsDialog', () => {
     expect(posts[0].urls).toEqual(['https://b.test/2', 'https://d.test/4', 'https://e.test/5']);
     const rows = screen.getAllByRole('listitem');
     expect(rows).toHaveLength(3);
-    expect(rows[0].textContent).toContain('Already on board (applied)');
+    expect(rows[0].textContent).toContain('Already in Applied');
     expect(rows[1].textContent).toContain('New');
   });
 
@@ -184,7 +298,7 @@ describe('AddJobsDialog', () => {
     setup({ ...empty, duplicates: [{ url: 'https://b.test/2', id: 7, status: 'ingested' }] });
     type('https://b.test/2');
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
-    expect((await screen.findByRole('listitem')).textContent).toContain('Already on board (inbox)');
+    expect((await screen.findByRole('listitem')).textContent).toContain('Already in Inbox');
   });
 
   it('mixed batch: per-line rows and the new count', async () => {
@@ -195,7 +309,7 @@ describe('AddJobsDialog', () => {
     const rows = screen.getAllByRole('listitem');
     expect(rows).toHaveLength(6);
     expect(rows[0].textContent).toContain('New');
-    expect(rows[1].textContent).toContain('Already on board (applied)');
+    expect(rows[1].textContent).toContain('Already in Applied');
     expect(rows[2].textContent).toMatch(/Archived Nov 3/);
     expect(rows[3].textContent).toContain('Not a job link');
     expect(rows[4].textContent).toContain('Repeated above');

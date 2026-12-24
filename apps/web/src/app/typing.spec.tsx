@@ -20,12 +20,12 @@ beforeEach(() => server.use(
   http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id)))), // the first job, beside the list
 ));
 
-it('typing in Add jobs > Enter by hand renders the form, not the list behind it', async () => {
+it('typing in Add jobs > Type it in renders the form, not the list behind it', async () => {
   render(<QueryClientProvider client={testQueryClient()}><App /></QueryClientProvider>);
   await screen.findAllByText('Co1');
   await screen.findByRole('toolbar', { name: /^Actions for/ }); // the job beside the list has loaded
   fireEvent.click(screen.getAllByRole('button', { name: 'Add jobs' })[0]);
-  fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Enter by hand' }), { button: 0 });
+  fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Type it in' }), { button: 0 });
   const company = await screen.findByLabelText<HTMLInputElement>('Company', { selector: 'input' });
   await waitFor(() => expect(inbox.renders).toBeGreaterThan(0));
   const before = inbox.renders;

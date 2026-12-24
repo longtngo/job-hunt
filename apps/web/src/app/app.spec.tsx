@@ -1184,7 +1184,7 @@ describe('App shell', () => {
 
   it('adding from the Board tab switches to Inbox and resets the text', async () => {
     serve({ jobs: [job(1)] });
-    server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
+    server.use(http.post('*/api/jobs', async ({ request }) => HttpResponse.json({ created: ((await request.json()) as { dryRun?: boolean }).dryRun ? [] : [{ url: 'https://a.test/1', id: 9 }], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true'));
@@ -1197,8 +1197,8 @@ describe('App shell', () => {
     expect((await screen.findByLabelText('Job links') as HTMLTextAreaElement).value).toBe('');
   });
 
-  describe('Enter by hand', () => {
-    const hand = () => fireEvent.mouseDown(screen.getByRole('tab', { name: 'Enter by hand' }), { button: 0 });
+  describe('Type it in', () => {
+    const hand = () => fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
     const company = () => screen.getByLabelText('Company', { selector: 'input' }) as HTMLInputElement;
     const openAdd = async () => fireEvent.click(await screen.findByRole('button', { name: 'Add jobs' }));
     const activeRow = (id: number) => document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${id}"]`);
@@ -1227,7 +1227,7 @@ describe('App shell', () => {
     };
     const frames = (n: number) => act(() => new Promise((r) => setTimeout(r, n * 20)));
 
-    it('the typed draft survives a tab switch and Esc; Cancel drops it (I15)', async () => {
+    it('the typed draft survives a tab switch and Esc; Cancel keeps it (I15)', async () => {
       serve({ jobs: [job(1)] });
       renderApp();
       await openAdd();
@@ -1239,14 +1239,12 @@ describe('App shell', () => {
       fireEvent.keyDown(company(), { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       await openAdd();
-      expect(screen.getByRole('tab', { name: 'Enter by hand' }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByRole('tab', { name: 'Type it in' }).getAttribute('aria-selected')).toBe('true');
       expect(company().value).toBe('Typed Co');
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       await openAdd();
-      expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
-      hand();
-      expect(company().value).toBe('');
+      expect(company().value).toBe('Typed Co');
     });
 
     it('Open it on a duplicate opens that job and keeps the draft', async () => {
@@ -1299,7 +1297,7 @@ describe('App shell', () => {
 
     it('adding pasted links keeps a typed hand draft', async () => {
       serve({ jobs: [job(1)] });
-      server.use(http.post('*/api/jobs', () => HttpResponse.json({ created: [], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
+      server.use(http.post('*/api/jobs', async ({ request }) => HttpResponse.json({ created: ((await request.json()) as { dryRun?: boolean }).dryRun ? [] : [{ url: 'https://a.test/1', id: 9 }], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
       renderApp();
       await openAdd();
       hand();

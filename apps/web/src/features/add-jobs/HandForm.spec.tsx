@@ -39,7 +39,7 @@ const sentence = () => screen.getByRole('alert').querySelector('p')!.textContent
 describe('HandForm', () => {
   it('the placeholders read as hints ("e.g. ..."), so none looks like a typed value', () => {
     setup();
-    const hints = ['Company', 'Job title', 'Link to the post', 'Salary'].map((l) => (screen.getByLabelText(new RegExp(`^${l}`)) as HTMLInputElement).placeholder);
+    const hints = ['Company', 'Job title', 'Link to the post', 'Pay'].map((l) => (screen.getByLabelText(new RegExp(`^${l}`)) as HTMLInputElement).placeholder);
     expect(hints).toEqual(['e.g. Datadog', 'e.g. Senior Software Engineer', 'e.g. https://example.com/jobs/123', 'e.g. $177,000 - $284,000']);
   });
 
@@ -47,7 +47,7 @@ describe('HandForm', () => {
     setup();
     expect(['Company', 'Job title'].map((l) => field(l).getAttribute('aria-required'))).toEqual(['true', 'true']);
     expect(['Company', 'Job title'].map((l) => field(l).required)).toEqual([false, false]);
-    expect(field('Location').hasAttribute('aria-required')).toBe(false);
+    expect(field('Place').hasAttribute('aria-required')).toBe(false);
     expect(field('Link to the post').hasAttribute('aria-required')).toBe(false);
   });
 
@@ -93,13 +93,13 @@ describe('HandForm', () => {
     expect(screen.getByText('Enter the job title. It is how you find this job later.')).toBeTruthy();
   });
 
-  it('posts what was typed, trimmed, without a work mode when Not listed; reports the id and never opens it (I10)', async () => {
+  it('posts what was typed, trimmed, without a work mode when Not sure; reports the id and never opens it (I10)', async () => {
     const { posts, onAdded, onOpen } = setup();
     fill('Company', '  Linear ');
     fill('Job title', 'Senior Product Engineer');
     fill('Link to the post', 'https://linear.app/careers/x');
-    fill('Location', 'North America');
-    fill('Salary', '$150,000');
+    fill('Place', 'North America');
+    fill('Pay', '$150,000');
     fill('Description', 'Build Linear.');
     fill('Notes', 'Referral from Maya.');
     save();
@@ -135,7 +135,7 @@ describe('HandForm', () => {
     const btn = saveBtn();
     act(() => { btn.click(); btn.click(); }); // one batch: the second press lands before a render could disable the button
     await screen.findByRole('button', { name: 'Saving…' });
-    for (const l of ['Company', 'Job title', 'Link to the post', 'Location', 'Work mode', 'Salary', 'Description', 'Notes']) expect(field(l).matches(':disabled')).toBe(true);
+    for (const l of ['Company', 'Job title', 'Link to the post', 'Place', 'Work mode', 'Pay', 'Description', 'Notes']) expect(field(l).matches(':disabled')).toBe(true);
     expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).matches(':disabled')).toBe(true);
     release();
     await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
@@ -159,7 +159,7 @@ describe('HandForm', () => {
       fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toMatch(/^Already on your board: Datadog/);
+      expect(sentence()).toMatch(/^You already have this job: Datadog/);
       expect(gets).toBe(1); // nothing was created, so nothing refetched
     });
 
@@ -168,11 +168,13 @@ describe('HandForm', () => {
       fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, in Finished (Abandoned) since Nov 20.');
-      expect(screen.getByText('Already on your board:').tagName).toBe('STRONG');
+      expect(sentence()).toBe('You already have this job: Datadog · Senior Software Engineer, in Finished (Abandoned) since Nov 20.');
+      expect(screen.getByText('You already have this job:').tagName).toBe('STRONG');
       expect(document.activeElement).toBe(screen.getByRole('alert')); // the fields were disabled while saving, so focus had dropped
       expect(saveBtn().getAttribute('aria-disabled')).toBe('true');
-      fill('Notes', 'x');
+      fill('Notes', 'x'); // not what the job was found by: the note stays
+      expect(screen.getByRole('alert')).toBeTruthy();
+      fill('Company', 'Datadog 2');
       expect(screen.queryByRole('alert')).toBeNull();
       expect(saveBtn().getAttribute('aria-disabled')).toBe(null);
     });
@@ -227,7 +229,7 @@ describe('HandForm', () => {
       fillLinear();
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('Already on your board: -<b>A</b> $x | [y] * · Eng\nineer, in Finished (Abandoned) since Nov 20.');
+      expect(sentence()).toBe('You already have this job: -<b>A</b> $x | [y] * · Eng\nineer, in Finished (Abandoned) since Nov 20.');
       expect(screen.getByRole('alert').querySelector('b')).toBeNull();
     });
 
@@ -236,7 +238,7 @@ describe('HandForm', () => {
       fillLinear();
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('Already on your board: Datadog · Senior Software Engineer, archived.');
+      expect(sentence()).toBe('You already have this job: Datadog · Senior Software Engineer, archived.');
     });
 
     it('a match with no company or title yet reads by its link', async () => {
@@ -244,7 +246,7 @@ describe('HandForm', () => {
       fillLinear();
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('Already on your board: jobs.test/a, in Inbox since Nov 20.');
+      expect(sentence()).toBe('You already have this job: jobs.test/a, in To decide since Nov 20.');
     });
   });
 
@@ -323,9 +325,9 @@ describe('HandForm', () => {
       setup();
       const hint = 'Type it as posted; the card shows it short, like $177K/yr - $284K/yr.';
       expect(screen.getByText(hint)).toBeTruthy();
-      fill('Salary', 'USD $127,800.00 - USD $339,000.00 /Yr');
-      expect(screen.getByText('On the card: $128K/yr - $339K/yr').id).toBe(field('Salary').getAttribute('aria-describedby'));
-      fill('Salary', 'Competitive');
+      fill('Pay', 'USD $127,800.00 - USD $339,000.00 /Yr');
+      expect(screen.getByText('On the card: $128K/yr - $339K/yr').id).toBe(field('Pay').getAttribute('aria-describedby'));
+      fill('Pay', 'Competitive');
       expect(screen.getByText(hint)).toBeTruthy();
     });
   });
@@ -340,7 +342,7 @@ describe('HandForm', () => {
     setup();
     expect(field('Company').maxLength).toBe(200);
     expect(field('Link to the post').maxLength).toBe(2000);
-    expect(field('Salary').maxLength).toBe(500);
+    expect(field('Pay').maxLength).toBe(500);
     expect(field('Notes').maxLength).toBe(50_000);
   });
 });
