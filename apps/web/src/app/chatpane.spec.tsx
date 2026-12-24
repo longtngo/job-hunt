@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { EMPTY_TRACE, type ChatMessage, type JobSummary } from '@jh/shared';
 import { toast } from '@/lib/messages';
@@ -436,4 +436,107 @@ it('the empty chat says what the AI reads and that it can search the web', async
   start();
   await openRowChat(1);
   await waitFor(() => expect(messages().getByText(/The AI reads the post, the company research, the score.*can search the web/)).toBeTruthy());
+});
+
+/** A question whose stream can be cut, with the chat's reads lost until `back()`. */
+const lost = () => {
+  let down = false;
+  server.use(http.get('*/api/jobs/:id/chat', ({ params }) => {
+    const c = chat(String(params.id));
+    return down ? HttpResponse.error() : HttpResponse.json({ messages: c.rows, busy: c.busy, sources: [] });
+  }));
+  return { cut: (id: number) => act(async () => { down = true; chat(id).stream!.error(new Error('lost')); await new Promise((r) => setTimeout(r, 80)); }), back: () => { down = false; } };
+};
+
+it('a connection lost for a moment does not lose the answer: it is waited for and said', async () => {
+  const net = lost();
+  start();
+  await openRowChat(1);
+  await ask('why');
+  openJob(2);
+  await heading(2);
+  await net.cut(1);
+  await pause(100);
+  expect(rowChat(1).getAttribute('aria-label')).toMatch(/writing an answer/);
+  chat(1).rows.push(row(chat(1), 'assistant', 'Late but here', 'done'));
+  chat(1).busy = false;
+  net.back();
+  await waitFor(() => expect(toasts().join()).toContain('Answer ready about Co1'), { timeout: 4000 });
+});
+
+it('the open chat recovers by itself after a lost connection', async () => {
+  const net = lost();
+  start();
+  await openRowChat(1);
+  await ask('why');
+  await net.cut(1);
+  chat(1).rows.push(row(chat(1), 'assistant', 'Late but here', 'done'));
+  chat(1).busy = false;
+  net.back();
+  await waitFor(() => expect(messages().getByText('Late but here')).toBeTruthy(), { timeout: 4000 });
+  expect(within(chatRegion()).queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+it('the server gone in mid-answer: the question left with no reply is marked failed and said', async () => {
+  const net = lost();
+  start();
+  await openRowChat(1);
+  await ask('why');
+  openJob(2);
+  await heading(2);
+  await net.cut(1);
+  chat(1).busy = false; // restarted: the reply was never saved
+  net.back();
+  await waitFor(() => expect(toasts().join()).toContain('No answer about Co1. The question is kept.'), { timeout: 4000 });
+  expect(rowChat(1).getAttribute('aria-label')).toBe('Ask about Co1, answer failed');
+});
+
+const reload = async (first: { unmount: () => void }) => {
+  first.unmount();
+  window.history.replaceState(null, '', '/');
+  start();
+};
+
+it('a question refused while the person is elsewhere is back in its box after a reload', async () => {
+  const release = holdPost(() => HttpResponse.json({ message: 'A reply is still coming.' }, { status: 409 }));
+  const first = start();
+  await openRowChat(1);
+  await type_('first question');
+  openJob(2);
+  await heading(2);
+  await release();
+  await reload(first);
+  await openRowChat(1);
+  await waitFor(() => expect(box().value).toBe('first question'));
+});
+
+it('a question the server had not read when the page reloaded is back in its box, once', async () => {
+  holdPost();
+  const first = start();
+  await openRowChat(1);
+  await type_('first question');
+  await reload(first);
+  await openRowChat(1);
+  await waitFor(() => expect(box().value).toBe('first question'));
+  fireEvent.change(box(), { target: { value: '' } });
+  cleanup();
+  window.history.replaceState(null, '', '/');
+  start();
+  await openRowChat(1);
+  await pause(100);
+  expect(box().value).toBe('');
+});
+
+it('a chat whose job goes stops asking for its answer', async () => {
+  let reads = 0;
+  const first = start();
+  await openRowChat(1);
+  await ask('why');
+  server.use(http.get('*/api/jobs/:id/chat', () => { reads++; return HttpResponse.json({ message: 'no' }, { status: 404 }); }));
+  first.unmount();
+  window.history.replaceState(null, '', '/');
+  start();
+  await waitFor(() => expect(reads).toBe(1));
+  await pause(2300);
+  expect(reads).toBe(1);
 });

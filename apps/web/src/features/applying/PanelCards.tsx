@@ -333,7 +333,7 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   }
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
-  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.draft}`} r={r} q={q} first={i === 0} />)}</>;
+  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} />)}</>;
   // A question turn whose questions are all answered is about to go on: nothing to show.
   return r.turn === 'question' ? null : <TurnCard r={r} />;
 }

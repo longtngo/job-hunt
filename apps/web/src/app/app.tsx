@@ -258,7 +258,8 @@ export function App() {
   useEffect(() => { if (run && apply && !runShown(run.id)) { swap.current = true; setRun(null); } });
   useEffect(() => {
     if (!run?.link || !runQ.isError || runQ.data) return;
-    swap.current = true;
+    // Elsewhere the address says nothing of the run: the next place is pushed as any other.
+    swap.current = tab === 'applying';
     setRun(null);
     toast.error(notFound(runQ.error) ? "The apply run in this link isn't here any more" : "Couldn't load the apply run");
   }, [run, runQ.isError]);

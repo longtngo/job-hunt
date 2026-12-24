@@ -1,3 +1,4 @@
+import { onTestFinished, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
@@ -597,19 +598,26 @@ describe('PanelCards: submitted', () => {
 
   it('a re-read brings a new undoableForMs: Undo\'s window restarts from the new arrival', async () => {
     serve();
-    let ms = 200;
+    // The window counts from the run's arrival, and the button also waits for the job's read: on a loaded machine a short window was over before
+    // the button was drawn. So the clock the window is read on stands still until the test moves it; only the card's own timer runs in real time.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const past = () => vi.setSystemTime(Date.now() + 60_000);
+    let ms = 1000;
     let gets = 0;
     server.use(http.get('*/api/apply/runs/:id', () => { gets++; return HttpResponse.json(done({ undoableForMs: ms })); }));
     const Live = () => { const d = useApplyRun(1).data; return d ? <PanelCards run={d} {...cbs()} /> : null; };
     const { qc } = mount(<Live />);
     expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 1500 }); // the first window ran out, with no click
+    past();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 3000 }); // the first window ran out, with no click
     const before = gets;
-    ms = 500;
+    ms = 1200;
     await qc.invalidateQueries({ queryKey: ['apply'] }); // the card's own effect only re-reads when the job's status or archived changes, so the test drives the read itself
     await waitFor(() => expect(gets).toBeGreaterThan(before));
     expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy(); // the window restarted from the new arrival
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 1500 });
+    past();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 3000 });
   });
 
   it('no Undo, and no note about it, until the job has loaded', async () => {

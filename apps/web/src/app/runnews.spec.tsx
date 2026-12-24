@@ -130,3 +130,24 @@ it('the chat opened from a run on a phone has a way back to the application', as
     expect(await screen.findByRole('button', { name: 'Back to the application' })).toBeTruthy();
   } finally { window.matchMedia = real; }
 });
+
+it('the next question in the same field starts empty, not with the last answer', async () => {
+  run = { ...base, state: 'waiting', turn: 'question', questions: [question as never] };
+  start('/?tab=applying&run=7');
+  const box = () => screen.findByRole('textbox', { name: 'Your answer' });
+  fireEvent.change(await box(), { target: { value: 'two weeks' } });
+  run = { ...run, questions: [{ ...question, label: 'Salary expectation?' } as never] };
+  await act(async () => { await qc.refetchQueries({ queryKey: ['apply'] }); await new Promise((r) => setTimeout(r, 30)); });
+  await screen.findByText('Salary expectation?');
+  expect((await box() as HTMLInputElement).value).toBe('');
+});
+
+it('a run that needs the person says so once, however often it is read', async () => {
+  start();
+  await loaded();
+  await move({ state: 'review' });
+  await waitFor(() => expect(bar()).toContain('Co1: check the page'));
+  act(() => toast.dismiss());
+  await move({ line: 'still here' });
+  expect(bar()).toBe('');
+});

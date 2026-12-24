@@ -1378,9 +1378,11 @@ describe('DetailSheet', () => {
   });
 
   it('notes save 600 ms after the last keystroke, once', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Faked only once the page is open, and never following real time: with `shouldAdvanceTime` the few real milliseconds between two steps
+    // added to the fake clock, and 599 of them could be 600.
+    await openOn(/^Progress/)(detail(1, { notes: 'old' }));
+    vi.useFakeTimers();
     try {
-      await openOn(/^Progress/)(detail(1, { notes: 'old' }));
       const box = screen.getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
       expect(box.value).toBe('old');
       fireEvent.change(box, { target: { value: 'a' } });
@@ -1388,7 +1390,8 @@ describe('DetailSheet', () => {
       fireEvent.change(box, { target: { value: 'ab' } });
       await act(() => vi.advanceTimersByTimeAsync(599));
       expect(calls).toEqual([]);
-      await act(() => vi.advanceTimersByTimeAsync(2));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      vi.useRealTimers();
       await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1', body: { notes: 'ab' } }]));
     } finally { vi.useRealTimers(); }
   });

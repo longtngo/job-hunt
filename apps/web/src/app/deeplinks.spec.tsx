@@ -485,6 +485,20 @@ describe('deep links: apply-run links', () => {
     expect(calls(s)).toEqual([0, 0]);
   });
 
+  it('a run link that fails after the person has left does not turn their next place into a replace', async () => {
+    const go = hold(404, 404);
+    at('/?tab=applying&run=404');
+    renderApp();
+    await pick(/^Inbox/);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    go();
+    await screen.findByText(NOT_HERE);
+    const s = spies();
+    await pick('Board');
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    expect(calls(s)).toEqual([1, 0]);
+  });
+
   it('Back to ?run=404 writes exactly one replace, to the page without it', async () => {
     const t = err();
     renderApp();

@@ -38,26 +38,43 @@ const known = (e: unknown): e is ChatEvent => {
 
 // The questions still waiting for their answer, so a reload goes on waiting for them.
 const ASKED = 'jh.chatAsked';
-type Asked = { from: string; about: string; startedAt: number };
-function asked(): Partial<Record<string, Asked>> {
-  try { return (JSON.parse(sessionStorage.getItem(ASKED) ?? '{}') ?? {}) as Partial<Record<string, Asked>>; } catch { return {}; }
+type Asked = { from: string; about: string; startedAt: number; q: string | null };
+// And those that came back unsent, until a chat takes them into its box.
+const BACK = 'jh.chatBack';
+function kept<T>(key: string): Partial<Record<string, T>> {
+  try { return (JSON.parse(sessionStorage.getItem(key) ?? '{}') ?? {}) as Partial<Record<string, T>>; } catch { return {}; }
 }
-function setAsked(jobId: number, a?: Asked) {
-  try { sessionStorage.setItem(ASKED, JSON.stringify({ ...asked(), [jobId]: a })); } catch { /* storage unavailable: a reload forgets the question */ }
+function keep<T>(key: string, jobId: number, v?: T) {
+  try { sessionStorage.setItem(key, JSON.stringify({ ...kept<T>(key), [jobId]: v })); } catch { /* storage unavailable: a reload forgets it */ }
+}
+const setAsked = (jobId: number, a?: Asked) => keep(ASKED, jobId, a);
+
+/** A question that did not reach the chat goes back to its box, through a reload. */
+function putBack(qc: QueryClient, jobId: number, q: string) {
+  putChat(qc, jobId, (s) => ({ draft: s.draft || q }));
+  keep(BACK, jobId, q);
+}
+/** The chat's box has it now. */
+export function takeBack(qc: QueryClient, jobId: number) {
+  putChat(qc, jobId, () => ({ draft: '' }));
+  keep(BACK, jobId);
 }
 
 const liveOf = (qc: QueryClient, jobId: number) => qc.getQueryData<Chats>(KEY)?.[jobId]?.live;
 const readChat = (jobId: number) => api<ChatData>('GET', `jobs/${jobId}/chat`);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The reply is over. One that ended off screen marks its job and says so, with Open. */
-function finish(qc: QueryClient, jobId: number, from: string, about: string, open: (jobId: number) => void) {
+/** The reply is over, as a fresh read says. One that ended off screen marks its job and says so, with Open. `q`: a question not yet known to be
+ * back in its box, should the server not have it. */
+function finish(qc: QueryClient, jobId: number, from: string, q: string | null, about: string, open: (jobId: number) => void) {
   setAsked(jobId);
   putChat(qc, jobId, () => ({ live: null }));
   const last = qc.getQueryData<ChatData>(['chat', jobId])?.messages.at(-1);
-  if (last?.role !== 'assistant' || rowKey(last) === from || last.outcome === 'stopped') return;
+  if (rowKey(last) === from) { if (q !== null) putBack(qc, jobId, q); return; }
+  if (!last || last.outcome === 'stopped') return;
   if (document.querySelector(`[data-chat="${jobId}"]`)) return;
-  const failed = last.outcome === 'error';
+  // A question of theirs with nothing after it and nothing coming: the server lost the answer (it restarted mid-reply).
+  const failed = last.outcome === 'error' || last.role === 'user';
   putChat(qc, jobId, () => ({ ready: failed ? 'failed' : 'done' }));
   const o = { id: `chat-${jobId}`, waits: true, action: { label: 'Open', onClick: () => open(jobId) } };
   if (failed) toast.error(`No answer about ${about}. The question is kept.`, o);
@@ -65,12 +82,12 @@ function finish(qc: QueryClient, jobId: number, from: string, about: string, ope
 }
 
 /** Waits for a reply whose read is gone (dropped, or the page was reloaded). */
-async function follow(qc: QueryClient, jobId: number, from: string, about: string, open: (jobId: number) => void) {
+async function follow(qc: QueryClient, jobId: number, from: string, q: string | null, about: string, open: (jobId: number) => void) {
   const mine = liveOf(qc, jobId)?.startedAt;
   while (mine !== undefined && liveOf(qc, jobId)?.startedAt === mine) {
     try {
       const d = await qc.fetchQuery({ queryKey: ['chat', jobId], queryFn: () => readChat(jobId), staleTime: 0 });
-      if (!d.busy) return finish(qc, jobId, from, about, open);
+      if (!d.busy) return finish(qc, jobId, from, q, about, open);
     } catch (e) {
       // The job is gone: nothing is coming. Anything else may pass.
       if (notFound(e)) { setAsked(jobId); return putChat(qc, jobId, () => ({ live: null })); }
@@ -79,13 +96,14 @@ async function follow(qc: QueryClient, jobId: number, from: string, about: strin
   }
 }
 
-/** After a reload: marks the jobs still waiting for an answer and says so when it comes. */
+/** After a reload: the unsent questions go back to their chats; the jobs still waiting for an answer are marked, and say so when it comes. */
 export function resumeChats(qc: QueryClient, open: (jobId: number) => void) {
-  for (const [id, a] of Object.entries(asked())) {
+  for (const [id, q] of Object.entries(kept<string>(BACK))) if (q) putChat(qc, Number(id), (s) => ({ draft: s.draft || q }));
+  for (const [id, a] of Object.entries(kept<Asked>(ASKED))) {
     const jobId = Number(id);
     if (!a || liveOf(qc, jobId)) continue;
     putChat(qc, jobId, () => ({ live: { from: a.from, q: null, text: '', calls: [], down: [], startedAt: a.startedAt, reading: false } }));
-    void follow(qc, jobId, a.from, a.about, open);
+    void follow(qc, jobId, a.from, a.q, a.about, open);
   }
 }
 
@@ -104,7 +122,7 @@ export async function askChat(qc: QueryClient, jobId: number, input: ChatInput, 
   const from = rowKey(rows()?.messages.at(-1));
   const q = 'text' in input ? input.text : null;
   const startedAt = Date.now();
-  setAsked(jobId, { from, about, startedAt });
+  setAsked(jobId, { from, about, startedAt, q });
   putChat(qc, jobId, () => ({ ready: false, live: { from, q, text: '', calls: [], down: [], startedAt, reading: true } }));
   let refused = false;
   try {
@@ -113,14 +131,17 @@ export async function askChat(qc: QueryClient, jobId: number, input: ChatInput, 
     // A refusal (400/404/409) saved nothing: drop the live reply even when another window's keeps the chat busy.
     // A 5xx (a proxy timing out before the first token) may come while the server still answers: the busy rule decides.
     refused = e instanceof ApiError && e.status < 500;
-    if (q !== null) putChat(qc, jobId, (s) => ({ draft: s.draft || q }));
+    if (q !== null) putBack(qc, jobId, q);
     toast.error(e instanceof ApiError ? e.message : "Couldn't send that.");
   }
   if (refused) { setAsked(jobId); return putChat(qc, jobId, () => ({ live: null })); }
-  // A dropped read leaves the server still answering: the partial text stays until a poll sees it done.
-  if (!rows()?.busy) return finish(qc, jobId, from, about, open);
+  // A newer answer in the rows is the reply, saved.
+  const last = rows()?.messages.at(-1);
+  if (last?.role === 'assistant' && rowKey(last) !== from) return finish(qc, jobId, from, null, about, open);
+  // Else the read is over, not the reply perhaps (a lost connection leaves the server answering, and the rows cached from before): only a fresh read says.
   putChat(qc, jobId, (s) => ({ live: s.live ? { ...s.live, reading: false } : null }));
-  return follow(qc, jobId, from, about, open);
+  // A question put back above is not put back again.
+  return follow(qc, jobId, from, null, about, open);
 }
 
 /** A question half typed, kept by job through a reload. */

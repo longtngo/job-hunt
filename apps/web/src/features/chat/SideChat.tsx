@@ -19,7 +19,7 @@ import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
 import { noteOf } from './liveTrace';
-import { askChat, chatMark, draftStore, putChat, recentChats, rowKey, seenChat, stopWhenHeard, useChats, type Chats } from './live';
+import { askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeBack, useChats, type Chats } from './live';
 import { Rich } from './Rich';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
@@ -193,7 +193,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
     const typed = drafts.get(key);
     setText(typed ? `${unsent}\n${typed}` : unsent);
     setPutBack(!!typed);
-    putChat(qc, jobId, () => ({ draft: '' }));
+    takeBack(qc, jobId);
   }, [unsent, drafts, key, setText, qc, jobId]);
 
   // I15: the live reply is derived, never cleared by an effect. It shows while a reply is coming and its saved row has not arrived: the saved
@@ -230,7 +230,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   // The button that asked goes: the box has the focus it had.
   const retry = useCallback(() => { input.current?.focus(); send({ retry: true }); }, [send]);
 
-  const canSend = !reading && !busy && !!messages; // not before the rows load: `from` must be the real newest row
+  const canSend = !live && !busy && !!messages; // not before the rows load: `from` must be the real newest row
   // A question with no reply and nothing coming: the API restarted mid-reply. The server retries a trailing question.
   const unanswered = canSend && last?.role === 'user';
   const submit = (t: string) => {

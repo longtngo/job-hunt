@@ -395,7 +395,8 @@ for (const [width, height] of [[390, 844], [844, 390], [900, 700], [1440, 900]] 
     const id = await add(request, company);
     try {
       await page.goto('/');
-      await page.getByRole('button', { name: `Ask about ${company}`, exact: true }).click({ timeout: 60_000 });
+      // The row's button: the job shown beside the list has one of the same name.
+      await page.locator(`article[data-job-id="${id}"]`).getByRole('button', { name: `Ask about ${company}`, exact: true }).click({ timeout: 60_000 });
       const send = page.getByRole('button', { name: 'Send', exact: true });
       await expect(send).toBeVisible();
       await page.waitForTimeout(500);
