@@ -329,3 +329,19 @@ for (const [size, use] of [['desktop', { viewport: { width: 1440, height: 900 } 
     await context.close();
   });
 }
+
+for (const [size, use] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
+  test(`${size}: a link to a deleted job's chat shows one notice with one button, and it leaves`, async ({ browser }) => {
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    await page.goto('/?chat=999999');
+    const notice = page.getByRole('heading', { name: "This job isn't here any more" });
+    await expect(notice).toHaveCount(1, WAIT);
+    const close = page.getByRole('button', { name: /^(Close|Back to)/ });
+    await expect(close).toHaveCount(1);
+    await (size === 'phone' ? close.tap() : close.click());
+    await expect(notice).toHaveCount(0);
+    await expect(page).toHaveURL('/');
+    await context.close();
+  });
+}
