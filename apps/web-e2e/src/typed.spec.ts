@@ -8,7 +8,7 @@ const added: number[] = [];
 test.afterAll(async ({ request }) => {
   // The company typed by hand is a job too: the tracker counts every job left to score.
   const { jobs } = (await (await request.get('/api/jobs')).json()) as { jobs: { id: number; company: string | null }[] };
-  added.push(...jobs.filter((j) => /^Typed \d+$/.test(j.company ?? '')).map((j) => j.id));
+  added.push(...jobs.filter((j) => /^Typed \d/.test(j.company ?? '')).map((j) => j.id));
   for (const id of added) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
 });
 async function seed(request: APIRequestContext, company: string, status?: 'applied') {
@@ -198,3 +198,88 @@ test('at 844x390 "Add a round" and "Research this company" are 44 px', async ({ 
   expect(await high(/^Progress/, 'Add a round')).toBeGreaterThanOrEqual(44);
   expect(await high(/^Company/, 'Research this company')).toBeGreaterThanOrEqual(44);
 });
+
+// However long the person takes before Enter, whatever the last thing done in the box was, and however late the box goes.
+const WAYS = ['a 1.7 s pause', 'a 5 s pause', 'Backspace', 'paste by keyboard', 'paste by menu', 'a save answered 3 s late'] as const;
+for (const [size, use] of SIZES) {
+  for (const [what, status, leave] of BOXES.filter(([what]) => what !== 'the search' && what !== 'a follow-up reason')) {
+    test(`${size}: after ${what}, Enter and words typed on decide nothing, whatever came before Enter`, async ({ browser, request }) => {
+      test.setTimeout(240_000);
+      for (const way of WAYS) {
+        const id = await seed(request, `Hazel ${size} ${what} ${WAYS.indexOf(way)}`, status);
+        const context = await browser.newContext({ ...use, permissions: ['clipboard-read', 'clipboard-write'] });
+        const page = await context.newPage();
+        await page.addInitScript(() => localStorage.setItem('jh.afterMove', '"stay"'));
+        const press: Press = (of) => (size === 'phone' ? of.tap() : of.click());
+        if (size === 'phone' && what === 'a company name') await page.goto('/');
+        else { await page.goto(`/?job=${id}`); await expect(jobBox(page)).toBeVisible(WAIT); }
+        await leave(page, press);
+        const caret = page.locator(':focus');
+        if (way === 'a 1.7 s pause') await page.waitForTimeout(1700);
+        if (way === 'a 5 s pause') await page.waitForTimeout(5000);
+        if (way === 'Backspace') { await page.waitForTimeout(1700); await page.keyboard.press('Backspace'); }
+        if (way === 'paste by keyboard') { await page.evaluate(() => navigator.clipboard.writeText('x')); await page.waitForTimeout(1700); await page.keyboard.press('Control+v'); }
+        if (way === 'paste by menu') { await page.waitForTimeout(1700); await caret.click({ button: 'right' }); await page.keyboard.insertText('x'); }
+        // A save held back: the box goes long after the last key, with the caret in it.
+        if (way === 'a save answered 3 s late') await page.route('**/api/**', async (r) => { if (r.request().method() !== 'GET' && !/viewed|wake-seen/.test(r.request().url())) await new Promise((ok) => setTimeout(ok, 3000)); await r.continue(); });
+        const held = await caret.elementHandle();
+        await page.keyboard.press('Enter');
+        if (way === 'a save answered 3 s late' && what !== 'a reason after Pass') await expect.poll(() => held!.evaluate((e) => e.isConnected && document.activeElement === e), WAIT).toBe(false);
+        else await page.waitForTimeout(400);
+        const before = await read(request, id);
+        const writes: string[] = [];
+        page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/run$/.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+        const open = () => page.locator('[role="menu"], [role="dialog"], [data-chat]').count();
+        const shown = await open();
+        await page.keyboard.type('pay also a senior scope', { delay: 100 });
+        await page.waitForTimeout(500);
+        expect(writes, way).toEqual([]);
+        expect(await open(), way).toBeLessThanOrEqual(shown);
+        const after = await read(request, id);
+        expect([after.status, after.snoozeUntil], way).toEqual([before.status, before.snoozeUntil]);
+        await context.close();
+      }
+    });
+  }
+}
+
+test('J works 1.5 s after a search left by Enter, and P at once after a press', async ({ page, request }) => {
+  const id = await seed(request, 'Hornbeam Search');
+  await seed(request, 'Hornbeam Next');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}`);
+  const search = page.getByRole('searchbox', { name: 'Find a job' });
+  await search.click();
+  await page.keyboard.type('zzqq');
+  await page.keyboard.press('Enter');
+  await search.fill('');
+  // The caret is still in the search: Tab leaves it, and the shortcuts are back.
+  await page.keyboard.press('Tab');
+  await jobBox(page).locator('[data-job-title]').click();
+  await page.keyboard.press('p');
+  await expect.poll(async () => (await read(request, id)).status, WAIT).toBe('done');
+});
+
+// Any delay before and after Enter: with the next word at once the rest is swallowed; a refetch that moves the box away counts as it going.
+test('a score note left by Enter after any delay, then typed on at any speed, decides nothing', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const [before, after, gap] of [[0, 0, 0], [50, 300, 30], [600, 1000, 1400], [3000, 1400, 100]]) {
+    const id = await seed(request, `Poplar ${before} ${after} ${gap}`);
+    await page.goto(`/?job=${id}`);
+    await jobBox(page).getByRole('button', { name: /note on Skills$/ }).click();
+    await page.keyboard.type('great team');
+    await page.waitForTimeout(before);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(after);
+    const writes: string[] = [];
+    const on = (r: import('@playwright/test').Request) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/run$|your-scores/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); };
+    page.on('request', on);
+    await page.keyboard.type('pass', { delay: gap });
+    await page.waitForTimeout(300);
+    page.off('request', on);
+    expect(writes, `${before} ${after} ${gap}`).toEqual([]);
+    expect((await read(request, id)).status).toBe('ingested');
+  }
+});
+

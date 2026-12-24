@@ -198,3 +198,36 @@ it('Escape closes the chat from anywhere, after whatever has its own Escape', ()
   key('Escape', {}, document.body);
   expect(closed).toHaveBeenCalledTimes(1);
 });
+
+it.each(['Enter', 'Backspace', 'ArrowLeft'])('%s in a text box starts the wait, also when the box takes the key for itself', (k) => {
+  mount();
+  decision();
+  const box = add('<textarea></textarea>').firstElementChild!;
+  box.addEventListener('keydown', (e) => e.preventDefault());
+  key(k, {}, box);
+  key('z', {}, document.body);
+  expect(undone).not.toHaveBeenCalled();
+});
+
+it('a paste in a text box starts the wait', () => {
+  mount();
+  decision();
+  fireEvent.input(add('<input />').firstElementChild!);
+  key('z', {}, document.body);
+  expect(undone).not.toHaveBeenCalled();
+});
+
+it.each([['goes by itself', true, 0, true], ['goes by itself before a key is typed', true, 0, false], ['is left by Escape', false, 1, true]])('a text box that %s: the wait runs from when it went', (_, stays, calls, typing) => {
+  vi.useFakeTimers();
+  mount();
+  decision();
+  const box = add('<input />').querySelector('input')!;
+  box.focus();
+  if (typing) key('x', {}, box);
+  vi.advanceTimersByTime(3000);
+  if (!stays) key('Escape', {}, box);
+  act(() => { box.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); box.remove(); vi.advanceTimersByTime(1); });
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(calls);
+  vi.useRealTimers();
+});

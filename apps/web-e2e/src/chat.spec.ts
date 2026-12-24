@@ -576,6 +576,7 @@ test('at 900, after Back out of the chat, P decides the job as A does', async ({
   await page.goBack();
   await expect(chat(page)).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Open job' })).toBeFocused();
+  await page.waitForTimeout(1500); // the box went by itself with the caret in it
   await page.keyboard.press('p');
   await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('done');
 });

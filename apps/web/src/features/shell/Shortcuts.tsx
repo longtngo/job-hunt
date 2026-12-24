@@ -73,16 +73,17 @@ function onJob(k: string) {
 /** A menu or a box that is open. One on its way out is not: the chat has the letters back already. */
 const OPEN = '[role="menu"]:not([data-state="closed"]), [role="listbox"], [role="dialog"][data-state="open"], [role="alertdialog"]:not([data-state="closed"])';
 
-// When a character was last typed: into a text box or the chat's question, or swallowed after either.
+// When the person last typed: a key or a paste in a text box, a text box gone from under them, or a character swallowed after either.
 let typed = 0;
+/** Where the keys are the person's words. (A select and a select's button are none.) */
+const textBox = (t: Element | null) => typing(t) && !t!.matches('select, button');
 
 function handle(e: KeyboardEvent, qc: QueryClient) {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target instanceof Element ? e.target : null;
   const k = e.key.toLowerCase();
-  // A text box and a picked-up card keep their keys. (A select is no text box.)
-  if (typing(t) && !t?.matches('select, button')) { if (e.key.length === 1) typed = Date.now(); return; }
-  if (t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
+  // A text box and a picked-up card keep their keys.
+  if (textBox(t) || t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
   // With a chat on screen every character is its question's. Else what follows typing does nothing until a pause: a box that Enter closed, a
   // chat that went, leave the person in mid-sentence.
   const chat = all('[data-chat]').find(seen);
@@ -126,9 +127,24 @@ export function Shortcuts() {
     openList = () => setOpen(true);
     typed = 0;
     const key = (e: KeyboardEvent) => handle(e, qc);
-    // Escape, Tab, a press (not the mouse's Back button) and the chat's own way out: the person has turned to something else.
+    // Escape, Tab, a press (not the mouse's Back button) and the chat's own way out: the person has turned to something else (`away`), and
+    // the shortcuts are theirs at once. A press into a text box is no turning away from it.
+    let away = false;
     const left = (e: Event) => {
-      if (e.type === 'keydown' ? ['Escape', 'Tab'].includes((e as KeyboardEvent).key) : e.type === 'pointerup' ? (e as PointerEvent).button < 3 : e.target instanceof Element && e.target.closest('[data-leave-chat]')) typed = 0;
+      if (!(e.type === 'keydown' ? ['Escape', 'Tab'].includes((e as KeyboardEvent).key) : e.type === 'pointerup' ? (e as PointerEvent).button < 3 : e.target instanceof Element && e.target.closest('[data-leave-chat]'))) return;
+      typed = 0;
+      away = e.type === 'keydown' || !textBox(e.target as Element);
+    };
+    // Every other key or a paste in a text box stamps, before the box's own handler can take it.
+    const stamp = (e: Event) => {
+      if (!textBox(e.target as Element) || ['Escape', 'Tab'].includes((e as KeyboardEvent).key)) return;
+      away = false;
+      if (e.type !== 'focusin') typed = Date.now();
+    };
+    // A box that goes by itself (a late save, a refetch) with the caret in it: the wait runs from then.
+    const gone = (e: Event) => {
+      const t = e.target as Element;
+      if (textBox(t)) setTimeout(() => { if (!away && (!t.isConnected || t.checkVisibility?.() === false || t.matches(':disabled'))) typed = Date.now(); });
     };
     // Last, on the window: whatever has its own Escape has taken it by now. Else it closes the chat, from wherever focus is.
     const close = (e: KeyboardEvent) => {
@@ -136,7 +152,7 @@ export function Shortcuts() {
       if (e.key === 'Escape' && !e.defaultPrevented && !covered() && !typing(t) && !t.closest?.('[data-own-escape], [aria-pressed="true"][aria-roledescription="draggable"]')) all('[data-chat] [data-leave-chat]').find(seen)?.click();
     };
     window.addEventListener('keydown', close);
-    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', key, false]] as const;
+    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', key, false]] as const;
     for (const h of heard) document.addEventListener(...(h as [string, EventListener, boolean]));
     return () => {
       openList = () => undefined;
