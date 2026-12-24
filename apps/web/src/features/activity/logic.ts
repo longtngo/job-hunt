@@ -49,12 +49,11 @@ export function withDays(events: ActivityEvent[]): Omit<Row, 'name' | 'search'>[
 
 /** The server's stored sentence in the app's words: Finished, Filtered. `ended` is how the job stands now, given for its newest move only. */
 export function words(text: string, ended?: JobSummary['ended']): string {
-  if (text === 'Done: Abandoned') return ended ? endedWord(ended) : 'Finished';
+  const finished = statusLabel('done');
+  if (text === `${finished}: Abandoned`) return ended ? endedWord(ended) : finished;
   // Each pattern is the server's sentence from its start: a name a person typed, further in, is left as typed.
-  if (text === `Moved to ${statusLabel('done')}`) return 'Moved to Finished';
   return text
-    .replace(/^Done: /, 'Finished: ')
-    .replace(new RegExp(`^Moved to ${statusLabel('done')} by the AI as a copy(?=:|$)`), 'Filtered as a copy')
+    .replace(new RegExp(`^Moved to ${finished} by the AI as a copy(?=:|$)`), 'Filtered as a copy')
     .replace(/^Auto-dismissed/, 'Filtered');
 }
 

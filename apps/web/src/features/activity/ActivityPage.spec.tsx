@@ -393,12 +393,12 @@ describe('ActivityPage rows', () => {
 
   it('a finished job is named by the app’s words', async () => {
     jobs = [job(1, { company: 'Acme', title: 'Dev', status: 'done', outcome: 'Abandoned', ended: 'withdrew' })];
-    events = [ev({ kind: 'status', text: 'Done: Abandoned' }), ev({ kind: 'status', text: 'Done: Abandoned', at: `${day(1)}T10:00:00` }), ev({ kind: 'status', text: 'Done: Rejected', at: `${day(2)}T10:00:00` })];
+    events = [ev({ kind: 'status', text: 'Finished: Abandoned' }), ev({ kind: 'status', text: 'Finished: Abandoned', at: `${day(1)}T10:00:00` }), ev({ kind: 'status', text: 'Finished: Rejected', at: `${day(2)}T10:00:00` })];
     show();
     await screen.findByText('Finished: Rejected');
     const whats = [...document.querySelectorAll('li[data-row] b')].map((b) => b.textContent);
     await waitFor(() => expect([...document.querySelectorAll('li[data-row] b')].map((b) => b.textContent)).toEqual(['Withdrew', 'Finished', 'Finished: Rejected']));
-    expect(whats).not.toContain('Done: Abandoned');
+    expect(whats).not.toContain('Finished: Abandoned');
   });
 
   it('hostile names render as text', async () => {
@@ -639,7 +639,7 @@ function Away() {
 describe('ActivityPage fix round 1', () => {
   it('a row that reads Filtered or Passed is counted as one, however it was stored', async () => {
     jobs = [job(1, { company: 'Acme', title: 'Dev', status: 'done', outcome: 'Abandoned', ended: 'passed' }), job(2), job(3, { status: 'done', outcome: 'Abandoned', ended: 'noReply' })];
-    events = [ev({ kind: 'status', text: 'Done: Abandoned' }), ev({ kind: 'status', jobId: 2, text: 'Moved to Done by the AI as a copy: same job as A - B' }), ev({ kind: 'status', jobId: 3, text: 'Done: Abandoned' })];
+    events = [ev({ kind: 'status', text: 'Finished: Abandoned' }), ev({ kind: 'status', jobId: 2, text: 'Moved to Finished by the AI as a copy: same job as A - B' }), ev({ kind: 'status', jobId: 3, text: 'Finished: Abandoned' })];
     show();
     await ready();
     await waitFor(() => expect(num('Passed, filtered or archived')).toBe(2));
@@ -655,7 +655,7 @@ describe('ActivityPage fix round 1', () => {
 
   it('archiving a finished job does not take its ending away', async () => {
     jobs = [job(1, { company: 'Acme', title: 'Dev', status: 'done', outcome: 'Abandoned', ended: 'noReply' })];
-    events = [ev({ kind: 'dismiss', text: 'Archived' }), ev({ kind: 'status', text: 'Done: Abandoned', at: `${day(1)}T10:00:00` })];
+    events = [ev({ kind: 'dismiss', text: 'Archived' }), ev({ kind: 'status', text: 'Finished: Abandoned', at: `${day(1)}T10:00:00` })];
     show();
     await ready();
     await waitFor(() => expect(whats()).toEqual(['Archived', 'No reply']));
@@ -663,7 +663,7 @@ describe('ActivityPage fix round 1', () => {
 
   it('the text box finds the words on screen, and a row as it reads', async () => {
     jobs = [job(1, { company: 'Kilo', title: 'Dev' })];
-    events = [ev({ text: 'Added by hand' }), ev({ kind: 'status', text: 'Moved to Done by the AI as a copy' })];
+    events = [ev({ text: 'Added by hand' }), ev({ kind: 'status', text: 'Moved to Finished by the AI as a copy' })];
     show();
     await ready();
     await screen.findAllByText(/Kilo, Dev/);

@@ -132,14 +132,14 @@ describe('activity logic', () => {
   });
 
   it('stored sentences read in the app’s words', () => {
-    expect(words('Done: Abandoned')).toBe('Finished');
-    expect(words('Done: Abandoned', 'noReply')).toBe('No reply');
-    expect(words('Done: Accepted')).toBe('Finished: Accepted');
-    expect(words('Moved to Done')).toBe('Moved to Finished');
-    expect(words('Moved to Done by the AI as a copy: same job as A - B, 92% sure')).toBe('Filtered as a copy: same job as A - B, 92% sure');
+    expect(words('Finished: Abandoned')).toBe('Finished');
+    expect(words('Finished: Abandoned', 'noReply')).toBe('No reply');
+    expect(words('Finished: Accepted')).toBe('Finished: Accepted');
+    expect(words('Moved to Finished')).toBe('Moved to Finished');
+    expect(words('Moved to Finished by the AI as a copy: same job as A - B, 92% sure')).toBe('Filtered as a copy: same job as A - B, 92% sure');
     expect(words('Auto-dismissed: fit score 4.0 is below your line of 6.')).toBe('Filtered: fit score 4.0 is below your line of 6.');
     expect(words('Passed')).toBe('Passed');
-    for (const typed of ['Search "Moved to Done fans" ran', 'Found by search "Auto-dismissed: no"', 'Found by search "Done: all"']) expect(words(typed)).toBe(typed);
+    for (const typed of ['Search "Moved to Done fans" ran', 'Found by search "Auto-dismissed: no"', 'Found by search "Finished: all"']) expect(words(typed)).toBe(typed);
   });
 
   it('names', () => {
