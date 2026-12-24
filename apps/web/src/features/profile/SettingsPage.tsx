@@ -15,6 +15,7 @@ import { Learning } from './Learning';
 import { ProfilePage, ScoringPage, useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
 import { Section } from './SettingRow';
+import { useExtension } from './useExtension';
 
 /** `list`: no page chosen. A phone shows the list of pages; wider, the first page. */
 export type SettingsTab = 'list' | 'profile' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
@@ -31,9 +32,6 @@ const PAGES: [PageId, string, string][] = [
   ['extension', 'Browser extension', 'Send links from any page'],
   ['labs', 'Labs', 'Features on trial'],
 ];
-// These bring their own heading.
-const OWN_TITLE: PageId[] = ['extension'];
-
 // The pages kept as they were: their buttons and rows may wrap, so nothing is cut at large text.
 const WRAP = 'grid grid-cols-[minmax(0,1fr)] wrap-anywhere [&_.flex]:flex-wrap [&_.grid]:grid-cols-[minmax(0,1fr)] [&_[data-slot=button]]:h-auto [&_[data-slot=button]]:min-h-9 [&_[data-slot=button]]:max-w-full [&_[data-slot=button]]:shrink [&_[data-slot=button]]:whitespace-normal';
 
@@ -52,6 +50,9 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
   const page: PageId = at === 'list' ? 'profile' : at;
   const open = !compact || at !== 'list';
   const go = (t: SettingsTab) => { setPicked(t); onTab?.(t); };
+  // The list says when the extension waits on the person.
+  const ext = useExtension();
+  const extNote = ext.state === 'not-installed' ? 'Not installed yet' : ext.state === 'connect' ? 'Not connected yet' : ext.state === 'connected' && ext.update ? 'Update ready' : undefined;
 
   const pane = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -86,7 +87,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
           {PAGES.map(([id, name, hint]) => (
             <button key={id} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
               className={cn('flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm wrap-anywhere', !compact && id === page ? 'bg-accent' : 'hover:bg-muted')}>
-              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className="block text-muted-foreground">{hint}</span></span>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : hint}</span></span>
               {compact && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
             </button>
           ))}
@@ -99,7 +100,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
           <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
             {/* `learned`: what a job's "See what the scorer learned" looks for. */}
             <div id={page === 'learned' ? 'learning' : undefined} data-mark className="rounded-lg">
-              {!OWN_TITLE.includes(page) && <h2 tabIndex={-1} data-focus-home className="py-2 text-xl font-semibold outline-none">{title}</h2>}
+              <h2 tabIndex={-1} data-focus-home className="py-2 text-xl font-semibold outline-none">{title}</h2>
               {page === 'learned' && <Learning onInbox={onInbox} />}
             </div>
             {page === 'profile' && <ProfilePage />}
@@ -108,7 +109,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
             {page === 'integrations' && <><IntegrationsPage /><div className={WRAP}><ClaudeAccount /></div></>}
             {page === 'ai-tools' && <AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} />}
             {page === 'app' && <AppSettings />}
-            {page === 'extension' && <div className={WRAP}><ExtensionSettings /></div>}
+            {page === 'extension' && <ExtensionSettings />}
             {page === 'labs' && <LabsSettings />}
           </div>
         </div>

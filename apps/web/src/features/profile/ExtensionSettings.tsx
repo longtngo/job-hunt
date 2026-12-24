@@ -1,12 +1,20 @@
 import { Fragment, useState, type ReactNode } from 'react';
-import { Check, LoaderCircle } from 'lucide-react';
+import { flushSync } from 'react-dom';
+import { Check, ChevronRightIcon, LoaderCircle, RotateCwIcon, TriangleAlert } from 'lucide-react';
+import { toast } from 'sonner';
 import { copy } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { CONTROL, useKeepFocus, WARN } from './SettingRow';
 import { useExtension } from './useExtension';
 
 const c = copy.extension;
 const ZIP = '/job-hunt-extension.zip';
+// Kept for this tab, so Check again (a reload: the extension only joins a page as it loads) comes back to the same step.
+const STEP = 'jh-ext-step'; // '2': the download is behind them
+const CHECKED = 'jh-ext-checked'; // they pressed Check again
+const read = (k: string) => { try { return sessionStorage.getItem(k); } catch { return null; } };
+const write = (k: string, v: string | null) => { try { if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch { /* private mode: the guide starts at step 1 again */ } };
 
 // `text` in a code box that may break before each . : / - (so a port or number is never split mid-way); with a Copy button. The pieces are hidden from assistive tech, which reads the whole text from one sr-only span. A refused or missing clipboard leaves the label as Copy.
 function CopyCode({ text }: { text: string }) {
@@ -14,90 +22,161 @@ function CopyCode({ text }: { text: string }) {
   const press = () => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }, () => undefined);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
-      <code aria-hidden="true" className="min-w-0 [overflow-wrap:anywhere] rounded-md bg-muted px-2 py-1 text-sm">{text.split(/(?=[.:/-])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</code>
+      <code aria-hidden="true" className="min-w-0 [overflow-wrap:anywhere] rounded-md border bg-muted px-2 py-1">{text.split(/(?=[.:/-])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</code>
       <span className="sr-only">{text}</span>
-      <Button type="button" variant="outline" size="sm" onClick={press}>{done ? c.copied : c.copyButton}</Button>
+      <Button type="button" variant="outline" className={CONTROL} onClick={press}>{done ? c.copied : c.copyButton}</Button>
     </span>
   );
 }
 
-const CheckAgain = () => <Button type="button" variant="outline" onClick={() => window.location.reload()}>{c.checkAgain}</Button>;
+/** A download that wraps at large text, and keeps the phone's 44 px. */
+const WRAPS = cn(CONTROL, 'h-auto! min-h-9 max-w-full whitespace-normal max-[839px]:min-h-11 [@media(height<480px)]:min-h-11');
 
-function Step({ n, title, done, children }: { n: number; title: string; done: boolean; children?: ReactNode }) {
+const Link = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
+  <button type="button" onClick={onClick} className="text-left text-primary underline underline-offset-4 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">{children}</button>
+);
+
+const Box = ({ children, title, id }: { children?: ReactNode; title: ReactNode; id?: string }) => (
+  <section data-mark className="grid grid-cols-[minmax(0,1fr)] justify-items-start gap-2.5 rounded-lg border p-5 wrap-anywhere">
+    <h3 id={id} tabIndex={-1} className="flex items-center gap-2 text-base font-semibold outline-none">{title}</h3>
+    {children}
+  </section>
+);
+
+const num = 'flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold';
+/** A step of the four: done (one line), the open one, or one still to come. */
+function Step({ n, title, done, open, children }: { n: number; title: string; done: boolean; open: boolean; children?: ReactNode }) {
   return (
-    <li className="flex gap-3 py-3">
-      <span aria-hidden="true" className={cn('mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold', done && 'border-primary bg-primary text-primary-foreground')}>{done ? <Check className="size-3.5" /> : n}</span>
-      <div className="grid min-w-0 flex-1 gap-2 text-sm">
-        <h3 className="text-base font-semibold">{title}{done && <span className="sr-only"> (done)</span>}</h3>
+    <li data-mark aria-current={open ? 'step' : undefined} className="flex gap-4 border-t py-4 max-[839px]:gap-3">
+      <span aria-hidden="true" className={cn(num, open ? 'bg-primary text-primary-foreground' : done ? 'text-hi' : 'bg-muted text-muted-foreground')}>{done && !open ? <Check className="size-4" /> : n}</span>
+      <div className="grid min-w-0 flex-1 justify-items-start gap-2">
+        <h3 id={`ext-s${n}`} tabIndex={-1} className={cn('text-base font-semibold outline-none', !done && !open && 'text-muted-foreground')}>{title}{done && !open && <span className="sr-only"> (done)</span>}</h3>
         {children}
       </div>
     </li>
   );
 }
 
-const Sum = ({ children }: { children: ReactNode }) => <p className="text-muted-foreground">{children}</p>;
-const Open = () => <div className="flex flex-wrap items-center gap-2">{c.openExtensions}<CopyCode text={c.extensionsUrl} /><span className="text-xs text-muted-foreground">{c.noLink}</span></div>;
+const Note = ({ children }: { children: ReactNode }) => <p className="text-muted-foreground">{children}</p>;
+const Open = () => <><div className="flex flex-wrap items-center gap-2">{c.openExtensions}<CopyCode text={c.extensionsUrl} /></div><p className="text-muted-foreground">{c.noLink}</p></>;
+
+const chrome = 'mt-2 max-w-lg overflow-hidden rounded-lg border border-input text-[0.8125rem]';
+const bar = 'flex flex-wrap items-center gap-2 px-3 py-2';
+const Mark = ({ n }: { n: number }) => <em className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground not-italic">{n}</em>;
+const Switch = () => <i className="relative h-4 w-8 shrink-0 rounded-full bg-primary after:absolute after:top-0.5 after:right-0.5 after:size-3 after:rounded-full after:bg-white" />;
+const Pill = ({ on, children }: { on?: boolean; children: ReactNode }) => <span className={cn('rounded-full border px-3 py-1', on ? 'border-primary font-semibold text-primary' : 'text-muted-foreground')}>{children}</span>;
+
+/** A drawing of Chrome's extensions page: where Developer mode and Load unpacked are. */
+const LoadPicture = () => (
+  <div role="img" aria-label="Chrome's extensions page. Developer mode is the switch at the top right. Load unpacked is the first button at the top left." className={chrome}>
+    <div aria-hidden="true" className={cn(bar, 'border-b bg-muted')}><b>Extensions</b><span className="flex-1" /><span>Developer mode</span><Switch /><Mark n={2} /></div>
+    <div aria-hidden="true" className={bar}><Pill on>Load unpacked</Pill><Mark n={3} /><Pill>Pack extension</Pill><Pill>Update</Pill></div>
+  </div>
+);
+const ReloadPicture = ({ version }: { version: string | null }) => (
+  <div role="img" aria-label="Chrome's extensions page. The Job hunt card has a round arrow at its bottom right: that is the reload button." className={chrome}>
+    <div aria-hidden="true" className={cn(bar, 'border-b bg-muted')}><b>Extensions</b><span className="flex-1" /><span>Developer mode</span><Switch /></div>
+    <div aria-hidden="true" className={cn(bar, 'py-3')}>
+      <img src="/icon.svg" alt="" width={24} height={24} />
+      <span className="min-w-0 flex-1"><b className="block">Job hunt</b>{version && <span className="text-muted-foreground">{version}</span>}</span>
+      <span className="flex size-8 items-center justify-center rounded-full border-2 border-primary text-primary"><RotateCwIcon className="size-4" /></span><Mark n={3} /><Switch />
+    </div>
+  </div>
+);
 
 export function ExtensionSettings() {
   const { state, update, version, connect } = useExtension();
+  const keep = useKeepFocus();
   const origin = window.location.origin;
-  // Booleans per state: which steps are ticked, and which are open.
+  const [step, setStep] = useState<1 | 2>(() => (read(STEP) === '2' ? 2 : 1));
+  const [look, setLook] = useState<1 | 2 | null>(null); // a finished step opened again
+  const [fetched, setFetched] = useState(false); // the update's zip was asked for: Check again is the next thing
   const installed = state === 'connect' || state === 'connected';
   const connected = state === 'connected';
-  const block = state === 'desktop' ? <p>{c.desktop}</p>
-    : state === 'unsupported' ? <><p>{c.unsupported}</p><CopyCode text={origin} /></>
-    : state === 'no-zip' ? <><p>{c.noZip}</p><CopyCode text={c.noZipCommand} /><div><Button type="button" disabled>{c.download}</Button></div></>
-    : null;
+  const guide = installed || state === 'not-installed';
+  const current: number = look ?? (installed ? 3 : step);
+  const missing = state === 'not-installed' && read(CHECKED) === '1';
+  if (installed) { write(STEP, null); write(CHECKED, null); }
+
+  /** Opens step 1 or 2, focus on its heading. */
+  const go = (n: 1 | 2) => {
+    flushSync(() => { if (installed) setLook(n); else { setStep(n); setLook(null); write(STEP, n === 2 ? '2' : null); } });
+    document.getElementById(`ext-s${n}`)?.focus();
+  };
+  // A frame later: the link must still be there when the browser follows it.
+  const download = () => setTimeout(() => { toast('Downloading job-hunt-extension.zip. Next: load it in Chrome.'); go(2); });
+  const again = () => { write(CHECKED, '1'); window.location.reload(); };
+
+  const ready = connected && !look;
   return (
-    <div>
-      <h2 className="text-lg font-semibold">{c.heading}</h2>
-      <p className="mb-3 text-sm text-muted-foreground">{c.lead}</p>
-      {block && <div className="grid gap-3 rounded-xl border bg-card p-4 text-sm">{block}</div>}
-      {state === 'checking' && <div role="status" className="flex items-center gap-2 rounded-xl border bg-card p-4 text-sm"><LoaderCircle aria-hidden="true" className="size-4 animate-spin" />{c.checking}</div>}
-      {!block && state !== 'checking' && (
-        <ol className="divide-y rounded-xl border bg-card px-4">
-          <Step n={1} title={c.stepDownload} done={installed}>
-            {installed ? <Sum>{c.doneDownload}</Sum> : <>
-              <p>{c.downloadIntro}</p>
-              <div><Button asChild><a href={ZIP} download>{c.download}</a></Button></div>
-            </>}
-          </Step>
-          <Step n={2} title={c.stepLoad} done={installed}>
-            {installed ? <Sum>{c.doneLoad}</Sum> : <>
-              <ol className="grid list-decimal gap-2 pl-5">
-                <li><Open /></li>
-                <li>{c.devMode}</li>
-                <li>{c.loadUnpacked}</li>
-                <li>{c.reloadStep}</li>
-              </ol>
-              <p className="text-xs text-muted-foreground">{c.devNotice}</p>
-              <div><CheckAgain /></div>
-              <p className="text-muted-foreground">{c.alreadyHave(origin)}</p>
-            </>}
-          </Step>
-          <Step n={3} title={c.stepConnect} done={connected}>
-            {connected ? <Sum>{c.doneConnect}</Sum> : state === 'connect' && <>
-              <p>{c.connectIntro}</p>
-              <CopyCode text={origin} />
-              <div><Button type="button" onClick={connect}>{c.connectButton}</Button></div>
-            </>}
-          </Step>
-          <Step n={4} title={c.stepReady} done={connected}>
-            {connected && (update ? <>
-              <p className="flex flex-wrap items-center gap-2"><span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium">{c.updateBadge}</span>{version === __EXT_VERSION__ ? c.updateSameVersion(version ?? '') : c.updateLine(version ?? '', __EXT_VERSION__ ?? '')}</p>
-              <ol className="grid list-decimal gap-2 pl-5">
-                <li>{c.updateSteps[0]}</li>
-                <li><Open /></li>
-                <li>{c.updateSteps[1]}</li>
-                <li>{c.reloadStep}</li>
-              </ol>
-              <div className="flex flex-wrap gap-2"><Button asChild><a href={ZIP} download>{c.downloadNew}</a></Button><CheckAgain /></div>
-            </> : <>
-              <p>{c.ready(version ?? '')}</p>
-              <ul className="grid list-disc gap-1 pl-5">{c.ways.map((w) => <li key={w}>{w}</li>)}</ul>
-            </>)}
-          </Step>
-        </ol>
+    <div ref={keep.ref} className="grid grid-cols-[minmax(0,1fr)] gap-4 text-sm wrap-anywhere">
+      <p className="text-muted-foreground">{c.lead}</p>
+      {state === 'desktop' && <Box title="Use Chrome for this"><p>{c.desktop}</p></Box>}
+      {state === 'unsupported' && <Box title="Open this on a computer"><p>{c.unsupported}</p><CopyCode text={origin} /></Box>}
+      {state === 'no-zip' && <Box title="No download in this build"><p>{c.noZip}</p><CopyCode text={c.noZipCommand} /><Button type="button" className={WRAPS} disabled>{c.download}</Button></Box>}
+      {state === 'checking' && <div role="status" className="flex items-center gap-2 rounded-lg border p-5"><LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />{c.checking}</div>}
+      {ready && !update && (
+        <Box title={<><Check aria-hidden className="size-4 text-hi" />Installed and connected</>}>
+          <Note>{c.ready(version ?? '')}</Note>
+          <h4 className="mt-2 font-semibold">Three ways to send a job</h4>
+          <ul className="grid list-disc gap-1 pl-5">{c.ways.map((w) => <li key={w}>{w}</li>)}</ul>
+          <Link onClick={() => go(1)}>Show the install steps</Link>
+        </Box>
+      )}
+      {ready && update && (
+        <Box title={c.updateBadge}>
+          <Note><span>{version === __EXT_VERSION__ ? c.updateSameVersion(version ?? '') : c.updateLine(version ?? '', __EXT_VERSION__ ?? '')}</span> The old one keeps working until you change it.</Note>
+          <ol className="grid list-decimal gap-3 pl-5">
+            <li><p>{c.updateSteps[0]}</p><Button asChild variant={fetched ? 'outline' : 'default'} className={cn(WRAPS, 'mt-2')}><a href={ZIP} download onClick={() => { setFetched(true); toast('Downloading job-hunt-extension.zip'); }}>{c.downloadNew}</a></Button></li>
+            <li className="[&>div]:inline-flex"><Open /></li>
+            <li><p>{c.updateSteps[1]}</p><ReloadPicture version={version} /></li>
+            <li><p>{c.reloadStep}</p><Button type="button" variant={fetched ? 'default' : 'outline'} className={cn(CONTROL, 'mt-2')} onClick={again}>{c.checkAgain}</Button></li>
+          </ol>
+        </Box>
+      )}
+      {guide && !ready && (
+        <div>
+          <p className="mb-3 text-muted-foreground">Step {current} of 4</p>
+          <ol aria-label="Install steps">
+            <Step n={1} title={c.stepDownload} done={installed || current > 1} open={current === 1}>
+              {current === 1 ? <>
+                <p>{c.downloadIntro}</p>
+                <Button asChild className={WRAPS}><a href={ZIP} download onClick={download}>{c.download}</a></Button>
+                <p className="text-muted-foreground">Already downloaded it? <Link onClick={() => go(2)}>Go to step 2</Link></p>
+              </> : <Note>{installed ? c.doneDownload : 'Unzip it and keep the folder.'} <Link onClick={() => go(1)}>Show again</Link></Note>}
+            </Step>
+            <Step n={2} title={c.stepLoad} done={installed} open={current === 2}>
+              {current === 2 ? <>
+                {missing && <p role="alert" className={cn(WARN, 'flex gap-2')}><TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" /><span><b>Not found yet.</b> Check that Job hunt is listed on Chrome's extensions page and switched on. If Chrome said the manifest is missing, pick the folder inside the one you chose.</span></p>}
+                <ol className="grid w-full list-decimal gap-3 pl-5">
+                  <li className="[&>div]:inline-flex"><Open /></li>
+                  <li>{c.devMode}</li>
+                  <li>{c.loadUnpacked}<LoadPicture /></li>
+                  <li><p>{c.reloadStep}</p><Button type="button" className={cn(CONTROL, 'mt-2')} onClick={again}>{c.checkAgain}</Button></li>
+                </ol>
+                <details className="group w-full border-t pt-1">
+                  <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 max-[839px]:min-h-11 [&::-webkit-details-marker]:hidden"><ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />Something looks different?</summary>
+                  <ul className="grid list-disc gap-2 py-2 pl-6 wrap-anywhere">
+                    <li>{c.alreadyHave(origin)}<div className="mt-1"><CopyCode text={origin} /></div></li>
+                    <li>{c.devNotice}</li>
+                    <li>The folder is empty or missing. <Link onClick={() => go(1)}>Download it again</Link></li>
+                  </ul>
+                </details>
+              </> : installed && <Note>{c.doneLoad}</Note>}
+            </Step>
+            <Step n={3} title={c.stepConnect} done={connected} open={current === 3}>
+              {current === 3 && !connected ? <>
+                <p>{c.connectIntro}</p>
+                <CopyCode text={origin} />
+                <Button type="button" className={CONTROL} onClick={connect}>{c.connectButton}</Button>
+              </> : <Note>{connected ? c.doneConnect : 'Already done if you pressed Test.'}</Note>}
+            </Step>
+            <Step n={4} title={c.stepReady} done={connected} open={false}>
+              <Note>Then send jobs by dragging a link, pressing a plus or right-clicking.</Note>
+              {connected && <Link onClick={() => { flushSync(() => setLook(null)); keep.box.current?.querySelector<HTMLElement>('h3')?.focus(); }}>Hide the install steps</Link>}
+            </Step>
+          </ol>
+        </div>
       )}
     </div>
   );

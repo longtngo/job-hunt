@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -15,8 +15,12 @@ const reply = (over: Record<string, unknown> = {}) => act(() => {
 const code = (t: string) => screen.getByText(t, { selector: 'code' });
 const open = () => renderWithClient(<ExtensionSettings />);
 const notInstalled = () => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); open(); act(() => { vi.advanceTimersByTime(2000); }); };
+const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const step2 = () => { notInstalled(); press('Go to step 2'); };
+const openStep = () => document.querySelector('[aria-current="step"] h3')?.textContent;
 
 beforeEach(() => {
+  sessionStorage.clear();
   vi.stubGlobal('__EXT_HASH__', 'abc');
   vi.stubGlobal('__EXT_VERSION__', '2.0.0');
   setUa(chrome);
@@ -34,35 +38,70 @@ describe('ExtensionSettings', () => {
   it('checking shows the looking line and no steps', () => {
     open();
     expect(screen.getByRole('status').textContent).toBe(c.checking);
-    expect(screen.queryByText(c.stepDownload)).toBeNull();
+    expect(screen.queryByText(/of 4$/)).toBeNull();
   });
 
-  it('not installed: download link, chrome://extensions with Copy, the already-have line', async () => {
+  it('not installed: step 1 of 4 is open, with the download', () => {
     notInstalled();
+    expect(screen.getByText('Step 1 of 4')).toBeTruthy();
+    expect(openStep()).toBe(c.stepDownload);
     const link = screen.getByRole('link', { name: c.download });
     expect(link.getAttribute('href')).toBe('/job-hunt-extension.zip');
     expect(link.hasAttribute('download')).toBe(true);
+    expect(screen.queryByText(c.extensionsUrl, { selector: 'code' })).toBeNull();
+  });
+
+  it('pressing Download moves to step 2, on the next tick so the link is still there to follow', () => {
+    notInstalled();
+    fireEvent.click(screen.getByRole('link', { name: c.download }));
+    expect(openStep()).toBe(c.stepDownload);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(openStep()).toBe(c.stepLoad);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: c.stepLoad }));
+  });
+
+  it('step 2: the address with Copy, the pictures, the other address and Chrome notice; step 1 can be shown again', () => {
+    step2();
+    expect(screen.getByText('Step 2 of 4')).toBeTruthy();
     expect(code(c.extensionsUrl)).toBeTruthy();
-    expect(screen.getByRole('button', { name: c.copyButton })).toBeTruthy();
+    expect(screen.getByRole('img', { name: /Load unpacked is the first button/ })).toBeTruthy();
     expect(screen.getByText(c.alreadyHave(window.location.origin))).toBeTruthy();
     expect(screen.getByText(c.devNotice)).toBeTruthy();
+    expect(screen.queryByText('Not found yet.')).toBeNull();
+    press('Show again');
+    expect(openStep()).toBe(c.stepDownload);
+    expect(screen.getByRole('link', { name: c.download })).toBeTruthy();
   });
 
   it('Copy writes the text and reads Copied', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    notInstalled();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: c.copyButton })); await Promise.resolve(); });
+    step2();
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: c.copyButton })[0]!); await Promise.resolve(); });
     expect(writeText).toHaveBeenCalledWith(c.extensionsUrl);
     expect(screen.getByRole('button', { name: c.copied })).toBeTruthy();
   });
 
-  it('Check again reloads the page', async () => {
+  it('Check again reloads the page, and coming back without the extension says it was not found', () => {
     const reload = vi.fn();
     vi.stubGlobal('location', { ...window.location, reload, origin: window.location.origin });
-    notInstalled();
-    fireEvent.click(screen.getByRole('button', { name: c.checkAgain }));
+    step2();
+    press(c.checkAgain);
     expect(reload).toHaveBeenCalled();
+    cleanup();
+    vi.useRealTimers();
+    notInstalled();
+    expect(openStep()).toBe(c.stepLoad);
+    expect(screen.getByRole('alert').textContent).toContain('Not found yet.');
+  });
+
+  it('once it is found, the kept step and the check are forgotten', () => {
+    sessionStorage.setItem('jh-ext-step', '2');
+    sessionStorage.setItem('jh-ext-checked', '1');
+    open();
+    reply({ connected: false });
+    expect(openStep()).toBe(c.stepConnect);
+    expect(sessionStorage.length).toBe(0);
   });
 
   it('connect: this address with Copy, and Connect opens the settings', () => {
@@ -100,12 +139,17 @@ describe('ExtensionSettings', () => {
     expect(writeText).toHaveBeenCalledWith(window.location.origin);
   });
 
-  it('connected: the version and the three ways, no badge', () => {
+  it('connected: the version and the three ways, no badge; the install steps can be opened and hidden again', () => {
     open();
     reply();
     expect(screen.getByText(c.ready('1.0.0'))).toBeTruthy();
     c.ways.forEach((w) => expect(screen.getByText(w)).toBeTruthy());
     expect(screen.queryByText(c.updateBadge)).toBeNull();
+    press('Show the install steps');
+    expect(openStep()).toBe(c.stepDownload);
+    expect(screen.queryByText(c.ready('1.0.0'))).toBeNull();
+    press('Hide the install steps');
+    expect(screen.getByText(c.ready('1.0.0'))).toBeTruthy();
   });
 
   it('update: the badge, both versions, Download new zip', () => {
@@ -118,18 +162,18 @@ describe('ExtensionSettings', () => {
     expect(screen.queryByText(c.ready('1.0.0'))).toBeNull();
   });
 
-  it('update steps: unzip, the chrome://extensions line with its no-link hint, reload icon, then the shared reload line once', () => {
+  it('update steps: unzip, the chrome://extensions line with its no-link hint, reload icon with its picture, then Check again', () => {
     open();
     reply({ hash: 'old' });
     const list = screen.getByText(c.updateSteps[0]).closest('ol') as HTMLElement;
     const items = Array.from(list.children) as HTMLElement[];
     expect(items.map((li) => li.tagName)).toEqual(['LI', 'LI', 'LI', 'LI']);
-    expect(items[0]!.textContent).toBe(c.updateSteps[0]);
     expect(items[1]!.textContent).toContain(c.openExtensions);
     expect(within(items[1]!).getByText(c.extensionsUrl, { selector: 'code' })).toBeTruthy();
     expect(within(items[1]!).getByText(c.noLink)).toBeTruthy();
-    expect(items[2]!.textContent).toBe(c.updateSteps[1]);
-    expect(items[3]!.textContent).toBe(c.reloadStep);
+    expect(items[2]!.textContent).toContain(c.updateSteps[1]);
+    expect(within(items[2]!).getByRole('img', { name: /reload button/ }).textContent).toContain('1.0.0');
+    expect(items[3]!.textContent).toContain(c.reloadStep);
   });
 
   it('update, same version: says a newer build, not two equal versions', () => {
@@ -144,7 +188,8 @@ describe('ExtensionSettings', () => {
     server.use(http.get('*/api/health', () => HttpResponse.json({ shell: {} })));
     open();
     expect(await screen.findByText(c.desktop)).toBeTruthy();
-    expect(screen.queryByText(c.stepDownload)).toBeNull();
+    expect(screen.queryByText(window.location.origin, { selector: 'code' })).toBeNull(); // the shell's address is refused in Chrome
+    expect(screen.queryByText(/of 4$/)).toBeNull();
     expect(screen.queryByRole('link', { name: c.download })).toBeNull();
   });
 
@@ -155,7 +200,7 @@ describe('ExtensionSettings', () => {
     expect(screen.getByText(c.noZip)).toBeTruthy();
     expect(code(c.noZipCommand)).toBeTruthy();
     expect(screen.getByRole('button', { name: c.download }).getAttribute('aria-disabled')).toBe('true');
-    expect(screen.queryByText(c.stepDownload)).toBeNull();
+    expect(screen.queryByText(/of 4$/)).toBeNull();
   });
 
   it('unsupported: this address to open in Chrome, no steps', () => {
@@ -163,6 +208,6 @@ describe('ExtensionSettings', () => {
     open();
     const p = screen.getByText(c.unsupported);
     expect(within(p.parentElement as HTMLElement).getByText(window.location.origin, { selector: 'code' })).toBeTruthy();
-    expect(screen.queryByText(c.stepDownload)).toBeNull();
+    expect(screen.queryByText(/of 4$/)).toBeNull();
   });
 });
