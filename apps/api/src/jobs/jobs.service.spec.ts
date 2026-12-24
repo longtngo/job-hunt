@@ -3302,6 +3302,108 @@ describe('OK, move back and their Undos', () => {
         f.clock.t += 10 * 60_000 + 1;
         bad(() => f.svc.undoNotDuplicate(id, orig), 'Too late to undo that.');
       });
+
+      const read = { companyName: 'Acme', positionTitle: 'Staff Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null };
+      /** The pair as the judge reads it (the original has a read too), with a reason on the first verdict. */
+      const judged = () => {
+        const orig = mk('https://o.com/j/1');
+        seedRun(f, { jobId: orig, kind: 'read', state: 'done', output: read });
+        const w = waiting('https://a.com/j/1', orig, { copyOf: orig, checked: [orig], failed: false, confidence: 70, reason: 'Same team' });
+        return { orig, id: w.id, run: w.run };
+      };
+      /** The match the dismissal queued, at `state`. */
+      const second = (jobId: number, state: string, out?: object) =>
+        f.handle.db.insert(runs).values({ jobId, kind: 'match', intent: 'resume', state, createdAt: new Date(f.clock.t), outputJson: out ? JSON.stringify(out) : null }).returning().get().id;
+      const stateOf = (run: number) => f.handle.db.select().from(runs).where(eq(runs.id, run)).get()!;
+      const note = (id: number) => { const s = f.svc.list().jobs.find((j) => j.id === id)!; return [s.matchConfidence, s.matchReason]; };
+      const lessons = () => matchExamples(f.handle.db, 'Acme').map((x) => x.same);
+      const nothing = (orig: number) => ({ copyOf: null, checked: [orig + 100], failed: false });
+
+      it.each(['queued', 'running'])('the second match still %s: the answer goes, the note is back, Same records', (at) => {
+        const { orig, id, run } = judged();
+        f.svc.notDuplicate(id);
+        const later = second(id, at);
+        f.cancelled.length = 0;
+        f.svc.undoNotDuplicate(id, orig);
+        expect([answers(id), lessons(), note(id)]).toEqual([[], [], [70, 'Same team']]);
+        expect([f.cancelled, stateOf(later).state]).toEqual([[id], at]); // the queue's to supersede, so its live call is aborted
+        f.svc.sameCopy(id);
+        expect([answers(id).map((a) => [a.runId, a.same]), lessons()]).toEqual([[[run, true]], [true]]);
+      });
+      it.each(['done', 'failed'])('the second match %s: it stops counting and keeps its row; the answer goes, the note is back, Same records', (at) => {
+        const { orig, id, run } = judged();
+        expect([answers(id), lessons()]).toEqual([[], []]);
+        f.svc.notDuplicate(id);
+        const later = second(id, at, nothing(orig));
+        expect([answers(id).map((a) => a.same), lessons()]).toEqual([[false], [false]]);
+        f.svc.markIngested(id);
+        f.svc.undoNotDuplicate(id, orig);
+        expect([answers(id), lessons(), note(id)]).toEqual([[], [], [70, 'Same team']]);
+        expect([stateOf(run).state, stateOf(later).state, stateOf(later).outputJson]).toEqual(['done', 'superseded', JSON.stringify(nothing(orig))]);
+        f.svc.sameCopy(id);
+        expect([answers(id).map((a) => [a.runId, a.same]), lessons()]).toEqual([[[run, true]], [true]]);
+      });
+      it('the second match found another copy and flagged it: Undo puts the first flag, note and verdict back', () => {
+        const { orig, id, run } = judged();
+        const x = mk('https://x.com/j/1');
+        f.svc.notDuplicate(id);
+        const later = second(id, 'done', { copyOf: x, checked: [x], failed: false, confidence: 95, reason: 'Other' });
+        f.handle.db.update(jobs).set({ duplicateOf: x }).where(eq(jobs.id, id)).run(); // as complete() flags it
+        f.svc.undoNotDuplicate(id, orig);
+        expect([status(id).duplicateOf, answers(id), note(id), stateOf(later).state]).toEqual([orig, [], [70, 'Same team'], 'superseded']);
+        f.svc.sameCopy(id);
+        expect(answers(id).map((a) => [a.runId, a.same])).toEqual([[run, true]]);
+      });
+      it('a flag no match of the dismissal wrote refuses the Undo and keeps the answer', () => {
+        const { orig, id } = judged();
+        const x = mk('https://x.com/j/1');
+        f.svc.notDuplicate(id);
+        second(id, 'done', nothing(orig));
+        f.handle.db.update(jobs).set({ duplicateOf: x }).where(eq(jobs.id, id)).run();
+        bad(() => f.svc.undoNotDuplicate(id, orig), copy.rejected.undoRefused);
+        expect(answers(id)).toHaveLength(1);
+      });
+      it('a flag on a job already in the Inbox refuses the Undo, a match of the dismissal naming it or not', () => {
+        const { orig, id } = judged();
+        const x = mk('https://x.com/j/1');
+        f.svc.notDuplicate(id);
+        f.svc.markIngested(id);
+        second(id, 'done', { copyOf: x, checked: [x], failed: false });
+        f.handle.db.update(jobs).set({ duplicateOf: x }).where(eq(jobs.id, id)).run();
+        bad(() => f.svc.undoNotDuplicate(id, orig), copy.rejected.undoRefused);
+      });
+
+      const applyRun = (jobId: number, state: string) => f.handle.db.insert(applyRuns)
+        .values({ jobId, state, createdAt: new Date(f.clock.t), startedAt: new Date(f.clock.t), endedAt: ['submitted', 'closed'].includes(state) ? new Date(f.clock.t) : null }).run();
+      const SENT = 'An application may have been sent since, so the job stays in your Inbox.';
+
+      it.each(['confirm', 'submitting', 'submitted'])('stays once an apply run after the answer is %s', (at) => {
+        const { orig, id } = setup();
+        f.svc.markIngested(id);
+        f.clock.t += 1000;
+        applyRun(id, at);
+        bad(() => f.svc.undoNotDuplicate(id, orig), SENT);
+        expect([status(id).status, answers(id).length]).toEqual(['ingested', 1]);
+      });
+      it('with no answer recorded it counts from the arrival in the Inbox', () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig, { copyOf: null, checked: [orig], failed: false });
+        f.svc.notDuplicate(w.id);
+        f.svc.markIngested(w.id);
+        applyRun(w.id, 'confirm');
+        bad(() => f.svc.undoNotDuplicate(w.id, orig), SENT);
+      });
+      it('is taken after a run that ended without sending, and after one sent before the answer', () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig);
+        applyRun(w.id, 'submitted');
+        f.clock.t += 1000;
+        f.svc.notDuplicate(w.id);
+        f.svc.markIngested(w.id);
+        applyRun(w.id, 'closed');
+        f.svc.undoNotDuplicate(w.id, orig);
+        expect(status(w.id).status).toBe('initialized');
+      });
     });
 
     it('each moved copy is listed once with its original and confidence; a score dismissal is not, and the score list is unchanged', () => {
@@ -5495,6 +5597,33 @@ describe('Undo within ten minutes', () => {
     applyRun(id, 'queued');
     f.svc.undoMoveBack(id, eventId);
     expect(status(id).status).toBe('done');
+  });
+
+  /** A filtered job the person put back in the Inbox from its status menu. */
+  const menuBack = () => {
+    const { id } = dismissed();
+    const eventId = f.svc.setStatus(id, 'ingested', 'user').eventId!;
+    f.clock.t += 1000;
+    return { id, eventId };
+  };
+
+  it.each(['confirm', 'submitting', 'submitted'])('a finished job moved back by its status menu stays once an apply run after it is %s', (state) => {
+    const { id, eventId } = menuBack();
+    applyRun(id, state);
+    refused(() => f.svc.undoMove(id, eventId), 'An application may have been sent since, so the job stays in your Inbox.');
+    expect(status(id).status).toBe('ingested');
+  });
+
+  it('that move is taken back after a run that sent nothing, and a move that stays out of Finished is taken back with a run at confirm', () => {
+    const { id, eventId } = menuBack();
+    applyRun(id, 'closed');
+    f.svc.undoMove(id, eventId);
+    expect(status(id).status).toBe('done');
+    const other = inbox('https://b.com/j/1');
+    const snooze = f.svc.setStatus(other, 'snoozed', 'user').eventId!;
+    applyRun(other, 'confirm');
+    f.svc.undoMove(other, snooze);
+    expect(status(other).status).toBe('ingested');
   });
 
   it('OK is not taken back once the job has moved on from its event', () => {

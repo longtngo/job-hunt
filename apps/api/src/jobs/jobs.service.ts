@@ -632,10 +632,10 @@ export class JobsService implements OnModuleInit {
     return (jobId) => foldRatings(by.get(jobId) ?? []);
   }
 
-  /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force.
-   * `weights` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
   /** The row a move back out of a listed Done leaves. `returned` is no signal, so no lesson, nothing against a rule and nothing towards the
    * next learn run: the app's own housekeeping (Bring them back, an Undo), or a job whose rule was off at that moment. */
+  /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force.
+   * `weights` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
   private movedBack(jobId: number, eventId: number, dismissedAt: Date, weights: Record<BreakdownKey, number>, housekeeping: boolean): void {
     const kind = housekeeping || ruleIsOff(this.handle, { jobId, at: dismissedAt }) ? 'returned' : 'moved_back';
     this.signal(jobId, kind, eventId, 'user', weights);
@@ -802,9 +802,7 @@ export class JobsService implements OnModuleInit {
         .where(and(inArray(ratingEvents.kind, ['moved_back', 'returned']), eq(ratingEvents.statusEventId, last.id))).get();
       if (!isMovedBack(j, last ?? null) || !signal || !prior || prior.dismissScore === null || j.archivedAt || (eventId !== undefined && last.id !== eventId)) throw new BadRequestException('Nothing to undo.');
       if (this.now() - last.at.getTime() > (eventId === undefined ? SHORT_UNDO : UNDO_WINDOW)) throw new BadRequestException('Too late to undo that.');
-      const mayHaveSent = this.db.select({ id: applyRuns.id }).from(applyRuns)
-        .where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, ['confirm', 'submitting', 'submitted']), gte(applyRuns.startedAt, last.at))).get();
-      if (mayHaveSent) throw new BadRequestException('An application may have been sent since, so the job stays in your Inbox.');
+      this.refuseIfMaySent(jobId, last.at);
       this.db.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
       this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
       this.db.update(jobs).set({ status: 'done', outcome: prior.outcome, statusChangedAt: prior.at })
@@ -837,6 +835,8 @@ export class JobsService implements OnModuleInit {
       // A copy that was waiting when moved, its flag since cleared by Different: putting it back would leave it initialized with nothing queued and no way on.
       if (u.flagged === true && j.duplicateOf === null) throw nothing();
       this.requireUndoable(last);
+      // A finished job sent back to the Inbox by its status menu is a move back too (undoMoveBack).
+      if (last.fromStatus === 'done' && last.toStatus === 'ingested') this.refuseIfMaySent(jobId, last.at);
       tx.update(ratingEvents).set({ statusEventId: null }).where(and(eq(ratingEvents.statusEventId, last.id), eq(ratingEvents.by, 'agent'))).run();
       tx.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
       // Same on a waiting copy (initialized -> done) wrote its same=true answer at the event's own time: take it back too. Not told by the
@@ -853,6 +853,13 @@ export class JobsService implements OnModuleInit {
     });
     this.lessonsChanged();
     if (toStatus! === 'ingested') this.leftInbox(jobId); // back out of the Inbox
+  }
+
+  /** An Undo that would take the job out of the Inbox is refused once an application may have gone out since the act at `since`. */
+  private refuseIfMaySent(jobId: number, since: Date): void {
+    const run = this.db.select({ id: applyRuns.id }).from(applyRuns)
+      .where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, ['confirm', 'submitting', 'submitted']), gte(applyRuns.startedAt, since))).get();
+    if (run) throw new BadRequestException('An application may have been sent since, so the job stays in your Inbox.');
   }
 
   /** A move to Applied or any other is taken back within its window; a hand "I applied" not at all once an application went out after it. */
@@ -1373,8 +1380,9 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** Undo of `notDuplicate` on a copy that was waiting: flags it against `other` again, takes the answer back and cuts what it queued. Only
-   * while that dismissal is the job's latest and the job has done no more than reach the Inbox on its own. */
+  /** Undo of `notDuplicate` on a copy that was waiting: flags it against `other` again, takes the answer back, cuts what it queued and stops
+   * the matches it ran from counting (superseded; their rows and cost stay). Only while that dismissal is the job's latest, the job has done
+   * no more than reach the Inbox on its own, and no application may have gone out since. */
   undoNotDuplicate(jobId: number, other: number): void {
     let arrived = false;
     this.db.transaction(() => {
@@ -1382,13 +1390,23 @@ export class JobsService implements OnModuleInit {
       const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
       arrived = j.status === 'ingested' && last?.fromStatus === 'initialized' && last.undoJson === null && !!prior;
       const dismissed = dismissedOf(j);
-      if (j.archivedAt || j.duplicateOf !== null || j.applyAgainAt !== null || dismissed.at(-1) !== other || !(arrived || j.status === 'initialized')) {
+      // `judged`: the last match that looked at `other`, the one the answer is on. `other` is no candidate after the dismissal, so every match
+      // since is the dismissal's own.
+      // ponytail: with no done match that looked at `other` (it failed before the press) later ones stay. Upgrade path: store the run id at the press.
+      const matches = this.pipelineRuns(jobId).filter((r) => r.kind === 'match');
+      const judged = matches.filter((r) => r.state === 'done' && matchOutput(r)?.checked.includes(other)).at(-1);
+      const later = judged ? matches.filter((r) => r.id > judged.id) : [];
+      // A flag one of those wrote (another copy) goes with them; any other flag means the job moved on.
+      const flagged = j.duplicateOf !== null && (arrived || !later.some((r) => matchOutput(r)?.copyOf === j.duplicateOf));
+      if (j.archivedAt || flagged || j.applyAgainAt !== null || dismissed.at(-1) !== other || !(arrived || j.status === 'initialized')) {
         throw new BadRequestException(copy.rejected.undoRefused);
       }
-      const said = sinceRead(this.pipelineRuns(jobId), 'match');
-      const a = said && this.newestAnswer(jobId, said.id);
+      const a = judged && this.newestAnswer(jobId, judged.id);
       const answered = a?.same === false ? a.at : arrived ? last.at : null;
       if (answered && this.now() - answered.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      if (arrived) this.refuseIfMaySent(jobId, last.at); // applying takes the Inbox: a job not there since the answer had no run
+      // Queued and running ones are cancelJob's below, which also aborts the live call.
+      this.db.update(runs).set({ state: 'superseded' }).where(and(inArray(runs.id, later.map((r) => r.id)), inArray(runs.state, ['done', 'failed']))).run();
       if (a?.same === false) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
       if (arrived) this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
       const kept = dismissed.slice(0, -1);
