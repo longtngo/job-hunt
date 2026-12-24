@@ -69,6 +69,18 @@ const BOXES: [string, 'applied' | undefined, (page: Page, press: Press) => Promi
     await press(page.getByRole('textbox', { name: 'Reason' }));
     await page.keyboard.type(' soon', { delay: 40 });
   }],
+  // Settings and Searches: Enter adds a chip and stays in the box, or saves and closes the form.
+  ['a dealbreaker', undefined, async (page, press) => {
+    await page.goto('/?tab=settings&section=profile');
+    await press(page.getByRole('textbox', { name: 'Add one' }));
+    await page.keyboard.type('no weekends', { delay: 40 });
+  }],
+  ['a new search name', undefined, async (page, press) => {
+    await page.goto('/?tab=searches');
+    await press(page.getByRole('button', { name: 'New search' }).first());
+    await press(page.getByRole('textbox', { name: 'Name', exact: true }));
+    await page.keyboard.type(`Typed ${Date.now()}`, { delay: 30 });
+  }],
 ];
 for (const [size, use] of SIZES) {
   for (const [what, status, leave] of BOXES) {
@@ -224,7 +236,7 @@ for (const [size, use] of SIZES) {
         if (way === 'a save answered 3 s late') await page.route('**/api/**', async (r) => { if (r.request().method() !== 'GET' && !/viewed|wake-seen/.test(r.request().url())) await new Promise((ok) => setTimeout(ok, 3000)); await r.continue(); });
         const held = await caret.elementHandle();
         await page.keyboard.press('Enter');
-        if (way === 'a save answered 3 s late' && what !== 'a reason after Pass') await expect.poll(() => held!.evaluate((e) => e.isConnected && document.activeElement === e), WAIT).toBe(false);
+        if (way === 'a save answered 3 s late' && what !== 'a reason after Pass' && what !== 'a dealbreaker') await expect.poll(() => held!.evaluate((e) => e.isConnected && document.activeElement === e), WAIT).toBe(false);
         else await page.waitForTimeout(400);
         const before = await read(request, id);
         const writes: string[] = [];
@@ -338,7 +350,19 @@ test('during a slow Clear, Backspace and paste work; after a failed one focus is
   };
   await confirm();
   await expect(page.getByRole('button', { name: 'Keep it' })).toBeFocused(WAIT);
+  // Words typed on while it was being refused end in a Space or an Enter: neither presses the button focus landed on.
   await page.getByRole('button', { name: 'Keep it' }).click();
+  await confirm();
+  await page.keyboard.type('and pay', { delay: 50 });
+  await expect(page.getByRole('button', { name: 'Keep it' })).toBeFocused(WAIT);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  await expect(page.getByRole('button', { name: 'Keep it' })).toBeFocused();
+  // After a pause the key is the button's own again.
+  await page.waitForTimeout(1600);
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   refuse = false;
   await page.evaluate(() => navigator.clipboard.writeText(' senior'));
   await box(page).fill('my draft '); // what is typed next goes after it
@@ -374,3 +398,31 @@ test('a score note left by Enter after any delay, then typed on at any speed, de
   }
 });
 
+
+// The save closes the box under the caret, long after the last key: the 1.5 s runs again from then.
+for (const [size, use] of SIZES) {
+  test(`${size}: a hand save that lands late closes its box, and words typed on decide nothing`, async ({ browser, request }) => {
+    await seed(request, `Rowan ${size}`);
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    const press: Press = (of) => (size === 'phone' ? of.tap() : of.click());
+    await page.route('**/api/jobs/manual', async (r) => { await new Promise((ok) => setTimeout(ok, 3000)); await r.continue(); });
+    await page.goto('/');
+    await press(page.getByRole('button', { name: /^Add jobs?$/ }).first());
+    await press(page.getByRole('tab', { name: 'Type it in' }));
+    await page.getByRole('textbox', { name: 'Job title' }).fill('Engineer');
+    await press(page.getByRole('textbox', { name: 'Company', exact: true }));
+    await page.keyboard.type(`Typed ${Date.now()}`, { delay: 30 });
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0, WAIT);
+    await page.waitForTimeout(300);
+    const writes: string[] = [];
+    page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/run$/.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+    const open = () => page.locator('[role="menu"], [role="dialog"], [data-chat]').count();
+    for (const words of ['pay could be better', 'also a senior scope']) await page.keyboard.type(words, { delay: 100 });
+    await page.waitForTimeout(500);
+    expect(writes).toEqual([]);
+    expect(await open()).toBe(0);
+    await context.close();
+  });
+}

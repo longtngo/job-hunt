@@ -376,7 +376,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           {sent && <textarea autoFocus aria-label="Your next question" className="sr-only" value={text} onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />}
           {clear.error && <p role="alert" className="text-sm text-lo">{clear.error.message}</p>}
           <DialogFooter>
-            <Button ref={keep} variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>
+            <Button ref={keep} data-typed-past="" variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>
             <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setSent(true); void clear.mutateAsync().then(() => setClearing(false), () => undefined).finally(() => setSent(false)); }}>Clear chat</Button>
           </DialogFooter>
         </DialogContent>

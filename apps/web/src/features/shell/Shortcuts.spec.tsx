@@ -231,3 +231,56 @@ it.each([['goes by itself', true, 0, true], ['goes by itself before a key is typ
   expect(undone).toHaveBeenCalledTimes(calls);
   vi.useRealTimers();
 });
+
+it('a picked-up card keeps the keys: no undo, no search', () => {
+  mount();
+  decision();
+  const card = add('<input data-search /><article data-held tabindex="-1">Acme</article>').querySelector('article')!;
+  card.focus();
+  key('z');
+  key('/');
+  expect(undone).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(card);
+  card.removeAttribute('data-held');
+  key('z');
+  expect(undone).toHaveBeenCalledTimes(1);
+});
+
+it('Escape with a card picked up leaves the chat open', () => {
+  mount();
+  const page = add('<div data-chat><button data-leave-chat>Close</button></div><article data-held>Acme</article>');
+  const closed = vi.fn();
+  page.querySelector('button')!.addEventListener('click', closed);
+  key('Escape');
+  expect(closed).not.toHaveBeenCalled();
+  page.querySelector('article')!.removeAttribute('data-held');
+  key('Escape');
+  expect(closed).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['with a chat on screen', '<div data-chat><textarea></textarea></div>', false],
+  ['right after typing', '<input />', true],
+])("a select's button %s does not hear the letters", (_, html, typedFirst) => {
+  mount();
+  const page = add(`${html}<button role="combobox">Failed</button>`);
+  const heard = vi.fn();
+  const select = page.querySelector('button')!;
+  select.addEventListener('keydown', (e) => heard(e.key));
+  if (typedFirst) key('x', {}, page.querySelector('input')!);
+  select.focus();
+  key('p');
+  expect(heard).not.toHaveBeenCalled();
+  // Space is the control's own key still.
+  if (!typedFirst) { key(' ', {}, select); expect(heard).toHaveBeenCalledWith(' '); }
+});
+
+it("a select's button with no chat and nothing typed hears its letters", () => {
+  mount();
+  const select = add('<button role="combobox">Failed</button>').querySelector('button')!;
+  const heard = vi.fn();
+  select.addEventListener('keydown', heard);
+  select.focus();
+  key('p');
+  expect(heard).toHaveBeenCalledTimes(1);
+});

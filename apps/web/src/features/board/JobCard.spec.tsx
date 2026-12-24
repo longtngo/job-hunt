@@ -102,10 +102,17 @@ describe('JobCard', () => {
 
   it('shows pay, which never splits, and place, the marks it has, and no button where it was given no way to chat', () => {
     view(job(1, { salaryShort: '$180K', workMode: 'Remote', location: 'Remote', dealbreakerHit: true }));
-    expect(screen.getByText('$180K').className).toContain('whitespace-nowrap');
+    expect(screen.getByText('$180K').className).toContain('truncate'); // one line
     expect(screen.getByText('Remote')).toBeTruthy();
     expect(screen.getByText('Dealbreaker')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('a pay longer than the card ends in an ellipsis, with all of it in the tooltip', () => {
+    const long = 'Senior (L4); $200-260k + equity; a long note on the offer';
+    view(job(1, { salaryShort: long }));
+    expect(screen.getByText(long).className).toContain('truncate');
+    expect(screen.getByText(long).title).toBe(long);
   });
 
   it('the "No profile yet" tooltip follows the noProfile flag, not the score state', () => {
