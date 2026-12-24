@@ -28,7 +28,8 @@ export function MessageBar() {
   const m = useMessage();
   const canUndo = useCanUndo(m?.undo);
   const box = useRef<HTMLDivElement>(null);
-  // Focus that was on a button of the bar which then went: back to where it came from, else to what is on screen.
+  // Focus that was on a button of the bar which then went: back to where it came from, else (or if that is a button, which a second Enter
+  // would press) to what is on screen.
   const had = useRef<false | 'undo' | 'other'>(false);
   const from = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -39,7 +40,7 @@ export function MessageBar() {
     const back = () => {
       if (owned && undoOwnsFocus()) return void setTimeout(back, 100);
       if (!focusLost(null)) return;
-      if (from.current?.isConnected) from.current.focus();
+      if (from.current?.isConnected && !from.current.matches('button')) from.current.focus();
       if (focusLost(null)) focusShown();
     };
     // A frame later, once that box has it.

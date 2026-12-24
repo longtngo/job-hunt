@@ -861,16 +861,17 @@ describe('App shell', () => {
       return panel;
     };
 
-    it('snoozing from the panel and undoing it refocuses the panel\'s clock, not the first card\'s', async () => {
+    it('snoozing from the panel and undoing it leaves focus on the panel\'s heading, not on a card or a button', async () => {
       const panel = await open();
       const snooze = within(panel).getByRole('button', { name: 'Snooze for 1 day' });
       snooze.focus(); // as a browser does on a press
       fireEvent.click(snooze);
-      const change = await within(panel).findByRole('button', { name: 'Change date' });
-      await waitFor(() => expect(document.activeElement).toBe(change));
+      await within(panel).findByRole('button', { name: 'Change date' });
+      const title = () => panel.querySelector('[data-job-title]');
+      await waitFor(() => expect(document.activeElement).toBe(title()));
       fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
-      const clock = await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
-      await waitFor(() => expect(document.activeElement).toBe(clock));
+      await within(panel).findByRole('button', { name: 'Snooze for 1 day' });
+      await waitFor(() => expect(document.activeElement).toBe(title()));
     });
 
     it('cancelling Specify from the panel\'s chevron returns focus to that chevron, not a card\'s', async () => {

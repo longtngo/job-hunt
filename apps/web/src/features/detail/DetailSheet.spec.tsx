@@ -881,20 +881,24 @@ describe('DetailSheet', () => {
       // A browser focuses the button it presses; fireEvent.click alone leaves focus on the heading the panel opened with.
       const press = (el: HTMLElement) => { el.focus(); fireEvent.click(el); };
       const focused = (name: string) => waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name })));
+      const onHeading = () => waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
       const dialog = () => screen.findByRole('dialog', { name: /^Snooze .* until$/ });
       const viaSpecify = async (opener: () => HTMLElement) => { openMenu(opener()); fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' })); return dialog(); };
 
-      it('a snooze from the main part, the menu or Specify lands on Change date', async () => {
+      it('a snooze from the main part, the menu or Specify lands on the heading, never on Change date', async () => {
         await live(detail(1, { status: 'ingested' }));
         press(screen.getByRole('button', { name: 'Snooze for 1 day' }));
-        await focused('Change date');
+        await screen.findByRole('button', { name: 'Change date' });
+        await onHeading();
         cleanup(); await live(detail(1, { status: 'ingested' }));
         openMenu();
         fireEvent.click(await screen.findByRole('menuitem', { name: /^1 hour/ }));
-        await focused('Change date');
+        await screen.findByRole('button', { name: 'Change date' });
+        await onHeading();
         cleanup(); await live(detail(1, { status: 'ingested' }));
         fireEvent.click(within(await viaSpecify(chevron)).getByRole('button', { name: 'Snooze' }));
-        await focused('Change date');
+        await screen.findByRole('button', { name: 'Change date' });
+        await onHeading();
       });
 
       it('Cancel and Escape on Specify go back to the button that opened it', async () => {
@@ -912,13 +916,24 @@ describe('DetailSheet', () => {
         await focused('Change date');
       });
 
-      it('Move back lands on the button that delays or moves the job it returned to', async () => {
+      it('Cancel on Specify opened from "..." goes back to "...", not to the button that delays the job', async () => {
+        await live(detail(1, { status: 'applied', followUpOn: '2026-01-01' }));
+        openMenu(screen.getByRole('button', { name: /^More actions/ }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Snooze' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date and time…' }));
+        fireEvent.click(within(await dialog()).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /^More actions/ })));
+      });
+
+      it('Move back lands on the heading, not on the button that delays or moves the job', async () => {
         await live(detail(1, { status: 'snoozed', snoozedFrom: 'ingested', snoozeUntil: at(5 * H) }));
         press(screen.getByRole('button', { name: 'Move back to Inbox' }));
-        await focused('Snooze for 1 day');
+        await screen.findByRole('button', { name: 'Snooze for 1 day' });
+        await onHeading();
         cleanup(); await live(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: at(5 * H) }));
         press(screen.getByRole('button', { name: 'Move back to Applied' }));
-        await focused('Stage: Applied. Change');
+        await screen.findByRole('button', { name: 'Stage: Applied. Change' });
+        await onHeading();
       });
 
       it('a refused snooze moves nothing and focus is not pulled anywhere', async () => {

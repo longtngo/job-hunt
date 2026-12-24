@@ -38,6 +38,7 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs =
       jobs[i] = { ...jobs[i], ...body };
       return route.fulfill({ json: { eventId: 1 } });
     }
+    if (/^\/api\/jobs\/\d+\/status\/note$/.test(path)) return route.fulfill({ json: detail(jobs.find((j) => j.id === id)!) });
     if (/^\/api\/jobs\/\d+\/status\/undo$/.test(path)) {
       jobs[jobs.findIndex((j) => j.id === id)] = before.get(id)!;
       return route.fulfill({ json: {} });
@@ -59,6 +60,29 @@ async function expectFocus(page: Page, el: ReturnType<Page['locator']>) {
 
 test.describe('focus returns', () => {
   test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
+
+  test('after a reason saved with Enter, a second Enter does nothing to the next job: focus is on its heading', async ({ page }) => {
+    await serve(page, [job(1, 'Acme'), job(2, 'Beta')]);
+    const writes: string[] = [];
+    page.on('request', (r) => { if (r.method() !== 'GET' && !r.url().includes('/viewed')) writes.push(new URL(r.url()).pathname); });
+    await page.goto('/?job=1');
+    await jobBox(page).getByRole('button', { name: 'Pass', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('toolbar', { name: 'Actions for Beta' })).toBeVisible();
+    await barReady(page);
+    await page.getByRole('button', { name: 'Add a reason' }).focus();
+    await page.keyboard.press('Enter');
+    const box = page.getByRole('dialog', { name: 'Reason for Acme' });
+    await box.getByRole('textbox').fill('Too junior');
+    await box.getByRole('button', { name: 'Save' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(box).toHaveCount(0);
+    await expectFocus(page, jobBox(page).getByRole('heading', { name: 'Engineer' }));
+    const before = writes.length;
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(500);
+    expect(writes.slice(before)).toEqual([]);
+  });
 
   test('a message timing out never takes the search box away from someone typing in it', async ({ page }) => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Cyan')]);

@@ -173,6 +173,20 @@ const cancelOf = () => (vi.mocked(toast).mock.calls[0][1] as unknown as { action
 const stage = async (item: string) => { press(screen.getByRole('button', { name: /^Stage: / })); fireEvent.click(await screen.findByRole('menuitem', { name: item })); };
 
 describe('finishing acts at once, with no dialog', () => {
+  // As after "Pass" moved on: the job now on screen has Snooze, and a second Enter must not press it.
+  it('a reason saved from the message leaves focus on the heading, not on Snooze', async () => {
+    await mount(detail(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    act(() => cancelOf().onClick());
+    const box = await screen.findByRole('dialog', { name: 'Reason for Co1' });
+    fireEvent.change(within(box).getByRole('textbox'), { target: { value: 'too junior' } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
+  });
+
   it.each([
     ['Finish: accepted', { outcome: 'Accepted' }, 'Add a note', 'Finished Co1: accepted.'],
     ['Finish: rejected', { outcome: 'Rejected' }, 'Add a note', 'Finished Co1: rejected.'],
@@ -186,6 +200,7 @@ describe('finishing acts at once, with no dialog', () => {
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     expect([vi.mocked(toast).mock.calls[0][0], cancelOf().label]).toEqual([text, offer]);
     // The note goes to the move just made.
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); }); // the message's button goes as it is pressed
     act(() => cancelOf().onClick());
     // The server holds the note from the Save on, which is what its Undo looks for.
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'done', doneMove: { eventId: 41, note: 'the team moved on' } }))));
@@ -193,6 +208,7 @@ describe('finishing acts at once, with no dialog', () => {
     fireEvent.change(within(box).getByRole('textbox'), { target: { value: '  the team moved on  ' } });
     fireEvent.click(within(box).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: 'jobs/1/status/note', body: { eventId: 41, note: 'the team moved on' } }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
     // Its Undo takes back the note alone, never the finish.
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
     act(() => { (vi.mocked(toast).mock.calls[1][1] as unknown as { undo: { run: () => void } }).undo.run(); });
@@ -324,12 +340,12 @@ describe('focus moves only for a control that went away while it had it', () => 
     expect(document.activeElement).toBe(panel());
   });
 
-  it('a refetch that removes the focused button moves to the one in its place', async () => {
+  it('a refetch that removes the focused button moves to the heading, not to the button in its place', async () => {
     const s = await serve(detail(1));
     named('Snooze for 1 day').focus();
     s.set({ status: 'applied' });
     await act(() => s.qc.invalidateQueries());
-    await focused(() => named('Stage: Applied. Change'));
+    await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
   it.each(['Done', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
@@ -342,14 +358,14 @@ describe('focus moves only for a control that went away while it had it', () => 
     await focused(() => named('Set a follow-up'));
   });
 
-  it('Undo of a follow-up puts the day and the reason back, and focus on the bell', async () => {
+  it('Undo of a follow-up puts the day and the reason back, and focus on the heading', async () => {
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
     await menuItem(named(/^Follow up .*Change$/), 'No follow-up');
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     act(() => panel().focus());
     await undoToast();
     await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
-    await focused(() => named(/^Follow up .*Change$/));
+    await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
   it('a follow-up date picked in the dialog says so, with an Undo to the old one', async () => {
@@ -380,6 +396,30 @@ describe('focus moves only for a control that went away while it had it', () => 
     await redate('2020-01-01T10:00:00.000Z');
     await expect(lastToast()![1].undo!.run()).resolves.toBe('The old wake time has passed: Co1 is back in Applied.');
     expect(calls.at(-1)!.body).toMatchObject({ status: 'applied', from: 'snoozed' });
+  });
+
+  it('Undo of a new date leaves focus on the heading, not on Change date', async () => {
+    await redate('2099-01-01T10:00:00.000Z');
+    act(() => panel().focus());
+    await undoToast();
+    await focused(() => screen.getByRole('heading', { level: 2 }));
+  });
+
+  it('Undo of an answer leaves focus on the heading, not on the Snooze the answer had brought', async () => {
+    localStorage.setItem('jh.afterMove', '"stay"'); // the job stays on screen: no reopen puts focus
+    const lists = { rejected: [LOW] };
+    const s = await serve(detail(1, { status: 'done', outcome: 'Abandoned', appMoved: true, score: 2 }), { lists });
+    fireEvent.click(named('Move to Inbox'));
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    s.set({ status: 'ingested', outcome: null, appMoved: false });
+    lists.rejected.length = 0;
+    await act(() => s.qc.invalidateQueries());
+    await screen.findByRole('button', { name: 'Snooze for 1 day' });
+    act(() => panel().focus());
+    // Held: at the answer the bar still shows the Inbox's buttons.
+    server.use(http.post('*/api/jobs/rejected/ok/undo', () => HttpResponse.json({})), http.post('*/api/jobs/:id/move-back/undo', () => HttpResponse.json({})));
+    await undoToast();
+    await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
   it('Undo of a new date writes nothing once the date was changed since', async () => {

@@ -166,14 +166,14 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     if (active && d.wokeAt) markWakeSeen({ ids: [d.id] });
   }, [active, d.id, d.wokeAt, markWakeSeen]);
 
-  // Only a control on the bar that itself went away while it had focus (a move swapped the buttons) sends focus on: to the button that took
-  // its place (Snooze, Change date, the stage), else the heading. A user who had left it, and then a refetch, moves nothing.
+  // Only a control on the bar that itself went away while it had focus (a move swapped the buttons) sends focus on: to the heading, never to
+  // the button in its place, which a second Enter would press. A user who had left it, and then a refetch, moves nothing.
   const held = useRef<HTMLButtonElement | null>(null);
-  const slot = () => root.current?.querySelector<HTMLElement>('[data-act="delay"], [data-act="stage"]') ?? root.current?.querySelector<HTMLElement>('[data-job-title]');
+  const heading = () => root.current?.querySelector<HTMLElement>('[data-job-title]');
   useLayoutEffect(() => {
     if (!held.current || held.current.isConnected || !focusLost(root.current)) return;
     held.current = null;
-    slot()?.focus();
+    heading()?.focus();
   });
   const focusIn = (e: FocusEvent) => { if (e.currentTarget.contains(e.target)) held.current = e.target.closest('[role="toolbar"]') ? (e.target as HTMLButtonElement) : null; };
   // Focus leaving for somewhere in this job's own menu or box is not the user leaving the button; nor is a button going disabled or away.
@@ -192,13 +192,13 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // the list only when the focus was in the job: a row passed in the list leaves it on nothing for a moment, and it stays with the list.
   useLayoutEffect(() => {
     const beside = document.activeElement === document.body && root.current?.closest('[data-job-host]');
-    if (!beside && focusLost(root.current)) root.current?.querySelector<HTMLElement>('[data-job-title]')?.focus();
+    if (!beside && focusLost(root.current)) heading()?.focus();
   }, []);
-  // An Undo pressed on a message while this view is open: the message goes, so once the job is back the same button takes focus.
+  // An Undo pressed on a message while this view is open: the message goes, so once the job is back its heading takes focus.
   const [undone, setUndone] = useState<Status | null>(null);
   useEffect(() => {
     if (undone !== d.status) return;
-    slot()?.focus();
+    heading()?.focus();
     setUndone(null);
   });
 
@@ -248,7 +248,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
       const back: Promise<unknown> = stillSo(d.id, (now) => now.status === 'snoozed' && sameSecond(now.snoozeUntil, until)).then((): Promise<unknown> => (old && old.getTime() <= Date.now()
         ? setStatus.mutateAsync({ id: d.id, status: woken, from: 'snoozed' }).then(() => `The old wake time has passed: ${jobInSentence(d)} is back in ${targetLabel(woken)}.`)
         : send(old)));
-      focusAfterUndo(() => jobControl('[data-act="delay"]'), back, jobPanel);
+      focusAfterUndo(() => jobControl(), back, jobPanel);
       return back;
     };
     void setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, ...snoozeBody(until) }).then(
@@ -283,7 +283,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
           const undone = takeBack(sent);
           const arrive = reopen?.();
           if (arrive) void undone.then(arrive, () => undefined);
-          else if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl('[data-act="delay"]', '[data-act="stage"]'), undone, jobPanel);
+          else if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl(), undone, jobPanel);
           else backFocus(undone);
           return undone;
         } } });
@@ -451,7 +451,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const line = followLine(d, place, today);
   const nextRound = d.nextRound;
   const specifyFrom = specify?.from;
-  const trigger = (from: string | undefined) => root.current?.querySelector<HTMLElement>(`[data-snooze-from="${from}"]`) ?? root.current?.querySelector<HTMLElement>('[data-act="delay"], [data-job-title]');
+  // The button the date box was opened from. 'main' with no such button came from "...".
+  const trigger = (from: string | undefined) => root.current?.querySelector<HTMLElement>(`[data-snooze-from="${from}"]`) ?? (from === 'main' ? root.current?.querySelector<HTMLElement>('[data-act="more"]') : null) ?? heading();
 
   return (
     <div ref={root} data-job-view={d.id} className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={focusIn} onBlurCapture={focusOut} onKeyDownCapture={noRepeat}>
