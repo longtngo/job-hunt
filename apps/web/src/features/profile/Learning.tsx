@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { copy, LEARN_MIN, LEARN_RUN_SAYS, PREF_TEXT_MAX, SCORE_LABEL, SIGNAL_WEIGHT, type LearnedRule, type LearningData, type RejectedEntry } from '@jh/shared';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
@@ -364,25 +364,18 @@ function Learned({ d }: { d: LearningData }) {
         <Spark pts={a.trend} worse={!!a.dropped} />
       </div>
       <Signals s={d.signals} lessons={d.lessons} />
-      {d.differ.length > 0 && (
-        <>
-          <H3>{L.differTitle}</H3>
-          <ul className="my-1.5 grid gap-1.5">
-            {[...d.differ].sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta)).map(({ criterion, delta }) => {
-              const w = `${Math.min(50, Math.abs(delta) * 16)}%`;
-              return (
-                <li key={criterion} className="grid grid-cols-[98px_80px_minmax(0,1fr)] items-center gap-2.5 text-[13px] sm:grid-cols-[98px_120px_minmax(0,1fr)]">
-                  <span className="text-muted-foreground">{SCORE_LABEL[criterion]}</span>
-                  <div aria-hidden="true" className="relative h-2.5 rounded-sm bg-muted after:absolute after:-top-0.5 after:-bottom-0.5 after:left-1/2 after:w-px after:bg-muted-foreground">
-                    <i className={`absolute inset-y-0 rounded-sm ${delta < 0 ? 'bg-lo' : 'bg-hi'}`} style={delta < 0 ? { right: '50%', width: w } : { left: '50%', width: w }} />
-                  </div>
-                  <span>{L.differ(criterion, delta)}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
+      {([[L.differHigher, 1], [L.differLower, -1]] as const).map(([heading, side]) => {
+        // Half a point or less apart is about the same: not listed.
+        const rows = d.differ.filter((x) => x.delta * side >= 0.5).sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
+        return rows.length > 0 && (
+          <Fragment key={heading}>
+            <H3>{heading}</H3>
+            <dl className="my-1.5 grid gap-1 text-sm">
+              {rows.map(({ criterion, delta }) => <div key={criterion} className="flex justify-between gap-3 border-b py-1"><dt>{SCORE_LABEL[criterion]}</dt><dd className="tabular-nums">{L.differBy(delta)}</dd></div>)}
+            </dl>
+          </Fragment>
+        );
+      })}
       <h3 id="rules-title" className="mt-5 text-base font-semibold">Rules that filter jobs out</h3>
       {d.dealbreakers.length === 0 && <p className={`${muted} mt-1.5`}>{d.comments === 0 ? L.nothingYet : L.noRulesYet}</p>}
       <ul aria-labelledby="rules-title">

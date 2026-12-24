@@ -585,12 +585,9 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.agreement(8, 10, 19, 25)).toBe("On 8 of your last 10 rated jobs, the AI's scores for what you rated were within 1 point of yours on average (19 of all 25).");
     expect(l.dropped(5, 10, 8, 10)).toBe('within 1 point of your ratings on average on 5 of your last 10 rated jobs, down from 8 of 10.');
     expect(l.learnAgain(31)).toBe('Learn again from all 31 ratings');
-    expect(l.differ('pay', -1.5)).toBe('You rate pay 1.5 lower than the AI');
-    expect(l.differ('level', 0.5)).toBe('You rate level 0.5 higher than the AI');
-    expect(l.differ('skills', -0.4)).toBe('About the same');
-    expect(l.differ('bonus_equity', 1.2)).toBe('You rate bonus & equity 1.2 higher than the AI');
+    expect([l.differHigher, l.differLower]).toEqual(['You rate higher than the AI by', 'You rate lower than the AI by']);
     expect(l.chip.waiting(1, 2)).toBe('Waiting for more comments (1 of 2)');
-    expect(l.chip.paused(1)).toBe('Paused: you moved back 1 job it rejected');
+    expect(l.chip.paused(1)).toBe('Paused: you moved back 1 job it filtered');
     expect(l.warn.ignored('note', 'no remote')).toBe('Ignored because it conflicts with your note: "no remote". Your words win. Switch it on if you want it anyway.');
     expect(l.fromComments(1)).toBe('From 1 comment');
     expect(l.source('Dev', 'Acme', 'no ruby experience')).toBe('Dev @ Acme - "no ruby experience"');
@@ -598,7 +595,7 @@ describe('copy.learning, word for word from the design and the agreed UI', () =>
     expect(l.weighted(1.75)).toBe('Weighted, that is 1.75 lessons.');
   });
   it('holds no em-dash, undefined or NaN', () => {
-    const all = JSON.stringify(l) + [l.few(1), l.fewMore(4), l.agreement(1, 2, 3, 4), l.dropped(1, 2, 3, 4), l.differ('pay', 2), l.failed('x'), l.ratingsOf5(2), l.sinceLearning(2), l.fromRated(2)].join();
+    const all = JSON.stringify(l) + [l.few(1), l.fewMore(4), l.agreement(1, 2, 3, 4), l.dropped(1, 2, 3, 4), l.differBy(2), l.failed('x'), l.ratingsOf5(2), l.sinceLearning(2), l.fromRated(2)].join();
     expect(all).not.toMatch(/—|undefined|NaN/);
   });
 });

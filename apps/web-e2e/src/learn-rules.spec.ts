@@ -34,7 +34,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     await section.getByRole('button', { name: 'Learn now', exact: true }).click();
     const row = section.locator('li[id^="rule-"]').filter({ hasText: RULE });
     await expect(row).toBeVisible(WAIT);
-    await expect(row).toContainText('Rejects jobs');
+    await expect(row).toContainText('Filters jobs');
     await expect(row).toContainText('From 5 comments');
 
     expect((await request.post('/api/jobs', { headers: H, data: { urls: [HIT1] } })).ok()).toBe(true);
@@ -59,7 +59,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
 
     await openSettings(page);
     await settingsPage(page, 'What it learned').click();
-    await expect(ruleRow).toContainText('Paused: you moved back 2 jobs it rejected', WAIT);
+    await expect(ruleRow).toContainText('Paused: you moved back 2 jobs it filtered', WAIT);
     await expect(ruleRow.getByRole('switch')).toHaveAttribute('aria-disabled', 'true');
 
     // The ui-spec rule "actions never drop below the text", in a real browser, for the longest chip (paused).
