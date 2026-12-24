@@ -25,6 +25,7 @@ import { afterGone, focusFallback, focusLost, focusRest, focusShown, undoOwnsFoc
 import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
 import { ChatOn, touchChat } from '@/features/chat/live';
 import { SideChat } from '@/features/chat/SideChat';
+import { useRunToasts } from './useRunToasts';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
@@ -85,7 +86,7 @@ export function App() {
   // A job the user opened, or the address names: its heading takes focus once it is on screen.
   const focusJob = useRef<number | null>(linked.job);
   // The user going to a page: its content shows, so the search closes, and no job comes along.
-  const go = (t: Tab) => { closeSearch(); if (t !== tab) { setSelectedId(null); setShut(false); setChatOn(false); setRun(null); } setTab(t); };
+  const go = (t: Tab) => { closeSearch(); if (t !== tab) { setSelectedId(null); setShut(false); setChatOn(false); } setTab(t); };
   // How the next address is written: a followed link is a new place, a move between lists or jobs otherwise is not.
   const push = useRef(false);
   const swap = useRef(false);
@@ -247,10 +248,11 @@ export function App() {
   const chatCovers = chatShown && (compact || nar);
   const expanded = tab === 'applying' && run?.mode === 'expanded';
   const oneColumn = useMedia(chatShown ? '(max-width: 1365px)' : '(max-width: 1100px)');
+  // A run is on screen on Applying: its panel, or its row in the list.
+  useRunToasts(apply, (id) => tab === 'applying' && !q && !chatCovers && (!run || run.id === id || !(expanded || oneColumn)), (id) => openRun(id));
   // Off, a run that is not shown closes; one from a link that is gone says so.
   // By replace: a run that could not be shown is no place to go Back to.
   useEffect(() => { if (run && apply && !runShown(run.id)) { swap.current = true; setRun(null); } });
-  useEffect(() => { if (tab !== 'applying' && run) setRun(null); }, [tab]);
   useEffect(() => {
     if (!run?.link || !runQ.isError || runQ.data) return;
     swap.current = true;
@@ -344,7 +346,8 @@ export function App() {
     setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); if (p.tab === 'board') setStage(p.stage ?? 'applied'); setSelectedId(p.job); setPopped((n) => n + 1);
     setChatOn(p.chat !== null);
     // Off, a run that is not shown is no place to go.
-    setRun(p.run === null || (apply && !runShown(p.run)) ? null : run?.id === p.run ? run : { id: p.run, mode: 'side', link: true });
+    // The run stays open on Applying while the person is on another page.
+    if (p.tab === 'applying') setRun(p.run === null || (apply && !runShown(p.run)) ? null : run?.id === p.run ? run : { id: p.run, mode: 'side', link: true });
   };
   const restoring = useRef(false);
   // The Add jobs box stands on an entry of its own, at every width (the screen may turn under it); closed by its button, with nothing

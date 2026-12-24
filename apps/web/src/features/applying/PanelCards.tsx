@@ -9,6 +9,7 @@ import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
+import { useDrafts } from '@/lib/drafts';
 import { Callout, Note, Row } from './ApplyPanel';
 import { Spin } from './StepList';
 
@@ -50,7 +51,11 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const keptId = useId();
   const { once } = useOnce();
   // The parent keys this card by the draft, so a new draft replaces what the box shows.
-  const [v, setV] = useState(q.draft ?? '');
+  // Kept by run and question while the app is open: Expand, closing the run and another page all take the card away.
+  const drafts = useDrafts<string>();
+  const key = `answer:${r.id}:${q.fieldId}:${q.label}:${q.draft}`;
+  const [v, setOwn] = useState(() => drafts.get(key) ?? q.draft ?? '');
+  const setV = (text: string) => { drafts.set(key, text); setOwn(text); };
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
   const essay = q.kind === 'essay';
@@ -60,8 +65,9 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   // Your edit in the box (not the agent's draft, not empty) is what Draft again rewrites.
   const edited = !blank && v !== (q.draft ?? '');
   const label = first ? `The agent needs you · ${r.stepOf ? `page ${r.stepOf.n} of ${r.stepOf.m}` : `page ${r.page}`}` : 'Also on this page';
-  const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }));
-  const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }));
+  const sent = () => drafts.delete(key);
+  const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }).then(sent));
+  const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }).then(sent));
   const useBtn = <Button size="sm" disabled={busy || blank} onClick={use}>Use this answer</Button>;
   if (essay) return (
     <div className={ASK}>

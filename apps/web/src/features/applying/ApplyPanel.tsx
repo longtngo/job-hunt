@@ -211,6 +211,16 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     (mode === 'side' ? expand : back).current?.focus();
   }, [mode]);
 
+  // A move of the run takes away the button that asked for it (Stop, Take control): focus left on nothing goes to the mode switch.
+  const inside = useRef(false);
+  const held = {
+    onFocus: () => { inside.current = true; },
+    onBlur: (e: React.FocusEvent) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inside.current = false; },
+  };
+  useEffect(() => {
+    if (inside.current && (!document.activeElement || document.activeElement === document.body)) (mode === 'side' ? expand : back).current?.focus();
+  }, [r?.state, r?.control]);
+
   const close = <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
   if (!r) return (
     <aside aria-label="Apply for me" className="flex w-[540px] max-w-full shrink-0 flex-col gap-2 border-l bg-popover p-3.5 max-[900px]:flex-1 max-[900px]:border-l-0">
@@ -227,7 +237,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
 
   if (mode === 'expanded') return (
-    <section aria-label="Run screen" className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1">
+    <section {...held} aria-label="Run screen" className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1">
       <div className="grid min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2">
           <b>{company}</b><span className="text-[12.5px] text-muted-foreground">· {r.title}</span>
@@ -249,7 +259,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   return (
     // No scroll anchoring from 900px up: under the pinned view Chrome anchors on the card being swapped out and jumps to the top.
-    <aside aria-label="Apply for me" className="flex min-h-0 w-[540px] max-w-full shrink-0 flex-col overflow-auto border-l bg-popover max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0 min-[900px]:[overflow-anchor:none]">
+    <aside {...held} aria-label="Apply for me" className="flex min-h-0 w-[540px] max-w-full shrink-0 flex-col overflow-auto border-l bg-popover max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0 min-[900px]:[overflow-anchor:none]">
       <div className="grid gap-1.5 border-b px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold [overflow-wrap:anywhere]">Applying: {company}</span>
