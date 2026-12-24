@@ -15,6 +15,7 @@ import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDo
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
+import { savePage } from '../skills/state';
 import type { Handler } from './pipeline.service';
 
 type JobRow = typeof jobs.$inferSelect;
@@ -100,6 +101,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const j = job(run.jobId);
       // No page of a job link is read from a private address (LinkedIn pages ignore it); pasted text is not read at all.
       const text = j.sourceText ?? (await reader.read(j.url, signal, { publicOnly: true })).text;
+      try { savePage(handle, run.jobId, run.id, text); } catch (e) { log.warn(`skills page save for job ${run.jobId} failed: ${String(e)}`); } // the skill match never fails a read
       // A closed posting often redirects to the careers listing with HTTP 200: only the parse step can tell, and it fails
       // the read as removed so no research or score is spent on a page that is not a job. Text the user pasted or
       // uploaded is their own fallback and is never refused.

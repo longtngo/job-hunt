@@ -281,6 +281,13 @@
       "when": 1797949038254,
       "tag": "0039_clear_overall",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1798080110542,
+      "tag": "0040_skill_match",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { Summaries, TOPICS, type McpFeature, type SearchCall } from '@jh/shared';
+import { Summaries, TOPICS, type McpFeature, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import type { enabledFor } from '../ai-tools/ai-tools.service';
 import { breaker } from './breaker';
 import { SHELL } from '../shell/shell-mode';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
@@ -25,6 +25,8 @@ export const TOOLS: Record<Task, string[]> = {
   learn: [],
   search: ['WebSearch'],
   match: [],
+  skillList: [],
+  skillMatch: [],
   applyMap: [],
   applyEssay: [],
   // No WebFetch (I11): a fetched page is attacker-controlled text the side chat would read next to the resume.
@@ -74,7 +76,7 @@ export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () 
     return provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
   const chat = (o?: ChatModelOpts) => provider(SONNET, { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
@@ -112,6 +114,17 @@ export const FIXED: Record<Task, unknown> = {
     ],
   } satisfies z.infer<typeof SearchCall>,
   match: { verdict: 'different', reason: 'fake' },
+  skillList: {
+    skills: [{ name: 'TypeScript', kind: 'language', lastYear: 2026, platform: null, from: 'role', evidence: 'Fake evidence.' }],
+  } satisfies SkillListCall,
+  skillMatch: {
+    items: [
+      { name: 'TypeScript', need: 'required', importance: 'core', options: [{ skill: 'TypeScript', match: 'yes', evidence: '', listSkill: 'TypeScript' }], similarOk: false, quote: 'TypeScript' },
+      { name: 'Kubernetes', need: 'nice', importance: 'normal', options: [{ skill: 'Kubernetes', match: 'no', evidence: '', listSkill: null }], similarOk: false, quote: 'Kubernetes' },
+    ],
+    mainLanguage: { name: 'TypeScript', options: [{ skill: 'TypeScript', match: 'yes', evidence: '', listSkill: 'TypeScript' }], similarOk: false, quote: 'TypeScript' },
+    kindOfWork: null,
+  } satisfies SkillMatchCall,
   applyMap: { fields: [] },
   applyEssay: { text: 'Fake essay draft.' },
   chat: { text: 'Fake reply.' },
@@ -294,5 +307,5 @@ export function fakeModels(): Models {
       warnings: [],
     }),
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }

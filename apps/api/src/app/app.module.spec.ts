@@ -10,6 +10,7 @@ import { JobsService } from '../jobs/jobs.service';
 import { SnoozeWaker } from '../jobs/snooze-waker';
 import { PIPELINE_LINKEDIN_GATE, PipelineService } from '../pipeline/pipeline.service';
 import { SearchService } from '../search/search.service';
+import { SkillsService } from '../skills/skills.service';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, PlaywrightReader } from '../reader/page-reader';
@@ -139,6 +140,13 @@ it('shutdown stops the search timer before the database closes', async () => {
   await app.close();
   expect(order.indexOf('search')).toBeGreaterThanOrEqual(0);
   expect(order.indexOf('db')).toBeGreaterThan(order.indexOf('search'));
+});
+
+it('shutdown stops the skills worker', async () => {
+  const app = await boot();
+  const stop = vi.spyOn(app.get(SkillsService), 'onModuleDestroy');
+  await app.close();
+  expect(stop).toHaveBeenCalled();
 });
 
 it('bootstrap starts the search timer', async () => {

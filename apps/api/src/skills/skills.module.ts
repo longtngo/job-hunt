@@ -1,0 +1,13 @@
+import { Module } from '@nestjs/common';
+import { JobsModule } from '../jobs/jobs.module';
+import { PipelineModule } from '../pipeline/pipeline.module';
+import { SkillsView } from './skills-view';
+import { SkillsController } from './skills.controller';
+import { SkillsService } from './skills.service';
+
+@Module({
+  imports: [JobsModule, PipelineModule],
+  controllers: [SkillsController],
+  providers: [SkillsService, SkillsView],
+})
+export class SkillsModule {}

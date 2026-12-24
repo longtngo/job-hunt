@@ -9,6 +9,7 @@ export * from './role-key';
 export * from './dates';
 export * from './salary';
 export * from './your-scores';
+export * from './skill-match';
 export * from './learning';
 export * from './search';
 export * from './activity';

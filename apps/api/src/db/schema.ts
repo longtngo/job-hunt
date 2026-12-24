@@ -418,3 +418,43 @@ export const mcpServers = sqliteTable(
   },
   (t) => [uniqueIndex('mcp_servers_one_reports').on(t.kind).where(sql`${t.kind} = 'reports'`)],
 );
+
+/** The candidate's dated skill list, the user's edits and the skill settings: one row, id 1. A missing row reads as the column defaults. */
+export const skillList = sqliteTable('skill_list', {
+  id: integer('id').primaryKey(),
+  resumeKey: text('resume_key'),
+  listJson: text('list_json'),
+  editsJson: text('edits_json').notNull().default('{}'),
+  windowYears: integer('window_years').notNull().default(5),
+  share: integer('share').notNull().default(80),
+  mode: text('mode', { enum: ['off', 'shadow'] }).notNull().default('off'),
+  state: text('state', { enum: ['none', 'running', 'done', 'failed'] }).notNull().default('none'),
+  error: text('error'),
+});
+
+/** One job's skill match, and its place in the worker's queue: the queue is these rows. */
+export const skillMatches = sqliteTable(
+  'skill_matches',
+  {
+    jobId: integer('job_id')
+      .primaryKey()
+      .references(() => jobs.id),
+    /** The read the page text below was kept from. */
+    pageReadId: integer('page_read_id'),
+    pageText: text('page_text'),
+    /** The read the reply below was matched against. */
+    readRunId: integer('read_run_id'),
+    resumeKey: text('resume_key'),
+    source: text('source', { enum: ['page', 'summary'] }),
+    replyJson: text('reply_json'),
+    model: text('model'),
+    costUsd: real('cost_usd'),
+    matchedAt: ts('matched_at'),
+    ms: integer('ms'),
+    state: text('state', { enum: ['none', 'queued', 'running', 'done', 'failed'] }).notNull().default('none'),
+    attempts: integer('attempts').notNull().default(0),
+    error: text('error'),
+    queuedAt: ts('queued_at'),
+  },
+  (t) => [index('skill_matches_state_queued').on(t.state, t.queuedAt)],
+);

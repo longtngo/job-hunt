@@ -13,10 +13,11 @@ import { RoundsModule } from '../rounds/rounds.module';
 import { SearchModule } from '../search/search.module';
 import { SHELL } from '../shell/shell-mode';
 import { ShellModule } from '../shell/shell.module';
+import { SkillsModule } from '../skills/skills.module';
 import { HealthController } from './health.controller';
 
 @Module({
-  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, ProfileModule, RoundsModule, SearchModule, ...(SHELL ? [ShellModule] : [])],
+  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule] : [])],
   controllers: [HealthController],
 })
 export class AppModule {}

@@ -1,4 +1,4 @@
-import { type ScoreOutput, ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, MatchVerdict, ScreenOutput, SearchCall } from '@jh/shared';
+import { type ScoreOutput, ApplyEssayOutput, ApplyMapOutput, ClientCall, Distilled, ParseCall, ParseOutput, PayCall, prompts, ResearchCall, RoundOutput, TOPICS, ScoreCall, ScoreLearnedCall, MatchVerdict, ScreenOutput, SearchCall, SkillListCall, SkillMatchCall } from '@jh/shared';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, match: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, match: () => m, skillList: () => m, skillMatch: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -83,7 +83,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['match', 120_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['match', 120_000], ['skillList', 300_000], ['skillMatch', 300_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -136,7 +136,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, match: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, match: () => a, skillList: () => a, skillMatch: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -155,6 +155,8 @@ describe('models', () => {
       learn: [],
       search: ['WebSearch'],
       match: [],
+      skillList: [],
+      skillMatch: [],
       applyMap: [],
       applyEssay: [],
       chat: ['WebSearch'],
@@ -186,7 +188,7 @@ describe('models', () => {
 
   it('fakeModels emit output valid for each task schema', async () => {
     const f = fakeModels();
-    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, pay: PayCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, match: MatchVerdict, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
+    const schemas = { parse: ParseCall, screen: ScreenOutput, client: ClientCall, research: ResearchCall, pay: PayCall, score: ScoreCall, round: RoundOutput, learn: Distilled, search: SearchCall, match: MatchVerdict, skillList: SkillListCall, skillMatch: SkillMatchCall, applyMap: ApplyMapOutput, applyEssay: ApplyEssayOutput };
     for (const t of Object.keys(schemas) as (keyof typeof schemas)[]) {
       const res = await runTask(f, t, 'p', schemas[t], live());
       expect(schemas[t].safeParse(res.output).success).toBe(true);
@@ -198,6 +200,14 @@ describe('models', () => {
     expect(r.facts).toHaveLength(20);
     expect(Object.values(r.summaries ?? {})).toEqual(Array(8).fill(expect.stringMatching(/^Fake \w+\.$/)));
     expect(PayCall.parse(FIXED.pay).pay).toHaveLength(2);
+  });
+
+  it('FIXED.skillMatch has a TypeScript language gate, one item the fake list backs and one it does not', () => {
+    const listed = SkillListCall.parse(FIXED.skillList).skills.map((s) => s.name);
+    const m = SkillMatchCall.parse(FIXED.skillMatch);
+    expect(listed).toContain('TypeScript');
+    expect(m.mainLanguage).toMatchObject({ name: 'TypeScript', options: [{ match: 'yes', listSkill: 'TypeScript' }] });
+    expect(m.items.map((i) => i.options.map((o) => [o.match, o.listSkill !== null && listed.includes(o.listSkill)]))).toEqual([[['yes', true]], [['no', false]]]);
   });
 
   it('pay is bounded at 360 s and research stays at 600 s', () => {
