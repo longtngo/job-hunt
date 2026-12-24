@@ -59,12 +59,12 @@ test('the phone layout starts under 840 px wide or 480 px high', async ({ page }
   }
 });
 
-test('the top bar spans the window over an open side panel', async ({ page }) => {
+test('the top bar spans the window over an open chat', async ({ page }) => {
   await crowded(page);
   for (const width of [1280, 1000, 901]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/?chat=1');
-    const panel = page.getByRole('complementary', { name: 'Side panel' });
+    const panel = page.getByRole('region', { name: 'Chat' });
     await expect(panel).toBeVisible();
     for (const control of [page.getByRole('searchbox', { name: 'Find a job' }), page.getByRole('button', { name: 'Add jobs' }), page.getByRole('button', { name: /^Profile menu/ })]) {
       const b = (await control.boundingBox())!;

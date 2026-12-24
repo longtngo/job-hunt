@@ -88,7 +88,7 @@ for (const width of [1280, 360]) {
       await serve(page);
       await page.goto(toFiltered);
       await expect(rows(page)).toHaveCount(3);
-      const boxes = await Promise.all([101, 102, 103].map(async (id) => [(await move(page, id).boundingBox())!, (await card(page, id).getByRole('button', { name: /^Side chat/ }).boundingBox())!]));
+      const boxes = await Promise.all([101, 102, 103].map(async (id) => [(await move(page, id).boundingBox())!, (await card(page, id).getByRole('button', { name: /^Ask about/ }).boundingBox())!]));
       expect(new Set(boxes.flat().map((b) => b.x)).size).toBe(1);
       for (const [a, b] of boxes) expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 0.5);
       const line = (await card(page, 101).locator('[data-line]').boundingBox())!;

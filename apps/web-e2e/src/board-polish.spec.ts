@@ -42,7 +42,7 @@ test.describe('Inbox row', () => {
       const title = row.getByText('A very long');
       expect((await box(title)).height).toBeLessThanOrEqual(21);
       await expect(title).toHaveAttribute('title', long);
-      const [r, pass, chat] = [await box(row), await box(row.getByRole('button', { name: /^Pass/ })), await box(row.getByRole('button', { name: /^Side chat/ }))];
+      const [r, pass, chat] = [await box(row), await box(row.getByRole('button', { name: /^Pass/ })), await box(row.getByRole('button', { name: /^Ask about/ }))];
       expect([pass.height, chat.height]).toEqual([icon, icon]);
       expect(pass.x).toBe(chat.x);
       expect(r.x + r.width - pass.x - pass.width).toBeLessThanOrEqual(16);

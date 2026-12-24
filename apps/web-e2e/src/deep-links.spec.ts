@@ -209,9 +209,9 @@ test.describe('the job as a page on a phone, by touch', () => {
     const view = page.locator('[data-job-view]');
     await view.getByRole('button', { name: /^Ask about/ }).tap();
     await expect(page).toHaveURL('/?job=2&chat=2');
-    await expect(page.getByRole('tab', { name: /Chat: Co02/ })).toBeFocused();
+    await expect(page.getByRole('textbox', { name: 'Message' })).toBeFocused();
     await usable(page);
-    await page.getByRole('button', { name: 'Close the side panel' }).tap();
+    await page.getByRole('button', { name: 'Back to the job' }).tap();
     await expect(page).toHaveURL('/?job=2');
     await view.getByRole('button', { name: 'Inbox' }).tap();
     await expect(page).toHaveURL('/');
@@ -346,15 +346,17 @@ test.describe('the screen turning under an open job, by touch', () => {
     await expect(page.locator('[data-job-view]')).toHaveCount(0);
   });
 
-  test('a chat open beside the job: focus on something after the turn and after closing it', async ({ page }) => {
+  test('a chat open in the job\'s place: focus on something after the turn and after closing it', async ({ page }) => {
     await open(page);
     await page.locator('[data-job-view]').getByRole('button', { name: /^More actions/ }).tap();
     await page.getByRole('menuitem', { name: 'Ask about this job' }).tap();
     await settled(page);
-    await page.locator('[data-job-view]').getByRole('tab', { name: 'Progress' }).focus();
+    // Under 1024 px the chat stands in the job's place.
+    await expect(page.getByRole('textbox', { name: 'Message' })).toBeFocused();
     await page.setViewportSize(narrow);
+    await settled(page);
     await notOnNothing(page);
-    await page.getByRole('button', { name: 'Close the side panel' }).tap();
+    await page.getByRole('button', { name: 'Back to the job' }).tap();
     await settled(page);
     await notOnNothing(page);
   });

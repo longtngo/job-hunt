@@ -1,7 +1,7 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { jobBox } from './support';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { jobBox, touch } from './support';
 
-// The job chat in the side panel, against the real API with the fake chat model (`Fake reply about <company>: <question>`).
+// The chat beside the job, against the real API with the fake chat model (`Fake reply about <company>: <question>`).
 // Each test adds its own job, named so that no name contains another's. After, its jobs are archived (the tracker counts every job left to score).
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 30_000 };
@@ -18,60 +18,92 @@ async function seed(request: APIRequestContext, company: string, status?: 'appli
   if (status) expect((await request.patch(`/api/jobs/${id}/status`, { headers: H, data: { status } })).ok()).toBe(true);
   return id;
 }
-const chatBtn = (page: Page, company: string) => page.getByRole('button', { name: `Side chat about ${company}`, exact: true });
-const chatTabs = (page: Page) => page.getByRole('tab', { name: /💬 Chat/ });
-const panelOf = (page: Page) => page.getByRole('complementary', { name: 'Side panel' });
+const chatBtn = (page: Page, company: string) => page.getByRole('button', { name: new RegExp(`^Ask about ${company}(, |$)`) }).first();
+const chat = (page: Page) => page.getByRole('region', { name: 'Chat' });
+const heading = (page: Page, company: string) => chat(page).getByRole('heading', { name: new RegExp(`^Ask about ${company}`) });
+const messages = (page: Page) => chat(page).getByRole('region', { name: 'Messages' });
+const box = (page: Page) => chat(page).getByRole('textbox', { name: 'Message' });
+const send = (page: Page) => chat(page).getByRole('button', { name: 'Send', exact: true });
+const stop = (page: Page) => chat(page).getByRole('button', { name: 'Stop', exact: true });
+const saved = (page: Page) => chat(page).locator('[data-side="assistant"]').getByRole('button', { name: 'Copy message' });
+const row = (page: Page, id: number) => page.locator(`article[data-job-id="${id}"]`);
 // Enter sends only once the chat is loaded and idle (before that it does nothing): Send is enabled then.
 const ask = async (page: Page, text: string) => {
-  await page.getByRole('textbox', { name: 'Message' }).fill(text);
-  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
-  await page.getByRole('textbox', { name: 'Message' }).press('Enter');
+  await box(page).fill(text);
+  await expect(send(page)).toBeEnabled(WAIT);
+  await box(page).press('Enter');
 };
-const width = async (page: Page) => (await panelOf(page).boundingBox())!.width;
+const width = async (of: Locator) => Math.round((await of.boundingBox())!.width);
+/** Holds this job's next question on its way to the server, so its answer arrives when the test says. */
+async function held(page: Page, id: number) {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route(`**/api/jobs/${id}/chat`, async (route) => {
+    if (route.request().method() === 'POST') await gate;
+    await route.continue();
+  });
+  return release;
+}
+/** The column the chat stands in. */
+const column = (page: Page) => chat(page).locator('..');
 
-test('a Board card opens its chat without the detail popup; the chat and the filled button survive a reload', async ({ page, request }) => {
-  await seed(request, 'Acme', 'applied');
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto('/');
-  await page.getByRole('tab', { name: 'Board' }).click();
+test('a Board card opens the chat beside its job; the chat and the filled button survive a reload', async ({ page, request }) => {
+  const id = await seed(request, 'Acme', 'applied');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?tab=board');
   await chatBtn(page, 'Acme').click();
-  await expect(page.getByRole('tab', { name: '💬 Chat: Acme', selected: true })).toBeVisible(WAIT);
-  await expect(jobBox(page)).toHaveCount(0);
+  await expect(heading(page, 'Acme')).toBeVisible(WAIT);
+  await expect(jobBox(page)).toBeVisible();
+  await expect(box(page)).toBeFocused();
+  await expect(page).toHaveURL(`/?tab=board&job=${id}&chat=${id}`);
 
   await ask(page, 'Why do you want to work at Acme?');
-  const reply = page.getByText('Fake reply about Acme: Why do you want to work at Acme?');
+  const reply = messages(page).getByText('Fake reply about Acme: Why do you want to work at Acme?');
   await expect(reply).toHaveCount(1, WAIT);
-  await expect(page.locator('[data-side="assistant"]').getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT); // saved, not streaming
-  await expect(reply).toHaveCount(1); // again once saved: the live bubble must not stay beside the saved row
+  await expect(saved(page)).toBeVisible(WAIT); // saved, not streaming
+  await expect(reply).toHaveCount(1); // the arriving answer must not stay beside the saved row
 
   await page.reload();
-  await page.getByRole('tab', { name: 'Board' }).click();
   await expect(chatBtn(page, 'Acme')).toHaveClass(/fill-accent/, WAIT); // filled: the job has a chat
-  await chatBtn(page, 'Acme').click();
   await expect(reply).toHaveCount(1, WAIT);
+  await chat(page).getByRole('button', { name: 'Close chat' }).click();
+  await expect(chat(page)).toHaveCount(0);
+  await expect(page).toHaveURL(`/?tab=board&job=${id}`);
 });
 
-test('the detail popup "Ask" closes the popup and focuses the one chat tab', async ({ page, request }) => {
-  await seed(request, 'Birch Detail');
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto('/');
-  for (let i = 0; i < 2; i++) {
-    await page.getByRole('article').filter({ hasText: 'Birch Detail' }).click();
-    await jobBox(page).getByRole('button', { name: 'Ask about Birch Detail' }).click();
-    await expect(jobBox(page)).toBeVisible(); // the job stays beside the chat
-    await expect(page.getByRole('tab', { name: '💬 Chat: Birch Detail', selected: true })).toBeVisible(WAIT);
-    await expect(chatTabs(page)).toHaveCount(1);
-  }
+test('the chat follows the open job, C opens it, Escape closes it and focus goes back', async ({ page, request }) => {
+  const a = await seed(request, 'Birch Detail');
+  const b = await seed(request, 'Birch Second');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${a}`);
+  await jobBox(page).getByRole('button', { name: 'Ask about Birch Detail' }).click();
+  await expect(heading(page, 'Birch Detail')).toBeVisible(WAIT);
+  await expect(jobBox(page).getByRole('button', { name: 'Ask about Birch Detail' })).toHaveAttribute('aria-pressed', 'true');
+  await box(page).fill('half for the first');
+  await row(page, b).click({ position: { x: 100, y: 20 } });
+  await expect(heading(page, 'Birch Second')).toBeVisible();
+  await expect(box(page)).toHaveValue('');
+  await row(page, a).click({ position: { x: 100, y: 20 } });
+  await expect(box(page)).toHaveValue('half for the first');
+  await box(page).press('Escape');
+  await expect(chat(page)).toHaveCount(0);
+  await expect(page.locator(':focus')).not.toHaveCount(0);
+  await row(page, a).focus();
+  await page.keyboard.press('c');
+  await expect(box(page)).toBeFocused();
+  await chat(page).getByRole('button', { name: 'Close chat' }).click();
+  await expect(chat(page)).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
 });
 
-test('the divider drag widens the panel to the 900 px clamp, a reload keeps it, ArrowRight narrows by 40', async ({ page, request }) => {
-  await seed(request, 'Cedar Divider');
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto('/');
-  await chatBtn(page, 'Cedar Divider').click();
-  expect(await width(page)).toBeCloseTo(520, 0);
+test('the column is 360 px, its divider drags to 760 at most, a reload keeps it, arrows resize it', async ({ page, request }) => {
+  const id = await seed(request, 'Cedar Divider');
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(heading(page, 'Cedar Divider')).toBeVisible(WAIT);
+  expect(await width(column(page))).toBe(360);
 
-  const sep = page.getByRole('separator', { name: 'Resize the side panel' });
+  const sep = page.getByRole('separator', { name: 'Resize the chat' });
   const dragLeft = async (dx: number) => {
     const b = (await sep.boundingBox())!;
     const [x, y] = [b.x + b.width / 2, b.y + 200];
@@ -80,75 +112,185 @@ test('the divider drag widens the panel to the 900 px clamp, a reload keeps it, 
     await page.mouse.move(x - dx, y, { steps: 10 });
     await page.mouse.up();
   };
-  await dragLeft(300);
-  expect(await width(page)).toBeCloseTo(820, 0);
-  await dragLeft(300); // 1120 asked, 900 allowed
-  expect(await width(page)).toBeCloseTo(900, 0);
+  await dragLeft(200);
+  expect(await width(column(page))).toBe(560);
+  await dragLeft(600); // 1160 asked; the list and the job keep theirs
+  expect(await width(column(page))).toBe(720); // 1600 - list 400 - job 480
+  expect(await width(jobBox(page))).toBeGreaterThanOrEqual(479);
 
   await page.reload();
-  await chatBtn(page, 'Cedar Divider').click();
-  expect(await width(page)).toBeCloseTo(900, 0);
+  await expect(heading(page, 'Cedar Divider')).toBeVisible(WAIT);
+  expect(await width(column(page))).toBe(720);
   await sep.focus();
   await sep.press('ArrowRight');
-  await expect.poll(() => width(page)).toBeCloseTo(860, 0);
+  await expect.poll(() => width(column(page))).toBe(704);
 });
 
-test('Stop ends a slow answer with "Stopped." and leaves the composer ready', async ({ page, request }) => {
+test('widening the chat beside a Board job takes from the job, not the Board', async ({ page, request }) => {
+  const id = await seed(request, 'Cedar Board', 'applied');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?tab=board&job=${id}&chat=${id}`);
+  await expect(heading(page, 'Cedar Board')).toBeVisible(WAIT);
+  const board = page.locator('[id$="-content-board"]');
+  const [b0, j0] = [await width(board), await width(jobBox(page))];
+  const sep = page.getByRole('separator', { name: 'Resize the chat' });
+  await sep.focus();
+  for (let i = 0; i < 5; i++) await sep.press('ArrowLeft');
+  await expect.poll(() => width(column(page))).toBe(440);
+  expect(await width(jobBox(page))).toBe(j0 - 80);
+  expect(await width(board)).toBe(b0);
+});
+
+test('at 1280 the list steps aside with arrows in its place; at 900 the chat takes the job\'s place', async ({ page, request }) => {
+  const a = await seed(request, 'Width Fir');
+  await seed(request, 'Width Gum');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`/?job=${a}`);
+  await jobBox(page).getByRole('button', { name: 'Ask about Width Fir' }).click();
+  await expect(box(page)).toBeFocused();
+  await expect(row(page, a)).toBeHidden();
+  await expect(jobBox(page)).toBeVisible();
+  await expect(jobBox(page).getByRole('button', { name: /^(Next|Previous) job$/ }).first()).toBeVisible();
+
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect(jobBox(page)).toBeHidden();
+  await expect(row(page, a)).toBeVisible();
+  await chat(page).getByRole('button', { name: 'Back to the job' }).click();
+  await expect(chat(page)).toHaveCount(0);
+  await expect(jobBox(page)).toBeVisible();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await chatBtn(page, 'Width Fir').click();
+  await expect(row(page, a)).toBeVisible();
+  expect(await width(column(page))).toBe(360);
+});
+
+test('Stop ends a slow answer with "Stopped.", keeps what was written and leaves the box ready', async ({ page, request }) => {
   await seed(request, 'Delta Halt');
   await page.goto('/');
   await chatBtn(page, 'Delta Halt').click();
   await ask(page, 'FAKE-SLOW');
-  await page.getByRole('button', { name: 'Stop', exact: true }).click();
-  await expect(page.getByText('Stopped.')).toBeVisible({ timeout: 3000 });
-  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
-  await page.getByRole('textbox', { name: 'Message' }).fill('again');
-  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
+  await stop(page).click();
+  await expect(chat(page).getByText('Stopped.')).toBeVisible({ timeout: 3000 });
+  await expect(stop(page)).toHaveCount(0);
+  await expect(box(page)).toBeFocused();
+  await box(page).fill('again');
+  await expect(send(page)).toBeEnabled(WAIT);
 });
 
-test('a failed answer says so and offers Try again', async ({ page, request }) => {
+test('an answer goes on while another job is open and across pages; the row says so and Open brings it', async ({ page, request }) => {
+  const a = await seed(request, 'Elm Slow');
+  const b = await seed(request, 'Elm Other');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${a}`);
+  const release = await held(page, a);
+  await jobBox(page).getByRole('button', { name: 'Ask about Elm Slow' }).click();
+  await ask(page, 'held one');
+  await expect(stop(page)).toBeVisible();
+  await row(page, b).click({ position: { x: 100, y: 20 } });
+  await expect(heading(page, 'Elm Other')).toBeVisible();
+  await expect(chatBtn(page, 'Elm Slow')).toHaveAttribute('aria-label', /writing an answer/);
+  // A second job answers meanwhile, into its own chat.
+  await ask(page, 'quick one');
+  await expect(messages(page).getByText('Fake reply about Elm Other: quick one')).toBeVisible(WAIT);
+  await expect(saved(page)).toBeVisible(WAIT);
+  await expect(stop(page)).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await expect(chat(page)).toHaveCount(0);
+  release();
+  await expect(page.locator('[data-message-bar]')).toContainText('Answer ready about Elm Slow', WAIT);
+  await page.waitForTimeout(400); // a press as the bar appears was aimed at what stood there
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(heading(page, 'Elm Slow')).toBeVisible();
+  await expect(messages(page).getByText('Fake reply about Elm Slow: held one')).toBeVisible(WAIT);
+  await expect(chatBtn(page, 'Elm Slow')).not.toHaveAttribute('aria-label', /ready|writing/);
+});
+
+test('a failed answer says so and offers Try again; Clear asks first', async ({ page, request }) => {
   await seed(request, 'Echo Error');
   await page.goto('/');
   await chatBtn(page, 'Echo Error').click();
   await ask(page, 'FAKE-FAIL');
-  await expect(page.getByText("Couldn't get an answer.")).toBeVisible(WAIT);
-  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(chat(page).getByText("Couldn't get an answer.")).toBeVisible(WAIT);
+  await expect(chat(page).getByRole('button', { name: 'Try again' })).toBeVisible();
+  await chat(page).getByRole('button', { name: 'Chat options' }).click();
+  await page.getByRole('menuitem', { name: 'Clear this chat...' }).click();
+  await page.getByRole('button', { name: 'Keep it' }).click();
+  await expect(chat(page).getByText("Couldn't get an answer.")).toBeVisible();
+  await chat(page).getByRole('button', { name: 'Chat options' }).click();
+  await page.getByRole('menuitem', { name: 'Clear this chat...' }).click();
+  await page.getByRole('button', { name: 'Clear chat' }).click();
+  await expect(chat(page).getByText('Ask anything about this job')).toBeVisible(WAIT);
 });
 
-test('at 390 px the panel replaces the app; Back to app shows the app and keeps the chat', async ({ page, request }) => {
-  await seed(request, 'Fern Phone');
-  await page.setViewportSize({ width: 390, height: 800 });
-  await page.goto('/');
-  const inbox = page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Inbox/ });
-  await expect(inbox).toBeVisible(WAIT);
-  await chatBtn(page, 'Fern Phone').click();
-  await expect(page.getByRole('tab', { name: '💬 Chat: Fern Phone', selected: true })).toBeVisible(WAIT);
-  expect(await width(page)).toBeCloseTo(390, 0);
-  await expect(inbox).toBeHidden();
+test('a reader who scrolled up is not moved by the text that arrives, and keeps the selection', async ({ page, request }) => {
+  const id = await seed(request, 'Holly Scroll');
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  for (let i = 0; i < 3; i++) {
+    await ask(page, `question ${i} ${'with many words '.repeat(12)}`);
+    await expect(saved(page)).toHaveCount(i + 1, WAIT);
+  }
+  const list = chat(page).getByRole('region', { name: 'Messages' });
+  const release = await held(page, id);
+  await ask(page, `the last one ${'with many words '.repeat(12)}`);
+  await expect(stop(page)).toBeVisible();
+  await list.evaluate((e) => { e.scrollTop = 0; });
+  await chat(page).getByText('question 0', { exact: false }).first().selectText();
+  const picked = await page.evaluate(() => getSelection()!.toString());
+  release();
+  await expect(chat(page).locator('[data-answer]')).toHaveCount(4, WAIT);
+  await expect(stop(page)).toHaveCount(0, WAIT);
+  expect(await list.evaluate((e) => e.scrollTop)).toBe(0);
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe(picked);
+});
 
-  await ask(page, 'hello phone');
-  const hello = page.getByText('Fake reply about Fern Phone: hello phone');
-  await expect(hello).toHaveCount(1, WAIT);
-  await expect(page.locator('[data-side="assistant"]').getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT);
-  await expect(hello).toHaveCount(1); // once saved: no live bubble beside the saved row
-  // What this proves: Back to app only hides the panel. The chat's own root element is marked, then must still be that same
-  // element after Back to app and the reopen (a recreated or unmounted chat loses the mark), and a slow reply started before
-  // Back to app is still being streamed when the chat is reopened.
-  const panel = page.locator('[role="tabpanel"][aria-labelledby^="side-tab-"]');
-  const chat = panel.locator(':scope > *'); // the SideChat's own root
-  await chat.evaluate((e) => { (e as HTMLElement & { kept?: boolean }).kept = true; });
-  await ask(page, 'FAKE-SLOW');
-  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible(WAIT);
-  await page.getByRole('button', { name: 'Back to app' }).click();
-  await expect(chat).toBeAttached();
-  await expect(panel).toBeHidden();
-  await expect(inbox).toBeVisible();
-  await expect(panelOf(page)).toBeHidden();
+test.describe('on a phone, by touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  await chatBtn(page, 'Fern Phone').click();
-  await expect(chatTabs(page)).toHaveCount(1);
-  expect(await chat.evaluate((e) => (e as HTMLElement & { kept?: boolean }).kept)).toBe(true);
-  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
-  await expect(hello).toHaveCount(1);
-  await page.getByRole('button', { name: 'Stop', exact: true }).click();
-  await expect(page.getByText('Stopped.')).toBeVisible({ timeout: 3000 });
+  test('the chat is a page over the job: Back and browser Back step to the job, then the list; the answer is there on return', async ({ page, request }) => {
+    const id = await seed(request, 'Fern Phone');
+    await page.goto('/');
+    await chatBtn(page, 'Fern Phone').tap();
+    await expect(heading(page, 'Fern Phone')).toBeVisible(WAIT);
+    await expect(page).toHaveURL(`/?job=${id}&chat=${id}`);
+    expect(await width(chat(page))).toBe(390);
+    await box(page).fill('hello phone');
+    await send(page).tap();
+    await expect(messages(page).getByText('Fake reply about Fern Phone: hello phone')).toHaveCount(1, WAIT);
+    await box(page).fill('FAKE-SLOW');
+    await send(page).tap();
+    await expect(stop(page)).toBeVisible(WAIT);
+    await chat(page).getByRole('button', { name: 'Back to the job' }).tap();
+    await expect(chat(page)).toHaveCount(0);
+    await expect(page).toHaveURL(`/?job=${id}`);
+    await expect(jobBox(page)).toBeVisible();
+    await jobBox(page).getByRole('button', { name: 'Ask about Fern Phone' }).tap();
+    await expect(stop(page)).toBeVisible();
+    await stop(page).tap();
+    await expect(chat(page).getByText('Stopped.')).toBeVisible({ timeout: 3000 });
+    await page.goBack();
+    await expect(chat(page)).toHaveCount(0);
+    await expect(page).toHaveURL(`/?job=${id}`);
+    await page.goBack();
+    await expect(page).toHaveURL('/');
+    // Back with the chat's menu open closes the menu only.
+    await chatBtn(page, 'Fern Phone').tap();
+    await chat(page).getByRole('button', { name: 'Chat options' }).tap();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(chat(page)).toBeVisible();
+    await expect(page).toHaveURL(`/?job=${id}&chat=${id}`);
+    await chat(page).getByRole('button', { name: 'Back to the job' }).tap();
+    await expect(page).toHaveURL(`/?job=${id}`);
+    await page.goBack();
+    await expect(page).toHaveURL('/');
+    // From the job's row again: a swipe over the messages scrolls them, not the page.
+    await chatBtn(page, 'Fern Phone').tap();
+    await expect(chat(page)).toBeVisible();
+    const finger = await touch(page);
+    await finger(chat(page).getByRole('region', { name: 'Messages' }), 0.5, 0, 120);
+    await expect(chat(page)).toBeVisible();
+  });
 });

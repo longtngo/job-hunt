@@ -328,33 +328,6 @@ for (const [width, height] of [[320, 640], [844, 390]] as const) {
   });
 }
 
-for (const [width, height] of [[390, 844], [900, 700], [1440, 900]] as const) {
-  test(`at ${width}x${height} the message keeps clear of the floating apply window`, async ({ page, request }) => {
-    await page.setViewportSize({ width, height });
-    const id = await add(request, `Float${width} ${Date.now().toString(36)}`);
-    try {
-      await page.goto(width < 840 ? '/' : `/?job=${id}`);
-      await expect(page.locator('article[data-job-id]').first()).toBeVisible({ timeout: 60_000 });
-      await sayLong(page);
-      await expect(bar(page)).toBeVisible();
-      // The window as ApplyPanel draws it (its classes), here with no run behind it.
-      await page.evaluate(() => {
-        const w = document.body.appendChild(document.createElement('div'));
-        w.className = 'fixed right-4 bottom-4 z-40 w-[330px] max-w-[calc(100%-32px)] rounded-xl border bg-popover';
-        w.style.height = '280px';
-        w.dataset.floatingRun = '';
-      });
-      await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('[data-message-bar] button')].filter((e) => {
-        const c = e.getBoundingClientRect();
-        const at = document.elementFromPoint((c.left + c.right) / 2, (c.top + c.bottom) / 2);
-        return !(at && e.contains(at));
-      }).map((e) => e.textContent))).toEqual([]);
-    } finally {
-      await archive(request, [id]);
-    }
-  });
-}
-
 test('at 900x700 a second click where Pass was does not dismiss the message, and the row in its place is in sight', async ({ page, request }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   const tag = Date.now().toString(36);
@@ -392,7 +365,7 @@ for (const [width, height] of [[390, 844], [844, 390], [900, 700], [1440, 900]] 
     const id = await add(request, company);
     try {
       await page.goto('/');
-      await page.getByRole('button', { name: `Side chat about ${company}`, exact: true }).click({ timeout: 60_000 });
+      await page.getByRole('button', { name: `Ask about ${company}`, exact: true }).click({ timeout: 60_000 });
       const send = page.getByRole('button', { name: 'Send', exact: true });
       await expect(send).toBeVisible();
       await page.waitForTimeout(500);

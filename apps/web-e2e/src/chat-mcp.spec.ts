@@ -39,7 +39,7 @@ const FAIL = 'One file in reports/runbooks could not be read (the server gave no
 test('Side chat with a ticked Reports server: work log, notes on failure, contexts, copy setting, rows kept across a reload', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Side chat about Fennel Labs', exact: true }).click();
+  await page.getByRole('button', { name: /^Ask about Fennel Labs/ }).first().click();
 
   await ask(page, 'FAKE-TOOLS q');
   const summary = page.getByRole('button', { name: new RegExp(`^${SUMMARY}`) });
@@ -58,9 +58,9 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   await expect(page.getByText(FAIL, { exact: true })).toBeVisible(WAIT);
 
   // The contexts line: Reports is one of the sources, an MCP server; "Add a source…" opens the add form on AI tools.
-  const contexts = page.getByRole('button', { name: /contexts available$/ });
+  const contexts = page.getByRole('button', { name: /^Uses the post/ });
   // N counts what this job has: the post, the research, Reports and Web search (the brief's 6 also counts a score and a resume this job lacks).
-  await expect(contexts).toContainText('4 contexts available');
+  await expect(contexts).toHaveText('Uses the post and 3 more');
   await contexts.click();
   await expect(page.getByText('Reports', { exact: true })).toBeVisible();
   await expect(page.getByText('MCP server', { exact: true })).toBeVisible();
@@ -77,13 +77,14 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   await expect(meta.getByRole('button', { name: 'Copy message' })).toBeVisible();
   await expect(meta).toHaveCSS('opacity', '1');
 
-  // Reload: the three answers keep their rows (the saved trace).
+  // Reload: the three answers keep their rows (the saved trace). Going to Settings closed the chat.
+  await page.getByRole('tab', { name: /^Inbox/ }).click();
+  await page.getByRole('button', { name: /^Ask about Fennel Labs/ }).first().click();
+  await expect(page).toHaveURL(/chat=\d+$/);
   const place = new URL(page.url()).search;
-  expect(place).toMatch(/^\?tab=settings&section=chat&chat=\d+$/);
   await page.reload();
-  // The address names the place: Settings and the open chat come back, with no button to press.
+  // The address names the place: the job and its chat come back, with no button to press.
   await expect(page).toHaveURL((u) => u.search === place);
-  await expect(page.getByRole('tab', { name: 'Chat', exact: true, selected: true })).toBeVisible();
   await expect(page.getByRole('button', { name: new RegExp(`^${SUMMARY}`) })).toBeVisible(WAIT);
   await expect(page.getByText(DOWN, { exact: true })).toBeVisible();
   await expect(page.getByText(FAIL, { exact: true })).toBeVisible();
@@ -119,7 +120,7 @@ test('on a touch device the copy button shows without hover under the On hover s
     const page = await context.newPage();
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
     await page.goto('/');
-    await page.getByRole('button', { name: 'Side chat about Fennel Labs', exact: true }).click();
+    await page.getByRole('button', { name: /^Ask about Fennel Labs/ }).first().click();
     await ask(page, 'hello');
     const meta = page.locator('[data-side="assistant"]').last();
     await expect(meta.getByRole('button', { name: 'Copy message' })).toBeVisible(WAIT);
@@ -133,7 +134,7 @@ test('long words in tool rows, running rows and error cards stay inside the chat
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Side chat about Fennel Labs', exact: true }).click();
+  await page.getByRole('button', { name: /^Ask about Fennel Labs/ }).first().click();
   const long = 'long query words '.repeat(30).slice(0, 500);
   const measure = async (row: Locator, wraps = false) => {
     for (const width of [390, 1280]) {
@@ -160,7 +161,7 @@ test('long words in tool rows, running rows and error cards stay inside the chat
 
   // Error card with a long unbroken reason.
   await ask(page, 'FAKE-LONGERR q');
-  const reason = page.locator('.bg-lo-soft > div').filter({ hasText: 'EEEEEEEEEE' }).last(); // the element holding the long E's
+  const reason = page.locator('.bg-mid-soft > div').filter({ hasText: 'EEEEEEEEEE' }).last(); // the element holding the long E's
   await expect(reason).toBeVisible(WAIT);
   await measure(reason, true);
 });

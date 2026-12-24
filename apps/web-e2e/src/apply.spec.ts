@@ -85,8 +85,8 @@ async function addJob(request: APIRequestContext, path: string): Promise<number>
   return id;
 }
 
-// A run opens as a side panel tab: a region inside the side panel's own aside.
-const panelOf = (page: Page) => page.getByRole('region', { name: 'Apply for me', exact: true });
+// A run opens on the Applying page, beside its list.
+const panelOf = (page: Page) => page.getByRole('complementary', { name: 'Apply for me', exact: true });
 /** Picks each Settings, Apply for me choice and waits until the profile has it (the run reads the saved profile). */
 const settings = async (page: Page, request: APIRequestContext, choices: [label: string, key: string, value: string][]) => {
   await openSettings(page);
@@ -106,7 +106,7 @@ const expectDrafted = async (panel: Locator) => {
   await expect(row).toContainText('drafted by the agent');
   await expect(row).toHaveAttribute('data-marked', 'check');
 };
-// The job stays beside the list, and the run panel opens beside both.
+// Apply for me goes to the Applying page with the run open.
 const startFromInbox = async (page: Page, id: number) => {
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await page.locator(`article[data-job-id="${id}"]`).click();
@@ -248,7 +248,7 @@ test('the run view and its agent column scroll on their own, the live view stays
   const box = async (l: Locator) => (await l.boundingBox())!;
   const m: Record<string, unknown> = {};
 
-  // a) side panel at 1280x600: the panel overflows; at its bottom the live view still sits at its top, fully visible.
+  // a) beside the list at 1280x600: the run overflows; at its bottom the live view still sits at its top, fully visible.
   const dims = () => panel.evaluate((e) => ({ sh: e.scrollHeight, ch: e.clientHeight }));
   const pd = await dims();
   m.panel = pd;
@@ -329,7 +329,7 @@ test('the run view and its agent column scroll on their own, the live view stays
   await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
 
   // c) expanded at 1280x600: the agent column scrolls alone; the live view and the section stay put.
-  await page.getByRole('button', { name: 'Expand', exact: true }).click();
+  await page.getByRole('button', { name: '⤢ Expand' }).click();
   const section = page.getByRole('region', { name: 'Run screen' });
   const aside = page.getByRole('complementary', { name: 'What the agent is doing' });
   const exFrame = section.getByAltText('Live view of the application page').locator('xpath=../..');
@@ -363,7 +363,7 @@ test('the run view and its agent column scroll on their own, the live view stays
   expect(colY).toEqual({ oy: 'auto', over: true });
   expect(m.at900).toMatchObject({ asideOverflow: 'auto' });
   await page.setViewportSize({ width: 1280, height: 600 });
-  await section.getByRole('button', { name: '⤡ Back to side panel' }).click();
+  await section.getByRole('button', { name: '⤡ Show the list' }).click();
 
   // d) phone widths: no sideways overflow, and the live view scrolls away with the panel (no sticky).
   m.d = {};
