@@ -304,6 +304,36 @@ test('on a phone, a finger passes, undoes and dismisses, and no key is drawn', a
   }
 });
 
+test('on a phone the bar stays put while the next job loads, and Undo tapped as it arrives is heard', async ({ browser, request }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const company = `Jump${Date.now().toString(36)}`;
+  const id = await add(request, company);
+  const other = await add(request, `After${Date.now().toString(36)}`);
+  try {
+    await page.goto(`/?job=${id}`);
+    const pass = jobBox(page).getByRole('button', { name: 'Pass', exact: true });
+    await expect(pass).toBeVisible({ timeout: 60_000 });
+    // The job that takes this one's place is slow, so the bar is seen both before and after it arrives.
+    let arrive!: () => void;
+    const slow = new Promise<void>((r) => (arrive = r));
+    await page.route((u) => /^\/api\/jobs\/\d+$/.test(u.pathname) && !u.pathname.endsWith(`/${id}`), async (route) => { await slow; await route.continue(); });
+    await pass.tap();
+    await expect(bar(page)).toContainText(`Passed on ${company}.`);
+    await expect(jobBox(page).locator('[data-job-view]')).toHaveCount(0);
+    const loading = await bar(page).boundingBox();
+    await page.waitForTimeout(400);
+    arrive();
+    await jobBox(page).locator('[data-job-title]').filter({ hasNotText: company }).waitFor();
+    expect(await bar(page).boundingBox()).toEqual(loading);
+    await bar(page).getByRole('button', { name: /^Undo/ }).tap();
+    await expect(bar(page)).toContainText(`${company} is back in To decide.`);
+  } finally {
+    await archive(request, [id, other]);
+    await context.close();
+  }
+});
+
 for (const [width, height] of [[320, 640], [844, 390]] as const) {
   test(`at ${width}x${height} with text 200% the message leaves the job's buttons and its own on screen`, async ({ page, request }) => {
     await page.setViewportSize({ width, height });

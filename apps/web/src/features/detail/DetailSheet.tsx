@@ -100,6 +100,7 @@ export interface DetailSheetProps {
  * focus starts. `onOpen` switches to another job; `onLearned` takes you to what the scorer learned. */
 export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, back, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
   const bar = useContext(JobBar);
+  const compact = useCompact();
   const chat = useContext(ChatOn);
   const qc = useQueryClient();
   const { data, error, refetch } = useJob(id);
@@ -179,7 +180,14 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
       // A click too: a screen reader's press comes with neither a pointer nor a key.
       onPointerDownCapture={onAct} onKeyDownCapture={onAct} onClickCapture={onAct}>
       {body}
-      {bar && !loaded && id != null && <MessageBar />}
+      {/* Where the loaded job's bar will be, so it does not jump under a finger as the job arrives: at the bottom, above a phone's action bar.
+          ponytail: one row of 44 px buttons is held for it; a bar that wraps, or a job with none, still moves it (and the press guard holds). */}
+      {bar && !loaded && id != null && (
+        <div className="mt-auto">
+          <MessageBar />
+          {compact && <div aria-hidden className="h-[calc(61px+env(safe-area-inset-bottom))]" />}
+        </div>
+      )}
     </section>
     {note && <NoteDialog key={note.eventId} request={note} draft={drafts.current.get(note.eventId)} onDraft={(t) => { if (t === undefined) drafts.current.delete(note.eventId); else drafts.current.set(note.eventId, t); }} onClose={() => setNote((n) => (n?.eventId === note.eventId ? null : n))} />}
     </>

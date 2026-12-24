@@ -12,6 +12,10 @@ export const JobBar = createContext(false);
 
 /** A pointer's press this soon after the bar appeared was aimed at what stood there before. */
 const APPEARS = 350;
+/** Where the bar last stood and since when: drawn again in the same place (the job around it was swapped), it has not just appeared. */
+let stood: { at: string; since: number; gone: number } | undefined;
+const place = (e: Element) => { const r = e.getBoundingClientRect(); return `${r.x},${r.y},${r.width}`; };
+
 /** Reads each message once. Mounted once for the whole app: the bar itself moves with the layout. `aria-live` as an attribute: an open
  * dialog hides the rest of the app from a screen reader, all but the live regions so marked. */
 export function Announcer() {
@@ -45,11 +49,18 @@ export function MessageBar() {
   const since = useRef(0);
   useLayoutEffect(() => {
     if (!up) return;
-    since.current = performance.now();
+    const at = place(box.current!);
+    // ponytail: "the same swap" is gone under 50 ms ago; a message that left and another that came a frame later, in one place, shares the guard.
+    since.current = stood && stood.at === at && performance.now() - stood.gone < 50 ? stood.since : performance.now();
+    const node = box.current!;
     // The bar takes room at the bottom: the row the person is on stays in sight above it.
     // (Looked at again: focus moves to the row in the passed one's place only once the list has settled.)
     const looks = [100, 400, 1000].map((ms) => setTimeout(() => document.activeElement?.closest('article[data-job-id]')?.scrollIntoView?.({ block: 'nearest' }), ms));
-    return () => looks.forEach(clearTimeout);
+    return () => {
+      // Still in the page here: the bar is being drawn elsewhere. Already out of it: the message ended, and the next one is new.
+      stood = node.isConnected ? { at: place(node), since: since.current, gone: performance.now() } : undefined;
+      looks.forEach(clearTimeout);
+    };
   }, [up]);
   const early = () => performance.now() - since.current < APPEARS;
   // Gone from the screen under the pointer, no leave is heard.
