@@ -1987,6 +1987,20 @@ describe('createManual', () => {
     expect(f.handle.db.select().from(statusEvents).all()).toEqual([]);
   });
 
+  it('its Undo takes only a job typed by hand, however alike another looks', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.update(jobs).set({ byHand: false }).where(eq(jobs.id, id)).run();
+    expect(() => f.svc.undoManual(id)).toThrow('so it stays');
+    expect(status(id)).toBeTruthy();
+  });
+
+  it('its Undo ends with the Undo window', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.update(jobs).set({ createdAt: new Date(0) }).where(eq(jobs.id, id)).run();
+    expect(() => f.svc.undoManual(id)).toThrow('Too late to undo that.');
+    expect(status(id)).toBeTruthy();
+  });
+
   it('no link gets a #hand: key (I5)', () => {
     const a = made(f.svc.createManual(base));
     const b = made(f.svc.createManual({ ...base, title: 'Designer' }));

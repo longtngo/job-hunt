@@ -844,3 +844,38 @@ describe('Dismiss score stale: stale-ok and its Undo', () => {
     expect([text(id), f.calls]).toEqual([null, []]);
   });
 });
+
+describe('POST /jobs/:id/manual/undo', () => {
+  const typed = { company: 'Undo Co', title: 'Engineer', url: 'https://jobs.test/undo/1', notes: 'call Sam' };
+  const save = async (b: object = typed) => ((await call('POST', '/jobs/manual', b)).body as { created: { id: number } }).created.id;
+  const undo = (id: number, b: object = { notes: typed.notes }) => call('POST', `/jobs/${id}/manual/undo`, b);
+  const listed = async (id: number) => (await call('GET', '/jobs')).body.jobs.some((j: { id: number }) => j.id === id);
+
+  it('takes the job away, and the same link can be saved again', async () => {
+    const id = await save();
+    expect((await undo(id)).status).toBe(200);
+    expect(await listed(id)).toBe(false);
+    expect((await call('GET', `/jobs/${id}`)).status).toBe(404);
+    expect(await save()).not.toBe(id);
+  });
+
+  it.each([
+    ['its notes were edited', (id: number) => call('PATCH', `/jobs/${id}`, { notes: 'called' })],
+    ['it has a follow-up', (id: number) => call('PATCH', `/jobs/${id}`, { followUpOn: '2027-01-01' })],
+    ['it was moved', (id: number) => call('PATCH', `/jobs/${id}/status`, { status: 'applied' })],
+    ['it was archived', (id: number) => call('PATCH', `/jobs/${id}`, { archived: true })],
+    ['it was scored by the user', (id: number) => call('PUT', `/jobs/${id}/scores`, { skills: 7 })],
+  ])('is refused once %s, and the job stays', async (_why, act) => {
+    const id = await save();
+    expect((await act(id)).status).toBeLessThan(300);
+    const r = await undo(id);
+    expect([r.status, r.body.message]).toEqual([400, 'This job has changed since you saved it, so it stays.']);
+    expect((await call('GET', `/jobs/${id}`)).status).toBe(200);
+  });
+
+  it('is refused for a job that was not typed by hand', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://jobs.test/read/1'] })).body.created[0].id;
+    expect((await undo(id, {})).status).toBe(400);
+    expect((await call('GET', `/jobs/${id}`)).status).toBe(200);
+  });
+});

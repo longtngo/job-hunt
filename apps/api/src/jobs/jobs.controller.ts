@@ -101,6 +101,12 @@ export class JobsController {
     return this.jobs.createManual(r.data);
   }
 
+  /** Undo of a job just typed by hand: takes it away again, only while nothing else has happened to it. */
+  @Post(':id/manual/undo') @HttpCode(200) undoManual(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.undoManual(id, parse(z.strictObject({ notes: z.string().optional() }), body).notes);
+    return {};
+  }
+
   @Patch(':id') patch(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.jobs.patch(id, parse(PatchBody, body));
     return this.jobs.detail(id);

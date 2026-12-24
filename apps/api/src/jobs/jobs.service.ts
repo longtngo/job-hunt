@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { DB } from '../db/tokens';
@@ -1044,6 +1044,26 @@ export class JobsService implements OnModuleInit {
         jobId: id, kind: 'read', state: 'done', attempts: 0, outputJson: JSON.stringify(typed), model: null, createdAt: at, startedAt: at, finishedAt: at,
       }).run();
       return { created: { id } };
+    });
+  }
+
+  /** Takes a hand-typed job away again (its Undo), so the same link can be saved once more. Only inside UNDO_WINDOW and only while it is
+   * as `createManual` left it: anything done to it since is the person's, and it stays. `notes`: what was typed, so an edit is seen. */
+  undoManual(jobId: number, notes?: string): void {
+    this.db.transaction(() => {
+      const j = this.job(jobId);
+      const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).all();
+      const reads = this.db.select().from(runs).where(eq(runs.jobId, jobId)).all();
+      const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get());
+      const untouched = j.byHand && j.status === 'ingested' && !j.archivedAt && j.followUpOn === null && j.clientOverride === null && (j.notes ?? '') === (notes ?? '')
+        && events.length === 1 && reads.length === 1 && reads[0].kind === 'read' && reads[0].model === null && !added
+        && !this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).get()
+        && !this.db.select({ id: searchHits.id }).from(searchHits).where(or(eq(searchHits.jobId, jobId), eq(searchHits.addedAnywayJobId, jobId))).get();
+      if (!untouched) throw new BadRequestException('This job has changed since you saved it, so it stays.');
+      if (this.now() - j.createdAt.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      this.db.delete(runs).where(eq(runs.jobId, jobId)).run();
+      this.db.delete(statusEvents).where(eq(statusEvents.jobId, jobId)).run();
+      this.db.delete(jobs).where(eq(jobs.id, jobId)).run();
     });
   }
 
