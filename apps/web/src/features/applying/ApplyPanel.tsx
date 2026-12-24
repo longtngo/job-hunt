@@ -208,7 +208,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   useEffect(() => {
     if (shown.current === mode) return;
     shown.current = mode;
-    (mode === 'side' ? expand : back).current?.focus({ preventScroll: true });
+    (mode === 'side' ? expand : back).current?.focus();
   }, [mode]);
 
   // A move of the run takes away the button that asked for it (Stop, Take control): focus left on nothing goes to the mode switch.
