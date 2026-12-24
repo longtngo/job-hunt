@@ -3266,6 +3266,44 @@ describe('OK, move back and their Undos', () => {
       expect(answers(m.id)).toEqual([expect.objectContaining({ runId: m.run, same: false })]);
     });
 
+    describe('Undo of "Different job" on a waiting copy', () => {
+      const setup = () => {
+        const orig = mk('https://o.com/j/1');
+        const w = waiting('https://a.com/j/1', orig);
+        f.svc.notDuplicate(w.id);
+        f.cancelled.length = 0;
+        return { orig, id: w.id };
+      };
+      const state = (id: number) => { const j = status(id); return [j.status, j.duplicateOf, j.notDuplicates, events(id).length]; };
+
+      it('flags it again, takes the answer back and cuts what it queued; a second Undo is refused', () => {
+        const { orig, id } = setup();
+        f.svc.undoNotDuplicate(id, orig);
+        expect(state(id)).toEqual(['initialized', orig, null, 0]);
+        expect([answers(id), f.cancelled]).toEqual([[], [id]]);
+        bad(() => f.svc.undoNotDuplicate(id, orig), copy.rejected.undoRefused);
+      });
+      it('also once it has reached the Inbox on its own', () => {
+        const { orig, id } = setup();
+        f.svc.markIngested(id);
+        f.svc.undoNotDuplicate(id, orig);
+        expect(state(id)).toEqual(['initialized', orig, null, 0]);
+      });
+      it('is refused once the person moved the job, or for another job than the one dismissed', () => {
+        const { orig, id } = setup();
+        bad(() => f.svc.undoNotDuplicate(id, orig + 100), copy.rejected.undoRefused);
+        f.svc.markIngested(id);
+        f.svc.setStatus(id, 'snoozed', 'user');
+        bad(() => f.svc.undoNotDuplicate(id, orig), copy.rejected.undoRefused);
+        expect(status(id).status).toBe('snoozed');
+      });
+      it('is refused past ten minutes', () => {
+        const { orig, id } = setup();
+        f.clock.t += 10 * 60_000 + 1;
+        bad(() => f.svc.undoNotDuplicate(id, orig), 'Too late to undo that.');
+      });
+    });
+
     it('each moved copy is listed once with its original and confidence; a score dismissal is not, and the score list is unchanged', () => {
       const orig = mk('https://o.com/j/1');
       const [a, b] = [moved('https://a.com/j/1', orig, 88), moved('https://b.com/j/1', orig, 95)];

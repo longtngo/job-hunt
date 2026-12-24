@@ -160,6 +160,10 @@ export class JobsController {
     this.jobs.notDuplicate(id);
   }
 
+  @Post(':id/not-duplicate/undo') @HttpCode(202) undoNotDuplicate(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.undoNotDuplicate(id, parse(z.strictObject({ other: z.int().positive() }), body).other);
+  }
+
   @Post(':id/apply-again') @HttpCode(202) applyAgain(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.jobs.applyAgain(id, parse(ApplyAgainBody, body).on);
   }

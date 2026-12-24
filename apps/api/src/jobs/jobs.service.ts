@@ -1366,6 +1366,32 @@ export class JobsService implements OnModuleInit {
     });
   }
 
+  /** Undo of `notDuplicate` on a copy that was waiting: flags it against `other` again, takes the answer back and cuts what it queued. Only
+   * while that dismissal is the job's latest and the job has done no more than reach the Inbox on its own. */
+  undoNotDuplicate(jobId: number, other: number): void {
+    let arrived = false;
+    this.db.transaction(() => {
+      const j = this.job(jobId);
+      const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
+      arrived = j.status === 'ingested' && last?.fromStatus === 'initialized' && last.undoJson === null && !!prior;
+      const dismissed = dismissedOf(j);
+      if (j.archivedAt || j.duplicateOf !== null || j.applyAgainAt !== null || dismissed.at(-1) !== other || !(arrived || j.status === 'initialized')) {
+        throw new BadRequestException(copy.rejected.undoRefused);
+      }
+      const said = sinceRead(this.pipelineRuns(jobId), 'match');
+      const a = said && this.newestAnswer(jobId, said.id);
+      const answered = a?.same === false ? a.at : arrived ? last.at : null;
+      if (answered && this.now() - answered.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      if (a?.same === false) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+      if (arrived) this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
+      const kept = dismissed.slice(0, -1);
+      this.db.update(jobs).set({ duplicateOf: other, notDuplicates: kept.length ? kept : null, status: 'initialized', ...(arrived && { statusChangedAt: prior.at }) })
+        .where(eq(jobs.id, jobId)).run();
+      this.enqueuer.cancelJob(jobId);
+    });
+    if (arrived) this.leftInbox(jobId);
+  }
+
   /** A stopped copy's newest match since the read (the flag's own review judges only the flagged original; none at all for a row flagged
    * before reviews existed) left a candidate unchecked (the cap and the dismissed pair taken into account). Never for a hand-added job,
    * which is never judged. */
