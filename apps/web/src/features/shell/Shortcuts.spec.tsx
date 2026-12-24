@@ -150,3 +150,36 @@ it.each([['a press', 0, 1], ["the mouse's Back button", 3, 0]])('%s after the ch
   key('z', {}, document.body);
   expect(undone).toHaveBeenCalledTimes(calls);
 });
+
+it.each(['<input />', '<textarea></textarea>', '<div contenteditable="true"></div>'])('after typing in %s, gone with Enter, letters do nothing until a pause', (html) => {
+  vi.useFakeTimers();
+  mount();
+  decision();
+  const holder = add(html);
+  key('x', {}, holder.firstElementChild!);
+  holder.remove();
+  expect(fireEvent.keyDown(document.body, { key: 'z' })).toBe(false);
+  vi.advanceTimersByTime(1500);
+  expect(undone).not.toHaveBeenCalled();
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
+});
+
+it.each(['<input type="checkbox" />', '<select></select>'])('a letter on %s is no typing', (html) => {
+  mount();
+  decision();
+  key('x', {}, add(html).firstElementChild!);
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(1);
+});
+
+it('Tab after typing: the shortcuts are back', () => {
+  mount();
+  decision();
+  const box = add('<input />').firstElementChild!;
+  key('x', {}, box);
+  key('Tab', {}, box);
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(1);
+});
