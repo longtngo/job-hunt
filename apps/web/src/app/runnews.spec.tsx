@@ -120,3 +120,13 @@ it('after Stop the focus is in the run, not on nothing', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Expand/ })));
 });
+
+it('the chat opened from a run on a phone has a way back to the application', async () => {
+  const real = window.matchMedia;
+  window.matchMedia = ((q: string) => ({ ...real(q), media: q, matches: q.includes('839px') || q.includes('1023px'), addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+  try {
+    start('/?tab=applying&run=7');
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask chat' }));
+    expect(await screen.findByRole('button', { name: 'Back to the application' })).toBeTruthy();
+  } finally { window.matchMedia = real; }
+});

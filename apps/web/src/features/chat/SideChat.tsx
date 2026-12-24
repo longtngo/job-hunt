@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { ArrowUpIcon, ChevronLeftIcon, MoreHorizontal, SquareIcon, TriangleAlert, XIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
+import { CHAT_TEXT_MAX, EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
 import { notFound } from '@/api/client';
 import { useChat, useClearChat, useStopChat } from '@/api/chat';
 import { useApplyEnabled, useApplyRun, useJob, useJobs, useProfile } from '@/api/hooks';
@@ -19,27 +19,14 @@ import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
 import { noteOf } from './liveTrace';
-import { askChat, chatMark, putChat, recentChats, rowKey, seenChat, useChats, type Chats } from './live';
+import { askChat, chatMark, draftStore, putChat, recentChats, rowKey, seenChat, stopWhenHeard, useChats, type Chats } from './live';
+import { Rich } from './Rich';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
 
-/** Text that only grows while an answer arrives: what is new is added to the same node, so a selection in it stays. */
-function Grow({ text }: { text: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current!;
-    const node = el.firstChild as Text | null;
-    if (!node) el.textContent = text;
-    else if (text.startsWith(node.data)) { if (text.length > node.data.length) node.appendData(text.slice(node.data.length)); }
-    else if (node.data.startsWith(text)) node.deleteData(text.length, node.data.length - text.length);
-    else node.data = text;
-  }, [text]);
-  return <span ref={ref} />;
-}
-const Paragraphs = ({ text }: { text: string }) => text.split(/\n\s*\n/).map((p, i) => <p key={i} className="mb-2 whitespace-pre-wrap last:mb-0"><Grow text={p} /></p>);
 const Cursor = () => <span aria-hidden className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px] motion-reduce:animate-none" />;
 export const Bubble = ({ text, className }: { text: string; className?: string }) => (
-  <div className={cn('max-w-[85%] rounded-xl border bg-muted px-3 py-2 [overflow-wrap:anywhere]', className)}><Paragraphs text={text} /></div>
+  <div className={cn('max-w-[85%] rounded-xl border bg-muted px-3 py-2 [overflow-wrap:anywhere]', className)}>{text.split(/\n\s*\n/).map((p, i) => <p key={i} className="mb-2 whitespace-pre-wrap last:mb-0">{p}</p>)}</div>
 );
 const Mine = memo(({ m }: { m: ChatMessage }) => (
   <div className="group/msg grid justify-items-end gap-1">
@@ -72,7 +59,7 @@ const Reply = memo(function Reply({ m, retry, live }: { m: ChatMessage; retry: (
   return (
     <div className="group/msg grid grid-cols-[minmax(0,1fr)] gap-1.5">
       <WorkLog calls={trace.calls} live={live && (!m.text || running)} />
-      {(!live || m.text) && <Answer note={noteOf(trace)}><Paragraphs text={m.text} />{live?.reading && <Cursor />}</Answer>}
+      {(!live || m.text) && <Answer note={noteOf(trace)}><Rich text={m.text} />{live?.reading && <Cursor />}</Answer>}
       {m.outcome === 'stopped' && <div className="text-xs text-muted-foreground">Stopped.</div>}
       {live ? <Working startedAt={live.startedAt} label={running ? 'Looking things up' : m.text ? 'Writing the answer' : 'Thinking'} />
         : m.text.trim() && <MessageMeta at={m.at} text={m.text} side="assistant" />}
@@ -92,6 +79,8 @@ function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
   );
 }
 
+const MARK = { ready: ['Answer ready', 'answer ready'], failed: ['Answer failed', 'answer failed'], wait: ['Writing an answer', 'writing an answer'] } as const;
+
 const nameOf = (j: { company: string | null } | undefined, id: number) => j?.company ?? `job ${id}`;
 
 /** The chats opened last, then the rest that have one: the menu's way to them, the newest first. */
@@ -110,7 +99,7 @@ function Recent({ jobId, onOpen }: { jobId: number; onOpen: (jobId: number) => v
         return (
           <DropdownMenuItem key={id} className="grid justify-items-start gap-0 pointer-coarse:min-h-11" onSelect={() => onOpen(id)}>
             <span className="max-w-full truncate">{nameOf(j, id)}</span>
-            <span className="max-w-full truncate text-xs text-muted-foreground">{mark === 'ready' ? 'Answer ready' : mark === 'wait' ? 'Writing an answer' : j.title}</span>
+            <span className="max-w-full truncate text-xs text-muted-foreground">{mark ? MARK[mark][0] : j.title}</span>
           </DropdownMenuItem>
         );
       })}
@@ -129,6 +118,8 @@ interface SideChatProps {
   jobId: number;
   /** A page of its own, in the job's place: the way out is Back to the job, not a close button. */
   page?: boolean;
+  /** What the page's way back goes to. */
+  back?: 'Job' | 'Application';
   /** The message is shown above the box. */
   bar?: boolean;
   /** Set when the person opened the chat: the box takes focus once. */
@@ -141,13 +132,20 @@ interface SideChatProps {
 }
 
 /** The chat about one job, beside it (or, on a phone, a page). Give it the job's id as its key. */
-export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => undefined, onAddSource, onManageSources }: SideChatProps) {
+export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpenChat = () => undefined, onAddSource, onManageSources }: SideChatProps) {
   const qc = useQueryClient();
   const compact = useCompact();
   const drafts = useDrafts<string>();
   const key = `chat:${jobId}`;
-  const [text, setOwn] = useState(() => drafts.get(key) ?? '');
-  const setText = useCallback((v: string) => { if (v) drafts.set(key, v); else drafts.delete(key); setOwn(v); }, [drafts, key]);
+  const [text, setOwn] = useState(() => {
+    const kept = drafts.get(key) ?? draftStore.get(jobId) ?? '';
+    if (kept) drafts.set(key, kept);
+    return kept;
+  });
+  const setText = useCallback((v: string) => { if (v) drafts.set(key, v); else drafts.delete(key); draftStore.set(jobId, v); setOwn(v); }, [drafts, key, jobId]);
+  // A question that was not sent went back in front of newer words.
+  const [putBack, setPutBack] = useState(false);
+  const over = text.trim().length - CHAT_TEXT_MAX;
   const [clearing, setClearing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const msgs = useRef<HTMLDivElement>(null);
@@ -189,10 +187,12 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
     return () => clearTimeout(timer);
   }, [focus]);
   useEffect(() => { if (ready) seenChat(qc, jobId); }, [qc, jobId, ready]);
-  // A question that could not be sent comes back to an empty box.
+  // A question that could not be sent comes back to the box, in front of what was typed since.
   useEffect(() => {
     if (!unsent) return;
-    if (!drafts.get(key)) setText(unsent);
+    const typed = drafts.get(key);
+    setText(typed ? `${unsent}\n${typed}` : unsent);
+    setPutBack(!!typed);
     putChat(qc, jobId, () => ({ draft: '' }));
   }, [unsent, drafts, key, setText, qc, jobId]);
 
@@ -234,8 +234,9 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
   // A question with no reply and nothing coming: the API restarted mid-reply. The server retries a trailing question.
   const unanswered = canSend && last?.role === 'user';
   const submit = (t: string) => {
-    if (!canSend || !t.trim()) return;
+    if (!canSend || !t.trim() || t.trim().length > CHAT_TEXT_MAX) return;
     setText('');
+    setPutBack(false);
     send({ text: t });
   };
 
@@ -257,11 +258,10 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); onClose(); } }}
     >
       {gone ? <>
-        <div className="flex shrink-0 justify-end px-2 py-1.5"><Button variant="ghost" className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button></div>
         <Gone jobId={jobId} onClose={onClose} />
       </> : <>
         <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4">
-          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9')} aria-label="Back to the job" onClick={onClose}><ChevronLeftIcon />Job</Button>}
+          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9')} aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
           <Heading data-chat-title tabIndex={-1} className="min-w-0 flex-1 text-base font-semibold">
             <span className="block truncate" title={about}>Ask about {about}</span>
             <span className="block truncate text-sm font-normal text-muted-foreground [@media(height<360px)]:hidden" title={title}>{title}</span>
@@ -290,7 +290,7 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
           return (
             <div className="shrink-0 border-b bg-accent px-4 py-1">
               <button type="button" className="text-left text-[13px] underline underline-offset-2 pointer-coarse:min-h-11" onClick={() => onOpenChat(Number(id))}>
-                {nameOf(jobs?.find((j) => j.id === Number(id)), Number(id))}: {mark === 'ready' ? 'answer ready' : 'writing an answer'}
+                {nameOf(jobs?.find((j) => j.id === Number(id)), Number(id))}: {MARK[mark as keyof typeof MARK][1]}
               </button>
             </div>
           );
@@ -303,6 +303,7 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
           ) : !messages.length && !showLive && !busy ? (
             <div className="grid gap-1">
               <b>Ask anything about this job</b>
+              <div className="text-muted-foreground">The AI reads the post, the company research, the score{(chat.data?.sources ?? []).some((s) => s.key === 'reports' && !s.why) ? ', your resume and your reports' : ' and your resume'}, and can search the web.</div>
               <div className="text-muted-foreground">Or paste a question from the application form to get a draft answer.</div>
               <div className="mt-3 grid gap-2">
                 {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} variant="outline" className="h-auto min-h-9 justify-start py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11" disabled={!canSend} onClick={() => { input.current?.focus(); submit(s); }}>{s}</Button>)}
@@ -323,32 +324,40 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
         {essays.length > 0 && (
           <div className="flex shrink-0 flex-wrap gap-1.5 px-4 pt-2">
             {essays.map((q) => (
-              <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-1 text-left whitespace-normal pointer-coarse:min-h-11" onClick={() => { setText(`Draft an answer to: ${q.label}`); input.current?.focus(); }}>Ask about: {q.label}</Button>
+              <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-1 text-left whitespace-normal pointer-coarse:min-h-11" onClick={() => { const ask = `Draft an answer to: ${q.label}`; setText(text.trim() ? `${text.replace(/\n+$/, '')}\n${ask}` : ask); input.current?.focus(); }}>Ask about: {q.label}</Button>
             ))}
           </div>
         )}
+        {putBack && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-mid">The question that wasn&apos;t sent is back in the box, above what you typed.</p>}
+        {over > 0 && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-lo">{over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'} over the {CHAT_TEXT_MAX.toLocaleString('en-US')} limit.</p>}
         <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3">
           <Textarea
             ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
             className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:min-h-11 [@media(height<480px)]:text-base [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(text); } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
           />
           {answering
             // The second press of a double click on Send does not stop what it started.
-            ? <Button key="stop" variant="outline" className={icon} aria-label="Stop" title="Stop" onClick={(e) => { if (e.detail > 1) return; input.current?.focus(); stop.mutate(); }}><SquareIcon /></Button>
-            : <Button key="send" className={icon} aria-label="Send" title="Send" disabled={!canSend || !text.trim()} onClick={() => { input.current?.focus(); submit(text); }}><ArrowUpIcon /></Button>}
+            ? <Button key="stop" variant="outline" className={icon} aria-label="Stop" title="Stop" onClick={(e) => {
+              if (e.detail > 1) return;
+              input.current?.focus();
+              if (live?.reading && !live.text && !live.calls.length && !busy) void stopWhenHeard(qc, jobId, () => stop.mutate());
+              else stop.mutate();
+            }}><SquareIcon /></Button>
+            : <Button key="send" className={icon} aria-label="Send" title="Send" disabled={!canSend || !text.trim() || over > 0} onClick={() => { input.current?.focus(); submit(text); }}><ArrowUpIcon /></Button>}
         </div>
         <p role="status" data-said="" className="sr-only">{said}</p>
       </>}
       {gone && bar && <MessageBar />}
-      <Dialog open={clearing} onOpenChange={(o) => { if (!o && !clear.isPending) setClearing(false); }}>
+      <Dialog open={clearing} onOpenChange={(o) => { if (!o && !clear.isPending) { setClearing(false); clear.reset(); } }}>
         <DialogContent showCloseButton={false} onCloseAutoFocus={(e) => { e.preventDefault(); input.current?.focus(); }}>
           <DialogHeader>
             <DialogTitle>Clear this chat?</DialogTitle>
             <DialogDescription>{rows.length === 1 ? 'The one message' : `All ${rows.length} messages`} about {about} {rows.length === 1 ? 'is' : 'are'} deleted. This cannot be undone.</DialogDescription>
           </DialogHeader>
+          {clear.error && <p role="alert" className="text-sm text-lo">{clear.error.message}</p>}
           <DialogFooter>
-            <Button variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => setClearing(false)}>Keep it</Button>
+            <Button variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>
             <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => clear.mutateAsync().then(() => setClearing(false), () => undefined)}>Clear chat</Button>
           </DialogFooter>
         </DialogContent>

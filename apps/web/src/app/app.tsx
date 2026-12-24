@@ -10,7 +10,7 @@ import { Shortcuts } from '@/features/shell/Shortcuts';
 import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
 import type { JobsData } from '@jh/shared';
-import { useAiAuth, useApply, useApplyEnabled, useApplyRun, useRunShown, useBrowser, useFinishSetup, useFollowJobs, useHealth, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
+import { useAiAuth, useApply, useApplyEnabled, useApplyRun, useRunShown, useBrowser, useFinishSetup, useFollowJobs, useHealth, useJob, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
 import { AiPausedBanner, BrowserBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
 import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
@@ -25,6 +25,7 @@ import { afterGone, focusFallback, focusLost, focusRest, focusShown, undoOwnsFoc
 import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
 import { ChatOn, touchChat } from '@/features/chat/live';
 import { SideChat } from '@/features/chat/SideChat';
+import { resumeChats } from '@/features/chat/live';
 import { useRunToasts } from './useRunToasts';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
@@ -244,6 +245,8 @@ export function App() {
   const runJobId = run ? (runQ.data?.jobId ?? (apply ? [apply.now, ...apply.queue, ...apply.finished].find((r) => r?.id === run.id)?.jobId : undefined) ?? null) : null;
   const chatJob = !chatOn ? null : tab === 'applying' ? runJobId : shownId;
   const chatShown = chatJob !== null && !q && !unreadSide;
+  // A link to the chat of a deleted job: the chat says so, in the job's place too, and its Close leaves both.
+  const chatGone = notFound(useJob(chatShown ? chatJob : null).error);
   // The chat stands where the job or the run was: a phone's page, a narrow window.
   const chatCovers = chatShown && (compact || nar);
   const expanded = tab === 'applying' && run?.mode === 'expanded';
@@ -321,7 +324,9 @@ export function App() {
     }
     const opened = (now.chat === null && next.chat !== null) || (now.run === null && next.run !== null);
     const added = !!under?.add; // the Add jobs box's own entry is taken over
-    const write = over || added || formatPlace(fallback(now)) !== formatPlace(now) ? 'replaceState' : link || !replaces(now, next) ? 'pushState' : 'replaceState';
+    // Closed where it was, with nothing under it that shows the same: the entry is rewritten, so closing adds none and Back does not reopen it.
+    const closed = gone && formatPlace({ ...now, chat: null, run: null }) === formatPlace({ ...next, chat: null, run: null });
+    const write = over || added || closed || formatPlace(fallback(now)) !== formatPlace(now) ? 'replaceState' : link || !replaces(now, next) ? 'pushState' : 'replaceState';
     // A job or the unread page appearing sits on the place it was opened from; a followed link says where that was.
     const appears = link || (now.job === null && next.job !== null) || (now.list !== 'unread' && next.list === 'unread' && next.job === null);
     let state: Entry = write === 'replaceState' && !added ? under : appears ? { jh: { from: now.tab === 'inbox' ? 'Inbox' : PAGE_NAMES[now.tab], back: true, ...from.current } } : null;
@@ -523,6 +528,7 @@ export function App() {
   const latestShow = useRef(showChat);
   latestShow.current = showChat;
   const openChatAt = useCallback((id: number) => { opener.current = null; latestShow.current(id); }, []);
+  useEffect(() => resumeChats(qc, openChatAt), [qc, openChatAt]);
   // A job's chat button: pressed again for the job on screen, it closes.
   const openChat = (id: number) => {
     if (chatShown && chatJob === id && !compact) return closeChat();
@@ -637,7 +643,7 @@ export function App() {
               ) : null}
               <JobBar.Provider value={jobBar}>
               <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} onClose={closeJob} onOpen={stepTo} rows={rows} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
-                back={came ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || chatCovers || (!listPage && shownId === null)}
+                back={came ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || chatCovers || chatGone || (!listPage && shownId === null)}
                 empty={mode === 'pane' && rows.length > 0 && (
                   <div className="m-auto max-w-md px-6 text-center">
                     <h2 className="text-xl font-semibold">Pick a job</h2>
@@ -646,11 +652,11 @@ export function App() {
                 )}
                 onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning('#learning h2'); }} onRule={(target) => { setSelectedId(null); go('profile'); setSettingsTab('profile'); setToLearning(target); }} />
               </JobBar.Provider>
-              {chatShown && !compact && !nar && <div {...chatSplit.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
+              {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {chatShown && (
-                <div className={cn('flex min-h-0 flex-col', compact ? 'fixed inset-0 z-30' : !nar ? 'shrink-0 border-l' : listPage || tab === 'applying' ? 'min-w-0 flex-1' : 'shrink-0')}
-                  style={compact || (nar && (listPage || tab === 'applying')) ? undefined : { width: nar ? split.width : chatSplit.width }}>
-                  <SideChat key={chatJob} jobId={chatJob} page={compact || nar} bar={chatPage} focus={wantChat} onClose={closeChat} onOpenChat={openChatAt}
+                <div className={cn('flex min-h-0 flex-col', compact ? 'fixed inset-0 z-30' : !nar && !chatGone ? 'shrink-0 border-l' : chatGone || listPage || tab === 'applying' ? 'min-w-0 flex-1' : 'shrink-0')}
+                  style={compact || chatGone || (nar && (listPage || tab === 'applying')) ? undefined : { width: nar ? split.width : chatSplit.width }}>
+                  <SideChat key={chatJob} jobId={chatJob} page={compact || nar} back={tab === 'applying' ? 'Application' : 'Job'} bar={chatPage} focus={wantChat} onClose={chatGone ? closeJob : closeChat} onOpenChat={openChatAt}
                     onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />
                 </div>
               )}

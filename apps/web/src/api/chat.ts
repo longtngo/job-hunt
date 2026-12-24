@@ -50,4 +50,5 @@ export async function sendChat(qc: QueryClient, jobId: number, input: ChatInput,
 
 // Stop and clear write no activity event.
 export const useStopChat = (jobId: number) => useApi(() => api('POST', `jobs/${jobId}/chat/stop`), ['chat'], undefined, undefined, () => false);
-export const useClearChat = (jobId: number) => useApi(() => api('DELETE', `jobs/${jobId}/chat`), ['chat'], undefined, undefined, () => false);
+// Silent: the Clear box says why it was refused, and the words go with the box.
+export const useClearChat = (jobId: number) => useApi(() => api('DELETE', `jobs/${jobId}/chat`), ['chat'], { silent: true }, undefined, () => false);

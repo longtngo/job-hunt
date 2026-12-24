@@ -37,7 +37,8 @@ describe('ChatButton', () => {
   });
   it.each([
     ['an answer coming', { live: { from: '', q: 'q', text: '', calls: [], down: [], startedAt: 0, reading: true } }, 'Ask about Acme, writing an answer', 'Ask'],
-    ['an answer not yet seen', { ready: true }, 'Ask about Acme, answer ready', 'Answer ready'],
+    ['an answer not yet seen', { ready: 'done' as const }, 'Ask about Acme, answer ready', 'Answer ready'],
+    ['a failed answer not yet seen', { ready: 'failed' as const }, 'Ask about Acme, answer failed', 'Answer failed'],
   ])('says %s', async (_, state, name, title) => {
     const qc = testQueryClient();
     putChat(qc, 1, () => state);

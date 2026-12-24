@@ -68,7 +68,7 @@ const chatRegion = () => screen.getByRole('region', { name: 'Chat' });
 const box = () => within(chatRegion()).getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
 const ask = async (text: string) => {
   fireEvent.change(box(), { target: { value: text } });
-  await waitFor(() => expect((within(chatRegion()).getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect(within(chatRegion()).getByRole('button', { name: 'Send' }).getAttribute('aria-disabled')).toBeNull());
   fireEvent.keyDown(box(), { key: 'Enter' });
   await within(chatRegion()).findByRole('button', { name: 'Stop' });
 };
@@ -150,7 +150,8 @@ it('Stop keeps the part written; Clear while an answer is being written is refus
     fireEvent.click(await screen.findByRole('button', { name: 'Clear chat' }));
   };
   await clear();
-  await waitFor(() => expect(toasts().join()).toContain('A reply is still coming.'));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('A reply is still coming.'));
+  expect(toasts()).toEqual([]);
   fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
   await has('Half of it');
   fireEvent.click(await within(chatRegion()).findByRole('button', { name: 'Stop' }));
@@ -158,6 +159,7 @@ it('Stop keeps the part written; Clear while an answer is being written is refus
   await has('Half of it');
   await clear();
   await has('Ask anything about this job');
+  expect(screen.queryByText('A reply is still coming.')).toBeNull();
 });
 
 it('a question half typed stays with its job', async () => {
@@ -265,4 +267,173 @@ it('a deciding key does nothing with focus outside the job, a row or a card', as
   type('p');
   await new Promise((r) => setTimeout(r, 80));
   expect(writes).toEqual([]);
+});
+
+const pause = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+/** Holds the next question on its way: the server has it once the returned function runs. */
+const holdPost = (answer?: () => Response) => {
+  let go!: () => void;
+  const gate = new Promise<void>((r) => { go = r; });
+  server.use(http.post('*/api/jobs/:id/chat', async ({ params, request }) => {
+    await gate;
+    if (answer) return answer();
+    const c = chat(String(params.id));
+    c.rows.push(row(c, 'user', ((await request.json()) as { text: string }).text));
+    c.busy = true;
+    c.text = '';
+    return new HttpResponse(new ReadableStream<Uint8Array>({ start: (s) => { c.stream = s; } }), { headers: { 'content-type': 'text/plain' } });
+  }));
+  return () => act(async () => { go(); await new Promise((r) => setTimeout(r, 80)); });
+};
+const type_ = async (text: string) => {
+  fireEvent.change(box(), { target: { value: text } });
+  await waitFor(() => expect(within(chatRegion()).getByRole('button', { name: 'Send' }).getAttribute('aria-disabled')).toBeNull());
+  fireEvent.keyDown(box(), { key: 'Enter' });
+};
+
+it('a chat opened from another row and closed adds no entry, and Back does not open it again', async () => {
+  start();
+  await waitFor(() => expect(card(2)).toBeTruthy());
+  openJob(2);
+  await pause(30);
+  await openRowChat(3);
+  await pause(30);
+  const len = window.history.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  await pause(30);
+  expect(window.history.length).toBe(len);
+  expect(window.location.search).toBe('?job=3');
+  await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 80)); });
+  expect(window.location.search).not.toContain('chat=');
+  expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull();
+});
+
+it('a refused question goes back in front of what was typed since, on its own line, and says so', async () => {
+  const release = holdPost(() => HttpResponse.json({ message: 'A reply is still coming.' }, { status: 409 }));
+  start();
+  await openRowChat(1);
+  await type_('first question');
+  fireEvent.change(box(), { target: { value: 'second words' } });
+  await release();
+  expect(box().value).toBe('first question\nsecond words');
+  expect(within(chatRegion()).getByText(/back in the box, above what you typed/)).toBeTruthy();
+});
+
+it('no message while the chat is on screen', async () => {
+  start();
+  await openRowChat(1);
+  await ask('why');
+  act(() => box().blur()); // a message waits while the person types: nothing may hold this one back
+  await end(1);
+  await pause(50);
+  expect(toasts()).toEqual([]);
+  expect(rowChat(1).getAttribute('aria-label')).toBe('Ask about Co1, has a chat');
+});
+
+it.each([
+  ['stopped', [], 'Ask about Co1, has a chat'],
+  ['error', [expect.stringContaining('No answer about Co1. The question is kept.')], 'Ask about Co1, answer failed'],
+] as const)('an answer that ends %s while another job is open says %o and marks the row', async (outcome, said_, label) => {
+  start();
+  await openRowChat(1);
+  await ask('why');
+  openJob(2);
+  await heading(2);
+  await act(async () => { save(1, outcome); await new Promise((r) => setTimeout(r, 80)); });
+  await waitFor(() => expect(rowChat(1).getAttribute('aria-label')).toBe(label));
+  expect(toasts()).toEqual(said_);
+});
+
+it('the second press of a double click on Send does not stop the answer', async () => {
+  start();
+  await openRowChat(1);
+  await ask('why');
+  fireEvent.click(within(chatRegion()).getByRole('button', { name: 'Stop' }), { detail: 2 });
+  await pause(80);
+  expect(chat(1).busy).toBe(true);
+});
+
+it.each([['composing', { isComposing: true }], ['key code 229, as Safari sends it', { keyCode: 229 }]] as const)('Enter while %s does not send', async (_, how) => {
+  start();
+  await openRowChat(1);
+  fireEvent.change(box(), { target: { value: 'ni' } });
+  await waitFor(() => expect(within(chatRegion()).getByRole('button', { name: 'Send' }).getAttribute('aria-disabled')).toBeNull());
+  fireEvent.keyDown(box(), { key: 'Enter', ...how });
+  await pause(80);
+  expect(chat(1).rows).toEqual([]);
+  expect(box().value).toBe('ni');
+});
+
+it('Stop pressed before the server has the question stops it once it has', async () => {
+  const release = holdPost();
+  start();
+  await openRowChat(1);
+  await type_('why');
+  fireEvent.click(await within(chatRegion()).findByRole('button', { name: 'Stop' }));
+  await pause(100);
+  await release();
+  await waitFor(() => expect(chat(1).rows.at(-1)?.outcome).toBe('stopped'), { timeout: 2000 });
+});
+
+it('more than 8,000 characters: how many too many is said, nothing is sent, the text stays', async () => {
+  start();
+  await openRowChat(1);
+  fireEvent.change(box(), { target: { value: 'x'.repeat(8003) } });
+  expect(within(chatRegion()).getByText('3 characters over the 8,000 limit.')).toBeTruthy();
+  expect(within(chatRegion()).getByRole('button', { name: 'Send' }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(box(), { key: 'Enter' });
+  await pause(80);
+  expect(chat(1).rows).toEqual([]);
+  expect(box().value).toHaveLength(8003);
+});
+
+it('a half-typed question is there after a reload, and gone once sent', async () => {
+  const first = start();
+  await openRowChat(1);
+  fireEvent.change(box(), { target: { value: 'half a' } });
+  first.unmount();
+  window.history.replaceState(null, '', '/');
+  start();
+  await openRowChat(1);
+  expect(box().value).toBe('half a');
+  await ask('whole');
+  expect(sessionStorage.getItem('jh.chatDraft.1')).toBeNull();
+});
+
+it('bold and lists show as such, nothing else; an unfinished ** shows as typed until it ends', async () => {
+  start();
+  await openRowChat(1);
+  await ask('why');
+  await say(1, 'The **pay');
+  expect(messages().getByText('The **pay')).toBeTruthy();
+  await say(1, '** is good.\n\n- one\n- **two**\n\n3. three\n\n[a](http://x.test) <b>no</b>');
+  const at = () => chatRegion().querySelector('[data-answer]')!;
+  expect([...at().querySelectorAll('strong')].map((s) => s.textContent)).toEqual(['pay', 'two']);
+  expect([...at().querySelectorAll('ul li')].map((s) => s.textContent)).toEqual(['one', 'two']);
+  expect(at().querySelector('ol')!.getAttribute('start')).toBe('3');
+  expect(at().querySelectorAll('a, b, img')).toHaveLength(0);
+  expect(at().textContent).toContain('[a](http://x.test) <b>no</b>');
+  expect(at().textContent).not.toContain('**');
+});
+
+it('after a reload in mid-answer the row is marked, and the message comes when it ends', async () => {
+  const first = start();
+  await openRowChat(1);
+  await ask('why');
+  first.unmount();
+  window.history.replaceState(null, '', '/');
+  start();
+  await waitFor(() => expect(card(1)).toBeTruthy());
+  await waitFor(() => expect(rowChat(1).getAttribute('aria-label')).toBe('Ask about Co1, writing an answer'));
+  expect(toasts()).toEqual([]);
+  chat(1).rows.push(row(chat(1), 'assistant', 'done', 'done'));
+  chat(1).busy = false;
+  await waitFor(() => expect(toasts().join()).toContain('Answer ready about Co1'), { timeout: 4000 });
+  expect(rowChat(1).getAttribute('aria-label')).toBe('Ask about Co1, answer ready');
+});
+
+it('the empty chat says what the AI reads and that it can search the web', async () => {
+  start();
+  await openRowChat(1);
+  await waitFor(() => expect(messages().getByText(/The AI reads the post, the company research, the score.*can search the web/)).toBeTruthy());
 });

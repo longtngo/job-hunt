@@ -501,6 +501,9 @@ describe('SideChat', () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Ask about: Why do you want to work here?' }));
     expect(box().value).toBe('Draft an answer to: Why do you want to work here?');
+    typeIn('mine first');
+    fireEvent.click(screen.getByRole('button', { name: 'Ask about: Why do you want to work here?' }));
+    expect(box().value).toBe('mine first\nDraft an answer to: Why do you want to work here?');
     expect(screen.queryByRole('button', { name: /Salary/ })).toBeNull();
   });
 
@@ -628,7 +631,7 @@ describe('SideChat', () => {
       expect(await screen.findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
       expect(screen.getByText(`Job #${id}`)).toBeTruthy();
       expect(screen.getByRole('status').textContent).toBe('The chat in this link belonged to a job that was deleted.');
-      expect(screen.getAllByRole('button', { name: /^Close/ })).toHaveLength(2); // the head's and the notice's, as in the agreed layout
+      expect(screen.getAllByRole('button', { name: /^Close/ })).toHaveLength(1);
       expect(screen.queryByRole('button', { name: 'Chat options' })).toBeNull();
       return onClose;
     };
@@ -638,13 +641,11 @@ describe('SideChat', () => {
       server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ message: 'gone' }, { status: 404 })));
       await notice(101);
     });
-    it('each Close asks the panel to close this chat', async () => {
+    it('its Close asks the panel to close this chat', async () => {
       serve({ chatStatus: 404 });
       const onClose = await notice(101);
-      const [head, body] = screen.getAllByRole('button', { name: /^Close/ });
-      fireEvent.click(head);
-      fireEvent.click(body);
-      expect(onClose).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: /^Close/ }));
+      expect(onClose).toHaveBeenCalledTimes(1);
     });
     it.each([500, 503, 403])('a %i from the chat is not this notice: the chat stays, with its error and Retry', async (status) => {
       serve({ chatStatus: status });

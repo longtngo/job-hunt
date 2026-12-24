@@ -8,14 +8,14 @@ import { chatMark, useChats } from './live';
 export function ChatButton({ jobId, company, hasChat, onChat, className }: { jobId: number; company: string; hasChat: boolean; onChat: (jobId: number) => void; className?: string }) {
   const mark = useChats((all) => chatMark(all[jobId]));
   const Icon = mark === 'ready' ? MessageCircleCheckIcon : mark === 'wait' ? MessageCircleMoreIcon : MessageCircleIcon;
-  const state = mark === 'ready' ? ', answer ready' : mark === 'wait' ? ', writing an answer' : hasChat ? ', has a chat' : '';
+  const state = mark === 'failed' ? ', answer failed' : mark === 'ready' ? ', answer ready' : mark === 'wait' ? ', writing an answer' : hasChat ? ', has a chat' : '';
   return (
     <Button type="button" variant="ghost" data-key="c" data-chat-mark={mark ?? undefined} className={cn(className, 'relative', (hasChat || mark) && 'text-primary [&_svg]:fill-accent')}
-      aria-label={`Ask about ${company}${state}`} title={mark === 'ready' ? 'Answer ready' : 'Ask'}
+      aria-label={`Ask about ${company}${state}`} title={mark === 'failed' ? 'Answer failed' : mark === 'ready' ? 'Answer ready' : 'Ask'}
       onClick={(e) => { e.stopPropagation(); onChat(jobId); }}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>
       <Icon />
-      {mark === 'ready' && <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-2 rounded-full bg-primary" />}
+      {(mark === 'ready' || mark === 'failed') && <span aria-hidden="true" className={cn('absolute top-1.5 right-1.5 size-2 rounded-full', mark === 'failed' ? 'bg-mid' : 'bg-primary')} />}
     </Button>
   );
 }

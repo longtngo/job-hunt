@@ -155,9 +155,13 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     expect(await within(chat).findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
     expect(within(chat).getByText('Job #9')).toBeTruthy();
     expect(window.location.search).toBe('?job=9&chat=9');
-    fireEvent.click(within(chat).getAllByRole('button', { name: /^Close/ }).pop()!);
+    // One notice, one button.
+    expect(screen.getAllByRole('heading', { name: "This job isn't here any more" })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Back to Inbox' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Close/ }));
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull());
-    await waitFor(() => expect(window.location.search).toBe('?job=9'));
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(screen.queryByText("This job isn't here any more")).toBeNull();
   });
 
   it("opening a job's side chat pushes ?chat=<id>", async () => {
