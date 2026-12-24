@@ -552,6 +552,22 @@ describe('SideChat', () => {
     expect(view.container.querySelectorAll('[data-answer]')).toHaveLength(1);
   });
 
+  it.each([['has', true, ''], ['lacks', false, 'Mine?']])('a send that fails without a refusal, and the server %s the question: the box holds %s', async (_, stored, left) => {
+    const { st } = serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
+    server.use(http.post('*/api/jobs/:id/chat', () => {
+      if (stored as boolean) st.rows.push(msg(3, 'user', 'Mine?'));
+      return HttpResponse.error();
+    }));
+    mount();
+    await screen.findByText('Old answer');
+    typeIn('Mine?');
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    if (stored) expect(await screen.findByText('No answer came back.')).toBeTruthy();
+    await waitFor(() => expect(box().value).toBe(left));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(box().value).toBe(left);
+  });
+
   it('Chat options: a printable key does nothing, a space picks nothing', async () => {
     serve({ rows: [msg(1, 'user', 'Why?')] });
     mount();

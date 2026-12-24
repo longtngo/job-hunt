@@ -476,6 +476,40 @@ test('at 900, after Back out of the chat, P decides the job as A does', async ({
   await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('done');
 });
 
+// The reply has not begun when the browser loses the request: only the chat's rows say whether the server has the question.
+for (const has of [true, false]) {
+  test(`a send lost before the first word, the server ${has ? 'has' : 'lacks'} the question: ${has ? 'the box stays empty' : 'the question is back in the box'}`, async ({ page, request }) => {
+    const company = `Teak ${has ? 'Stored' : 'Never'}`;
+    const id = await seed(request, company);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/?job=${id}&chat=${id}`);
+    await expect(box(page)).toBeVisible(WAIT);
+    const rows = async () => ((await (await request.get(`/api/jobs/${id}/chat`)).json()) as { messages: { role: string }[] }).messages;
+    await page.route(`**/api/jobs/${id}/chat`, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      if (has) {
+        void request.post(`/api/jobs/${id}/chat`, { headers: H, data: route.request().postDataJSON() }).catch(() => undefined);
+        await expect.poll(async () => (await rows()).length, WAIT).toBeGreaterThan(0);
+      }
+      return route.abort('connectionfailed');
+    });
+    await ask(page, 'FAKE-SLOW once');
+    await expect(page.locator('[data-message-bar]')).toContainText("Couldn't send that.", WAIT);
+    if (has) {
+      await expect(stop(page)).toBeVisible(WAIT);
+      await expect(box(page)).toHaveValue('');
+      await stop(page).click();
+      await expect(send(page)).toBeVisible(WAIT);
+      await page.waitForTimeout(2500);
+      await expect(box(page)).toHaveValue('');
+      expect((await rows()).filter((m) => m.role === 'user')).toHaveLength(1);
+    } else {
+      await expect(box(page)).toHaveValue('FAKE-SLOW once', WAIT);
+      expect(await rows()).toHaveLength(0);
+    }
+  });
+}
+
 // The focus leaves the chat in the middle of a sentence: the rest of it must decide nothing.
 test('a sentence that goes on after the chat has lost the focus decides nothing', async ({ page, request }) => {
   const id = await seed(request, 'Hornbeam');

@@ -134,7 +134,8 @@ export async function askChat(qc: QueryClient, jobId: number, input: ChatInput, 
     // A refusal (400/404/409) saved nothing: drop the live reply even when another window's keeps the chat busy.
     // A 5xx (a proxy timing out before the first token) may come while the server still answers: the busy rule decides.
     refused = e instanceof ApiError && e.status < 500;
-    if (q !== null) putBack(qc, jobId, q);
+    // Else the server may have the question: only its rows say, so `follow` puts it back if they lack it.
+    if (refused && q !== null) putBack(qc, jobId, q);
     toast.error(e instanceof ApiError ? e.message : "Couldn't send that.");
   }
   if (refused) { setAsked(jobId); return putChat(qc, jobId, () => ({ live: null })); }
@@ -143,8 +144,7 @@ export async function askChat(qc: QueryClient, jobId: number, input: ChatInput, 
   if (last?.role === 'assistant' && rowKey(last) !== from) return finish(qc, jobId, from, null, about, open);
   // Else the read is over, not the reply perhaps (a lost connection leaves the server answering, and the rows cached from before): only a fresh read says.
   putChat(qc, jobId, (s) => ({ live: s.live ? { ...s.live, reading: false } : null }));
-  // A question put back above is not put back again.
-  return follow(qc, jobId, from, null, about, open);
+  return follow(qc, jobId, from, q, about, open);
 }
 
 /** A question half typed, kept by job through a reload. */
