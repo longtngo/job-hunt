@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { SearchesData, SearchView } from '@jh/shared';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { plural } from '@/lib/format';
 
 const watched = new WeakSet<QueryClient>();
@@ -21,8 +21,9 @@ export function watchRuns(qc: QueryClient) {
       const b = before.get(s.id);
       if (!b || !ended(b, s) || !s.last) continue;
       const id = `search-run-${s.id}-${s.last.at}`;
-      if (s.last.state === 'failed') toast.error(`The search "${s.name}" failed.`, { id });
-      else toast(`The search "${s.name}" finished. ${s.last.added ? plural(s.last.added, 'new job') : 'Nothing new'}.`, { id });
+      // Background news: it waits while a menu, a dialog or a text box is in use.
+      if (s.last.state === 'failed') toast.error(`The search "${s.name}" failed.`, { id, waits: true });
+      else toast(`The search "${s.name}" finished. ${s.last.added ? plural(s.last.added, 'new job') : 'Nothing new'}.`, { id, waits: true });
     }
     before = now;
   });

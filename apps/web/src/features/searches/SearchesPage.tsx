@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { copy, type SearchesData, type SearchRunView, type SearchView } from '@jh/shared';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeftIcon, PencilIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
 import { useRunSearch, useSearchRuns, useSearches } from '@/api/hooks';
 import { useDrafts } from '@/lib/drafts';
@@ -150,7 +150,7 @@ export function SearchesPage({ onOpen }: { onOpen: (id: number) => void }) {
     shut(at.search, id === null ? '[data-land="new"]' : '[data-land="edit"]');
     if (!kept) return;
     const search = id ?? sel?.id ?? null;
-    toast('Dropped your changes', { action: { label: 'Undo', onClick: () => {
+    toast('Dropped your changes', { undo: { said: 'Brought back your changes', failed: "Couldn't bring back your changes.", run: async () => {
       // Never over text typed since.
       if (!drafts.has(draftKey(id))) drafts.set(draftKey(id), kept);
       // Pressed on another page: the text waits there, and no history entry is made for a page not shown.

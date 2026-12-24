@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { SEARCH_EVERY, type SearchView } from '@jh/shared';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
