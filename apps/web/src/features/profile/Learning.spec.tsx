@@ -7,7 +7,7 @@ import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Learning } from './Learning';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const L = copy.learning;
 const PREFS: LearningData['prefs'] = [
