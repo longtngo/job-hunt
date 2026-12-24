@@ -66,7 +66,7 @@ test('Side chat with a ticked Reports server: work log, notes on failure, contex
   await expect(page.getByText('MCP server', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add a source…' }).click();
   await expect(settingsPage(page, 'Chat and AI tools')).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Add a tool: which kind?' })).toBeVisible();
 
   // Settings, App, Always show: the copy button under a message shows without hover. (Opacity, not visibility: Playwright counts opacity 0 as visible.)
   await openSettings(page);

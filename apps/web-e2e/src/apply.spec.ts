@@ -92,9 +92,13 @@ const settings = async (page: Page, request: APIRequestContext, choices: [label:
   await openSettings(page);
   await settingsPage(page, 'Application answers').click();
   for (const [label, key, value] of choices) {
-    // A click, not check(): the radio is controlled, so its checked state follows the save a render later.
-    await page.getByRole('radio', { name: label }).click();
-    await expect(page.getByRole('radio', { name: label })).toBeChecked();
+    // Stop so you can check is a drop-down; Stop on every page is a switch, on for 'page'. Each saves at once.
+    if (key === 'applyStop') await page.getByLabel(label).selectOption(value);
+    else {
+      const every = page.getByRole('switch', { name: label });
+      await expect(every).toBeVisible();
+      if ((await every.getAttribute('aria-checked')) !== String(value === 'page')) await every.click();
+    }
     await expect.poll(async () => ((await (await request.get('/api/profile')).json()) as Record<string, unknown>)[key], WAIT).toBe(value);
   }
 };
@@ -163,7 +167,7 @@ test('review once before Submit: a question remembered, take control and hand ba
   await page.setViewportSize({ width: 1280, height: 800 });
   const id = await addJob(request, '/b/post');
   await page.goto('/');
-  await settings(page, request, [['Check once, before Submit', 'applyReviewAt', 'end']]);
+  await settings(page, request, [['Stop on every page', 'applyReviewAt', 'end']]);
 
   await startFromInbox(page, id);
   const panel = panelOf(page);
@@ -201,7 +205,7 @@ test('review each page under Always stop: the remembered answer fills page 1, bo
   await page.setViewportSize({ width: 1280, height: 800 });
   const id = await addJob(request, '/c/post');
   await page.goto('/');
-  await settings(page, request, [['Check each page', 'applyReviewAt', 'page'], ['Always stop and let me check', 'applyStop', 'always']]);
+  await settings(page, request, [['Stop on every page', 'applyReviewAt', 'page'], ['Stop so you can check', 'applyStop', 'always']]);
 
   await startFromInbox(page, id);
   const panel = panelOf(page);

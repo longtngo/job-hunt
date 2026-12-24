@@ -71,7 +71,7 @@ test('a fresh server has Apply for me off: it is hidden and the API refuses to s
   // Application answers keeps the saved answers, without anything of Apply for me.
   await settingsPage(page, 'Application answers').click();
   await expect(page.getByRole('heading', { name: 'Saved answers' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Before Submit' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Apply for me' })).toHaveCount(0);
 });
 
 test('turning it on in Labs shows the Applying tab, Select on the Inbox and Apply for me on a job', async ({ page }) => {
@@ -81,7 +81,7 @@ test('turning it on in Labs shows the Applying tab, Select on the Inbox and Appl
   await expect(sw(page)).toBeChecked(WAIT);
   await expect(page.getByText('On', { exact: true })).toBeVisible();
   await settingsPage(page, 'Application answers').click();
-  await expect(page.getByRole('heading', { name: 'Before Submit' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Apply for me' })).toBeVisible();
   await expect(page.getByRole('tab', { name: /^Applying/ })).toBeVisible();
   await page.getByRole('tab', { name: /^Inbox/ }).click();
   await expect(page.getByRole('button', { name: 'Select' })).toBeVisible(WAIT);
