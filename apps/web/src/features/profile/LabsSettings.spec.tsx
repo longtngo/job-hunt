@@ -344,7 +344,7 @@ describe('LabsSettings', () => {
     renderWithClient(<LabsSettings />);
     fireEvent.click(await sw());
     await waitFor(() => expect(sv.posts).toEqual([{ enabled: false }]));
-    await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-disabled')).toBeNull());
     expect(spoken()).toEqual([]);
   });
 
@@ -430,7 +430,7 @@ describe('LabsSettings', () => {
     expect(await screen.findByRole('dialog')).toBeTruthy();
   });
 
-  it('while saving the switch is disabled and shows the choice being saved', async () => {
+  it('while saving the switch ignores presses, keeps focus and shows the choice being saved', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     server.use(
@@ -439,12 +439,15 @@ describe('LabsSettings', () => {
     );
     renderWithClient(<LabsSettings />);
     fireEvent.click(await sw());
-    await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(true));
+    const control = screen.getByRole('switch') as HTMLButtonElement;
+    await waitFor(() => expect(control.getAttribute('aria-disabled')).toBe('true'));
+    expect(control.disabled).toBe(false); // it keeps focus
+    fireEvent.click(control); // ignored: the choice shown stays
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('On')).toBeTruthy();
     expect(spoken()).toEqual(['Saving']);
     release();
-    await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-disabled')).toBeNull());
     expect(spoken()).toEqual([]);
     expect(screen.getAllByRole('status')).toHaveLength(2); // Saving and the notice stay mounted, so a screen reader hears the change
   });

@@ -949,7 +949,7 @@ describe('unsaved text in Settings', () => {
   });
 
   it('Stay on "See what the scorer learned" keeps the job beside it open', async () => {
-    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(2, { company: 'Co2', learning: { kind: 'below', rated: 3 } }))));
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(2, { company: 'Co2', learning: { kind: 'below', rated: 3, deletedGone: null } }))));
     at('/?tab=settings&section=profile&job=2');
     renderApp();
     fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Oslo' } });
@@ -999,6 +999,23 @@ describe('unsaved text in Settings', () => {
     expect(await screen.findByText('disk full')).toBeTruthy();
     await waitFor(() => expect(dialogAsk()).toBeNull());
     expect(places().value).toBe('Oslo');
+  });
+
+  it.each([[200, 'goes on by itself'], [500, 'stays with the error']])('leaving while the save is out says Saving and then (%s) %s', async (status) => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    server.use(http.patch('*/api/profile', async () => { await held; return status === 200 ? HttpResponse.json(PROFILE) : HttpResponse.json({ message: 'disk full' }, { status }); }));
+    await typed();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
+    await asks();
+    const buttons = () => within(dialogAsk()!).getAllByRole('button').map((b) => `${b.textContent}${b.matches(':disabled, [aria-disabled="true"]') ? ' (off)' : ''}`);
+    expect(buttons()).toEqual(expect.arrayContaining(['Stay here', 'Discard (off)', 'Saving... (off)']));
+    expect(within(dialogAsk()!).queryByText(/not saved/)).toBeNull();
+    release();
+    await waitFor(() => expect(dialogAsk()).toBeNull());
+    if (status === 200) await selected('Board');
+    else { expect(await screen.findByText('disk full')).toBeTruthy(); expect(places().value).toBe('Oslo'); }
   });
 
   it('closing the tab asks while there is unsaved text, and not after Discard', async () => {

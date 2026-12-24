@@ -146,7 +146,7 @@ describe('a rule that was switched off', () => {
     sent.length = 0;
     server.use(
       http.get('*/api/learning', () => HttpResponse.json(learned(rule))),
-      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1), job(2), job(3, { archived: true })], rejected: [rejected(1), rejected(2), rejected(3)], noProfile: false })),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1), job(2), job(3, { archived: true }), job(4), job(5)], rejected: [rejected(1), rejected(2), rejected(3), { ...rejected(4), rule: { ...rejected(4).rule, id: 8 } }, { ...rejected(5), rule: undefined }], noProfile: false })),
       http.post('*/api/jobs/:id/move-back', async ({ params, request }) => { sent.push(`back ${params.id} ${((await request.json()) as { eventId: number }).eventId}`); return HttpResponse.json({}); }),
       http.post('*/api/jobs/:id/move-back/undo', ({ params }) => { sent.push(`undo ${params.id}`); return HttpResponse.json({}); }),
     );
@@ -155,12 +155,19 @@ describe('a rule that was switched off', () => {
   it('says how many jobs it filtered are still there and brings them back, with one Undo', async () => {
     renderWithClient(<SettingsPage tab="learned" />);
     expect(await screen.findByText(/It filtered 2 jobs still in Filtered/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Bring them back' }));
+    const bring = screen.getByRole('button', { name: 'Bring them back' });
+    bring.focus();
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1), job(2)], rejected: [], noProfile: false }))); // once brought back, none is left
+    fireEvent.click(bring);
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 2 jobs back to your Inbox', expect.anything()));
-    expect(sent.sort()).toEqual(['back 1 101', 'back 2 102']);
+    expect(sent.sort()).toEqual(['back 1 101', 'back 2 102']); // only this rule's
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Bring/ })).toBeNull());
+    expect(document.activeElement?.id).toBe('rule-7');
+    (document.activeElement as HTMLElement).blur(); // the message's Undo takes the focus with it
     const undo = (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }).action.onClick;
     act(() => undo());
     await waitFor(() => expect(sent.filter((s) => s.startsWith('undo')).sort()).toEqual(['undo 1', 'undo 2']));
+    await waitFor(() => expect(document.activeElement?.id).toBe('rule-7'));
   });
 
   it('a job that could not be brought back is said, and Undo takes back only the others', async () => {

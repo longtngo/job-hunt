@@ -11,7 +11,7 @@ import { api, ApiError, inputRefused } from '@/api/client';
 import { UNDO_MS, useAddPref, useApi, useJobs, useLearn, useLearning, useLostSave, usePatchPref, usePutProfile } from '@/api/hooks';
 import { useDraft, useSave } from '@/lib/drafts';
 import { plural } from '@/lib/format';
-import { focusLost } from '@/lib/return-focus';
+import { focusLost, focusAfterUndo } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 import { useUnsaved } from './leave';
 import { BOX, CONTROL, SaveBar, SettingRow, toTitle, Toggle, undoable } from './SettingRow';
@@ -104,7 +104,7 @@ function PrefRow({ p }: { p: Pref }) {
   const del = () => { if (patch.isPending) return; setFailed(null); const s = track(`pref-${p.id}`, L.deleteLost(p.text)); patch.mutateAsync({ id: p.id, state: 'deleted' }).catch(() => { setFailed('delete'); s.failed(); }); };
   const deleting = patch.isPending && patch.variables && 'state' in patch.variables && patch.variables.state === 'deleted';
   const cancel = () => { opening.current++; setDraft(null); setFailed(null); };
-  useUnsaved(draft !== null && draft.trim() !== p.text, { name: 'What it learned', save: () => save(draft ?? p.text), discard: cancel });
+  useUnsaved(draft !== null && draft.trim() !== p.text, { name: 'What it learned', busy: patch.isPending, save: () => save(draft ?? p.text), discard: cancel });
   if (draft !== null)
     return (
       <li>
@@ -148,7 +148,7 @@ function AddPref() {
     const s = track(`learning-add-${text}`, L.addLost(text), mine);
     return add.mutateAsync(text).then(() => { if (mine()) close(); return true; }, () => { s.failed(); return false; });
   };
-  useUnsaved(!!draft?.trim(), { name: 'What it learned', save: () => submit(draft ?? ''), discard: close });
+  useUnsaved(!!draft?.trim(), { name: 'What it learned', busy: add.isPending, save: () => submit(draft ?? ''), discard: close });
   if (draft === null) return <Button ref={btn} variant="outline" className={CONTROL} onClick={() => setDraft('')}>{L.addPref}</Button>;
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
@@ -192,7 +192,7 @@ function RuleMin({ value }: { value: number }) {
     flow.save(() => put.mutateAsync({ learnRuleMin: n }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
-  useUnsaved(dirty, { name: 'What it learned', save, discard });
+  useUnsaved(dirty, { name: 'What it learned', busy: flow.busy, save, discard });
   return (
     <form onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
       <SettingRow id="rule-min" label={L.ruleMinLabel} hint={L.ruleMinHelp} error={invalid ? L.ruleMinInvalid : put.isError ? L.ruleMinLost : undefined} width="w-28">
@@ -212,16 +212,19 @@ function BringBack({ r }: { r: LearnedRule }) {
     return items.filter((_, i) => done[i].status === 'fulfilled').map((e) => e.jobId);
   });
   const undo = useApi((ids: number[]) => Promise.all(ids.map((id) => api('POST', `jobs/${id}/move-back/undo`))), [], { silent: true });
-  const bring = () => {
+  const bring = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (move.isPending) return;
+    const button = e.currentTarget;
     move.mutateAsync(mine).then((moved) => {
-      // The button goes with the jobs: focus stays on the rule.
-      if (focusLost(null)) document.getElementById(`rule-${r.id}`)?.focus();
+      // The button goes with the jobs (now, or with the next draw): focus stays on the rule.
+      if (document.activeElement === button || focusLost(null)) document.getElementById(`rule-${r.id}`)?.focus();
       if (moved.length < mine.length) toast.error(`Couldn't bring back ${plural(mine.length - moved.length, 'job')}. Try again.`);
       if (!moved.length) return;
       const id = `bring-${r.id}`;
       toast(`Moved ${plural(moved.length, 'job')} back to your Inbox`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
-        undo.mutateAsync(moved).then(() => toast(`Moved ${plural(moved.length, 'job')} back to Filtered`, { id }), () => toast.error("Couldn't undo that move.", { id }));
+        const done = undo.mutateAsync(moved);
+        focusAfterUndo(`#rule-${r.id}`, done);
+        done.then(() => toast(`Moved ${plural(moved.length, 'job')} back to Filtered`, { id }), () => toast.error("Couldn't undo that move.", { id }));
       } } });
     }, () => undefined);
   };
@@ -390,10 +393,10 @@ function Learned({ d }: { d: LearningData }) {
       <AddPref />
       <div ref={runningLine} data-run-line tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
       {run?.state === 'running' ? null
-        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
+        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" className="max-[839px]:min-h-11" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
         // Learning is on demand (design section 2): Learn now whenever no run runs; the ready line only before the first run.
         // One key for Try again and Learn now: a run done before the page looks again turns one into the other in place, keeping focus.
-        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
+        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" className="max-[839px]:min-h-11" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
       {learn.isError && <div className="mt-2"><Alert>{learn.error instanceof ApiError && learn.error.status === 409 ? reason(learn.error) : L.learnError}</Alert></div>}
     </>
   );

@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { toTitle } from './SettingRow';
 
 // Text typed in Settings and not saved. Every way out asks here first: the App wraps each of its own in `leave`, the form that holds the
 // text registers with `useUnsaved`, and closing the tab gets the browser's own question.
-type Unsaved = { name: string; save: () => Promise<boolean>; discard: () => void };
+type Unsaved = { name: string; busy?: boolean; save: () => Promise<boolean>; discard: () => void };
 const forms = new Set<{ current: Unsaved }>();
 let ask: (() => void) | null = null;
 const heard = new Set<() => void>();
-const set = (next: (() => void) | null) => { ask = next; heard.forEach((f) => f()); };
+let version = 0;
+const changed = () => { version++; heard.forEach((f) => f()); };
+const set = (next: (() => void) | null) => { ask = next; changed(); };
 const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
 
 export const unsaved = () => forms.size > 0;
@@ -23,16 +26,30 @@ export function useUnsaved(dirty: boolean, form: Unsaved) {
     if (!dirty) return;
     forms.add(ref);
     window.addEventListener('beforeunload', warn);
+    changed();
     return () => {
       forms.delete(ref);
       if (!forms.size) window.removeEventListener('beforeunload', warn);
+      changed();
     };
   }, [dirty]);
+  useEffect(() => changed(), [form.busy]);
 }
 
 export function LeaveDialog() {
-  const go = useSyncExternalStore((f) => { heard.add(f); return () => { heard.delete(f); }; }, () => ask);
-  const [saving, setSaving] = useState(false);
+  useSyncExternalStore((f) => { heard.add(f); return () => { heard.delete(f); }; }, () => version);
+  const go = ask;
+  const [pressed, setSaving] = useState(false);
+  const out = [...forms].some((f) => f.current.busy); // a save already sent
+  const saving = pressed || out;
+  const wasOut = useRef(false);
+  useEffect(() => {
+    const landed = wasOut.current && !out;
+    wasOut.current = out;
+    if (!ask || pressed) return;
+    if (!forms.size) away(); // it landed: nothing is unsaved, so go on
+    else if (landed) set(null); // refused: stay, where the form says why
+  });
   const name = [...forms][0]?.current.name;
   useEffect(() => () => { ask = null; }, []); // the App gone: nothing waits
   const away = () => {
@@ -49,14 +66,15 @@ export function LeaveDialog() {
     void Promise.all([...forms].map((f) => f.current.save())).then((ok) => { setSaving(false); if (ok.every(Boolean)) away(); else set(null); });
   };
   return (
-    <Dialog open={!!go} onOpenChange={(o) => { if (!o && !saving) set(null); }}>
-      <DialogContent>
+    <Dialog open={!!go} onOpenChange={(o) => { if (!o && !pressed) set(null); }}>
+      {/* What asked may be gone (a menu's item): then the page's title, not nothing. */}
+      <DialogContent onCloseAutoFocus={() => { setTimeout(toTitle); }}>
         <DialogHeader>
           <DialogTitle>Save your changes?</DialogTitle>
-          <DialogDescription>{name} changes are not saved.</DialogDescription>
+          <DialogDescription>{out ? `Saving ${name} changes...` : `${name} changes are not saved.`}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={saving} onClick={() => set(null)}>Stay here</Button>
+          <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={pressed} onClick={() => set(null)}>Stay here</Button>
           <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={saving} onClick={() => { [...forms].forEach((f) => f.current.discard()); away(); }}>Discard</Button>
           <Button className="h-9 max-[839px]:h-11" disabled={saving} onClick={save}>{saving ? 'Saving...' : 'Save'}</Button>
         </DialogFooter>

@@ -55,6 +55,8 @@ function serve(d: LearningData, writes: Record<string, (body: unknown, id?: stri
 }
 /** The list of preferences, under its own heading. */
 const LIKES = 'What it thinks you like';
+/** The rows under a "where you differ" heading. */
+const rows = (heading: string) => [...(screen.getByText(heading).nextElementSibling as HTMLElement).children].map((r) => r.textContent);
 const saveTyped = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 const show = async (d: LearningData, writes?: Parameters<typeof serve>[1]) => {
   serve(d, writes);
@@ -108,9 +110,8 @@ describe('Learning', () => {
     expect(screen.getByText('8 of 10')).toBeTruthy();
     expect(screen.getByText("On 8 of your last 10 rated jobs, the AI's scores for what you rated were within 1 point of yours on average (19 of all 25).")).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Agreement by week, from 45% to 80%' })).toBeTruthy();
-    expect(screen.getByText('You rate pay 1.5 lower than the AI')).toBeTruthy();
-    expect(screen.getByText('You rate level 0.8 higher than the AI')).toBeTruthy();
-    expect(screen.getByText('About the same')).toBeTruthy();
+    expect(rows(L.differHigher)).toEqual(['Level0.8 points']);
+    expect(rows(L.differLower)).toEqual(['Pay1.5 points']); // skills, 0.2 apart, is about the same and is not listed
     const weights = screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[1].textContent);
     expect(weights).toEqual(['1', '1', '0.5', '0.5', '0.25']);
     const soFar = screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[2].textContent);
@@ -318,18 +319,10 @@ describe('Learning', () => {
     expect(screen.queryByText(L.justLearned)).toBeNull();
   });
 
-  it('where you differ lists the biggest gap first, as v2', async () => {
-    await show(learning({ differ: [{ criterion: 'skills', delta: 0.2 }, { criterion: 'pay', delta: -1.5 }, { criterion: 'level', delta: 0.8 }, { criterion: 'culture', delta: -0.3 }] }));
-    const list = screen.getByText(L.differTitle).nextElementSibling as HTMLElement;
-    expect(within(list).getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual(['Pay', 'Level', 'Culture', 'Skills']);
-  });
-
-  it('where you differ fits "Bonus & equity" on one line: its label column is 98px', async () => {
-    await show(learning({ differ: [{ criterion: 'bonus_equity', delta: 1.2 }] }));
-    const li = within(screen.getByText(L.differTitle).nextElementSibling as HTMLElement).getByRole('listitem');
-    expect(li.firstElementChild?.textContent).toBe('Bonus & equity');
-    expect(li.className).toContain('grid-cols-[98px_80px_');
-    expect(li.className).toContain('sm:grid-cols-[98px_120px_');
+  it('where you differ lists the biggest gap first, under its heading, and leaves out what is about the same', async () => {
+    await show(learning({ differ: [{ criterion: 'skills', delta: 0.2 }, { criterion: 'pay', delta: -1.5 }, { criterion: 'level', delta: 0.8 }, { criterion: 'bonus_equity', delta: 1.2 }] }));
+    expect(rows(L.differHigher)).toEqual(['Bonus & equity1.2 points', 'Level0.8 points']);
+    expect(rows(L.differLower)).toEqual(['Pay1.5 points']);
   });
 
   it('the edit and add fields are required and stop at 200 characters', async () => {

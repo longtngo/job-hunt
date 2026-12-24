@@ -174,6 +174,65 @@ describe('ProfilePage', () => {
     expect(chips()).toEqual(['Defense×']);
   });
 
+  it('Enter in a preference field saves; with nothing typed it sends nothing', async () => {
+    serve();
+    const sent: unknown[] = [];
+    server.use(http.patch('*/api/profile', async ({ request }) => { sent.push(await request.json()); return HttpResponse.json(base); }));
+    renderWithClient(<ProfilePage />);
+    const places = await screen.findByLabelText('Places');
+    fireEvent.keyDown(places, { key: 'Enter' });
+    fireEvent.change(places, { target: { value: 'Berlin' } });
+    fireEvent.keyDown(places, { key: 'Enter' });
+    await waitFor(() => expect(sent).toEqual([{ preferences: { locations: ['Berlin'] } }]));
+  });
+
+  it('the choice being saved shows while it is out, and after a refused first of two, Undo goes back to what was saved', async () => {
+    const st = { preferences: base.preferences as Record<string, unknown> };
+    const sent: unknown[] = [];
+    let refuse!: () => void;
+    const held = new Promise<void>((r) => (refuse = r));
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, preferences: st.preferences })),
+      http.patch('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { preferences: Record<string, unknown> };
+        sent.push(b.preferences.workMode);
+        if (sent.length === 1) { await held; return HttpResponse.json({ message: 'no' }, { status: 500 }); }
+        st.preferences = { ...st.preferences, ...b.preferences };
+        return HttpResponse.json({ ...base, preferences: st.preferences });
+      }),
+    );
+    renderWithClient(<ProfilePage />);
+    const mode = (await screen.findByLabelText('Work mode')) as HTMLSelectElement;
+    fireEvent.change(mode, { target: { value: 'any' } });
+    await waitFor(() => expect(sent).toEqual(['any']));
+    expect(mode.value).toBe('any');
+    fireEvent.change(mode, { target: { value: 'remote-or-hybrid' } });
+    refuse();
+    const undo = await offered('Work mode');
+    act(() => undo());
+    await waitFor(() => expect(sent).toEqual(['any', 'remote-or-hybrid', 'remote-only']));
+  });
+
+  it.each([['Work mode', 'any'], ['Home city', HOME_CITY_NAMES[0]]])('a refused %s is described by its control', async (label, value) => {
+    serve();
+    server.use(http.patch('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+    renderWithClient(<ProfilePage />);
+    const control = await screen.findByLabelText(label);
+    fireEvent.change(control, { target: { value } });
+    await screen.findByText("Couldn't save. Your choice was undone.");
+    const ids = (control.getAttribute('aria-describedby') ?? '').split(' ');
+    expect(ids.map((id) => document.getElementById(id)?.textContent)).toContain("Couldn't save. Your choice was undone.");
+  });
+
+  it('Upload resume is the filled button only while there is no Save bar', async () => {
+    serve({ resumeFile: null });
+    renderWithClient(<ProfilePage />);
+    const upload = await screen.findByRole('button', { name: 'Upload resume' });
+    expect(upload.getAttribute('data-variant')).toBe('default');
+    fireEvent.change(screen.getByLabelText('Places'), { target: { value: 'Berlin' } });
+    expect(upload.getAttribute('data-variant')).toBe('outline');
+  });
+
   it('Work mode acts at once with the saved preferences, not the typed ones; Undo leaves the typed text alone', async () => {
     const st = { preferences: base.preferences as Record<string, unknown> };
     const puts: unknown[] = [];
@@ -294,14 +353,14 @@ describe('Scoring: the filter line', () => {
   const below = [job(1, { score: 3 }), job(2, { score: 4.9, status: 'initialized' }), job(3, { score: 4.96 }), job(4, { score: 2, status: 'applied' }), job(5, { score: 1, archived: true }), job(6, { score: null, unscored: true })];
   const failing = () => HttpResponse.json({ message: 'disk full' }, { status: 500 });
 
-  it('off by default: number disabled, "Off. Nothing is dismissed."', async () => {
+  it('off by default: number disabled, "Off. Nothing is filtered out."', async () => {
     serve();
     await open();
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(line().disabled).toBe(true);
     expect(line().value).toBe('5');
-    expect(screen.getByText('Off. Nothing is dismissed.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+    expect(screen.getByText('Off. Nothing is filtered out.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
   });
 
   it('a switch acts at once with Undo, which sends the old value back', async () => {
@@ -431,10 +490,10 @@ describe('Scoring: the filter line', () => {
     await open();
     // 3 (Inbox) and 4.9 (Inbox, initialized) count; 4.96 shows as 5.0, applied/archived/unscored do not.
     expect(await screen.findByText('2 jobs in your Inbox already score below 5.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Filter 2 now' })).toBeTruthy();
     expect(screen.getByText('Applies to jobs scored from now on, and to re-scores.')).toBeTruthy();
     fireEvent.change(line(), { target: { value: '8' } }); // typed, not saved: no sweep at a line not saved
-    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
     expect(screen.getByText('Save first to filter jobs already in your Inbox.')).toBeTruthy();
   });
 
@@ -446,25 +505,63 @@ describe('Scoring: the filter line', () => {
     expect(await screen.findByText('1 job in your Inbox already score below 5.')).toBeTruthy();
   });
 
-  it('Dismiss N now POSTs { below } and shows the moved count', async () => {
-    serve({ autoDismiss: { enabled: true, below: 6, quiet: false } });
-    let left = below;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: left, noProfile: false })));
-    const posts: unknown[] = [];
+  const sweepWorld = (quiet: boolean, moved = 3) => {
+    serve({ autoDismiss: { enabled: true, below: 6, quiet } });
+    const entry = (jobId: number) => ({ jobId, eventId: 100 + jobId, score: 3, below: 6, refresh: false, at: '2026-12-01T00:00:00Z' });
+    let left = below, rejected = [entry(9)]; // filtered before the press: the Undo leaves it
+    const sent: string[] = [];
     let release!: () => void;
-    server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => {
-      posts.push(await request.json());
-      await new Promise<void>((r) => (release = r));
-      left = below.slice(3); // what is left scores 5 or more, or is not in the Inbox
-      return HttpResponse.json({ moved: 3 });
-    }));
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: left, rejected, noProfile: false })),
+      http.post('*/api/jobs/auto-dismiss', async ({ request }) => {
+        sent.push(`sweep ${((await request.json()) as { below: number }).below}`);
+        await new Promise<void>((r) => (release = r));
+        left = below.slice(3); // what is left scores 5 or more, or is not in the Inbox
+        if (!quiet) rejected = [entry(9), ...[1, 2, 3].slice(0, moved).map(entry)];
+        return HttpResponse.json({ moved });
+      }),
+      http.post('*/api/jobs/:id/move-back', async ({ params, request }) => { sent.push(`back ${params.id} ${((await request.json()) as { eventId: number }).eventId}`); return HttpResponse.json({}); }),
+    );
+    return { sent, release: () => release() };
+  };
+  const said = (text: string) => vi.mocked(toast).mock.calls.find((c) => c[0] === text)?.[1] as unknown as { action?: { label: string; onClick: () => void } } | undefined;
+  const sweepNow = async () => {
     await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 3 now' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Dismissing…' }).getAttribute('aria-disabled')).toBe('true'));
-    release();
-    expect(await screen.findByText('Moved 3 jobs to Finished as Abandoned.')).toBeTruthy();
-    expect(posts).toEqual([{ below: 6 }]);
-    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+    const button = await screen.findByRole('button', { name: 'Filter 3 now' });
+    button.focus();
+    fireEvent.click(button);
+    return button;
+  };
+
+  it('Filter N now: says the jobs are in Filtered, keeps focus on the page, and its Undo brings back exactly those', async () => {
+    const w = sweepWorld(false);
+    await sweepNow();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' }).getAttribute('aria-disabled')).toBe('true'));
+    w.release();
+    await waitFor(() => expect(said('Moved 3 jobs to Filtered')?.action?.label).toBe('Undo'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Filter out jobs for me' })));
+    expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
+    act(() => said('Moved 3 jobs to Filtered')!.action!.onClick());
+    await waitFor(() => expect(said('Moved 3 jobs back to your Inbox')).toBeTruthy());
+    expect(w.sent[0]).toBe('sweep 6');
+    expect(w.sent.slice(1).sort()).toEqual(['back 1 101', 'back 2 102', 'back 3 103']);
+  });
+
+  it('with "Do not ask me to confirm" the jobs are in Finished, counted as the server moved them, with no Undo', async () => {
+    const w = sweepWorld(true, 2);
+    await sweepNow();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' })).toBeTruthy());
+    w.release();
+    await waitFor(() => expect(said('Moved 2 jobs to Finished as Abandoned')).toBeTruthy());
+    expect(said('Moved 2 jobs to Finished as Abandoned')!.action).toBeUndefined();
+  });
+
+  it('Enter in the filter line saves', async () => {
+    const st = stateful({ enabled: true, below: 5, quiet: false });
+    await open();
+    fireEvent.change(line(), { target: { value: '7' } });
+    fireEvent.keyDown(line(), { key: 'Enter' });
+    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { below: 7 } }]));
   });
 
   it('sweep error shows the message and Try again resends the same line', async () => {
@@ -473,9 +570,9 @@ describe('Scoring: the filter line', () => {
     const posts: unknown[] = [];
     server.use(http.post('*/api/jobs/auto-dismiss', async ({ request }) => { posts.push(await request.json()); return failing(); }));
     await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText("Couldn't dismiss them: disk full. Nothing was moved.")).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toBe("Couldn't dismiss them: disk full. Nothing was moved."); // announced to screen readers
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter 2 now' }));
+    expect(await screen.findByText("Couldn't filter them out: disk full. Nothing was moved.")).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't filter them out: disk full. Nothing was moved."); // announced to screen readers
     expect(toast.error).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(posts).toEqual([{ below: 5 }, { below: 5 }]));
@@ -495,12 +592,12 @@ describe('Scoring: the filter line', () => {
   it.each([[409, 'the line changed'], [500, 'disk full']])('a %s after the saved line moved: Try again sweeps nothing and shows the fresh count', async (status, message) => {
     const f = lineMovesTo8(status, message);
     await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText(`Couldn't dismiss them: ${message}. Nothing was moved.`)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter 2 now' }));
+    expect(await screen.findByText(`Couldn't filter them out: ${message}. Nothing was moved.`)).toBeTruthy();
     await waitFor(() => expect(f.gets()).toBe(2)); // the profile is refetched after the failure
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Dismiss 3 now' })).toBeTruthy();
-    expect(screen.queryByText(/Couldn't dismiss them/)).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Filter 3 now' })).toBeTruthy();
+    expect(screen.queryByText(/Couldn't filter them out/)).toBeNull();
     await settle(20);
     expect(f.posts).toEqual([{ below: 5 }]); // Try again sent nothing
   });
@@ -511,9 +608,9 @@ describe('Scoring: the filter line', () => {
     let n = 0;
     server.use(http.get('*/api/profile', async () => { if (++n > 1) await gate; return HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5, quiet: false } }); }));
     await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter 2 now' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Dismiss 2 now' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Filter 2 now' })).toBeTruthy();
     await settle(20);
     expect(f.posts).toEqual([{ below: 5 }]);
   });
@@ -523,12 +620,12 @@ describe('Scoring: the filter line', () => {
     serveJobs(below);
     server.use(http.post('*/api/jobs/auto-dismiss', () => HttpResponse.json({ message: 'the line changed' }, { status: 409 })));
     await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 2 now' }));
-    expect(await screen.findByText(/Couldn't dismiss them/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter 2 now' }));
+    expect(await screen.findByText(/Couldn't filter them out/)).toBeTruthy();
     fireEvent.change(line(), { target: { value: '4' } });
-    expect(screen.queryByText(/Couldn't dismiss them/)).toBeNull();
+    expect(screen.queryByText(/Couldn't filter them out/)).toBeNull();
     save();
-    expect(await screen.findByRole('button', { name: 'Dismiss 1 now' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Filter 1 now' })).toBeTruthy();
   });
 
   it('no jobs below: no callout, "No Inbox job scores below 5 right now."', async () => {
@@ -536,7 +633,7 @@ describe('Scoring: the filter line', () => {
     serveJobs([job(1, { score: 5 }), job(2, { score: 2, status: 'applied' })]);
     await open();
     expect(await screen.findByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
   });
 });
 
@@ -889,11 +986,11 @@ describe('a save that fails after leaving Profile', () => {
     let release!: () => void;
     server.use(http.post('*/api/jobs/auto-dismiss', async () => { await new Promise<void>((r) => (release = r)); return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }));
     const first = renderWithClient(<ScoringPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss 1 now' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter 1 now' }));
     await waitFor(() => expect(release).toBeTruthy());
     first.unmount();
     release();
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't dismiss the jobs below your line. Nothing was moved.", { id: 'auto-dismiss-sweep' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't filter the jobs below your line. Nothing was moved.", { id: 'auto-dismiss-sweep' }));
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 

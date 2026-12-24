@@ -1,21 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
+import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { ApiError } from '@/api/client';
-import { useAutoDismissNow, useJobs, useLostSave, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
+import { api, ApiError } from '@/api/client';
+import { useAutoDismissNow, UNDO_MS, useApi, useJobs, useLostSave, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { useUnsaved } from './leave';
 import { usePatchProfile } from './usePatchProfile';
-import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable } from './SettingRow';
+import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves } from './SettingRow';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -33,7 +34,7 @@ function useChoice<T>(id: string, label: string, write: (v: T) => Promise<T>) {
   return { change, error: failed ? "Couldn't save. Your choice was undone." : undefined };
 }
 
-function Resume({ p }: { p: ProfileData }) {
+function Resume({ p, bar }: { p: ProfileData; bar: boolean }) {
   const up = useUploadResume();
   const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
@@ -41,7 +42,7 @@ function Resume({ p }: { p: ProfileData }) {
     <Section title="Resume" hint="PDF or Word (.docx). Every job is compared with it.">
       <div className="flex flex-wrap items-center gap-3 border-b py-2.5 text-sm">
         <span className="min-w-0 flex-1 basis-40 wrap-anywhere">{p.resumeFile ?? 'No resume yet'}{p.resumeFile && p.resumeImportedAt != null && <span className="block text-muted-foreground">added {shortDate(new Date(p.resumeImportedAt).toISOString())}</span>}</span>
-        <Button variant={p.resumeFile ? 'outline' : 'default'} className={CONTROL} disabled={up.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : p.resumeFile ? 'Replace' : 'Upload resume'}</Button>
+        <Button variant={p.resumeFile || bar ? 'outline' : 'default'} className={CONTROL} disabled={up.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : p.resumeFile ? 'Replace' : 'Upload resume'}</Button>
         <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutateAsync(f).catch(track('resume-upload', "Couldn't upload your resume. Nothing was changed.").failed); e.target.value = ''; }} />
         {up.isError && <span role="alert" className="basis-full text-destructive">{errText(up.error)}</span>}
       </div>
@@ -70,7 +71,7 @@ function HomeCity({ saved }: { saved: string | null }) {
   const failed = put.isError && draft === undefined;
   return (
     <SettingRow id="home-city" label="Home city" hint="Picks the band when a salary is split by location." error={failed ? "Couldn't save. Your choice was undone." : undefined}>
-      <select id="home-city" value={shown} aria-describedby="home-city-h" className={SELECT} onChange={(e) => change(e.target.value)}>
+      <select id="home-city" value={shown} aria-describedby={failed ? 'home-city-h home-city-m' : 'home-city-h'} className={SELECT} onChange={(e) => change(e.target.value)}>
         <option value="">Not set</option>
         {HOME_CITY_NAMES.map((n) => <option key={n} value={n}>{n}</option>)}
       </select>
@@ -84,7 +85,7 @@ function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
   const shown = put.isPending ? put.variables.preferences!.workMode! : saved;
   return (
     <SettingRow id="work-mode" label="Work mode" error={choice.error}>
-      <select id="work-mode" value={shown} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'])}>
+      <select id="work-mode" value={shown} aria-describedby={choice.error ? 'work-mode-m' : undefined} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'])}>
         {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </select>
     </SettingRow>
@@ -93,7 +94,7 @@ function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
 
 const PREF_FIELDS = [['minSalary', 'Lowest base salary'], ['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
 
-function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeCity: string | null }) {
+function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>; homeCity: string | null; onBar: (shown: boolean) => void }) {
   const put = usePatchProfile();
   const track = useLostSave();
   const drafts = useDrafts<object>();
@@ -105,6 +106,8 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
   });
   const flow = useSave(key, () => { clear(); toTitle(); });
   const addBox = useRef<HTMLInputElement>(null);
+  const bar = dirty || flow.busy;
+  useLayoutEffect(() => onBar(bar), [bar, onBar]);
   // Trim, ignore empties, dedupe case-insensitively.
   const withChip = (cur: string[], raw: string) => {
     const v = raw.trim();
@@ -124,10 +127,10 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
     flow.save(() => put.mutateAsync({ preferences }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
-  useUnsaved(dirty, { name: 'Resume and preferences', save, discard });
+  useUnsaved(dirty, { name: 'Resume and preferences', busy: flow.busy, save, discard });
   const text = (k: keyof typeof f) => (e: { target: { value: string } }) => set(k, e.target.value);
   return (
-    <form onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={enterSaves(dirty, save)} noValidate>
       <Section title="What you want">
         {PREF_FIELDS.slice(0, 1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
         <WorkMode saved={saved.workMode} />
@@ -154,7 +157,7 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
           <Button type="button" variant="outline" className={CONTROL} disabled={flow.busy} onClick={add}>Add</Button>
         </div>
       </Section>
-      {(dirty || flow.busy) && <SaveBar name="Resume and preferences" busy={flow.busy} error={put.isError && errText(put.error)} onSave={() => void save()} onDiscard={discard} />}
+      {bar && <SaveBar name="Resume and preferences" busy={flow.busy} error={put.isError && errText(put.error)} onSave={() => void save()} onDiscard={discard} />}
     </form>
   );
 }
@@ -240,7 +243,7 @@ function Scoring({ p }: { p: ProfileData }) {
     flow.save(() => put.mutateAsync(body), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
-  useUnsaved(dirty, { name: 'Scoring', save, discard });
+  useUnsaved(dirty, { name: 'Scoring', busy: flow.busy, save, discard });
 
   const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { enabled } }).then((was) => was.autoDismiss.enabled));
   const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { quiet } }).then((was) => was.autoDismiss.quiet));
@@ -251,18 +254,36 @@ function Scoring({ p }: { p: ProfileData }) {
   const held = choicePut.isPending || busy;
   const flip = (c: typeof line, was: boolean) => { sweep.reset(); c.change(!was); };
 
-  const n = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)).length; // the SAVED line, never the field; the server skips any job with an open run
+  const under = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)); // the SAVED line, never the field; the server skips any job with an open run
+  const n = under.length;
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
-  const dismiss = () => {
-    const s = track('auto-dismiss-sweep', "Couldn't dismiss the jobs below your line. Nothing was moved.");
-    sweep.mutateAsync(saved.below).catch(() => { void qc.invalidateQueries({ queryKey: ['profile'] }); s.failed(); });
+  const back = useApi((es: RejectedEntry[]) => Promise.all(es.map((e) => api('POST', `jobs/${e.jobId}/move-back`, { eventId: e.eventId }))), [], { silent: true });
+  // The sweep's message. A move to Filtered can be taken back, job by job; one to Finished ("Do not ask me to confirm") cannot: those
+  // are not in the rejected list, so there is nothing to build an Undo from.
+  const filtered = (ids: Set<number>, moved: number, quiet: boolean) => {
+    const id = 'auto-dismiss';
+    const es = (qc.getQueryData<JobsData>(['jobs'])?.rejected ?? []).filter((e) => ids.has(e.jobId));
+    toast(`Moved ${plural(moved, 'job')} to ${quiet ? 'Finished as Abandoned' : 'Filtered'}`, { id, duration: UNDO_MS, ...(moved > 0 && es.length === moved && { action: { label: 'Undo', onClick: () => {
+      const done = back.mutateAsync(es);
+      focusAfterUndo('#auto-dismiss h2', done);
+      done.then(() => toast(`Moved ${plural(moved, 'job')} back to your Inbox`, { id }), () => toast.error("Couldn't undo that move.", { id }));
+    } } }) });
+  };
+  const dismiss = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const button = e.currentTarget, ids = new Set(under.map((j) => j.id)), quiet = saved.quiet;
+    const s = track('auto-dismiss-sweep', "Couldn't filter the jobs below your line. Nothing was moved.");
+    sweep.mutateAsync(saved.below).then(({ moved }) => {
+      // The button goes with the jobs: focus stays on the section.
+      if (document.activeElement === button || focusLost(null)) document.querySelector<HTMLElement>('#auto-dismiss h2')?.focus();
+      filtered(ids, moved, quiet);
+    }, () => { void qc.invalidateQueries({ queryKey: ['profile'] }); s.failed(); });
   };
   // Resend only a plain failure at the line still saved; a 409 or a moved line clears the error so the fresh count shows first.
-  const retry = () => (sweep.variables === saved.below && !(sweep.error instanceof ApiError && sweep.error.status === 409) ? dismiss() : sweep.reset());
+  const retry = (e: React.MouseEvent<HTMLButtonElement>) => (sweep.variables === saved.below && !(sweep.error instanceof ApiError && sweep.error.status === 409) ? dismiss(e) : sweep.reset());
   const callout = 'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm';
   const num = (k: 'below' | 'min') => (e: React.ChangeEvent<HTMLInputElement>) => { sweep.reset(); set(k, e.target.value); };
   return (
-    <form onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={enterSaves(dirty, save)} noValidate>
       <Section title="What counts most" hint="Saved scores change as soon as you save.">
         {BREAKDOWN_KEYS.map((k) => (
           <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
@@ -280,7 +301,7 @@ function Scoring({ p }: { p: ProfileData }) {
         <SettingRow id="ad-below" label="Lowest score to keep, out of 10" error={badLine ? 'Enter a whole number from 1 to 10.' : undefined} width="w-28">
           <Input id="ad-below" type="number" min={1} max={10} readOnly={flow.busy} disabled={!shown.enabled} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={badLine || undefined} aria-describedby={badLine ? 'ad-below-m' : undefined} value={f.below} onChange={num('below')} />
         </SettingRow>
-        <SettingRow id="ad-quiet" label="Do not ask me to confirm" hint="Jobs dismissed for a low score go straight to Finished instead of waiting under Filtered." error={quiet.error} width="w-auto">
+        <SettingRow id="ad-quiet" label="Do not ask me to confirm" hint="Jobs filtered out for a low score go straight to Finished instead of waiting under Filtered." error={quiet.error} width="w-auto">
           <Toggle id="ad-quiet" on={shown.quiet} label="Do not ask me to confirm" describedBy={quiet.error ? 'ad-quiet-h ad-quiet-m' : 'ad-quiet-h'} disabled={!shown.enabled || held} onFlip={() => flip(quiet, shown.quiet)} />
         </SettingRow>
         <SettingRow id="dup-on" label="Filter out copies of jobs I have" hint={shownDup.enabled ? copy.copies.settingsNote : copy.copies.settingsOff} error={copies.error} width="w-auto">
@@ -290,22 +311,21 @@ function Scoring({ p }: { p: ProfileData }) {
           <Input id="dup-min" type="number" min={50} max={100} readOnly={flow.busy} disabled={!shownDup.enabled} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={badMin || undefined} aria-describedby={badMin ? 'dup-min-h dup-min-m' : 'dup-min-h'} value={f.min} onChange={num('min')} />
         </SettingRow>
         <p className="mt-2.5 text-sm text-muted-foreground">
-          {!saved.enabled ? 'Off. Nothing is dismissed.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
+          {!saved.enabled ? 'Off. Nothing is filtered out.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
         </p>
         {sweep.isError && !dirty ? (
           <div className={callout}>
-            <span role="alert" className="text-destructive">Couldn't dismiss them: {errText(sweep.error)}. Nothing was moved.</span>
+            <span role="alert" className="text-destructive">Couldn't filter them out: {errText(sweep.error)}. Nothing was moved.</span>
             <Button type="button" variant="outline" className={CONTROL} onClick={retry}>Try again</Button>
           </div>
         ) : n > 0 ? (
           dirty ? <p className="mt-2 text-sm text-muted-foreground">Save first to filter jobs already in your Inbox.</p> : (
             <div className={callout}>
               <span>{plural(n, 'job')} in your Inbox already score below {saved.below}.</span>
-              <Button type="button" variant="outline" className={CONTROL} disabled={held || sweep.isPending} onClick={dismiss}>{sweep.isPending ? 'Dismissing…' : `Dismiss ${n} now`}</Button>
+              <Button type="button" variant="outline" className={CONTROL} disabled={held || sweep.isPending} onClick={dismiss}>{sweep.isPending ? 'Filtering…' : `Filter ${n} now`}</Button>
             </div>
           )
         ) : null}
-        <div role="status">{sweep.isSuccess && !(n > 0) && <div className={callout}>Moved {plural(sweep.data.moved, 'job')} to Finished as Abandoned.</div>}</div>
         <Answers answers={p.dupAnswers ?? []} />
       </Section>
       {(dirty || flow.busy) && <SaveBar name="Scoring" busy={flow.busy} error={put.isError && errText(put.error)} onSave={() => void save()} onDiscard={discard} />}
@@ -338,11 +358,12 @@ function StaleScores({ p }: { p: ProfileData }) {
 }
 
 export function ProfilePage() {
+  const [bar, setBar] = useState(false); // the preferences' Save bar is up: Save is then the page's filled button
   return useProfilePage((p) => (
     <>
       <StaleScores p={p} />
-      <Resume p={p} />
-      <PrefsForm initial={p.preferences} homeCity={p.homeCity} />
+      <Resume p={p} bar={bar} />
+      <PrefsForm initial={p.preferences} homeCity={p.homeCity} onBar={setBar} />
     </>
   ));
 }

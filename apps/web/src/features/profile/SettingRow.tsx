@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 /** Heights and text size of a settings control: taller, and 16 px text, in the phone layout. */
 export const CONTROL = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 export const BOX = 'text-sm max-[839px]:text-base md:text-sm max-[839px]:md:text-base';
-export const SELECT = cn('w-full min-w-0 rounded-lg border border-input bg-card px-2 aria-disabled:opacity-50', CONTROL, BOX);
+export const SELECT = cn('max-w-full min-w-0 rounded-lg border border-input bg-card px-2 aria-disabled:opacity-50', CONTROL, BOX);
 
 /** `data-mark`: what a link into Settings marks for a moment. Its heading is an h2: links look for `#<id> h2` and focus it. */
 export const Section = ({ id, title, hint, children }: { id?: string; title?: string; hint?: string; children: React.ReactNode }) => (
@@ -56,8 +56,18 @@ export function undoable(label: string, control: string, undo: () => Promise<unk
   } } });
 }
 
+/** Enter in a one-line field saves what was typed, as in a form with one field (a browser submits no other without a submit button). */
+export const enterSaves = (dirty: boolean, save: () => unknown) => (e: React.KeyboardEvent) => {
+  if (e.key !== 'Enter' || e.defaultPrevented || e.nativeEvent.isComposing || !(e.target instanceof HTMLInputElement)) return;
+  e.preventDefault();
+  if (dirty) void save();
+};
+
 /** Where focus goes when the Save bar leaves with it. Call once the bar is gone (`flushSync` what takes it away). */
-export const toTitle = () => { if (focusLost(null)) document.querySelector<HTMLElement>('[data-focus-home]')?.focus(); };
+export const toTitle = () => {
+  // A page with a heading of its own has no marked title beside the list: its row in the list then.
+  if (focusLost(null)) (document.querySelector<HTMLElement>('[data-focus-home]') ?? document.querySelector<HTMLElement>('[data-page][aria-current="page"]'))?.focus();
+};
 
 /** The one Save for a page's typed fields. */
 export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string; busy: boolean; error?: React.ReactNode; onSave: () => void; onDiscard: () => void }) {

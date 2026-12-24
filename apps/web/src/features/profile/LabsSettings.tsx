@@ -70,8 +70,8 @@ export function LabsSettings() {
           <label className="flex items-center gap-2 text-sm">
             {set.isPending && <span aria-hidden="true" className="inline-block size-[13px] animate-spin rounded-full border-2 border-current border-t-transparent" />}
             {shown ? 'On' : 'Off'}
-            <Switch.Root aria-labelledby="labs-apply" checked={shown} disabled={set.isPending} onCheckedChange={toggle}
-              id="labs-switch" className="inline-flex h-6 w-11 items-center rounded-full border border-muted-foreground bg-card p-px transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary disabled:opacity-50 max-sm:h-8 max-sm:w-14">
+            <Switch.Root aria-labelledby="labs-apply" checked={shown} aria-disabled={set.isPending || undefined} onCheckedChange={(v) => { if (!set.isPending) toggle(v); }}
+              id="labs-switch" className="relative inline-flex h-6 w-11 items-center rounded-full border border-muted-foreground bg-card p-px transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary aria-disabled:opacity-50 max-sm:h-8 max-sm:w-14 max-[839px]:before:absolute max-[839px]:before:inset-x-0 max-[839px]:before:-inset-y-2.5">
               <Switch.Thumb className="block size-5 rounded-full bg-muted-foreground transition-transform data-[state=checked]:bg-white data-[state=checked]:translate-x-5 max-sm:size-7 max-sm:data-[state=checked]:translate-x-6" />
             </Switch.Root>
           </label>
