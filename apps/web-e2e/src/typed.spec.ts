@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { barReady, jobBox } from './support';
 
-// Words typed on after a text box are never shortcuts.
+// Words typed on after a text box are never shortcuts, and Escape and focus around the chat.
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 30_000 };
 const added: number[] = [];
@@ -22,6 +22,7 @@ async function seed(request: APIRequestContext, company: string, status?: 'appli
 const read = async (request: APIRequestContext, id: number) => (await request.get(`/api/jobs/${id}`)).json() as Promise<{ status: string; snoozeUntil: string | null }>;
 const chat = (page: Page) => page.getByRole('region', { name: 'Chat' });
 const box = (page: Page) => chat(page).getByRole('textbox', { name: 'Message' });
+const row = (page: Page, id: number) => page.locator(`article[data-job-id="${id}"]`);
 const list = (page: Page) => page.getByRole('dialog', { name: 'Keyboard shortcuts' });
 const SIZES = [['1440', { viewport: { width: 1440, height: 900 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const;
 type Press = (of: Locator) => Promise<void>;
@@ -120,3 +121,80 @@ for (const [size, use] of SIZES) {
     await context.close();
   });
 }
+
+for (const [width, height] of [[1440, 900], [900, 700], [390, 844]] as const) {
+  test(`${width}: Escape closes the chat from a link load and from a row, after anything with its own Escape`, async ({ page, request }) => {
+    const id = await seed(request, `Zelkova ${width}`);
+    await page.setViewportSize({ width, height });
+    const open = async () => { await page.goto(`/?job=${id}&chat=${id}`); await expect(box(page)).toBeVisible(WAIT); };
+    await open();
+    await page.keyboard.press('Escape');
+    await expect(chat(page)).toHaveCount(0);
+    await expect(page).toHaveURL(`/?job=${id}`);
+    if (width < 1000) return;
+    await open();
+    await row(page, id).focus();
+    await page.keyboard.press('Escape');
+    await expect(chat(page)).toHaveCount(0);
+    await expect(row(page, id)).toBeFocused();
+    // A menu outside the chat takes its own press; so does the search box.
+    await open();
+    await jobBox(page).getByRole('button', { name: /^More actions/ }).click();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(chat(page)).toBeVisible();
+    await page.getByLabel('Find a job').focus();
+    await page.keyboard.press('Escape');
+    await expect(chat(page)).toBeVisible();
+  });
+}
+
+test('the job of the open chat deleted elsewhere: focus lands on what is on screen', async ({ page, request }) => {
+  const tag = Date.now().toString(36);
+  await seed(request, `Birch Stays ${tag}`);
+  const id = await seed(request, `Acacia Gone ${tag}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await box(page).click();
+  // As the browser sees a deletion: the job is not found, and the list is without it.
+  await page.route(`**/api/jobs/${id}{,/chat}`, (r) => r.fulfill({ status: 404, json: { message: 'Job not found', statusCode: 404 } }));
+  await page.route('**/api/jobs', async (r) => { const got = await r.fetch(); const j = await got.json(); await r.fulfill({ response: got, json: { ...j, jobs: j.jobs.filter((x: { id: number }) => x.id !== id) } }); });
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
+  await expect(box(page)).toHaveCount(0, WAIT);
+  await page.waitForTimeout(700);
+  const at = () => page.evaluate(() => { const a = document.activeElement!; return a !== document.body && a.checkVisibility() && !a.closest('[inert], [hidden]') ? '' : `${a.tagName} ${location.search} ${[...document.querySelectorAll('h1, h2')].map((h) => h.textContent).join('|')}`; });
+  expect(await at()).toBe('');
+});
+
+test('a question typed just after Clear chat is confirmed stays in the box', async ({ page, request }) => {
+  const id = await seed(request, 'Alder Clear');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await box(page).fill('pay');
+  await expect(chat(page).getByRole('button', { name: 'Send', exact: true })).toBeEnabled(WAIT);
+  await box(page).press('Enter');
+  await expect(chat(page).getByRole('button', { name: 'Copy message' }).nth(1)).toBeVisible(WAIT);
+  await page.route(`**/api/jobs/${id}/chat`, async (r) => { if (r.request().method() === 'DELETE') await new Promise((ok) => setTimeout(ok, 700)); await r.continue(); });
+  const writes: string[] = [];
+  page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/chat$/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+  await chat(page).getByRole('button', { name: 'Chat options' }).click();
+  await page.getByRole('menuitem', { name: /^Clear this chat/ }).click();
+  await page.getByRole('button', { name: 'Clear chat' }).click();
+  await page.keyboard.type('so is pay ok? apply or pass', { delay: 60 });
+  await expect(box(page)).toHaveValue('so is pay ok? apply or pass');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('at 844x390 "Add a round" and "Research this company" are 44 px', async ({ page, request }) => {
+  const id = await seed(request, 'Aspen Small', 'applied');
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto(`/?job=${id}`);
+  const high = async (tab: RegExp, name: string) => {
+    await jobBox(page).getByRole('tab', { name: tab }).click();
+    return (await jobBox(page).getByRole('button', { name }).boundingBox(WAIT))!.height;
+  };
+  expect(await high(/^Progress/, 'Add a round')).toBeGreaterThanOrEqual(44);
+  expect(await high(/^Company/, 'Research this company')).toBeGreaterThanOrEqual(44);
+});

@@ -183,3 +183,18 @@ it('Tab after typing: the shortcuts are back', () => {
   key('z', {}, document.body);
   expect(undone).toHaveBeenCalledTimes(1);
 });
+
+it('Escape closes the chat from anywhere, after whatever has its own Escape', () => {
+  mount();
+  const closed = vi.fn();
+  add('<section data-chat="1"><button data-leave-chat>X</button></section>').querySelector('button')!.addEventListener('click', closed);
+  const own = add('<input /><div data-own-escape><button>q</button></div>');
+  key('Escape', {}, own.querySelector('input')!);
+  key('Escape', {}, own.querySelector('button')!);
+  const menu = add('<div role="menu"></div>');
+  key('Escape', {}, document.body);
+  menu.remove();
+  expect(closed).not.toHaveBeenCalled();
+  key('Escape', {}, document.body);
+  expect(closed).toHaveBeenCalledTimes(1);
+});

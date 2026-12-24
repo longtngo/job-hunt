@@ -537,3 +537,18 @@ it('a chat whose job goes stops asking for its answer', async () => {
   await pause(2300);
   expect(reads).toBe(1);
 });
+
+it('C from the Pass button, then Escape: focus does not go back to Pass, where Enter would pass the job', async () => {
+  start();
+  await waitFor(() => expect(card(2)).toBeTruthy());
+  openJob(2);
+  const pass = await screen.findByRole('button', { name: 'Pass' });
+  act(() => pass.focus());
+  fireEvent.keyDown(pass, { key: 'c' });
+  await heading(2);
+  await waitFor(() => expect(document.activeElement).toBe(box()));
+  fireEvent.keyDown(box(), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull());
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(document.activeElement!.matches('[data-job-title]')).toBe(true);
+});

@@ -657,6 +657,7 @@ describe('SideChat', () => {
     const notice = async (id: number, onClose = vi.fn()) => {
       mount(id, onClose);
       expect(await screen.findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: "This job isn't here any more" })); // not left on nothing
       expect(screen.getByText(`Job #${id}`)).toBeTruthy();
       expect(screen.getByRole('status').textContent).toBe('The chat in this link belonged to a job that was deleted.');
       expect(screen.getAllByRole('button', { name: /^Close/ })).toHaveLength(1);

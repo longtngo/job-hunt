@@ -279,6 +279,8 @@ test.describe('focus returns', () => {
     await page.keyboard.press('ArrowDown');
     await expect.poll(target).toBe('Offered'); // the column under Snooze
     await page.keyboard.press('ArrowUp');
+    // ArrowLeft goes from the target the card is on: sent before ArrowUp has landed, it walks the columns instead.
+    await expect.poll(target).toMatch(/^(done|snoozed)$/);
     await page.keyboard.press('ArrowLeft');
     await expect.poll(target).toBe('snoozed');
     await page.keyboard.press('Space');

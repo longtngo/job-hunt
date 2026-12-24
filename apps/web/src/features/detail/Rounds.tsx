@@ -253,7 +253,7 @@ export function Rounds({ d }: { d: JobDetail }) {
     <section ref={list} aria-labelledby={id} className="pt-6 first:pt-0">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <h3 id={id} className="flex-1 text-sm font-semibold">Interview rounds</h3>
-        {!adding && <Button ref={addRef} variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={() => setAdding(true)}><Plus />Add a round</Button>}
+        {!adding && <Button ref={addRef} variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal compact:min-h-11" onClick={() => setAdding(true)}><Plus />Add a round</Button>}
       </div>
       {adding && <RoundForm draftKey={`new-${d.id}`} formRef={formRef} pending={addSave.busy} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
         const at = opening.current;

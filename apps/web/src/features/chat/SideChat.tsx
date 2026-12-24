@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { useDrafts } from '@/lib/drafts';
+import { focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { Callout } from '../applying/ApplyPanel';
@@ -69,9 +70,12 @@ const Reply = memo(function Reply({ m, retry, live }: { m: ChatMessage; retry: (
 
 /** What stands for a chat whose job is not there (a link to a deleted job): the title, the job's number, what happened, Close. */
 function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
+  // The box went with the job, and with it focus: to what stands there now.
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (focusLost(null)) title.current?.focus(); }, []);
   return (
     <div className="m-auto grid max-w-sm justify-items-center gap-3 px-5 py-5 text-center text-sm text-muted-foreground">
-      <h2 className="text-lg leading-tight font-semibold text-foreground">This job isn't here any more</h2>
+      <h2 ref={title} tabIndex={-1} className="text-lg leading-tight font-semibold text-foreground outline-none">This job isn't here any more</h2>
       <div className="font-mono text-xs">Job #{jobId}</div>
       <p role="status">The chat in this link belonged to a job that was deleted.</p>
       <Button data-leave-chat className="pointer-coarse:h-11" onClick={onClose}>Close</Button>
@@ -147,6 +151,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const [putBack, setPutBack] = useState(false);
   const over = text.trim().length - CHAT_TEXT_MAX;
   const [clearing, setClearing] = useState(false);
+  const cleared = useRef(false); // confirmed, the server not yet heard from
   const input = useRef<HTMLTextAreaElement>(null);
   const msgs = useRef<HTMLDivElement>(null);
   const live = useChats((all) => all[jobId]?.live ?? null);
@@ -360,7 +365,9 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
       </>}
       {gone && bar && <MessageBar />}
       <Dialog open={clearing} onOpenChange={(o) => { if (!o && !clear.isPending) { setClearing(false); clear.reset(); } }}>
-        <DialogContent showCloseButton={false} onCloseAutoFocus={(e) => { e.preventDefault(); input.current?.focus(); }}>
+        <DialogContent showCloseButton={false} onCloseAutoFocus={(e) => { e.preventDefault(); input.current?.focus(); }}
+          // Confirmed: what is typed now is the next question, though the box holds focus until the server has answered.
+          onKeyDown={(e) => { if (cleared.current && e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); setText(`${drafts.get(key) ?? ''}${e.key}`); } }}>
           <DialogHeader>
             <DialogTitle>Clear this chat?</DialogTitle>
             <DialogDescription>{rows.length === 1 ? 'The one message' : `All ${rows.length} messages`} about {about} {rows.length === 1 ? 'is' : 'are'} deleted. This cannot be undone.</DialogDescription>
@@ -368,7 +375,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           {clear.error && <p role="alert" className="text-sm text-lo">{clear.error.message}</p>}
           <DialogFooter>
             <Button variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>
-            <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => clear.mutateAsync().then(() => setClearing(false), () => undefined)}>Clear chat</Button>
+            <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { cleared.current = true; void clear.mutateAsync().then(() => setClearing(false), () => undefined).finally(() => { cleared.current = false; }); }}>Clear chat</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

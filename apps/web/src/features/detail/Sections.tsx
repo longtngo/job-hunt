@@ -617,7 +617,7 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
       <p className="mt-1 text-muted-foreground">
         {d.error?.run === 'research' ? 'The research did not finish. Try again above.' : d.researchSkipped ? 'The quick check skipped this company. You can still research it.' : 'Research adds pay on other sites, culture, work and life, leadership and outlook.'}
       </p>
-      {onResearch && !d.error && !d.progress && <Button variant="outline" className="mt-3 h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={run.isPending} onClick={() => research()}>Research this company</Button>}
+      {onResearch && !d.error && !d.progress && <Button variant="outline" className="mt-3 h-auto min-h-9 max-w-full shrink whitespace-normal compact:min-h-11" disabled={run.isPending} onClick={() => research()}>Research this company</Button>}
     </div>
   );
   const stale = !!r?.stale;

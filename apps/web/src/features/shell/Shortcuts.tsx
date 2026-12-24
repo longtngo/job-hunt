@@ -130,10 +130,17 @@ export function Shortcuts() {
     const left = (e: Event) => {
       if (e.type === 'keydown' ? ['Escape', 'Tab'].includes((e as KeyboardEvent).key) : e.type === 'pointerup' ? (e as PointerEvent).button < 3 : e.target instanceof Element && e.target.closest('[data-leave-chat]')) typed = 0;
     };
+    // Last, on the window: whatever has its own Escape has taken it by now. Else it closes the chat, from wherever focus is.
+    const close = (e: KeyboardEvent) => {
+      const t = e.target as Element;
+      if (e.key === 'Escape' && !e.defaultPrevented && !covered() && !typing(t) && !t.closest?.('[data-own-escape], [aria-pressed="true"][aria-roledescription="draggable"]')) all('[data-chat] [data-leave-chat]').find(seen)?.click();
+    };
+    window.addEventListener('keydown', close);
     const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', key, false]] as const;
     for (const h of heard) document.addEventListener(...(h as [string, EventListener, boolean]));
     return () => {
       openList = () => undefined;
+      window.removeEventListener('keydown', close);
       for (const h of heard) document.removeEventListener(...(h as [string, EventListener, boolean]));
     };
   }, [qc]);
