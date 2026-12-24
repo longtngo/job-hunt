@@ -73,7 +73,7 @@ function onJob(k: string) {
 /** A menu or a box that is open. One on its way out is not: the chat has the letters back already. */
 const OPEN = '[role="menu"]:not([data-state="closed"]), [role="listbox"], [role="dialog"][data-state="open"], [role="alertdialog"]:not([data-state="closed"])';
 
-// When a character last went to a chat's question box.
+// When a character was last typed for a chat: into its box, or swallowed after it.
 let chatTyped = 0;
 
 function handle(e: KeyboardEvent, qc: QueryClient) {
@@ -83,16 +83,16 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
   // A text box and a picked-up card keep their keys.
   if (typing(t)) { if (e.key.length === 1 && t?.closest('[data-chat]')) chatTyped = Date.now(); return; }
   if (t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
-  // With a chat on screen every character is its question's. Gone in mid-sentence, the rest does nothing for a moment.
+  // With a chat on screen every character is its question's. Gone in mid-sentence, the rest does nothing until a pause.
   const chat = all('[data-chat]').find(seen);
   if (e.key.length === 1 && !document.querySelector(OPEN) && (chat || Date.now() - chatTyped < 1500)) {
     // A space on a control is its own key: it presses or scrolls.
     if (chat && e.key === ' ' && t && (t.closest('button, a, input, summary, [role="button"], [role="region"]') || /auto|scroll/.test(getComputedStyle(t).overflow))) return;
+    chatTyped = Date.now();
     const box = chat?.querySelector('textarea');
     if (!box) return e.preventDefault();
     box.focus(); // focus moved now, the browser puts the character there
     box.setSelectionRange(box.value.length, box.value.length);
-    chatTyped = Date.now();
     return;
   }
   if (covered() || t?.matches('input, textarea, select')) return;
@@ -125,9 +125,11 @@ export function Shortcuts() {
     openList = () => setOpen(true);
     chatTyped = 0;
     const key = (e: KeyboardEvent) => handle(e, qc);
-    // Escape and the chat's own way out end that moment at once.
-    const left = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === 'Escape' : e.target instanceof Element && e.target.closest('[data-leave-chat]')) chatTyped = 0; };
-    const heard = [['keydown', left, true], ['click', left, true], ['keydown', key, false]] as const;
+    // Escape, a press (not the mouse's Back button) and the chat's own way out end that moment at once.
+    const left = (e: Event) => {
+      if (e.type === 'keydown' ? (e as KeyboardEvent).key === 'Escape' : e.type === 'pointerup' ? (e as PointerEvent).button < 3 : e.target instanceof Element && e.target.closest('[data-leave-chat]')) chatTyped = 0;
+    };
+    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', key, false]] as const;
     for (const h of heard) document.addEventListener(...(h as [string, EventListener, boolean]));
     return () => {
       openList = () => undefined;

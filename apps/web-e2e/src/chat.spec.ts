@@ -504,6 +504,69 @@ for (const [name, width, height, text, n] of [['844x390', 844, 390, 100, 6], ['8
   });
 }
 
+// A sentence still being typed when Back takes the chat away: however long it is, none of it is a shortcut.
+for (const [size, use] of SIZES) {
+  test(`${size}: a sentence typed on after Back decides nothing; the shortcuts return after 1.5 s of silence, or at a press`, async ({ browser, request }) => {
+    test.setTimeout(90_000);
+    const company = `Umber ${size}`;
+    const id = await seed(request, company);
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    const press = (of: Locator) => (size === 'phone' ? of.tap() : of.click());
+    const job = async () => (await request.get(`/api/jobs/${id}`)).json() as Promise<{ status: string }>;
+    const writes: string[] = [];
+    await page.goto(`/?job=${id}`);
+    const leave = async () => {
+      await press(jobBox(page).getByRole('button', { name: `Ask about ${company}` }));
+      await expect(box(page)).toBeFocused(WAIT);
+      await page.keyboard.type('so ');
+      await page.goBack();
+      await expect(chat(page)).toHaveCount(0);
+    };
+    const before = await job();
+    page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+    await leave();
+    await page.keyboard.type('pass as is, a solid offer? pay so so, apply or not, ok jazz?', { delay: 120 });
+    await page.waitForTimeout(300);
+    expect(writes).toEqual([]);
+    expect((await job()).status).toBe(before.status); // "viewed" is all that may change
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.waitForTimeout(1300);
+    await page.keyboard.press('?');
+    await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible({ timeout: 1000 });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // A press elsewhere: the person has turned to something else.
+    await leave();
+    await page.keyboard.type('pa');
+    await press(jobBox(page).locator('[data-job-title]'));
+    await page.keyboard.press('p');
+    await expect.poll(async () => (await job()).status, { timeout: 5000 }).toBe('done');
+    await context.close();
+  });
+}
+
+test('closing the chat opened with C from the Pass button leaves focus on the heading: Enter decides nothing', async ({ page, request }) => {
+  const id = await seed(request, 'Vetch Enter');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}`);
+  const writes: string[] = [];
+  page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+  for (const close of ['Escape', 'the X', 'Back']) {
+    await jobBox(page).getByRole('button', { name: 'Pass', exact: true }).focus();
+    await page.keyboard.press('c');
+    await expect(box(page)).toBeFocused(WAIT);
+    if (close === 'Escape') await page.keyboard.press('Escape');
+    else if (close === 'Back') await page.goBack();
+    else await chat(page).getByRole('button', { name: 'Close chat' }).click();
+    await expect(chat(page)).toHaveCount(0);
+    await expect(jobBox(page).locator('[data-job-title]'), close).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(500);
+    expect(writes, close).toEqual([]);
+  }
+});
+
 test('at 900, after Back out of the chat, P decides the job as A does', async ({ page, request }) => {
   const id = await seed(request, 'Sorrel Back');
   await page.setViewportSize({ width: 900, height: 700 });

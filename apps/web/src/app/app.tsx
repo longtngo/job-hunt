@@ -270,7 +270,8 @@ export function App() {
     was.current = { chat: chatShown, run: run?.id };
     if ((before.chat && !chatShown) || (before.run !== undefined && run === null)) afterGone(() => true, () => {
       (document.activeElement as HTMLElement | null)?.blur();
-      if (opener.current?.isConnected) opener.current.focus();
+      // After a chat, never onto another button: C pressed with focus on Pass would leave the next Enter to pass the job.
+      if (opener.current?.isConnected && (!before.chat || opener.current.matches(':not(button), [data-key="c"]'))) opener.current.focus();
       if (focusLost(null)) focusShown();
     }, () => false);
   }, [chatShown, run?.id]);

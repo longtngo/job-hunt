@@ -102,7 +102,7 @@ it('with a chat on screen a letter goes to the end of its question and is no sho
   expect([document.activeElement, c.box.selectionStart, undone.mock.calls.length]).toEqual([c.box, 2, 0]);
 });
 
-it.each([['body', () => document.body], ['the box', (b: HTMLElement) => b]])('a chat gone while typing (from %s) swallows letters for 1.5 s after the last one typed for it, and no longer', (_, from) => {
+it.each([['body', () => document.body], ['the box', (b: HTMLElement) => b]])('a chat gone while typing (from %s) swallows letters until 1.5 s of silence after the last one typed', (_, from) => {
   vi.useFakeTimers();
   mount();
   const c = chat();
@@ -111,7 +111,10 @@ it.each([['body', () => document.body], ['the box', (b: HTMLElement) => b]])('a 
   vi.advanceTimersByTime(1499);
   expect(fireEvent.keyDown(document.body, { key: 'z' })).toBe(false);
   expect(undone).not.toHaveBeenCalled();
-  vi.advanceTimersByTime(1); // a swallowed letter does not start the wait again
+  vi.advanceTimersByTime(1499); // a swallowed letter starts the wait again
+  expect(fireEvent.keyDown(document.body, { key: 'z' })).toBe(false);
+  expect(undone).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1500);
   key('z', {}, document.body);
   expect(undone).toHaveBeenCalledTimes(1);
   vi.useRealTimers();
@@ -136,4 +139,14 @@ it('a menu on its way out no longer keeps the letter from the question; an open 
   menu.dataset.state = 'closed';
   key('z', {}, document.body);
   expect([document.activeElement, undone.mock.calls.length]).toEqual([c.box, 0]);
+});
+
+it.each([['a press', 0, 1], ["the mouse's Back button", 3, 0]])('%s after the chat went: the shortcuts are back or not', (_, button, calls) => {
+  mount();
+  const c = chat();
+  key('x', {}, document.body);
+  c.gone();
+  act(() => { document.body.dispatchEvent(new MouseEvent('pointerup', { button, bubbles: true })); });
+  key('z', {}, document.body);
+  expect(undone).toHaveBeenCalledTimes(calls);
 });
