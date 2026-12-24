@@ -54,6 +54,7 @@ function serve({ status = (): Response | null => null, job = jobDetail(101, { st
     http.delete('*/api/apply/runs/:id', async ({ request }) => (await rec(request)) ? conflict() : new HttpResponse(null, { status: 204 })),
     http.post('*/api/apply', async ({ request }) => (await rec(request)) ? conflict() : HttpResponse.json({ queued: [{ jobId: 101, runId: 7 }], skipped: [] })),
     http.put('*/api/profile', async ({ request }) => (await rec(request)) ? conflict() : put() ?? new HttpResponse(null, { status: 204 })),
+    http.patch('*/api/profile', async ({ request }) => (await rec(request)) ? conflict() : put() ?? new HttpResponse(null, { status: 204 })),
     http.patch('*/api/jobs/:id/status', async ({ request }) => (await rec(request)) ? conflict() : status() ?? new HttpResponse(null, { status: 204 })),
   );
   return hits;
@@ -797,7 +798,7 @@ describe('MissingBasics', () => {
     expect(screen.getByText(/Profile, Application details/)).toBeTruthy();
   });
 
-  it('Save and start PUTs the details kept, the four and basicsConfirmed, then enqueues; onStarted gets the run', async () => {
+  it('Save and start sends what was typed or suggested, and basicsConfirmed, then enqueues; onStarted gets the run', async () => {
     const hits = serve();
     const p = show();
     fireEvent.change(await screen.findByLabelText('Phone'), { target: { value: '+1 415 555 0134' } });
@@ -805,7 +806,7 @@ describe('MissingBasics', () => {
     fireEvent.click(btn('Save and start'));
     await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith(QUEUED));
     expect(hits).toEqual([
-      { method: 'PUT', path: '/api/profile', body: { apply: { linkedin: 'linkedin.com/in/alex', gender: 'Male', fullName: 'Alex Rivera', email: 'alex@example.com', phone: '+1 415 555 0134', city: 'San Francisco, CA', basicsConfirmed: true } } },
+      { method: 'PATCH', path: '/api/profile', body: { apply: { fullName: 'Alex Rivera', email: 'alex@example.com', phone: '+1 415 555 0134', city: 'San Francisco, CA', basicsConfirmed: true } } },
       { method: 'POST', path: '/api/apply', body: { ids: [101] } },
     ]);
   });
@@ -817,7 +818,25 @@ describe('MissingBasics', () => {
     fireEvent.change(screen.getByLabelText('City'), { target: { value: '  ' } });
     fireEvent.click(btn('Save and start'));
     await waitFor(() => expect(hits).toHaveLength(2));
-    expect(hits[0].body).toEqual({ apply: { fullName: 'Alex Q. Rivera', email: 'alex@example.com', gender: 'Male', basicsConfirmed: true } });
+    expect(hits[0].body).toEqual({ apply: { email: 'alex@example.com', city: null, basicsConfirmed: true } });
+  });
+
+  it('two pages open: Save and start keeps what the other page saved since the card opened', async () => {
+    const hits = serve({ profile: { apply: { fullName: 'Alex', gender: 'Male' } } });
+    let stored: Record<string, unknown> = { fullName: 'Alex', gender: 'Male' };
+    server.use(
+      http.put('*/api/profile', async ({ request }) => { stored = ((await request.json()) as { apply: Record<string, unknown> }).apply; return new HttpResponse(null, { status: 204 }); }),
+      http.patch('*/api/profile', async ({ request }) => { stored = Object.fromEntries(Object.entries({ ...stored, ...((await request.json()) as { apply: Record<string, unknown> }).apply }).filter(([, v]) => v !== null)); return new HttpResponse(null, { status: 204 }); }),
+    );
+    const p = show();
+    await screen.findByLabelText('Phone');
+    stored = { fullName: 'Alex Q.', gender: 'Female', website: 'x.test' }; // the other page
+    fireEvent.change(screen.getByLabelText('Phone'), { target: { value: '555' } });
+    await waitFor(() => expect((btn('Save and start') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(btn('Save and start'));
+    await waitFor(() => expect(p.onStarted).toHaveBeenCalled());
+    expect(stored).toEqual({ fullName: 'Alex Q.', gender: 'Female', website: 'x.test', phone: '555', email: 'alex@example.com', city: 'San Francisco, CA', basicsConfirmed: true });
+    expect(hits.map((h) => h.method)).toEqual(['POST']);
   });
 
   it('no profile read: the load error and a Retry, no Start anyway, nothing enqueued; Retry loads the form', async () => {
@@ -843,7 +862,7 @@ describe('MissingBasics', () => {
     fireEvent.click(btn('Save and start'));
     expect(await screen.findByText('apply.email: too long')).toBeTruthy();
     await wait();
-    expect(hits.map((h) => h.method)).toEqual(['PUT']);
+    expect(hits.map((h) => h.method)).toEqual(['PATCH']);
     expect(p.onStarted).not.toHaveBeenCalled();
   });
 
@@ -950,7 +969,7 @@ describe('one write per click', () => {
     await waitFor(() => expect(hits).toHaveLength(2));
   });
 
-  it.each([['Save and start', ['PUT']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
+  it.each([['Save and start', ['PATCH']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
     const hits = serve({ once: true });
     const onStarted = vi.fn();
     mount(<><MissingBasics jobIds={[101]} onStarted={onStarted} onCancel={vi.fn()} /><MessageBar /></>);

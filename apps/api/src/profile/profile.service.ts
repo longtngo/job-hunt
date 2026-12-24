@@ -19,7 +19,9 @@ export const PROFILE_HOME = Symbol('PROFILE_HOME');
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
 /** What a preference not yet stored reads as, so that one field can be saved on its own. */
 /** PATCH's body, as the controller parsed it: only what changed, chips as what to add and remove. */
-export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'preferences' | 'autoDismiss' | 'dupAuto' | 'scoreWeights'> & {
+export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'preferences' | 'autoDismiss' | 'dupAuto' | 'scoreWeights' | 'apply'> & {
+  /** A field sent null (or blank) is unset. */
+  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null };
   preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } };
   autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>;
 };
@@ -233,7 +235,7 @@ export class ProfileService {
   /** The fields that changed, merged into the stored row in one transaction, so two writers each keep the other's. A refusal stores nothing.
    * A stored value that does not parse takes its default for the merge, so it blocks no neighbour. `replaced` is what was there before, for
    * the fields sent only: sending it back undoes this write (chips: what this one removed is added, and what it added removed). */
-  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, ...rest }: ProfileChange) {
+  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, apply, ...rest }: ProfileChange) {
     return this.db.transaction(() => {
       const p = this.row();
       const before = this.get();
@@ -269,6 +271,11 @@ export class ProfileService {
         const stored = readFields(scoreWeights.shape, scoreWeightsFromProfile(p.scoreWeights).weights, DEFAULT_WEIGHTS);
         next.scoreWeights = { ...stored, ...weights };
         replaced['scoreWeights'] = was(stored, weights);
+      }
+      if (apply) {
+        const stored = readFields(ApplyDetails.shape, json(p.applyJson), {}) as Record<string, unknown>;
+        next.apply = Object.fromEntries(Object.entries({ ...stored, ...apply }).filter(([, v]) => v !== undefined && v !== null && v !== '')) as ApplyDetails;
+        replaced['apply'] = Object.fromEntries(Object.keys(apply).map((k) => [k, stored[k] ?? null]));
       }
       return { ...this.update(next), replaced };
     });

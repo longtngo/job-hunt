@@ -26,6 +26,15 @@ const serveProfile = (o: object = {}, answer?: (b: Record<string, unknown>) => R
       p = { ...p, ...b };
       return HttpResponse.json(p);
     }),
+    // PATCH merges inside `apply`, null unsetting a field, as the server does.
+    http.patch('*/api/profile', async ({ request }) => {
+      const b = (await request.json()) as { apply: Record<string, unknown> };
+      puts.push(b);
+      const r = answer?.(b);
+      if (r) return r;
+      p = { ...p, apply: Object.fromEntries(Object.entries({ ...p.apply, ...b.apply }).filter(([, v]) => v !== null)) };
+      return HttpResponse.json(p);
+    }),
   );
   return puts;
 };
@@ -188,7 +197,7 @@ describe('ApplicationDetails', () => {
     expect(screen.getByText('cv.pdf')).toBeTruthy();
   });
 
-  it('Save PUTs apply with Not set and blank fields omitted, the rest trimmed, basicsConfirmed kept; one click sends one PUT', async () => {
+  it('Save sends the changed fields alone, Not set and blank as null, the rest trimmed; one click sends one PATCH', async () => {
     const puts = serveProfile();
     renderWithClient(<ApplicationDetails p={p} />);
     fireEvent.change(screen.getByLabelText('Gender'), { target: { value: '' } });
@@ -199,7 +208,7 @@ describe('ApplicationDetails', () => {
     fireEvent.click(save);
     fireEvent.click(save);
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(puts).toEqual([{ apply: { fullName: 'Alex Rivera', authorizedUs: 'Yes', basicsConfirmed: true, city: 'Austin, TX', veteran: 'I am a protected veteran' } }]);
+    expect(puts).toEqual([{ apply: { gender: null, email: null, city: 'Austin, TX', veteran: 'I am a protected veteran' } }]);
   });
 
   it('Save with name, email, phone and city all set confirms the basics; with one blank it keeps basicsConfirmed as it was', async () => {
@@ -207,12 +216,12 @@ describe('ApplicationDetails', () => {
     const { unmount } = renderWithClient(<ApplicationDetails p={profile({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1', city: 'Austin' } }) as never} />);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts[0]).toEqual({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1', city: 'Austin', basicsConfirmed: true } });
+    expect(puts[0]).toEqual({ apply: { basicsConfirmed: true } });
     unmount();
     renderWithClient(<ApplicationDetails p={profile({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1' } }) as never} />);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(puts).toHaveLength(2));
-    expect(puts[1]).toEqual({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1' } });
+    expect(puts[1]).toEqual({ apply: {} });
   });
 
   it('a newer profile (the basics card saved) updates the fields you did not touch and keeps the ones you are editing', async () => {
@@ -239,6 +248,28 @@ describe('ApplicationDetails', () => {
     expect(screen.getByRole('combobox', { name: 'Authorized to work in the US' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Gender' })).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Full name' })).toBeTruthy();
+  });
+
+  it('two pages open: a save keeps what the other page saved, also the second time', async () => {
+    const opened = { fullName: 'Alex', email: 'a@x.test', city: 'Austin', gender: 'Male' };
+    let stored: Record<string, unknown> = { ...opened };
+    const merge = (b: { apply: Record<string, unknown> }) => Object.fromEntries(Object.entries({ ...stored, ...b.apply }).filter(([, v]) => v !== null));
+    server.use(
+      http.put('*/api/profile', async ({ request }) => { stored = ((await request.json()) as { apply: Record<string, unknown> }).apply; return HttpResponse.json(profile({ apply: stored })); }),
+      http.patch('*/api/profile', async ({ request }) => { stored = merge((await request.json()) as { apply: Record<string, unknown> }); return HttpResponse.json(profile({ apply: stored })); }),
+    );
+    renderWithClient(<ApplicationDetails p={profile({ apply: opened }) as never} />);
+    stored = { ...stored, email: 'new@x.test', phone: '999' }; // the other page
+    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Oslo' } });
+    fireEvent.change(screen.getByLabelText('Gender'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved')).toBeTruthy();
+    expect(stored).toEqual({ fullName: 'Alex', email: 'new@x.test', city: 'Oslo', phone: '999' });
+    stored = { ...stored, city: 'Rome' }; // what this page saved is changed again elsewhere
+    fireEvent.change(screen.getByLabelText('Full name'), { target: { value: 'Alex R.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(stored).toMatchObject({ fullName: 'Alex R.' }));
+    expect(stored).toMatchObject({ city: 'Rome', phone: '999' });
   });
 
   it('a refused Save shows the error inline', async () => {

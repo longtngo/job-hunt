@@ -346,4 +346,25 @@ describe('PATCH /profile: only what changed', () => {
     expect(r.status).toBe(400);
     expect(r.body.message).toMatch(/^preferences\.workMode: /);
   });
+
+  it('application details: two writers keep each other\'s field, null or blank unsets, and Undo gets the replaced values', async () => {
+    await json('PUT', '/profile', { apply: { fullName: 'Sample Person', email: 'a@example.com', basicsConfirmed: true } });
+    await patch({ apply: { phone: ' 555-0100 ' } });
+    await patch({ apply: { city: 'Austin, TX' } });
+    expect((await get()).apply).toEqual({ fullName: 'Sample Person', email: 'a@example.com', basicsConfirmed: true, phone: '555-0100', city: 'Austin, TX' });
+    const r = await patch({ apply: { email: null, phone: '  ', gender: 'Female' } });
+    expect(r.body.apply).toEqual({ fullName: 'Sample Person', basicsConfirmed: true, city: 'Austin, TX', gender: 'Female' });
+    expect(r.body.replaced.apply).toEqual({ email: 'a@example.com', phone: '555-0100', gender: null });
+    await patch(r.body.replaced);
+    expect((await get()).apply).toEqual({ fullName: 'Sample Person', email: 'a@example.com', basicsConfirmed: true, phone: '555-0100', city: 'Austin, TX' });
+  });
+
+  it('application details: a bad or unknown field is refused by name and nothing changes; a bad stored one does not block its neighbours', async () => {
+    await json('PUT', '/profile', { apply: { fullName: 'Sample Person' } });
+    for (const apply of [{ phone: '1', gender: 'x' }, { phone: '1', nope: 'y' }]) expect((await patch({ apply })).status).toBe(400);
+    expect((await patch({ apply: { gender: 'x' } })).body.message).toMatch(/^apply\.gender: /);
+    expect((await get()).apply).toEqual({ fullName: 'Sample Person' });
+    handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Sample Person', sponsorship: 'maybe' }) }).run();
+    expect((await patch({ apply: { phone: '1' } })).body.apply).toEqual({ fullName: 'Sample Person', phone: '1' });
+  });
 });

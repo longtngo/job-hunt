@@ -3,7 +3,7 @@ import { ApplyDetails, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { inputRefused } from '@/api/client';
-import { useOnce, usePutProfile } from '@/api/hooks';
+import { useOnce, usePatchProfile, type ProfilePatch } from '@/api/hooks';
 
 type Text = 'fullName' | 'email' | 'phone' | 'city' | 'linkedin' | 'website' | 'earliestStart';
 type Sel = 'authorizedUs' | 'sponsorship' | 'employment' | 'gender' | 'race' | 'veteran' | 'disability';
@@ -19,29 +19,28 @@ const SUB = 'mt-4 border-t pt-3';
 const FIELD = 'grid gap-1.5 text-sm font-medium';
 const SELECT = 'h-9 max-sm:h-10 w-full min-w-0 rounded-md border bg-transparent px-2 text-sm font-normal';
 
-/** Profile, Application details: what the agent puts in application forms. Blank text and Not set are left out of the PUT (unset). */
+/** Profile, Application details: what the agent puts in application forms. A save sends the fields you changed; blank text and Not set unset one. */
 export function ApplicationDetails({ p }: { p: ProfileData }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const { once, pending } = useOnce();
   const id = useId();
   const kept = () => Object.fromEntries(KEYS.map((k) => [k, p.apply[k] ?? '']));
   const [v, setV] = useState<Record<string, string>>(kept);
   // Fields you changed since the last save keep your text; the rest follow the profile (the basics card may have saved them).
-  const touched = useRef(new Set<string>());
-  useEffect(() => { setV((o) => ({ ...kept(), ...Object.fromEntries([...touched.current].map((k) => [k, o[k]])) })); }, [p.apply]); // eslint-disable-line react-hooks/exhaustive-deps
+  const touched = useRef(new Map<string, string>()); // each with the value it had when you first changed it
+  useEffect(() => { setV((o) => ({ ...kept(), ...Object.fromEntries([...touched.current.keys()].map((k) => [k, o[k]])) })); }, [p.apply]); // eslint-disable-line react-hooks/exhaustive-deps
   const [saved, setSaved] = useState(false);
   const errId = `${id}-err`;
   const named = inputRefused(put.error) ? put.error.message.match(/^apply\.(\w+): /)?.[1] : undefined; // the field a 400 names; any other error, or a name this form lacks, marks none
   const flag = (k: string) => (named === k ? { 'aria-invalid': true, 'aria-describedby': errId } : {});
-  const set = (k: string) => (e: { target: { value: string } }) => { if (k === named) put.reset(); setSaved(false); touched.current.add(k); setV((o) => ({ ...o, [k]: e.target.value })); };
+  const set = (k: string) => (e: { target: { value: string } }) => { if (k === named) put.reset(); setSaved(false); if (!touched.current.has(k)) touched.current.set(k, v[k]); setV((o) => ({ ...o, [k]: e.target.value })); };
   const save = () => {
-    // PUT replaces the whole apply object: what this form does not show (basicsConfirmed) goes back as it was.
-    const next: Record<string, unknown> = { ...p.apply };
-    for (const [k, x] of Object.entries(v)) { const s = x.trim(); if (s) next[k] = s; else delete next[k]; }
+    const next: Record<string, unknown> = {};
+    for (const [k, before] of touched.current) { const x = v[k].trim(); if (x !== before) next[k] = x || null; }
     // All four basics set here is the same check the basics card asks for once, so it no longer asks.
-    if (BASICS.every((k) => next[k])) next.basicsConfirmed = true;
-    const sent = new Set(touched.current);
-    once('save', async () => { await put.mutateAsync({ apply: next as ApplyDetails }); for (const k of sent) touched.current.delete(k); setSaved(true); });
+    if (!p.apply.basicsConfirmed && BASICS.every((k) => v[k].trim())) next.basicsConfirmed = true;
+    const sent = [...touched.current.keys()];
+    once('save', async () => { await put.mutateAsync({ apply: next as ProfilePatch['apply'] }); for (const k of sent) touched.current.delete(k); setSaved(true); });
   };
   const text = ([k, label, placeholder]: [Text, string, string?]) => (
     <div key={k} className={FIELD}><label htmlFor={`${id}-${k}`}>{label}</label><Input id={`${id}-${k}`} {...flag(k)} className="font-normal max-sm:h-10" placeholder={placeholder} value={v[k]} onChange={set(k)} /></div>

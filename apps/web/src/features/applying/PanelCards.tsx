@@ -4,7 +4,7 @@ import { MARKED, applyCopy, possessive, statusLabel, type ApplyDetails, type App
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { useAnswer, useApplyAction, useApplyBasics, useApprove, useAttachFile, useAttaching, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePutProfile, useSetStatus } from '@/api/hooks';
+import { useAnswer, useApplyAction, useApplyBasics, useApprove, useAttachFile, useAttaching, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePatchProfile, type ProfilePatch, useSetStatus } from '@/api/hooks';
 import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
@@ -343,8 +343,9 @@ export const skippedText = (skipped: { why: string }[]) => [...new Set(skipped.m
 
 function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basics; apply: ApplyDetails | undefined } & MissingBasicsProps) {
   const [v, setV] = useState(start);
+  const [opened] = useState(() => ({ start, apply })); // what the card showed, whatever the profile says since
   const [skipped, setSkipped] = useState<string | null>(null);
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const enqueue = useEnqueue();
   const busy = put.isPending || enqueue.isPending;
   const { once } = useOnce();
@@ -356,9 +357,13 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
     else setSkipped(skippedText(res.skipped));
   };
   const save = () => {
-    // PUT replaces the whole apply object: every detail already kept goes back with the four (a blank one is left unset).
-    const next: ApplyDetails = { ...apply, basicsConfirmed: true };
-    for (const [k] of BASICS) { const s = v[k].trim(); if (s) next[k] = s; else delete next[k]; }
+    // Only what you changed, and what the resume suggested and you kept (not stored yet). A cleared one is unset.
+    const next: NonNullable<ProfilePatch['apply']> = { basicsConfirmed: true };
+    for (const [k] of BASICS) {
+      const s = v[k].trim();
+      const kept = opened.apply?.[k];
+      if (s !== (kept ?? '') && (s !== opened.start[k] || !kept)) next[k] = s || null;
+    }
     once('save', async () => { await put.mutateAsync({ apply: next }); await go(); });
   };
   return (
@@ -389,7 +394,7 @@ interface MissingBasicsProps { jobIds: number[]; onStarted: (res: Enqueued) => v
 export function MissingBasics(p: MissingBasicsProps): React.JSX.Element {
   const basics = useApplyBasics();
   const profile = useProfile();
-  // No profile read, no save (a PUT without the kept details would drop them), and the server refuses a start without confirmed details.
+  // No profile read, no save (the card compares with the kept details), and the server refuses a start without confirmed details.
   if (profile.isError)
     return (
       <div className={ASK}>
