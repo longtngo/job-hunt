@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { useIsMutating, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -9,32 +9,26 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/api/client';
-import { useAutoDismissNow, useJobs, useLostSave, usePutProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
-import { useDraft, useSave } from '@/lib/drafts';
+import { useAutoDismissNow, useJobs, useLostSave, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
+import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useUnsaved } from './leave';
+import { usePatchProfile } from './usePatchProfile';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable } from './SettingRow';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** A profile field as it will stand once the saves now out have landed: a choice or a Save sends the whole object it belongs to, so it
- * starts from this and never takes back what was pressed before it. (PUTs run one at a time, in order.) */
-function latest<K extends 'preferences' | 'autoDismiss' | 'dupAuto'>(qc: QueryClient, key: K): ProfileData[K] {
-  const out = qc.getMutationCache().findAll({ status: 'pending' }).map((m) => (m.state.variables as Partial<ProfileData> | undefined)?.[key]).filter((v) => v !== undefined);
-  return (out.at(-1) ?? qc.getQueryData<ProfileData>(['profile'])?.[key] ?? (key === 'dupAuto' ? DUP_AUTO_DEFAULT : undefined)) as ProfileData[K];
-}
-const whole = (p: Partial<Preferences>): Preferences => ({ minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '', ...p });
-
-/** A saved choice: acts at once, says so with its Undo, and a refused one goes back by itself. `write` sends one value. */
-function useChoice<T>(id: string, label: string, write: (v: T) => Promise<unknown>) {
+/** A saved choice: acts at once, says so with its Undo, and a refused one goes back by itself. `write` sends one value and resolves to
+ * the one it replaced. */
+function useChoice<T>(id: string, label: string, write: (v: T) => Promise<T>) {
   const track = useLostSave();
   const [failed, setFailed] = useState(false);
-  const change = (next: T, was: T) => {
+  const change = (next: T) => {
     setFailed(false);
     const s = track(`${id}-save`, `Couldn't save ${label}. Your choice was undone.`);
-    write(next).then(() => undoable(label, id, () => write(was)), () => { setFailed(true); s.failed(); });
+    write(next).then((was) => undoable(label, id, () => write(was)), () => { setFailed(true); s.failed(); });
   };
   return { change, error: failed ? "Couldn't save. Your choice was undone." : undefined };
 }
@@ -60,20 +54,17 @@ const LINE_DEBOUNCE_MS = 300;
 
 // The select is never disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
 function HomeCity({ saved }: { saved: string | null }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const track = useLostSave(); // a save queued before leaving still runs; if it fails then, the inline error is gone, so the toast tells
-  // What was saved before the changes now waiting: what Undo goes back to.
-  const before = useRef(saved);
   // The draft, else the profile's, so a failed save reverts by itself. A draft is cleared only by its own save settling,
   // so a newer choice queued behind it keeps showing.
   const shown = draft ?? saved ?? '';
   const change = (v: string) => {
-    if (draft === undefined) before.current = saved;
     setDraft(v); const s = track('home-city-save', "Couldn't save your Home city. Your choice was undone."); clearTimeout(timer.current);
     // mutateAsync, not mutate's callbacks: those fire only for the newest call, and an older queued save settles on its own.
-    timer.current = setTimeout(() => { const was = before.current; put.mutateAsync({ homeCity: v || null }).then(() => { if (s.newest()) undoable('Home city', 'home-city', () => put.mutateAsync({ homeCity: was })); }, s.failed)
+    timer.current = setTimeout(() => { put.mutateAsync({ homeCity: v || null }).then((was) => { if (s.newest()) undoable('Home city', 'home-city', () => put.mutateAsync({ homeCity: was.homeCity })); }, s.failed)
       .finally(() => s.newest() && setDraft(undefined)); }, LINE_DEBOUNCE_MS);
   };
   const failed = put.isError && draft === undefined;
@@ -88,13 +79,12 @@ function HomeCity({ saved }: { saved: string | null }) {
 }
 
 function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
-  const put = usePutProfile();
-  const qc = useQueryClient();
-  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { ...whole(latest(qc, 'preferences')), workMode } }));
-  const shown = put.isPending ? put.variables.preferences!.workMode : saved;
+  const put = usePatchProfile();
+  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { workMode } }).then((was) => was.preferences.workMode ?? DEFAULT_WORK_MODE));
+  const shown = put.isPending ? put.variables.preferences!.workMode! : saved;
   return (
     <SettingRow id="work-mode" label="Work mode" error={choice.error}>
-      <select id="work-mode" value={shown} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'], shown)}>
+      <select id="work-mode" value={shown} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'])}>
         {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </select>
     </SettingRow>
@@ -104,11 +94,11 @@ function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
 const PREF_FIELDS = [['minSalary', 'Lowest base salary'], ['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
 
 function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeCity: string | null }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const track = useLostSave();
-  const qc = useQueryClient();
+  const drafts = useDrafts<object>();
   const key = 'settings:preferences';
-  const saved = whole(initial);
+  const saved: Preferences = { minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '', ...initial };
   const { value: f, set, clear, dirty } = useDraft(key, {
     minSalary: saved.minSalary, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
     chips: saved.dealbreakers, add: '',
@@ -123,10 +113,13 @@ function PrefsForm({ initial, homeCity }: { initial: Partial<Preferences>; homeC
   const add = () => { if (flow.busy) return; set('chips', withChip(f.chips, f.add)); set('add', ''); };
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
-    const preferences: Preferences = {
-      workMode: whole(latest(qc, 'preferences')).workMode, minSalary: f.minSalary, titles: f.titles, companySize: f.companySize, note: f.note,
+    const all: Partial<Preferences> = {
+      minSalary: f.minSalary, titles: f.titles, companySize: f.companySize, note: f.note,
       locations: list(f.locations), preferredTech: list(f.preferredTech), dealbreakers: withChip(f.chips, f.add), // text typed but not yet added must not be lost
     };
+    // Only the fields the person changed.
+    const mine = Object.keys(drafts.get(key) ?? {}).map((k) => (k === 'chips' || k === 'add' ? 'dealbreakers' : k));
+    const preferences = Object.fromEntries(Object.entries(all).filter(([k]) => mine.includes(k))) as Partial<Preferences>;
     const s = track('prefs-save', "Couldn't save your preferences. Nothing was changed.");
     flow.save(() => put.mutateAsync({ preferences }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
@@ -214,30 +207,33 @@ function Answers({ answers }: { answers: DupAnswer[] }) {
 /** Weights, the filter line and copies. Switches act at once with what is saved; the sliders and numbers wait for Save. A weight is not
  * an AI input, so no score goes stale: it is worked out again when read. */
 function Scoring({ p }: { p: ProfileData }) {
-  const put = usePutProfile();
-  const choicePut = usePutProfile();
+  const put = usePatchProfile();
+  const choicePut = usePatchProfile();
   const sweep = useAutoDismissNow();
   const { data } = useJobs();
   const qc = useQueryClient();
   const track = useLostSave();
+  const drafts = useDrafts<object>();
   const saved = p.autoDismiss;
   const dup = p.dupAuto ?? DUP_AUTO_DEFAULT;
   const key = 'settings:scoring';
-  // Nothing stored yet reads all 1: the reader's default (DEFAULT_WEIGHTS), not a second copy of it.
-  const { value: f, set, clear, dirty } = useDraft(key, { weights: p.scoreWeights ?? DEFAULT_WEIGHTS, below: String(saved.below), min: String(dup.min) });
+  // Nothing stored yet reads all 1: the reader's default (DEFAULT_WEIGHTS), not a second copy of it. A field per weight, so only the
+  // ones moved are sent.
+  const { value: f, set, clear, dirty } = useDraft(key, { ...(p.scoreWeights ?? DEFAULT_WEIGHTS), below: String(saved.below), min: String(dup.min) });
   const flow = useSave(key, () => { clear(); toTitle(); });
-  // Any save out: a switch pressed now would be sent with the numbers of before it.
+  // Any save out: a switch pressed now would sit between the typed numbers and their save.
   const busy = useIsMutating({ mutationKey: ['form-save', key] }) > 0;
   const badLine = !validLine(f.below), badMin = !validMin(f.min);
-  const total = BREAKDOWN_KEYS.reduce((s, k) => s + f.weights[k], 0);
+  const total = BREAKDOWN_KEYS.reduce((s, k) => s + f[k], 0);
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
     if (badLine || badMin) { document.getElementById(badLine ? 'ad-below' : 'dup-min')?.focus(); return done(false); }
-    const parsed = scoreWeights.safeParse(f.weights);
+    const mine = Object.keys(drafts.get(key) ?? {});
+    const weights = BREAKDOWN_KEYS.filter((k) => mine.includes(k));
     const body = {
-      ...(JSON.stringify(f.weights) !== JSON.stringify(p.scoreWeights ?? DEFAULT_WEIGHTS) && parsed.success && { scoreWeights: parsed.data }),
-      ...(Number(f.below) !== saved.below && { autoDismiss: { ...latest(qc, 'autoDismiss'), below: Number(f.below) } }),
-      ...(Number(f.min) !== dup.min && { dupAuto: { ...latest(qc, 'dupAuto')!, min: Number(f.min) } }),
+      ...(weights.length && { scoreWeights: scoreWeights.partial().parse(Object.fromEntries(weights.map((k) => [k, f[k]]))) }),
+      ...(mine.includes('below') && { autoDismiss: { below: Number(f.below) } }),
+      ...(mine.includes('min') && { dupAuto: { min: Number(f.min) } }),
     };
     const s = track('scoring-save', "Couldn't save your scoring settings. Nothing was changed.");
     sweep.reset();
@@ -246,14 +242,14 @@ function Scoring({ p }: { p: ProfileData }) {
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
   useUnsaved(dirty, { name: 'Scoring', save, discard });
 
-  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { ...latest(qc, 'autoDismiss'), enabled } }));
-  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { ...latest(qc, 'autoDismiss'), quiet } }));
-  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled) => choicePut.mutateAsync({ dupAuto: { ...latest(qc, 'dupAuto')!, enabled } }));
+  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { enabled } }).then((was) => was.autoDismiss.enabled));
+  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { quiet } }).then((was) => was.autoDismiss.quiet));
+  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled) => choicePut.mutateAsync({ dupAuto: { enabled } }).then((was) => (was.dupAuto ?? DUP_AUTO_DEFAULT).enabled));
   // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
-  const shown = (choicePut.isPending && choicePut.variables.autoDismiss) || saved;
-  const shownDup = (choicePut.isPending && choicePut.variables.dupAuto) || dup;
+  const shown = { ...saved, ...(choicePut.isPending && choicePut.variables.autoDismiss) };
+  const shownDup = { ...dup, ...(choicePut.isPending && choicePut.variables.dupAuto) };
   const held = choicePut.isPending || busy;
-  const flip = (c: typeof line, was: boolean) => { sweep.reset(); c.change(!was, was); };
+  const flip = (c: typeof line, was: boolean) => { sweep.reset(); c.change(!was); };
 
   const n = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)).length; // the SAVED line, never the field; the server skips any job with an open run
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
@@ -271,9 +267,9 @@ function Scoring({ p }: { p: ProfileData }) {
         {BREAKDOWN_KEYS.map((k) => (
           <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
             <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
-            <input id={`weight-${k}`} type="range" min={0} max={5} step={0.5} value={f.weights[k]} aria-disabled={flow.busy || undefined} aria-valuetext={`${f.weights[k]} of 5`}
-              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11" onChange={(e) => { if (!flow.busy) set('weights', { ...f.weights, [k]: Number(e.target.value) }); }} />
-            <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{total > 0 ? `${Math.round((f.weights[k] / total) * 100)}%` : ''}</output>
+            <input id={`weight-${k}`} type="range" min={0} max={5} step={0.5} value={f[k]} aria-disabled={flow.busy || undefined} aria-valuetext={`${f[k]} of 5`}
+              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11" onChange={(e) => { if (!flow.busy) set(k, Number(e.target.value)); }} />
+            <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{total > 0 ? `${Math.round((f[k] / total) * 100)}%` : ''}</output>
           </div>
         ))}
       </Section>

@@ -44,7 +44,7 @@ const onBody = (page: Page) => page.evaluate(() => document.activeElement === do
 test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
 
 test('the Save bar keeps focus while it saves, a second press sends nothing, and focus goes to the title once it leaves', async ({ page }) => {
-  const put = await hold(page, '/api/profile', 'PUT');
+  const put = await hold(page, '/api/profile', 'PATCH');
   await page.goto('/');
   await openSettings(page);
   const note = page.getByLabel('Anything else');

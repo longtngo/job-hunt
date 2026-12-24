@@ -859,7 +859,7 @@ describe('unsaved text in Settings', () => {
   const puts: unknown[] = [];
   beforeEach(() => {
     puts.length = 0;
-    server.use(http.put('*/api/profile', async ({ request }) => { puts.push(await request.json()); return HttpResponse.json(PROFILE); }));
+    server.use(http.patch('*/api/profile', async ({ request }) => { puts.push(await request.json()); return HttpResponse.json(PROFILE); }));
   });
   const typed = async () => {
     renderApp();
@@ -910,7 +910,7 @@ describe('unsaved text in Settings', () => {
   });
 
   it('a refused Save in the question stays on the page with the text and says why', async () => {
-    server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })));
+    server.use(http.patch('*/api/profile', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })));
     await typed();
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Board' }), { button: 0 });
     await asks();
