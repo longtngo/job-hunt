@@ -47,7 +47,11 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 const page = (done = vi.fn()) => { renderWithClient(<FirstRun onDone={done} />); return done; };
-const card = async (title: string) => (await screen.findByRole('heading', { name: title })).closest('article') as HTMLElement;
+const heading = (title: string) => screen.findByRole('heading', { name: new RegExp(`^${title}`) });
+const card = async (title: string) => (await heading(title)).closest('li') as HTMLElement;
+const done = async (title: string) => (await heading(title)).textContent!.endsWith('(done)');
+/** The buttons drawn filled: one on the page. */
+const filled = () => screen.getAllByRole('button').filter((b) => b.getAttribute('data-variant') === 'default').map((b) => b.textContent);
 const signIn = async () => { fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Claude' })); await screen.findByText('Finish signing in in your browser...'); };
 /** Runs the 60 s timer the sign-in set, without waiting a minute. The timer is armed by a passive effect, which can land a beat after
  *  the waiting copy is on screen (measured: always, with the CPUs saturated), so firing waits until it has been armed. */
@@ -61,21 +65,20 @@ function holdPasteTimer() {
 describe('FirstRun: the setup page', () => {
   it('the delay before the paste box is 60 seconds', () => expect(PASTE_AFTER_MS).toBe(60_000));
 
-  it('opens with the three cards, each with its copy and chip, and Go to Inbox off with what is left', async () => {
+  it('opens with the three cards, each with its copy, one filled button, and Go to Inbox off with what is left', async () => {
     page();
     expect(await screen.findByRole('heading', { name: 'Set up job-hunt' })).toBeTruthy();
     expect(screen.getByText('Three things, in any order. The browser downloads by itself while you do the others.')).toBeTruthy();
     const s = await card('Sign in with Claude');
-    expect(within(s).getByText('To do')).toBeTruthy();
+    expect(await done('Sign in with Claude')).toBe(false);
+    expect(filled()).toEqual(['Sign in with Claude']);
     expect(within(s).getByText("job-hunt uses your Claude account to read job posts and write your applications. You sign in on Claude's own page, never here.")).toBeTruthy();
     const b = await card('Get the browser ready');
-    expect(within(b).getByText('Downloading')).toBeTruthy();
+    expect(within(b).getByRole('progressbar')).toBeTruthy();
     expect(within(b).getByText('job-hunt uses its own private browser to fill in applications. It is downloaded once.')).toBeTruthy();
     const r = await card('Add your resume');
-    expect(within(r).getByText('To do')).toBeTruthy();
-    expect(within(r).getByText('Drop your resume here')).toBeTruthy();
-    expect(within(r).getByText('PDF or Word (.docx)')).toBeTruthy();
-    expect(within(r).getByText('job-hunt reads it to work out how well each job fits you.')).toBeTruthy();
+    expect(within(r).getByText('or drop it here')).toBeTruthy();
+    expect(within(r).getByText('PDF or Word (.docx). job-hunt reads it to work out how well each job fits you.')).toBeTruthy();
     expect(off(screen.getByRole('button', { name: 'Go to Inbox' }))).toBe(true);
     expect(screen.getByText('Still to do: sign in, the browser download, your resume.')).toBeTruthy();
   });
@@ -97,7 +100,7 @@ describe('FirstRun: the setup page', () => {
       expect(window.open).toHaveBeenCalledWith(OPENED, '_blank');
       expect(count('ai/auth/login')).toBe(1);
       expect(screen.getByText('A Claude page opened in your browser. Come back here when you are done.')).toBeTruthy();
-      expect(within(await card('Sign in with Claude')).getByText('Waiting')).toBeTruthy();
+      expect(await done('Sign in with Claude')).toBe(false);
     });
 
     it('a link that is not https is never opened, and the code box shows at once', async () => {
@@ -149,7 +152,7 @@ describe('FirstRun: the setup page', () => {
       await wrongCode('bad', 1);
       expect(await screen.findByText("That code didn't work.")).toBeTruthy();
       expect(screen.getByText(/paste it again/)).toBeTruthy();
-      expect(within(await card('Sign in with Claude')).getByText('Needs attention')).toBeTruthy();
+      expect(within(await card('Sign in with Claude')).getByRole('alert').textContent).toContain('paste it again');
       const again = screen.getByLabelText('Code from your browser') as HTMLInputElement;
       expect(again.value).toBe('bad'); // still there, to fix
       expect(screen.getByRole('button', { name: 'Continue' }).getAttribute('aria-disabled')).toBeNull();
@@ -249,7 +252,7 @@ describe('FirstRun: the setup page', () => {
       await poll();
       expect(await screen.findByText('Signed in as sam.rivera@gmail.com')).toBeTruthy();
       expect(screen.queryByText("That code didn't work.")).toBeNull();
-      expect(within(await card('Sign in with Claude')).getByText('Done')).toBeTruthy();
+      expect(await done('Sign in with Claude')).toBe(true);
     });
 
     it('signed in wins over a new error line, and a later sign-out starts from the button, not the failed state', async () => {
@@ -304,7 +307,7 @@ describe('FirstRun: the setup page', () => {
     ] as [string, Browser][])('does not start it when %s', async (_n, b) => {
       browser = b;
       page();
-      await screen.findByRole('heading', { name: 'Get the browser ready' });
+      await heading('Get the browser ready');
       await new Promise((r) => setTimeout(r, 100));
       expect(count('browser/install')).toBe(0);
     });
@@ -314,7 +317,7 @@ describe('FirstRun: the setup page', () => {
       page();
       expect(await screen.findByText('Needs about 900 MB free. You have 412 MB.')).toBeTruthy();
       expect(screen.getByText(/Empty the Trash or delete files you no longer need, then try again\./)).toBeTruthy();
-      expect(within(await card('Get the browser ready')).getByText('Needs attention')).toBeTruthy();
+      expect(within(await card('Get the browser ready')).getByRole('alert')).toBeTruthy();
       fireEvent.click(within(await card('Get the browser ready')).getByRole('button', { name: 'Try again' }));
       await waitFor(() => expect(count('browser/install')).toBe(1));
     });
@@ -345,34 +348,71 @@ describe('FirstRun: the setup page', () => {
       browser = { installed: true, installing: false, percent: null, error: null };
       page();
       expect(await screen.findByText('Browser ready')).toBeTruthy();
-      expect(within(await card('Get the browser ready')).getByText('Done')).toBeTruthy();
+      expect(await done('Get the browser ready')).toBe(true);
     });
   });
 
   describe('the resume', () => {
     const file = () => new File(['x'], 'Sam_Resume.pdf', { type: 'application/pdf' });
-    it('resume-uploading then resume-done: reading its name, then the file chip and Replace', async () => {
+    it('resume-uploading then resume-done: reading its name, then the name of the file and Replace', async () => {
       let release: () => void = () => undefined;
       const held = new Promise<void>((r) => { release = r; });
       server.use(http.post('*/api/profile/resume', async () => { await held; resumeFile = 'Sam_Resume.pdf'; return HttpResponse.json({}); }));
       page();
       fireEvent.change(await screen.findByLabelText('Resume file'), { target: { files: [file()] } });
       expect(await screen.findByText('Reading Sam_Resume.pdf...')).toBeTruthy();
-      expect(within(await card('Add your resume')).getByText('Reading', { selector: 'span' })).toBeTruthy();
+      expect(await done('Add your resume')).toBe(false);
       release();
       expect(await screen.findByText('Sam_Resume.pdf')).toBeTruthy();
       const r = await card('Add your resume');
-      expect(within(r).getByText('Done')).toBeTruthy();
+      expect(await done('Add your resume')).toBe(true);
       expect(within(r).getByRole('button', { name: 'Replace' })).toBeTruthy();
     });
 
     it('a dropped file is uploaded; a refusal shows inline', async () => {
       server.use(http.post('*/api/profile/resume', () => HttpResponse.json({ message: 'That file is not a PDF or Word document.' }, { status: 400 })));
       page();
-      fireEvent.drop(await screen.findByText('Drop your resume here'), { dataTransfer: { files: [file()] } });
+      fireEvent.drop(await screen.findByText('or drop it here'), { dataTransfer: { files: [file()] } });
       expect(await screen.findByText('That file is not a PDF or Word document.')).toBeTruthy();
-      expect(screen.getByText('Drop your resume here')).toBeTruthy(); // still empty: try again
+      expect(screen.getByRole('button', { name: 'Choose a file' })).toBeTruthy(); // still empty: try again
     });
+  });
+
+  it('Sign out on the setup page asks first, and Stay signed in does nothing', async () => {
+    auth = { loggedIn: true, method: 'claude.ai' };
+    page();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(screen.getByText('Sign out of Claude?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
+    expect(count('ai/auth/logout')).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    auth = { loggedIn: false, method: null };
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(count('ai/auth/logout')).toBe(1));
+    expect(await screen.findByRole('button', { name: 'Sign in with Claude' })).toBeTruthy();
+  });
+
+  it('a read that fails is said on the page, with Try again', async () => {
+    let ok = false;
+    server.use(
+      http.get('*/api/browser', () => (ok ? HttpResponse.json(browser) : new HttpResponse(null, { status: 500 }))),
+      http.get('*/api/profile', () => new HttpResponse(null, { status: 500 })),
+    );
+    page();
+    expect(await screen.findByText("Couldn't check the browser.")).toBeTruthy();
+    expect(screen.getByText("Couldn't load your resume.")).toBeTruthy();
+    ok = true;
+    fireEvent.click(within(await card('Get the browser ready')).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText("Couldn't check the browser.")).toBeNull());
+  });
+
+  it('a pressed button that goes away leaves focus on its step, not on the page', async () => {
+    page();
+    const b = await screen.findByRole('button', { name: 'Sign in with Claude' });
+    b.focus();
+    fireEvent.click(b);
+    await screen.findByText('Finish signing in in your browser...');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: /^Sign in with Claude/ })));
   });
 
   describe('Go to Inbox', () => {
