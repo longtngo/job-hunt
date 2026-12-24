@@ -25,8 +25,8 @@ test('a choice acts at once with Undo, which leaves typed text alone; every way 
   expect((await prefs(page)).preferences['locations'] ?? []).toEqual([]);
 
   const ask = page.getByRole('dialog', { name: 'Save your changes?' });
-  // A tab of the app, another Settings page, the search box and the browser's Back.
-  for (const way of [() => page.getByRole('tab', { name: /^Inbox/ }).click(), () => settingsPage(page, 'Scoring').click(), () => page.getByRole('searchbox', { name: 'Find a job' }).fill('x'), () => page.evaluate(() => history.back())]) {
+  // A tab of the app, another Settings page and the browser's Back.
+  for (const way of [() => page.getByRole('tab', { name: /^Inbox/ }).click(), () => settingsPage(page, 'Scoring').click(), () => page.evaluate(() => history.back())]) {
     await way();
     await expect(ask).toBeVisible();
     await ask.getByRole('button', { name: 'Stay here' }).click();
@@ -35,6 +35,13 @@ test('a choice acts at once with Undo, which leaves typed text alone; every way 
     await expect(page).toHaveURL(/section=/);
     await expect(page.getByLabel('Places')).toHaveValue('Oslo');
   }
+  // Typing in search asks nothing and keeps every letter: results show over the page, which stays as typed.
+  const search = page.getByRole('searchbox', { name: 'Find a job' });
+  await search.pressSequentially('xyz');
+  await expect(search).toHaveValue('xyz');
+  await expect(ask).toHaveCount(0);
+  await search.press('Escape');
+  await expect(page.getByLabel('Places')).toHaveValue('Oslo');
   const closing = page.waitForEvent('dialog');
   void page.close({ runBeforeUnload: true });
   const native = await closing;
