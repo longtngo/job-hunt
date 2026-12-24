@@ -98,7 +98,7 @@ export function App() {
   const [savedId, setSavedId] = useState<number | null>(null);
   const qc = useQueryClient();
   const { data, dataUpdatedAt, isError, refetch } = useJobs();
-  useWakeToasts(data?.jobs); // once here: useJobs has other callers
+  useWakeToasts(data?.jobs, (id) => openJob(id)); // once here: useJobs has other callers
   useFollowJobs(data?.jobs); // likewise
   useWakeRefetch(data?.jobs, dataUpdatedAt, data?.now); // likewise
   // Nothing of a hidden place is judged until the read has data: a slow or failed read keeps the link as it is.

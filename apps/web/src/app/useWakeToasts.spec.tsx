@@ -6,7 +6,8 @@ import { job } from '../test/fixtures';
 import { useWakeToasts } from './useWakeToasts';
 
 // The module keeps the keys already shown for the life of the page, so each test uses its own job ids.
-function Probe({ jobs }: { jobs: JobSummary[] | undefined }) { useWakeToasts(jobs); return null; }
+const opened = vi.fn();
+function Probe({ jobs }: { jobs: JobSummary[] | undefined }) { useWakeToasts(jobs, opened); return null; }
 const view = (jobs: JobSummary[] | undefined) => render(<><Probe jobs={jobs} /><MessageBar /></>);
 const T = (m: number) => `2026-12-17T10:${String(m).padStart(2, '0')}:00.000Z`;
 const woke = (id: number, m: number, o: Partial<JobSummary> = {}) => job(id, { company: `Acme${id}`, status: 'applied', wokeAt: T(m), ...o });
@@ -23,13 +24,15 @@ describe('useWakeToasts', () => {
     expect(texts()).toEqual([]);
   });
 
-  it('a job whose wokeAt is newer than the first list toasts once with no Undo, however often the list re-renders', async () => {
+  it('a job whose wokeAt is newer than the first list toasts once with Open and no Undo, however often the list re-renders', async () => {
     const first = [woke(110, 5), job(111, { company: 'Plain' })];
     const { rerender } = view(first);
     const later = [...first, woke(112, 6, { status: 'ingested' })];
     rerender(<><Probe jobs={later} /><MessageBar /></>);
     expect(await screen.findByText('Acme112 is back in To decide.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    act(() => screen.getByRole('button', { name: 'Open' }).click());
+    expect(opened).toHaveBeenCalledWith(112);
     // Closed by the user, then a refetch returns the same job again: sonner's id alone would show it afresh, so only our own record stops it.
     toast.dismiss();
     await waitFor(() => expect(texts()).toEqual([]));

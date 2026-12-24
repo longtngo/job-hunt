@@ -28,14 +28,18 @@ const coversNothing = (page: Page) => page.evaluate(() => {
   for (const x of [r.left + 2, r.left + r.width / 2, r.right - 14]) for (const y of [r.top + 2, r.top + r.height / 2, r.bottom - 2]) {
     if (!b.contains(document.elementFromPoint(x, y))) out.push(`covered at ${Math.round(x)},${Math.round(y)}`);
   }
-  // No control of the page lies under it: clipped by its own scroll box, a control is not under the bar.
-  for (const e of document.querySelectorAll<HTMLElement>('button, a[href], input, [role="tab"]')) {
-    if (b.contains(e) || !e.checkVisibility() || e.closest('[inert]')) continue;
-    const c = e.getBoundingClientRect();
-    if (!c.width || c.bottom <= r.top + 1 || c.top >= r.bottom - 1 || c.right <= r.left + 1 || c.left >= r.right - 1) continue;
-    const y = (Math.max(c.top, r.top) + Math.min(c.bottom, r.bottom)) / 2, x = (Math.max(c.left, r.left) + Math.min(c.right, r.right)) / 2;
-    const at = document.elementFromPoint(x, y);
-    if (at && e.contains(at)) out.push(`${e.textContent || e.getAttribute('aria-label')} is under the bar`);
+  // Nothing of the page lies under it: what each control or line of text shows, cut by the scroll boxes around it, stops short of the bar.
+  for (const e of document.querySelectorAll<HTMLElement>('button, a[href], input, [role="tab"], h1, h2, h3, p')) {
+    // (A dialog and a screen reader's line are not of the page's flow.)
+    if (b.contains(e) || !e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || e.closest('[inert], .sr-only, [role="dialog"]')) continue;
+    let { left, right, top, bottom } = e.getBoundingClientRect();
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      const o = getComputedStyle(p);
+      if (o.overflowX === 'visible' && o.overflowY === 'visible') continue;
+      const c = p.getBoundingClientRect();
+      left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
+    }
+    if (right - left > 1 && bottom - top > 1 && bottom > r.top + 1 && top < r.bottom - 1 && right > r.left + 1 && left < r.right - 1) out.push(`${e.textContent || e.getAttribute('aria-label')} is under the bar`);
   }
   for (const e of b.querySelectorAll<HTMLElement>('button')) {
     const c = e.getBoundingClientRect();

@@ -7,10 +7,12 @@ import { jobInSentence } from '@/lib/format';
 // Keys already toasted, for the life of the page: a remount or a second refetch never repeats one.
 const shown = new Set<string>();
 
-/** "<company> is back in <state>." (no Undo; "<N> jobs are back from snooze." when three or more come in one list) once for each job the waker brings back while the app is open. Called once, from the App: the
+/** "<company> is back in <state>." with Open (no Undo; "<N> jobs are back from snooze." when three or more come in one list) once for each job the waker brings back while the app is open. Called once, from the App: the
  * first list loaded sets the cutoff (its newest `wokeAt`, so nothing toasts on load and the browser's clock does not matter); a job
  * whose `wokeAt` is newer than that, in a later list, toasts. A job woken while the app was closed shows only its badge. */
-export function useWakeToasts(jobs: JobSummary[] | undefined) {
+export function useWakeToasts(jobs: JobSummary[] | undefined, open: (id: number) => void) {
+  const opener = useRef(open);
+  opener.current = open; // a message outlives the render that made it
   const cutoff = useRef<number | null>(null);
   useEffect(() => {
     if (!jobs) return;
@@ -20,6 +22,6 @@ export function useWakeToasts(jobs: JobSummary[] | undefined) {
     for (const { j } of fresh) shown.add(`wake-${j.id}-${j.wokeAt}`);
     // Three or more in one refetch (the app was asleep) make one toast, not a stack.
     if (fresh.length >= 3) return void toast(`${fresh.length} jobs are back from snooze.`, { id: `wake-batch-${fresh.map(({ j }) => `${j.id}-${j.wokeAt}`).join()}`, waits: true });
-    for (const { j } of fresh) toast(`${jobInSentence(j, true)} is back in ${targetLabel(j.status)}.`, { id: `wake-${j.id}-${j.wokeAt}`, waits: true });
+    for (const { j } of fresh) toast(`${jobInSentence(j, true)} is back in ${targetLabel(j.status)}.`, { id: `wake-${j.id}-${j.wokeAt}`, waits: true, action: { label: 'Open', onClick: () => opener.current(j.id) } });
   }, [jobs]);
 }
