@@ -61,7 +61,7 @@ describe('list', () => {
 describe('Reports', () => {
   it('adds after a passing probe, with the essay feature and a derived argv', async () => {
     const v = await addReports();
-    expect(v).toMatchObject({ kind: 'reports', features: ['essay'], enabled: true, test: { ok: true, tools: ['search', 'read', 'list'] } });
+    expect(v).toMatchObject({ kind: 'reports', features: ['essay', 'chat'], enabled: true, test: { ok: true, tools: ['search', 'read', 'list'] } });
     expect(JSON.parse(rows()[0].config_json).bin).toBe(join(bin, 'reports-mcp'));
     expect(Object.keys(JSON.parse(rows()[0].config_json)).sort()).toEqual(['bin', 'roots']);
     expect(v.roots).toEqual([{ name: 'reports', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
@@ -69,7 +69,7 @@ describe('Reports', () => {
     expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([
       { key: 'reports', name: 'Reports', include: ['reports/atlas'], calls: 8, argv: [join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
     ]);
-    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
+    expect(enabledFor(handle, opts.cfg, 'chat', home).map((s) => s.name)).toEqual(['Reports']); // a new tool is on for the chat
   });
   it('stores nothing when the probe fails and returns the tail', async () => {
     install('exit1');
@@ -251,7 +251,7 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
     await rejects(svc.add({ ...c, command: custom() }), ForbiddenException, OFF);
     expect(rows()).toEqual([]);
     opts.cfg.allowCustomMcp = true;
-    expect(await svc.add({ ...c, command: custom() })).toMatchObject({ kind: 'custom', features: [], argv: [process.execPath, stub, 'ok'], test: { ok: true } });
+    expect(await svc.add({ ...c, command: custom() })).toMatchObject({ kind: 'custom', features: ['chat'], argv: [process.execPath, stub, 'ok'], test: { ok: true } });
   });
   it('patch and test, then enabledFor and list', async () => {
     opts.cfg.allowCustomMcp = true;

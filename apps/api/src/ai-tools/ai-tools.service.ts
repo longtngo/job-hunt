@@ -119,14 +119,14 @@ export class AiToolsService {
     if (body.kind === 'custom') {
       let argv: string[];
       ({ argv, r } = await this.probeCustom(body.command));
-      row = { ...base, kind: 'custom', configJson: JSON.stringify({ argv }), featuresJson: '[]' };
+      row = { ...base, kind: 'custom', configJson: JSON.stringify({ argv }), featuresJson: JSON.stringify(['chat']) };
     } else {
       const bin = this.reportsBin();
       const root = checkRoot(this.opts.cfg, this.opts.home, body.root);
       r = await this.probeReports(bin, [root]);
       const folders = r.folders?.[0] ?? [];
       const include = checkInclude(body.root, body.include, folders); // the folder as typed
-      row = { ...base, kind: 'reports', configJson: JSON.stringify({ bin, roots: [{ root, include, folders }] } satisfies ReportsCfg), featuresJson: JSON.stringify(['essay']) };
+      row = { ...base, kind: 'reports', configJson: JSON.stringify({ bin, roots: [{ root, include, folders }] } satisfies ReportsCfg), featuresJson: JSON.stringify(['essay', 'chat']) };
     }
     try {
       const { id } = this.handle.db.insert(mcpServers).values({ ...row, testJson: JSON.stringify(testOf(r)) }).returning({ id: mcpServers.id }).get();
