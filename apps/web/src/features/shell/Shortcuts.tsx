@@ -68,14 +68,26 @@ function onJob(k: string) {
   setTimeout(look, 0);
 }
 
-function handle(e: KeyboardEvent, qc: QueryClient) {
-  if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !on()) return;
+/** The keys that decide on a job. */
+const DECIDING = new Set(['p', 'a', 's', 'o']);
+
+/** `pressedInChat`: where the person last pressed or put the focus. */
+function handle(e: KeyboardEvent, qc: QueryClient, pressedInChat: boolean) {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target instanceof Element ? e.target : null;
   const k = e.key.toLowerCase();
-  // `/` and `?` by what was typed: many layouts need Shift for them.
-  if (e.shiftKey && k !== '?' && k !== '/') return;
   // While typing, with a menu or a box open, or with a card picked up.
   if (typing(t) || t?.matches('input, textarea, select') || covered() || t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
+  const nothing = !t || t === document.body || t === document.documentElement;
+  const chat = t?.closest('[data-chat]') ?? (nothing && pressedInChat ? document.querySelector('[data-chat]') : null);
+  // A letter typed for the chat goes into its question box: focus moved now, the browser puts the letter there. Never a decision.
+  if ((chat || (nothing && pressedInChat)) && e.key.length === 1 && e.key !== ' ' && !(on() && ['c', '/', '?'].includes(k))) {
+    chat?.querySelector('textarea')?.focus();
+    return;
+  }
+  // `/` and `?` by what was typed: many layouts need Shift for them.
+  if (e.repeat || !on() || (e.shiftKey && k !== '?' && k !== '/')) return;
+  if (DECIDING.has(k) && !nothing && !t.closest('[data-job-view], article[data-job-id]')) return;
   if (k === '?') openList();
   else if (k === '/') {
     const box = all('[data-search]').find(seen);
@@ -101,9 +113,18 @@ export function Shortcuts() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     openList = () => setOpen(true);
-    const key = (e: KeyboardEvent) => handle(e, qc);
+    let inChat = false;
+    const where = (e: Event) => { inChat = e.target instanceof Element && !!e.target.closest('[data-chat]'); };
+    const key = (e: KeyboardEvent) => handle(e, qc, inChat);
+    document.addEventListener('pointerdown', where, true);
+    document.addEventListener('focusin', where, true);
     document.addEventListener('keydown', key);
-    return () => { openList = () => undefined; document.removeEventListener('keydown', key); };
+    return () => {
+      openList = () => undefined;
+      document.removeEventListener('pointerdown', where, true);
+      document.removeEventListener('focusin', where, true);
+      document.removeEventListener('keydown', key);
+    };
   }, [qc]);
   return (
     <Dialog open={open} onOpenChange={setOpen}>

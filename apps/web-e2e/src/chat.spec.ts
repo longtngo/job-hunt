@@ -294,3 +294,38 @@ test.describe('on a phone, by touch', () => {
     await expect(chat(page)).toBeVisible();
   });
 });
+
+for (const [size, use] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['phone with a keyboard', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
+  test(`${size}: letters typed for the chat go into the question box and decide nothing`, async ({ browser, request }) => {
+    const company = `Juniper ${size.split(' ')[0]}`;
+    const id = await seed(request, company);
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    const phone = size !== 'desktop';
+    const press = (of: Locator) => (phone ? of.tap() : of.click());
+    await page.goto(`/?job=${id}&chat=${id}`);
+    await ask(page, 'pay');
+    await expect(saved(page)).toBeVisible(WAIT);
+    const reply = messages(page).getByText(`Fake reply about ${company}: pay`);
+    const status = async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status;
+
+    // A selection in an answer, a press on the empty space above, then Copy: each followed by typing.
+    const from = [
+      async () => { const b = (await reply.boundingBox())!; await page.mouse.move(b.x + 2, b.y + b.height / 2); await page.mouse.down(); await page.mouse.move(b.x + 90, b.y + b.height / 2, { steps: 4 }); await page.mouse.up(); },
+      async () => press(chat(page).locator('[data-chat-title]')),
+      async () => press(saved(page)),
+    ];
+    for (const go of from) {
+      await box(page).fill('');
+      await box(page).evaluate((e) => (e as HTMLElement).blur());
+      await go();
+      await expect(box(page)).not.toBeFocused();
+      await page.keyboard.type('pass as is?', { delay: 40 });
+      await expect(box(page)).toBeFocused();
+      await expect(box(page)).toHaveValue('pass as is?');
+    }
+    await page.waitForTimeout(500);
+    expect(await status()).toBe('ingested');
+    await context.close();
+  });
+}

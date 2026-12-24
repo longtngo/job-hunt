@@ -207,3 +207,62 @@ it('recent chats are in the chat\'s menu and open their job', async () => {
   await heading(3);
   await has('old question');
 });
+
+// Item 1: a letter typed for the chat must never decide on a job.
+/** A key as the browser types it: into whatever has focus once the key's own handlers have run. */
+const type = (key: string) => {
+  const kept = fireEvent.keyDown(document.activeElement!, { key, shiftKey: key !== key.toLowerCase() });
+  const el = document.activeElement;
+  if (kept && el instanceof HTMLTextAreaElement) fireEvent.change(el, { target: { value: el.value + key } });
+};
+const decides = () => {
+  const out: string[] = [];
+  server.events.on('request:start', ({ request }) => { if (/\/api\/jobs\/\d+(\/status|\/snooze)?$/.test(new URL(request.url).pathname) && request.method !== 'GET') out.push(request.method); });
+  return out;
+};
+const answered = async () => { start(); await openRowChat(1); await ask('why'); await say(1, 'Good pay.'); await end(1); await has('Good pay.'); };
+
+it.each([
+  ['the chat title', () => chatRegion().querySelector<HTMLElement>('[data-chat-title]')!],
+  ['Close chat', () => within(chatRegion()).getByRole('button', { name: 'Close chat' })],
+  ['Chat options', () => within(chatRegion()).getByRole('button', { name: 'Chat options' })],
+  ['the messages', () => within(chatRegion()).getByRole('region', { name: 'Messages' })],
+  ['Copy', () => within(chatRegion()).getAllByRole('button', { name: 'Copy message' })[0]],
+  ['Send', () => within(chatRegion()).getByRole('button', { name: 'Send' })],
+])('a letter with focus on %s goes into the question box and decides nothing', async (_, from) => {
+  await answered();
+  const writes = decides();
+  for (const k of ['p', 'a', 's', 'o', 'j', 'k', 'z', 'P']) {
+    fireEvent.change(box(), { target: { value: '' } });
+    const at = from();
+    at.removeAttribute('disabled'); // Send with an empty box takes no focus
+    act(() => at.focus());
+    type(k);
+    expect([k, box().value, document.activeElement]).toEqual([k, k, box()]);
+  }
+  expect(writes).toEqual([]);
+  expect(screen.queryByRole('menu')).toBeNull();
+});
+
+it('after a press on the chat\'s empty space a letter goes into the box; after one elsewhere it decides again', async () => {
+  await answered();
+  const writes = decides();
+  fireEvent.pointerDown(chatRegion().querySelector('[data-chat-title]')!.parentElement!);
+  act(() => (document.activeElement as HTMLElement).blur());
+  type('p');
+  expect(box().value).toBe('p');
+  expect(writes).toEqual([]);
+  fireEvent.pointerDown(document.body);
+  act(() => (document.activeElement as HTMLElement).blur());
+  type('p');
+  await waitFor(() => expect(writes.length).toBeGreaterThan(0));
+});
+
+it('a deciding key does nothing with focus outside the job, a row or a card', async () => {
+  await answered();
+  const writes = decides();
+  act(() => screen.getAllByRole('button', { name: /Find a job|Add job|Profile/ })[0].focus());
+  type('p');
+  await new Promise((r) => setTimeout(r, 80));
+  expect(writes).toEqual([]);
+});
