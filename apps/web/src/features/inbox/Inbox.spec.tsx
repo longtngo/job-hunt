@@ -211,7 +211,7 @@ describe('the four lists', () => {
   it('a row opens its job by click or Enter; its buttons do not; chat opens the chat', () => {
     const onOpen = vi.fn(), onChat = vi.fn();
     view([job(3, { company: 'Acme', hasChat: true })], { onOpen, onChat });
-    press('Side chat about Acme');
+    press('Ask about Acme, has a chat');
     expect(onChat).toHaveBeenCalledWith(3);
     expect(onOpen).not.toHaveBeenCalled();
     fireEvent.click(row(3));
@@ -222,14 +222,14 @@ describe('the four lists', () => {
   it('each row has the same two places: Pass, a bell or an answer first, then chat', async () => {
     await live();
     const names = (id: number) => within(row(id)).getAllByRole('button').map((b) => b.getAttribute('aria-label'));
-    expect(names(1)).toEqual(['Pass on Co1', 'Side chat about Co1']);
-    expect(names(3)).toEqual(['Side chat about Co3']); // a possible copy is answered in the job
+    expect(names(1)).toEqual(['Pass on Co1', 'Ask about Co1']);
+    expect(names(3)).toEqual(['Ask about Co3']); // a possible copy is answered in the job
     press('Follow up 3');
-    expect(names(4)).toEqual(['Follow up with Co4', 'Side chat about Co4']);
+    expect(names(4)).toEqual(['Follow up with Co4', 'Ask about Co4']);
     press('Snoozed 2');
-    expect(names(9)).toEqual(['Side chat about Co9']);
+    expect(names(9)).toEqual(['Ask about Co9']);
     press('Filtered 2');
-    expect(names(11)).toEqual(['Move to Inbox: Co11', 'Side chat about Co11']);
+    expect(names(11)).toEqual(['Move to Inbox: Co11', 'Ask about Co11']);
   });
 
   it('an empty list says why, and offers the way on', async () => {

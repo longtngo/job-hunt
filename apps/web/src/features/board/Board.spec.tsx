@@ -65,7 +65,7 @@ describe('Board', () => {
     const onOpen = vi.fn(), onChat = vi.fn();
     store = [job(7, { company: 'Acme', hasChat: true, status: 'applied' })];
     renderWithClient(<Harness onOpen={onOpen} onChat={onChat} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Acme' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Acme, has a chat' }));
     expect(onChat).toHaveBeenCalledWith(7);
     expect(onOpen).not.toHaveBeenCalled();
   });
@@ -1233,14 +1233,14 @@ describe('Board', () => {
     it.each(['Space', 'Enter'])('%s on it starts no drag and opens nothing', async (code) => {
       const onOpen = vi.fn();
       await view([job(1, { status: 'applied' })], onOpen);
-      fireEvent.keyDown(screen.getByRole('button', { name: 'Side chat about Co1' }), { code, key: code === 'Space' ? ' ' : 'Enter' });
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Ask about Co1' }), { code, key: code === 'Space' ? ' ' : 'Enter' });
       await settle();
       expect(lifted()).toBe(false);
       expect(onOpen).not.toHaveBeenCalled();
     });
     it('pointer-down then a move on it starts no drag', async () => {
       await view([job(1, { status: 'applied' })]);
-      fireEvent.mouseDown(screen.getByRole('button', { name: 'Side chat about Co1' }), { button: 0, clientX: 0, clientY: 0 });
+      fireEvent.mouseDown(screen.getByRole('button', { name: 'Ask about Co1' }), { button: 0, clientX: 0, clientY: 0 });
       fireEvent.mouseMove(document, { clientX: 40, clientY: 40 });
       await settle();
       expect(lifted()).toBe(false);

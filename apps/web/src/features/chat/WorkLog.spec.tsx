@@ -69,13 +69,13 @@ describe('WorkLog', () => {
     expect(screen.queryByText(/done/)).toBeNull();
   });
 
-  it('Working ticks once a second from startedAt', () => {
+  it('the status says what the answer is doing and ticks once a second from startedAt', () => {
     vi.useFakeTimers();
     try {
-      render(<Working startedAt={Date.now()} />);
-      expect(screen.getByText('Working for 0s')).toBeTruthy();
+      render(<Working startedAt={Date.now()} label="Thinking" />);
+      expect(screen.getByText('Thinking').parentElement!.textContent).toBe('Thinking, 0s');
       act(() => { vi.advanceTimersByTime(3000); });
-      expect(screen.getByText('Working for 3s')).toBeTruthy();
+      expect(screen.getByText('Thinking').parentElement!.textContent).toBe('Thinking, 3s');
     } finally { vi.useRealTimers(); }
   });
 });

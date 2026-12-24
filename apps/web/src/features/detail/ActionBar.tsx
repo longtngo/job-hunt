@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { ChatOn } from '@/features/chat/live';
+import { useLayoutEffect, useRef, type ReactNode, useContext } from 'react';
 import { AlarmClockIcon, BanIcon, BellIcon, ChevronDownIcon, ExternalLinkIcon, MessageCircleIcon, MoreHorizontal } from 'lucide-react';
 import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -265,12 +266,13 @@ export function moreItems(p: BarProps): Item[] {
 /** The chat button and the "..." menu, after the place's buttons (in the job's own top line in the phone layout). */
 export function JobTools(p: BarProps) {
   const { d, compact, act, canApply } = p;
+  const chatOn = useContext(ChatOn).on === d.id;
   const name = jobInSentence(d);
   const size = compact ? 'size-11' : 'size-9';
   return (
     <>
       {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line. */}
-      <Button variant="ghost" className={cn(size, !compact && canApply && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
+      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && canApply && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
       <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );

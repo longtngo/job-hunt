@@ -31,12 +31,12 @@ export function focusFallback(jobId?: string | null, near?: Near) {
   (home || panel()?.querySelector<HTMLElement>('[data-focus-home]'))?.focus({ preventScroll: true });
 }
 
-/** Where focus goes when what had it is gone and nothing opened it: the page's resting place, else the side panel's tab (on a phone it
+/** Where focus goes when what had it is gone and nothing opened it: the page's resting place, else the chat's heading (on a phone it
  * covers the page), else the page's heading. */
 export function focusRest() {
   focusFallback();
   // Last, the page itself: Finished, Settings and Activity have no heading that takes it.
-  for (const sel of ['aside:not([hidden]) [role="tab"][aria-selected="true"]', 'header h1', '[role="tabpanel"][data-state="active"]']) {
+  for (const sel of ['[data-chat-title]', 'header h1', '[role="tabpanel"][data-state="active"]']) {
     if (!focusLost(null)) return;
     document.querySelector<HTMLElement>(sel)?.focus();
   }

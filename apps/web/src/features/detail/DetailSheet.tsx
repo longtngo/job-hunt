@@ -1,3 +1,4 @@
+import { ChatOn } from '@/features/chat/live';
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -99,6 +100,7 @@ export interface DetailSheetProps {
  * focus starts. `onOpen` switches to another job; `onLearned` takes you to what the scorer learned. */
 export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, back, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
   const bar = useContext(JobBar);
+  const chat = useContext(ChatOn);
   const qc = useQueryClient();
   const { data, error, refetch } = useJob(id);
   const gone = id != null && notFound(error);
@@ -127,6 +129,8 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
     if (t !== document.body && !box.current?.contains(t) && !(closable && (t as Element).matches?.('article[data-job-id]'))) return;
     if (ownEscape(t)) return;
     if (dropScores()) e.preventDefault();
+    // The chat beside the job goes first, one step at a time.
+    else if (chat.on === id) { e.preventDefault(); chat.close(); }
     else if (mode === 'page' || closable) { e.preventDefault(); onClose(); }
   };
   useEffect(() => {

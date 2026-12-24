@@ -28,9 +28,8 @@ const subscribe = (cb: () => void) => {
 };
 export const useCompact = () => useSyncExternalStore(subscribe, () => window.matchMedia(COMPACT).matches);
 
-/** Below 900 px the side panel stands where the app was. */
-const PANEL_COVERS = '(max-width: 900px)';
-export const usePanelCovers = () => useSyncExternalStore(
-  (cb) => { const m = window.matchMedia(PANEL_COVERS); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb); },
-  () => window.matchMedia(PANEL_COVERS).matches,
+/** True while the window matches `query`: the widths at which the chat's column takes another's place. */
+export const useMedia = (query: string) => useSyncExternalStore(
+  (cb) => { const m = window.matchMedia(query); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb); },
+  () => window.matchMedia(query).matches,
 );

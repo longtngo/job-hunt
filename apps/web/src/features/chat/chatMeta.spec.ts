@@ -24,8 +24,8 @@ describe('chatMeta', () => {
 
   it('the preview shows your message in the real grey bubble with its copy icon', () => {
     render(createElement(ChatSettings));
-    const bubble = screen.getByText('Have I done anything like their event-sourcing work?').parentElement!;
-    expect(bubble.className).toContain('max-w-[80%]');
+    const bubble = screen.getByText('Have I done anything like their event-sourcing work?').closest('div')!;
+    expect(bubble.className).toContain('max-w-[85%]');
     expect(bubble.className).toContain('[overflow-wrap:anywhere]');
     expect(bubble.className).toContain('bg-muted');
     expect(bubble.className).not.toContain('bg-primary');

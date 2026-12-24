@@ -31,14 +31,16 @@ const id = (v: string | null) => (v !== null && ID.test(v) ? Number(v) : null);
 
 export function parsePlace(search: string, hash = ''): Place {
   const q = new URLSearchParams(search);
-  const tab = TAB_OF.get(q.get('tab') ?? '') ?? 'inbox';
+  const run = id(q.get('run'));
+  // A run has its page: a link to one opens Applying, wherever it was written.
+  const tab = run !== null ? 'applying' : (TAB_OF.get(q.get('tab') ?? '') ?? 'inbox');
   const s = q.get('section');
   const section = tab === 'profile' ? (SECTIONS.find((x) => x === s) ?? 'profile') : null;
   const chat = id(q.get('chat'));
-  // A chat is a run's conversation window, so the two never show together; the chat wins.
+  // The chat stands beside the open job: a link to a chat alone opens its job. On Applying the job is the run's.
   const list = tab === 'inbox' ? (LISTS.get(q.get('list') ?? '') ?? ANCHORS.get(hash)) : undefined;
   const stage = tab === 'board' ? STAGES.get(q.get('stage') ?? '') : undefined;
-  return { tab, section, job: id(q.get('job')), chat, run: chat === null ? id(q.get('run')) : null, ...(list && { list }), ...(stage && { stage }) };
+  return { tab, section, job: id(q.get('job')) ?? (tab === 'applying' ? null : chat), chat, run, ...(list && { list }), ...(stage && { stage }) };
 }
 
 export function formatPlace(p: Place): string {
@@ -48,15 +50,16 @@ export function formatPlace(p: Place): string {
   if (p.tab === 'inbox' && p.list) q.push(`list=${p.list}`);
   if (p.tab === 'board' && p.stage) q.push(`stage=${p.stage}`);
   if (p.job !== null) q.push(`job=${p.job}`);
+  if (p.tab === 'applying' && p.run !== null) q.push(`run=${p.run}`);
   if (p.chat !== null) q.push(`chat=${p.chat}`);
-  else if (p.run !== null) q.push(`run=${p.run}`);
   return q.length ? `?${q.join('&')}` : '';
 }
 
 // Whether moving from a to b should replace the history entry rather than push one: only a change of section or job
 // within the same screen. Appearing or vanishing job/chat/run, or a different tab, is a new place.
 export const replaces = (a: Place, b: Place): boolean => {
-  const flat = (p: Place) => formatPlace({ ...p, section: null, job: p.job === null ? null : 1 });
+  // The chat follows the open job, so its number changes with the job's.
+  const flat = (p: Place) => formatPlace({ ...p, section: null, job: p.job === null ? null : 1, chat: p.chat === null ? null : 1 });
   return flat(a) === flat(b);
 };
 

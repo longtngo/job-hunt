@@ -7,17 +7,16 @@ const job = detail(1, { title: 'Senior Engineer', score: 7, companyResearch: { r
 const show = (sources: ChatSource[], over: Partial<Parameters<typeof ContextsLine>[0]> = {}) => {
   const onAdd = vi.fn(); const onManage = vi.fn();
   render(<ContextsLine job={job} resumeFile="cv.pdf" sources={sources} onAdd={onAdd} onManage={onManage} {...over} />);
-  return { onAdd, onManage, head: () => screen.getByRole('button', { name: /contexts available/ }) };
+  return { onAdd, onManage, head: () => screen.getByRole('button', { name: /^Uses the post/ }) };
 };
 
 describe('ContextsLine', () => {
   it('counts contexts, and an unavailable source still counts and shows its sentence', () => {
     const { head } = show([{ key: 'reports', name: 'Reports', scope: ['reports/atlas', 'reports/notes', 'cents/essays'] }, { key: 'web', name: 'GitHub', scope: [], why: 'test-failed' }]);
-    expect(head().textContent).toContain('▸');
-    expect(head().textContent).toContain('7 contexts available');
+    expect(head().textContent).toBe('Uses the post, research, your resume and 4 more');
     expect(head().getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(head());
-    expect(head().textContent).toContain('▾');
+    expect(head().getAttribute('aria-expanded')).toBe('true');
     for (const t of ['3 folders in 2 report folders', 'reports (2): atlas, notes', 'cents (1): essays']) expect(screen.getByText(t)).toBeTruthy();
     expect(screen.getByText('Its last test failed. Test it in Settings → AI tools.')).toBeTruthy();
     expect(screen.getAllByText('MCP server')).toHaveLength(2);
@@ -67,13 +66,13 @@ describe('ContextsLine', () => {
   });
   it('Your notes: a row (counted, no detail) only when the job has notes', () => {
     const { head } = show([], { job: { ...job, notes: 'call Sam' } });
-    expect(head().textContent).toContain('6 contexts available');
+    expect(head().textContent).toBe('Uses the post, research, your resume and 3 more');
     fireEvent.click(head());
     expect(screen.getByText('Your notes')).toBeTruthy();
   });
   it('no notes row for blank notes, and it is not counted', () => {
     const { head } = show([], { job: { ...job, notes: '  ' } });
-    expect(head().textContent).toContain('5 contexts available');
+    expect(head().textContent).toBe('Uses the post, research, your resume and 2 more');
     fireEvent.click(head());
     expect(screen.queryByText('Your notes')).toBeNull();
   });

@@ -72,8 +72,11 @@ const popTo = (url: string) => act(() => { window.history.replaceState(null, '',
 /** The same through the prototype's replaceState, which the history spies do not see: for a test that counts the app's own writes. */
 const popQuiet = (url: string) => act(() => { History.prototype.replaceState.call(window.history, null, '', url); dispatchEvent(new PopStateEvent('popstate')); });
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
-const applyTab = (co: string) => screen.queryByRole('tab', { name: `🌐 Apply: ${co}` });
-const chatTab = (co: string) => screen.queryByRole('tab', { name: `💬 Chat: ${co}` });
+/** The run open on the Applying page, by its company; the chat beside the job, by its heading. */
+const applyRun = (co: string) => screen.queryByText(`Applying: ${co}`);
+const findRun = (co: string) => screen.findByText(`Applying: ${co}`);
+const chatOf = (co: string) => screen.queryByRole('heading', { name: new RegExp(`^Ask about ${co}`), hidden: true });
+const findChat = (co: string) => screen.findByRole('heading', { name: new RegExp(`^Ask about ${co}`), hidden: true });
 
 describe('deep links: tab, section, job and chat in the URL', () => {
   it('clicking Board pushes ?tab=board', async () => {
@@ -144,85 +147,75 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     expect(s.rep.mock.calls.length).toBe(0);
   });
 
-  describe('a chat link to a job that is not there', () => {
-    const lastClose = (hidden = false) => screen.getAllByRole('button', { name: 'Close', hidden }).pop() as HTMLElement; // the notice's own Close, after the head's
-    const missing = () => server.use(http.get('*/api/jobs/:id', ({ params }) => (params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json(detail(Number(params.id))))), http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ message: 'no' }, { status: 404 })));
-    it('shows the notice with its Close; Close closes that chat tab and the address loses ?chat=', async () => {
-      missing();
-      at('/?chat=9');
-      renderApp();
-      expect(await screen.findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
-      expect(screen.getByText('Job #9')).toBeTruthy();
-      expect(window.location.search).toBe('?chat=9');
-      fireEvent.click(lastClose());
-      await waitFor(() => expect(screen.queryByRole('heading', { name: "This job isn't here any more" })).toBeNull());
-      expect(chatTab('Co9')).toBeNull();
-      expect(screen.queryByRole('tab', { name: /Chat/ })).toBeNull();
-      await waitFor(() => expect(window.location.search).toBe(''));
-    });
-    it('with another chat open, Close closes the missing job\'s tab and leaves the other', async () => {
-      server.use(http.get('*/api/jobs/:id', ({ params }) => params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json(detail(Number(params.id), { company: `Co${params.id}` }))), http.get('*/api/jobs/:id/chat', ({ params }) => params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json({ messages: [], busy: false })));
-      at('/?chat=1');
-      renderApp();
-      await screen.findByRole('tab', { name: '💬 Chat: Co1' });
-      popTo('/?chat=9');
-      await screen.findByRole('heading', { name: "This job isn't here any more" });
-      expect(screen.getByRole('tab', { name: '💬 Chat: Co1', hidden: true })).toBeTruthy();
-      fireEvent.click(lastClose());
-      await waitFor(() => expect(screen.queryByRole('heading', { name: "This job isn't here any more" })).toBeNull());
-      expect(await screen.findByRole('tab', { name: '💬 Chat: Co1' })).toBeTruthy();
-      expect(screen.queryByRole('tab', { name: /Chat: Job 9/ })).toBeNull();
-    });
-    it('Close closes the tab of the job it names, not whichever tab is active', async () => {
-      server.use(http.get('*/api/jobs/:id', ({ params }) => params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json(detail(Number(params.id), { company: `Co${params.id}` }))), http.get('*/api/jobs/:id/chat', ({ params }) => params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json({ messages: [], busy: false })));
-      at('/?chat=9');
-      renderApp();
-      await screen.findByRole('heading', { name: "This job isn't here any more" });
-      popTo('/?chat=1'); // the panel keeps the missing job's tab, now behind chat 1
-      await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true });
-      fireEvent.click(lastClose(true)); // the hidden notice's own Close
-      await waitFor(() => expect(screen.queryByRole('tab', { name: /Chat: Job 9/, hidden: true })).toBeNull());
-      expect(screen.getByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
-    });
-    it("with an apply run for the same job also open, Close closes the chat tab and leaves the run's", async () => {
-      server.use(http.get('*/api/jobs/:id', ({ params }) => params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json(detail(Number(params.id), { company: `Co${params.id}` }))), http.get('*/api/jobs/:id/chat', ({ params }) => params.id === '9' ? HttpResponse.json({ message: 'no' }, { status: 404 }) : HttpResponse.json({ messages: [], busy: false })));
-      server.use(http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...runBody(Number(params.id)), jobId: 9, company: 'Co9' }))); // run 5 belongs to the deleted job too
-      at('/?run=5');
-      renderApp();
-      await screen.findByRole('tab', { name: /🌐 Apply/ }); // the run's tab comes first, the chat's after it
-      popTo('/?chat=9');
-      await screen.findByRole('heading', { name: "This job isn't here any more" });
-      fireEvent.click(lastClose());
-      await waitFor(() => expect(screen.queryByRole('heading', { name: "This job isn't here any more" })).toBeNull());
-      expect(screen.queryByRole('tab', { name: /💬 Chat/, hidden: true })).toBeNull();
-      expect(await screen.findByRole('tab', { name: /🌐 Apply: / })).toBeTruthy();
-      await waitFor(() => expect(window.location.search).toBe('?run=5'));
-    });
-    it('Close cancels a run link that is still loading', async () => {
-      missing();
-      at('/?chat=9');
-      renderApp();
-      await screen.findByRole('heading', { name: "This job isn't here any more" });
-      const go = hold(7);
-      popQuiet('/?run=7'); // a pending link hides the panel; its controls are still there
-      fireEvent.click(lastClose(true));
-      await waitFor(() => expect(window.location.search).toBe(''));
-      go();
-      await settle();
-      expect(applyTab('Co1')).toBeNull();
-      expect(window.location.search).toBe('');
-    });
+  it('a chat link to a job that is not there shows the notice in the chat; its Close closes the chat and the address loses ?chat=', async () => {
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ message: 'no' }, { status: 404 })), http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ message: 'no' }, { status: 404 })));
+    at('/?chat=9');
+    renderApp();
+    const chat = await screen.findByRole('region', { name: 'Chat' });
+    expect(await within(chat).findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
+    expect(within(chat).getByText('Job #9')).toBeTruthy();
+    expect(window.location.search).toBe('?job=9&chat=9');
+    fireEvent.click(within(chat).getAllByRole('button', { name: /^Close/ }).pop()!);
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull());
+    await waitFor(() => expect(window.location.search).toBe('?job=9'));
   });
 
   it("opening a job's side chat pushes ?chat=<id>", async () => {
     at('/?job=1');
     renderApp();
-    const chat = await screen.findByRole('button', { name: /^Ask about / });
+    const chat = within(await dialog()).findByRole('button', { name: /^Ask about / });
     const s = spies();
-    fireEvent.click(chat);
+    fireEvent.click(await chat);
     await waitFor(() => expect(window.location.search).toBe('?job=1&chat=1'));
     expect(calls(s)).toEqual([1, 0]);
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co1' })).toBeTruthy();
+    expect(await findChat('Co1')).toBeTruthy();
+  });
+
+  it('closing a chat takes its entry out of the way of Back: the job stays, and Back leaves it', async () => {
+    at('/?job=1');
+    renderApp();
+    fireEvent.click(await within(await dialog()).findByRole('button', { name: /^Ask about / }));
+    await waitFor(() => expect(window.location.search).toBe('?job=1&chat=1'));
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => popTo('/?job=1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Close chat' }));
+    await waitFor(() => expect(window.location.search).toBe('?job=1'));
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(chatOf('Co1')).toBeNull();
+  });
+
+  it('closing the job closes its chat with it: the next job opens without one', async () => {
+    onBoard();
+    at('/?tab=board&job=1&chat=1');
+    renderApp();
+    await findChat('Co1');
+    fireEvent.click(within(await dialog()).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(chatOf('Co1')).toBeNull());
+    await openJob(1);
+    await dialog();
+    await settle();
+    expect(chatOf('Co1')).toBeNull();
+    expect(window.location.search).toBe('?tab=board&job=1');
+  });
+
+  it('the chat follows the job, in place of its entry', async () => {
+    at('/?job=1&chat=1');
+    renderApp();
+    await findChat('Co1');
+    const s = spies();
+    await openJob(2);
+    await findChat('Co2');
+    await waitFor(() => expect(window.location.search).toBe('?job=2&chat=2'));
+    expect(calls(s)).toEqual([0, 1]);
+    expect(chatOf('Co1')).toBeNull();
+  });
+
+  it('a link to a chat alone opens its job with the chat beside it', async () => {
+    at('/?chat=2');
+    const s = spies();
+    renderApp();
+    await findChat('Co2');
+    await waitFor(() => expect(window.location.search).toBe('?job=2&chat=2'));
+    expect(calls(s)).toEqual([0, 1]);
   });
 
   it('reload restores the whole place without a history entry', async () => {
@@ -232,7 +225,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     renderApp();
     await selected(/^Board/);
     await dialog();
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', hidden: true })).toBeTruthy(); // hidden: the open job dialog is modal
+    expect(await findChat('Co1')).toBeTruthy();
     await settle();
     expect(calls(s)).toEqual([0, 0]);
     expect(window.location.search).toBe('?tab=board&job=1&chat=1');
@@ -276,37 +269,37 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     expect(calls(s)).toEqual([0, 1]); // the one replaceState is popTo's own
   });
 
-  it('Back to a hidden-panel place names nothing', async () => {
+  it('Back to a place with no chat closes it and writes nothing', async () => {
     onBoard();
     renderApp();
     await pick(/^Board/);
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=board&chat=1'));
-    await screen.findByRole('tab', { name: '💬 Chat: Co1' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
+    await waitFor(() => expect(window.location.search).toBe('?tab=board&job=1&chat=1'));
+    await findChat('Co1');
     const s = spies();
     popTo('/');
-    await waitFor(() => expect(screen.queryByRole('tab', { name: '💬 Chat: Co1' })).toBeNull());
+    await waitFor(() => expect(chatOf('Co1')).toBeNull());
     await selected(/^Inbox/);
     await settle();
     expect(window.location.search).toBe('');
     expect(calls(s)).toEqual([0, 1]); // popTo's own replaceState
   });
 
-  it('Back and Forward to a chat place show its panel again, writing nothing', async () => {
+  it('Back and Forward to a chat place show the chat again, writing nothing', async () => {
     onBoard();
     renderApp();
     await pick(/^Board/);
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=board&chat=1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
+    await waitFor(() => expect(window.location.search).toBe('?tab=board&job=1&chat=1'));
     popTo('/?tab=board');
-    await waitFor(() => expect(screen.queryByRole('tab', { name: '💬 Chat: Co1' })).toBeNull());
+    await waitFor(() => expect(chatOf('Co1')).toBeNull());
     const s = spies();
-    popTo('/?tab=board&chat=2');
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2' })).toBeTruthy();
-    popTo('/?tab=board&chat=1');
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
+    popTo('/?job=2&chat=2');
+    expect(await findChat('Co2')).toBeTruthy();
+    popTo('/?tab=board&job=1&chat=1');
+    expect(await findChat('Co1')).toBeTruthy();
     await settle();
-    expect(window.location.search).toBe('?tab=board&chat=1');
+    expect(window.location.search).toBe('?tab=board&job=1&chat=1');
     expect(calls(s)).toEqual([0, 2]); // popTo's own replaceStates
   });
 
@@ -400,33 +393,41 @@ describe('deep links: apply-run links', () => {
   const NOT_HERE = "The apply run in this link isn't here any more";
   const COULDNT = "Couldn't load the apply run";
 
-  it('run link opens the run with no history entry', async () => {
+  it('run link opens the Applying page on the run with no history entry', async () => {
     const go = hold(7);
-    at('/?run=7');
+    at('/?tab=applying&run=7');
     const len = window.history.length;
     const s = spies();
     renderApp();
-    await selected(/^Inbox/);
+    await selected(/^Applying/);
     await settle();
-    expect(window.location.search).toBe('?run=7');
-    expect(applyTab('Co1')).toBeNull(); // still loading
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    expect(applyRun('Co1')).toBeNull(); // still loading
     go();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    await settle();
-    expect(window.location.search).toBe('?run=7');
+    expect(await findRun('Co1')).toBeTruthy();
+    expect(window.location.search).toBe('?tab=applying&run=7');
     expect(calls(s)).toEqual([0, 0]);
     expect(window.history.length).toBe(len);
   });
 
+  it('a run address written without its tab is completed by one replace', async () => {
+    at('/?run=7');
+    const s = spies();
+    renderApp();
+    await findRun('Co1');
+    expect(window.location.search).toBe('?tab=applying&run=7');
+    expect(calls(s)).toEqual([0, 1]);
+  });
+
   it('a run link to a missing run is dropped by one replace, with a toast', async () => {
     const t = err();
-    at('/?run=404');
+    at('/?tab=applying&run=404');
     const len = window.history.length;
     const s = spies();
     renderApp();
     await waitFor(() => expect(t).toHaveBeenCalledWith(NOT_HERE));
     await settle();
-    expect(window.location.search).toBe('');
+    expect(window.location.search).toBe('?tab=applying');
     expect(calls(s)).toEqual([0, 1]);
     expect(window.history.length).toBe(len);
     expect(t).toHaveBeenCalledTimes(1);
@@ -434,10 +435,10 @@ describe('deep links: apply-run links', () => {
 
   it('a path that starts with //: dropping a missing run link still replaces the address, on this origin', async () => {
     err();
-    weird('?run=404');
+    weird('?tab=applying&run=404');
     const s = spies();
     renderApp();
-    await waitFor(() => expect(window.location.search).toBe(''));
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
     await settle();
     for (const url of [...s.rep.mock.calls, ...s.push.mock.calls].map((c) => c[2] as string)) expect(new URL(url, window.location.href).origin).toBe(window.location.origin); // what the app wrote, wherever it resolves
     expect(calls(s)).toEqual([0, 1]);
@@ -446,9 +447,9 @@ describe('deep links: apply-run links', () => {
   });
 
   it('a failed run link keeps the #hash of the address', async () => {
-    at('/?run=404#frag');
+    at('/?tab=applying&run=404#frag');
     renderApp();
-    await waitFor(() => expect(window.location.search).toBe(''));
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
     expect(window.location.hash).toBe('#frag');
   });
 
@@ -461,7 +462,7 @@ describe('deep links: apply-run links', () => {
     fireEvent.click(show);
     await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
     expect(calls(s)).toEqual([1, 0]);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
+    expect(await findRun('Co2')).toBeTruthy();
   });
 
   it('Back to ?run=8 (fetched after) writes nothing', async () => {
@@ -469,118 +470,61 @@ describe('deep links: apply-run links', () => {
     await selected(/^Inbox/);
     const go = hold(8);
     const s = spies();
-    popQuiet('/?run=8');
+    popQuiet('/?tab=applying&run=8');
     await settle();
     expect(calls(s)).toEqual([0, 0]);
-    expect(window.location.search).toBe('?run=8');
+    expect(window.location.search).toBe('?tab=applying&run=8');
     go();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
+    expect(await findRun('Co2')).toBeTruthy();
     await settle();
-    expect(window.location.search).toBe('?run=8');
+    expect(window.location.search).toBe('?tab=applying&run=8');
     expect(calls(s)).toEqual([0, 0]);
   });
 
-  it('Back to ?run=404 writes exactly one replace, to /', async () => {
+  it('Back to ?run=404 writes exactly one replace, to the page without it', async () => {
     const t = err();
     renderApp();
     await selected(/^Inbox/);
     const s = spies();
-    popQuiet('/?run=404');
-    await waitFor(() => expect(window.location.search).toBe(''));
+    popQuiet('/?tab=applying&run=404');
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
     await settle();
     expect(calls(s)).toEqual([0, 1]);
     expect(t).toHaveBeenCalledWith(NOT_HERE);
-    expect(applyTab('Co2')).toBeNull();
+    expect(applyRun('Co2')).toBeNull();
   });
 
-  it('a link whose run answers after the URL has left it does not open (the loader checks the address)', async () => {
-    const go = hold(7);
-    at('/?run=7');
-    renderApp();
-    await selected(/^Inbox/);
-    History.prototype.replaceState.call(window.history, null, '', '/?tab=board'); // the address moved on; no popstate has been handled yet
-    go();
-    await settle();
-    expect(applyTab('Co1')).toBeNull();
-  });
 
-  it('I10a: Back to / while ?run=7 loads, release: the panel stays closed', async () => {
+  it('I10a: Back to / while ?run=7 loads, release: nothing opens', async () => {
     const go = hold(7);
-    at('/?run=7');
+    at('/?tab=applying&run=7');
     const s = spies();
     renderApp();
-    await selected(/^Inbox/);
+    await selected(/^Applying/);
     popQuiet('/');
     go();
     await settle();
-    expect(applyTab('Co1')).toBeNull();
+    expect(applyRun('Co1')).toBeNull();
     expect(window.location.search).toBe('');
     expect(calls(s)).toEqual([0, 0]);
   });
 
-  it('I10b: opening a side chat while ?run=7 loads, release: the chat stays active', async () => {
-    const go = hold(7);
-    at('/?job=1&run=7');
-    renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: /^Ask about / }));
-    await waitFor(() => expect(window.location.search).toBe('?job=1&chat=1'));
-    go();
-    await settle();
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
-    expect(applyTab('Co1')).toBeNull();
-    expect(window.location.search).toBe('?job=1&chat=1');
-  });
 
-  it('I10c: Board while ?run=7 loads is one push to ?tab=board&run=7, then the run opens', async () => {
+  it('I10c: Board while ?run=7 loads leaves the run behind, in one push', async () => {
     const go = hold(7);
-    at('/?run=7');
+    at('/?tab=applying&run=7');
     renderApp();
-    await selected(/^Inbox/);
+    await selected(/^Applying/);
     const s = spies();
     await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board&run=7'));
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
     go();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
     await settle();
-    expect(window.location.search).toBe('?tab=board&run=7');
+    expect(applyRun('Co1')).toBeNull();
+    expect(window.location.search).toBe('?tab=board');
     expect(calls(s)).toEqual([1, 0]);
   });
 
-  describe('I10d: a floating run, then Back to ?run=7 loading', () => {
-    const floating = async () => {
-      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
-      renderApp();
-      await pick(/^Applying/);
-      fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
-      const dock = await screen.findByRole('dialog', { name: 'Apply for me, floating' });
-      expect(dock.hasAttribute('data-floating-run')).toBe(true); // what the message bar keeps clear of
-      await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-      const go = hold(7);
-      popQuiet('/?tab=applying&run=7');
-      expect(window.location.search).toBe('?tab=applying&run=7');
-      return { go, dock };
-    };
-    it('Back to panel: the floating run shows, run 7 never opens', async () => {
-      const { go } = await floating();
-      fireEvent.click(await screen.findByRole('button', { name: 'Back to panel' }));
-      await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
-      go();
-      await settle();
-      expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
-      expect(applyTab('Co1')).toBeNull();
-      expect(window.location.search).toBe('?tab=applying&run=9');
-    });
-    it('close: nothing opens, the URL has no run', async () => {
-      const { go, dock } = await floating();
-      fireEvent.click(within(dock).getByRole('button', { name: 'Close' }));
-      await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-      go();
-      await settle();
-      expect(applyTab('Co1')).toBeNull();
-      expect(window.location.search).toBe('?tab=applying');
-    });
-  });
 
   it('opening a run by hand while a link loads cancels the link', async () => {
     const go = hold(7);
@@ -591,94 +535,40 @@ describe('deep links: apply-run links', () => {
     await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
     go();
     await settle();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
-    expect(applyTab('Co1')).toBeNull();
+    expect(await findRun('Co2')).toBeTruthy();
+    expect(applyRun('Co1')).toBeNull();
     expect(window.location.search).toBe('?tab=applying&run=9');
   });
 
-  it('below 900 px, a link out of the panel (Manage in Settings → AI tools) cancels the link and floats the panel away', async () => {
-    const real = window.matchMedia;
-    window.matchMedia = ((q: string) => ({ ...real(q), matches: q.includes('max-width: 900px') })) as never;
-    server.use(http.get('*/api/ai-tools', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
-    try {
-      at('/?chat=1');
-      renderApp();
-      await screen.findByRole('tab', { name: '💬 Chat: Co1' });
-      const go = hold(7);
-      popQuiet('/?run=7');
-      // The pending link hides the panel; its controls are still there.
-      const contexts = await screen.findByRole('button', { name: /contexts available/, hidden: true });
-      if (contexts.getAttribute('aria-expanded') !== 'true') fireEvent.click(contexts);
-      fireEvent.click(await screen.findByRole('button', { name: 'Manage in Settings → AI tools', hidden: true }));
-      await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=ai-tools'));
-      go();
-      await settle();
-      expect(applyTab('Co1')).toBeNull();
-      expect(window.location.search).toBe('?tab=settings&section=ai-tools');
-    } finally { window.matchMedia = real; }
-  });
 
-  it('closing the side panel while a link loads cancels the link', async () => {
-    at('/?chat=1');
-    renderApp();
-    await screen.findByRole('tab', { name: '💬 Chat: Co1' });
+  it('closing the run while its link loads cancels the link', async () => {
     const go = hold(7);
-    popQuiet('/?run=7');
-    // The panel is hidden by the pending link, but its controls are still there.
-    fireEvent.click(screen.getByRole('button', { name: 'Close the side panel', hidden: true }));
-    await waitFor(() => expect(window.location.search).toBe(''));
+    at('/?tab=applying&run=7');
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
     go();
     await settle();
-    expect(applyTab('Co1')).toBeNull();
-    expect(window.location.search).toBe('');
+    expect(applyRun('Co1')).toBeNull();
+    expect(window.location.search).toBe('?tab=applying');
   });
 
-  describe('I13: the URL and the screen name the same panel item', () => {
-    const fails = async (id: number, status: number, text: string) => {
+  describe('I13: the URL and the screen name the same run', () => {
+    it.each([['503', 503, COULDNT], ['404', 404, NOT_HERE]])('%s: the list stays, one replace, and it says why', async (_, status, text) => {
       const t = err();
-      at('/?chat=1');
       renderApp();
-      await screen.findByRole('tab', { name: '💬 Chat: Co1' });
-      const go = hold(id, status);
+      await selected(/^Inbox/);
+      const go = hold(8, status);
       const s = spies();
-      popQuiet(`/?run=${id}`);
+      popQuiet('/?tab=applying&run=8');
       await settle();
-      expect(chatTab('Co1')).toBeNull(); // the panel is hidden while the link loads
-      expect(window.location.search).toBe(`?run=${id}`);
+      expect(window.location.search).toBe('?tab=applying&run=8');
       go();
-      expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
-      await waitFor(() => expect(window.location.search).toBe('?chat=1'));
+      await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
       await settle();
       expect(calls(s)).toEqual([0, 1]);
       expect(t).toHaveBeenCalledWith(text);
       expect(t).toHaveBeenCalledTimes(1);
-    };
-    it('503: the chat panel is shown again, one replace, "Couldn\'t load"', () => fails(8, 503, COULDNT));
-    it('404: the chat panel is shown again, one replace, "isn\'t here any more"', () => fails(8, 404, NOT_HERE));
-
-    it('a panel that was already hidden stays hidden when the link fails', async () => {
-      at('/?chat=1');
-      renderApp();
-      await screen.findByRole('tab', { name: '💬 Chat: Co1' });
-      popQuiet('/'); // Back hides the panel
-      await waitFor(() => expect(chatTab('Co1')).toBeNull());
-      const s = spies();
-      popQuiet('/?run=404');
-      await waitFor(() => expect(window.location.search).toBe(''));
-      await settle();
-      expect(chatTab('Co1')).toBeNull();
-      expect(calls(s)).toEqual([0, 1]);
-    });
-
-    it('a second Back to another run while the first loads keeps what the panel was before', async () => {
-      at('/?chat=1');
-      renderApp();
-      await screen.findByRole('tab', { name: '💬 Chat: Co1' });
-      hold(8);
-      popQuiet('/?run=8');
-      popQuiet('/?run=404');
-      await waitFor(() => expect(window.location.search).toBe('?chat=1'));
-      expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
     });
 
     it('a failed link retried by Back/Forward opens once the run answers', async () => {
@@ -686,63 +576,31 @@ describe('deep links: apply-run links', () => {
       renderApp();
       await selected(/^Inbox/);
       const go = hold(8, 503);
-      popQuiet('/?run=8');
+      popQuiet('/?tab=applying&run=8');
       go();
       await waitFor(() => expect(t).toHaveBeenCalledWith(COULDNT));
-      await waitFor(() => expect(window.location.search).toBe(''));
+      await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
       gates.clear();
-      popQuiet('/?run=8');
-      expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
+      popQuiet('/?tab=applying&run=8');
+      expect(await findRun('Co2')).toBeTruthy();
       expect(t).toHaveBeenCalledTimes(1);
-      expect(window.location.search).toBe('?run=8');
+      expect(window.location.search).toBe('?tab=applying&run=8');
     });
   });
 
-  describe('Board after each popstate arm names that arm\'s panel part (a stale link would add run=7)', () => {
-    const pending = async () => { hold(7); at('/?run=7'); renderApp(); await selected(/^Inbox/); await settle(); };
-    it('to a chat', async () => {
-      await pending();
-      popQuiet('/?chat=1');
-      expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
-      await pick(/^Board/);
-      await waitFor(() => expect(window.location.search).toBe('?tab=board&chat=1'));
-    });
-    it('to a run already in the panel', async () => {
-      await pending();
-      popQuiet('/?run=8');
-      expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
-      popQuiet('/?run=7'); // held again: a new link
-      await settle();
-      popQuiet('/?run=8'); // 8 is in the panel: reuse it, drop the link to 7
-      expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
-      await pick(/^Board/);
-      await waitFor(() => expect(window.location.search).toBe('?tab=board&run=8'));
-    });
-    it('to /', async () => {
-      await pending();
-      popQuiet('/');
-      await pick(/^Board/);
-      await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-      await settle();
-      expect(window.location.search).toBe('?tab=board');
-    });
-  });
-
-  it('Back to a run already in the panel reuses its tab without waiting for a fetch', async () => {
-    at('/?run=8');
-    const qc = testQueryClient();
-    renderApp(qc);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
+  it('leaving a loading run link for / then Board writes no run', async () => {
+    hold(7);
+    at('/?tab=applying&run=7');
+    renderApp();
+    await selected(/^Applying/);
+    await settle();
     popQuiet('/');
-    await waitFor(() => expect(applyTab('Co2')).toBeNull());
-    qc.removeQueries({ queryKey: ['apply', 'runs', 8] }); // nothing cached: only a fetch could open it
-    hold(8); // a fetch for the link would now stall it
-    const s = spies();
-    popQuiet('/?run=8');
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co2', selected: true })).toBeTruthy();
-    expect(window.location.search).toBe('?run=8');
-    expect(calls(s)).toEqual([0, 0]);
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    await settle();
+    expect(window.location.search).toBe('?tab=board');
   });
+
 });
 
 // Labs: while Apply for me is off, the Applying tab, the Apply section and a run link fall back by replace; a run waiting at
@@ -762,7 +620,7 @@ describe('deep links while Apply for me is off', () => {
     await waitFor(() => expect(window.location.search).toBe(''));
     await settle();
     expect(calls(s)).toEqual([0, 1]);
-    expect(applyTab('Co1')).toBeNull();
+    expect(applyRun('Co1')).toBeNull();
   });
   it('off: section=apply becomes section=profile by replace', async () => {
     applyIs(false);
@@ -775,7 +633,7 @@ describe('deep links while Apply for me is off', () => {
   });
   it('off: a run link alone is dropped by replace and no tab piles up for when the switch comes on', async () => {
     applyIs(false);
-    at('/?run=7');
+    at('/?tab=applying&run=7');
     const s = spies();
     const qc = testQueryClient(false);
     renderApp(qc);
@@ -785,13 +643,13 @@ describe('deep links while Apply for me is off', () => {
     applyIs(true);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
     await settle();
-    expect(applyTab('Co1')).toBeNull();
+    expect(applyRun('Co1')).toBeNull();
   });
   it('on: the same links are left as they are', async () => {
     at('/?tab=applying&run=7');
     const s = spies();
     renderApp();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     await settle();
     expect(window.location.search).toBe('?tab=applying&run=7');
     expect(calls(s)).toEqual([0, 0]);
@@ -810,7 +668,7 @@ describe('deep links while Apply for me is off', () => {
     at('/?tab=applying&run=7');
     const s = spies();
     renderOff();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     await settle();
     expect(window.location.search).toBe('?tab=applying&run=7');
     expect(calls(s)).toEqual([0, 0]);
@@ -823,7 +681,7 @@ describe('deep links while Apply for me is off', () => {
     const s = spies();
     await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
     expect(await selected(/^Applying/)).toBeTruthy();
-    expect(applyTab('Co2')).toBeNull();
+    expect(applyRun('Co2')).toBeNull();
     expect(calls(s)).toEqual([0, 1]);
   });
   it('while the apply read loads the address is untouched, then judged when it lands', async () => {
@@ -849,14 +707,14 @@ describe('deep links while Apply for me is off', () => {
     await settle();
     expect(window.location.search).toBe('?tab=applying&run=7');
     go();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     expect(window.location.search).toBe('?tab=applying&run=7');
   });
   it('turning the switch off on such a place cleans the address by replace', async () => {
     at('/?tab=applying&run=7');
     const qc = testQueryClient();
     renderApp(qc);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     const s = spies();
     applyIs(false);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
@@ -890,7 +748,7 @@ describe('deep links while Apply for me is off', () => {
     expect(calls(s)).toEqual([0, 0]);
     applyIs(true);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     expect(window.location.search).toBe('?tab=applying&run=7');
   });
   it('a failed apply read leaves section=apply alone', async () => {
@@ -900,50 +758,6 @@ describe('deep links while Apply for me is off', () => {
     await settle();
     await settle();
     expect(window.location.search).toBe('?tab=settings&section=apply');
-  });
-  it('off with a hidden run tab active: the next navigations push, one entry each', async () => {
-    at('/?run=7');
-    const qc = testQueryClient();
-    renderApp(qc);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe(''));
-    await settle();
-    const s = spies();
-    await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    expect(calls(s)).toEqual([1, 0]);
-    await pick(/^Inbox/);
-    await waitFor(() => expect(window.location.search).toBe(''));
-    expect(calls(s)).toEqual([2, 0]);
-    // The switch coming back on does not bring the old run back, nor write by itself.
-    applyIs(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    expect(applyTab('Co1')).toBeNull();
-    expect(window.location.search).toBe('');
-    expect(calls(s)).toEqual([2, 0]);
-  });
-  it('off: Forward onto a run whose tab is still in the panel is cleaned by replace and shows no panel', async () => {
-    at('/?run=7');
-    const qc = testQueryClient();
-    renderApp(qc);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    popQuiet('/'); // Back: the panel hides, its tab is kept
-    await settle();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    const s = spies();
-    act(() => { History.prototype.pushState.call(window.history, null, '', '/?run=7'); dispatchEvent(new PopStateEvent('popstate')); });
-    await waitFor(() => expect(window.location.search).toBe(''));
-    expect(calls(s)).toEqual([0, 1]);
-    expect(applyTab('Co1')).toBeNull();
-    expect(document.querySelector('header')?.parentElement?.className).not.toContain('max-[900px]:hidden');
-    await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    expect(calls(s)).toEqual([1, 1]);
   });
   it('off: Back/Forward onto ?tab=applying, ?run=8 or section=apply is cleaned by replace', async () => {
     const qc = testQueryClient();
@@ -968,7 +782,7 @@ describe('deep links while Apply for me is off', () => {
     at('/?tab=applying&run=7');
     const qc = testQueryClient(false);
     renderApp(qc);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     const s = spies();
     applyIs(false);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
@@ -979,126 +793,25 @@ describe('deep links while Apply for me is off', () => {
     expect(calls(s)).toEqual([1, 1]);
   });
 
-  it('off with a chat tab and a hidden run tab active: the address names the chat shown, and turning on writes nothing', async () => {
-    at('/?chat=2');
-    const qc = testQueryClient();
-    renderApp(qc);
-    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
-    popQuiet('/?run=7');
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    const s = spies();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe('?chat=2'));
-    await settle();
-    expect(calls(s)).toEqual([0, 1]);
-    expect(applyTab('Co1')).toBeNull();
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true })).toBeTruthy();
-    applyIs(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    expect(window.location.search).toBe('?chat=2');
-    expect(calls(s)).toEqual([0, 1]);
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true })).toBeTruthy();
-  });
-  it('a floating run hidden by the switch stays closed when it comes back on', async () => {
-    const open = (enabled: boolean) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: enabled ? { ...runBody(9), state: 'waiting', endedAt: null, jobId: 2 } : null, queue: [], finished: enabled ? [] : [{ ...runBody(9), jobId: 2 }], paused: false, enabled, needsYou: 0 })));
-    open(true);
-    const qc = testQueryClient();
-    renderApp(qc);
-    await pick(/^Applying/);
-    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
-    await screen.findByRole('dialog', { name: 'Apply for me, floating' });
-    open(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apply for me, floating' })).toBeNull());
-    open(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    expect(screen.queryByRole('dialog', { name: 'Apply for me, floating' })).toBeNull();
-  });
 
-  it('off, chat shown: Back onto a run that is not shown replaces, so Forward is kept', async () => {
-    at('/?chat=2');
+  it('a run open when the switch goes off closes, does not come back with it, and the next navigations push one entry each', async () => {
+    at('/?tab=applying&run=7');
     const qc = testQueryClient();
     renderApp(qc);
-    await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true });
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    const s = spies();
-    popQuiet('/?run=8');
-    await settle();
-    expect({ q: window.location.search, c: calls(s) }).toEqual({ q: '?chat=2', c: [0, 1] });
-  });
-  it('off then on: a run tab hidden in the strip does not come back', async () => {
-    at('/?chat=2');
-    const qc = testQueryClient();
-    renderApp(qc);
-    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
-    popQuiet('/?run=7');
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe('?chat=2'));
-    applyIs(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    expect(applyTab('Co1')).toBeNull();
-    expect(window.location.search).toBe('?chat=2');
-  });
-  it('off with only a hidden run tab, a chat opened, then on: the old run does not appear beside it', async () => {
-    server.use(http.get('*/api/jobs', () => HttpResponse.json({ ...JOBS, jobs: [{ ...job(1), status: 'applied' }, { ...job(2), status: 'applied' }] })));
-    at('/?run=7');
-    const qc = testQueryClient();
-    renderApp(qc);
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
     applyIs(false);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
     await waitFor(() => expect(window.location.search).toBe(''));
-    await pick(/^Board/);
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co2' }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=board&chat=2'));
+    await settle();
     const s = spies();
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    expect(calls(s)).toEqual([1, 0]);
     applyIs(true);
     await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
     await settle();
-    expect(applyTab('Co1')).toBeNull();
-    expect(calls(s)).toEqual([0, 0]);
-  });
-  it('off, chat shown, a run tab hidden in the panel: Back onto that run is one replace to the chat', async () => {
-    at('/?chat=2');
-    const qc = testQueryClient();
-    renderApp(qc);
-    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
-    popQuiet('/?run=7');
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    popQuiet('/?chat=2');
-    await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true });
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    const s = spies();
-    popQuiet('/?run=7');
-    await settle();
-    expect({ q: window.location.search, c: calls(s), co1: !!applyTab('Co1') }).toEqual({ q: '?chat=2', c: [0, 1], co1: false });
-  });
-  it('a run link that lands off while the chat panel waits: the chat shows again at its own address', async () => {
-    let go!: () => void;
-    const gate = new Promise<void>((r) => { go = r; });
-    at('/?chat=2');
-    const qc = testQueryClient();
-    renderApp(qc);
-    await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true });
-    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(false)); }));
-    await act(() => { qc.removeQueries({ queryKey: ['apply'] }); return Promise.resolve(); });
-    popQuiet('/?run=8');
-    await settle();
-    expect(window.location.search).toBe('?run=8');
-    go();
-    await waitFor(() => expect(window.location.search).toBe('?chat=2'));
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co2', selected: true })).toBeTruthy();
+    expect(applyRun('Co1')).toBeNull();
+    expect(calls(s)).toEqual([1, 0]);
   });
   it('a Back onto a run link while the apply read loads (on) still opens the run', async () => {
     let go!: () => void;
@@ -1106,30 +819,11 @@ describe('deep links while Apply for me is off', () => {
     server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(true)); }));
     renderApp(testQueryClient(false));
     await selected(/^Inbox/);
-    popQuiet('/?run=7');
+    popQuiet('/?tab=applying&run=7');
     await settle();
-    expect(window.location.search).toBe('?run=7');
+    expect(window.location.search).toBe('?tab=applying&run=7');
     go();
-    expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true })).toBeTruthy();
-    expect(window.location.search).toBe('?run=7');
-  });
-  it('off with two shown tabs and a hidden run active: one replace, no push, to the tab the panel lands on', async () => {
-    at('/?chat=2');
-    const qc = testQueryClient();
-    renderApp(qc);
-    await screen.findByRole('tab', { name: '💬 Chat: Co2' });
-    popQuiet('/?run=7');
-    await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true });
-    popQuiet('/?chat=1');
-    await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true });
-    popQuiet('/?run=7');
-    await screen.findByRole('tab', { name: '🌐 Apply: Co1', selected: true });
-    const s = spies();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe('?chat=1'));
-    await settle();
-    expect(calls(s)).toEqual([0, 1]);
-    expect(await screen.findByRole('tab', { name: '💬 Chat: Co1', selected: true })).toBeTruthy();
+    expect(await findRun('Co1')).toBeTruthy();
+    expect(window.location.search).toBe('?tab=applying&run=7');
   });
 });

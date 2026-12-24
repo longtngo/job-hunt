@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { safeJson } from './utils';
 
-/** What the divider sets: the list on the left of the open job, or the job on the right of the Board (ui-spec.md, Panels).
+/** What the divider sets: the list on the left of the open job, the job on the right of the Board, or the chat beside the job (ui-spec.md, Panels).
  * `keeps`: what the other side keeps. */
 export const LIST_MIN = 280, LIST_MAX = 640, JOB_KEEPS = 480;
 export const SIDE_MIN = 420, SIDE_MAX = 1100, BOARD_KEEPS = 320;
@@ -11,16 +11,22 @@ const SIDES = {
   list: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_USABLE, grows: 1, label: 'Resize the list', normal: () => (window.innerWidth <= 1180 ? 330 : 400) },
   job: { min: SIDE_MIN, max: SIDE_MAX, keeps: BOARD_KEEPS, other: BOARD_KEEPS, grows: -1, label: 'Resize the job', normal: () => (window.innerWidth >= 1366 ? 608 : 560) },
 } as const;
+/** The chat's column: what it must leave is told by the caller, since it depends on what stands beside it. */
+export const CHAT_MIN = 300, CHAT_MAX = 760;
+const CHAT = { min: CHAT_MIN, max: CHAT_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: -1, label: 'Resize the chat', normal: () => 360 } as const;
 const KEY = 'jh.widths';
-type Stored = { list?: unknown; job?: unknown };
+type Stored = { list?: unknown; job?: unknown; chat?: unknown };
 const read = (): Stored => {
   try { return (safeJson(localStorage.getItem(KEY)) as Stored | null) ?? {}; } catch { return {}; }
 };
 
 /** The width of the side the divider sets, and the divider. A width set here is remembered in this browser; a row too small for it narrows
- * the side without forgetting it. `row`: give it to the element that holds both. */
-export function useSplit(side: keyof typeof SIDES) {
-  const { min, keeps, other, grows, label, normal, max: most } = SIDES[side];
+ * the side without forgetting it. `row`: give it to the element that holds both. `taken`: what a third column has of that row. */
+export function useSplit(side: keyof typeof SIDES | 'chat', { taken = 0, keeps: kept, normal: usual, onSet }: { taken?: number; keeps?: number; normal?: number; /** The person moved the divider by this much. */ onSet?: (by: number) => void } = {}) {
+  const spec = side === 'chat' ? CHAT : SIDES[side];
+  const { min, other, grows, label, max: most } = spec;
+  const keeps = kept ?? spec.keeps;
+  const normal = () => usual ?? spec.normal();
   const [all, setAll] = useState(read);
   const n = all[side];
   const stored = typeof n === 'number' && Number.isFinite(n) ? n : null;
@@ -34,13 +40,14 @@ export function useSplit(side: keyof typeof SIDES) {
     ro.observe(row);
     return () => ro.disconnect();
   }, [row]);
-  const max = Math.max(min, Math.min(most, space - keeps));
+  const max = Math.max(min, Math.min(most, space - taken - keeps));
   const fit = (v: number) => Math.round(Math.max(min, Math.min(max, v)));
   // The normal width grows with larger text, within the same limits.
   const text = (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
   const width = fit(stored ?? normal() * text);
   const set = (v: number | null) => {
-    const next = { ...all, [side]: v === null ? undefined : fit(v) };
+    onSet?.((v === null ? fit(normal() * text) : fit(v)) - width);
+    const next = { ...read(), [side]: v === null ? undefined : fit(v) };
     setAll(next);
     try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* storage unavailable: the width does not persist */ }
   };
@@ -75,5 +82,5 @@ export function useSplit(side: keyof typeof SIDES) {
       el.addEventListener('pointercancel', up);
     },
   };
-  return { row: setRow, width, handle, /** No room for both: the other side steps aside. */ tight: space < min + other };
+  return { row: setRow, width, handle, /** No room for both: the other side steps aside. */ tight: space - taken < min + other, /** Sets the width, as the divider does. */ set };
 }

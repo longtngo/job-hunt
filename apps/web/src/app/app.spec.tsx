@@ -166,7 +166,7 @@ describe('App shell', () => {
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
     fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-    const side = await screen.findByRole('region', { name: 'Apply for me' });
+    const side = await screen.findByRole('complementary', { name: 'Apply for me' });
     fireEvent.click(await within(side).findByRole('button', { name: link }));
     expect((await screen.findByRole('tab', { name: 'Apply for me' })).getAttribute('aria-selected')).toBe('true');
     expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
@@ -175,33 +175,8 @@ describe('App shell', () => {
     expect((await screen.findByRole('tab', { name: 'Profile' })).getAttribute('aria-selected')).toBe('true');
   });
 
-  it.each([
-    ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
-    ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
-  ])("at phone width the run panel's %s floats the panel so Settings shows", async (link, o) => {
-    const real = window.matchMedia;
-    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === '(max-width: 900px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-    try {
-      const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
-      serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
-      server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
-        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-      );
-      renderApp();
-      fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-      fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-      fireEvent.click(await within(await screen.findByRole('region', { name: 'Apply for me' })).findByRole('button', { name: link }));
-      expect(await screen.findByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
-      expect(screen.queryByRole('region', { name: 'Apply for me' })).toBeNull();
-      expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
-    } finally {
-      window.matchMedia = real;
-    }
-  });
 
-  it('Show opens the run panel beside the app; Expand replaces the app, Pop out floats it over the app, Close removes it', async () => {
+  it('Show opens the run beside the list; Expand fills the screen, Show the list brings it back, Close removes it', async () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
     server.use(
@@ -212,103 +187,44 @@ describe('App shell', () => {
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
     fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-    const side = await screen.findByRole('region', { name: 'Apply for me' });
-    const main = () => screen.getByRole('banner').parentElement!;
-    expect(main().className).toContain('max-[900px]:hidden');
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+    expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Now' })).toBeTruthy(); // the list beside it
+    const bar = () => screen.getByRole('banner').parentElement!;
+    fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
     expect(await screen.findByRole('region', { name: 'Run screen' })).toBeTruthy();
-    expect(main().className).toMatch(/(^| )hidden( |$)/);
-    fireEvent.click(screen.getByRole('button', { name: 'Pop out' }));
-    expect(await screen.findByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
-    expect(main().className).not.toMatch(/hidden/);
-    fireEvent.click(screen.getByRole('button', { name: 'Back to panel' }));
-    expect(await screen.findByRole('region', { name: 'Apply for me' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close the side panel' }));
-    expect(screen.queryByRole('region', { name: 'Apply for me' })).toBeNull();
-    expect(main().className).not.toMatch(/hidden/);
+    expect(bar().className).toBe('hidden');
+    expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '⤡ Show the list' }));
+    expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
+    expect(bar().className).not.toBe('hidden');
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull());
   });
 
-  it("at phone width with a chat tab open the run panel's Settings link shows Settings, not the chat", async () => {
-    const real = window.matchMedia;
-    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === '(max-width: 900px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-    try {
-      const o = { state: 'closed', reason: 'timed-out' };
-      const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
-      serve({ jobs: [job(1, { status: 'applied', applying: { runId: 1, state: 'review' } })] });
-      server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
-        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-        http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
-        http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1', applying: { runId: 1, state: 'review' } }))),
-      );
-      renderApp();
-      fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Board/ }), { button: 0 });
-      fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
-      fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-      fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-      fireEvent.click(await screen.findByRole('tab', { name: /^🌐 Apply: Co1/ }));
-      fireEvent.click(await within(await screen.findByRole('region', { name: 'Apply for me' })).findByRole('button', { name: 'Settings, Apply for me' }));
-      expect(await screen.findByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
-      expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
-      expect(screen.queryByRole('tab', { name: '💬 Chat: Co1' })).toBeNull(); // the panel is hidden, so no chat tab shows over Settings
-    } finally {
-      window.matchMedia = real;
-    }
-  });
 
   it.each([
     ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
     ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
-  ])("at phone width an expanded run's %s floats the run so Settings shows", async (link, o) => {
-    const real = window.matchMedia;
-    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === '(max-width: 900px)', media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-    try {
-      const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
-      serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
-      server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
-        http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-      );
-      renderApp();
-      fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-      fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
-      const screenRegion = await screen.findByRole('region', { name: 'Run screen' });
-      fireEvent.click(await within(screenRegion).findByRole('button', { name: link }));
-      expect(await screen.findByRole('dialog', { name: 'Apply for me, floating' })).toBeTruthy();
-      expect(screen.queryByRole('region', { name: 'Run screen' })).toBeNull();
-      expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
-    } finally {
-      window.matchMedia = real;
-    }
-  });
-
-  it('while a run is expanded the side panel steps aside below 900 px; with no expanded run it does not', async () => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } }), job(2)] });
+  ])("an expanded run's %s leaves the run screen for Settings", async (link, o) => {
+    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
+    serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
     server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
+      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
       http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-      http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
-      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1' }))),
     );
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co2' })); // a chat tab keeps the panel drawn beside the expanded run
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
     fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-    const aside = () => screen.getByRole('complementary', { name: 'Side panel', hidden: true });
-    expect(aside().className).not.toContain('max-[900px]:hidden');
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
-    await screen.findByRole('region', { name: 'Run screen' });
-    expect(aside().className).toContain('max-[900px]:hidden');
-    fireEvent.click(screen.getByRole('button', { name: '⤡ Back to side panel' }));
-    await waitFor(() => expect(aside().className).not.toContain('max-[900px]:hidden'));
+    fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
+    const screenRegion = await screen.findByRole('region', { name: 'Run screen' });
+    fireEvent.click(await within(screenRegion).findByRole('button', { name: link }));
+    expect(screen.queryByRole('region', { name: 'Run screen' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
   });
 
-  it('a Board card\'s 💬 opens that job\'s chat tab', async () => {
+
+  it('a Board card\'s 💬 opens that job\'s chat beside it', async () => {
     serve({ jobs: [job(1, { company: 'Acme', status: 'applied' })] });
     server.use(
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
@@ -316,27 +232,12 @@ describe('App shell', () => {
     );
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Acme' }));
-    expect((await screen.findByRole('tab', { name: '💬 Chat: Acme' })).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Acme' }));
+    expect(await screen.findByRole('heading', { name: /^Ask about Acme/ })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Open job' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(document.activeElement);
   });
 
-  it('a floating run\'s ✕ closes it', async () => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-    );
-    renderApp();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
-    const dock = await screen.findByRole('dialog', { name: 'Apply for me, floating' });
-    fireEvent.click(within(dock).getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('dialog', { name: 'Apply for me, floating' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Close the side panel' })).toBeNull(); // the tab is gone, not docked
-  });
 
   it('Add a source… opens AI tools with the add form', async () => {
     serve({ jobs: [job(1)] });
@@ -346,8 +247,8 @@ describe('App shell', () => {
       http.get('*/api/ai-tools', () => HttpResponse.json({ servers: [], customAllowed: true })),
     );
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
-    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
     expect(await screen.findByRole('button', { name: 'Next' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'AI tools' }).getAttribute('aria-selected')).toBe('true');
@@ -363,8 +264,8 @@ describe('App shell', () => {
       http.get('*/api/ai-tools', async () => { await gate; return HttpResponse.json({ servers: [], customAllowed: true }); }),
     );
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Side chat about Co1' }));
-    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Chat' }), { button: 0 });
     fireEvent.click(screen.getByRole('tab', { name: 'Chat' }));
@@ -375,7 +276,7 @@ describe('App shell', () => {
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
   });
 
-  it('Open run adds an Apply tab, 💬 a Chat tab beside it, the popup\'s Chat focuses that tab; Expand keeps the chat tab; Close the side panel removes all', async () => {
+  it('Open run goes to the run on Applying, and Ask chat puts the chat about its job beside it', async () => {
     const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'stopped', reason: 'by-you', turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
     serve({ jobs: [job(1, { applying: { runId: 1, state: 'stopped' } })] });
     server.use(
@@ -388,31 +289,13 @@ describe('App shell', () => {
     renderApp();
     fireEvent.click(await screen.findByRole('article'));
     fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
-    expect(await screen.findByRole('tab', { name: /^🌐 Apply: Co1/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Side chat about Co1' }));
-    const chat = await screen.findByRole('tab', { name: '💬 Chat: Co1' });
-    expect(chat.getAttribute('aria-selected')).toBe('true');
-    expect(screen.queryByRole('dialog', { name: /Co1/ })).toBeNull(); // the 💬 did not open the detail
-    // The popup's Chat re-focuses the one chat tab and closes the popup.
-    fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
-    fireEvent.click(document.querySelector('article[data-job-id="1"]')!);
-    const chatBtn = await screen.findByRole('button', { name: 'Ask about Co1' });
-    // The spec puts the ↗ before the text: the arrow is the link's first child NODE, so a text-first link fails.
-    const post = await screen.findByRole('link', { name: 'Open post' });
-    expect(post.firstChild).toBe(post.querySelector('svg'));
-    fireEvent.click(chatBtn);
-    await waitFor(() => expect(screen.getAllByRole('tab', { name: '💬 Chat: Co1' })).toHaveLength(1));
-    expect(screen.getByRole('tab', { name: '💬 Chat: Co1' }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Ask about Co1' })).toBeTruthy(); // the job stays beside the chat
-    // Expanding the run puts it in the main area; the strip keeps the chat tab.
-    fireEvent.click(screen.getByRole('tab', { name: /^🌐 Apply: Co1/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-    expect(await screen.findByRole('region', { name: 'Run screen' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '💬 Chat: Co1' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close the side panel' }));
-    expect(screen.queryByRole('tab', { name: '💬 Chat: Co1' })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Run screen' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: /^🌐 Apply/ })).toBeNull();
+    const run = await screen.findByRole('complementary', { name: 'Apply for me' });
+    expect((await screen.findByRole('tab', { name: /^Applying/ })).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(await within(run).findByRole('button', { name: 'Ask chat' }));
+    expect(await screen.findByRole('heading', { name: /^Ask about Co1/ })).toBeTruthy();
+    expect(screen.getByRole('complementary', { name: 'Apply for me' })).toBeTruthy(); // the run stays beside the chat
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Ask chat' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /^Ask about Co1/ })).toBeNull()); // pressed again
   });
 
   it('the Inbox tab counts new live Inbox jobs, ignoring the search, archived and Done jobs', async () => {
@@ -781,46 +664,44 @@ describe('App shell', () => {
     await waitFor(() => expect(results().getByRole('heading', { name: 'Applied 1' })).toBeTruthy());
   });
 
-  describe('focus when the side panel or a linked job closes', () => {
+  describe('focus when the chat closes', () => {
     beforeEach(() => server.use(
       http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false, sources: [] })),
       http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { company: 'Co1' }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
       http.get('*/api/profile', () => HttpResponse.json({})), http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })),
     ));
 
-    it.each(['Close the side panel', 'Back to app'])('%s gives focus back to the button that opened the chat', async (name) => {
+    it('closing the chat gives focus back to the button that opened it', async () => {
       serve({ jobs: [job(1)] });
       renderApp();
-      const opener = await screen.findByRole('button', { name: /Chat about Co1|Side chat/ });
+      const opener = await within(await screen.findByRole('article')).findByRole('button', { name: 'Ask about Co1' });
       opener.focus();
       fireEvent.click(opener);
-      const close = await screen.findByRole('button', { name });
-      close.focus();
-      fireEvent.click(close);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message' })));
+      fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
       await waitFor(() => expect(document.activeElement).toBe(opener));
     });
 
-    it('a chat opened by a link: closing the panel puts focus on the page\'s resting place', async () => {
+    it('Escape in the chat closes it, and the focus goes back the same way', async () => {
+      serve({ jobs: [job(1)] });
+      renderApp();
+      const opener = await within(await screen.findByRole('article')).findByRole('button', { name: 'Ask about Co1' });
+      opener.focus();
+      fireEvent.click(opener);
+      const box = await screen.findByRole('textbox', { name: 'Message' });
+      fireEvent.keyDown(box, { key: 'Escape' });
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+      expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull();
+    });
+
+    it('a chat opened by a link: closing it puts focus on the job', async () => {
       serve({ jobs: [job(1)] });
       window.history.replaceState(null, '', '/?chat=1');
       renderApp();
-      const close = await screen.findByRole('button', { name: 'Close the side panel' });
+      const close = await screen.findByRole('button', { name: 'Close chat' });
       close.focus();
       fireEvent.click(close);
-      await waitFor(() => expect(document.activeElement?.id).toBe('inbox-list'));
-    });
-
-    it('a job opened by a link over the side panel: closing it, with the page out of reach, focuses the panel\'s tab', async () => {
-      serve({ jobs: [job(1, { status: 'applied' })] });
-      window.history.replaceState(null, '', '/?tab=board&job=1&chat=1');
-      renderApp();
-      const dialog = await screen.findByRole('region', { name: 'Open job' });
-      // As on a phone, where the panel covers the page and nothing of it can take focus.
-      document.querySelectorAll('[data-focus-home]').forEach((e) => e.removeAttribute('data-focus-home'));
-      document.querySelectorAll('article[data-job-id]').forEach((e) => e.removeAttribute('data-job-id'));
-      fireEvent.click(await within(dialog).findByRole('button', { name: 'Close' }));
-      await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
-      expect(document.activeElement?.closest('aside')).toBeTruthy();
+      await waitFor(() => expect(document.activeElement?.hasAttribute('data-job-title')).toBe(true));
     });
   });
 
@@ -1494,7 +1375,7 @@ describe('App shell', () => {
       expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Show' }));
       expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
-      expect(screen.getByRole('tab', { name: '🌐 Apply: Co5' })).toBeTruthy();
+      expect(screen.getByText('Applying: Co5')).toBeTruthy();
     });
 
     it('a link to the Applying tab is not left before the apply read lands: on, it stays', async () => {
@@ -1564,7 +1445,7 @@ describe('App shell', () => {
       expect(document.querySelector('article[data-job-id="1"]')).toBeTruthy();
     });
 
-    it('a run tab in the side panel is not drawn while off, unless that run waits at "Did it go through?"', async () => {
+    it('a run is not opened while off, unless that run waits at "Did it go through?"', async () => {
       window.history.replaceState(null, '', '/?run=7');
       serve({ jobs: [job(1)] });
       server.use(
@@ -1575,15 +1456,14 @@ describe('App shell', () => {
       renderApp();
       await screen.findByRole('tab', { name: 'Inbox 1' });
       await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
-      expect(screen.queryByRole('tab', { name: '🌐 Apply: Co1' })).toBeNull();
+      expect(screen.queryByText('Applying: Co1')).toBeNull();
       expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
-      expect(document.querySelector('header')?.parentElement?.className).not.toContain('max-[900px]:hidden'); // the hidden run tab does not take the phone screen from the app
       cleanup();
       window.history.replaceState(null, '', '/?run=7'); // the first render, off, replaced the run link away
       read({ finished: [run(7, { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT })], needsYou: 1 });
       server.use(http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })));
       renderApp();
-      expect(await screen.findByRole('tab', { name: '🌐 Apply: Co1' })).toBeTruthy();
+      expect(await screen.findByText('Applying: Co1')).toBeTruthy();
     });
 
     it('an expanded run left open when it goes off neither fills the screen nor hides the app', async () => {
@@ -1592,7 +1472,7 @@ describe('App shell', () => {
       const body = (id: number) => ({ ...run(id, { state: 'stopped', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null });
       server.use(http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })), http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json(body(Number(params.id)))));
       renderApp(); // seeded on, and the default read says on
-      fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+      fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
       const shell = () => document.querySelector('header')?.parentElement as HTMLElement;
       await waitFor(() => expect(shell().className).toMatch(/(^|\s)hidden(\s|$)/)); // on: the run fills the screen
       read();

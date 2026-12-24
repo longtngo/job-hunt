@@ -69,10 +69,12 @@ function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]
 function mount(jobId = 101, onClose: () => void = () => undefined) {
   const counts: Record<string, number[]> = {};
   const probes: string[] = [];
-  const onRender = () => { for (const p of probes) (counts[p] ??= []).push(document.body.textContent!.split(p).length - 1); };
+  // What is read out once to a screen reader is not a copy on screen.
+  const onScreen = () => { const all = document.body.cloneNode(true) as HTMLElement; all.querySelector('[data-said]')?.remove(); return all.textContent!; };
+  const onRender = () => { for (const p of probes) (counts[p] ??= []).push(onScreen().split(p).length - 1); };
   const qc = testQueryClient(false);
   const view = render(
-    <QueryClientProvider client={qc}><MessageBar /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} hidden={false} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
+    <QueryClientProvider client={qc}><MessageBar /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
   );
   return { ...view, qc, counts, probe: (p: string) => { probes.push(p); } };
 }
@@ -81,6 +83,10 @@ const box = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAr
 const copies = () => [...document.querySelectorAll<HTMLButtonElement>('[data-side="assistant"] button[aria-label="Copy message"]')];
 const lastCopy = () => { const c = copies(); if (!c.length) throw new Error('no answer copy button'); return c.at(-1)!; };
 const findCopy = () => waitFor(lastCopy);
+const clearFromMenu = async () => {
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Chat options' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear this chat...' }));
+};
 const typeIn = (v: string) => fireEvent.change(box(), { target: { value: v } });
 
 describe('SideChat', () => {
@@ -88,12 +94,13 @@ describe('SideChat', () => {
     serve();
     mount();
     expect(await screen.findByText('Ask anything about this job')).toBeTruthy();
-    expect(screen.getByText('The AI reads the post, the company research, the score, your resume and your reports, and can search the web. Paste a question from the application to get a draft.')).toBeTruthy();
-    expect(await screen.findByText(`💬 Context from · ${CO} · Senior Engineer`)).toBeTruthy();
+    expect(screen.getByText('Or paste a question from the application form to get a draft answer.')).toBeTruthy();
+    expect(await screen.findByText(`Ask about ${CO}`)).toBeTruthy();
+    expect(screen.getByText('Senior Engineer')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /^Uses the post/ })).toBeTruthy();
     const names = (await screen.findAllByRole('button')).map((b) => b.textContent).filter((t) => /\?$|bullets$/.test(t ?? '') && !t!.startsWith('Ask about'));
     expect(names).toEqual([`Why do you want to work at ${CO}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets']);
-    expect(box().placeholder).toBe('Ask about this job, or paste a question from the application');
-    expect(screen.getByText('Enter to send · Shift+Enter new line')).toBeTruthy();
+    expect(box().placeholder).toBe('Ask, or paste a question from the form');
   });
 
   it('shows skeleton bubbles while loading', () => {
@@ -181,10 +188,10 @@ describe('SideChat', () => {
       typeIn('Hi');
       fireEvent.keyDown(box(), { key: 'Enter' });
       await screen.findByText('Hello');
-      expect(screen.getByText(/^Working for \d+s$/)).toBeTruthy();
+      expect(screen.getByText('Writing the answer')).toBeTruthy();
       await waitFor(() => expect(screen.getByText('Hello world')).toBeTruthy());
       await findCopy();
-      await waitFor(() => expect(screen.queryByText(/^Working for/)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(/^(Writing the answer|Thinking|Writing an answer)$/)).toBeNull());
     });
 
     it('events that are not objects with a known type are ignored', async () => {
@@ -283,7 +290,7 @@ describe('SideChat', () => {
     await waitFor(() => expect(hits).toContainEqual({ method: 'POST', path: '/api/jobs/101/chat', body: { retry: true } }));
     expect(screen.queryByText('No answer came back.')).toBeNull();
     expect(await findCopy()).toBeTruthy();
-    expect(screen.getAllByText('Hello world')).toHaveLength(1);
+    expect(screen.getAllByText('Hello world', { ignore: '[data-said]' })).toHaveLength(1);
     expect(screen.queryByText('No answer came back.')).toBeNull();
   });
 
@@ -317,96 +324,10 @@ describe('SideChat', () => {
     expect(el.scrollTop).toBe(1400);
   });
 
-  it('a tab shown again after its reply landed while hidden scrolls to the newest text', async () => {
-    serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
-    const qc = testQueryClient(false);
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
-    const view = render(ui(false));
-    await screen.findByText('Old answer');
-    const el = view.container.querySelector('.overflow-auto') as HTMLDivElement;
-    let height = 1000;
-    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => height });
-    Object.defineProperty(el, 'clientHeight', { configurable: true, value: 200 });
-    el.scrollTop = 800;
-    fireEvent.scroll(el);
-    view.rerender(ui(true));
-    // A display:none scroller ignores scrollTop: the reply that lands while hidden moves nothing.
-    height = 1400;
-    qc.setQueryData(['chat', 101], { messages: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer'), msg(3, 'user', 'New?'), msg(4, 'assistant', 'New answer')], busy: false });
-    await screen.findByText('New answer');
-    el.scrollTop = 800;
-    view.rerender(ui(false));
-    expect(el.scrollTop).toBe(1400);
-  });
 
-  it('a hidden tab reads neither the job nor the apply run; it reads them when shown', async () => {
-    serve();
-    let jobGets = 0;
-    let runGets = 0;
-    server.use(
-      http.get('*/api/jobs/:id', () => { jobGets++; return HttpResponse.json(detail(101, { company: CO, applying: { runId: 9, state: 'waiting' } })); }),
-      http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [essay] }); }),
-    );
-    const qc = testQueryClient(false);
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
-    const view = render(ui(true));
-    await waitFor(() => expect(qc.getQueryData(['chat', 101])).toBeTruthy());
-    await new Promise((r) => setTimeout(r, 100));
-    expect([jobGets, runGets]).toEqual([0, 0]);
-    view.rerender(ui(false));
-    expect(await screen.findByText(`💬 Context from · ${CO} · Engineer`, { exact: false })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: /Ask about: Why do you want to work here\?/ })).toBeTruthy();
-  });
 
-  it('a tab shown again reads the chat at once: a reply started elsewhere while it was hidden shows Stop', async () => {
-    const { st } = serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
-    const qc = testQueryClient(false);
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
-    const view = render(ui(false));
-    await screen.findByText('Old answer');
-    view.rerender(ui(true));
-    st.rows.push(msg(3, 'user', 'From the other window?'));
-    st.busy = true;
-    view.rerender(ui(false));
-    expect(await screen.findByRole('button', { name: 'Stop' }, { timeout: 1000 })).toBeTruthy();
-  });
 
-  it('a tab hidden at mount shows no research chip and no suggestions until its job loads', async () => {
-    serve({ job: { companyResearch: { research: { facts: [{ key: 'k', value: 'v', asOf: null, sources: [] }] } } } as never });
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.get('*/api/jobs/:id', async () => { await gate; return HttpResponse.json(detail(101, { company: CO, companyResearch: { research: { facts: [{ key: 'k', value: 'v', asOf: null, sources: [] }] } } } as never)); }));
-    const qc = testQueryClient(false);
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
-    const view = render(ui(true));
-    await screen.findByText('Ask anything about this job');
-    view.rerender(ui(false));
-    fireEvent.click(screen.getByRole('button', { name: /contexts available/ }));
-    expect(screen.queryByText('Research not done yet')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Why do you want to work at/ })).toBeNull();
-    release();
-    expect(await screen.findByText('1 fact')).toBeTruthy();
-    expect(screen.getByRole('button', { name: `Why do you want to work at ${CO}?` })).toBeTruthy();
-  });
 
-  it('a reply that ends while its tab is hidden is saved once and shown once, with no Stop, when the tab is shown', async () => {
-    serve();
-    const qc = testQueryClient(false);
-    const ui = (hidden: boolean) => <QueryClientProvider client={qc}><SideChat jobId={101} hidden={hidden} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>;
-    const view = render(ui(false));
-    await screen.findByText('Ask anything about this job');
-    typeIn('Why?');
-    fireEvent.keyDown(box(), { key: 'Enter' });
-    await screen.findByText('Hello', { exact: false });
-    view.rerender(ui(true));
-    await waitFor(() => expect(qc.getQueryData<{ messages: ChatMessage[] }>(['chat', 101])?.messages.at(-1)?.role).toBe('assistant'));
-    await new Promise((r) => setTimeout(r, 50));
-    view.rerender(ui(false));
-    expect(await findCopy()).toBeTruthy();
-    expect(screen.getAllByText('Hello world')).toHaveLength(1);
-    expect(screen.getAllByText('Why?')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
-  });
 
   it('sending after scrolling up follows the new question and reply', async () => {
     serve({ rows: [msg(1, 'user', 'Old?'), msg(2, 'assistant', 'Old answer')] });
@@ -439,7 +360,7 @@ describe('SideChat', () => {
   it('says "1 fact" for one fact', async () => {
     serve({ job: { companyResearch: company({ research: { ...company().research!, facts: company().research!.facts.slice(0, 1) } }) } });
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     expect(await screen.findByText('1 fact')).toBeTruthy();
   });
 
@@ -526,11 +447,6 @@ describe('SideChat', () => {
     expect(row.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('the empty state names reports only when the reports source is available', async () => {
-    serve({ sources: [] });
-    mount();
-    expect(await screen.findByText('The AI reads the post, the company research, the score and your resume, and can search the web. Paste a question from the application to get a draft.')).toBeTruthy();
-  });
 
   describe('meta row', () => {
     afterEach(() => { act(() => setChatMeta('hover')); });
@@ -556,18 +472,18 @@ describe('SideChat', () => {
     const { hits } = serve({ rows: [msg(1, 'user', 'Why?')] });
     mount();
     await screen.findByText('Why?');
-    fireEvent.click(screen.getByRole('button', { name: 'Clear this chat' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await clearFromMenu();
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep it' }));
     expect(hits).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Clear this chat' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Clear' }));
+    await clearFromMenu();
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear chat' }));
     await waitFor(() => expect(hits).toEqual([{ method: 'DELETE', path: '/api/jobs/101/chat', body: null }]));
   });
 
   it('shows what the AI reads, and the research-running note', async () => {
     serve({ job: { notes: 'call Sam', progress: { step: 3, label: 'x', phase: 'researching' }, companyResearch: company() }, resume: 'cv.pdf' });
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     for (const c of ['Job post', '3 facts', '7/10', 'cv.pdf']) expect(await screen.findByText(c)).toBeTruthy();
     expect(screen.getByText('Company research is still running. Answers use the post, the score and your resume until it finishes.')).toBeTruthy();
   });
@@ -575,7 +491,7 @@ describe('SideChat', () => {
   it('with no research, score or resume: only the post and "Research not done yet", no note', async () => {
     serve({ job: { score: null, notes: '  ', companyResearch: null }, resume: null });
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: /contexts available/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     expect(await screen.findByText('Research not done yet')).toBeTruthy();
     for (const c of ['Score', 'Your resume', /still running/]) expect(screen.queryByText(c)).toBeNull();
   });
@@ -601,7 +517,7 @@ describe('SideChat', () => {
     let runGets = 0;
     server.use(http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [essay] }); }));
     const off = mount();
-    await off.findByText(`💬 Context from · ${CO} · Senior Engineer`);
+    await off.findByText('Senior Engineer');
     await new Promise((r) => setTimeout(r, 100));
     expect(runGets).toBe(0);
     expect(screen.queryByRole('button', { name: /^Ask about:/ })).toBeNull();
@@ -612,7 +528,7 @@ describe('SideChat', () => {
     let runGets = 0;
     server.use(http.get('*/api/apply/runs/:id', () => { runGets++; return HttpResponse.json({ id: 9, jobId: 101, state, questions: [] }); }));
     mount();
-    await screen.findByText(`💬 Context from · ${CO} · Senior Engineer`);
+    await screen.findByText('Senior Engineer');
     await new Promise((r) => setTimeout(r, 100));
     expect(runGets).toBe(0);
   });
@@ -629,7 +545,7 @@ describe('SideChat', () => {
     typeIn('Mine?');
     fireEvent.keyDown(box(), { key: 'Enter' });
     await screen.findByText('Bad gateway');
-    expect(await screen.findByText(/^Working for \d+s$/)).toBeTruthy(); // the live reply, beside the saved answer
+    expect(await screen.findByText(/^(Writing the answer|Thinking)$/)).toBeTruthy(); // the live reply, beside the saved answer
     expect(view.container.querySelectorAll('[data-answer]')).toHaveLength(1);
   });
 
@@ -667,7 +583,8 @@ describe('SideChat', () => {
     expect(await screen.findByText('Their question?')).toBeTruthy();
     expect(screen.queryAllByText('Mine?', { selector: 'p' })).toHaveLength(0); // no unsaved question bubble
     expect(view.container.querySelectorAll('[data-answer]')).toHaveLength(1); // only the saved answer
-    expect(screen.queryByText(/^Working for/)).toBeNull(); // no live reply
+    expect(screen.queryByText(/^(Writing the answer|Thinking)$/)).toBeNull(); // no live reply
+    expect(screen.getByText('Writing an answer')).toBeTruthy(); // the other window's is coming
   });
 
   it('Enter sends, Shift+Enter does not, a blank box does not', async () => {
@@ -700,7 +617,7 @@ describe('SideChat', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
     typeIn('while busy');
     fireEvent.keyDown(box(), { key: 'Enter' });
-    expect(screen.getByRole('button', { name: 'Send' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull(); // Stop stands in its place
     await waitFor(() => expect(hits).toContainEqual({ method: 'POST', path: '/api/jobs/101/chat/stop', body: null }));
     expect(hits.filter((h) => h.path === '/api/jobs/101/chat')).toEqual([]); // Enter while a reply is coming sends nothing
   });
@@ -711,8 +628,8 @@ describe('SideChat', () => {
       expect(await screen.findByRole('heading', { name: "This job isn't here any more" })).toBeTruthy();
       expect(screen.getByText(`Job #${id}`)).toBeTruthy();
       expect(screen.getByRole('status').textContent).toBe('The chat in this link belonged to a job that was deleted.');
-      expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(2); // the head's and the notice's, as in the agreed layout
-      expect(screen.queryByRole('button', { name: 'Clear this chat' })).toBeNull();
+      expect(screen.getAllByRole('button', { name: /^Close/ })).toHaveLength(2); // the head's and the notice's, as in the agreed layout
+      expect(screen.queryByRole('button', { name: 'Chat options' })).toBeNull();
       return onClose;
     };
     it('the chat answers 404: title, job number, what happened, Close', async () => { serve({ chatStatus: 404 }); await notice(101); });
@@ -724,7 +641,7 @@ describe('SideChat', () => {
     it('each Close asks the panel to close this chat', async () => {
       serve({ chatStatus: 404 });
       const onClose = await notice(101);
-      const [head, body] = screen.getAllByRole('button', { name: 'Close' });
+      const [head, body] = screen.getAllByRole('button', { name: /^Close/ });
       fireEvent.click(head);
       fireEvent.click(body);
       expect(onClose).toHaveBeenCalledTimes(2);
@@ -743,7 +660,7 @@ describe('SideChat', () => {
       mount();
       await waitFor(() => expect(asked).toBe(1));
       await act(async () => { await new Promise((r) => setTimeout(r, 100)); }); // the failure has landed (the chat's own answer takes 30 ms)
-      expect(screen.getByRole('button', { name: 'Clear this chat' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Chat options' })).toBeTruthy();
       expect(screen.queryByRole('heading', { name: "This job isn't here any more" })).toBeNull();
     });
   });

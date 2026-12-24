@@ -1,47 +1,54 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { toast } from '@/lib/messages';
-import { MessageBar } from '@/features/shell/MessageBar';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { ArrowUpIcon, ChevronLeftIcon, MoreHorizontal, SquareIcon, TriangleAlert, XIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { TriangleAlert } from 'lucide-react';
-import { EMPTY_TRACE, type ChatEvent, type ChatInput, type ChatMessage } from '@jh/shared';
-import { ApiError, notFound } from '@/api/client';
-import { sendChat, useChat, useClearChat, useStopChat } from '@/api/chat';
-import { useApplyEnabled, useApplyRun, useJob, useProfile } from '@/api/hooks';
+import { EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
+import { notFound } from '@/api/client';
+import { useChat, useClearChat, useStopChat } from '@/api/chat';
+import { useApplyEnabled, useApplyRun, useJob, useJobs, useProfile } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import { MessageBar } from '@/features/shell/MessageBar';
+import { useDrafts } from '@/lib/drafts';
+import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { Callout } from '../applying/ApplyPanel';
 import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
-import { applyEvent, noteOf, type LiveTrace } from './liveTrace';
+import { noteOf } from './liveTrace';
+import { askChat, chatMark, putChat, recentChats, rowKey, seenChat, useChats, type Chats } from './live';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
-const rowKey = (m?: ChatMessage) => (m ? `${m.id}:${m.at}` : '');
-/** A reply that is streaming now: `from` is the newest row's key when it was sent, `q` the question not yet saved (null on a retry). */
-type Live = LiveTrace & { from: string; q: string | null; startedAt: number };
 
-const Paragraphs = ({ text }: { text: string }) => text.split(/\n\s*\n/).map((p, i) => <p key={i} className="mb-1.5 whitespace-pre-wrap last:mb-0">{p}</p>);
-/** An event from the wire: an object with a known type and the fields applyEvent reads. Anything else is skipped. */
-const known = (e: unknown): e is ChatEvent => {
-  const { type, text, call, down } = (e ?? {}) as Record<string, unknown>;
-  const obj = (v: unknown) => typeof v === 'object' && v !== null;
-  return type === 'text' ? typeof text === 'string' : type === 'call' ? obj(call) && typeof (call as { id?: unknown }).id === 'string' : type === 'down' && obj(down);
-};
-const Cursor = () => <span aria-hidden className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px]" />;
+/** Text that only grows while an answer arrives: what is new is added to the same node, so a selection in it stays. */
+function Grow({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const node = el.firstChild as Text | null;
+    if (!node) el.textContent = text;
+    else if (text.startsWith(node.data)) { if (text.length > node.data.length) node.appendData(text.slice(node.data.length)); }
+    else if (node.data.startsWith(text)) node.deleteData(text.length, node.data.length - text.length);
+    else node.data = text;
+  }, [text]);
+  return <span ref={ref} />;
+}
+const Paragraphs = ({ text }: { text: string }) => text.split(/\n\s*\n/).map((p, i) => <p key={i} className="mb-2 whitespace-pre-wrap last:mb-0"><Grow text={p} /></p>);
+const Cursor = () => <span aria-hidden className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px] motion-reduce:animate-none" />;
 export const Bubble = ({ text, className }: { text: string; className?: string }) => (
-  <div className={cn('max-w-[80%] rounded-2xl bg-muted px-3 py-2 [overflow-wrap:anywhere]', className)}><Paragraphs text={text} /></div>
+  <div className={cn('max-w-[85%] rounded-xl border bg-muted px-3 py-2 [overflow-wrap:anywhere]', className)}><Paragraphs text={text} /></div>
 );
-const Mine = ({ m }: { m: ChatMessage }) => (
+const Mine = memo(({ m }: { m: ChatMessage }) => (
   <div className="group/msg grid justify-items-end gap-1">
     <Bubble text={m.text} />
     <MessageMeta at={m.at} text={m.text} side="user" />
   </div>
-);
+));
 /** An answer has no bubble; a failure note, when there is one, opens it. */
-const Answer = ({ note, children }: { note: string | null; children: React.ReactNode }) => (
+const Answer = ({ note, children }: { note: string | null; children: ReactNode }) => (
   <div data-answer className="[overflow-wrap:anywhere]">
     {note && <p className="mb-1.5 flex items-start gap-1.5 text-xs text-mid"><TriangleAlert className="mt-0.5 size-3.5 shrink-0" /><span>{note}</span></p>}
     {children}
@@ -50,205 +57,302 @@ const Answer = ({ note, children }: { note: string | null; children: React.React
 
 /** A question with no answer: the reason as given (a raw provider message may lack a full stop), then what is kept, on its own line. */
 const Failed = ({ title, reason, retry }: { title: string; reason?: string | null; retry: (() => void) | null }) => (
-  <Callout tone="lo">
+  <Callout tone="mid">
     <div className="[overflow-wrap:anywhere]"><b>{title}</b> {reason}</div>
-    <div className="mt-1 flex items-center gap-2">Your question is kept.{retry && <Button size="sm" variant="outline" onClick={retry}>Try again</Button>}</div>
+    <div className="mt-1 flex flex-wrap items-center gap-2">Your question is kept.{retry && <Button size="sm" variant="outline" className="pointer-coarse:h-11" onClick={retry}>Try again</Button>}</div>
   </Callout>
 );
 
-function Reply({ m, retry }: { m: ChatMessage; retry: (() => void) | null }) {
+/** One answer, saved or arriving (`live`): the same elements either way, so the row that lands takes the arriving one's place without
+ * disturbing what the reader selected. */
+const Reply = memo(function Reply({ m, retry, live }: { m: ChatMessage; retry: (() => void) | null; live?: { startedAt: number; reading: boolean } }) {
   const trace = m.trace ?? EMPTY_TRACE; // an older API sends rows with no trace
   if (m.outcome === 'error') return <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5"><WorkLog calls={trace.calls} /><Failed title="Couldn't get an answer." reason={m.error} retry={retry} /></div>;
+  const running = trace.calls.some((c) => c.status === 'running');
   return (
     <div className="group/msg grid grid-cols-[minmax(0,1fr)] gap-1.5">
-      <WorkLog calls={trace.calls} />
-      <Answer note={noteOf(trace)}><Paragraphs text={m.text} /></Answer>
+      <WorkLog calls={trace.calls} live={live && (!m.text || running)} />
+      {(!live || m.text) && <Answer note={noteOf(trace)}><Paragraphs text={m.text} />{live?.reading && <Cursor />}</Answer>}
       {m.outcome === 'stopped' && <div className="text-xs text-muted-foreground">Stopped.</div>}
-      {m.text.trim() && <MessageMeta at={m.at} text={m.text} side="assistant" />}
+      {live ? <Working startedAt={live.startedAt} label={running ? 'Looking things up' : m.text ? 'Writing the answer' : 'Thinking'} />
+        : m.text.trim() && <MessageMeta at={m.at} text={m.text} side="assistant" />}
     </div>
   );
-}
-
-/** The saved rows. Memoised: a streamed chunk re-renders SideChat, not this. */
-const History = memo(function History({ messages, retry }: { messages: ChatMessage[]; retry: (() => void) | null }) {
-  return messages.map((m, i) => (m.role === 'user' ? <Mine key={m.id} m={m} /> : <Reply key={m.id} m={m} retry={i === messages.length - 1 ? retry : null} />));
 });
 
-/** What the panel shows for a chat whose job is not there (a link to a deleted job): the title, the job's number, what happened, Close. */
+/** What stands for a chat whose job is not there (a link to a deleted job): the title, the job's number, what happened, Close. */
 function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-1.5 border-b px-3 py-2">
-        <b className="text-sm font-semibold">Side chat</b>
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={onClose}>Close</Button>
-      </div>
-      <div className="grid justify-items-start gap-3 px-5 py-5 text-sm text-muted-foreground">
-        <div>
-          <h2 className="text-lg leading-tight font-semibold text-foreground">This job isn't here any more</h2>
-          <div className="font-mono text-xs">Job #{jobId}</div>
-        </div>
-        <p role="status">The chat in this link belonged to a job that was deleted.</p>
-        <Button onClick={onClose}>Close</Button>
-      </div>
+    <div className="m-auto grid max-w-sm justify-items-center gap-3 px-5 py-5 text-center text-sm text-muted-foreground">
+      <h2 className="text-lg leading-tight font-semibold text-foreground">This job isn't here any more</h2>
+      <div className="font-mono text-xs">Job #{jobId}</div>
+      <p role="status">The chat in this link belonged to a job that was deleted.</p>
+      <Button className="pointer-coarse:h-11" onClick={onClose}>Close</Button>
     </div>
   );
 }
 
-/** `onClose` closes this chat's tab in the side panel (the notice for a job that is not there has a Close). */
-export function SideChat({ jobId, hidden, bar, onAddSource, onManageSources, onClose }: { jobId: number; hidden: boolean; /** The message is shown above the box. */ bar?: boolean; onAddSource: () => void; onManageSources: () => void; onClose: () => void }) {
+const nameOf = (j: { company: string | null } | undefined, id: number) => j?.company ?? `job ${id}`;
+
+/** The chats opened last, then the rest that have one: the menu's way to them, the newest first. */
+function Recent({ jobId, onOpen }: { jobId: number; onOpen: (jobId: number) => void }) {
+  const jobs = useJobs().data?.jobs ?? [];
+  const chats = useChats((all) => all);
+  const has = (id: number) => id !== jobId && jobs.some((j) => j.id === id && (j.hasChat || chats[id]?.live));
+  const ids = [...new Set([...recentChats(), ...jobs.map((j) => j.id)])].filter(has).slice(0, 5);
+  if (!ids.length) return null;
+  return (
+    <>
+      <DropdownMenuLabel>Recent chats</DropdownMenuLabel>
+      {ids.map((id) => {
+        const j = jobs.find((x) => x.id === id)!;
+        const mark = chatMark(chats[id]);
+        return (
+          <DropdownMenuItem key={id} className="grid justify-items-start gap-0 pointer-coarse:min-h-11" onSelect={() => onOpen(id)}>
+            <span className="max-w-full truncate">{nameOf(j, id)}</span>
+            <span className="max-w-full truncate text-xs text-muted-foreground">{mark === 'ready' ? 'Answer ready' : mark === 'wait' ? 'Writing an answer' : j.title}</span>
+          </DropdownMenuItem>
+        );
+      })}
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
+/** Another job's answer, coming or waiting to be seen. */
+const otherOf = (jobId: number) => (all: Chats) => {
+  for (const [id, s] of Object.entries(all)) { const mark = chatMark(s); if (mark && Number(id) !== jobId) return `${id} ${mark}`; }
+  return '';
+};
+
+interface SideChatProps {
+  jobId: number;
+  /** A page of its own, in the job's place: the way out is Back to the job, not a close button. */
+  page?: boolean;
+  /** The message is shown above the box. */
+  bar?: boolean;
+  /** Set when the person opened the chat: the box takes focus once. */
+  focus?: MutableRefObject<boolean>;
+  onClose: () => void;
+  /** Opens another job's chat (a recent one, an answer that is ready). */
+  onOpenChat?: (jobId: number) => void;
+  onAddSource: () => void;
+  onManageSources: () => void;
+}
+
+/** The chat about one job, beside it (or, on a phone, a page). Give it the job's id as its key. */
+export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => undefined, onAddSource, onManageSources }: SideChatProps) {
   const qc = useQueryClient();
-  const [streaming, setStreaming] = useState(false);
-  const [live, setLive] = useState<Live | null>(null);
-  const [text, setText] = useState('');
+  const compact = useCompact();
+  const drafts = useDrafts<string>();
+  const key = `chat:${jobId}`;
+  const [text, setOwn] = useState(() => drafts.get(key) ?? '');
+  const setText = useCallback((v: string) => { if (v) drafts.set(key, v); else drafts.delete(key); setOwn(v); }, [drafts, key]);
   const [clearing, setClearing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const msgs = useRef<HTMLDivElement>(null);
-  const chat = useChat(jobId, { hidden, streaming });
-  // A hidden tab reads neither the job nor its apply run (both poll); they load from the cache when it is shown.
+  const live = useChats((all) => all[jobId]?.live ?? null);
+  const ready = useChats((all) => !!all[jobId]?.ready);
+  const unsent = useChats((all) => all[jobId]?.draft ?? '');
+  const other = useChats(otherOf(jobId));
+  const reading = !!live?.reading;
+  const chat = useChat(jobId, { streaming: reading });
   const applyOn = useApplyEnabled(); // off: no run is read, so no essay chips
-  const jobQ = useJob(hidden ? null : jobId);
+  const jobQ = useJob(jobId);
   const job = jobQ.data;
+  const jobs = useJobs().data?.jobs;
+  const listed = jobs?.find((j) => j.id === jobId);
+  const company = job?.company ?? listed?.company ?? null;
+  const title = job?.title ?? listed?.title ?? '';
   const resumeFile = useProfile().data?.resumeFile ?? null;
   // Questions live on a run with a page open: a queued run has none yet and a confirm run none left (its 1 s poll would buy nothing).
   const asking = applyOn && job?.applying && job.applying.state !== 'queued' && job.applying.state !== 'confirm' ? job.applying.runId : null;
-  const essays = useApplyRun(hidden ? null : asking).data?.questions.filter((q) => q.kind === 'essay') ?? [];
+  const essays = useApplyRun(asking).data?.questions.filter((q) => q.kind === 'essay') ?? [];
   const stop = useStopChat(jobId);
-  // A hidden tab neither polls nor refetches on focus: shown again, it reads the chat at once (a reply may have started or ended meanwhile).
-  const wasHidden = useRef(hidden);
-  const { refetch } = chat;
-  useEffect(() => {
-    if (wasHidden.current && !hidden) void refetch();
-    wasHidden.current = hidden;
-  }, [hidden, refetch]);
   const clear = useClearChat(jobId);
   const messages = chat.data?.messages;
   const busy = chat.data?.busy ?? false;
   const last = messages?.at(-1);
-  const reportsOn = chat.data?.sources?.some((s) => s.key === 'reports' && !s.why) ?? false;
+  const answering = busy || reading;
+
+  // Opened by the person: the box is ready to type in. Following another job, or a link, takes no focus.
+  useEffect(() => {
+    if (!focus?.current) return;
+    let timer: ReturnType<typeof setTimeout>, left = 20;
+    // A menu that opened the chat holds the focus until it is gone.
+    const take = () => {
+      if (document.querySelector('[role="menu"], [role="dialog"][data-state="open"]') && --left) { timer = setTimeout(take, 50); return; }
+      focus.current = false;
+      input.current?.focus();
+    };
+    take();
+    return () => clearTimeout(timer);
+  }, [focus]);
+  useEffect(() => { if (ready) seenChat(qc, jobId); }, [qc, jobId, ready]);
+  // A question that could not be sent comes back to an empty box.
+  useEffect(() => {
+    if (!unsent) return;
+    if (!drafts.get(key)) setText(unsent);
+    putChat(qc, jobId, () => ({ draft: '' }));
+  }, [unsent, drafts, key, setText, qc, jobId]);
 
   // I15: the live reply is derived, never cleared by an effect. It shows while a reply is coming and its saved row has not arrived: the saved
-  // reply is the newest row, it is the assistant's, and it is not the row that was newest at send. (The refetch lands a commit before `streaming` ends.)
+  // reply is the newest row, it is the assistant's, and it is not the row that was newest at send. (The refetch lands a commit before the read ends.)
   const saved = !!live && last?.role === 'assistant' && rowKey(last) !== live.from;
-  const showLive = live !== null && (streaming || busy) && !saved;
+  const showLive = live !== null && (reading || busy) && !saved;
   // A retry's error row is already deleted on the server: hide it while the retry streams (before the refetch).
-  // A boolean dep, not `live`: `live` changes on every chunk and would re-render the memoised History each time.
   const hideError = showLive && live.q === null && last?.outcome === 'error' && rowKey(last) === live.from;
-  const shown = useMemo(() => (hideError ? messages!.slice(0, -1) : messages), [messages, hideError]);
+  const shown = hideError ? messages!.slice(0, -1) : (messages ?? []);
   const pendingQ = showLive && live.q !== null && rowKey(last) === live.from;
+
+  // The finished answer is read out once, whole; nothing is read while it arrives.
+  const [said, setSaid] = useState('');
+  const was = useRef(false);
+  useEffect(() => {
+    const coming = showLive || busy;
+    if (was.current && !coming && last?.role === 'assistant' && !last.outcome?.match(/^(error|stopped)$/)) setSaid(last.text);
+    else if (coming) setSaid('');
+    was.current = coming;
+  }, [showLive, busy, last]);
 
   // Follows new text only while the reader is at the bottom: one who scrolled up to reread is left there.
   const stick = useRef(true);
   const onScroll = () => { const el = msgs.current; if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; };
-  // `hidden` too: a display:none scroller ignores scrollTop, so a reply that landed while hidden is scrolled to on show.
-  useLayoutEffect(() => { const el = msgs.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [messages, live?.text, hidden]);
+  useLayoutEffect(() => { const el = msgs.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [messages, live?.text]);
 
-  const send = useCallback(async (body: ChatInput) => {
-    const q = 'text' in body ? body.text : null;
-    setLive({ from: rowKey(qc.getQueryData<{ messages: ChatMessage[] }>(['chat', jobId])?.messages.at(-1)), q, text: '', calls: [], down: [], startedAt: Date.now() });
-    setStreaming(true);
+  const about = nameOf({ company }, jobId);
+  const open = useRef(onOpenChat);
+  open.current = onOpenChat;
+  const send = useCallback((body: ChatInput) => {
     stick.current = true;
-    try {
-      await sendChat(qc, jobId, body, (e) => known(e) && setLive((l) => l && applyEvent(l, e)));
-    } catch (e) {
-      // A refusal (400/404/409) saved nothing: drop the live bubble even when another window's reply keeps the chat busy.
-      // A 5xx (a proxy timing out before the first token) may come while the server still answers: the busy rule decides.
-      if (e instanceof ApiError && e.status < 500) setLive(null);
-      if (q !== null) setText((t) => t || q);
-      toast.error(e instanceof ApiError ? e.message : "Couldn't send that.");
-    } finally {
-      setStreaming(false);
-      // A dropped read leaves the server still answering: keep the partial text until the poll sees it done.
-      if (!qc.getQueryData<{ busy: boolean }>(['chat', jobId])?.busy) setLive(null);
-    }
-  }, [qc, jobId]);
-  const retry = useCallback(() => void send({ retry: true }), [send]);
+    void askChat(qc, jobId, body, about, (id) => open.current(id));
+  }, [qc, jobId, about]);
+  // The button that asked goes: the box has the focus it had.
+  const retry = useCallback(() => { input.current?.focus(); send({ retry: true }); }, [send]);
 
-  const canSend = !streaming && !busy && !!messages; // not before the rows load: `from` must be the real newest row
+  const canSend = !reading && !busy && !!messages; // not before the rows load: `from` must be the real newest row
   // A question with no reply and nothing coming: the API restarted mid-reply. The server retries a trailing question.
   const unanswered = canSend && last?.role === 'user';
   const submit = (t: string) => {
     if (!canSend || !t.trim()) return;
     setText('');
-    void send({ text: t });
+    send({ text: t });
   };
 
-  const error = chat.error;
-  if (notFound(error) || notFound(jobQ.error)) return <><Gone jobId={jobId} onClose={onClose} />{bar && <MessageBar />}</>;
-
+  const gone = notFound(chat.error) || notFound(jobQ.error);
   // progress.phase is set on a research run only.
   const researching = job?.progress?.phase === 'researching' || job?.progress?.phase === 'finding';
+  const rows: { m: ChatMessage; live?: { startedAt: number; reading: boolean } }[] = shown.map((m) => ({ m }));
+  if (pendingQ) rows.push({ m: { id: -1, role: 'user', text: live.q!, outcome: null, error: null, at: new Date(live.startedAt).toISOString(), trace: EMPTY_TRACE } });
+  if (showLive) rows.push({ m: { id: 0, role: 'assistant', text: live.text, outcome: null, error: null, at: '', trace: { v: 1, calls: live.calls, down: live.down } }, live });
 
+  const icon = compact ? 'size-11' : 'size-9';
+  const Heading = page ? 'h1' : 'h2';
+  // The phone's job bar is under this page: its two answers are in the menu.
+  const press = (k: 'p' | 'a') => document.querySelector<HTMLElement>(`[data-job-view="${jobId}"] [data-key="${k}"]`)?.click();
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-1.5 border-b px-3 py-2">
-        <b className="text-sm font-semibold">Side chat</b>
-        <Button size="icon-sm" variant="ghost" className="ml-auto" aria-label="Clear this chat" title="Clear this chat" onClick={() => setClearing(true)}>🗑</Button>
-      </div>
-      {job && <div className="truncate px-4 pt-3 pb-1 text-center text-xs text-muted-foreground">💬 Context from · {job.company} · {job.title}</div>}
-      <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
-      {researching && <div className="mx-3.5 mt-1"><Callout tone="mid">Company research is still running. Answers use the post, the score and your resume until it finishes.</Callout></div>}
-      <div ref={msgs} onScroll={onScroll} className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-3 overflow-auto px-3.5 pt-2 pb-3.5">
-        {error ? (
-          <Callout tone="lo">{error.message} <Button size="sm" variant="outline" onClick={() => void chat.refetch()}>Retry</Button></Callout>
-        ) : !messages ? (
-          <><Skeleton className="h-11 w-3/5 justify-self-end" /><Skeleton className="h-[90px] w-[85%]" /><Skeleton className="h-11 w-1/2 justify-self-end" /></>
-        ) : !messages.length && !showLive ? (
-          <div className="m-auto grid max-w-[360px] justify-items-center gap-2.5 p-5 text-center">
-            <b>Ask anything about this job</b>
-            <div className="text-xs text-muted-foreground">{reportsOn ? 'The AI reads the post, the company research, the score, your resume and your reports, and can search the web. Paste a question from the application to get a draft.' : 'The AI reads the post, the company research, the score and your resume, and can search the web. Paste a question from the application to get a draft.'}</div>
-            <div className="flex flex-wrap justify-center gap-1.5">
-              {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} size="sm" variant="outline" disabled={!canSend} onClick={() => submit(s)}>{s}</Button>)}
+    <section
+      aria-label="Chat" data-chat={jobId} className="flex min-h-0 min-w-0 flex-1 flex-col bg-card text-sm"
+      // A menu or a box that took Escape has said so.
+      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); onClose(); } }}
+    >
+      {gone ? <>
+        <div className="flex shrink-0 justify-end px-2 py-1.5"><Button variant="ghost" className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button></div>
+        <Gone jobId={jobId} onClose={onClose} />
+      </> : <>
+        <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4">
+          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9')} aria-label="Back to the job" onClick={onClose}><ChevronLeftIcon />Job</Button>}
+          <Heading data-chat-title tabIndex={-1} className="min-w-0 flex-1 text-base font-semibold">
+            <span className="block truncate" title={about}>Ask about {about}</span>
+            <span className="block truncate text-sm font-normal text-muted-foreground [@media(height<360px)]:hidden" title={title}>{title}</span>
+          </Heading>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button variant="ghost" className={icon} aria-label="Chat options" title="Chat options"><MoreHorizontal /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-w-[min(18rem,calc(100vw-2rem))] min-w-52">
+              {page && compact && job?.status === 'ingested' && !job.archived && (
+                <>
+                  <DropdownMenuItem className="min-h-11" onSelect={() => press('a')}>I applied</DropdownMenuItem>
+                  <DropdownMenuItem className="min-h-11" onSelect={() => press('p')}>Pass</DropdownMenuItem>
+                  {job.url !== '' && <DropdownMenuItem className="min-h-11" asChild><a href={job.url} target="_blank" rel="noopener noreferrer">Open post</a></DropdownMenuItem>}
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <Recent jobId={jobId} onOpen={onOpenChat} />
+              <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={onManageSources}>What the chat may use</DropdownMenuItem>
+              {rows.length > 0 && <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={() => setClearing(true)}>Clear this chat...</DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {!page && <Button variant="ghost" className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}
+        </div>
+        <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
+        {other && (() => {
+          const [id, mark] = other.split(' ');
+          return (
+            <div className="shrink-0 border-b bg-accent px-4 py-1">
+              <button type="button" className="text-left text-[13px] underline underline-offset-2 pointer-coarse:min-h-11" onClick={() => onOpenChat(Number(id))}>
+                {nameOf(jobs?.find((j) => j.id === Number(id)), Number(id))}: {mark === 'ready' ? 'answer ready' : 'writing an answer'}
+              </button>
             </div>
-          </div>
-        ) : (
-          <>
-            <History messages={shown!} retry={canSend ? retry : null} />
-            {unanswered && <Failed title="No answer came back." retry={retry} />}
-            {pendingQ && <Bubble text={live.q!} className="justify-self-end" />}
-            {showLive && (
-              <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
-                <WorkLog calls={live.calls} live={!live.text || live.calls.some((c) => c.status === 'running')} />
-                {live.text && <Answer note={noteOf(live)}><Paragraphs text={live.text} />{streaming && <Cursor />}</Answer>}
-                <Working startedAt={live.startedAt} />
+          );
+        })()}
+        <div ref={msgs} onScroll={onScroll} role="region" aria-label="Messages" tabIndex={0} className={cn('grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 overflow-auto p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset', messages && !rows.length ? 'content-center-safe' : 'content-start')}>
+          {chat.error ? (
+            <Callout tone="lo">{chat.error.message} <Button size="sm" variant="outline" className="pointer-coarse:h-11" onClick={() => void chat.refetch()}>Retry</Button></Callout>
+          ) : !messages ? (
+            <><Skeleton className="h-11 w-3/5 justify-self-end" /><Skeleton className="h-[90px] w-[85%]" /><Skeleton className="h-11 w-1/2 justify-self-end" /></>
+          ) : !messages.length && !showLive && !busy ? (
+            <div className="grid gap-1">
+              <b>Ask anything about this job</b>
+              <div className="text-muted-foreground">Or paste a question from the application form to get a draft answer.</div>
+              <div className="mt-3 grid gap-2">
+                {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} variant="outline" className="h-auto min-h-9 justify-start py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11" disabled={!canSend} onClick={() => { input.current?.focus(); submit(s); }}>{s}</Button>)}
               </div>
-            )}
-          </>
-        )}
-      </div>
-      {bar && <MessageBar />}
-      <div className="grid gap-1.5 px-3 py-2.5">
+            </div>
+          ) : (
+            <>
+              {/* By place, not id: the arriving answer and its saved row are the same element. */}
+              {rows.map(({ m, live: l }, i) => (m.role === 'user' ? <Mine key={i} m={m} /> : <Reply key={i} m={m} live={l} retry={canSend && i === rows.length - 1 ? retry : null} />))}
+              {unanswered && <Failed title="No answer came back." retry={retry} />}
+              {/* Asked before a reload, or by another window: only that it is coming is known. */}
+              {busy && !showLive && !saved && last?.role === 'user' && <Working startedAt={Date.parse(last.at)} label="Writing an answer" />}
+            </>
+          )}
+          {researching && <p className="text-muted-foreground">Company research is still running. Answers use the post, the score and your resume until it finishes.</p>}
+        </div>
+        {bar && <MessageBar />}
         {essays.length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex shrink-0 flex-wrap gap-1.5 px-4 pt-2">
             {essays.map((q) => (
-              <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-0.5 text-left whitespace-normal" onClick={() => { setText(`Draft an answer to: ${q.label}`); input.current?.focus(); }}>Ask about: {q.label}</Button>
+              <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-1 text-left whitespace-normal pointer-coarse:min-h-11" onClick={() => { setText(`Draft an answer to: ${q.label}`); input.current?.focus(); }}>Ask about: {q.label}</Button>
             ))}
           </div>
         )}
-        <div className="grid gap-1.5 rounded-xl border bg-card p-2">
+        <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3">
           <Textarea
-            ref={input} aria-label="Message" value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask about this job, or paste a question from the application"
-            className="min-h-11 resize-none border-0 p-0 focus-visible:ring-0"
+            ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
+            className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:min-h-11 [@media(height<480px)]:text-base [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(text); } }}
           />
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground">Enter to send · Shift+Enter new line</span>
-            {(streaming || busy) && <Button size="icon-sm" variant="outline" className="ml-auto" aria-label="Stop" onClick={() => stop.mutate()}>■</Button>}
-            <Button size="icon-sm" className={streaming || busy ? 'rounded-full' : 'ml-auto rounded-full'} aria-label="Send" disabled={!canSend || !text.trim()} onClick={() => submit(text)}>↑</Button>
-          </div>
+          {answering
+            // The second press of a double click on Send does not stop what it started.
+            ? <Button key="stop" variant="outline" className={icon} aria-label="Stop" title="Stop" onClick={(e) => { if (e.detail > 1) return; input.current?.focus(); stop.mutate(); }}><SquareIcon /></Button>
+            : <Button key="send" className={icon} aria-label="Send" title="Send" disabled={!canSend || !text.trim()} onClick={() => { input.current?.focus(); submit(text); }}><ArrowUpIcon /></Button>}
         </div>
-      </div>
+        <p role="status" data-said="" className="sr-only">{said}</p>
+      </>}
+      {gone && bar && <MessageBar />}
       <Dialog open={clearing} onOpenChange={(o) => { if (!o && !clear.isPending) setClearing(false); }}>
-        <DialogContent showCloseButton={false}>
+        <DialogContent showCloseButton={false} onCloseAutoFocus={(e) => { e.preventDefault(); input.current?.focus(); }}>
           <DialogHeader>
             <DialogTitle>Clear this chat?</DialogTitle>
-            <DialogDescription>Every message in this job's side chat is deleted.</DialogDescription>
+            <DialogDescription>{rows.length === 1 ? 'The one message' : `All ${rows.length} messages`} about {about} {rows.length === 1 ? 'is' : 'are'} deleted. This cannot be undone.</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="ghost" disabled={clear.isPending} onClick={() => setClearing(false)}>Cancel</Button>
-            <Button variant="destructive" disabled={clear.isPending} onClick={() => clear.mutateAsync().then(() => setClearing(false), () => undefined)}>Clear</Button>
+            <Button variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => setClearing(false)}>Keep it</Button>
+            <Button variant="destructive" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => clear.mutateAsync().then(() => setClearing(false), () => undefined)}>Clear chat</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </section>
   );
 }

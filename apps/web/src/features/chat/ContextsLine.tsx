@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { BookOpen, Briefcase, Folder, Gauge, Globe, Layers, Plus, StickyNote, User, Wrench, type LucideIcon } from 'lucide-react';
+import { BookOpen, Briefcase, Folder, Gauge, Globe, Plus, StickyNote, TriangleAlert, User, Wrench, type LucideIcon } from 'lucide-react';
 import type { ChatSource, JobDetail } from '@jh/shared';
 import { plural } from '@/lib/format';
 
@@ -26,6 +26,13 @@ function reportsNote(scope: string[], roots: string[] = []): ReactNode {
   return <>{`${plural(scope.length, 'folder')} in ${plural(groups.size, 'report folder')}`}{[...groups].map(([name, folders]) => <span key={name} className="block">{`${name} (${folders.length})${folders.length ? `: ${folders.join(', ')}` : ''}`}</span>)}</>;
 }
 
+/** "the post, research, your resume and 2 more": the job's own three by name, the rest counted. */
+function usesOf(items: number, research: boolean, resume: boolean): string {
+  const named = ['the post', ...(research ? ['research'] : []), ...(resume ? ['your resume'] : [])];
+  const more = items - named.length;
+  return more > 0 ? `${named.join(', ')} and ${more} more` : named.join(' and ');
+}
+
 /** What the chat can read, as one collapsed line; open, one line per source and the two ways into Settings. */
 export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { job: JobDetail | undefined; resumeFile: string | null; sources: ChatSource[]; onAdd: () => void; onManage: () => void }) {
   const [open, setOpen] = useState(wasOpen);
@@ -42,14 +49,22 @@ export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { jo
     })),
     { Icon: Globe, name: 'Web search', note: 'Used when the post and research do not answer' },
   ];
-  const link = 'text-left underline-offset-2 hover:underline';
+  const link = 'text-left underline-offset-2 hover:underline pointer-coarse:min-h-11';
+  // A report folder the chat cannot read: said here, not only in the folded list.
+  const broken = sources.find((s) => s.key === 'reports' && (s.why === 'refused' || s.why === 'test-failed'));
   return (
-    <div className="flex flex-col items-center px-3 pb-1">
-      <button type="button" aria-expanded={open} onClick={() => { remember(!open); setOpen(!open); }} className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-muted-foreground hover:bg-muted">
-        <span aria-hidden>{open ? '▾' : '▸'}</span><Layers className="size-3.5" aria-hidden /><span>{items.length} contexts available</span>
+    <div className="flex shrink-0 flex-col border-b px-4 py-1 [@media(height<360px)]:hidden">
+      {broken && (
+        <p className="flex items-start gap-1.5 py-1 text-[12.5px] text-mid">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>Your reports cannot be read, so answers leave them out. <button type="button" className="underline underline-offset-2 pointer-coarse:-my-3 pointer-coarse:py-3" onClick={onManage}>Fix it</button></span>
+        </p>
+      )}
+      <button type="button" aria-expanded={open} onClick={() => { remember(!open); setOpen(!open); }} className="max-w-full self-start rounded-sm py-1 text-left text-[12.5px] text-muted-foreground hover:underline pointer-coarse:min-h-11">
+        Uses {usesOf(items.length, facts != null, !!resumeFile)}
       </button>
       {open && (
-        <div className="my-0.5 self-stretch rounded-[10px] border bg-card px-1.5 pt-1 pb-1.5">
+        <div className="my-0.5 max-h-[30dvh] self-stretch overflow-y-auto rounded-[10px] border bg-card px-1.5 pt-1 pb-1.5">
           {items.map((i, n) => <Item key={n} {...i} />)}
           {!sources.some((s) => s.key === 'reports') && <div className="p-1 text-[12.5px] text-mid">Your reports are not used here. Tick Side chat for Reports in Settings → AI tools.</div>}
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 border-t px-1 pt-1.5 text-[12.5px]">

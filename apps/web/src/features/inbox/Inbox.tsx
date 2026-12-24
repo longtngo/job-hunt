@@ -251,10 +251,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
       {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
-          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2">
+          <div role="group" aria-label="Show" className="@container sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)}
-                className="h-auto min-h-9 max-w-full flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
+                className="h-auto min-h-9 max-w-full flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal @max-[340px]:flex-col @max-[340px]:gap-0 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
                 <span>{NAMES[k]}</span> <span className="tabular-nums">{lists[k].length}</span>
               </Button>
             ))}

@@ -43,9 +43,16 @@ const useSeconds = (startedAt: number) => {
   return Math.max(0, Math.floor((now - startedAt) / 1000));
 };
 
-/** "Working for Ns", ticking from `startedAt`: shown for as long as the answer is live, below its text. */
-export function Working({ startedAt }: { startedAt: number }) {
-  return <div className="px-0.5 text-xs text-muted-foreground tabular-nums">{`Working for ${useSeconds(startedAt)}s`}</div>;
+/** What the answer is doing and for how many seconds, ticking from `startedAt`: shown while the answer is coming, below its text.
+ * The words alone are read out, when they change; the seconds are not. */
+export function Working({ startedAt, label }: { startedAt: number; label: string }) {
+  const s = useSeconds(startedAt);
+  return (
+    <p className="flex items-center gap-2 px-0.5 text-xs text-muted-foreground">
+      <span aria-hidden="true" className="flex gap-0.5">{[0, 150, 300].map((d) => <i key={d} className="size-1 animate-pulse rounded-full bg-current motion-reduce:animate-none" style={{ animationDelay: `${d}ms` }} />)}</span>
+      <span><span role="status">{label}</span><span aria-hidden="true" className="tabular-nums">{`, ${s}s`}</span></span>
+    </p>
+  );
 }
 
 /** The calls of one answer, outside its text: one row, or a summary that opens to the list. Live: the current call, with the count before it. */

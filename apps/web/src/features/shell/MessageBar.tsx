@@ -12,17 +12,6 @@ export const JobBar = createContext(false);
 
 /** A pointer's press this soon after the bar appeared was aimed at what stood there before. */
 const APPEARS = 350;
-/** Beside the floating apply window where there is room, else above it: its buttons are never under it. */
-function clear(bar: HTMLElement) {
-  bar.style.margin = '';
-  const w = document.querySelector('[data-floating-run]');
-  if (!w) return;
-  const b = bar.getBoundingClientRect(), f = w.getBoundingClientRect();
-  if (b.right <= f.left || b.left >= f.right || b.bottom <= f.top || b.top >= f.bottom) return;
-  if (f.left - b.left >= 280) bar.style.marginRight = `${b.right - f.left + 8}px`;
-  else bar.style.marginBottom = `${b.bottom - f.top + 8}px`;
-}
-
 /** Reads each message once. Mounted once for the whole app: the bar itself moves with the layout. `aria-live` as an attribute: an open
  * dialog hides the rest of the app from a screen reader, all but the live regions so marked. */
 export function Announcer() {
@@ -57,16 +46,11 @@ export function MessageBar() {
   useLayoutEffect(() => {
     if (!up) return;
     since.current = performance.now();
-    const bar = box.current!;
-    clear(bar);
-    // The window may open or grow under a message already there.
-    const watch = setInterval(() => clear(bar), 300);
     // The bar takes room at the bottom: the row the person is on stays in sight above it.
     // (Looked at again: focus moves to the row in the passed one's place only once the list has settled.)
     const looks = [100, 400, 1000].map((ms) => setTimeout(() => document.activeElement?.closest('article[data-job-id]')?.scrollIntoView?.({ block: 'nearest' }), ms));
-    return () => { clearInterval(watch); looks.forEach(clearTimeout); };
+    return () => looks.forEach(clearTimeout);
   }, [up]);
-  useLayoutEffect(() => { if (box.current) clear(box.current); }, [m?.key]);
   const early = () => performance.now() - since.current < APPEARS;
   // Gone from the screen under the pointer, no leave is heard.
   useLayoutEffect(() => () => holdMessage(false), []);

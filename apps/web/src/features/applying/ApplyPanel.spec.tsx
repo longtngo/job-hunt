@@ -43,7 +43,7 @@ function serve(get: () => ApplyRunDetail, { frames = [] as ApplyFrame[], queue =
   );
   return hits;
 }
-const props = (mode: PanelMode = 'side') => ({ runId: 1, mode, onMode: vi.fn(), onClose: vi.fn(), onOpenJob: vi.fn(), onSettings: vi.fn(), onApplying: vi.fn() });
+const props = (mode: PanelMode = 'side') => ({ runId: 1, mode, onMode: vi.fn(), onClose: vi.fn(), onOpenJob: vi.fn(), onSettings: vi.fn(), onApplying: vi.fn(), onChat: vi.fn() });
 const panel = () => screen.findByRole('complementary', { name: 'Apply for me' });
 const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
@@ -173,33 +173,16 @@ describe('ApplyPanel', () => {
     });
   });
 
-  it('tab: the side body without the aside, Expand and Close; Pop out stays', async () => {
-    serve(() => detail());
-    renderWithClient(<ApplyPanel {...props('tab')} />);
-    const p = await screen.findByRole('region', { name: 'Apply for me' });
-    expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
-    expect(await within(p).findByText('Applying: Northwind Robotics')).toBeTruthy();
-    expect(within(p).getByRole('button', { name: 'Pop out' })).toBeTruthy();
-    expect(within(p).getByRole('button', { name: 'Stop' })).toBeTruthy();
-    expect(within(p).queryByRole('button', { name: '⤢ Expand' })).toBeNull();
-    expect(within(p).queryByRole('button', { name: 'Close' })).toBeNull();
-  });
 
-  it('tab: while the run loads there is no Close either', () => {
-    serve(() => detail());
-    renderWithClient(<ApplyPanel {...props('tab')} />);
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
-    expect(screen.getByText('Loading…')).toBeTruthy();
-  });
 
-  it('side: head, title, pill, Take control / Stop, Expand / Pop out / Close, the page and What the agent did with times', async () => {
+  it('side: head, title, pill, Take control / Stop, Expand / Close, the page and What the agent did with times', async () => {
     serve(() => detail({ state: 'starting', steps: [{ at: AT, kind: 'now', text: 'Opening the job post', sub: 'job-boards.greenhouse.io' }] }));
     renderWithClient(<ApplyPanel {...props()} />);
     const p = await panel();
     expect(await within(p).findByText('Applying: Northwind Robotics')).toBeTruthy();
     expect(within(p).getByText('Senior Backend Engineer')).toBeTruthy();
     expect(within(p).getByText('Starting')).toBeTruthy();
-    for (const n of ['Take control', 'Stop', '⤢ Expand', 'Pop out', 'Close']) expect(within(p).getByRole('button', { name: n })).toBeTruthy();
+    for (const n of ['Take control', 'Stop', '⤢ Expand', 'Close']) expect(within(p).getByRole('button', { name: n })).toBeTruthy();
     expect(within(p).getByText('Opening the post…')).toBeTruthy();
     const steps = within(p).getByRole('region', { name: 'What the agent did' });
     expect(within(steps).getByText(/^started \d/)).toBeTruthy();
@@ -570,12 +553,12 @@ describe('ApplyPanel', () => {
     expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
   });
 
-  it('the queue line names the others and links to the Applying tab', async () => {
+  it('the queue line names the others and links to the list', async () => {
     serve(() => detail(), { queue: [view(1, 'Northwind Robotics'), view(2, 'Lumen Health'), view(3, 'Brightline Freight')] });
     const p = props();
     renderWithClient(<ApplyPanel {...p} />);
     expect(await screen.findByText(/^2 more queued: Lumen Health, Brightline Freight ·/)).toBeTruthy();
-    fireEvent.click(btn('See the Applying tab'));
+    fireEvent.click(btn('See the list'));
     expect(p.onApplying).toHaveBeenCalled();
   });
 
@@ -595,19 +578,19 @@ describe('ApplyPanel', () => {
       expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
       await wait(150);
       expect(screen.queryByText(/more queued/)).toBeNull();
-      expect(screen.queryByRole('button', { name: 'See the Applying tab' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'See the list' })).toBeNull();
     });
   });
 
-  it('Expand, Back to side panel and Pop out switch modes; Close closes', async () => {
+  it('Expand and Show the list switch modes; Close closes; Ask chat opens the chat about the job', async () => {
     serve(() => detail());
     const p = props();
     const qc = testQueryClient();
     const { rerender } = render(<QueryClientProvider client={qc}><ApplyPanel {...p} /></QueryClientProvider>);
     fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
     expect(p.onMode).toHaveBeenLastCalledWith('expanded');
-    fireEvent.click(btn('Pop out'));
-    expect(p.onMode).toHaveBeenLastCalledWith('floating');
+    fireEvent.click(btn('Ask chat'));
+    expect(p.onChat).toHaveBeenCalledWith(detail().jobId);
     fireEvent.click(btn('Close'));
     expect(p.onClose).toHaveBeenCalledTimes(1);
 
@@ -616,24 +599,18 @@ describe('ApplyPanel', () => {
     expect(within(run).getByRole('complementary', { name: 'What the agent is doing' })).toBeTruthy();
     expect(within(run).getByText('Agent has control')).toBeTruthy();
     expect(within(run).getByRole('button', { name: 'Take control' })).toBeTruthy();
-    fireEvent.click(within(run).getByRole('button', { name: '⤡ Back to side panel' }));
+    fireEvent.click(within(run).getByRole('button', { name: '⤡ Show the list' }));
     expect(p.onMode).toHaveBeenLastCalledWith('side');
-    fireEvent.click(within(run).getByRole('button', { name: 'Pop out' }));
-    expect(p.onMode).toHaveBeenLastCalledWith('floating');
   });
 
-  it('focus follows each switch: Expand to Back, Back to Expand, Pop out to the floating view', async () => {
+  it('focus follows each switch: Expand to Show the list, and back to Expand', async () => {
     serve(() => detail());
     const qc = testQueryClient();
     const Host = () => { const [mode, setMode] = useState<PanelMode>('side'); return <ApplyPanel {...props()} mode={mode} onMode={setMode} />; };
     render(<QueryClientProvider client={qc}><Host /></QueryClientProvider>);
     fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤡ Back to side panel' })));
-    fireEvent.click(screen.getByRole('button', { name: '⤡ Back to side panel' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤢ Expand' })));
-    fireEvent.click(screen.getByRole('button', { name: 'Pop out' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Back to panel' })));
-    fireEvent.click(screen.getByRole('button', { name: 'Back to panel' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤡ Show the list' })));
+    fireEvent.click(screen.getByRole('button', { name: '⤡ Show the list' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤢ Expand' })));
   });
 
@@ -646,39 +623,6 @@ describe('ApplyPanel', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it('floating: no Answer without an open question (no Apply button, or you have control)', async () => {
-    for (const o of [{ state: 'stopped', reason: 'no-apply' }, { state: 'waiting', control: 'user' }] as Partial<ApplyRunDetail>[]) {
-      serve(() => detail(o));
-      const { unmount } = renderWithClient(<ApplyPanel {...props('floating')} />);
-      const f = await screen.findByRole('dialog', { name: 'Apply for me, floating' });
-      await within(f).findByText(/Waiting for you|You have control/);
-      expect(within(f).queryByRole('button', { name: 'Answer' })).toBeNull();
-      unmount();
-    }
-  });
 
-  it('floating: company, pill and the need line; Answer and Back to panel go to the side, ✕ closes', async () => {
-    serve(() => detail({ state: 'waiting', questions: [{ fieldId: 'f1', label: 'What are your salary expectations?', kind: 'text', options: [], required: true, reason: 'salary', context: null, draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [] }] }));
-    const p = props('floating');
-    renderWithClient(<ApplyPanel {...p} />);
-    const f = await screen.findByRole('dialog', { name: 'Apply for me, floating' });
-    expect(within(f).getByText('Northwind Robotics')).toBeTruthy();
-    expect(within(f).getByText('Waiting for you')).toBeTruthy();
-    expect(within(f).getByText('What are your salary expectations?')).toBeTruthy();
-    fireEvent.click(within(f).getByRole('button', { name: 'Answer' }));
-    expect(p.onMode).toHaveBeenLastCalledWith('side');
-    p.onMode.mockClear();
-    fireEvent.click(within(f).getByRole('button', { name: 'Back to panel' }));
-    expect(p.onMode).toHaveBeenLastCalledWith('side');
-    fireEvent.click(within(f).getByRole('button', { name: 'Close' }));
-    expect(p.onClose).toHaveBeenCalled();
-  });
 
-  it('floating while the agent works: its line, no Answer', async () => {
-    serve(() => detail());
-    renderWithClient(<ApplyPanel {...props('floating')} />);
-    const f = await screen.findByRole('dialog', { name: 'Apply for me, floating' });
-    expect(within(f).getByText('Typing your phone number')).toBeTruthy();
-    expect(within(f).queryByRole('button', { name: 'Answer' })).toBeNull();
-  });
 });

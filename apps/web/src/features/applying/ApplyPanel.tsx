@@ -12,7 +12,8 @@ import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 import { MessageBar } from '@/features/shell/MessageBar';
 
-export type PanelMode = 'side' | 'expanded' | 'floating' | 'tab';
+/** Beside the list of the Applying page, or the run screen that fills it. */
+export type PanelMode = 'side' | 'expanded';
 interface ApplyPanelProps {
   runId: number; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
   /** Opens a job's Detail (See what was sent). */
@@ -21,8 +22,10 @@ interface ApplyPanelProps {
   onSettings: () => void;
   /** Opens Profile (Add a saved resume). */
   onProfile?: () => void;
-  /** The queue line's See the Applying tab. */
+  /** The queue line's See the list: back to Applying's list. */
   onApplying?: () => void;
+  /** Opens the chat about the run's job beside the run. */
+  onChat?: (jobId: number) => void;
 }
 
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
@@ -181,8 +184,8 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   return null;
 }
 
-/** The run's page, its cards and its steps: the side panel's own `aside`, a tab of the side panel (no aside, no Expand, no Close), the expanded run screen, or a floating view. */
-export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying }: ApplyPanelProps) {
+/** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat }: ApplyPanelProps) {
   const { data: r, isError } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
   // Off, the panel is only the "Did it go through?" card: no queue line pointing at the Applying tab.
@@ -198,26 +201,22 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     return () => clearInterval(t);
   }, [ticking]);
 
-  // A mode switch removes the button just pressed: focus goes to the control that switches back (Expand -> Back, Back -> Expand,
-  // Pop out -> Back to panel). Not on first open, which must not take focus from the app.
+  // A mode switch removes the button just pressed: focus goes to the control that switches back. Not on first open.
   const back = useRef<HTMLButtonElement>(null);
   const expand = useRef<HTMLButtonElement>(null);
-  const dock = useRef<HTMLButtonElement>(null);
   const shown = useRef(mode);
   useEffect(() => {
     if (shown.current === mode) return;
     shown.current = mode;
-    ({ side: expand, tab: expand /* dead in tab mode (no Expand button); kept for the Record type */, expanded: back, floating: dock })[mode].current?.focus();
+    (mode === 'side' ? expand : back).current?.focus();
   }, [mode]);
 
-  const tab = mode === 'tab';
-  const Root = tab ? 'section' : 'aside'; // a tab sits inside the side panel's own aside
-  const close = tab ? null : <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
+  const close = <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
   if (!r) return (
-    <Root aria-label="Apply for me" className={cn('flex flex-col gap-2 bg-popover p-3.5', tab ? 'min-h-0 flex-1' : 'w-[540px] max-w-full shrink-0 border-l max-[900px]:flex-1 max-[900px]:border-l-0')}>
-      {close && <div className="flex justify-end">{close}</div>}
+    <aside aria-label="Apply for me" className="flex w-[540px] max-w-full shrink-0 flex-col gap-2 border-l bg-popover p-3.5 max-[900px]:flex-1 max-[900px]:border-l-0">
+      <div className="flex justify-end">{close}</div>
       <p className="text-sm text-muted-foreground">{isError ? "Couldn't load this run." : 'Loading…'}</p>
-    </Root>
+    </aside>
   );
 
   const left = r.state === 'stopped' && r.closeAt ? Date.parse(r.closeAt) - now : Infinity;
@@ -227,32 +226,14 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
 
-  if (mode === 'floating') {
-    // Answer only for an open question (v3); the line names it, else the run's newest step.
-    const asks = r.questions.length > 0 && !youHave(r);
-    const line = (asks && r.questions[0].label) || r.line;
-    return (
-      <div role="dialog" aria-label="Apply for me, floating" data-floating-run className="fixed right-4 bottom-4 z-40 w-[330px] max-w-[calc(100%-32px)] overflow-hidden rounded-xl border bg-popover shadow-[0_10px_30px_rgba(0,0,0,.18)]">
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[12.5px]"><span aria-hidden="true" className="size-2.5 flex-none rounded-full bg-primary" /><b className="min-w-0 truncate">{company}</b><span className="ml-auto"><RunStatePill r={r} /></span></div>
-        <div className="[&>div]:rounded-none [&>div]:border-x-0">{live}</div>
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[12.5px]">
-          <span className="min-w-0 flex-1 truncate">{line}</span>
-          {asks && <Button size="sm" onClick={() => onMode('side')}>Answer</Button>}
-          <Button ref={dock} size="sm" variant="outline" onClick={() => onMode('side')}>Back to panel</Button>
-          <Button size="sm" variant="ghost" aria-label="Close" onClick={onClose}>✕</Button>
-        </div>
-      </div>
-    );
-  }
-
   if (mode === 'expanded') return (
     <section aria-label="Run screen" className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1">
       <div className="grid min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2">
           <b>{company}</b><span className="text-[12.5px] text-muted-foreground">· {r.title}</span>
           <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Controls r={r} />
-            <Button ref={back} size="sm" variant="ghost" onClick={() => onMode('side')}>⤡ Back to side panel</Button>
-            <Button size="sm" variant="ghost" onClick={() => onMode('floating')}>Pop out</Button>
+            {onChat && <Button size="sm" variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>}
+            <Button ref={back} size="sm" variant="ghost" onClick={() => onMode('side')}>⤡ Show the list</Button>
           </span>
         </div>
         <div>{live}</div>
@@ -268,13 +249,13 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   return (
     // No scroll anchoring from 900px up: under the pinned view Chrome anchors on the card being swapped out and jumps to the top.
-    <Root aria-label="Apply for me" className={cn('flex min-h-0 flex-col overflow-auto bg-popover min-[900px]:[overflow-anchor:none]', tab ? 'flex-1' : 'w-[540px] max-w-full shrink-0 border-l max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0')}>
+    <aside aria-label="Apply for me" className="flex min-h-0 w-[540px] max-w-full shrink-0 flex-col overflow-auto border-l bg-popover max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0 min-[900px]:[overflow-anchor:none]">
       <div className="grid gap-1.5 border-b px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold [overflow-wrap:anywhere]">Applying: {company}</span>
           <span className="ml-auto flex flex-wrap gap-1.5">
-            {!tab && <Button ref={expand} size="sm" variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button>}
-            <Button size="sm" variant="ghost" title="Float the view over the app" onClick={() => onMode('floating')}>Pop out</Button>
+            {onChat && <Button size="sm" variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>}
+            <Button ref={expand} size="sm" variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button>
             {close}
           </span>
         </div>
@@ -285,13 +266,13 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         {queue.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
             {queue.length} more queued: {queue.map((q) => q.company).join(', ')} ·{' '}
-            <Button variant="link" className="h-auto p-0 text-[12.5px] underline" onClick={onApplying}>See the Applying tab</Button>
+            <Button variant="link" className="h-auto p-0 text-[12.5px] underline" onClick={onApplying}>See the list</Button>
           </div>
         )}
         <div className="sticky top-0 z-10 bg-popover max-[900px]:static min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[calc(40dvh*1366/900)]">{live}</div>
         {/* contents: the grid still lays them out. The margin keeps a focused control below the pinned view (Chrome ignores it when focusing a textarea, so onFocus scrolls that one in); scroll-padding on the panel would also move it when you type into the view. */}
         <div className="contents min-[900px]:[&_*]:scroll-mt-[calc(40dvh+3rem)]" onFocus={(e) => { if (e.target instanceof HTMLTextAreaElement) e.target.scrollIntoView({ block: 'nearest' }); }}>{cards}{steps}</div>
       </div>
-    </Root>
+    </aside>
   );
 }

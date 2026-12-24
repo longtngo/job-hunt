@@ -41,7 +41,7 @@ const changed = () => listeners.forEach((l) => l());
 
 /** A text box the person is in: keys there are theirs, and nothing may move under them. */
 export const typing = (el: Element | null) => !!el?.matches('textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], input:not([type="checkbox"], [type="radio"], [type="button"], [type="range"])');
-/** A menu or a box is open. A floating apply run is a box too, but one the app is used beside. */
+/** A menu or a box is open. */
 export const covered = () => !!document.querySelector('[role="menu"], [role="listbox"], [role="dialog"][data-state="open"], [role="alertdialog"]');
 const busy = () => covered() || (typing(document.activeElement) && Date.now() - typedAt < TYPING);
 for (const t of ['keydown', 'input']) globalThis.document?.addEventListener(t, () => { typedAt = Date.now(); }, true);

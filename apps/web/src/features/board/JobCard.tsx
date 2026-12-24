@@ -77,7 +77,7 @@ export function JobCard({ job: j, onOpen, onChat, today, draggable, describedBy,
         <span className={cn('truncate', last.tone ?? 'text-muted-foreground')} title={j.error && !j.progress ? `${last.text}. ${j.error.message}` : last.text}>{last.text}</span>
       </div>
       {onChat && (
-        <span className={cn('absolute right-1 bottom-1', !j.hasChat && '[@media(hover:hover)]:[article:not(:hover):not(:focus-within)_&]:opacity-0')}>
+        <span className={cn('absolute right-1 bottom-1', !j.hasChat && '[@media(hover:hover)]:[article:not(:hover):not(:focus-within)_&:not(:has([data-chat-mark]))]:opacity-0')}>
           <ChatButton className={cn(ICON, 'text-muted-foreground')} jobId={j.id} company={name} hasChat={j.hasChat} onChat={onChat} />
         </span>
       )}
