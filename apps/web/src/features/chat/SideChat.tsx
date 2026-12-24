@@ -373,7 +373,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
             <DialogDescription>{rows.length === 1 ? 'The one message' : `All ${rows.length} messages`} about {about} {rows.length === 1 ? 'is' : 'are'} deleted. This cannot be undone.</DialogDescription>
           </DialogHeader>
           {/* Confirmed: what is typed now is the next question. The dialog holds focus, so it has its own box for it. */}
-          {sent && <textarea autoFocus aria-label="Your next question" className="sr-only" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />}
+          {sent && <textarea autoFocus aria-label="Your next question" className="sr-only" value={text} onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />}
           {clear.error && <p role="alert" className="text-sm text-lo">{clear.error.message}</p>}
           <DialogFooter>
             <Button ref={keep} variant="ghost" className="pointer-coarse:h-11" disabled={clear.isPending} onClick={() => { setClearing(false); clear.reset(); }}>Keep it</Button>

@@ -341,13 +341,14 @@ test('during a slow Clear, Backspace and paste work; after a failed one focus is
   await page.getByRole('button', { name: 'Keep it' }).click();
   refuse = false;
   await page.evaluate(() => navigator.clipboard.writeText(' senior'));
+  await box(page).fill('my draft '); // what is typed next goes after it
   await confirm();
   await page.keyboard.type('payx', { delay: 50 });
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Control+v');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0, WAIT);
-  await expect(box(page)).toHaveValue('pay senior');
+  await expect(box(page)).toHaveValue('my draft pay senior');
 });
 
 // Any delay before and after Enter: with the next word at once the rest is swallowed; a refetch that moves the box away counts as it going.
