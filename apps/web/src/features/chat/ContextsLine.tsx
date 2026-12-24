@@ -60,7 +60,7 @@ export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { jo
           <span>Your reports cannot be read, so answers leave them out. <button type="button" className="underline underline-offset-2 pointer-coarse:-my-3 pointer-coarse:py-3" onClick={onManage}>Fix it</button></span>
         </p>
       )}
-      <button type="button" aria-expanded={open} onClick={() => { remember(!open); setOpen(!open); }} className="max-w-full self-start rounded-sm py-1 text-left text-[12.5px] text-muted-foreground hover:underline pointer-coarse:min-h-11">
+      <button type="button" aria-expanded={open} onClick={() => { remember(!open); setOpen(!open); }} className="max-w-full self-start rounded-sm py-1 text-left text-[12.5px] text-muted-foreground hover:underline pointer-coarse:min-h-[44px] [@media(height<480px)]:py-0">
         Uses {usesOf(items.length, facts != null, !!resumeFile)}
       </button>
       {open && (

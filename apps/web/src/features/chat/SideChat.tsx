@@ -247,7 +247,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   if (pendingQ) rows.push({ m: { id: -1, role: 'user', text: live.q!, outcome: null, error: null, at: new Date(live.startedAt).toISOString(), trace: EMPTY_TRACE } });
   if (showLive) rows.push({ m: { id: 0, role: 'assistant', text: live.text, outcome: null, error: null, at: '', trace: { v: 1, calls: live.calls, down: live.down } }, live });
 
-  const icon = compact ? 'size-11' : 'size-9';
+  const icon = cn(compact ? 'size-11' : 'size-9', '[@media(height<480px)]:size-[44px]');
   const Heading = page ? 'h1' : 'h2';
   // The phone's job bar is under this page: its two answers are in the menu.
   const press = (k: 'p' | 'a') => document.querySelector<HTMLElement>(`[data-job-view="${jobId}"] [data-key="${k}"]`)?.click();
@@ -260,8 +260,8 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
       {gone ? <>
         <Gone jobId={jobId} onClose={onClose} />
       </> : <>
-        <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4">
-          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9')} data-leave-chat aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
+        <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4 [@media(height<480px)]:py-[2px]">
+          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9', '[@media(height<480px)]:h-[44px]')} data-leave-chat aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
           <Heading data-chat-title tabIndex={-1} className="min-w-0 flex-1 text-base font-semibold">
             <span className="block truncate" title={about}>Ask about {about}</span>
             <span className="block truncate text-sm font-normal text-muted-foreground [@media(height<360px)]:hidden" title={title}>{title}</span>
@@ -299,7 +299,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
             </div>
           );
         })()}
-        <div ref={msgs} onScroll={onScroll} role="region" aria-label="Messages" tabIndex={0} className={cn('grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 overflow-auto p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset', messages && !rows.length ? 'content-center-safe' : 'content-start')}>
+        <div ref={msgs} onScroll={onScroll} role="region" aria-label="Messages" tabIndex={0} className={cn('grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 overflow-auto p-4 [@media(height<480px)]:py-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset', messages && !rows.length ? 'content-center-safe' : 'content-start')}>
           {chat.error ? (
             <Callout tone="lo">{chat.error.message} <Button size="sm" variant="outline" className="pointer-coarse:h-11" onClick={() => void chat.refetch()}>Retry</Button></Callout>
           ) : !messages ? (
@@ -328,18 +328,21 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
         <div className="sticky bottom-0 shrink-0 bg-card">
           {bar && <MessageBar />}
           {essays.length > 0 && (
-            <div className="flex shrink-0 flex-wrap gap-1.5 px-4 pt-2">
+            // One row that scrolls sideways: the messages keep their room however many there are.
+            <div className="flex shrink-0 gap-1.5 overflow-x-auto px-4 pt-2 pb-1 [scrollbar-width:thin] [@media(height<480px)]:py-[2px]">
               {essays.map((q) => (
-                <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-1 text-left whitespace-normal pointer-coarse:min-h-11" onClick={() => { const ask = `Draft an answer to: ${q.label}`; setText(text.trim() ? `${text.replace(/\n+$/, '')}\n${ask}` : ask); input.current?.focus(); }}>Ask about: {q.label}</Button>
+                <Button key={q.fieldId} size="sm" variant="outline" title={q.label} className="max-w-[85%] shrink-0 border-dashed pointer-coarse:h-[44px]" onClick={() => { const ask = `Draft an answer to: ${q.label}`; setText(text.trim() ? `${text.replace(/\n+$/, '')}\n${ask}` : ask); input.current?.focus(); }}>
+                  <span className="truncate">Ask about: {q.label}</span>
+                </Button>
               ))}
             </div>
           )}
           {putBack && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-mid">The question that wasn&apos;t sent is back in the box, above what you typed.</p>}
           {over > 0 && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-lo">{over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'} over the {CHAT_TEXT_MAX.toLocaleString('en-US')} limit.</p>}
-          <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3">
+          <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3 [@media(height<480px)]:py-[4px]">
             <Textarea
               ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
-              className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:min-h-11 [@media(height<480px)]:text-base [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
+              className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
             />
             {answering

@@ -463,6 +463,47 @@ for (const [size, use] of SIZES) {
   });
 }
 
+/** Six essay questions on a run of this job, answered in the browser. */
+async function essays(page: Page, id: number, n: number) {
+  const questions = Array.from({ length: n }, (_, i) => ({ fieldId: `q${i}`, label: `Why do you want to work here, part ${i}, in a few sentences?`, kind: 'essay', options: [], required: true, reason: 'required', context: null, draft: null, rememberable: false, placeholder: null, lookups: 0, folders: [] }));
+  const run = { id: 7, jobId: id, company: 'x', title: 'Engineer', score: 7, state: 'waiting', reason: null, turn: 'question', pos: null, filled: false, line: '', startedAt: new Date().toISOString(), endedAt: null, jobBack: false, control: 'agent', steps: [], questions, drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null };
+  await page.route('**/api/apply', (r) => r.fulfill({ json: { now: run, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 } }));
+  await page.route('**/api/apply/runs/7', (r) => r.fulfill({ json: run }));
+  await page.route(`**/api/jobs/${id}`, async (r) => { const got = await r.fetch(); await r.fulfill({ response: got, json: { ...(await got.json()), applying: { runId: 7, state: 'waiting' } } }); });
+}
+
+for (const [name, width, height, text, n] of [['844x390', 844, 390, 100, 6], ['844x390 large text, one chip', 844, 390, 200, 1], ['844x390 large text', 844, 390, 200, 6], ['390x844 large text', 390, 844, 200, 6]] as const) {
+  test(`essay chips at ${name}: one row, Send on screen, two lines of messages, one scroll bar`, async ({ browser, request }) => {
+    const id = await seed(request, `Rowan ${width} ${text} ${n}`);
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    await essays(page, id, n);
+    await page.addInitScript((size) => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${size}%`; }), text);
+    await page.goto(`/?job=${id}&chat=${id}`);
+    await ask(page, 'pay');
+    await expect(saved(page)).toBeAttached(WAIT);
+    await expect(chat(page).getByRole('button', { name: /^Ask about:/ })).toHaveCount(n);
+    const got = await page.evaluate(() => {
+      const c = document.querySelector('[data-chat]')!;
+      const send = c.querySelector('[aria-label="Send"]')!;
+      const s = send.getBoundingClientRect();
+      const m = c.querySelector('[role="region"]')!;
+      const seen = Math.min(m.getBoundingClientRect().bottom, c.querySelector('.sticky')!.getBoundingClientRect().top) - Math.max(0, m.getBoundingClientRect().top);
+      const chips = [...c.querySelectorAll('button')].filter((b) => b.textContent!.startsWith('Ask about:')).map((b) => b.getBoundingClientRect());
+      return {
+        send: s.bottom <= innerHeight + 0.5 && send.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2)),
+        lines: seen / parseFloat(getComputedStyle(m).lineHeight),
+        bars: [c, ...c.querySelectorAll('*:not(textarea)')].filter((e) => e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY) && !e.matches('.sr-only')).length,
+        rows: new Set(chips.map((r) => Math.round(r.top))).size,
+        low: Math.min(...chips.map((r) => r.height)),
+      };
+    });
+    expect([got.send, got.rows, got.bars <= 1, got.low >= 44], JSON.stringify(got)).toEqual([true, 1, true, true]);
+    expect(got.lines, JSON.stringify(got)).toBeGreaterThanOrEqual(2);
+    await context.close();
+  });
+}
+
 test('at 900, after Back out of the chat, P decides the job as A does', async ({ page, request }) => {
   const id = await seed(request, 'Sorrel Back');
   await page.setViewportSize({ width: 900, height: 700 });
