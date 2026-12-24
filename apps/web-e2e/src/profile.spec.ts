@@ -9,7 +9,7 @@ for (const width of [1280, 360])
   for (const outcome of ['saves', 'fails'] as const)
     test(`Home city ${outcome} at ${width}: nothing below moves, and no empty line is kept`, async ({ page, request }) => {
       await page.setViewportSize({ width, height: 900 });
-      if (outcome === 'fails') await page.route('**/api/profile', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 500, json: { message: 'boom' } }) : r.continue()));
+      if (outcome === 'fails') await page.route('**/api/profile', (r) => (r.request().method() === 'PATCH' ? r.fulfill({ status: 500, json: { message: 'boom' } }) : r.continue()));
       try {
         await page.goto('/');
         await openSettings(page);

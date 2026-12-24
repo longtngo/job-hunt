@@ -44,7 +44,7 @@ const onBody = (page: Page) => page.evaluate(() => document.activeElement === do
 test.beforeEach(({ page }) => page.setViewportSize({ width: 1280, height: 800 }));
 
 test('Save preferences keeps focus while it saves, and a second press sends nothing', async ({ page }) => {
-  const put = await hold(page, '/api/profile', 'PUT');
+  const put = await hold(page, '/api/profile', 'PATCH');
   await page.goto('/');
   await openSettings(page);
   const save = page.getByRole('button', { name: 'Save preferences' });

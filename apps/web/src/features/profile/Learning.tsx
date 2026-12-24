@@ -6,7 +6,7 @@ import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError, inputRefused } from '@/api/client';
-import { useAddPref, useLearn, useLearning, useLostSave, usePatchPref, usePutProfile } from '@/api/hooks';
+import { useAddPref, useLearn, useLearning, useLostSave, usePatchPref, usePatchProfile } from '@/api/hooks';
 import { focusLost } from '@/lib/return-focus';
 
 const L = copy.learning;
@@ -149,7 +149,7 @@ function Switch({ checked, label, disabled, title, describedBy, onFlip }: { chec
 }
 
 function UseSwitch({ on }: { on: boolean }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const track = useLostSave();
   const errId = useId();
   const shown = put.isPending && put.variables.useLearned !== undefined ? put.variables.useLearned : on;
@@ -172,7 +172,7 @@ function UseSwitch({ on }: { on: boolean }) {
 
 /** The comments a rule needs before it rejects. Saves on blur or Enter when valid and changed (the DupRow pattern, ProfilePage). */
 function RuleMinSetting({ value }: { value: number }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const track = useLostSave();
   const [draft, setDraft] = useState<string | null>(null);
   const id = useId();

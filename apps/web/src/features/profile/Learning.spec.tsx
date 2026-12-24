@@ -50,7 +50,7 @@ function serve(d: LearningData, writes: Record<string, (body: unknown, id?: stri
     http.post('*/api/learning/run', write('POST')),
     http.post('*/api/learning/prefs', write('POST')),
     http.patch('*/api/learning/prefs/:id', write('PATCH')),
-    http.put('*/api/profile', write('PUT')),
+    http.patch('*/api/profile', write('PATCH')),
   );
 }
 const show = async (d: LearningData, writes?: Parameters<typeof serve>[1]) => {
@@ -191,7 +191,7 @@ describe('Learning', () => {
 
   it('the switch: its hint follows it, and a flip saves useLearned', async () => {
     const g = gate(() => { data = { ...data, use: false }; });
-    await show(learning(), { 'PUT profile': g.fn });
+    await show(learning(), { 'PATCH profile': g.fn });
     expect(screen.getByText(L.useOn)).toBeTruthy();
     const sw = screen.getByRole('switch', { name: L.use });
     expect(sw.getAttribute('aria-checked')).toBe('true');
@@ -203,7 +203,7 @@ describe('Learning', () => {
     g.open();
     await waitFor(() => expect(sw.getAttribute('aria-disabled')).toBe('false'));
     expect(document.activeElement).toBe(sw);
-    expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { useLearned: false } }]);
+    expect(sent).toEqual([{ method: 'PATCH', path: 'profile', body: { useLearned: false } }]);
     expect(sw.getAttribute('aria-checked')).toBe('false');
   });
 
@@ -515,7 +515,7 @@ describe('Learning', () => {
     });
 
     it('the setting error is linked to the input while invalid and when the save failed', async () => {
-      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
+      await show(learning(), { 'PATCH profile': () => fail(500, 'boom') });
       const box = screen.getByLabelText(L.ruleMinLabel);
       expect(box.getAttribute('aria-describedby')?.split(' ')).toHaveLength(1);
       fireEvent.change(box, { target: { value: '0' } });
@@ -566,7 +566,7 @@ describe('Learning', () => {
       expect(sent).toEqual([]);
       fireEvent.change(box, { target: { value: '3' } });
       fireEvent.blur(box);
-      await waitFor(() => expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { learnRuleMin: 3 } }]));
+      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'profile', body: { learnRuleMin: 3 } }]));
       expect(screen.queryByText(L.ruleMinInvalid)).toBeNull();
     });
 
@@ -577,12 +577,12 @@ describe('Learning', () => {
       fireEvent.blur(box);
       fireEvent.change(box, { target: { value: '4' } });
       fireEvent.keyDown(box, { key: 'Enter' });
-      await waitFor(() => expect(sent).toEqual([{ method: 'PUT', path: 'profile', body: { learnRuleMin: 4 } }]));
+      await waitFor(() => expect(sent).toEqual([{ method: 'PATCH', path: 'profile', body: { learnRuleMin: 4 } }]));
     });
 
     it('a lost save of the setting says so, by toast once the section is gone', async () => {
       const g = gate(() => fail(500, 'boom'));
-      serve(learning(), { 'PUT profile': g.fn });
+      serve(learning(), { 'PATCH profile': g.fn });
       const { unmount } = renderWithClient(<Learning />);
       await screen.findByText(L.signalsTitle);
       const box = screen.getByLabelText(L.ruleMinLabel);
@@ -596,7 +596,7 @@ describe('Learning', () => {
 
     it('setting raised: refetched data shows rules waiting', async () => {
       await show(learning({ dealbreakers: [rule({ text: 'On rule.', support: 2 })] }), {
-        'PUT profile': () => { data = { ...data, ruleMin: 3, dealbreakers: [rule({ text: 'On rule.', support: 2, state: 'waiting', on: false })] }; },
+        'PATCH profile': () => { data = { ...data, ruleMin: 3, dealbreakers: [rule({ text: 'On rule.', support: 2, state: 'waiting', on: false })] }; },
       });
       expect(within(row('On rule.')).getByText(L.chip.rejecting)).toBeTruthy();
       const box = screen.getByLabelText(L.ruleMinLabel);
@@ -883,7 +883,7 @@ describe('Learning', () => {
     });
 
     it('F9: the switch is described by its save error while it shows', async () => {
-      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
+      await show(learning(), { 'PATCH profile': () => fail(500, 'boom') });
       const sw = screen.getByRole('switch', { name: L.use });
       expect(sw.hasAttribute('aria-describedby')).toBe(false);
       fireEvent.click(sw);
@@ -925,7 +925,7 @@ describe('Learning', () => {
     });
 
     it('a failed switch save reverts and says so', async () => {
-      await show(learning(), { 'PUT profile': () => fail(500, 'boom') });
+      await show(learning(), { 'PATCH profile': () => fail(500, 'boom') });
       const sw = screen.getByRole('switch', { name: L.use });
       fireEvent.click(sw);
       expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save. Your change was undone.");
@@ -936,7 +936,7 @@ describe('Learning', () => {
 
     it('a switch save that fails after you left tells by toast', async () => {
       const g = gate(() => fail(500, 'boom'));
-      serve(learning(), { 'PUT profile': g.fn });
+      serve(learning(), { 'PATCH profile': g.fn });
       const { unmount } = renderWithClient(<Learning />);
       fireEvent.click(await screen.findByRole('switch', { name: L.use }));
       await waitFor(() => expect(sent.length).toBe(1));

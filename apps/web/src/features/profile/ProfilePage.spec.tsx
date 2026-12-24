@@ -220,7 +220,7 @@ describe('ProfilePage', () => {
 
   it('after a Home city save and then Save preferences, one Saved shows, not two', async () => {
     serve();
-    server.use(http.put('*/api/profile', () => HttpResponse.json(base)));
+    server.use(http.patch('*/api/profile', () => HttpResponse.json(base)));
     renderWithClient(<ProfilePage />);
     await sectionsLoaded();
     fireEvent.change(await screen.findByLabelText('Home city'), { target: { value: HOME_CITY_NAMES[0] } });
@@ -231,17 +231,17 @@ describe('ProfilePage', () => {
     expect(screen.getAllByText('Saved')).toHaveLength(1);
   });
 
-  it('Save PUTs the edited preferences (typed-but-unadded dealbreaker included) and shows Saved', async () => {
+  it('Save PATCHes the edited preferences (typed-but-unadded dealbreaker included) and shows Saved', async () => {
     serve();
     let body: unknown;
-    server.use(http.put('*/api/profile', async ({ request }) => { body = await request.json(); return HttpResponse.json(base); }));
+    server.use(http.patch('*/api/profile', async ({ request }) => { body = await request.json(); return HttpResponse.json(base); }));
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Locations'), { target: { value: ' Berlin, ,Oslo ' } });
     fireEvent.change(screen.getByLabelText('Work mode'), { target: { value: 'any' } });
     fireEvent.change(screen.getByLabelText('New dealbreaker'), { target: { value: 'Crypto' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save preferences' }));
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(body).toEqual({ preferences: { ...base.preferences, locations: ['Berlin', 'Oslo'], workMode: 'any', dealbreakers: ['Onsite', 'Crypto'] } });
+    expect(body).toEqual({ preferences: { locations: ['Berlin', 'Oslo'], workMode: 'any', dealbreakers: { add: ['Crypto'], remove: [] } } });
   });
 
   it('the resume picker offers only what the server takes: .pdf and .docx', async () => {
@@ -297,7 +297,7 @@ describe('ProfilePage', () => {
 
   it('a failed Save shows one notice: inline text, no toast', async () => {
     serve();
-    server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'Could not save.' }, { status: 500 })));
+    server.use(http.patch('*/api/profile', () => HttpResponse.json({ message: 'Could not save.' }, { status: 500 })));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' }));
     expect(await screen.findByText('Could not save.')).toBeTruthy();
@@ -313,12 +313,12 @@ describe('Auto-dismiss card', () => {
     const st = { autoDismiss, puts: [] as unknown[] };
     server.use(
       http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: st.autoDismiss })),
-      http.put('*/api/profile', async ({ request }) => {
+      http.patch('*/api/profile', async ({ request }) => {
         const b = (await request.json()) as { autoDismiss: typeof autoDismiss };
         st.puts.push(b);
         const r = await put?.();
         if (r) return r;
-        st.autoDismiss = b.autoDismiss;
+        st.autoDismiss = { ...st.autoDismiss, ...b.autoDismiss };
         return HttpResponse.json({ ...base, autoDismiss: st.autoDismiss });
       }),
     );
@@ -338,18 +338,18 @@ describe('Auto-dismiss card', () => {
     expect(screen.queryByRole('button', { name: /Dismiss \d+ now/ })).toBeNull();
   });
 
-  it('turning on PUTs { autoDismiss: { enabled: true, below: 5, quiet: false } }', async () => {
+  it('turning on PATCHes { autoDismiss: { enabled: true, below: 5, quiet: false } }', async () => {
     const st = stateful();
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Auto-dismiss low scores' }));
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5, quiet: false } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true } }]);
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(line().disabled).toBe(false);
     expect(screen.getByText('Applies to jobs scored from now on. No Inbox job scores below 5 right now.')).toBeTruthy();
   });
 
-  it('Skip confirmation: disabled while auto-dismiss is off; on, clicking PUTs quiet: true with the current line', async () => {
+  it('Skip confirmation: disabled while auto-dismiss is off; on, clicking PATCHes quiet: true with the current line', async () => {
     const st = stateful();
     renderWithClient(<ProfilePage />);
     const quiet = () => screen.getByRole('switch', { name: 'Skip confirmation for auto-dismissed jobs' }) as HTMLButtonElement;
@@ -363,18 +363,18 @@ describe('Auto-dismiss card', () => {
     fireEvent.click(sw());
     await waitFor(() => expect(quiet().getAttribute('aria-disabled')).toBeNull());
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5, quiet: false } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { enabled: true } }]);
     fireEvent.click(quiet());
-    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 5, quiet: false } }, { autoDismiss: { enabled: true, below: 5, quiet: true } }]));
+    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true } }, { autoDismiss: { quiet: true } }]));
     await waitFor(() => expect(quiet().getAttribute('aria-checked')).toBe('true'));
   });
 
-  it('typing 7 PUTs below 7', async () => {
+  it('typing 7 PATCHes below 7', async () => {
     const st = stateful({ enabled: true, below: 5, quiet: false });
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '7' } });
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 7, quiet: false } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { below: 7 } }]);
     expect(line().value).toBe('7');
   });
 
@@ -395,7 +395,7 @@ describe('Auto-dismiss card', () => {
     } finally {
       vi.useRealTimers();
     }
-    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10, quiet: false } }]));
+    await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { below: 10 } }]));
     await new Promise((r) => setTimeout(r, 400)); // a save of the first keystroke would have landed by now
     expect(st.puts).toHaveLength(1);
   });
@@ -407,7 +407,7 @@ describe('Auto-dismiss card', () => {
       const { unmount } = renderWithClient(<ProfilePage />);
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       unmount();
-      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 8, quiet: false } }]));
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { below: 8 } }]));
     } finally {
       vi.useRealTimers();
     }
@@ -470,7 +470,7 @@ describe('Auto-dismiss card', () => {
     });
   });
 
-  it('turning off while a typed line waits saves both in one PUT', async () => {
+  it('turning off while a typed line waits saves both in one PATCH', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const st = stateful({ enabled: true, below: 5, quiet: false });
@@ -478,7 +478,7 @@ describe('Auto-dismiss card', () => {
       fireEvent.change(await screen.findByLabelText('Dismiss below'), { target: { value: '8' } });
       fireEvent.click(screen.getByRole('switch', { name: 'Auto-dismiss low scores' }));
       await act(() => vi.advanceTimersByTimeAsync(400));
-      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: false, below: 8, quiet: false } }]));
+      await waitFor(() => expect(st.puts).toEqual([{ autoDismiss: { enabled: false, below: 8 } }]));
     } finally {
       vi.useRealTimers();
     }
@@ -514,7 +514,7 @@ describe('Auto-dismiss card', () => {
     fireEvent.change(line(), { target: { value: '10' } }); // a valid value clears the error and saves
     expect(await screen.findByText('Saved')).toBeTruthy();
     expect(line().getAttribute('aria-invalid')).toBe('false');
-    expect(st.puts).toEqual([{ autoDismiss: { enabled: true, below: 10, quiet: false } }]);
+    expect(st.puts).toEqual([{ autoDismiss: { below: 10 } }]);
   });
 
   it('save error reverts the switch', async () => {
@@ -756,7 +756,7 @@ describe('Home city', () => {
   const city = () => screen.getByLabelText('Home city') as HTMLSelectElement;
   const puts = (put?: () => Response) => {
     const sent: unknown[] = [];
-    server.use(http.put('*/api/profile', async ({ request }) => { sent.push(await request.json()); return put ? put() : HttpResponse.json({ ...base, homeCity: 'Austin, TX' }); }));
+    server.use(http.patch('*/api/profile', async ({ request }) => { sent.push(await request.json()); return put ? put() : HttpResponse.json({ ...base, homeCity: 'Austin, TX' }); }));
     return sent;
   };
 
@@ -773,7 +773,7 @@ describe('Home city', () => {
     expect(await screen.findByText('Saved', undefined, { timeout: 2000 })).toBeTruthy();
   });
 
-  it('shows the profile home city, and Not set PUTs { homeCity: null }', async () => {
+  it('shows the profile home city, and Not set PATCHes { homeCity: null }', async () => {
     serve({ homeCity: 'Austin, TX' });
     const sent = puts();
     renderWithClient(<ProfilePage />);
@@ -788,7 +788,7 @@ describe('Home city', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     let sent = 0;
-    server.use(http.put('*/api/profile', async () => { sent++; await gate; return HttpResponse.json({ ...base, homeCity: 'Boston, MA' }); }));
+    server.use(http.patch('*/api/profile', async () => { sent++; await gate; return HttpResponse.json({ ...base, homeCity: 'Boston, MA' }); }));
     renderWithClient(<ProfilePage />);
     await sectionsLoaded();
     await screen.findByLabelText('Home city');
@@ -807,7 +807,7 @@ describe('Home city', () => {
     let release!: () => void;
     server.use(
       http.get('*/api/profile', async () => { const c = stored; if (hold) await hold; return HttpResponse.json({ ...base, homeCity: c }); }),
-      http.put('*/api/profile', async ({ request }) => {
+      http.patch('*/api/profile', async ({ request }) => {
         stored = ((await request.json()) as { homeCity: string }).homeCity;
         hold = new Promise<void>((r) => (release = r)); // the refetch after this save waits
         return HttpResponse.json({ ...base, homeCity: stored });
@@ -860,7 +860,7 @@ describe('Home city', () => {
     server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, homeCity: stored })));
     const sent: unknown[] = [];
     const gates: (() => void)[] = [];
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       await new Promise<void>((r) => gates.push(r));
@@ -903,7 +903,7 @@ describe('Home city', () => {
     const sent: { homeCity: string }[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
@@ -925,7 +925,7 @@ describe('Home city', () => {
     const sent: { homeCity: string }[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
@@ -949,7 +949,7 @@ describe('Home city', () => {
     const sent: { homeCity: string }[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
@@ -975,7 +975,7 @@ describe('Home city', () => {
     const sent: { homeCity: string }[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       if (sent.length === 1) { await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }
@@ -1000,7 +1000,7 @@ describe('Home city', () => {
     serve({ homeCity: 'Austin, TX' });
     const sent: { homeCity: string }[] = [];
     const gates: (() => void)[] = [];
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       await new Promise<void>((r) => gates.push(r));
@@ -1078,7 +1078,7 @@ describe('Home city', () => {
     const sent: { homeCity: string }[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    server.use(http.put('*/api/profile', async ({ request }) => {
+    server.use(http.patch('*/api/profile', async ({ request }) => {
       const body = (await request.json()) as { homeCity: string };
       sent.push(body);
       if (sent.length === 1) { await gate; return HttpResponse.json({ ...base, homeCity: body.homeCity }); }
@@ -1098,15 +1098,15 @@ describe('Home city', () => {
 
 describe('a save that fails after leaving Profile', () => {
   // Each request is held until the page is gone, then fails: its inline error has nowhere to show, so a toast tells.
-  const held = (method: 'put' | 'post', path: string) => {
+  const held = (method: 'patch' | 'post', path: string) => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const hits: number[] = [];
     server.use(http[method](path, async () => { hits.push(1); await gate; return HttpResponse.json({ message: 'Internal server error' }, { status: 500 }); }));
     return { hits, release };
   };
-  const arms: [string, 'put' | 'post', string, () => Promise<void>, string, string][] = [
-    ['Save preferences', 'put', '*/api/profile', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' })); },
+  const arms: [string, 'patch' | 'post', string, () => Promise<void>, string, string][] = [
+    ['Save preferences', 'patch', '*/api/profile', async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' })); },
       "Couldn't save your preferences. Nothing was changed.", 'prefs-save'],
     ['the resume upload', 'post', '*/api/profile/resume', async () => { fireEvent.change(await screen.findByLabelText('Resume file'), { target: { files: [new File(['x'], 'a.pdf')] } }); },
       "Couldn't upload your resume. Nothing was changed.", 'resume-upload'],
@@ -1140,7 +1140,7 @@ describe('a save that fails after leaving Profile', () => {
 
   it('two saves failing at once both toast, each under its own id', async () => {
     serve();
-    const prefs = held('put', '*/api/profile');
+    const prefs = held('patch', '*/api/profile');
     const resume = held('post', '*/api/profile/resume');
     const { unmount } = renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' }));
@@ -1160,7 +1160,7 @@ describe('status lines are mounted before their text arrives (some screen reader
 
   it('Home city Saved', async () => {
     serve({ homeCity: null });
-    server.use(http.put('*/api/profile', () => HttpResponse.json({ ...base, homeCity: 'Austin, TX' })));
+    server.use(http.patch('*/api/profile', () => HttpResponse.json({ ...base, homeCity: 'Austin, TX' })));
     renderWithClient(<ProfilePage />);
     const before = (await screen.findByLabelText('Home city'), regions());
     fireEvent.change(screen.getByLabelText('Home city'), { target: { value: 'Austin, TX' } });
@@ -1170,7 +1170,7 @@ describe('status lines are mounted before their text arrives (some screen reader
 
   it('Save preferences Saved', async () => {
     serve();
-    server.use(http.put('*/api/profile', () => HttpResponse.json(base)));
+    server.use(http.patch('*/api/profile', () => HttpResponse.json(base)));
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Save preferences' }));
     const before = regions();
@@ -1182,8 +1182,8 @@ describe('status lines are mounted before their text arrives (some screen reader
     serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
     serveJobs([job(1, { score: 3 })]);
     server.use(http.post('*/api/jobs/auto-dismiss', () => { serveJobs([]); return HttpResponse.json({ moved: 1 }); }));
-    // Typing the line back to 5 arms the card's debounce, so it PUTs the line; the reply is the profile with it saved.
-    server.use(http.put('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5, quiet: false } })));
+    // Typing the line back to 5 arms the card's debounce, so it PATCHes the line; the reply is the profile with it saved.
+    server.use(http.patch('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: true, below: 5, quiet: false } })));
     renderWithClient(<ProfilePage />);
     await screen.findByRole('button', { name: 'Dismiss 1 now' });
     const before = regions();
@@ -1197,7 +1197,7 @@ describe('status lines are mounted before their text arrives (some screen reader
 
   it('the stale-scores banner', async () => {
     let stale = 0;
-    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, staleCount: stale })), http.put('*/api/profile', () => HttpResponse.json(base)));
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, staleCount: stale })), http.patch('*/api/profile', () => HttpResponse.json(base)));
     renderWithClient(<ProfilePage />);
     await screen.findByRole('button', { name: 'Save preferences' });
     const before = regions();
@@ -1215,12 +1215,12 @@ describe('Score weights card', () => {
     const st = { scoreWeights, puts: [] as unknown[] };
     server.use(
       http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6, quiet: false }, ...(st.scoreWeights && { scoreWeights: st.scoreWeights }) })),
-      http.put('*/api/profile', async ({ request }) => {
+      http.patch('*/api/profile', async ({ request }) => {
         const b = (await request.json()) as { scoreWeights: Record<string, number> };
         st.puts.push(b);
         const r = put?.();
         if (r) return r;
-        st.scoreWeights = b.scoreWeights;
+        st.scoreWeights = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1, ...st.scoreWeights, ...b.scoreWeights };
         return HttpResponse.json({ ...base, autoDismiss: { enabled: false, below: 6, quiet: false }, scoreWeights: st.scoreWeights });
       }),
     );
@@ -1255,7 +1255,7 @@ describe('Score weights card', () => {
     expect(within(card()).getByText('0% of the score')).toBeTruthy();
   });
 
-  it('changing a weight PUTs all six keys, moves the share, and saves', async () => {
+  it('changing a weight PATCHes that key alone, moves the share, and saves', async () => {
     const st = stateful();
     await open();
     fireEvent.change(input('Skills'), { target: { value: '3' } });
@@ -1263,7 +1263,7 @@ describe('Score weights card', () => {
     expect(within(card()).getAllByText('13% of the score')).toHaveLength(5); // 1 of 8 each
     fireEvent.click(saves());
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ scoreWeights: { skills: 3, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 } }]);
+    expect(st.puts).toEqual([{ scoreWeights: { skills: 3 } }]);
     expect(input('Skills').value).toBe('3'); // the refetch shows what was stored
   });
 
@@ -1282,7 +1282,7 @@ describe('Score weights card', () => {
     fireEvent.change(input('Skills'), { target: { value: '2' } });
     fireEvent.click(saves());
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ scoreWeights: { skills: 2, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 } }]);
+    expect(st.puts).toEqual([{ scoreWeights: { skills: 2 } }]);
   });
 
   // A3: main's per-field convention (93c118456) — only the field the schema refused is marked invalid and described by the
@@ -1356,7 +1356,7 @@ describe('Score weights card', () => {
     expect(within(card()).queryByText(/% of the score/)).toBeNull(); // nothing to divide by: no share is claimed
     fireEvent.click(saves());
     expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(st.puts).toEqual([{ scoreWeights: { skills: 0, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 } }]);
+    expect(st.puts).toEqual([{ scoreWeights: {} }]); // nothing changed
   });
 
   it('a refused save shows the server\'s message and keeps the typed weights', async () => {
@@ -1381,10 +1381,10 @@ describe('Auto-dismiss card: copies and the track record', () => {
     const st = { ...base, ...p } as Record<string, unknown>;
     server.use(
       http.get('*/api/profile', () => HttpResponse.json(st)),
-      http.put('*/api/profile', async ({ request }) => {
+      http.patch('*/api/profile', async ({ request }) => {
         const b = (await request.json()) as { dupAuto?: { enabled: boolean; min: number } };
         puts.push(b);
-        if (b.dupAuto) st.dupAuto = b.dupAuto;
+        if (b.dupAuto) st.dupAuto = { ...(st.dupAuto as object), ...b.dupAuto };
         return HttpResponse.json(st);
       }),
     );
@@ -1409,13 +1409,13 @@ describe('Auto-dismiss card: copies and the track record', () => {
     await screen.findByRole('switch', { name: 'Move copies automatically' });
     fireEvent.change(min(), { target: { value: '70' } });
     fireEvent.blur(min());
-    await waitFor(() => expect(puts).toEqual([{ dupAuto: { enabled: true, min: 70 } }]));
+    await waitFor(() => expect(puts).toEqual([{ dupAuto: { min: 70 } }]));
     await waitFor(() => expect(min().value).toBe('70'));
     fireEvent.change(min(), { target: { value: '90' } });
     fireEvent.keyDown(min(), { key: 'Enter' });
-    await waitFor(() => expect(puts[1]).toEqual({ dupAuto: { enabled: true, min: 90 } }));
+    await waitFor(() => expect(puts[1]).toEqual({ dupAuto: { min: 90 } }));
     fireEvent.click(sw());
-    await waitFor(() => expect(puts[2]).toEqual({ dupAuto: { enabled: false, min: 90 } }));
+    await waitFor(() => expect(puts[2]).toEqual({ dupAuto: { enabled: false } }));
     await waitFor(() => expect(min().disabled).toBe(true));
     expect(screen.getByText('Off. Every copy waits in To decide, as before.')).toBeTruthy();
   });
@@ -1425,7 +1425,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
     renderWithClient(<ProfilePage />);
     await screen.findByRole('switch', { name: 'Move copies automatically' });
     expect(screen.getByRole('spinbutton', { name: 'Move copies when the AI is at least' })).toBe(min());
-    server.use(http.put('*/api/profile', async () => { await new Promise((r) => setTimeout(r, 200)); return HttpResponse.json({ ...base, dupAuto: { enabled: false, min: 85 } }); })); // slow, so the pending line shows
+    server.use(http.patch('*/api/profile', async () => { await new Promise((r) => setTimeout(r, 200)); return HttpResponse.json({ ...base, dupAuto: { enabled: false, min: 85 } }); })); // slow, so the pending line shows
     fireEvent.click(sw());
     expect(await screen.findByText('Saving…')).toBeTruthy();
     expect(await screen.findByText('Saved')).toBeTruthy();
@@ -1443,7 +1443,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
   });
 
   it('a failed save undoes the change and says so', async () => {
-    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, dupAuto: { enabled: true, min: 85 } })), http.put('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, dupAuto: { enabled: true, min: 85 } })), http.patch('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
     renderWithClient(<ProfilePage />);
     await screen.findByRole('switch', { name: 'Move copies automatically' });
     fireEvent.click(sw());
@@ -1537,5 +1537,96 @@ describe('Job detail card: after moving a job', () => {
     localStorage.setItem('jh.afterMove', '"close"');
     await show();
     expect(screen.getByRole('radio', { name: 'Close the job' }).getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('two pages open: each keeps the other\'s change', () => {
+  type Obj = Record<string, unknown>;
+  const groups = ['preferences', 'autoDismiss', 'dupAuto', 'scoreWeights'];
+  const weights = { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 };
+  // The server's two writes: PUT replaces each thing sent, PATCH merges inside it. `theirs` is the other page saving after this one opened.
+  const open = async () => {
+    const st: Obj = structuredClone({ ...base, homeCity: null, dupAuto: { enabled: true, min: 85 }, scoreWeights: weights });
+    const theirs = (group: string, change: Obj) => { st[group] = { ...(st[group] as Obj), ...change }; };
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json(st)),
+      http.put('*/api/profile', async ({ request }) => { Object.assign(st, await request.json()); return HttpResponse.json(st); }),
+      http.patch('*/api/profile', async ({ request }) => {
+        for (const [k, v] of Object.entries((await request.json()) as Obj)) {
+          if (!groups.includes(k)) { st[k] = v; continue; }
+          const { dealbreakers: chip, ...fields } = v as { dealbreakers?: { add: string[]; remove: string[] } };
+          theirs(k, fields);
+          if (chip) theirs(k, { dealbreakers: [...(st[k] as { dealbreakers: string[] }).dealbreakers.filter((c) => !chip.remove.includes(c)), ...chip.add] });
+        }
+        return HttpResponse.json(st);
+      }),
+    );
+    renderWithClient(<ProfilePage />);
+    await sectionsLoaded();
+    return { st, theirs };
+  };
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const flip = (name: string) => fireEvent.click(screen.getByRole('switch', { name }));
+
+  it('preferences and chips, also on the second save', async () => {
+    const { st, theirs } = await open();
+    theirs('preferences', { minSalary: '$200k', dealbreakers: ['Onsite', 'Travel'] });
+    type('Locations', 'Oslo');
+    type('New dealbreaker', 'Crypto');
+    press('Remove Onsite');
+    press('Save preferences');
+    await screen.findByText('Saved');
+    expect(st.preferences).toEqual({ ...base.preferences, minSalary: '$200k', locations: ['Oslo'], dealbreakers: ['Travel', 'Crypto'] });
+    theirs('preferences', { locations: ['Rome'], dealbreakers: ['Travel'] }); // what this page saved is changed again elsewhere
+    type('Target titles and level', 'Principal');
+    press('Save preferences');
+    await waitFor(() => expect(st.preferences).toMatchObject({ titles: 'Principal' }));
+    expect(st.preferences).toMatchObject({ minSalary: '$200k', locations: ['Rome'], dealbreakers: ['Travel'] });
+  });
+
+  it('home city', async () => {
+    const { st, theirs } = await open();
+    theirs('preferences', { minSalary: '$200k' });
+    type('Home city', 'Austin, TX');
+    await waitFor(() => expect(st.homeCity).toBe('Austin, TX'), { timeout: 2000 });
+    expect(st.preferences).toMatchObject({ minSalary: '$200k' });
+  });
+
+  it.each([
+    ['filter switch', 'autoDismiss', { below: 8 }, () => flip('Auto-dismiss low scores'), { enabled: true, below: 8, quiet: false }],
+    ['copies switch', 'dupAuto', { min: 95 }, () => flip('Move copies automatically'), { enabled: false, min: 95 }],
+  ])('%s', async (_n, group, change, act_, expected) => {
+    const { st, theirs } = await open();
+    theirs(group, change);
+    act_();
+    await waitFor(() => expect(st[group]).toEqual(expected));
+  });
+
+  it('the filter line leaves the switches alone; the copies number leaves the copies switch alone', async () => {
+    const { st, theirs } = await open();
+    flip('Auto-dismiss low scores');
+    await waitFor(() => expect(st.autoDismiss).toMatchObject({ enabled: true }));
+    await screen.findByText('Saved');
+    theirs('autoDismiss', { quiet: true });
+    theirs('dupAuto', { enabled: false });
+    type('Dismiss below', '7');
+    type('Move copies when the AI is at least', '70');
+    fireEvent.blur(screen.getByLabelText('Move copies when the AI is at least'));
+    await waitFor(() => expect(st.dupAuto).toEqual({ enabled: false, min: 70 }), { timeout: 2000 });
+    await waitFor(() => expect(st.autoDismiss).toEqual({ enabled: true, below: 7, quiet: true }), { timeout: 2000 });
+  });
+
+  it('weights, also on the second save', async () => {
+    const { st, theirs } = await open();
+    theirs('scoreWeights', { pay: 3 });
+    type('Skills', '2');
+    press('Save weights');
+    await waitFor(() => expect(st.scoreWeights).toEqual({ ...weights, pay: 3, skills: 2 }));
+    await screen.findByText('Saved');
+    theirs('scoreWeights', { skills: 4 });
+    type('Level', '0.5');
+    press('Save weights');
+    await waitFor(() => expect(st.scoreWeights).toEqual({ ...weights, pay: 3, skills: 4, level: 0.5 }));
   });
 });
