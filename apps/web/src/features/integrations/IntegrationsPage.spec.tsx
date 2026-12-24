@@ -8,7 +8,7 @@ import { IntegrationsPage } from './IntegrationsPage';
 import { LeaveDialog, leave } from '@/features/profile/leave';
 import { toast } from '@/lib/messages';
 
-vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const NOW = Date.now();
 const li = (o: Partial<LinkedinIntegration> = {}): LinkedinIntegration => ({
