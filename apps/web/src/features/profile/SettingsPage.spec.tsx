@@ -1,12 +1,12 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { readAfterMove } from '../detail/afterMove';
 import { SettingsPage } from './SettingsPage';
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
 const realMatchMedia = window.matchMedia;
 afterEach(() => { window.matchMedia = realMatchMedia; });
@@ -110,7 +110,7 @@ describe('SettingsPage', () => {
 
 describe('App page', () => {
   const after = () => screen.getByLabelText('After you decide on a job') as HTMLSelectElement;
-  const undoOf = (label: string) => (vi.mocked(toast).mock.calls.find((c) => c[0] === `Saved: ${label}`)![1] as unknown as { action: { onClick: () => void } }).action.onClick;
+  const undoOf = (label: string) => (vi.mocked(toast).mock.calls.find((c) => c[0] === `Saved: ${label}`)![1] as unknown as { undo: { run: () => Promise<unknown> } }).undo.run;
 
   it('After you decide opens the next job by default; a choice acts at once and Undo puts the old one back', () => {
     renderWithClient(<SettingsPage tab="app" />);
@@ -118,7 +118,7 @@ describe('App page', () => {
     expect([...after().options].map((o) => o.text)).toEqual(['Open the next job', 'Stay on the same job', 'Close the job']);
     fireEvent.change(after(), { target: { value: 'close' } });
     expect(readAfterMove()).toBe('close');
-    act(() => undoOf('After you decide on a job')());
+    act(() => { void undoOf('After you decide on a job')(); });
     expect(readAfterMove()).toBe('next');
     expect(after().value).toBe('next');
   });
@@ -164,8 +164,8 @@ describe('a rule that was switched off', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: /^Bring/ })).toBeNull());
     expect(document.activeElement?.id).toBe('rule-7');
     (document.activeElement as HTMLElement).blur(); // the message's Undo takes the focus with it
-    const undo = (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }).action.onClick;
-    act(() => undo());
+    const undo = (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { undo: { run: () => Promise<unknown> } }).undo.run;
+    act(() => { void undo(); });
     await waitFor(() => expect(sent.filter((s) => s.startsWith('undo')).sort()).toEqual(['undo 1', 'undo 2']));
     await waitFor(() => expect(document.activeElement?.id).toBe('rule-7'));
     expect(toast).toHaveBeenCalledWith('Moved 2 jobs back to Filtered'); // a message of its own: the pressed one is closing

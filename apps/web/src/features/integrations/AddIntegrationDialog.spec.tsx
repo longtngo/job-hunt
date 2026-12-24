@@ -5,7 +5,7 @@ import { renderWithClient } from '../../test/fixtures';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
 import { toast } from '@/lib/messages';
 
-vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const V = '*/api/integrations/linkedin/view';
 // Unmount while this test's handlers still answer: a view start still in flight is closed once it answers, and that

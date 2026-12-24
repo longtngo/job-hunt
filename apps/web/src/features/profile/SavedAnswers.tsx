@@ -1,19 +1,19 @@
 import { useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Trash2Icon } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import type { SavedAnswer, SavedAnswerInput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { UNDO_MS, useAddAnswer, useApi, useApplyEnabled, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
+import { useAddAnswer, useApi, useApplyEnabled, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 import { api, ApiError, inputRefused } from '@/api/client';
 import { useUnsaved, wrongField } from './leave';
-import { Act, BOX, CONTROL, takeBack, useKeepFocus } from './SettingRow';
+import { Act, BOX, CONTROL, undoOf, useKeepFocus } from './SettingRow';
 
 const NOTE = 'text-sm text-muted-foreground';
 /** One draft per form: the answer's id, or `new`. */
@@ -87,13 +87,11 @@ export function SavedAnswers() {
   };
   const remove = (a: SavedAnswer) => once(`delete-${a.id}`, async () => {
     await del.mutateAsync(a.id);
-    toast(`Deleted: ${a.question}`, { id: `answer-${a.id}`, duration: UNDO_MS, action: { label: 'Undo', onClick: () =>
-      {
-        // The row when it is back (drawn a moment after the answer lands); the section's heading only if it was refused.
-        let refused = false;
-        takeBack(() => { refused = false; return restore.mutateAsync(a.id).catch((e: unknown) => { refused = true; throw e; }); }, `Brought back: ${a.question}`, `Couldn't bring back: ${/[.?!]$/.test(a.question) ? a.question : `${a.question}.`}`,
-          () => document.querySelector<HTMLElement>(`[data-answer="${a.id}"]`) ?? (refused ? document.querySelector<HTMLElement>('#saved-answers h2') : null));
-      } } });
+    // The row is back under its id (drawn a moment after the answer lands); the section's heading only when that was refused.
+    let refused = false;
+    toast(`Deleted: ${a.question}`, { id: `answer-${a.id}`, undo: undoOf(`Brought back: ${a.question}`, `Couldn't bring back: ${/[.?!]$/.test(a.question) ? a.question : `${a.question}.`}`,
+      () => { refused = false; return restore.mutateAsync(a.id).catch((e: unknown) => { refused = true; throw e; }); },
+      () => document.querySelector<HTMLElement>(`[data-answer="${a.id}"]`) ?? (refused ? document.querySelector<HTMLElement>('#saved-answers h2') : null)) });
   });
   if (list.isError && !list.data) return <p className="text-sm">Could not load your saved answers.</p>;
   if (!list.data) return <p className={NOTE}>Loading…</p>;

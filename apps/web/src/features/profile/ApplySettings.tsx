@@ -1,9 +1,9 @@
+import { usePatchProfile } from '@/api/hooks';
 import { applyCopy, type ApplyReviewAt, type ApplyStop, type ProfileData } from '@jh/shared';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useChoice } from './ProfilePage';
 import { BOX, CONTROL, Section, SELECT, SettingRow, Toggle } from './SettingRow';
-import { usePatchProfile } from './usePatchProfile';
 
 const STOP: [ApplyStop, string][] = [['unsure', 'When unsure, or you answered something (default)'], ['always', 'Always'], ['never', 'Never']];
 

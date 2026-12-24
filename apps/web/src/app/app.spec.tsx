@@ -222,7 +222,7 @@ describe('App shell', () => {
     const screenRegion = await screen.findByRole('region', { name: 'Run screen' });
     fireEvent.click(await within(screenRegion).findByRole('button', { name: link }));
     expect(screen.queryByRole('region', { name: 'Run screen' })).toBeNull();
-    expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
   });
 
 
@@ -1303,7 +1303,7 @@ describe('App shell', () => {
       await saveAcme();
       const said = await screen.findByText('Saved Acme, Hand Engineer to your Inbox.');
       await waitFor(() => expect(activeRow(99)).toBeTruthy());
-      fireEvent.click(within(said.closest('li')!).getByRole('button', { name: 'Undo' }));
+      fireEvent.click(within(said.closest<HTMLElement>('[data-message-bar]')!).getByRole('button', { name: 'Undo' }));
       await screen.findByText('Acme, Hand Engineer is taken out again. What you typed is in Add jobs.');
       expect(undone).toEqual([{}]);
       await waitFor(() => expect(activeRow(99)).toBeNull());

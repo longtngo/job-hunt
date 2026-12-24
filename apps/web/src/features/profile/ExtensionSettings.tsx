@@ -1,7 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { Check, ChevronRightIcon, LoaderCircle, RotateCwIcon, TriangleAlert } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';

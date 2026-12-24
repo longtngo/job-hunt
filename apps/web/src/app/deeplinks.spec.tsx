@@ -968,7 +968,7 @@ describe('unsaved text in Settings', () => {
     at('/?tab=settings&section=profile&chat=2');
     renderApp();
     fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Oslo' } });
-    fireEvent.click(await screen.findByText(/contexts available/, undefined, { timeout: 4000 }));
+    fireEvent.click(await screen.findByText(/^Uses /, undefined, { timeout: 4000 }));
     fireEvent.click(screen.getByText(/Add a source…/));
     await asks();
     press('Stay here');

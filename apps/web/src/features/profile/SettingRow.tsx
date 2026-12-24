@@ -1,7 +1,6 @@
 import { useCallback, useRef } from 'react';
-import { toast } from 'sonner';
+import { toast, type Undo } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
-import { UNDO_MS } from '@/api/hooks';
 import { focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 
@@ -44,19 +43,13 @@ export function Toggle({ id, on, label, disabled, title, describedBy, onFlip }: 
   );
 }
 
-/** An Undo: what it did is a new message (the pressed one is closing, and takes what is written into it along). A refused one says so
- * once, with Try again, and focus goes to what it was about either way. */
-export function takeBack(undo: () => Promise<unknown>, done: string, failed: string, at: string | (() => HTMLElement | null)): void {
-  const out = undo().then(
-    () => { toast(done); },
-    () => { toast.error(failed, { duration: UNDO_MS, action: { label: 'Try again', onClick: () => takeBack(undo, done, failed, at) } }); },
-  );
-  focusAfterUndo(at, out);
-}
+/** A decision for the message's Undo button and for Z. `at`: what it was about, where focus goes once it is taken back. */
+export const undoOf = (said: string, failed: string, run: () => Promise<unknown>, at: string | (() => HTMLElement | null)): Undo =>
+  ({ said, failed, run: () => { const out = run(); focusAfterUndo(at, out); return out; } });
 
-/** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns from the message. */
+/** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns. */
 export function undoable(label: string, control: string, undo: () => Promise<unknown>) {
-  toast(`Saved: ${label}`, { id: `set-${control}`, duration: UNDO_MS, action: { label: 'Undo', onClick: () => takeBack(undo, `Changed back: ${label}`, `Couldn't change back: ${label}.`, `#${control}`) } });
+  toast(`Saved: ${label}`, { id: `set-${control}`, undo: undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, undo, `#${control}`) });
 }
 
 /** Enter in a one-line field saves what was typed, as in a form with one field (a browser submits no other without a submit button). */

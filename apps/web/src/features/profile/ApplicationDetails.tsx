@@ -1,16 +1,15 @@
 import { useRef } from 'react';
 import { flushSync } from 'react-dom';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { ApplyDetails, type ProfileData } from '@jh/shared';
 import { Input } from '@/components/ui/input';
 import { inputRefused } from '@/api/client';
-import { useLostSave } from '@/api/hooks';
+import { useLostSave, usePatchProfile, type ProfilePatch } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { cn } from '@/lib/utils';
 import { ApplySettings } from './ApplySettings';
 import { useUnsaved } from './leave';
 import { BOX, CONTROL, enterSaves, SaveBar, Section, SELECT, SettingRow, toTitle } from './SettingRow';
-import { usePatchProfile, type ProfilePatch } from './usePatchProfile';
 
 type Text = 'fullName' | 'email' | 'phone' | 'city' | 'linkedin' | 'website' | 'earliestStart';
 type Sel = 'authorizedUs' | 'sponsorship' | 'employment' | 'gender' | 'race' | 'veteran' | 'disability';

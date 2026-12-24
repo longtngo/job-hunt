@@ -1,20 +1,20 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { copy, LEARN_MIN, LEARN_RUN_SAYS, PREF_TEXT_MAX, SCORE_LABEL, SIGNAL_WEIGHT, type LearnedRule, type LearningData, type RejectedEntry } from '@jh/shared';
 import { flushSync } from 'react-dom';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { ChevronDown, Pencil, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api, ApiError, inputRefused } from '@/api/client';
-import { UNDO_MS, useAddPref, useApi, useJobs, useLearn, useLearning, useLostSave, usePatchPref, usePutProfile } from '@/api/hooks';
+import { useAddPref, useApi, useJobs, useLearn, useLearning, useLostSave, usePatchPref, usePatchProfile } from '@/api/hooks';
 import { useDraft, useSave } from '@/lib/drafts';
 import { plural } from '@/lib/format';
-import { focusLost, focusAfterUndo } from '@/lib/return-focus';
+import { focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 import { useUnsaved } from './leave';
-import { BOX, CONTROL, SaveBar, SettingRow, toTitle, Toggle, undoable } from './SettingRow';
+import { BOX, CONTROL, SaveBar, SettingRow, toTitle, Toggle, undoable, undoOf } from './SettingRow';
 
 const L = copy.learning;
 type Pref = LearningData['prefs'][number];
@@ -161,7 +161,7 @@ function AddPref() {
 }
 
 function UseSwitch({ on }: { on: boolean }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const track = useLostSave();
   const shown = put.isPending && put.variables.useLearned !== undefined ? put.variables.useLearned : on;
   // Ignored while saving, never disabled, so it keeps focus.
@@ -178,7 +178,7 @@ function UseSwitch({ on }: { on: boolean }) {
 
 /** The comments a rule needs before it rejects: typed, so it waits for Save. */
 function RuleMin({ value }: { value: number }) {
-  const put = usePutProfile();
+  const put = usePatchProfile();
   const track = useLostSave();
   const key = 'settings:learned';
   const { value: f, set, clear, dirty } = useDraft(key, { min: String(value) });
@@ -220,13 +220,7 @@ function BringBack({ r }: { r: LearnedRule }) {
       if (document.activeElement === button || focusLost(null)) document.getElementById(`rule-${r.id}`)?.focus();
       if (moved.length < mine.length) toast.error(`Couldn't bring back ${plural(mine.length - moved.length, 'job')}. Try again.`);
       if (!moved.length) return;
-      const id = `bring-${r.id}`;
-      toast(`Moved ${plural(moved.length, 'job')} back to your Inbox`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
-        const done = undo.mutateAsync(moved);
-        focusAfterUndo(`#rule-${r.id}`, done);
-        // A new message: the pressed one is closing.
-        done.then(() => toast(`Moved ${plural(moved.length, 'job')} back to Filtered`), () => toast.error("Couldn't undo that move."));
-      } } });
+      toast(`Moved ${plural(moved.length, 'job')} back to your Inbox`, { id: `bring-${r.id}`, undo: undoOf(`Moved ${plural(moved.length, 'job')} back to Filtered`, "Couldn't undo that move.", () => undo.mutateAsync(moved), `#rule-${r.id}`) });
     }, () => undefined);
   };
   if (!mine.length) return null;

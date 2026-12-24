@@ -8,6 +8,9 @@ import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { AiToolsPage } from './AiToolsPage';
 import { LeaveDialog, leave } from '@/features/profile/leave';
 import { defaultTicked, FolderPicker, folderLabel } from './FolderPicker';
+import { spoken } from '../../test/toasts';
+
+vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
 const FOLDERS = [{ name: 'atlas', files: 20 }, { name: 'pickup-v2', files: 10 }, { name: 'velrayo', files: 5 }];
 const test = (o = {}) => ({ at: Date.now() - 120_000, ok: true, ms: 400, tools: ['search', 'read', 'list'], tail: '', ...o });
@@ -1327,7 +1330,7 @@ describe('AiToolsPage', () => {
     await show();
     fireEvent.click(await screen.findByRole('switch', { name: 'Side chat may use Reports' }));
     await waitFor(() => expect(body).toEqual({ features: ['essay', 'chat'] }));
-    await waitFor(() => expect(toast.getHistory().some((t) => 'title' in t && t.title === 'Saved: Side chat may use Reports')).toBe(true));
+    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Side chat may use Reports')).toBe(true));
   });
 
   it('a tick refetches the chat', async () => {
@@ -1423,16 +1426,16 @@ describe('a tool being added, and the switches', () => {
     server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json(reports()); }));
     renderWithClient(<AiToolsPage />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Use Reports' }));
-    await waitFor(() => expect(toast.getHistory().some((t) => 'title' in t && t.title === 'Saved: Use Reports')).toBe(true));
-    const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Saved: Use Reports') as unknown as { action: { onClick: () => void } };
+    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Use Reports')).toBe(true));
+    const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Saved: Use Reports') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(bodies).toEqual([{ enabled: false }, { enabled: true }]));
   });
 });
 
 describe('what a tool row and its forms keep and say', () => {
-  const titles = () => toast.getHistory().map((t) => ('title' in t ? String(t.title) : ''));
-  const action = (title: string) => (toast.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } }).action;
+  const titles = () => spoken.getHistory().map((t) => ('title' in t ? String(t.title) : ''));
+  const action = (title: string) => (spoken.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } }).action;
   const leaveAndSave = () => {
     const gone = vi.fn();
     act(() => leave(gone));
@@ -1479,7 +1482,7 @@ describe('what a tool row and its forms keep and say', () => {
     await waitFor(() => expect(sent[2]).toEqual({ features: ['essay'] }));
   });
 
-  it('a refused Undo of a tool switch is told once, with Try again', async () => {
+  it('a refused Undo of a tool switch is told once, with Undo to try again', async () => {
     const error = vi.spyOn(toast, 'error');
     let tries = 0;
     serve([reports()]);
@@ -1491,8 +1494,9 @@ describe('what a tool row and its forms keep and say', () => {
     action('Saved: Use Reports').onClick();
     await waitFor(() => expect(error).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 50));
-    expect(error.mock.calls.map((c) => c[0])).toEqual(["Couldn't change back: Use Reports."]);
-    action("Couldn't change back: Use Reports.").onClick();
+    expect(error.mock.calls.map((c) => c[0])).toEqual(["Couldn't change back: Use Reports. nope"]);
+    expect(action("Couldn't change back: Use Reports. nope").label).toBe('Undo');
+    action("Couldn't change back: Use Reports. nope").onClick();
     await waitFor(() => expect(tries).toBe(3));
     error.mockRestore();
   });

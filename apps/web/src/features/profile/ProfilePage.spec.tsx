@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy, HOME_CITY_NAMES, LISTED_MAX } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
@@ -13,7 +13,7 @@ const need = <T,>(v: T | null | undefined, what: string): NonNullable<T> => {
   return v as NonNullable<T>;
 };
 
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
   resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false },
@@ -34,8 +34,8 @@ const settle = (ms: number) => act(async () => { await new Promise((r) => setTim
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 /** Waits for the message that says `label` was saved, and gives its Undo. */
 const offered = async (label: string) => {
-  await waitFor(() => expect(toast).toHaveBeenCalledWith(`Saved: ${label}`, expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) })));
-  return (vi.mocked(toast).mock.calls.find((c) => c[0] === `Saved: ${label}`)![1] as unknown as { action: { onClick: () => void } }).action.onClick;
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(`Saved: ${label}`, expect.objectContaining({ undo: expect.anything() })));
+  return (vi.mocked(toast).mock.calls.find((c) => c[0] === `Saved: ${label}`)![1] as unknown as { undo: { run: () => Promise<unknown> } }).undo.run;
 };
 
 beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); vi.mocked(toast).mockClear(); serveJobs(); });
@@ -103,7 +103,7 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
     await waitFor(() => expect(hit).toBe(1));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) })));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.objectContaining({ undo: expect.anything() })));
     cleanup();
     serve({ staleCount: 0, unscoredCount: 2 });
     renderWithClient(<ProfilePage />);
@@ -122,8 +122,8 @@ describe('ProfilePage', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(copy.staleOk.done, expect.anything()));
-    const opts = need(vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done), 'Dismiss all toast call')[1] as unknown as { action: { onClick: () => void } };
-    opts.action.onClick();
+    const opts = need(vi.mocked(toast).mock.calls.find((c) => c[0] === copy.staleOk.done), 'Dismiss all toast call')[1] as unknown as { undo: { run: () => Promise<unknown> } };
+    void opts.undo.run();
     await waitFor(() => expect(posted.map((p) => p.length)).toEqual([LISTED_MAX, LISTED_MAX, 5]));
     expect(posted.flat()).toEqual(ids);
   });
@@ -213,7 +213,7 @@ describe('ProfilePage', () => {
     fireEvent.change(mode, { target: { value: 'remote-or-hybrid' } });
     refuse();
     const undo = await offered('Work mode');
-    act(() => undo());
+    act(() => { void undo(); });
     await waitFor(() => expect(sent).toEqual(['any', 'remote-or-hybrid', 'remote-only']));
   });
 
@@ -249,7 +249,7 @@ describe('ProfilePage', () => {
     fireEvent.change(screen.getByLabelText('Work mode'), { target: { value: 'any' } });
     const undo = await offered('Work mode');
     expect(puts).toEqual([{ preferences: { workMode: 'any' } }]);
-    act(() => undo());
+    act(() => { void undo(); });
     await waitFor(() => expect(puts[1]).toEqual({ preferences: { workMode: 'remote-only' } }));
     expect((screen.getByLabelText('Places') as HTMLInputElement).value).toBe('Berlin');
     await waitFor(() => expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-only'));
@@ -394,7 +394,7 @@ describe('Scoring: the filter line', () => {
     expect(st.puts).toEqual([{ autoDismiss: { enabled: true } }]);
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(line().disabled).toBe(false);
-    act(() => undo());
+    act(() => { void undo(); });
     await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { enabled: false } }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Changed back: Filter out low scores'));
     expect(sw().getAttribute('aria-checked')).toBe('false');
@@ -435,7 +435,7 @@ describe('Scoring: the filter line', () => {
     const undo = await offered('Do not ask me to confirm');
     expect(st.puts).toEqual([{ autoDismiss: { quiet: true } }]);
     expect(line().value).toBe('8');
-    act(() => undo());
+    act(() => { void undo(); });
     await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { quiet: false } }));
     expect(line().value).toBe('8');
     expect(screen.getByRole('region', { name: 'Unsaved changes' })).toBeTruthy();
@@ -547,7 +547,7 @@ describe('Scoring: the filter line', () => {
     );
     return { sent, release: () => release() };
   };
-  const said = (text: string) => vi.mocked(toast).mock.calls.find((c) => c[0] === text)?.[1] as unknown as { action?: { label: string; onClick: () => void } } | undefined;
+  const said = (text: string) => vi.mocked(toast).mock.calls.find((c) => c[0] === text)?.[1] as unknown as { undo?: { run: () => Promise<unknown> } } | undefined;
   const sweepNow = async () => {
     await open();
     const button = await screen.findByRole('button', { name: 'Filter 3 now' });
@@ -561,10 +561,10 @@ describe('Scoring: the filter line', () => {
     await sweepNow();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' }).getAttribute('aria-disabled')).toBe('true'));
     w.release();
-    await waitFor(() => expect(said('Moved 3 jobs to Filtered')?.action?.label).toBe('Undo'));
+    await waitFor(() => expect(said('Moved 3 jobs to Filtered')?.undo).toBeTruthy());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Filter out jobs for me' })));
     expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
-    act(() => said('Moved 3 jobs to Filtered')!.action!.onClick());
+    act(() => { void said('Moved 3 jobs to Filtered')!.undo!.run(); });
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 3 jobs back to your Inbox'));
     expect(w.sent[0]).toBe('sweep 6');
     expect(w.sent.slice(1).sort()).toEqual(['back 1 101', 'back 2 102', 'back 3 103']);
@@ -576,7 +576,7 @@ describe('Scoring: the filter line', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' })).toBeTruthy());
     w.release();
     await waitFor(() => expect(said('Moved 2 jobs to Finished as Abandoned')).toBeTruthy());
-    expect(said('Moved 2 jobs to Finished as Abandoned')!.action).toBeUndefined();
+    expect(said('Moved 2 jobs to Finished as Abandoned')!.undo).toBeUndefined();
   });
 
   it('Undo of the filter when one job was answered meanwhile says how many went back', async () => {
@@ -585,8 +585,8 @@ describe('Scoring: the filter line', () => {
     await sweepNow();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' })).toBeTruthy());
     w.release();
-    await waitFor(() => expect(said('Moved 3 jobs to Filtered')?.action).toBeTruthy());
-    act(() => said('Moved 3 jobs to Filtered')!.action!.onClick());
+    await waitFor(() => expect(said('Moved 3 jobs to Filtered')?.undo).toBeTruthy());
+    act(() => { void said('Moved 3 jobs to Filtered')!.undo!.run(); });
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Moved 2 jobs back to your Inbox'));
     expect(toast.error).toHaveBeenCalledWith("Couldn't bring back 1 job.");
   });
@@ -608,7 +608,7 @@ describe('Scoring: the filter line', () => {
     expect(sw().getAttribute('aria-checked')).toBe('true');
     fireEvent.click(sw());
     const undo = await offered('Filter out low scores');
-    act(() => undo());
+    act(() => { void undo(); });
     await waitFor(() => expect(sent).toEqual([{ autoDismiss: { enabled: false } }, { autoDismiss: { enabled: false } }]));
   });
 

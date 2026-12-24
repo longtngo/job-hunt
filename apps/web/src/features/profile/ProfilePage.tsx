@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,14 +9,13 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { api, ApiError } from '@/api/client';
-import { useAutoDismissNow, UNDO_MS, useApi, useJobs, useLostSave, useProfile, useRescoreStale, useStaleOkAll, useUploadResume } from '@/api/hooks';
+import { useAutoDismissNow, useApi, useJobs, useLostSave, usePatchProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume, type ProfilePatch } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { focusAfterUndo, focusLost } from '@/lib/return-focus';
+import { focusLost } from '@/lib/return-focus';
 import { useUnsaved, wrongField } from './leave';
-import { usePatchProfile, type ProfilePatch } from './usePatchProfile';
-import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves } from './SettingRow';
+import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves, undoOf } from './SettingRow';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -272,15 +271,14 @@ function Scoring({ p }: { p: ProfileData }) {
   // are not in the rejected list, so there is nothing to build an Undo from. An Undo's result is a new message: this one is closing.
   const filtered = (ids: Set<number>, moved: number, quiet: boolean) => {
     const es = (qc.getQueryData<JobsData>(['jobs'])?.rejected ?? []).filter((e) => ids.has(e.jobId));
-    toast(`Moved ${plural(moved, 'job')} to ${quiet ? 'Finished as Abandoned' : 'Filtered'}`, { id: 'auto-dismiss', duration: UNDO_MS, ...(moved > 0 && es.length === moved && { action: { label: 'Undo', onClick: () => {
-      const done = back.mutateAsync(es);
-      focusAfterUndo('#auto-dismiss h2', done);
-      done.then((n) => {
-        if (!n) return void toast.error("Couldn't undo that move.");
-        toast(`Moved ${plural(n, 'job')} back to your Inbox`);
-        if (n < es.length) toast.error(`Couldn't bring back ${plural(es.length - n, 'job')}.`);
-      }, () => toast.error("Couldn't undo that move."));
-    } } }) });
+    // Some could not go back: that is said, and the rest went.
+    const undo = undoOf('', "Couldn't undo that move.", async () => {
+      const n = await back.mutateAsync(es);
+      if (!n) throw new Error('Nothing went back.');
+      if (n < es.length) toast.error(`Couldn't bring back ${plural(es.length - n, 'job')}.`);
+      return `Moved ${plural(n, 'job')} back to your Inbox`;
+    }, '#auto-dismiss h2');
+    toast(`Moved ${plural(moved, 'job')} to ${quiet ? 'Finished as Abandoned' : 'Filtered'}`, { id: 'auto-dismiss', ...(moved > 0 && es.length === moved && { undo }) });
   };
   const dismiss = (e: React.MouseEvent<HTMLButtonElement>) => {
     const button = e.currentTarget, ids = new Set(under.map((j) => j.id)), quiet = saved.quiet;

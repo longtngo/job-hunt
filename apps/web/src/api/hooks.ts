@@ -211,9 +211,20 @@ export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundP
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs'], undefined, undefined, queuesOnly);
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
-/** Only what the person changed: the server merges it, so a page showing old values puts nothing back. Chips go as added and removed. */
-export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null } };
-export const usePatchProfile = () => useApi((b: ProfilePatch) => api('PATCH', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
+/** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
+export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number;
+  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number };
+
+/** The answer replaces the cached profile. It resolves to the stored values this write replaced, for the fields it sent: what an Undo
+ * sends back, whatever this page was showing. */
+export function usePatchProfile() {
+  const qc = useQueryClient();
+  return useApi(async (b: ProfilePatch) => {
+    const { replaced, ...profile } = await api<ProfileData & { replaced: ProfilePatch }>('PATCH', 'profile', b);
+    qc.setQueryData(['profile'], profile);
+    return replaced;
+  }, ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
+}
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so two score writes (a save, a note, a move back) never land out of order (I9).

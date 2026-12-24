@@ -8,7 +8,9 @@ import { ApplicationDetails } from './ApplicationDetails';
 import { useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
 import { LeaveDialog, leave } from './leave';
-import { toast } from 'sonner';
+import { spoken } from '../../test/toasts';
+
+vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
 const profile = (o: object = {}) => ({
   preferences: {}, resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, homeCity: null, useLearned: true,
@@ -47,7 +49,7 @@ const field = (label: string) => screen.getByLabelText(label) as HTMLInputElemen
 const type = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 const bar = () => screen.queryByRole('region', { name: 'Unsaved changes' });
-const said = (title: string) => toast.getHistory().some((t) => 'title' in t && t.title === title);
+const said = (title: string) => spoken.getHistory().some((t) => 'title' in t && t.title === title);
 const MINUTES = 'Keep a stopped form open for, in minutes';
 const WARNING = 'Applications will be sent without you seeing them first. A wrong answer cannot be taken back.';
 
@@ -72,7 +74,7 @@ describe('Apply for me settings', () => {
     expect(screen.getByText(/still stops on the first application to an employer/)).toBeTruthy();
     await waitFor(() => expect(said('Saved: Stop so you can check')).toBe(true));
     expect(patches).toEqual([{ applyStop: 'never' }]);
-    const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Saved: Stop so you can check') as unknown as { action: { onClick: () => void } };
+    const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Saved: Stop so you can check') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'unsure' }]));
     await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
@@ -360,7 +362,7 @@ describe('SavedAnswers', () => {
     renderWithClient(<SavedAnswers />);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
     await waitFor(() => expect(said('Deleted: Question 1?')).toBe(true));
-    const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
+    const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(said('Brought back: Question 1?')).toBe(true));
     expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/answers/1/restore', body: null });
@@ -436,18 +438,18 @@ describe('SavedAnswers', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByText('Question 3?').closest('li')));
   });
 
-  it('a refused Undo of a delete says so once, with Try again, which brings it back', async () => {
+  it('a refused Undo of a delete says so once, with Undo, which brings it back', async () => {
     serveAnswers([a(1)]);
     let tries = 0;
     server.use(http.post('*/api/apply/answers/1/restore', () => (++tries === 1 ? HttpResponse.json({ message: 'boom' }, { status: 500 }) : HttpResponse.json(a(1)))));
     renderWithClient(<SavedAnswers />);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
-    const toastNamed = (title: string) => toast.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } };
+    const toastNamed = (title: string) => spoken.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } };
     await waitFor(() => expect(toastNamed('Deleted: Question 1?')).toBeTruthy());
     toastNamed('Deleted: Question 1?').action.onClick();
-    await waitFor(() => expect(toastNamed("Couldn't bring back: Question 1?")).toBeTruthy()); // the question's own mark ends it
-    expect(toastNamed("Couldn't bring back: Question 1?").action.label).toBe('Try again');
-    toastNamed("Couldn't bring back: Question 1?").action.onClick();
+    await waitFor(() => expect(toastNamed("Couldn't bring back: Question 1? boom")).toBeTruthy()); // the question's own mark ends it
+    expect(toastNamed("Couldn't bring back: Question 1? boom").action.label).toBe('Undo');
+    toastNamed("Couldn't bring back: Question 1? boom").action.onClick();
     await waitFor(() => expect(said('Brought back: Question 1?')).toBe(true));
   });
 
@@ -461,7 +463,7 @@ describe('SavedAnswers', () => {
     renderWithClient(<section id="saved-answers"><h2 tabIndex={-1}>Saved answers</h2><SavedAnswers /></section>);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
     await waitFor(() => expect(screen.queryByText('Question 1?')).toBeNull());
-    const t = [...toast.getHistory()].reverse().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
+    const t = [...spoken.getHistory()].reverse().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByText('Question 1?').closest('li')));
   });
