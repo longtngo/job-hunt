@@ -474,7 +474,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
             <div className="mt-1 flex flex-wrap items-center gap-x-3">
               <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>
-              {!readFailed && <KnowClient id={d.id} draft="why" label="I know the company" link hidden={!canName(d)} className="max-[839px]:min-h-11" />}
+              {!readFailed && <KnowClient id={d.id} draft="why" label="I know the company" link hidden={!canName(d)} />}
             </div>
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}
@@ -515,7 +515,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
                   <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
                   <p className="min-w-0 wrap-anywhere">
                     {copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}${rejected.rule.id !== null ? `. ${copy.rejected.ruleBacked(rejected.rule.support, rejected.rule.movedBack, rejected.rule.min)}` : ''}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}
-                    {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
+                    {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
                   </p>
                 </div>
               )}
@@ -531,7 +531,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
               )}
               <Tabs value={shown} onValueChange={pick} className="mt-4 gap-4">
                 <TabsList variant="line" aria-label="About this job" className="w-full justify-start gap-5 flex-wrap border-b p-0 group-data-horizontal/tabs:h-auto max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs">
-                  {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} title={t.title} className="h-11 flex-none px-0 text-sm group-data-horizontal/tabs:after:bottom-0 after:bg-primary">{t.label}</TabsTrigger>)}
+                  {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} title={t.title} className="h-11 flex-none px-0 text-sm compact:min-w-11 group-data-horizontal/tabs:after:bottom-0 after:bg-primary">{t.label}</TabsTrigger>)}
                 </TabsList>
                 {tabs.map((t) => <TabsContent key={t.k} value={t.k} forceMount hidden={t.k !== shown} tabIndex={-1}>{(seen.has(t.k) || t.k === shown) && t.body}</TabsContent>)}
               </Tabs>

@@ -1037,6 +1037,29 @@ describe('the note toggle', () => {
     expect(onClose).not.toHaveBeenCalled(); // the box owns the Escape; the panel stayed open
   });
 
+  // Browser Back takes the job away with the line still open, and no blur reaches React.
+  it('the job going away with a note being typed saves it', async () => {
+    await open(partly());
+    typeNote('Pay', 'senior scope');
+    cleanup();
+    await waitFor(() => expect(puts).toEqual([{ note: { pay: 'senior scope' } }]));
+  });
+
+  it('a note already sent, cancelled or unchanged is not sent again when the job goes away', async () => {
+    const h = hold();
+    replies = [{ gate: h.gate }];
+    await open(noted());
+    typeNote('Pay', 'senior scope').blur();
+    typeNote('Level', 'x');
+    fireEvent.keyDown(noteBox('Level'), { key: 'Escape' });
+    openNote('Skills'); // opened, nothing typed
+    cleanup();
+    await settle(50);
+    h.open();
+    await settle(30);
+    expect(puts).toEqual([{ note: { pay: 'senior scope' } }]);
+  });
+
   it('leaving the row saves the note and closes the line', async () => {
     await open(partly());
     const box = typeNote('Pay', 'senior scope');

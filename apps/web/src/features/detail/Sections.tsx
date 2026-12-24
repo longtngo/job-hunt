@@ -59,7 +59,7 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
   // is the same case: it carries `''`, and `m.isError` is what reopens it empty. `m.isError` also keeps a successful whitespace
   // clear right: a whitespace-only note is stored as NULL, so after it `stored` is "" and the last send was
   // "   ", and showing `stored` is right there, not the whitespace. Set on every send, unchanged included.
-  const tried = useRef('');
+  const tried = useRef<string | null>(null);
   // Only a changed text is sent, so opening the line and closing it again writes nothing and cannot clear a stored note. A failure
   // keeps the line open with its text: "Enter again" retries it, and the error shows under it (design §9).
   const send = (t: string): Promise<boolean> => {
@@ -69,6 +69,11 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
     // mutateAsync: the row can be gone before it settles (panel closed, Why collapsed), and then a toast must say it failed.
     return m.mutateAsync({ note: { [k]: t } }).then(() => true, () => { lost.failed(); return false; });
   };
+  // Browser Back (and a sheet closed from outside) takes the row away with the line open and no blur: send it then, as `Notes` does.
+  // Not what was already sent.
+  const leave = useRef(() => undefined as void);
+  leave.current = () => { if (open && text !== tried.current) void send(text); };
+  useEffect(() => () => leave.current(), []);
   // `back`: Enter closes the line under the keyboard, so focus goes to the toggle that opened it (as KnowClient gives it back to its
   // opener); pressing the toggle leaves focus on it, and a blur left focus wherever the user went.
   const shut = (t: string, back = false) => { void send(t).then((ok) => { if (!ok) return; setOpen(false); if (back) toggle.current?.focus(); }); };
@@ -90,9 +95,9 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
   return {
     // The icon's fill is the only signal that a note exists; the name says which of the two the row is in.
     toggle: (
-      <Button ref={toggle} size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground max-[839px]:size-[44px]" aria-expanded={open}
+      <Button ref={toggle} size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground compact:size-[44px]" aria-expanded={open}
         aria-label={has ? `Edit your note on ${label}` : `Add a note on ${label}`} title={has ? `Edit your note on ${label}` : `Add a note on ${label}`}
-        onClick={() => { if (open) shut(text); else { setText(m.isError ? tried.current : stored); setOpen(true); } }}>
+        onClick={() => { if (open) shut(text); else { if (!m.isError) tried.current = null; setText(m.isError ? tried.current ?? '' : stored); setOpen(true); } }}>
         <MessageSquare className="size-3.5" fill={has ? 'currentColor' : 'none'} stroke={has ? 'none' : 'currentColor'} />
       </Button>
     ),
@@ -201,7 +206,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
   const name = rowName(label, mine, ai, before, empty);
   // ↺ skips a double click's second click (detail 2): it lands on what the first put there, the next row's ↺.
   // The panel's ↺ goes away as it drops the rating, so focus moves to the row's bar first (the card refocuses its own).
-  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground max-[839px]:size-[44px]" title={resetTitle} aria-label={`Reset ${label}`} onClick={(e) => { if (e.detail >= 2) return; if (cols === 5) e.currentTarget.closest('li')?.querySelector('input')?.focus(); on(); }}><RotateCcw className="size-3.5" /></Button>;
+  const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground compact:size-[44px]" title={resetTitle} aria-label={`Reset ${label}`} onClick={(e) => { if (e.detail >= 2) return; if (cols === 5) e.currentTarget.closest('li')?.querySelector('input')?.focus(); on(); }}><RotateCcw className="size-3.5" /></Button>;
   // The AI's rate: struck once the criterion is rated, else the value it gave, else what stands in for a number on this row.
   const aiCol = ai == null
     ? <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? '–'}</span>
@@ -396,7 +401,7 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
             <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 border-foreground/40 @max-[500px]:flex-1" disabled={busy} onClick={once(send)}>{clears ? 'Save and move to Inbox' : 'Save scores'}</Button>
           </span>
         ) : (
-          <Button ref={pencil} variant="outline" className="h-9 max-[839px]:h-11" disabled={busy} onClick={once(() => setDraft({}))}><Pencil />Edit scores</Button>
+          <Button ref={pencil} variant="outline" className="h-9 compact:h-11" disabled={busy} onClick={once(() => setDraft({}))}><Pencil />Edit scores</Button>
         )}
       </div>
       {held && (
@@ -448,7 +453,7 @@ export function Why({ d, onLearned, filtered }: { d: JobDetail; onLearned: () =>
   const lead = s ? s.rationale
     : d.unscored ? 'No score yet. Use Score again in the ⋯ menu to get one.'
     : d.noProfile ? 'Add your resume and preferences on the Profile page; every researched job then gets scored.'
-    : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
+    : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
     <div ref={box} tabIndex={-1} data-testid="why" className="outline-none" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}>
       {lead && <p className="max-w-[66ch] text-base wrap-anywhere">{lead}</p>}
@@ -515,7 +520,7 @@ export function KnowClient({ id, draft = 'company', label, link = false, hidden 
     if (!open && refocus.current) opener.current?.focus();
     refocus.current = false;
   }, [open]);
-  if (!open) return hidden ? null : <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto max-w-full shrink p-0 text-left text-sm whitespace-normal underline' : 'h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
+  if (!open) return hidden ? null : <Button ref={opener} size="sm" variant={link ? 'link' : 'outline'} className={cn(link ? 'h-auto max-w-full shrink p-0 text-left text-sm whitespace-normal underline compact:min-h-11' : 'h-auto min-h-9 max-w-full shrink whitespace-normal compact:min-h-11', className)} onClick={() => setOpen(true)}>{label}</Button>;
   const close = () => { saving.drop(); refocus.current = true; setOpen(false); set('name', ''); run.reset(); };
   const ready = !!name.trim() && !saving.busy;
   return (
@@ -647,7 +652,7 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
                 Researched {shortDate(r.researchedAt)} for {r.forJob ? `another job (${otherJob(r.forJob, d)})` : 'this job'} ·{' '}
                 {stale ? <span className="text-mid">{older}</span> : `kept until ${shortDate(r.keptUntil)}`}
               </span>{' '}
-              <Button variant="link" className="h-auto p-0 align-baseline underline aria-disabled:no-underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:-inset-x-1 max-[839px]:after:-inset-y-3" disabled={d.progress?.step === 3 || c?.refreshing || run.isPending} onClick={() => research('refresh')}>{c?.refreshing ? 'Refreshing…' : 'Refresh'}</Button>
+              <Button variant="link" className="h-auto p-0 align-baseline underline aria-disabled:no-underline compact:relative compact:after:absolute compact:after:-inset-x-1 compact:after:-inset-y-3" disabled={d.progress?.step === 3 || c?.refreshing || run.isPending} onClick={() => research('refresh')}>{c?.refreshing ? 'Refreshing…' : 'Refresh'}</Button>
             </div>
           )}
           {c?.refreshing && stale && r && (

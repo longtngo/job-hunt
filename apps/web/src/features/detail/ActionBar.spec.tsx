@@ -411,7 +411,7 @@ describe('focus moves only for a control that went away while it had it', () => 
     const s = await serve(detail(1, { status: 'done', outcome: 'Abandoned', appMoved: true, score: 2 }), { lists });
     fireEvent.click(named('Move to Inbox'));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
-    s.set({ status: 'ingested', outcome: null, appMoved: false });
+    s.set({ status: 'ingested', outcome: null, appMoved: undefined });
     lists.rejected.length = 0;
     await act(() => s.qc.invalidateQueries());
     await screen.findByRole('button', { name: 'Snooze for 1 day' });

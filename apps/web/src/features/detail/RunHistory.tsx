@@ -12,7 +12,7 @@ export function FailureTail({ id, run }: { id: number; run: PipelineKind }) {
   const lines = failed.error.split('\n').slice(1);
   return (
     <details className="mt-2 text-xs">
-      <summary className="cursor-pointer text-muted-foreground">Details</summary>
+      <summary className="cursor-pointer text-muted-foreground compact:py-3">Details</summary>
       <pre aria-label="Raw error" className="mt-1 max-h-48 overflow-auto rounded-md bg-muted p-2 text-[11.5px] whitespace-pre-wrap">{lines.slice(-TAIL_LINES).join('\n')}</pre>
     </details>
   );

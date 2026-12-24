@@ -313,3 +313,17 @@ for (const width of [360, 1280]) {
     expect(puts).toEqual([{ skills: 9 }, { skills: 9 }]);
   });
 }
+
+test('browser Back with a score note being typed saves it, once', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const puts = await serve(page);
+  await page.goto('/');
+  await page.getByRole('article').filter({ hasText: 'Trase' }).click();
+  await jobBox(page).getByRole('button', { name: 'Add a note on Pay' }).click();
+  await page.keyboard.type('KEEP');
+  await page.goBack();
+  await expect(jobBox(page)).toHaveCount(0);
+  await expect.poll(() => puts).toEqual([{ note: { pay: 'KEEP' } }]);
+  await page.waitForTimeout(500);
+  expect(puts).toHaveLength(1);
+});

@@ -72,9 +72,10 @@ export function JobCard({ job: j, onOpen, onChat, today, draggable, describedBy,
         <span className="whitespace-nowrap">{pay}</span>
         <span className="max-w-full truncate" title={place}>{place}</span>
       </div>
-      {/* Room at the end for the chat icon, which shows with a chat, under the pointer and with focus in the card. */}
+      {/* Room at the end for the chat icon, which shows with a chat, under the pointer and with focus in the card. A narrow card takes
+          a second line for it rather than cut a date. */}
       <div className="mt-auto flex min-h-6 min-w-0 items-end pr-9">
-        <span className={cn('truncate', last.tone ?? 'text-muted-foreground')} title={j.error && !j.progress ? `${last.text}. ${j.error.message}` : last.text}>{last.text}</span>
+        <span className={cn('line-clamp-2 min-w-0 break-words', last.tone ?? 'text-muted-foreground')} title={j.error && !j.progress ? `${last.text}. ${j.error.message}` : last.text}>{last.text}</span>
       </div>
       {onChat && (
         <span className={cn('absolute right-1 bottom-1', !j.hasChat && '[@media(hover:hover)]:[article:not(:hover):not(:focus-within)_&:not(:has([data-chat-mark]))]:opacity-0')}>

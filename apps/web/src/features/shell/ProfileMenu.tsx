@@ -32,7 +32,7 @@ export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name
       <DropdownMenuTrigger asChild>
         <Button
           // A named trigger takes the default (pine) variant: ghost's open-state background would turn the initial grey while the menu shows.
-          variant={letter ? 'default' : 'ghost'} size="icon" aria-label={letter ? `Profile menu, ${name}` : 'Profile menu'} aria-current={current ? 'page' : undefined}
+          variant={letter ? 'default' : 'ghost'} size="icon" aria-label={letter ? `Profile menu, ${name}` : 'Profile menu'} title={letter ? `Profile menu, ${name}` : 'Profile menu'} aria-current={current ? 'page' : undefined}
           className={cn('flex-none rounded-full border font-semibold', compact ? 'size-[44px]' : 'size-9', !letter && 'bg-secondary', current ? 'ring-2' : 'data-[state=open]:ring-2', 'ring-ring ring-offset-2 ring-offset-card')}
         >
           {letter ?? <UserRound />}

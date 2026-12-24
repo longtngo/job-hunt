@@ -4,6 +4,8 @@
 @import '@fontsource-variable/geist';
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* The phone layout, on its side too (the same limit as lib/use-compact): where a finger needs 44 px. */
+@custom-variant compact { @media (width < 840px), (height < 480px) { @slot; } }
 
 @theme inline {
   --font-heading: var(--font-sans);

@@ -67,7 +67,7 @@ export function MessageBar() {
   // Gone from the screen under the pointer, no leave is heard.
   useLayoutEffect(() => () => holdMessage(false), []);
   if (!m) return null;
-  const button = (label: ReactNode, onClick: () => void, name?: string, undo?: boolean) => <button type="button" className={BUTTON} data-undo={undo || undefined} aria-label={name} onClick={onClick}>{label}</button>;
+  const button = (label: ReactNode, onClick: () => void, name?: string, undo?: boolean) => <button type="button" className={BUTTON} data-undo={undo || undefined} aria-label={name} title={name} onClick={onClick}>{label}</button>;
   return (
     <div
       ref={box} data-message-bar={m.error ? 'error' : ''}

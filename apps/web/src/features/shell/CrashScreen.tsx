@@ -23,7 +23,7 @@ export function CrashScreen({ error }: { error: Error }) {
   const primary = useRef<HTMLButtonElement>(null);
   useEffect(() => { const t = setTimeout(() => primary.current?.focus()); return () => clearTimeout(t); }, []);
   return (
-    <div className="flex min-h-svh">
+    <main className="flex min-h-svh">
       <Box
         title={again ? 'Still not working' : 'Something went wrong'}
         alert
@@ -46,7 +46,7 @@ export function CrashScreen({ error }: { error: Error }) {
           <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-2.5 text-left font-mono text-xs wrap-anywhere">{report(error)}</pre>
         </details>
       </Box>
-    </div>
+    </main>
   );
 }
 

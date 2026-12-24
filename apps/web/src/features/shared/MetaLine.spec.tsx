@@ -111,14 +111,14 @@ describe('StaleBadge: dismissing an old score', () => {
   // to 44 px on a phone (measured in Chrome at 360 and 390). The `!` is what beats it, as the apply-again Undo already does.
   it('the x keeps the badge its own height on a phone', () => {
     renderWithClient(<StaleBadge id={1} />);
-    expect(screen.getByRole('button', { name: copy.staleOk.aria }).className).toContain('max-sm:min-h-0!');
+    expect(screen.getByRole('button', { name: copy.staleOk.aria }).className).toContain('compact:min-h-0!');
   });
 
-  // Each badge's x taps a 40 px ::after centred on it on a phone (both share the classes in MetaLine.tsx), absolutely positioned so
+  // Each badge's x taps a 44 px ::after centred on it on a phone (both share the classes in MetaLine.tsx), absolutely positioned so
   // it is out of flow and cannot grow the badge. content-[''] is needed: Tailwind does not emit a content for after: on its own.
-  it("each badge's x has a 40 px hit area on a phone", () => {
+  it("each badge's x has a 44 px hit area on a phone", () => {
     renderWithClient(<><StaleBadge id={1} /><WokeBadge id={1} /></>);
-    const hit = ['relative', "max-sm:after:content-['']", 'max-sm:after:absolute', 'max-sm:after:left-1/2', 'max-sm:after:top-1/2', 'max-sm:after:size-10', 'max-sm:after:-translate-x-1/2', 'max-sm:after:-translate-y-1/2'];
+    const hit = ['relative', "compact:after:content-['']", 'compact:after:absolute', 'compact:after:left-1/2', 'compact:after:top-1/2', 'compact:after:size-11', 'compact:after:-translate-x-1/2', 'compact:after:-translate-y-1/2'];
     for (const label of [copy.staleOk.aria, copy.wokeDismiss.aria]) { // 'relative' anchors the ::after on the x, not the card
       const cls = screen.getByRole('button', { name: label }).className;
       for (const c of hit) expect(cls, `${label} is missing ${c}`).toContain(c);

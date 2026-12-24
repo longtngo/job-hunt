@@ -127,7 +127,7 @@ export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<Compa
         {s && (
           <p className="mt-1 text-xs text-muted-foreground">
             Based on: {based} ·{' '}
-            <Button type="button" size="sm" variant="link" aria-expanded={details} className="h-auto p-0 text-xs underline" onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'Details'}</Button>
+            <Button type="button" size="sm" variant="link" aria-expanded={details} className="h-auto p-0 text-xs underline compact:relative compact:after:absolute compact:after:-inset-x-1 compact:after:-inset-y-3.5" onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'Details'}</Button>
           </p>
         )}
         {s && details && rows(OVERVIEW.topics)}
@@ -136,7 +136,7 @@ export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<Compa
       <section aria-label={OVERVIEW.title}>
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="flex-1 text-sm font-semibold">{OVERVIEW.title}</h3>
-          <Button type="button" variant="link" className="h-9 p-0 underline max-[839px]:h-11" onClick={() => setOpen(allOpen ? new Set() : new Set(topics.map((i) => i.key)))}>{allOpen ? 'Close all' : 'Open all'}</Button>
+          <Button type="button" variant="link" className="h-9 p-0 underline compact:h-11" onClick={() => setOpen(allOpen ? new Set() : new Set(topics.map((i) => i.key)))}>{allOpen ? 'Close all' : 'Open all'}</Button>
         </div>
         {topics.map((i) => {
           const n = conflicts(i.topics);

@@ -92,9 +92,7 @@ export const copy = {
     failedRest: "The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply; the agent checks the employer's own page too.",
     failedRestOff: 'The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply.', // Apply for me off: no agent
     checkAgain: 'Check again',
-    /** Confident duplicates (design 2026-12-16): the tile, the notes, and Settings. */
-    sameTile: (c: number) => `${c}% same`,
-    unsureTile: (c: number) => `${c}% unsure`,
+    /** Confident duplicates (design 2026-12-16): the notes and Settings. */
     movedByAi: (c: number) => `Moved to Finished by the AI, ${c}% sure`,
     movedHistory: 'Moved to Finished by the AI as a copy',
     sameAs: (exact: boolean) => (exact ? 'Same title and same job as' : 'Same job as'),
@@ -103,7 +101,6 @@ export const copy = {
     thinksDifferent: 'The AI thinks this is a different job than',
     belowYours: (min: number) => `Below your ${min}%, so it waits for you.`,
     compare: 'Compare posts',
-    hideCompare: 'Hide comparison',
     failedThisCopy: "Couldn't check this copy.",
     failedThisCopyRest: 'The AI review did not finish, so it waits here. Look it over before you apply.',
     settingsNote: 'Less sure, or a review that fails, waits in To decide.',

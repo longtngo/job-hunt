@@ -43,7 +43,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
       <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact}
         className={cn('w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none', compact ? 'text-base' : 'text-sm')}
         onChange={(e) => onFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); clear(); } }} />
-      {(compact || filter) && <Button variant="ghost" size="icon" aria-label="Clear search" className={compact ? 'size-10' : 'size-8'} onClick={clear}><X /></Button>}
+      {(compact || filter) && <Button variant="ghost" size="icon" aria-label="Clear search" title="Clear search" className={compact ? 'size-10' : 'size-8'} onClick={clear}><X /></Button>}
     </div>
   );
   const profile = <ProfileMenu key="profile" name={name ?? null} current={profileOpen} onProfile={onProfile} onIntegrations={onIntegrations} />;
@@ -54,8 +54,8 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
       {compact ? (boxOpen ? [<div key="box" className="flex min-w-0 flex-1 pr-3">{box}</div>] : [
         logo,
         <h1 key="title" tabIndex={-1} className="ml-1 min-w-0 flex-1 truncate text-xl font-semibold outline-none">{title}</h1>,
-        <Button key="find" ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" className="size-[44px]" onClick={() => onFinding?.(true)}><Search /></Button>,
-        <Button key="add" variant="ghost" size="icon" aria-label="Add jobs" className="size-[44px]" onClick={onAdd}><Plus /></Button>,
+        <Button key="find" ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" title="Find a job" className="size-[44px]" onClick={() => onFinding?.(true)}><Search /></Button>,
+        <Button key="add" variant="ghost" size="icon" aria-label="Add jobs" title="Add jobs" className="size-[44px]" onClick={onAdd}><Plus /></Button>,
         profile,
       ]) : [
         logo,
