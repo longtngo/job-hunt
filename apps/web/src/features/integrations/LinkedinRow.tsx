@@ -8,7 +8,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { useLinkedinLogout, useLinkedinTask, useLinkedinText, useLostSave, usePutProfile, useUploadLinkedin } from '@/api/hooks';
 import { ago } from '@/lib/format';
 import { inputRefused } from '@/api/client';
-import { useUnsaved } from '@/features/profile/leave';
+import { useUnsaved, wrongField } from '@/features/profile/leave';
+import { focusLost } from '@/lib/return-focus';
 import { Act, BOX, CONTROL, Section, WARN } from '@/features/profile/SettingRow';
 import { RemoveDialog } from './RemoveDialog';
 
@@ -20,7 +21,7 @@ export const ROW = 'mt-2 flex flex-wrap items-center gap-2';
 
 export const Err = ({ e, id }: { e: unknown; id?: string }) => (e ? <p id={id} role="alert" className="mt-2 text-sm text-destructive">{e instanceof Error ? e.message : String(e)}</p> : null);
 
-function Login({ li, filled, onLogin, onRemove }: { li: LinkedinIntegration; filled: boolean; onLogin: () => void; onRemove: () => void }) {
+function Login({ li, filled, saving, onLogin, onRemove }: { li: LinkedinIntegration; filled: boolean; /** An upload or a save of the profile is out: Remove waits. */ saving: boolean; onLogin: () => void; onRemove: () => void }) {
   const check = useLinkedinTask('check');
   const logout = useLinkedinLogout();
   const track = useLostSave();
@@ -45,20 +46,21 @@ function Login({ li, filled, onLogin, onRemove }: { li: LinkedinIntegration; fil
         {state !== 'none' && <Act busy={check.isPending || checking} onClick={() => run(check, 'linkedin-check', "Couldn't check the LinkedIn login.")}>{checking ? 'Checking…' : 'Check now'}</Act>}
         {state === 'ok' && <Act onClick={onLogin}>Log in again</Act>}
         {state !== 'none' && <Act variant="ghost" busy={logout.isPending} onClick={() => run(logout, 'linkedin-logout', "Couldn't log out of LinkedIn.")}>Log out</Act>}
-        <Act variant="ghost" onClick={onRemove}>Remove</Act>
+        <Act variant="ghost" busy={saving} onClick={onRemove}>Remove</Act>
       </div>
       <Err e={check.error ?? logout.error} />
     </>
   );
 }
 
-function Profile({ li }: { li: LinkedinIntegration }) {
+type Writes = { up: ReturnType<typeof useUploadLinkedin>; put: ReturnType<typeof usePutProfile> };
+
+function Profile({ li, filled, up, put }: { li: LinkedinIntegration; /** A Log in on the page is the filled button. */ filled: boolean } & Writes) {
   const read = useLinkedinTask('profile');
-  const up = useUploadLinkedin();
-  const put = usePutProfile();
   const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const picked = useRef(false); // an item of the menu was picked: focus goes to what it opened, not back to the menu
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<'pdf' | 'paste' | null>(null);
@@ -83,17 +85,24 @@ function Profile({ li }: { li: LinkedinIntegration }) {
   const tooLong = draft.length > LINKEDIN_MAX;
   const longId = useId();
   const saveErrId = useId();
-  const toMenu = () => setTimeout(() => menu.current?.focus());
-  const close = () => { clear(); setDraft(''); setMode(null); toMenu(); };
+  /** Into the open panel: its box, or its Choose file. */
+  const into = () => panel.current?.querySelector<HTMLElement>('textarea, button')?.focus();
+  /** Changes what the panel shows, and takes focus along only if it was in the panel that closes, or lost. */
+  const moveTo = (next: 'pdf' | 'paste' | null) => {
+    const mine = focusLost(null) || !!panel.current?.contains(document.activeElement);
+    setMode(next);
+    if (mine) setTimeout(() => (next ? into() : menu.current?.focus()));
+  };
+  const close = () => { clear(); setDraft(''); moveTo(null); };
   const save = () => {
     clear();
     const sent = track('linkedin-text', "Couldn't save your LinkedIn text. Nothing was changed.");
     return put.mutateAsync({ linkedinText: draft }).then(
-      () => { setDraft(''); setMode(null); toMenu(); return true; },
+      () => { setDraft(''); moveTo(null); return true; },
       () => { setMode('paste'); sent.failed(); return false; },
     );
   };
-  useUnsaved(!!draft.trim(), { name: 'LinkedIn profile', busy: put.isPending, save: () => (tooLong ? (setMode('paste'), Promise.resolve(false)) : save()), discard: close });
+  useUnsaved(!!draft.trim(), { name: 'LinkedIn profile', busy: put.isPending, save: () => { if (!tooLong) return save(); setMode('paste'); return wrongField(() => panel.current?.querySelector('textarea')); }, discard: close });
   const choose = (m: 'pdf' | 'paste') => { picked.current = true; setMode(m); };
   return (
     <>
@@ -108,16 +117,16 @@ function Profile({ li }: { li: LinkedinIntegration }) {
         {p && <Act aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide text' : 'View text'}</Act>}
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button ref={menu} variant="outline" className={CONTROL}>{up.isPending ? 'Uploading…' : p ? 'Replace' : 'Add it another way'}<ChevronDownIcon aria-hidden /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="start" onCloseAutoFocus={(e) => { if (picked.current) e.preventDefault(); picked.current = false; }}>
+          <DropdownMenuContent align="start" onCloseAutoFocus={(e) => { if (picked.current) { e.preventDefault(); into(); } picked.current = false; }}>
             <DropdownMenuItem className="max-[839px]:min-h-11" disabled={busy} onSelect={() => choose('pdf')}>Upload a PDF</DropdownMenuItem>
             <DropdownMenuItem className="max-[839px]:min-h-11" disabled={busy} onSelect={() => choose('paste')}>Paste text</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="LinkedIn PDF" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) { clear(); up.mutateAsync(f).then(() => { setMode(draft ? 'paste' : null); toMenu(); }, track('linkedin-upload', "Couldn't add your LinkedIn PDF. Nothing was changed.").failed); } e.target.value = ''; }} />
+        <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="LinkedIn PDF" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) { clear(); up.mutateAsync(f).then(() => moveTo(draft ? 'paste' : null), track('linkedin-upload', "Couldn't add your LinkedIn PDF. Nothing was changed.").failed); } e.target.value = ''; }} />
       </div>
       <Err e={err} id={saveShown ? saveErrId : undefined} />
       {mode === 'pdf' && (
-        <div className="mt-3 rounded-lg border p-4 text-sm">
+        <div ref={panel} className="mt-3 rounded-lg border p-4 text-sm">
           <b>Upload a PDF of your profile</b>
           <ol className="my-2 list-decimal pl-5">
             <li>On LinkedIn, open your own profile.</li>
@@ -125,17 +134,17 @@ function Profile({ li }: { li: LinkedinIntegration }) {
             <li>Choose that file here.</li>
           </ol>
           <div className={ROW}>
-            <Act variant="default" autoFocus busy={busy} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : 'Choose file'}</Act>
+            <Act variant={filled ? 'outline' : 'default'} busy={busy} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : 'Choose file'}</Act>
             {/* Back to the text you were typing, when there is some. */}
-            <Act onClick={() => { clear(); setMode(draft ? 'paste' : null); if (!draft) toMenu(); }}>Cancel</Act>
+            <Act onClick={() => { clear(); moveTo(draft ? 'paste' : null); }}>Cancel</Act>
           </div>
         </div>
       )}
       {mode === 'paste' && (
-        <div className="mt-3 grid gap-2 rounded-lg border p-4">
-          <Textarea autoFocus aria-label="LinkedIn profile text" className={BOX} readOnly={put.isPending} aria-invalid={tooLong || (saveShown && inputRefused(put.error)) || undefined} aria-describedby={tooLong ? longId : saveShown ? saveErrId : undefined} rows={8} value={draft} placeholder="Paste your LinkedIn profile here: About, Experience, Skills." onChange={(e) => setDraft(e.target.value)} />
+        <div ref={panel} className="mt-3 grid gap-2 rounded-lg border p-4">
+          <Textarea aria-label="LinkedIn profile text" className={BOX} readOnly={put.isPending} aria-invalid={tooLong || (saveShown && inputRefused(put.error)) || undefined} aria-describedby={tooLong ? longId : saveShown ? saveErrId : undefined} rows={8} value={draft} placeholder="Paste your LinkedIn profile here: About, Experience, Skills." onChange={(e) => setDraft(e.target.value)} />
           <div className="flex flex-wrap gap-2">
-            <Act variant="default" busy={busy || !draft.trim() || tooLong} onClick={() => void save()}>{put.isPending ? 'Saving…' : 'Save text'}</Act>
+            <Act variant={filled ? 'outline' : 'default'} busy={busy || !draft.trim() || tooLong} onClick={() => void save()}>{put.isPending ? 'Saving…' : 'Save text'}</Act>
             <Act busy={busy} onClick={close}>Cancel</Act>
             {tooLong && <span id={longId} className="self-center text-sm text-destructive">Too long: at most 50,000 characters.</span>}
           </div>
@@ -150,12 +159,14 @@ function Profile({ li }: { li: LinkedinIntegration }) {
   );
 }
 
-export function LinkedinRow({ li, filled, onLogin }: { li: LinkedinIntegration; filled: boolean; onLogin: () => void }) {
+export function LinkedinRow({ li, filled, pageFilled, onLogin }: { li: LinkedinIntegration; filled: boolean; pageFilled: boolean; onLogin: () => void }) {
   const [removing, setRemoving] = useState(false);
+  const up = useUploadLinkedin();
+  const put = usePutProfile();
   return (
     <Section title="LinkedIn">
-      <Login li={li} filled={filled} onLogin={onLogin} onRemove={() => setRemoving(true)} />
-      <Profile li={li} />
+      <Login li={li} filled={filled} saving={up.isPending || put.isPending} onLogin={onLogin} onRemove={() => setRemoving(true)} />
+      <Profile li={li} filled={pageFilled} up={up} put={put} />
       {removing && <RemoveDialog chars={li.profile?.chars ?? 0} onClose={() => setRemoving(false)} />}
     </Section>
   );

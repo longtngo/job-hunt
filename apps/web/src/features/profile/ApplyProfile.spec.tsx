@@ -55,7 +55,7 @@ describe('Apply for me settings', () => {
   it('shows the saved choices with what the chosen one does; the Never warning shows only under Never', async () => {
     await open();
     expect(field('Stop so you can check').value).toBe('unsure');
-    expect([...(field('Stop so you can check') as unknown as HTMLSelectElement).options].map((o) => o.text)).toEqual(['When unsure, or you answered something', 'Always', 'Never']);
+    expect([...(field('Stop so you can check') as unknown as HTMLSelectElement).options].map((o) => o.text)).toEqual(['When unsure, or you answered something (default)', 'Always', 'Never']);
     expect(screen.getByText(/are submitted without stopping/)).toBeTruthy();
     expect(screen.queryByText(/first application to an employer/)).toBeNull();
     expect(screen.queryByText(WARNING)).toBeNull();
@@ -148,6 +148,26 @@ describe('Application details', () => {
     }
   });
 
+  it.each([
+    ['apply.earliestStart: Too big: expected string to have <=300 characters', 'Earliest start', 'Earliest start: at most 300 characters.'],
+    ['apply.gender: Invalid option: expected one of "Male"|"Female"', 'Gender', 'Gender: that value was not accepted.'],
+  ])('a refused detail is told in plain words (%s)', async (message, label, words) => {
+    await open({}, () => HttpResponse.json({ message }, { status: 400 }));
+    type('City', 'Oslo');
+    save();
+    expect((await screen.findByRole('alert')).textContent).toBe(words);
+    expect(screen.getByLabelText(label).getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('after a Save focus stays with the part typed in, not at the top of the page', async () => {
+    await open();
+    type(MINUTES, '20');
+    const button = screen.getByRole('button', { name: 'Save' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Apply for me' })));
+  });
+
   const kept = { apply: { fullName: 'Alex Rivera', email: 'a@x.test', authorizedUs: 'Yes', gender: 'Male', basicsConfirmed: true } };
 
   it('shows the kept details, each named by its label; a select with no value reads Not set', async () => {
@@ -171,17 +191,6 @@ describe('Application details', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Sav/ }));
     await waitFor(() => expect(bar()).toBeNull());
     expect(patches).toEqual([{ apply: { gender: null, email: null, city: 'Austin, TX', veteran: 'I am a protected veteran' } }]);
-  });
-
-  it('a Save that leaves name, email, phone and city all set confirms the basics; with one blank it does not', async () => {
-    const patches = await open({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1' } });
-    type('Website or GitHub', 'x.test');
-    save();
-    await waitFor(() => expect(bar()).toBeNull());
-    type('City', 'Austin');
-    save();
-    await waitFor(() => expect(patches).toHaveLength(2));
-    expect(patches).toEqual([{ apply: { website: 'x.test' } }, { apply: { city: 'Austin', basicsConfirmed: true } }]);
   });
 
   it('a newer profile (the basics card saved) updates the fields you did not touch and keeps the ones you are editing', async () => {
@@ -345,15 +354,17 @@ describe('SavedAnswers', () => {
     ]);
   });
 
-  it('Delete is taken back with Undo, which adds the answer again; focus returns to its Edit', async () => {
+  it('Delete is taken back with Undo, which brings the same row back; focus goes to it', async () => {
     const hits = serveAnswers([a(1)]);
+    server.use(http.post('*/api/apply/answers/:id/restore', ({ request }) => { hits.push({ method: 'POST', path: new URL(request.url).pathname, body: null }); return HttpResponse.json(a(1)); }));
     renderWithClient(<SavedAnswers />);
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
     await waitFor(() => expect(said('Deleted: Question 1?')).toBe(true));
     const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(said('Brought back: Question 1?')).toBe(true));
-    expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/answers', body: { question: 'Question 1?', answer: 'Answer 1' } });
+    expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/answers/1/restore', body: null });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('listitem')));
   });
 
   it('text typed in an answer asks before leaving; Cancel drops it and focus returns to what opened the form', async () => {
@@ -375,6 +386,69 @@ describe('SavedAnswers', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Question 1?' }));
     act(() => leave(gone));
     expect(gone).toHaveBeenCalledTimes(2);
+  });
+
+  it('each form keeps its own text: a save that lands closes only its own, and a form left comes back with what was typed', async () => {
+    serveAnswers([a(1), a(2)]);
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.patch('*/api/apply/answers/1', async () => { await gate; return HttpResponse.json(a(1)); }));
+    const qc = testQueryClient();
+    const view = () => render(<QueryClientProvider client={qc}><SavedAnswers /></QueryClientProvider>);
+    const { unmount } = view();
+    const box = (id: string) => document.getElementById(id) as HTMLTextAreaElement;
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Question 1?' }));
+    fireEvent.change(box('answer-1-a'), { target: { value: 'one' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save answer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Question 2?' }));
+    fireEvent.change(box('answer-2-a'), { target: { value: 'two, typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+    fireEvent.change(box('answer-new-q'), { target: { value: 'typed new' } });
+    release();
+    await waitFor(() => expect(box('answer-1-a')).toBeNull());
+    expect([box('answer-2-a').value, box('answer-new-q').value]).toEqual(['two, typed', 'typed new']);
+    unmount();
+    view();
+    await screen.findByRole('button', { name: 'Edit Question 1?' });
+    expect([box('answer-2-a').value, box('answer-new-q').value]).toEqual(['two, typed', 'typed new']);
+  });
+
+  it('Save in the leave question with a field empty stays, says which, and puts focus in it', async () => {
+    const hits = serveAnswers([]);
+    renderWithClient(<><SavedAnswers /><LeaveDialog /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add an answer' }));
+    fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Pronouns' } });
+    const gone = vi.fn();
+    act(() => leave(gone));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Answer')));
+    expect(screen.getByRole('textbox', { name: 'Answer', description: 'Write the answer.' }).getAttribute('aria-invalid')).toBe('true');
+    expect([gone.mock.calls.length, hits.length]).toEqual([0, 0]);
+  });
+
+  it('after a delete focus goes to the next row', async () => {
+    let rows = [a(1), a(2), a(3)];
+    server.use(http.get('*/api/apply/answers', () => HttpResponse.json(rows)), http.delete('*/api/apply/answers/2', () => { rows = [a(1), a(3)]; return new HttpResponse(null, { status: 204 }); }));
+    renderWithClient(<SavedAnswers />);
+    const del = await screen.findByRole('button', { name: 'Delete Question 2?' });
+    del.focus();
+    fireEvent.click(del);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText('Question 3?').closest('li')));
+  });
+
+  it('a refused Undo of a delete says so once, with Try again, which brings it back', async () => {
+    serveAnswers([a(1)]);
+    let tries = 0;
+    server.use(http.post('*/api/apply/answers/1/restore', () => (++tries === 1 ? HttpResponse.json({ message: 'boom' }, { status: 500 }) : HttpResponse.json(a(1)))));
+    renderWithClient(<SavedAnswers />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
+    const toastNamed = (title: string) => toast.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } };
+    await waitFor(() => expect(toastNamed('Deleted: Question 1?')).toBeTruthy());
+    toastNamed('Deleted: Question 1?').action.onClick();
+    await waitFor(() => expect(toastNamed("Couldn't bring back: Question 1?.")).toBeTruthy());
+    expect(toastNamed("Couldn't bring back: Question 1?.").action.label).toBe('Try again');
+    toastNamed("Couldn't bring back: Question 1?.").action.onClick();
+    await waitFor(() => expect(said('Brought back: Question 1?')).toBe(true));
   });
 
   it('a refused edit keeps the form open with the error inline', async () => {

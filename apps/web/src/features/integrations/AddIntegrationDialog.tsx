@@ -60,7 +60,7 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
         onEscapeKeyDown={(e) => { if (step === 2) e.preventDefault(); }}
         onInteractOutside={(e) => { if (step === 2) e.preventDefault(); }}
         // What opened it may be gone (the empty page's Add account): then the page's title.
-        onCloseAutoFocus={() => { setTimeout(toTitle); }}
+        onCloseAutoFocus={() => { setTimeout(() => toTitle()); }}
       >
         {step === 1 ? (
           <>

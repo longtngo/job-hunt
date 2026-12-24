@@ -5,7 +5,7 @@ import { useChoice } from './ProfilePage';
 import { BOX, CONTROL, Section, SELECT, SettingRow, Toggle } from './SettingRow';
 import { usePatchProfile } from './usePatchProfile';
 
-const STOP: [ApplyStop, string][] = [['unsure', 'When unsure, or you answered something'], ['always', 'Always'], ['never', 'Never']];
+const STOP: [ApplyStop, string][] = [['unsure', 'When unsure, or you answered something (default)'], ['always', 'Always'], ['never', 'Never']];
 
 /** "Apply for me": the two choices act at once with Undo; the minutes wait for the page's Save (`ApplicationDetails` holds them). */
 export function ApplySettings({ p, keep, keepError, busy, onKeep, onKeyDown }: { p: ProfileData; keep: string; keepError?: string; busy: boolean; onKeep: (e: React.ChangeEvent<HTMLInputElement>) => void; onKeyDown: (e: React.KeyboardEvent) => void }) {

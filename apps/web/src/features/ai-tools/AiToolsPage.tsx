@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { inputRefused } from '@/api/client';
+import { focusLost } from '@/lib/return-focus';
 import { useAiTools, useApplyEnabled, useLostSave, useProfile } from '@/api/hooks';
 import { useDraft, useSave } from '@/lib/drafts';
 import { cn } from '@/lib/utils';
@@ -24,13 +25,14 @@ function ToolCalls({ saved }: { saved: number }) {
   const put = usePatchProfile();
   const track = useLostSave();
   const { value: f, set, clear, dirty } = useDraft(KEY, { calls: String(saved) });
-  const flow = useSave(KEY, () => { clear(); toTitle(); });
+  const box = useRef<HTMLInputElement>(null);
+  const flow = useSave(KEY, () => { clear(); toTitle(box.current); });
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
     const s = track('tool-calls-save', "Couldn't save the look-up limit. Nothing was changed.");
-    flow.save(() => put.mutateAsync({ toolCalls: Number(f.calls) }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
+    flow.save(() => put.mutateAsync({ toolCalls: Number(f.calls) }), () => { flushSync(clear); toTitle(box.current); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
-  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
+  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(box.current); };
   useUnsaved(dirty, { name: 'Chat and AI tools', busy: flow.busy, save, discard });
   const bad = inputRefused(put.error) && dirty ? put.error.message.replace(/^toolCalls: /, '') : undefined;
   return (
@@ -38,7 +40,7 @@ function ToolCalls({ saved }: { saved: number }) {
       <div onKeyDown={enterSaves(dirty, save)}>
         <Section title="Limits">
           <SettingRow id="tool-calls" label="Most look-ups for one answer" hint="More can find better material, but answers take longer and cost more." error={bad} width="w-28">
-            <Input id="tool-calls" type="number" min={TOOL_CALLS_MIN} max={TOOL_CALLS_MAX} readOnly={flow.busy} className={cn('w-full bg-card text-right', CONTROL, BOX)} aria-invalid={bad ? true : undefined} aria-describedby={bad ? 'tool-calls-h tool-calls-m' : 'tool-calls-h'}
+            <Input ref={box} id="tool-calls" type="number" min={TOOL_CALLS_MIN} max={TOOL_CALLS_MAX} readOnly={flow.busy} className={cn('w-full bg-card text-right', CONTROL, BOX)} aria-invalid={bad ? true : undefined} aria-describedby={bad ? 'tool-calls-h tool-calls-m' : 'tool-calls-h'}
               value={f.calls} onChange={(e) => { if (flow.busy) return; put.reset(); set('calls', e.target.value); }} />
           </SettingRow>
         </Section>
@@ -56,13 +58,14 @@ export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened
   const [adding, setAdding] = useState(false);
   const [addedId, setAddedId] = useState<number | null>(null); // the tool just added is marked until the page is left
   const addButton = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLDivElement>(null);
   const keep = useKeepFocus();
   const ready = !!data;
   useEffect(() => { if (openAdd && ready) { setAdding(true); onOpened?.(); } }, [openAdd, ready, onOpened]);
   const close = () => {
-    const inside = keep.box.current?.contains(document.activeElement);
+    const mine = focusLost(null) || !!form.current?.contains(document.activeElement); // not from a person busy elsewhere
     flushSync(() => setAdding(false));
-    if (inside) addButton.current?.focus();
+    if (mine) addButton.current?.focus();
   };
   if (!data) return isError ? <p className="py-3 text-sm">Couldn't load your AI tools.</p> : <Skeleton className="my-3 h-40 w-full" />;
   return (
@@ -74,7 +77,7 @@ export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened
           <p className="text-sm">No tools yet. Add your reports, and the chat can use your own work in its answers.{applyOn && ' Essay drafts can use it too.'}</p>
         )}
         {adding
-          ? <AddServer data={data} onAdded={(s) => setAddedId(s.id)} onClose={close} />
+          ? <div ref={form}><AddServer data={data} onAdded={(s) => setAddedId(s.id)} onClose={close} /></div>
           : <Button ref={addButton} variant={data.servers.length ? 'outline' : 'default'} className={cn('mt-3', CONTROL)} onClick={() => setAdding(true)}><PlusIcon aria-hidden />Add a tool</Button>}
       </Section>
       <FeatureGrid servers={data.servers} customAllowed={data.customAllowed} />

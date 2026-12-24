@@ -1340,7 +1340,7 @@ describe('AiToolsPage', () => {
     await waitFor(() => expect(qc.getQueryState(['chat', 1])?.isInvalidated).toBe(true));
   });
 
-  it('an added server is marked new, and the chat uses it', async () => {
+  it('an added server is marked new and is off for the chat until switched on', async () => {
     const added = custom({ id: 5, name: 'GitHub', features: [] });
     let servers = [reports()];
     server.use(
@@ -1353,8 +1353,10 @@ describe('AiToolsPage', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'GitHub' } });
     fireEvent.change(screen.getByLabelText('Command that starts it'), { target: { value: 'npx -y gh-mcp' } });
     fireEvent.click(screen.getByRole('button', { name: /Test and add/ }));
-    expect(await screen.findByText('The chat uses it from now on.')).toBeTruthy();
+    expect(await screen.findByText('New. Off for the chat until you switch it on.')).toBeTruthy();
     expect(screen.getByText('New')).toBeTruthy();
+    fireEvent.click(screen.getByRole('switch', { name: 'GitHub in the chat' }));
+    expect(await screen.findByText('The chat uses it from now on.')).toBeTruthy();
   });
 
   it('a server that is off disables its boxes and says so', async () => {
@@ -1425,6 +1427,121 @@ describe('a tool being added, and the switches', () => {
     const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Saved: Use Reports') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(bodies).toEqual([{ enabled: false }, { enabled: true }]));
+  });
+});
+
+describe('what a tool row and its forms keep and say', () => {
+  const titles = () => toast.getHistory().map((t) => ('title' in t ? String(t.title) : ''));
+  const action = (title: string) => (toast.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } }).action;
+  const leaveAndSave = () => {
+    const gone = vi.fn();
+    act(() => leave(gone));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    return gone;
+  };
+  const stayedOn = async (field: () => HTMLElement, gone: ReturnType<typeof vi.fn>) => {
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(field()));
+    expect(gone).not.toHaveBeenCalled();
+  };
+
+  it('a custom tool that lands closes its form without taking focus from the box typed in meanwhile', async () => {
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+    serve([]); server.use(http.post('*/api/ai-tools/servers', async () => { await gate; return HttpResponse.json(custom()); }));
+    renderWithClient(<AiToolsPage />);
+    await addTool('custom');
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes' } });
+    fireEvent.change(screen.getByLabelText('Command that starts it'), { target: { value: 'node x.js' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
+    const limit = await screen.findByLabelText('Most look-ups for one answer');
+    limit.focus();
+    release();
+    await waitFor(() => expect(screen.queryByLabelText('Command that starts it')).toBeNull());
+    expect(document.activeElement).toBe(limit);
+  });
+
+  it("a feature switch's Undo changes that feature only, in the list as it is by then", async () => {
+    let server1 = reports({ features: [] });
+    const sent: unknown[] = [];
+    server.use(
+      http.get('*/api/ai-tools', () => list([server1])),
+      http.patch('*/api/ai-tools/servers/1', async ({ request }) => { const b = await request.json() as { features: McpServerView['features'] }; sent.push(b); server1 = { ...server1, ...b }; return HttpResponse.json(server1); }),
+    );
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Side chat may use Reports' }));
+    await waitFor(() => expect(titles()).toContain('Saved: Side chat may use Reports'));
+    const undo = action('Saved: Side chat may use Reports');
+    await waitFor(() => expect(sw('Essay drafts may use Reports').getAttribute('aria-disabled')).not.toBe('true'));
+    fireEvent.click(sw('Essay drafts may use Reports'));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await waitFor(() => expect(on(sw('Essay drafts may use Reports'))).toBe(true));
+    undo.onClick();
+    await waitFor(() => expect(sent[2]).toEqual({ features: ['essay'] }));
+  });
+
+  it('a refused Undo of a tool switch is told once, with Try again', async () => {
+    const error = vi.spyOn(toast, 'error');
+    let tries = 0;
+    serve([reports()]);
+    server.use(http.patch('*/api/ai-tools/servers/1', () => (++tries === 2 ? HttpResponse.json({ message: 'nope' }, { status: 500 }) : HttpResponse.json(reports()))));
+    renderWithClient(<AiToolsPage />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Use Reports' }));
+    await waitFor(() => expect(titles()).toContain('Saved: Use Reports'));
+    error.mockClear();
+    action('Saved: Use Reports').onClick();
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(error.mock.calls.map((c) => c[0])).toEqual(["Couldn't change back: Use Reports."]);
+    action("Couldn't change back: Use Reports.").onClick();
+    await waitFor(() => expect(tries).toBe(3));
+    error.mockRestore();
+  });
+
+  it('Edit fills from the row as it is now; extra spaces are not unsaved text; "Runs" keeps quotes', async () => {
+    let row = custom({ argv: ['node', 'old.js'] });
+    server.use(http.get('*/api/ai-tools', () => list([row])));
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><AiToolsPage /></QueryClientProvider>);
+    await screen.findByText('node old.js');
+    row = custom({ argv: ['node', 'my notes dir'] }); // changed in another tab
+    await act(() => qc.invalidateQueries({ queryKey: ['ai-tools'] }));
+    expect(await screen.findByText("node 'my notes dir'")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const box = screen.getByLabelText('Command that starts it') as HTMLInputElement;
+    expect(box.value).toBe("node 'my notes dir'");
+    const gone = vi.fn();
+    fireEvent.change(box, { target: { value: "node    'my notes dir'  " } });
+    act(() => leave(gone));
+    expect(gone).toHaveBeenCalledOnce();
+  });
+
+  it('Save in the leave question: a custom tool without a command, or without a name, stays on the field that is wrong', async () => {
+    serve([]);
+    renderWithClient(<><AiToolsPage /><LeaveDialog /></>);
+    await addTool('custom');
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Notes' } });
+    await stayedOn(() => screen.getByLabelText('Command that starts it'), leaveAndSave());
+    expect(screen.getByText('Enter a command.')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Command that starts it'), { target: { value: 'node x.js' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back' })); // the text is kept; Save finds it
+    await stayedOn(() => screen.getByLabelText('Name'), leaveAndSave());
+    expect(screen.getByRole('textbox', { name: 'Name', description: 'Give the tool a name.' })).toBeTruthy();
+  });
+
+  it('Save in the leave question: a report folder whose folders were never listed, or a command that cannot run, stays on its field', async () => {
+    serve([reports(), custom()]);
+    renderWithClient(<><AiToolsPage /><LeaveDialog /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Change folders' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add report folder' }));
+    fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/more' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change folders' })); // closed again: Save opens it
+    await stayedOn(() => screen.getByLabelText('Report folder'), leaveAndSave());
+    expect(screen.getByRole('textbox', { name: 'Report folder', description: 'Press Find folders first.' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Command that starts it'), { target: { value: 'a | b' } });
+    await stayedOn(() => screen.getByLabelText('Command that starts it'), leaveAndSave());
   });
 });
 

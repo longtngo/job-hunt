@@ -241,6 +241,55 @@ describe('IntegrationsPage', () => {
     expect(sent).toEqual([JSON.stringify({ linkedinText: 'Half typed' })]);
   });
 
+  it('Paste text and Upload a PDF put focus in what they open', async () => {
+    serve();
+    renderWithClient(<IntegrationsPage />);
+    await other('Paste text');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('LinkedIn profile text')));
+    await other('Upload a PDF');
+    await waitFor(() => expect(document.activeElement).toBe(btn('Choose file')));
+  });
+
+  it('a save that lands closes the box without taking focus from a person working elsewhere', async () => {
+    serve();
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+    server.use(http.put('*/api/profile', async () => { await gate; return HttpResponse.json({}); }));
+    renderWithClient(<IntegrationsPage />);
+    await other('Paste text');
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'x' } });
+    fireEvent.click(btn('Save text'));
+    await waitFor(() => expect(btn('Remove').getAttribute('aria-disabled')).toBe('true')); // waits while the save is out
+    fireEvent.click(btn('Remove'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    btn('Add account').focus();
+    release();
+    await waitFor(() => expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).toBe(btn('Add account'));
+    expect(btn('Remove').getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('a draft is shown again after a PDF was uploaded instead', async () => {
+    serve();
+    const real = globalThis.fetch;
+    const upload = vi.spyOn(globalThis, 'fetch').mockImplementation(async (u, init) => (String(u).endsWith('/api/profile/linkedin') ? new Response('{}', { status: 200 }) : real(u, init)));
+    renderWithClient(<IntegrationsPage />);
+    await other('Paste text');
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'Half typed' } });
+    await other('Upload a PDF');
+    fireEvent.change(screen.getByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } });
+    await waitFor(() => expect((screen.getByLabelText('LinkedIn profile text') as HTMLTextAreaElement).value).toBe('Half typed'));
+    upload.mockRestore();
+  });
+
+  it('Choose file is outline while a Log in is the filled button', async () => {
+    serve({ ...login('expired') });
+    renderWithClient(<IntegrationsPage />);
+    await screen.findByText('Login ran out.');
+    await other('Upload a PDF');
+    expect(btn('Choose file').getAttribute('data-variant')).toBe('outline');
+  });
+
   it('a paste over 50,000 characters cannot be saved and says why', async () => {
     serve();
     renderWithClient(<IntegrationsPage />);

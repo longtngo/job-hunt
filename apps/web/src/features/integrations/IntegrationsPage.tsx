@@ -29,7 +29,7 @@ export function IntegrationsPage() {
               {add(true)}
             </Section>
           )}
-          {linkedin.added && <LinkedinRow li={linkedin} filled={liFirst} onLogin={() => setWizard({ start: 2, site: 'linkedin' })} />}
+          {linkedin.added && <LinkedinRow li={linkedin} filled={liFirst} pageFilled={liFirst || (!!greenhouse && greenhouse.login.state !== 'ok')} onLogin={() => setWizard({ start: 2, site: 'linkedin' })} />}
           {greenhouse && <GreenhouseRow gh={greenhouse} filled={!liFirst} onLogin={() => setWizard({ start: 2, site: 'greenhouse' })} />}
           {!none && !(linkedin.added && greenhouse) && <div className="py-3">{add(false)}</div>}
           {wizard && <AddIntegrationDialog start={wizard.start} site={wizard.site} linkedinAdded={linkedin.added} greenhouseAdded={!!greenhouse} onClose={() => setWizard(null)} />}

@@ -14,7 +14,7 @@ import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusAfterUndo, focusLost } from '@/lib/return-focus';
-import { useUnsaved } from './leave';
+import { useUnsaved, wrongField } from './leave';
 import { usePatchProfile, type ProfilePatch } from './usePatchProfile';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves } from './SettingRow';
 
@@ -239,7 +239,7 @@ function Scoring({ p }: { p: ProfileData }) {
   const total = BREAKDOWN_KEYS.reduce((s, k) => s + f[k], 0);
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
-    if (badLine || badMin) { document.getElementById(badLine ? 'ad-below' : 'dup-min')?.focus(); return done(false); }
+    if (badLine || badMin) return void wrongField(() => document.getElementById(badLine ? 'ad-below' : 'dup-min')).then(done);
     const mine = Object.keys(drafts.get(key) ?? {});
     const weights = BREAKDOWN_KEYS.filter((k) => mine.includes(k));
     const body = {

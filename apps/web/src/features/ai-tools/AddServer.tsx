@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError, inputRefused } from '@/api/client';
 import { useAddMcpServer, useAiProbe, type AiProbe, type AiToolsData } from '@/api/hooks';
-import { useUnsaved } from '@/features/profile/leave';
+import { useUnsaved, wrongField } from '@/features/profile/leave';
 import { Act, BOX, CONTROL } from '@/features/profile/SettingRow';
 import { cn } from '@/lib/utils';
 import { defaultTicked, FolderPicker, REDACTION } from './FolderPicker';
@@ -60,13 +60,13 @@ function FormFooter({ error, errorId, hint, busy, disabled, onAdd, onBack, onClo
 }
 
 /** The command box, with the argv the app will run (or why it will not). The parser is the shared one the API runs. `addErrorId`: set while a failed add's error is on screen: the box points at it too. */
-export function CommandField({ value, onChange, addErrorId, addRefused }: { value: string; onChange: (v: string) => void; addErrorId?: string; addRefused?: boolean }) {
-  const p = value.trim() ? parseCommand(value) : null;
+export function CommandField({ value, onChange, addErrorId, addRefused, tried, inputRef }: { value: string; onChange: (v: string) => void; addErrorId?: string; addRefused?: boolean; /** Save was asked for: an empty box says why too. */ tried?: boolean; inputRef?: React.Ref<HTMLInputElement> }) {
+  const p = value.trim() || tried ? parseCommand(value) : null;
   const id = useId();
   return (
     <div className="grid gap-1.5">
       <Label htmlFor={id}>Command that starts it</Label>
-      <Input id={id} className={cn('font-mono', CONTROL, BOX)} value={value} placeholder="npx -y my-notes-mcp --read-only" aria-invalid={p?.ok === false || addRefused || undefined} aria-describedby={describedBy(p?.ok === false && `${id}-why`, addErrorId)} onChange={(e) => onChange(e.target.value)} />
+      <Input ref={inputRef} id={id} className={cn('font-mono', CONTROL, BOX)} value={value} placeholder="npx -y my-notes-mcp --read-only" aria-invalid={p?.ok === false || addRefused || undefined} aria-describedby={describedBy(p?.ok === false && `${id}-why`, addErrorId)} onChange={(e) => onChange(e.target.value)} />
       <p className="text-muted-foreground">It runs on this computer as you, with no shell.</p>
       {p?.ok && <ul data-testid="parsed" aria-label="The app runs" className="flex flex-wrap items-center gap-1">{p.argv.map((a, i) => <li key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs wrap-anywhere">{a}</li>)}</ul>}
       {p?.ok === false && <p id={`${id}-why`} className="text-destructive">{p.reason}</p>}
@@ -84,6 +84,7 @@ function StepTitle({ children }: { children: React.ReactNode }) {
 type Form = { add: ReturnType<typeof useAddMcpServer>; onBack: () => void; onClose: () => void; onAdded: (s: McpServerView) => void };
 
 function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdded }: Form & { root: string; setRoot: (v: string) => void; initial: string; save: React.RefObject<(() => Promise<boolean>) | null> }) {
+  const [tried, setTried] = useState(false); // Save was asked for before the folders were listed
   const [checked, setChecked] = useState(root || initial); // the root the folder list was read for: a blur commits it
   const probe = useAiProbe(checked);
   const rootId = useId();
@@ -94,14 +95,20 @@ function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdd
   const ticked = picked ?? (folders ?? []).filter((f) => defaultTicked(f.name)).map((f) => f.name);
   const ready = !!folders && root === checked;
   const body = () => ({ kind: 'reports' as const, name: 'Reports', root: checked, include: ticked });
-  save.current = () => (ready ? add.mutateAsync(body()).then((s) => { onAdded(s); return true; }, () => false) : Promise.resolve(false));
+  save.current = () => {
+    if (ready) return add.mutateAsync(body()).then((s) => { onAdded(s); return true; }, () => false);
+    setTried(true);
+    return wrongField(() => document.getElementById(rootId));
+  };
+  const unread = tried && !ready && !failed; // a failed listing says why itself
   const read = () => { if (root !== checked) { setChecked(root); setPicked(null); } else if (failed && !probe.isFetching) void probe.refetch(); };
   return (
     <div className="grid gap-3">
       <StepTitle>Add your reports</StepTitle>
       <div className="grid gap-1.5">
         <Label htmlFor={rootId}>Folder with your reports</Label>
-        <Input id={rootId} className={cn('font-mono', CONTROL, BOX)} readOnly={add.isPending} value={root} aria-invalid={(failed && probeFolderBad(probe)) || inputRefused(add.error) || undefined} aria-describedby={describedBy(failed && `${rootId}-why`, addId)} onChange={(e) => { setRoot(e.target.value); if (add.isError) add.reset(); }} onBlur={read} onKeyDown={(e) => { if (e.key === 'Enter') read(); }} />
+        <Input id={rootId} className={cn('font-mono', CONTROL, BOX)} readOnly={add.isPending} value={root} aria-invalid={(failed && probeFolderBad(probe)) || inputRefused(add.error) || undefined} aria-describedby={describedBy(failed && `${rootId}-why`, addId, unread && `${rootId}-first`)} onChange={(e) => { setRoot(e.target.value); if (add.isError) add.reset(); }} onBlur={read} onKeyDown={(e) => { if (e.key === 'Enter') read(); }} />
+        {unread && <p id={`${rootId}-first`} role="alert" className="text-destructive">Find its folders first.</p>}
         <div><Act onClick={read}>Find folders</Act></div>
       </div>
       <fieldset className="grid gap-1.5">
@@ -115,18 +122,18 @@ function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdd
   );
 }
 
-function CustomForm({ name, setName, command, setCommand, add, onBack, onClose, onAdded }: Form & { name: string; setName: (v: string) => void; command: string; setCommand: (v: string) => void }) {
-  const nameId = useId();
+function CustomForm({ name, setName, command, setCommand, add, onBack, onClose, onAdded, tried, nameId, commandBox }: Form & { name: string; setName: (v: string) => void; command: string; setCommand: (v: string) => void; tried: boolean; nameId: string; commandBox: React.Ref<HTMLInputElement> }) {
   const addId = add.error ? `${nameId}-add` : undefined; // a failed add's error is on screen
   // The field a 400 names: `name: ...` is the Name box; the did-not-start response (it has a tail) and `command: ...` are the command box; any other error marks neither.
   const e = add.error;
   const nameBad = inputRefused(e) && e.message.startsWith('name: ');
+  const unnamed = tried && !name.trim();
   const commandBad = inputRefused(e) && (e.tail !== undefined || e.message.startsWith('command: '));
   return (
     <div className="grid gap-3">
       <StepTitle>Add an MCP server</StepTitle>
-      <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} className={cn(CONTROL, BOX)} readOnly={add.isPending} value={name} placeholder="Notes" aria-invalid={nameBad || undefined} aria-describedby={nameBad ? addId : undefined} onChange={(ev) => { setName(ev.target.value); if (nameBad) add.reset(); }} /></div>
-      <CommandField value={command} onChange={(v) => { setCommand(v); if (add.isError && !nameBad) add.reset(); }} addErrorId={nameBad ? undefined : addId} addRefused={commandBad} />
+      <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} className={cn(CONTROL, BOX)} readOnly={add.isPending} value={name} placeholder="Notes" aria-invalid={nameBad || unnamed || undefined} aria-describedby={describedBy(nameBad && addId, unnamed && `${nameId}-first`)} onChange={(ev) => { setName(ev.target.value); if (nameBad) add.reset(); }} />{unnamed && <p id={`${nameId}-first`} role="alert" className="text-destructive">Give the tool a name.</p>}</div>
+      <CommandField value={command} onChange={(v) => { setCommand(v); if (add.isError && !nameBad) add.reset(); }} addErrorId={nameBad ? undefined : addId} addRefused={commandBad} tried={tried} inputRef={commandBox} />
       <FormFooter error={add.error} errorId={addId} hint="Check the command, then try again." busy={add.isPending} disabled={!name.trim() || !parseCommand(command).ok} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
@@ -142,10 +149,21 @@ export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClo
   const reportsSave = useRef<(() => Promise<boolean>) | null>(null);
   const hasReports = data.servers.some((s) => s.kind === 'reports');
   const added = (s: McpServerView) => { onAdded(s); onClose(); };
+  const nameId = useId();
+  const commandBox = useRef<HTMLInputElement>(null);
+  const [tried, setTried] = useState(false); // Save was asked for with the custom form incomplete
   const save = () => {
-    if (step === 'reports') return reportsSave.current!();
-    if (step !== 'custom' || !name.trim() || !parseCommand(command).ok) return Promise.resolve(false);
-    return add.mutateAsync({ kind: 'custom', name, command }).then((s) => { added(s); return true; }, () => false);
+    // Back keeps what was typed: from the choice, Save goes to the form that holds it.
+    const at = step !== 'choose' ? step : name.trim() || command.trim() ? 'custom' : 'reports';
+    if (at === 'reports') {
+      if (step === 'reports') return reportsSave.current!();
+      setStep('reports');
+      return wrongField(() => null);
+    }
+    if (name.trim() && parseCommand(command).ok) return add.mutateAsync({ kind: 'custom', name, command }).then((s) => { added(s); return true; }, () => false);
+    setStep('custom');
+    setTried(true);
+    return wrongField(() => (name.trim() ? commandBox.current : document.getElementById(nameId)));
   };
   useUnsaved(root !== data.reportsRoot || !!name.trim() || !!command.trim(), { name: 'New tool', busy: add.isPending, save, discard: onClose });
   const back = () => { add.reset(); setStep('choose'); };
@@ -159,7 +177,7 @@ export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClo
   return (
     <div className="mt-3 grid gap-3 rounded-lg border p-4 text-sm">
       {step === 'reports' ? <ReportsForm {...form} root={root} setRoot={setRoot} initial={data.reportsRoot} save={reportsSave} onAdded={(s) => added(s)} />
-        : step === 'custom' ? <CustomForm {...form} name={name} setName={setName} command={command} setCommand={setCommand} />
+        : step === 'custom' ? <CustomForm {...form} name={name} setName={setName} command={command} setCommand={setCommand} tried={tried} nameId={nameId} commandBox={commandBox} />
         : (
           <>
             <StepTitle>Add a tool: which kind?</StepTitle>

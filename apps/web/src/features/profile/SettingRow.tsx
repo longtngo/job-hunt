@@ -33,29 +33,30 @@ export function SettingRow({ id, label, hint, error, width = 'w-70 max-[839px]:w
   );
 }
 
-/** A switch that keeps focus: presses are ignored while `disabled`, never blocked by the element. */
 /** A switch off is outlined, so its knob reads without colour. */
 export const TRACK = 'border border-muted-foreground bg-card after:bg-muted-foreground';
 
+/** A switch that keeps focus: presses are ignored while `disabled`, never blocked by the element. */
 export function Toggle({ id, on, label, disabled, title, describedBy, onFlip }: { id?: string; on: boolean; label: string; disabled?: boolean; title?: string; describedBy?: string; onFlip: () => void }) {
   return (
     <button id={id} type="button" role="switch" aria-checked={on} aria-label={label} title={title} aria-disabled={disabled} aria-describedby={describedBy} onClick={() => { if (!disabled) onFlip(); }}
-      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[3px] after:left-[3px] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[23px] aria-checked:after:bg-white aria-disabled:opacity-50 max-[839px]:before:absolute max-[839px]:before:-inset-x-0 max-[839px]:before:-inset-y-2.5 [@media(height<480px)]:before:absolute [@media(height<480px)]:before:-inset-y-2.5')} />
+      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[0.1875rem] after:left-[0.1875rem] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[1.4375rem] aria-checked:after:bg-white aria-disabled:opacity-50 max-[839px]:before:absolute max-[839px]:before:-inset-x-0 max-[839px]:before:-inset-y-2.5 [@media(height<480px)]:before:absolute [@media(height<480px)]:before:-inset-y-2.5')} />
   );
+}
+
+/** An Undo: what it did is a new message (the pressed one is closing, and takes what is written into it along). A refused one says so
+ * once, with Try again, and focus goes to what it was about either way. */
+export function takeBack(undo: () => Promise<unknown>, done: string, failed: string, at: string | (() => HTMLElement | null)): void {
+  const out = undo().then(
+    () => { toast(done); },
+    () => { toast.error(failed, { duration: UNDO_MS, action: { label: 'Try again', onClick: () => takeBack(undo, done, failed, at) } }); },
+  );
+  focusAfterUndo(at, out);
 }
 
 /** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns from the message. */
 export function undoable(label: string, control: string, undo: () => Promise<unknown>) {
-  const id = `set-${control}`;
-  toast(`Saved: ${label}`, { id, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
-    const done = undo().then(
-      // A new message: the pressed one is closing, and takes what is written into it along.
-      () => { toast(`Changed back: ${label}`); },
-      (e: unknown) => { toast.error(`Couldn't change back: ${label}.`); throw e; },
-    );
-    focusAfterUndo(`#${control}`, done);
-    done.catch(() => undefined);
-  } } });
+  toast(`Saved: ${label}`, { id: `set-${control}`, duration: UNDO_MS, action: { label: 'Undo', onClick: () => takeBack(undo, `Changed back: ${label}`, `Couldn't change back: ${label}.`, `#${control}`) } });
 }
 
 /** Enter in a one-line field saves what was typed, as in a form with one field (a browser submits no other without a submit button). */
@@ -65,8 +66,12 @@ export const enterSaves = (dirty: boolean, save: () => unknown) => (e: React.Key
   if (dirty) void save();
 };
 
-/** Where focus goes when the Save bar leaves with it. Call once the bar is gone (`flushSync` what takes it away). */
-export const toTitle = () => {
+/** Where focus goes when the Save bar leaves with it: the heading of the part `near` (the field last typed in) is in, else the page's
+ * title. Call once the bar is gone (`flushSync` what takes it away). */
+export const toTitle = (near?: Element | null) => {
+  if (!focusLost(null)) return;
+  const own = near?.isConnected ? near.closest('section')?.querySelector<HTMLElement>('h2[tabindex]') : null;
+  if (own) show(own);
   // The first that takes it. A page with a heading of its own has no title to mark: its row in the list beside it, or on a phone (the
   // list hidden) its way back to the list.
   for (const sel of ['[data-focus-home]', '[data-page][aria-current="page"]', '[data-settings-back]']) {
@@ -75,8 +80,11 @@ export const toTitle = () => {
   }
 };
 
+/** Focus without jumping: the page moves only as far as it must to show it. */
+export const show = (el: HTMLElement) => { el.focus({ preventScroll: true }); el.scrollIntoView?.({ block: 'nearest' }); };
+
 /** For a page whose controls come and go with what they do (Log out takes Log out away): when the focused one is gone, focus goes to
- * the heading of the part it was in, else the page's title. Never to a button. */
+ * the next row of its list, else the heading of the part it was in, else the page's title. Never to a button. */
 export function useKeepFocus() {
   const box = useRef<HTMLDivElement | null>(null);
   // A ref callback, not an effect: a page draws its box only once its data is in.
@@ -84,11 +92,18 @@ export function useKeepFocus() {
     box.current = root;
     if (!root) return;
     let at: Element[] = []; // the focused control and what holds it, innermost first
-    const seen = (e: Event) => { at = []; for (let n = e.target as Element | null; n && n !== root; n = n.parentElement) at.push(n); };
+    let near: (Element | null)[] = []; // the rows beside its row (`data-row`), next first
+    const seen = (e: Event) => {
+      at = [];
+      for (let n = e.target as Element | null; n && n !== root; n = n.parentElement) at.push(n);
+      const row = (e.target as Element).closest('[data-row]');
+      near = row ? [row.nextElementSibling, row.previousElementSibling] : [];
+    };
     root.addEventListener('focusin', seen);
     const watch = new MutationObserver(() => {
       if (!at.length || at[0].isConnected || !focusLost(null)) return;
-      at.find((n) => n.isConnected && n.matches('[data-mark]'))?.querySelector<HTMLElement>('h2[tabindex]')?.focus();
+      const to = near.find((n) => n?.isConnected) ?? at.find((n) => n.isConnected && n.matches('[data-mark]'))?.querySelector('h2[tabindex]');
+      if (to) show(to as HTMLElement);
       at = [];
       toTitle();
     });
@@ -102,6 +117,9 @@ export function useKeepFocus() {
 export function Act({ busy, onClick, className, ...rest }: Omit<React.ComponentProps<typeof Button>, 'onClick'> & { busy?: boolean; onClick: () => void }) {
   return <Button type="button" variant="outline" {...rest} aria-disabled={busy || undefined} className={cn(CONTROL, 'aria-disabled:opacity-50', className)} onClick={() => { if (!busy) onClick(); }} />;
 }
+
+/** A destructive button's tint is lighter in the dark, so its red text reads (4.5:1); not while it asks for the second press. */
+export const DANGER = 'dark:[&:not(.bg-warning)]:bg-destructive/10';
 
 /** Amber: something failed or needs an answer. */
 export const WARN = 'rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm text-mid';

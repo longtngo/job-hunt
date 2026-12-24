@@ -15,6 +15,13 @@ const set = (next: (() => void) | null) => { ask = next; changed(); };
 const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
 
 export const unsaved = () => forms.size > 0;
+let wrong: (() => HTMLElement | null | undefined) | null = null;
+/** For a form that cannot save: focus goes to the field that is wrong, at once, or once the leave question has closed. Answers false. */
+export const wrongField = (field: () => HTMLElement | null | undefined) => {
+  if (ask) wrong = field;
+  else setTimeout(() => field()?.focus());
+  return Promise.resolve(false);
+};
 /** Goes now, or once the person has said what happens to what they typed. */
 export const leave = (go: () => void) => { if (forms.size) set(go); else go(); };
 
@@ -68,7 +75,11 @@ export function LeaveDialog() {
   return (
     <Dialog open={!!go} onOpenChange={(o) => { if (!o && !pressed) set(null); }}>
       {/* What asked may be gone (a menu's item): then the page's title, not nothing. */}
-      <DialogContent onCloseAutoFocus={() => { setTimeout(toTitle); }}>
+      <DialogContent onCloseAutoFocus={(e) => {
+        const to = wrong?.();
+        wrong = null;
+        if (to) { e.preventDefault(); to.focus(); } else setTimeout(() => toTitle());
+      }}>
         <DialogHeader>
           <DialogTitle>Save your changes?</DialogTitle>
           <DialogDescription>{out ? `Saving ${name} changes...` : `${name} changes are not saved.`}</DialogDescription>

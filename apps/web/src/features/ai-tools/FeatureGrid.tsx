@@ -1,28 +1,36 @@
 import { useQueryClient } from '@tanstack/react-query';
 import type { McpFeature, McpServerView } from '@jh/shared';
 import { MCP_FEATURES } from '@jh/shared';
-import { useApplyEnabled, usePatchMcpServer, type AiToolsData } from '@/api/hooks';
+import { useApplyEnabled, usePatchMcpServer, usePatchMcpServerInline, type AiToolsData } from '@/api/hooks';
 import { Section, SettingRow, Toggle, undoable } from '@/features/profile/SettingRow';
 
-/** Which parts of the app may use which tool: a switch per pair. A press sends the tool's whole `features` list; its Undo changes only
- * that pair, in the list as it is by then. */
-export function FeatureGrid({ servers, customAllowed }: { servers: McpServerView[]; customAllowed: boolean }) {
+const withFeature = (list: McpFeature[], f: McpFeature, on: boolean) => (on ? [...list.filter((x) => x !== f), f] : list.filter((x) => x !== f));
+
+/** Switches one feature of one tool: the press sends the tool's whole `features` list; its Undo changes only that pair, in the list as
+ * it is by then. `control`: the pressed switch's id. */
+export function useFeatureSwitch() {
   const patch = usePatchMcpServer();
+  const back = usePatchMcpServerInline(); // the Undo's own, silent: a refused one is told once, with Try again
   const qc = useQueryClient();
-  const applyOn = useApplyEnabled(); // Essay drafts exist only for Apply for me
-  const features = MCP_FEATURES.filter((f) => f.id !== 'essay' || applyOn);
-  const withFeature = (list: McpFeature[], f: McpFeature, on: boolean) => (on ? [...list.filter((x) => x !== f), f] : list.filter((x) => x !== f));
-  const flip = (s: McpServerView, f: McpFeature, label: string) => {
+  const flip = (s: McpServerView, f: McpFeature, label: string, control: string) => {
     const on = !s.features.includes(f);
-    patch.mutateAsync({ id: s.id, features: withFeature(s.features, f, on) }).then(() => undoable(label, `use-${f}-${s.id}`, () => {
+    patch.mutateAsync({ id: s.id, features: withFeature(s.features, f, on) }).then(() => undoable(label, control, () => {
       const now = qc.getQueryData<AiToolsData>(['ai-tools'])?.servers.find((x) => x.id === s.id) ?? s;
-      return patch.mutateAsync({ id: s.id, features: withFeature(now.features, f, !on) });
+      return back.mutateAsync({ id: s.id, features: withFeature(now.features, f, !on) });
     }), () => undefined); // the hook's own message says it
   };
+  return { flip, pending: patch.isPending || back.isPending };
+}
+
+/** Which parts of the app may use which tool: a switch per pair. */
+export function FeatureGrid({ servers, customAllowed }: { servers: McpServerView[]; customAllowed: boolean }) {
+  const { flip, pending } = useFeatureSwitch();
+  const applyOn = useApplyEnabled(); // Essay drafts exist only for Apply for me
+  const features = MCP_FEATURES.filter((f) => f.id !== 'essay' || applyOn);
   const toggle = (s: McpServerView, f: (typeof MCP_FEATURES)[number]) => {
     const label = `${f.label} may use ${s.name}`;
-    const off = !s.enabled || (s.kind === 'custom' && !customAllowed) || patch.isPending;
-    return <Toggle id={`use-${f.id}-${s.id}`} on={s.features.includes(f.id)} label={label} disabled={off} onFlip={() => flip(s, f.id, label)} />;
+    const off = !s.enabled || (s.kind === 'custom' && !customAllowed) || pending;
+    return <Toggle id={`use-${f.id}-${s.id}`} on={s.features.includes(f.id)} label={label} disabled={off} onFlip={() => flip(s, f.id, label, `use-${f.id}-${s.id}`)} />;
   };
   return (
     <Section title="Which parts of the app may use it" hint="A part only sees the tools switched on for it.">

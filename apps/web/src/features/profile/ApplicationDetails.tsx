@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { ApplyDetails, type ProfileData } from '@jh/shared';
@@ -18,9 +19,13 @@ const DETAILS: Field[] = [['fullName', 'Full name'], ['email', 'Email'], ['phone
   ['employment', 'Employment status'], ['linkedin', 'LinkedIn URL'], ['website', 'Website or GitHub', 'optional'], ['earliestStart', 'Earliest start']];
 const VOLUNTARY: Field[] = [['gender', 'Gender'], ['race', 'Race / ethnicity'], ['veteran', 'Veteran status'], ['disability', 'Disability status']];
 const KEYS = [...DETAILS, ...VOLUNTARY].map(([k]) => k);
-const BASICS: Text[] = ['fullName', 'email', 'phone', 'city'];
 const isSel = (k: Text | Sel): k is Sel => 'options' in ApplyDetails.shape[k].unwrap();
 const KEY = 'settings:apply';
+/** The server's refusal of a field, in plain words. */
+const plain = (label: string, message: string) => {
+  const most = message.match(/<=(\d+) characters/)?.[1];
+  return most ? `${label}: at most ${most} characters.` : `${label}: that value was not accepted.`;
+};
 
 /** Application answers while Apply for me is on: what the agent puts in application forms, then `children` (the saved answers), then
  * how it applies. One Save for every typed field of the page; only what was changed is sent. */
@@ -30,26 +35,25 @@ export function ApplicationDetails({ p, children }: { p: ProfileData; children?:
   const drafts = useDrafts<object>();
   const saved = { ...(Object.fromEntries(KEYS.map((k) => [k, p.apply[k] ?? ''])) as Record<Text | Sel, string>), keep: String(p.applyKeepOpenMin) };
   const { value: f, set, clear, dirty } = useDraft(KEY, saved);
-  const flow = useSave(KEY, () => { clear(); toTitle(); });
+  const last = useRef<Element>(null); // the field last typed in: focus stays in its part once the Save bar goes
+  const flow = useSave(KEY, () => { clear(); toTitle(last.current); });
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
     const mine = Object.keys(drafts.get(KEY) ?? {});
     const apply: Record<string, unknown> = Object.fromEntries(KEYS.filter((k) => mine.includes(k)).map((k) => [k, f[k].trim() || null]));
-    // All four basics set here is the same check the basics card asks for once, so it no longer asks.
-    if (Object.keys(apply).length && !p.apply.basicsConfirmed && BASICS.every((k) => f[k].trim())) apply.basicsConfirmed = true;
     const body: ProfilePatch = { ...(Object.keys(apply).length && { apply: apply as ProfilePatch['apply'] }), ...(mine.includes('keep') && { applyKeepOpenMin: Number(f.keep) }) };
     const s = track('apply-save', "Couldn't save your application answers. Nothing was changed.");
-    flow.save(() => put.mutateAsync(body), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
+    flow.save(() => put.mutateAsync(body), () => { flushSync(clear); toTitle(last.current); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
-  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
+  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(last.current); };
   useUnsaved(dirty, { name: 'Application answers', busy: flow.busy, save, discard });
   const refused = inputRefused(put.error) ? put.error.message : '';
   const named = KEYS.find((k) => refused.startsWith(`apply.${k}: `)); // the field a 400 names; any other error, or a name this form lacks, marks none
   const keepBad = refused.startsWith('applyKeepOpenMin: ') ? refused.replace('applyKeepOpenMin: ', '') : undefined;
-  const edit = (k: keyof typeof saved) => (e: { target: { value: string } }) => { if (flow.busy) return; if (k === named || (k === 'keep' && keepBad)) put.reset(); set(k, e.target.value); };
+  const edit = (k: keyof typeof saved) => (e: { target: Element & { value: string } }) => { if (flow.busy) return; last.current = e.target; if (k === named || (k === 'keep' && keepBad)) put.reset(); set(k, e.target.value); };
   const onKeyDown = enterSaves(dirty, save);
   const row = ([k, label, placeholder]: Field) => {
-    const bad = named === k ? refused : undefined;
+    const bad = named === k ? plain(label, refused) : undefined;
     const flags = { id: `apply-${k}`, value: f[k], onChange: edit(k), 'aria-invalid': bad ? true : undefined, 'aria-describedby': bad ? `apply-${k}-m` : undefined };
     return (
       <SettingRow key={k} id={`apply-${k}`} label={label} error={bad}>
