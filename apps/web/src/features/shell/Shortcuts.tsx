@@ -71,18 +71,22 @@ function onJob(k: string) {
 /** The keys that decide on a job. */
 const DECIDING = new Set(['p', 'a', 's', 'o']);
 
-/** `pressedInChat`: where the person last pressed or put the focus. */
-function handle(e: KeyboardEvent, qc: QueryClient, pressedInChat: boolean) {
+/** `atChat`: the person's own last press or key was in the chat. The app moving the focus does not change it. */
+function handle(e: KeyboardEvent, qc: QueryClient, atChat: boolean) {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target instanceof Element ? e.target : null;
   const k = e.key.toLowerCase();
   // While typing, with a menu or a box open, or with a card picked up.
   if (typing(t) || t?.matches('input, textarea, select') || covered() || t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
   const nothing = !t || t === document.body || t === document.documentElement;
-  const chat = t?.closest('[data-chat]') ?? (nothing && pressedInChat ? document.querySelector('[data-chat]') : null);
-  // A letter typed for the chat goes into its question box: focus moved now, the browser puts the letter there. Never a decision.
-  if ((chat || (nothing && pressedInChat)) && e.key.length === 1 && e.key !== ' ' && !(on() && ['c', '/', '?'].includes(k))) {
-    chat?.querySelector('textarea')?.focus();
+  const inside = !!t?.closest('[data-chat]');
+  // Whatever is typed for the chat goes into its question box: focus moved now, the browser puts the character there. Never a shortcut, and
+  // nothing at all when the chat has gone mid-sentence (a space then would press whatever the app put the focus on).
+  if ((inside || atChat) && e.key.length === 1) {
+    if (e.key === ' ' && inside && t!.closest('button, a, [role="region"]')) return; // the control's own key: press, scroll
+    const box = document.querySelector<HTMLElement>('[data-chat] textarea');
+    if (box) box.focus();
+    else e.preventDefault();
     return;
   }
   // `/` and `?` by what was typed: many layouts need Shift for them.
@@ -113,16 +117,22 @@ export function Shortcuts() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     openList = () => setOpen(true);
-    let inChat = false;
-    const where = (e: Event) => { inChat = e.target instanceof Element && !!e.target.closest('[data-chat]'); };
-    const key = (e: KeyboardEvent) => handle(e, qc, inChat);
-    document.addEventListener('pointerdown', where, true);
-    document.addEventListener('focusin', where, true);
+    let atChat = false;
+    const inChat = (e: Event) => e.target instanceof Element && !!e.target.closest('[data-chat]');
+    // A menu or a box of its own says nothing about where the person is.
+    const pressed = (e: Event) => { if (!(e.target instanceof Element && e.target.closest('[role="menu"], [role="dialog"]'))) atChat = inChat(e); };
+    const focused = (e: Event) => { if (inChat(e)) atChat = true; };
+    // The chat's own way out, by mouse or keys.
+    const clicked = (e: Event) => { if (e.target instanceof Element && e.target.closest('[data-leave-chat]')) atChat = false; };
+    // Tab and Escape are the person leaving. Read before the handler, which may act on this very key.
+    const moved = (e: KeyboardEvent) => { if (e.key === 'Tab' || e.key === 'Escape') atChat = false; else if (inChat(e)) atChat = true; };
+    const key = (e: KeyboardEvent) => handle(e, qc, atChat);
+    const heard = [['pointerdown', pressed], ['focusin', focused], ['click', clicked], ['keydown', moved]] as const;
+    for (const [type, f] of heard) document.addEventListener(type, f as EventListener, true);
     document.addEventListener('keydown', key);
     return () => {
       openList = () => undefined;
-      document.removeEventListener('pointerdown', where, true);
-      document.removeEventListener('focusin', where, true);
+      for (const [type, f] of heard) document.removeEventListener(type, f as EventListener, true);
       document.removeEventListener('keydown', key);
     };
   }, [qc]);
@@ -133,6 +143,7 @@ export function Shortcuts() {
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
           {LIST.map(([k, what]) => <div key={k} className="contents"><dt className="font-semibold">{k}</dt><dd>{what}</dd></div>)}
         </dl>
+        <p className="text-sm text-muted-foreground">None of these work from inside the chat: what you type there goes into your question. Escape closes the chat.</p>
         <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-4.5 accent-primary" checked={enabled} onChange={(e) => setShortcuts(e.target.checked)} />Use single-letter shortcuts</label>
       </DialogContent>
     </Dialog>

@@ -74,7 +74,7 @@ function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
       <h2 className="text-lg leading-tight font-semibold text-foreground">This job isn't here any more</h2>
       <div className="font-mono text-xs">Job #{jobId}</div>
       <p role="status">The chat in this link belonged to a job that was deleted.</p>
-      <Button className="pointer-coarse:h-11" onClick={onClose}>Close</Button>
+      <Button data-leave-chat className="pointer-coarse:h-11" onClick={onClose}>Close</Button>
     </div>
   );
 }
@@ -261,7 +261,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
         <Gone jobId={jobId} onClose={onClose} />
       </> : <>
         <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4">
-          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9')} aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
+          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9')} data-leave-chat aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
           <Heading data-chat-title tabIndex={-1} className="min-w-0 flex-1 text-base font-semibold">
             <span className="block truncate" title={about}>Ask about {about}</span>
             <span className="block truncate text-sm font-normal text-muted-foreground [@media(height<360px)]:hidden" title={title}>{title}</span>
@@ -282,7 +282,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
               {rows.length > 0 && <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={() => setClearing(true)}>Clear this chat...</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
-          {!page && <Button variant="ghost" className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}
+          {!page && <Button variant="ghost" data-leave-chat className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}
         </div>
         <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
         {other && (() => {

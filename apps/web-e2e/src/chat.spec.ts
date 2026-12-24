@@ -345,3 +345,101 @@ for (const [size, use] of [['desktop', { viewport: { width: 1440, height: 900 } 
     await context.close();
   });
 }
+
+const SENTENCES = ['can I apply here as a contractor?', 'Compare pay please', '?what', '/apply', ' and the pay, as a space first?'];
+for (const [size, use] of [['1440', { viewport: { width: 1440, height: 900 } }], ['900', { viewport: { width: 900, height: 700 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
+  test(`${size}: whole sentences typed from anywhere in the chat stay in the box and do nothing else`, async ({ browser, request }) => {
+    test.setTimeout(120_000);
+    const company = `Larch ${size}`;
+    const id = await seed(request, company);
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    const writes: string[] = [];
+    const press = (of: Locator) => (size === 'phone' ? of.tap() : of.click());
+    await page.goto(`/?job=${id}&chat=${id}`);
+    await ask(page, 'pay');
+    await expect(saved(page)).toBeVisible(WAIT);
+    page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+    const reply = messages(page).getByText(`Fake reply about ${company}: pay`);
+    const blur = () => box(page).evaluate((e) => (e as HTMLElement).blur());
+    const closer = size === '1440' ? chat(page).getByRole('button', { name: 'Close chat' }) : chat(page).getByRole('button', { name: 'Back to the job' });
+    const from: [string, () => Promise<unknown>][] = [
+      ['Copy', () => press(saved(page))],
+      ['an empty press', () => press(chat(page).locator('[data-chat-title]'))],
+      ['a selection', async () => { const b = (await reply.boundingBox())!; await page.mouse.move(b.x + 2, b.y + b.height / 2); await page.mouse.down(); await page.mouse.move(b.x + 90, b.y + b.height / 2, { steps: 4 }); await page.mouse.up(); }],
+      ['the title', () => chat(page).locator('[data-chat-title]').focus()],
+      ['the close button', () => closer.focus()],
+    ];
+    for (const [where, go] of from) {
+      for (const sentence of SENTENCES) {
+        // A space first on a button or on the messages is their own key (press, scroll).
+        if (sentence.startsWith(' ') && where !== 'an empty press' && where !== 'the title') continue;
+        await box(page).fill('');
+        await blur();
+        await go();
+        await page.keyboard.type(sentence, { delay: 15 });
+        await expect(box(page), `${where}: ${sentence}`).toHaveValue(sentence);
+      }
+    }
+    await expect(chat(page)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(writes).toEqual([]);
+    expect(((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status).toBe('ingested');
+    await context.close();
+  });
+}
+
+// The focus leaves the chat in the middle of a sentence: the rest of it must decide nothing.
+test('a sentence that goes on after the chat has lost the focus decides nothing', async ({ page, request }) => {
+  const id = await seed(request, 'Hornbeam');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}`);
+  const writes: string[] = [];
+  const opened = () => jobBox(page).getByRole('button', { name: 'Ask about Hornbeam' });
+  await opened().click();
+  await expect(box(page)).toBeFocused(WAIT);
+  page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/chat$/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
+  const rest = async (how: string) => {
+    await page.keyboard.type(' pass as is, a solid offer?', { delay: 15 });
+    await page.waitForTimeout(600);
+    expect(writes, how).toEqual([]);
+    await expect(page.getByRole('dialog'), how).toHaveCount(0);
+  };
+  // The app puts the focus elsewhere: on nothing, on the job's heading, on a job button, on a row.
+  for (const [how, to] of [['on nothing', null], ['the job heading', jobBox(page).getByRole('heading').first()], ['the job button', opened()], ['a row', row(page, id)]] as const) {
+    await box(page).fill('can');
+    if (to) await to.focus();
+    else await box(page).evaluate((e) => (e as HTMLElement).blur());
+    await rest(`focus moved by the app, ${how}`);
+  }
+  // The answer arrives while the focus is on Stop, which goes.
+  const release = await held(page, id);
+  await ask(page, 'slow one');
+  await stop(page).focus();
+  release();
+  await expect(saved(page)).toBeVisible(WAIT);
+  await rest('the Stop button went');
+  // A message's Open, then on typing: the other job's chat has the box.
+  const other = await seed(request, 'Ironwood');
+  await page.reload();
+  const later = await held(page, id);
+  await ask(page, 'one more');
+  await row(page, other).getByRole('button', { name: /^Ask about Ironwood/ }).click();
+  await expect(heading(page, 'Ironwood')).toBeVisible(WAIT);
+  later();
+  await expect(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible(WAIT);
+  await page.waitForTimeout(400); // a press on a message that has just appeared is ignored
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(heading(page, 'Hornbeam')).toBeVisible(WAIT);
+  await rest('a message was opened');
+  await expect(box(page)).toHaveValue(/pass as is, a solid offer\?$/);
+  // The chat goes by itself (Back), leaving the focus on what opened it.
+  await box(page).fill('can');
+  await page.goBack();
+  await expect(chat(page)).toHaveCount(0);
+  await rest('the chat closed by itself');
+  // A press outside the chat, and the shortcuts are the person's again.
+  await jobBox(page).getByRole('heading').first().click();
+  await page.keyboard.press('p');
+  await expect.poll(() => writes.length, WAIT).toBeGreaterThan(0);
+});
