@@ -35,7 +35,8 @@ const OkItems = z.strictObject({ items: z.array(RejectedItem.extend({ same: z.li
 const NoBody = z.strictObject({});
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
-const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional() });
+/** `housekeeping`: the app putting jobs back (Bring them back, an Undo), which is no opinion of them. */
+const MoveBackBody = z.strictObject({ eventId: z.int().positive(), scores: YourScoresPatch.optional(), housekeeping: z.boolean().optional() });
 const UndoMoveBackBody = z.strictObject({ eventId: z.int().positive().optional() });
 const DuplicateAnswerBody = z.strictObject({ same: z.boolean(), eventId: z.int().positive() });
 const ApplyAgainBody = z.strictObject({ on: z.boolean() });
@@ -142,7 +143,7 @@ export class JobsController {
 
   @Post(':id/move-back') moveBack(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(MoveBackBody, body);
-    const eventId = this.jobs.moveBack(id, b.eventId, b.scores);
+    const eventId = this.jobs.moveBack(id, b.eventId, b.scores, b.housekeeping);
     return { ...this.jobs.detail(id), eventId };
   }
 

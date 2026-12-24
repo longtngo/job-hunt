@@ -15,7 +15,7 @@ import type { DbHandle } from '../db/db';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
-import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
+import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { profileIsEmpty } from '../profile/empty';
@@ -634,9 +634,16 @@ export class JobsService implements OnModuleInit {
 
   /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force.
    * `weights` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
+  /** The row a move back out of a listed Done leaves. `returned` is no signal, so no lesson, nothing against a rule and nothing towards the
+   * next learn run: the app's own housekeeping (Bring them back, an Undo), or a job whose rule was off at that moment. */
+  private movedBack(jobId: number, eventId: number, dismissedAt: Date, weights: Record<BreakdownKey, number>, housekeeping: boolean): void {
+    const kind = housekeeping || ruleIsOff(this.handle, { jobId, at: dismissedAt }) ? 'returned' : 'moved_back';
+    this.signal(jobId, kind, eventId, 'user', weights);
+  }
+
   private signal(
     jobId: number,
-    kind: SignalKind,
+    kind: SignalKind | 'returned',
     statusEventId: number | null,
     by: 'user' | 'agent' = 'user',
     weights: Record<BreakdownKey, number>,
@@ -758,9 +765,9 @@ export class JobsService implements OnModuleInit {
 
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
    * else 409 and nothing is saved. The writer of a done -> ingested event besides a user's own move (setStatus; isMovedBack reads both). No outcome (R7). */
-  moveBack(jobId: number, eventId: number, scores?: YourScoresPatch): number {
+  moveBack(jobId: number, eventId: number, scores?: YourScoresPatch, housekeeping = false): number {
     this.job(jobId);
-    const sent = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
+    const sent = this.db.select({ dupRun: statusEvents.dupRun, at: statusEvents.at }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
     if (sent && sent.dupRun !== null) throw new BadRequestException(MOVED_COPY_REFUSAL);
     // Resolved at the TOP, before the transaction: the `moved_back` row is written on the no-scores path too (Rejected.tsx
     // sends `{ eventId }` alone), so resolving inside `if (scores)` leaves that row on the default weights. `p` is read once
@@ -778,7 +785,7 @@ export class JobsService implements OnModuleInit {
       this.db.update(jobs).set({ status: 'ingested', outcome: null, statusChangedAt: at }).where(eq(jobs.id, jobId)).run();
       const ev = this.db.insert(statusEvents).values({ jobId, fromStatus: 'done', toStatus: 'ingested', at, followUpSet: false })
         .returning({ id: statusEvents.id }).get();
-      this.signal(jobId, 'moved_back', ev.id, 'user', weights);
+      this.movedBack(jobId, ev.id, sent!.at, weights, housekeeping);
       return ev.id;
     });
     this.lessonsChanged();
@@ -792,7 +799,7 @@ export class JobsService implements OnModuleInit {
       const j = this.job(jobId);
       const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
       const signal = last && this.db.select().from(ratingEvents)
-        .where(and(eq(ratingEvents.kind, 'moved_back'), eq(ratingEvents.statusEventId, last.id))).get();
+        .where(and(inArray(ratingEvents.kind, ['moved_back', 'returned']), eq(ratingEvents.statusEventId, last.id))).get();
       if (!isMovedBack(j, last ?? null) || !signal || !prior || prior.dismissScore === null || j.archivedAt || (eventId !== undefined && last.id !== eventId)) throw new BadRequestException('Nothing to undo.');
       if (this.now() - last.at.getTime() > (eventId === undefined ? SHORT_UNDO : UNDO_WINDOW)) throw new BadRequestException('Too late to undo that.');
       const mayHaveSent = this.db.select({ id: applyRuns.id }).from(applyRuns)
@@ -1151,7 +1158,7 @@ export class JobsService implements OnModuleInit {
       if (by === 'user' && origin === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       // Resolved here, not at the top: a move that writes no signal (a system one, an outcome edit) resolves nothing.
       if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.weights());
-      if (wasListed) this.signal(jobId, 'moved_back', ev.id, 'user', this.weights());
+      if (wasListed) this.movedBack(jobId, ev.id, newestBefore!.at, this.weights(), false);
       return kind !== null || wasListed || (by === 'user' && to === 'done' && opts.outcome === 'Abandoned' && !!opts.note?.trim());
     });
     if (signalled) this.lessonsChanged();

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { learnedPrefs, profile, ratingEvents, statusEvents } from '../db/schema';
 import { makeFixture, rejectedBy, scoreOut, seedRule, seedRun, type Fixture } from '../jobs/test-helpers';
+import { isSignal } from '@jh/shared';
 import { dismissals, moveBacksByLineage } from './state';
 
 const C = 'Post requires C#/.NET as the primary language';
@@ -105,6 +106,76 @@ describe('dismissals: the rule that rejected a job', () => {
     f.clock.t += 60_000;
     seedRun(f, { jobId: a, kind: 'score', state: 'done', output: { ...scoreOut(2), dealbreakersHit: ['x'], learnedHits: [{ id: 9, text: 'x' }] } });
     expect(rule(d)).toBe(r);
+  });
+});
+
+describe('bringing back jobs of a rule the person turned off', () => {
+  it('counts for nothing, also after the rule is switched on again; a move-back while it was on still counts', () => {
+    const r = seedRule(f, { text: C, lineageId: 7 });
+    f.handle.db.update(profile).set({ learnRuleMin: 2 }).run();
+    rejectAndBack(1, r); // the rule was on: the person disagreed
+    const two = [2, 3].map((n) => {
+      const id = mk(n);
+      return { id, d: rejectedBy(f, id, [{ id: r, text: C }]) };
+    });
+    f.handle.db.update(learnedPrefs).set({ userOn: false }).where(eq(learnedPrefs.id, r)).run();
+    for (const j of two) {
+      f.clock.t += 1000;
+      f.svc.moveBack(j.id, j.d);
+    }
+    f.handle.db.update(learnedPrefs).set({ userOn: true }).where(eq(learnedPrefs.id, r)).run();
+    expect(lineages()).toEqual({ 7: 1 });
+  });
+
+  it('a restated row carries the switch: the old row named the rejection, the active one of its lineage is off', () => {
+    const old = seedRule(f, { text: C, lineageId: 7, state: 'replaced' });
+    seedRule(f, { text: C, lineageId: 7, userOn: false });
+    rejectAndBack(1, old);
+    expect(lineages()).toEqual({});
+  });
+});
+
+describe('which move-backs teach', () => {
+  const kinds = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all().map((r) => r.kind);
+  const reject = (n: number, rid: number) => {
+    const id = mk(n);
+    const d = rejectedBy(f, id, [{ id: rid, text: C }]);
+    f.clock.t += 1000;
+    return { id, d };
+  };
+  const switchOff = (rid: number) => f.handle.db.update(learnedPrefs).set({ userOn: false }).where(eq(learnedPrefs.id, rid)).run();
+  const signals = () => f.handle.db.select().from(ratingEvents).all().filter((r) => isSignal(r.kind)).length;
+
+  it('housekeeping (Bring them back, an Undo) writes no signal and counts against no rule, whatever the rule\'s state; its own Undo still works', () => {
+    const r = seedRule(f, { text: C, lineageId: 7, block: 'newer' }); // the app turned it off
+    const a = reject(1, r);
+    f.svc.moveBack(a.id, a.d, undefined, true);
+    const on = seedRule(f, { text: 'No agencies.', lineageId: 8 });
+    const id = mk(2);
+    const d = rejectedBy(f, id, [{ id: on, text: 'No agencies.' }]);
+    f.svc.moveBack(id, d, undefined, true);
+    expect([signals(), lineages()]).toEqual([0, {}]);
+    f.svc.undoMoveBack(a.id);
+    expect(f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, a.id)).all().at(-1)!.toStatus).toBe('done');
+    expect(kinds(a.id)).not.toContain('returned');
+  });
+
+  it.each([['switched off by the person', { userOn: false }], ['turned off by the app', { block: 'conflict' as const }]])('by hand (status move), rule %s: no lesson and nothing against it', (_n, off) => {
+    const r = seedRule(f, { text: C, lineageId: 7, ...off });
+    const a = reject(1, r);
+    f.svc.setStatus(a.id, 'ingested', 'user');
+    expect([signals(), lineages()]).toEqual([0, {}]);
+  });
+
+  it('by hand with the rule on stays a lesson; switching the rule off and on keeps what was not counted out', () => {
+    const r = seedRule(f, { text: C, lineageId: 7 });
+    const a = reject(1, r);
+    const b = reject(2, r);
+    f.svc.setStatus(a.id, 'ingested', 'user');
+    switchOff(r);
+    f.svc.moveBack(b.id, b.d);
+    f.handle.db.update(learnedPrefs).set({ userOn: true }).where(eq(learnedPrefs.id, r)).run();
+    expect([signals(), lineages()]).toEqual([1, { 7: 1 }]);
   });
 });
 

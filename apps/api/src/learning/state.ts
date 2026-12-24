@@ -180,6 +180,15 @@ export function dismissals(handle: DbHandle, evs: { jobId: number; at: Date }[])
   });
 }
 
+/** Whether the rule behind this dismissal is off, by the person's switch or the app's block: the active row of its lineage, which a restated
+ * rule carries. */
+export function ruleIsOff(handle: DbHandle, dismissed: { jobId: number; at: Date }): boolean {
+  const rule = dismissals(handle, [dismissed])[0].rule;
+  if (rule === null) return false;
+  const lineage = handle.db.select({ l: learnedPrefs.lineageId }).from(learnedPrefs).where(eq(learnedPrefs.id, rule)).get()?.l;
+  return lineage != null && activeRules(handle).some((r) => r.lineageId === lineage && !(r.userOn ?? r.block === null));
+}
+
 /** Every move-back out of Done that a rule's rejection caused: its lineage, job and time, in rating-event order (a row restated with the
  * same text keeps its lineage, so its count carries). A move-back whose dismissal named no rule, or whose rule row is gone, counts for none. */
 export function moveBackEvents(handle: DbHandle): { lineageId: number; jobId: number; at: number }[] {

@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { ApplyDetails, ApplyReviewAt, LINKEDIN_MAX, listedHomeCity, Preferences, scoreStale, scoreWeightsFromProfile, staleOkKey, type ApplyStop, type AutoDismiss, type BreakdownKey, type DupAnswer, type DupAuto, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { ApplyDetails, ApplyReviewAt, AutoDismiss, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, DUP_AUTO_DEFAULT, DupAuto, LINKEDIN_MAX, listedHomeCity, Preferences, scoreStale, scoreWeights, scoreWeightsFromProfile, staleOkKey, type ApplyStop, type BreakdownKey, type DupAnswer, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +17,20 @@ import { readResume } from './extract';
 export const PROFILE_HOME = Symbol('PROFILE_HOME');
 
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
+/** What a preference not yet stored reads as, so that one field can be saved on its own. */
+/** PATCH's body, as the controller parsed it: only what changed, chips as what to add and remove. */
+export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'preferences' | 'autoDismiss' | 'dupAuto' | 'scoreWeights'> & {
+  preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } };
+  autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>;
+};
+const json = (text: string): unknown => { try { return JSON.parse(text); } catch { return {}; } };
+/** A stored object read field by field: one that does not parse takes its default. */
+const readFields = <T extends object>(shape: Record<string, { safeParse: (v: unknown) => { success: boolean; data?: unknown } }>, stored: unknown, fallback: T): T =>
+  Object.fromEntries(Object.entries(shape).map(([k, field]) => {
+    const r = field.safeParse((stored as Record<string, unknown> | null)?.[k]);
+    return [k, r.success ? r.data : (fallback as Record<string, unknown>)[k]];
+  })) as T;
+const NO_PREFERENCES: Preferences = { minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '' };
 /** Per active (not archived, R10; not snoozed, a paused job has no label, count, Dismiss or Re-score until it wakes) job: its newest real score's profile version (realId null: it never had one) and whether any score run finished. */
 const SCORES = `SELECT j.id AS jobId, j.stale_ok AS staleOk, r.id AS realId, r.profile_version AS version,
  CASE WHEN json_valid(r.output_json) THEN json_type(r.output_json, '$.homeCity') END AS cityType, CASE WHEN json_valid(r.output_json) THEN json_extract(r.output_json, '$.homeCity') END AS city,
@@ -214,6 +228,50 @@ export class ProfileService {
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
     this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below, autoDismissQuiet: b.autoDismiss.quiet }), ...(b.dupAuto && { dupAutoOn: b.dupAuto.enabled, dupAutoMin: b.dupAuto.min }), ...(b.scoreWeights && { scoreWeights: JSON.stringify(b.scoreWeights) }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }), ...(b.learnRuleMin !== undefined && { learnRuleMin: b.learnRuleMin }), ...(b.apply && { applyJson: JSON.stringify(ApplyDetails.parse(b.apply)) }), ...(b.applyStop && { applyStop: b.applyStop }), ...(b.applyReviewAt && { applyReviewAt: b.applyReviewAt }), ...(b.applyKeepOpenMin !== undefined && { applyKeepOpenMin: b.applyKeepOpenMin }), ...(b.toolCalls !== undefined && { toolCalls: b.toolCalls }) }); // autoDismiss, dupAuto, homeCity, useLearned, learnRuleMin, toolCalls, the apply settings and the score weights stay out of store()'s `changed`: none bumps the profile version (a city marks score stale only through its own recorded city and band: bandMoved). A weight is not an AI input, so re-scoring cannot change the displayed average, and a bump would mark every scored job stale so one Re-score click queues an AI call each.
     return this.get();
+  }
+
+  /** The fields that changed, merged into the stored row in one transaction, so two writers each keep the other's. A refusal stores nothing.
+   * A stored value that does not parse takes its default for the merge, so it blocks no neighbour. `replaced` is what was there before, for
+   * the fields sent only: sending it back undoes this write (chips: what this one removed is added, and what it added removed). */
+  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, ...rest }: ProfileChange) {
+    return this.db.transaction(() => {
+      const p = this.row();
+      const before = this.get();
+      const replaced: Record<string, unknown> = Object.fromEntries(Object.keys(rest).filter((k) => k in before).map((k) => [k, before[k as keyof typeof before]]));
+      const next: Parameters<ProfileService['update']>[0] = { ...rest };
+      const was = (stored: object, sent: object) => Object.fromEntries(Object.keys(sent).map((k) => [k, (stored as Record<string, unknown>)[k]]));
+      if (preferences) {
+        const stored = readFields(Preferences.shape, json(p.prefsJson), NO_PREFERENCES);
+        const { dealbreakers: change, ...fields } = preferences;
+        next.preferences = { ...stored, ...fields };
+        replaced['preferences'] = was(stored, fields);
+        if (change) {
+          const key = (c: string) => c.trim().toLowerCase(); // as the chips list compares them
+          const gone = new Set(change.remove.map(key));
+          const list = stored.dealbreakers.filter((c) => !gone.has(key(c)));
+          const added: string[] = [];
+          for (const c of change.add.map((x) => x.trim())) if (c && ![...list, ...added].some((x) => key(x) === key(c))) added.push(c);
+          next.preferences.dealbreakers = [...list, ...added];
+          replaced['preferences'] = { ...(replaced['preferences'] as object), dealbreakers: { add: stored.dealbreakers.filter((c) => gone.has(key(c))), remove: added } };
+        }
+      }
+      if (autoDismiss) {
+        const stored = readFields(AutoDismiss.shape, { enabled: p.autoDismissOn, below: p.autoDismissBelow, quiet: p.autoDismissQuiet }, { enabled: false, below: 6, quiet: false });
+        next.autoDismiss = { ...stored, ...autoDismiss };
+        replaced['autoDismiss'] = was(stored, autoDismiss);
+      }
+      if (dupAuto) {
+        const stored = readFields(DupAuto.shape, { enabled: p.dupAutoOn, min: p.dupAutoMin }, DUP_AUTO_DEFAULT);
+        next.dupAuto = { ...stored, ...dupAuto };
+        replaced['dupAuto'] = was(stored, dupAuto);
+      }
+      if (weights) {
+        const stored = readFields(scoreWeights.shape, scoreWeightsFromProfile(p.scoreWeights).weights, DEFAULT_WEIGHTS);
+        next.scoreWeights = { ...stored, ...weights };
+        replaced['scoreWeights'] = was(stored, weights);
+      }
+      return { ...this.update(next), replaced };
+    });
   }
 
   async uploadResume(originalName: string, bytes: Buffer) {
