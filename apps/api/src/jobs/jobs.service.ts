@@ -1047,7 +1047,7 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** Takes a hand-typed job away again (its Undo), so the same link can be saved once more. Only inside UNDO_WINDOW and only while it is
+  /** Takes a hand-typed job away again (its Undo), so the same link can be saved once more. Only inside SHORT_UNDO and only while it is
    * as `createManual` left it: anything done to it since is the person's, and it stays. `notes`: what was typed, so an edit is seen. */
   undoManual(jobId: number, notes?: string): void {
     this.db.transaction(() => {
@@ -1060,7 +1060,7 @@ export class JobsService implements OnModuleInit {
         && !this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).get()
         && !this.db.select({ id: searchHits.id }).from(searchHits).where(or(eq(searchHits.jobId, jobId), eq(searchHits.addedAnywayJobId, jobId))).get();
       if (!untouched) throw new BadRequestException('This job has changed since you saved it, so it stays.');
-      if (this.now() - j.createdAt.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      if (this.now() - j.createdAt.getTime() > SHORT_UNDO) throw new BadRequestException('Too late to undo that.');
       this.db.delete(runs).where(eq(runs.jobId, jobId)).run();
       this.db.delete(statusEvents).where(eq(statusEvents.jobId, jobId)).run();
       this.db.delete(jobs).where(eq(jobs.id, jobId)).run();

@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { toast } from 'sonner';
+import { spoken } from '../../test/toasts';
 import { http, HttpResponse } from 'msw';
 import { copy, JOBS_BATCH_MAX, type CreateJobsResult } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { AddJobsDialog } from './AddJobsDialog';
 import { EMPTY_DRAFT, type HandDraft } from './HandForm';
+
+vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
 const empty: CreateJobsResult = { created: [], new: [], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] };
 const LI = 'https://www.linkedin.com/jobs/view/1';
@@ -206,7 +208,7 @@ describe('AddJobsDialog', () => {
       expect(screen.getByRole('tab', { name: 'Type it in' }).getAttribute('aria-selected')).toBe('true');
     });
 
-    const undo = (title: string) => ([...toast.getHistory()].reverse().find((x) => 'title' in x && x.title === title) as unknown as { action: { onClick: () => void } }).action.onClick();
+    const undo = (title: string) => ([...spoken.getHistory()].reverse().find((x) => 'title' in x && x.title === title) as unknown as { action: { onClick: () => void } }).action.onClick();
 
     it('Clear empties the links, and its Undo brings them back', async () => {
       jobs(() => empty);

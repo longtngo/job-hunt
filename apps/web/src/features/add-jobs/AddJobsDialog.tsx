@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { CheckIcon, MinusIcon, XIcon } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '@/lib/messages';
 import { copy, isLinkedinUrl, JOBS_BATCH_MAX, stripTracking, type CreateJobsResult, type JobsData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -9,8 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/api/client';
-import { UNDO_MS, useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
-import { BOX, CONTROL, takeBack } from '@/features/profile/SettingRow';
+import { useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
+import { BOX, CONTROL, undoOf } from '@/features/profile/SettingRow';
 import { useDrafts } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -66,16 +66,15 @@ function linksIn(text: string): string[] {
 function saidSaved(qc: QueryClient, kept: Map<string, HandDraft>, keep: (d: HandDraft) => void, id: number, typed: HandDraft) {
   const name = `${typed.company.trim()}, ${typed.title.trim()}`;
   kept.delete(HAND);
-  toast(`Saved ${name} to your Inbox.`, { id: `hand-${id}`, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+  toast(`Saved ${name} to your Inbox.`, { id: `hand-${id}`, undo: undoOf(`${name} is taken out again.`, `Couldn't take it out: ${stop(`${name} stays in your Inbox`)}`, async () => {
     const free = blank(kept.get(HAND)); // something typed since wins
-    takeBack(async () => {
-      await api('POST', `jobs/${id}/manual/undo`, { notes: typed.notes.trim() || undefined });
-      leaveJob(id);
-      if (blank(kept.get(HAND))) { kept.set(HAND, typed); keep(typed); shown?.hand(typed); }
-      qc.removeQueries({ queryKey: ['job', id] });
-      await Promise.all(['jobs', 'activity'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
-    }, free ? `${name} is taken out again. What you typed is in Add jobs.` : `${name} is taken out again.`, `Couldn't take it out: ${stop(`${name} stays in your Inbox`)}`, boxField('[name="company"]'));
-  } } });
+    await api('POST', `jobs/${id}/manual/undo`, { notes: typed.notes.trim() || undefined });
+    leaveJob(id);
+    if (blank(kept.get(HAND))) { kept.set(HAND, typed); keep(typed); shown?.hand(typed); }
+    qc.removeQueries({ queryKey: ['job', id] });
+    await Promise.all(['jobs', 'activity'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    return free ? `${name} is taken out again. What you typed is in Add jobs.` : `${name} is taken out again.`;
+  }, boxField('[name="company"]')) });
 }
 const TAB = 'add-tab';
 const TAB_LOOK = cn(CONTROL, 'data-active:bg-accent! data-active:shadow-none!');
@@ -158,7 +157,8 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
       // What was not used stays in the box: links refused, and any sent that did not become a job.
       const left = [...was.invalid, ...r.invalid].join('\n');
       if (left) kept.set(LINKS, left); else kept.delete(LINKS);
-      if (made.size) toast(`Added ${plural(made.size, 'job')}`);
+      // Lands after the box has gone: news, which waits while the person is busy.
+      if (made.size) toast(`Added ${plural(made.size, 'job')}`, { waits: !open.current });
       if (!open.current) return;
       if (sent.every((u) => made.has(u))) return onAdded();
       // Something was not added after all: say each link's outcome, here.
@@ -171,15 +171,15 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
     const was = text;
     edit('');
     first();
-    toast('Cleared the links', { id: 'add-cleared', duration: UNDO_MS, action: { label: 'Undo', onClick: () =>
-      takeBack(async () => { if (!kept.get(LINKS)) { kept.set(LINKS, was); shown?.links(was); } }, 'Brought back the links', "Couldn't bring back the links.", boxField('textarea')) } });
+    toast('Cleared the links', { id: 'add-cleared', undo: undoOf('Brought back the links', "Couldn't bring back the links.",
+      async () => { if (!kept.get(LINKS)) { kept.set(LINKS, was); shown?.links(was); } }, boxField('textarea')) });
   };
   const clearHand = () => {
     const was = draft;
     onDraft(EMPTY_DRAFT);
     first();
-    toast('Cleared what you typed', { id: 'add-cleared', duration: UNDO_MS, action: { label: 'Undo', onClick: () =>
-      takeBack(async () => { if (blank(drafts.get(HAND))) { drafts.set(HAND, was); keep(was); shown?.hand(was); } }, 'Brought back what you typed', "Couldn't bring back what you typed.", boxField('[name="company"]')) } });
+    toast('Cleared what you typed', { id: 'add-cleared', undo: undoOf('Brought back what you typed', "Couldn't bring back what you typed.",
+      async () => { if (blank(drafts.get(HAND))) { drafts.set(HAND, was); keep(was); shown?.hand(was); } }, boxField('[name="company"]')) });
   };
 
   return (

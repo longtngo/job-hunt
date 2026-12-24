@@ -2001,6 +2001,12 @@ describe('createManual', () => {
     expect(status(id)).toBeTruthy();
   });
 
+  it('its Undo keeps 60 s, not the 10 minutes a move has', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.update(jobs).set({ createdAt: new Date(f.clock.t - 61_000) }).where(eq(jobs.id, id)).run();
+    expect(() => f.svc.undoManual(id)).toThrow('Too late to undo that.');
+  });
+
   it('no link gets a #hand: key (I5)', () => {
     const a = made(f.svc.createManual(base));
     const b = made(f.svc.createManual({ ...base, title: 'Designer' }));
