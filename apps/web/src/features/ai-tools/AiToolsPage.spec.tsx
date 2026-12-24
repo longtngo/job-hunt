@@ -1299,7 +1299,7 @@ describe('AiToolsPage', () => {
     expect(await screen.findByText('Which parts of the app may use it')).toBeTruthy();
     expect(screen.getByText('A part only sees the tools switched on for it.')).toBeTruthy();
     expect(screen.queryByText('· Not yet used by the side chat')).toBeNull();
-    expect(screen.getByRole('switch', { name: 'Side chat may use Reports' }).getAttribute('aria-disabled')).not.toBe('true');
+    expect(screen.getByRole('switch', { name: 'Chat may use Reports' }).getAttribute('aria-disabled')).not.toBe('true');
     fireEvent.click(screen.getByRole('switch', { name: 'Essay drafts may use Reports' }));
     await waitFor(() => expect(body).toEqual({ features: ['essay'] }));
   });
@@ -1328,9 +1328,9 @@ describe('AiToolsPage', () => {
     let body: unknown;
     server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports({ features: ['essay', 'chat'] })); }));
     await show();
-    fireEvent.click(await screen.findByRole('switch', { name: 'Side chat may use Reports' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
     await waitFor(() => expect(body).toEqual({ features: ['essay', 'chat'] }));
-    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Side chat may use Reports')).toBe(true));
+    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Chat may use Reports')).toBe(true));
   });
 
   it('a tick refetches the chat', async () => {
@@ -1339,7 +1339,7 @@ describe('AiToolsPage', () => {
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><AiToolsPage /></QueryClientProvider>);
     qc.setQueryData(['chat', 1], { sources: [] });
-    fireEvent.click(await screen.findByRole('switch', { name: 'Side chat may use Reports' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
     await waitFor(() => expect(qc.getQueryState(['chat', 1])?.isInvalidated).toBe(true));
   });
 
@@ -1366,7 +1366,7 @@ describe('AiToolsPage', () => {
     serve([reports({ enabled: false })]);
     await show();
     expect(await screen.findByText('Reports is off, so its switches are kept but not used.')).toBeTruthy();
-    expect(screen.getByRole('switch', { name: 'Side chat may use Reports' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('switch', { name: 'Chat may use Reports' }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('a tick keeps focus on its box through the save, and a second click then sends nothing', async () => {
@@ -1374,7 +1374,7 @@ describe('AiToolsPage', () => {
     let patches = 0; serve([reports({ features: [] })]);
     server.use(http.patch('*/api/ai-tools/servers/1', async () => { patches++; await gate; return HttpResponse.json(reports()); }));
     await show();
-    const box = await screen.findByRole('switch', { name: 'Side chat may use Reports' }) as HTMLInputElement;
+    const box = await screen.findByRole('switch', { name: 'Chat may use Reports' }) as HTMLInputElement;
     box.focus(); fireEvent.click(box);
     await waitFor(() => expect(box.getAttribute('aria-disabled')).toBe('true'));
     expect([box.disabled, document.activeElement === box]).toEqual([false, true]); // native disabled would drop focus in Chromium
@@ -1471,9 +1471,9 @@ describe('what a tool row and its forms keep and say', () => {
       http.patch('*/api/ai-tools/servers/1', async ({ request }) => { const b = await request.json() as { features: McpServerView['features'] }; sent.push(b); server1 = { ...server1, ...b }; return HttpResponse.json(server1); }),
     );
     renderWithClient(<AiToolsPage />);
-    fireEvent.click(await screen.findByRole('switch', { name: 'Side chat may use Reports' }));
-    await waitFor(() => expect(titles()).toContain('Saved: Side chat may use Reports'));
-    const undo = action('Saved: Side chat may use Reports');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
+    await waitFor(() => expect(titles()).toContain('Saved: Chat may use Reports'));
+    const undo = action('Saved: Chat may use Reports');
     await waitFor(() => expect(sw('Essay drafts may use Reports').getAttribute('aria-disabled')).not.toBe('true'));
     fireEvent.click(sw('Essay drafts may use Reports'));
     await waitFor(() => expect(sent).toHaveLength(2));

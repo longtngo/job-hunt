@@ -64,7 +64,7 @@ describe('copy.errorMessage', () => {
     expect(b.ai_config('bad')).toBe('Claude configuration problem: bad. Fix it, then Resume.');
     expect(b.ai_cli_missing()).toBe('Claude CLI not found. Install Claude Code, then Resume.');
     // The app's own LinkedIn browser is logged out: the way back is the Integrations tab.
-    expect(copy.errorMessage('linkedin_login')).toBe('LinkedIn asked to sign in. Log in to LinkedIn under Profile & settings, Integrations, then Retry.');
+    expect(copy.errorMessage('linkedin_login')).toBe('LinkedIn asked to sign in. Log in to LinkedIn under Settings, Accounts, then Retry.');
     expect(copy.errorMessage('chrome_locked')).toBe("The app's LinkedIn browser is busy. Try again in a moment.");
     expect(copy.waiting.linkedinBusy).toBe('Waiting for the LinkedIn browser');
     expect(copy.waiting.claudePaused).toBe('Waiting: Claude paused');

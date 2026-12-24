@@ -452,7 +452,7 @@ export function Why({ d, onLearned, filtered }: { d: JobDetail; onLearned: () =>
   // Each case named: a job none covers (a failed score run) has no line here.
   const lead = s ? s.rationale
     : d.unscored ? 'No score yet. Use Score again in the ⋯ menu to get one.'
-    : d.noProfile ? 'Add your resume and preferences on the Profile page; every researched job then gets scored.'
+    : d.noProfile ? 'Add your resume and preferences in Settings; every researched job then gets scored.'
     : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
     <div ref={box} tabIndex={-1} data-testid="why" className="outline-none" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}>

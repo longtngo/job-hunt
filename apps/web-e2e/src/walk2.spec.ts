@@ -241,7 +241,7 @@ test.describe('Searches', () => {
       await page.getByRole('tab', { name: /^Searches/ }).click();
       await page.getByRole('list', { name: 'Saved searches' }).getByRole('button', { name: /Walk2 empty query/ }).click();
       await page.getByRole('button', { name: 'Run now' }).click();
-      await expect(page.getByText('Nothing to search for. Add a line under Searches, or set target titles or locations in Profile & settings.')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText('Nothing to search for. Add a line under What to search for, or set target titles or locations in Settings.')).toBeVisible({ timeout: 20_000 });
       const { runs: [run] } = (await (await request.get(`/api/searches/${made.id}/runs`)).json()) as { runs: { costUsd: number | null; found: number }[] };
       expect(run).toMatchObject({ costUsd: null, found: 0 });
     } finally {

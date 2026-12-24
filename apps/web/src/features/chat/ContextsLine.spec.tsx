@@ -18,7 +18,7 @@ describe('ContextsLine', () => {
     fireEvent.click(head());
     expect(head().getAttribute('aria-expanded')).toBe('true');
     for (const t of ['3 folders in 2 report folders', 'reports (2): atlas, notes', 'cents (1): essays']) expect(screen.getByText(t)).toBeTruthy();
-    expect(screen.getByText('Its last test failed. Test it in Settings → AI tools.')).toBeTruthy();
+    expect(screen.getByText('Its last test failed. Test it in Settings → Chat and AI tools.')).toBeTruthy();
     expect(screen.getAllByText('MCP server')).toHaveLength(2);
     expect(screen.getByText('Used when the post and research do not answer')).toBeTruthy();
     expect(screen.queryByText(/Your reports are not used here/)).toBeNull();
@@ -26,7 +26,7 @@ describe('ContextsLine', () => {
   it('a refused report folder says so, not that a test failed', () => {
     const { head } = show([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], why: 'refused' }]);
     fireEvent.click(head());
-    expect(screen.getByText("A report folder can't be used. Fix it in Settings → AI tools.")).toBeTruthy();
+    expect(screen.getByText("A report folder can't be used. Fix it in Settings → Chat and AI tools.")).toBeTruthy();
     expect(screen.queryByText(/last test failed/)).toBeNull();
   });
   it('F5: a root with nothing ticked is listed with (0), and counts in the report folders total', () => {
@@ -54,14 +54,14 @@ describe('ContextsLine', () => {
   it('no reports hint', () => {
     const { head } = show([]);
     fireEvent.click(head());
-    expect(screen.getByText('Your reports are not used here. Tick Side chat for Reports in Settings → AI tools.')).toBeTruthy();
+    expect(screen.getByText('Your reports are not used here. Switch on Chat for Reports in Settings → Chat and AI tools.')).toBeTruthy();
   });
   it('the other two sentences, custom tool names, and the two footer links', () => {
     const { head, onAdd, onManage } = show([{ key: 'reports', name: 'Reports', scope: [], why: 'off' }, { key: 'c', name: 'GitHub', scope: ['search_issues', 'get_issue'] }, { key: 'd', name: 'Other', scope: [], why: 'custom-off' }]);
     fireEvent.click(head());
-    for (const t of ['Off in Settings → AI tools.', 'search_issues, get_issue', 'Custom servers are turned off on this server.']) expect(screen.getByText(t)).toBeTruthy();
+    for (const t of ['Off in Settings → Chat and AI tools.', 'search_issues, get_issue', 'Custom servers are turned off on this server.']) expect(screen.getByText(t)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Manage in Settings → AI tools' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage in Settings → Chat and AI tools' }));
     expect([onAdd.mock.calls.length, onManage.mock.calls.length]).toEqual([1, 1]);
   });
   it('Your notes: a row (counted, no detail) only when the job has notes', () => {

@@ -3,7 +3,7 @@ import { BookOpen, Briefcase, Folder, Gauge, Globe, Plus, StickyNote, TriangleAl
 import type { ChatSource, JobDetail } from '@jh/shared';
 import { plural } from '@/lib/format';
 
-const WHY = { off: 'Off in Settings → AI tools.', 'test-failed': 'Its last test failed. Test it in Settings → AI tools.', 'custom-off': 'Custom servers are turned off on this server.', refused: "A report folder can't be used. Fix it in Settings → AI tools." } as const;
+const WHY = { off: 'Off in Settings → Chat and AI tools.', 'test-failed': 'Its last test failed. Test it in Settings → Chat and AI tools.', 'custom-off': 'Custom servers are turned off on this server.', refused: "A report folder can't be used. Fix it in Settings → Chat and AI tools." } as const;
 const KEY = 'chat-contexts-open';
 const wasOpen = () => { try { return sessionStorage.getItem(KEY) === '1'; } catch { return false; } };
 const remember = (o: boolean) => { try { sessionStorage.setItem(KEY, o ? '1' : '0'); } catch { /* the line then opens collapsed each time */ } };
@@ -66,10 +66,10 @@ export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { jo
       {open && (
         <div className="my-0.5 max-h-[30dvh] self-stretch overflow-y-auto rounded-[10px] border bg-card px-1.5 pt-1 pb-1.5">
           {items.map((i, n) => <Item key={n} {...i} />)}
-          {!sources.some((s) => s.key === 'reports') && <div className="p-1 text-[12.5px] text-mid">Your reports are not used here. Tick Side chat for Reports in Settings → AI tools.</div>}
+          {!sources.some((s) => s.key === 'reports') && <div className="p-1 text-[12.5px] text-mid">Your reports are not used here. Switch on Chat for Reports in Settings → Chat and AI tools.</div>}
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 border-t px-1 pt-1.5 text-[12.5px]">
             <button type="button" className={`${link} inline-flex items-center gap-1`} onClick={onAdd}><Plus className="size-3" aria-hidden /> Add a source…</button>
-            <button type="button" className={link} onClick={onManage}>Manage in Settings → AI tools</button>
+            <button type="button" className={link} onClick={onManage}>Manage in Settings → Chat and AI tools</button>
           </div>
         </div>
       )}

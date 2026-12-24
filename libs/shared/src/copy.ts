@@ -48,7 +48,7 @@ export function errorMessage(kind: ErrorKind, ctx: ErrorCtx = {}): string {
     case 'needs_login': return ctx.host ? `The page needs a login (${ctx.host}).` : 'The page needs a login.';
     case 'too_little_text': return `Page showed only ${ctx.chars ?? 0} characters.`;
     case 'removed': return ctx.message ?? (ctx.status ? `This posting looks removed (HTTP ${ctx.status}).` : 'This link shows no job posting; it may be closed.');
-    case 'linkedin_login': return 'LinkedIn asked to sign in. Log in to LinkedIn under Profile & settings, Integrations, then Retry.';
+    case 'linkedin_login': return 'LinkedIn asked to sign in. Log in to LinkedIn under Settings, Accounts, then Retry.';
     case 'chrome_locked': return "The app's LinkedIn browser is busy. Try again in a moment.";
     case 'site_blocked': return 'This site blocks automated reading.';
     case 'blocked': return `${cap(ctx.prerequisite ?? 'previous step')} ${ctx.notRun ? 'has not run yet; run it first.' : 'failed earlier; re-run it first.'}`;
@@ -370,7 +370,7 @@ export const copy = {
     already: 'A search is already running.',
     running: 'This search is running. Wait for it to finish.',
     restarted: 'Stopped when the app closed.',
-    noQuery: 'Nothing to search for. Add a line under Searches, or set target titles or locations in Profile & settings.',
+    noQuery: 'Nothing to search for. Add a line under What to search for, or set target titles or locations in Settings.',
     payOff: 'Pay filter off: your minimum pay was not read.',
     privateRedirect: 'Redirects to a private address',
     privateAddress: 'Private address',
@@ -400,7 +400,7 @@ export const copy = {
     },
   },
   staleProfile: 'This score used an older version of your profile.',
-  fitNeedsProfile: 'Fit scores need a profile',
+  fitNeedsProfile: 'Scores need your resume and what you want in a job.',
   errorMessage,
   banner,
   waiting,

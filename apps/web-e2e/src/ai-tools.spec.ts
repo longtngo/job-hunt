@@ -40,7 +40,7 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
   await expect(page.getByRole('status').filter({ hasText: 'Connected · 3 tools' })).toBeVisible();
   const essay = page.getByLabel('Essay drafts may use Reports');
   await expect(essay).toBeChecked();
-  await expect(page.getByRole('switch', { name: 'Side chat may use Reports' })).toBeChecked(); // a new tool is on for the chat
+  await expect(page.getByRole('switch', { name: 'Chat may use Reports' })).toBeChecked(); // a new tool is on for the chat
 
   // 390 px: nothing scrolls sideways. Measured in the browser, the document and the active panel.
   await page.setViewportSize({ width: 390, height: 844 });
