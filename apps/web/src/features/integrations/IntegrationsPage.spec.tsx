@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import type { GreenhouseIntegration, LinkedinIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
 import { IntegrationsPage } from './IntegrationsPage';
+import { LeaveDialog, leave } from '@/features/profile/leave';
 import { toast } from '@/lib/messages';
 
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
@@ -29,25 +30,30 @@ const spy = (method: 'post' | 'delete' | 'put', path: string, status = 202, body
 // Log in opens the wizard at step 2, which starts the view: refused here so no poll runs.
 const view409 = () => spy('post', '*/api/integrations/linkedin/view', 409, { message: 'The LinkedIn browser is already open in another window.' });
 
+/** The other ways of adding the profile sit in a menu: Replace once there is one. */
+const other = async (item: 'Upload a PDF' | 'Paste text') => {
+  fireEvent.keyDown(await screen.findByRole('button', { name: /^(Replace|Add it another way)$/ }), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: item }));
+};
+
 describe('IntegrationsPage', () => {
-  it('empty: text and a primary Add integration that opens the wizard at step 1', async () => {
+  it('empty: text and a primary Add account that opens the wizard at step 1', async () => {
     serve({ added: false });
     renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText('No integrations yet')).toBeTruthy();
-    expect(screen.getByText('Connect a service so the app can read it as you. LinkedIn and Greenhouse come first.')).toBeTruthy();
-    expect(btn('Add integration').className).toMatch(/bg-primary/);
+    expect(await screen.findByText('No accounts yet. Log in to LinkedIn, so the app can read job links there as you.')).toBeTruthy();
+    expect(btn('Add account').className).toMatch(/bg-primary/);
     expect(screen.queryByText('LinkedIn')).toBeNull();
-    fireEvent.click(btn('Add integration'));
-    expect(within(screen.getByRole('dialog')).getByText('Step 1 of 2: choose a service')).toBeTruthy();
+    fireEvent.click(btn('Add account'));
+    expect(within(screen.getByRole('dialog')).getByText('Step 1 of 2. Which one?')).toBeTruthy();
   });
 
-  it('with LinkedIn added, Add integration is an outline button', async () => {
+  it('with LinkedIn added, Add account is an outline button', async () => {
     serve();
     renderWithClient(<IntegrationsPage />);
     await screen.findByText('LinkedIn');
-    expect(btn('Add integration').className).not.toMatch(/bg-primary/);
-    expect(screen.queryByText('No integrations yet')).toBeNull();
-    fireEvent.click(btn('Add integration'));
+    expect(btn('Add account').className).not.toMatch(/bg-primary/);
+    expect(screen.queryByText(/^No accounts yet/)).toBeNull();
+    fireEvent.click(btn('Add account'));
     expect(within(screen.getByRole('dialog')).getByText('Already added.')).toBeTruthy();
   });
 
@@ -55,21 +61,21 @@ describe('IntegrationsPage', () => {
     serve({ ...login('ok') });
     const started = view409();
     renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText('Logged in')).toBeTruthy();
-    expect(screen.getByText(/Logged in, in the app's own browser\. Checked .*; last LinkedIn read worked 10 minutes ago\./)).toBeTruthy();
+    expect((await screen.findByText('Logged in.')).parentElement!.textContent).toMatch(/^Logged in\. Checked .*\. The last page was read 10 minutes ago\.$/);
     expect(has('Log in again') && has('Check now') && has('Log out')).toBe(true);
     expect(has('Log in')).toBe(false);
     fireEvent.click(btn('Log in again'));
-    expect(within(screen.getByRole('dialog')).getByText('Step 2 of 2: log in inside the app\'s own browser')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByText('Log in to LinkedIn')).toBeTruthy();
     await waitFor(() => expect(started).toHaveLength(1));
   });
 
-  it('expired: red callout with the time, Log in again is primary', async () => {
+  it('expired: red callout with the time, Log in is the filled button', async () => {
     serve({ ...login('expired') });
     renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText('Login expired')).toBeTruthy();
+    expect(await screen.findByText('Login ran out.')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toMatch(/LinkedIn signed the app's browser out \(it asked to sign in at .+\)\. LinkedIn job links fail until you log in again\./);
-    expect(btn('Log in again').className).toMatch(/bg-primary/);
+    expect(btn('Log in').className).toMatch(/bg-primary/);
+    expect(has('Log in again')).toBe(false);
     expect(has('Check now') && has('Log out')).toBe(true);
     expect(has('Read my profile')).toBe(false); // not logged in
   });
@@ -78,12 +84,14 @@ describe('IntegrationsPage', () => {
     serve({ ...login('none', null) });
     const started = view409();
     renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText('No login')).toBeTruthy();
-    expect(screen.getByText(/No login: LinkedIn job links are read without one/)).toBeTruthy();
+    expect(await screen.findByText('Not logged in.')).toBeTruthy();
+    expect(screen.getByText(/Most LinkedIn links cannot be read without a login/)).toBeTruthy();
     expect(has('Log in again') || has('Check now') || has('Log out') || has('Read my profile')).toBe(false);
-    expect(screen.getByText(/More, then Save to PDF/)).toBeTruthy();
+    await other('Upload a PDF'); // how to get the PDF
+    expect(screen.getByText('More').closest('li')!.textContent).toBe('Press More, then Save to PDF.');
+    expect(btn('Choose file')).toBeTruthy();
     fireEvent.click(btn('Log in'));
-    expect(within(screen.getByRole('dialog')).getByText('Step 2 of 2: log in inside the app\'s own browser')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByText('Log in to LinkedIn')).toBeTruthy();
     await waitFor(() => expect(started).toHaveLength(1));
   });
 
@@ -101,15 +109,15 @@ describe('IntegrationsPage', () => {
     serve({ task: { kind: 'profile', running: false, error: "Couldn't read your profile: LinkedIn asked to sign in. Log in again, or upload a PDF instead." } });
     renderWithClient(<IntegrationsPage />);
     const msg = await screen.findByText(/Couldn't read your profile/);
-    expect(msg.closest('div')?.textContent).toContain('Your profile');
+    expect(msg.closest('div')?.textContent).toContain('Your LinkedIn profile');
     expect(screen.queryByText(/The check couldn't/)).toBeNull();
   });
 
-  it('profile none: not added, Read my profile (logged in), Upload PDF, Paste text, Remove; no View text', async () => {
+  it('profile none: not added, Read my profile (logged in), Add it another way, Remove; no View text', async () => {
     serve();
     renderWithClient(<IntegrationsPage />);
     expect(await screen.findByText('Not added. Your resume is enough; this adds detail for fit scoring.')).toBeTruthy();
-    expect(has('Read my profile') && has('Upload PDF') && has('Paste text') && has('Remove')).toBe(true);
+    expect(has('Read my profile') && has('Add it another way') && has('Remove')).toBe(true);
     expect(has('View text') || has('Read again')).toBe(false);
   });
 
@@ -129,13 +137,13 @@ describe('IntegrationsPage', () => {
     serve({ profile: { chars: 10937, source, addedAt: Date.parse('2026-11-22T12:00:00') } });
     renderWithClient(<IntegrationsPage />);
     expect(await screen.findByText(new RegExp(`^${words} Nov 22, 2026 \\(10,937 characters\\)\\. Used for fit scoring\\.$`))).toBeTruthy();
-    expect(has('Read again') && has('View text') && has('Upload PDF') && has('Paste text') && has('Remove')).toBe(true);
+    expect(has('Read again') && has('View text') && has('Replace') && has('Remove')).toBe(true);
   });
 
   it('Read my profile and Read again appear only when logged in', async () => {
     serve({ ...login('expired'), profile: read() });
     renderWithClient(<IntegrationsPage />);
-    await screen.findByText('Login expired');
+    await screen.findByText('Login ran out.');
     expect(has('Read again') || has('Read my profile')).toBe(false);
     expect(has('View text') && has('Remove')).toBe(true);
   });
@@ -202,10 +210,10 @@ describe('IntegrationsPage', () => {
     serve();
     const sent = spy('put', '*/api/profile', 200);
     renderWithClient(<IntegrationsPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    await other('Paste text');
     fireEvent.click(btn('Cancel'));
     expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull();
-    fireEvent.click(btn('Paste text'));
+    await other('Paste text');
     const box = screen.getByLabelText('LinkedIn profile text');
     fireEvent.change(box, { target: { value: '   ' } });
     expect(btn('Save text').getAttribute('aria-disabled')).toBe('true');
@@ -215,10 +223,28 @@ describe('IntegrationsPage', () => {
     await waitFor(() => expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull());
   });
 
+  it('text typed in the paste box survives looking at the PDF way, and leaving asks; Save there sends it', async () => {
+    serve();
+    const sent = spy('put', '*/api/profile', 200);
+    renderWithClient(<><IntegrationsPage /><LeaveDialog /></>);
+    await other('Paste text');
+    fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'Half typed' } });
+    await other('Upload a PDF');
+    expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull();
+    fireEvent.click(btn('Cancel'));
+    expect((screen.getByLabelText('LinkedIn profile text') as HTMLTextAreaElement).value).toBe('Half typed');
+    const gone = vi.fn();
+    act(() => leave(gone));
+    expect(screen.getByRole('dialog').textContent).toContain('LinkedIn profile changes are not saved.');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(gone).toHaveBeenCalledOnce());
+    expect(sent).toEqual([JSON.stringify({ linkedinText: 'Half typed' })]);
+  });
+
   it('a paste over 50,000 characters cannot be saved and says why', async () => {
     serve();
     renderWithClient(<IntegrationsPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    await other('Paste text');
     fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'a'.repeat(50_001) } });
     expect(btn('Save text').getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByText('Too long: at most 50,000 characters.')).toBeTruthy();
@@ -227,7 +253,7 @@ describe('IntegrationsPage', () => {
   it('F9: the paste box is invalid and described by Too long only while it is too long', async () => {
     serve();
     renderWithClient(<IntegrationsPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    await other('Paste text');
     const box = screen.getByLabelText('LinkedIn profile text');
     expect(box.hasAttribute('aria-describedby')).toBe(false);
     fireEvent.change(box, { target: { value: 'a'.repeat(50_001) } });
@@ -321,7 +347,7 @@ describe('IntegrationsPage', () => {
     renderWithClient(<IntegrationsPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
-    expect(await screen.findByText('No integrations yet')).toBeTruthy();
+    expect(await screen.findByText(/^No accounts yet/)).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -345,7 +371,7 @@ describe('IntegrationsPage', () => {
     renderWithClient(<IntegrationsPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Log in' }));
     const before = gets;
-    expect(await within(screen.getByRole('dialog')).findByText('LinkedIn connected')).toBeTruthy();
+    expect(await within(screen.getByRole('dialog')).findByText('LinkedIn is connected')).toBeTruthy();
     await waitFor(() => expect(gets).toBeGreaterThan(before));
   });
 });
@@ -360,10 +386,10 @@ describe('a LinkedIn write that fails after leaving the page', () => {
     return { hits, release };
   };
   it.each([
-    ['Upload PDF', 'post', '*/api/profile/linkedin', async () => { fireEvent.change(await screen.findByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } }); },
+    ['Upload a PDF', 'post', '*/api/profile/linkedin', async () => { fireEvent.change(await screen.findByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } }); },
       "Couldn't add your LinkedIn PDF. Nothing was changed.", 'linkedin-upload'],
     ['Save text', 'put', '*/api/profile', async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+      await other('Paste text');
       fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'Staff engineer' } });
       fireEvent.click(btn('Save text'));
     }, "Couldn't save your LinkedIn text. Nothing was changed.", 'linkedin-text'],
@@ -393,7 +419,7 @@ describe('a LinkedIn write that fails after leaving the page', () => {
     serve();
     server.use(http.put('*/api/profile', () => HttpResponse.json({ message: 'That text is not allowed.' }, { status })));
     renderWithClient(<IntegrationsPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    await other('Paste text');
     const box = screen.getByLabelText('LinkedIn profile text');
     fireEvent.change(box, { target: { value: 'Staff engineer' } });
     fireEvent.click(btn('Save text'));
@@ -406,7 +432,7 @@ describe('a LinkedIn write that fails after leaving the page', () => {
     serve();
     server.use(http.post('*/api/profile/linkedin', () => HttpResponse.json({ message: 'Not a PDF.' }, { status: 400 })));
     renderWithClient(<IntegrationsPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Paste text' }));
+    await other('Paste text');
     fireEvent.change(await screen.findByLabelText('LinkedIn PDF'), { target: { files: [new File(['x'], 'Profile.pdf')] } });
     await screen.findByRole('alert');
     expect(screen.getByLabelText('LinkedIn profile text').hasAttribute('aria-describedby')).toBe(false);
@@ -439,13 +465,13 @@ describe('a LinkedIn write that fails after leaving the page', () => {
       expect(screen.queryByText('Greenhouse')).toBeNull();
     });
 
-    it('Greenhouse alone: its row shows, the empty state does not, Add integration is an outline button', async () => {
+    it('Greenhouse alone: its row shows, the empty state does not, Add account is an outline button', async () => {
       serveBoth(gh(), { added: false });
       renderWithClient(<IntegrationsPage />);
       expect(await screen.findByText('Greenhouse')).toBeTruthy();
-      expect(screen.queryByText('No integrations yet')).toBeNull();
+      expect(screen.queryByText(/^No accounts yet/)).toBeNull();
       expect(screen.queryByText('LinkedIn')).toBeNull();
-      expect(btn('Add integration').className).not.toMatch(/bg-primary/);
+      expect(btn('Add account').className).not.toMatch(/bg-primary/);
     });
 
     it('Log in opens step 2 for Greenhouse and starts its view, not LinkedIn\'s', async () => {

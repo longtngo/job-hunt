@@ -5,6 +5,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError, api } from '@/api/client';
 import { pollFrames, useApplyEnabled } from '@/api/hooks';
 import { LiveFrame } from '@/features/live/LiveFrame';
+import { CONTROL } from '@/features/profile/SettingRow';
 
 const LAUNCH = 'Chrome is not installed there, or the profile is in use by another window.';
 /** Per site: the view's path, the address bar's host and the copy that names it. */
@@ -130,20 +131,20 @@ export function LiveLogin({ onLoggedIn, site = 'linkedin' }: { onLoggedIn: (name
           <>
             <b className="text-foreground">Connection to the browser was lost.</b>
             <span>What you typed so far is kept in the browser.</span>
-            <Button variant="outline" onClick={() => again('reconnect')}>Reconnect</Button>
+            <Button variant="outline" className={CONTROL} onClick={() => again('reconnect')}>Reconnect</Button>
           </>
         )}
         {ui.s === 'closed' && (
           <>
             <b className="text-foreground">The {SITE} browser closed.</b>
-            <Button variant="outline" onClick={() => again('start')}>Start again</Button>
+            <Button variant="outline" className={CONTROL} onClick={() => again('start')}>Start again</Button>
           </>
         )}
         {ui.s === 'error' && (
           <>
             <b className="text-lo">Couldn't start the {SITE} browser on the server.</b>
             <span>{ui.message}</span>
-            <Button variant="outline" onClick={() => again('start')}>Try again</Button>
+            <Button variant="outline" className={CONTROL} onClick={() => again('start')}>Try again</Button>
           </>
         )}
       </div>

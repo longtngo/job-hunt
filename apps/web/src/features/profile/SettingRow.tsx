@@ -1,3 +1,4 @@
+import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { UNDO_MS } from '@/api/hooks';
@@ -73,6 +74,37 @@ export const toTitle = () => {
     document.querySelector<HTMLElement>(sel)?.focus();
   }
 };
+
+/** For a page whose controls come and go with what they do (Log out takes Log out away): when the focused one is gone, focus goes to
+ * the heading of the part it was in, else the page's title. Never to a button. */
+export function useKeepFocus() {
+  const box = useRef<HTMLDivElement | null>(null);
+  // A ref callback, not an effect: a page draws its box only once its data is in.
+  const ref = useCallback((root: HTMLDivElement | null) => {
+    box.current = root;
+    if (!root) return;
+    let at: Element[] = []; // the focused control and what holds it, innermost first
+    const seen = (e: Event) => { at = []; for (let n = e.target as Element | null; n && n !== root; n = n.parentElement) at.push(n); };
+    root.addEventListener('focusin', seen);
+    const watch = new MutationObserver(() => {
+      if (!at.length || at[0].isConnected || !focusLost(null)) return;
+      at.find((n) => n.isConnected && n.matches('[data-mark]'))?.querySelector<HTMLElement>('h2[tabindex]')?.focus();
+      at = [];
+      toTitle();
+    });
+    watch.observe(root, { childList: true, subtree: true });
+    return () => { box.current = null; root.removeEventListener('focusin', seen); watch.disconnect(); };
+  }, []);
+  return { ref, box };
+}
+
+/** A button that waits without losing focus: a press is ignored while `busy` (a disabled button drops focus to the page). */
+export function Act({ busy, onClick, className, ...rest }: Omit<React.ComponentProps<typeof Button>, 'onClick'> & { busy?: boolean; onClick: () => void }) {
+  return <Button type="button" variant="outline" {...rest} aria-disabled={busy || undefined} className={cn(CONTROL, 'aria-disabled:opacity-50', className)} onClick={() => { if (!busy) onClick(); }} />;
+}
+
+/** Amber: something failed or needs an answer. */
+export const WARN = 'rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm text-mid';
 
 /** The one Save for a page's typed fields. */
 export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string; busy: boolean; error?: React.ReactNode; onSave: () => void; onDiscard: () => void }) {

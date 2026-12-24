@@ -46,8 +46,8 @@ export function LiveFrame(p: {
       <div className="flex items-center gap-1 bg-muted px-2 py-1 text-xs text-muted-foreground">
         {p.toolbar && (
           <>
-            <Button variant="ghost" size="icon-sm" aria-label={p.toolbar.backLabel} disabled={!p.enabled} onClick={() => send({ type: 'back' })}><ArrowLeft /></Button>
-            <Button variant="ghost" size="icon-sm" aria-label={p.toolbar.reloadLabel} disabled={!p.enabled} onClick={() => send({ type: 'reload' })}><RotateCw /></Button>
+            <Button variant="ghost" size="icon" className="size-9 max-[839px]:size-11 [@media(height<480px)]:size-11" aria-label={p.toolbar.backLabel} title={p.toolbar.backLabel} disabled={!p.enabled} onClick={() => send({ type: 'back' })}><ArrowLeft /></Button>
+            <Button variant="ghost" size="icon" className="size-9 max-[839px]:size-11 [@media(height<480px)]:size-11" aria-label={p.toolbar.reloadLabel} title={p.toolbar.reloadLabel} disabled={!p.enabled} onClick={() => send({ type: 'reload' })}><RotateCw /></Button>
           </>
         )}
         <span className="min-w-0 flex-1 truncate rounded-full bg-background px-3 py-1">{p.jpeg ? `${p.host}${p.path}` : ' '}</span>

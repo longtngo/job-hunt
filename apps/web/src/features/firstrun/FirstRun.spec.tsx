@@ -599,7 +599,7 @@ describe('Settings: Claude account', () => {
     await screen.findByLabelText('Theme');
     cleanup();
     tab();
-    await screen.findByText('No integrations yet');
+    await screen.findByText(/^No accounts yet/);
     await new Promise((r) => setTimeout(r, 150));
     expect(screen.queryByText('Claude account')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Sign out of Claude' })).toBeNull();

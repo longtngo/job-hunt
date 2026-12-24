@@ -46,7 +46,7 @@ describe('SettingsPage', () => {
   it.each([
     ['Scoring', () => screen.findByRole('heading', { name: 'What counts most' })],
     ['What it learned', () => screen.findByText(/Rate or comment on a few jobs/)],
-    ['Accounts', () => screen.findByText('No integrations yet')],
+    ['Accounts', () => screen.findByText(/^No accounts yet/)],
     ['App', () => screen.findByLabelText('After you decide on a job')],
     ['Labs', () => screen.findByRole('switch')],
   ] as const)('%s shows its own page', async (name, shown) => {
@@ -61,7 +61,7 @@ describe('SettingsPage', () => {
     const onTab = vi.fn();
     renderWithClient(<SettingsPage tab="apply" onTab={onTab} />);
     expect(current()).toEqual(['Application answers']);
-    expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
     fireEvent.click(rowFor('Labs'));
     expect(onTab).toHaveBeenCalledWith('labs');
   });
@@ -71,7 +71,7 @@ describe('SettingsPage', () => {
     renderWithClient(<SettingsPage tab="apply" />);
     expect(await screen.findByText(hint)).toBeTruthy();
     await waitFor(() => expect(screen.queryAllByRole('heading', { name: 'Application details' })).toHaveLength(n));
-    expect(screen.queryAllByRole('heading', { name: 'Before Submit' })).toHaveLength(n);
+    expect(screen.queryAllByRole('heading', { name: 'Apply for me' })).toHaveLength(n);
     expect(screen.getByRole('heading', { name: 'Saved answers' }).closest('section')?.id).toBe('saved-answers');
     if (enabled) expect((await screen.findByRole('link', { name: 'Saved answers' })).getAttribute('href')).toBe('#saved-answers');
   });

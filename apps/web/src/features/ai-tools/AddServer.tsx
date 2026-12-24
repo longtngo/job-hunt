@@ -1,10 +1,13 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { parseCommand, type McpServerView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError, inputRefused } from '@/api/client';
 import { useAddMcpServer, useAiProbe, type AiProbe, type AiToolsData } from '@/api/hooks';
+import { useUnsaved } from '@/features/profile/leave';
+import { Act, BOX, CONTROL } from '@/features/profile/SettingRow';
+import { cn } from '@/lib/utils';
 import { defaultTicked, FolderPicker, REDACTION } from './FolderPicker';
 
 export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.';
@@ -14,11 +17,11 @@ export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MC
  * `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there.
  * `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command).
  */
-export function StartFailed({ tail, refused, refusedRoots = 0, id, hint = 'Check the command, then Test again.' }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string; hint?: string }) {
+export function StartFailed({ tail, refused, refusedRoots = 0, id, hint = 'Check the command, then test again.' }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string; hint?: string }) {
   return (
-    <div id={id} role="alert" className="my-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">
-      {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : `The server did not start. ${hint}`}
-      {tail && !(refused && refusedRoots > 0) && <pre className="mt-1 overflow-x-auto text-xs whitespace-pre-wrap">{tail}</pre>}
+    <div id={id} role="alert" className="my-2 rounded-lg bg-mid-soft px-3 py-2 text-sm text-mid">
+      {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : <><b>The tool did not start.</b> {hint}</>}
+      {tail && !(refused && refusedRoots > 0) && <pre className="mt-1 overflow-x-auto text-xs wrap-anywhere whitespace-pre-wrap">{tail}</pre>}
     </div>
   );
 }
@@ -37,20 +40,20 @@ export function ProbeProblem({ probe, id, hint }: { probe: Probe; id?: string; h
 }
 
 /** What a failed add says: the start output when there is one, else the server's own reason. `id`: the field it is about points here; `hint`: what to do next in this form. */
-export const AddFailed = ({ e, id, hint }: { e: Error; id?: string; hint?: string }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} id={id} hint={hint} /> : <div id={id} role="alert" className="my-2 text-sm text-lo">{e.message}</div>);
+export const AddFailed = ({ e, id, hint }: { e: Error; id?: string; hint?: string }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} id={id} hint={hint} /> : <div id={id} role="alert" className="my-2 text-sm text-destructive">{e.message}</div>);
 
 /** A field's aria-describedby: the ids of the error elements on screen, space-separated; none when none. */
 export const describedBy = (...ids: (string | false | undefined)[]) => ids.filter(Boolean).join(' ') || undefined;
 
 /** The failure (if any) and the buttons both add forms end with. */
-function FormFooter({ error, errorId, hint, disabled, onAdd, onBack, onClose }: { error: Error | null; errorId?: string; hint?: string; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
+function FormFooter({ error, errorId, hint, busy, disabled, onAdd, onBack, onClose }: { error: Error | null; errorId?: string; hint?: string; busy: boolean; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
   return (
     <>
       {error && <AddFailed e={error} id={errorId} hint={hint} />}
-      <div className="flex gap-2">
-        <Button disabled={disabled} onClick={onAdd}>{error ? 'Test again' : 'Test and add'}</Button>
-        <Button variant="ghost" onClick={onBack}>Back</Button>
-        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+      <div className="flex flex-wrap gap-2">
+        <Act variant="default" busy={disabled || busy} onClick={onAdd}>{busy ? 'Testing…' : error ? 'Test again' : 'Test and add'}</Act>
+        <Act onClick={onBack}>Back</Act>
+        <Act variant="ghost" onClick={onClose}>Cancel</Act>
       </div>
     </>
   );
@@ -62,48 +65,57 @@ export function CommandField({ value, onChange, addErrorId, addRefused }: { valu
   const id = useId();
   return (
     <div className="grid gap-1.5">
-      <Label htmlFor={id}>Command to start it</Label>
-      <Input id={id} className="font-mono" value={value} aria-invalid={p?.ok === false || addRefused || undefined} aria-describedby={describedBy(p?.ok === false && `${id}-why`, addErrorId)} onChange={(e) => onChange(e.target.value)} />
-      <p className="text-sm text-muted-foreground">Runs on the server as you, over stdin/stdout, with no shell.</p>
-      {p?.ok && <ul data-testid="parsed" className="flex flex-wrap gap-1">{p.argv.map((a, i) => <li key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{a}</li>)}</ul>}
-      {p?.ok === false && <p id={`${id}-why`} className="text-sm text-lo">{p.reason}</p>}
+      <Label htmlFor={id}>Command that starts it</Label>
+      <Input id={id} className={cn('font-mono', CONTROL, BOX)} value={value} placeholder="npx -y my-notes-mcp --read-only" aria-invalid={p?.ok === false || addRefused || undefined} aria-describedby={describedBy(p?.ok === false && `${id}-why`, addErrorId)} onChange={(e) => onChange(e.target.value)} />
+      <p className="text-muted-foreground">It runs on this computer as you, with no shell.</p>
+      {p?.ok && <ul data-testid="parsed" aria-label="The app runs" className="flex flex-wrap items-center gap-1">{p.argv.map((a, i) => <li key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs wrap-anywhere">{a}</li>)}</ul>}
+      {p?.ok === false && <p id={`${id}-why`} className="text-destructive">{p.reason}</p>}
     </div>
   );
 }
 
-function ReportsForm({ root: initial, onBack, onClose, onAdded }: { root: string; onBack: () => void; onClose: () => void; onAdded: (s: McpServerView) => void }) {
-  const [root, setRoot] = useState(initial);
-  const [checked, setChecked] = useState(initial); // the root the folder list was read for: a blur commits it
+/** A step's title takes focus when the step appears: the button that led to it is gone. */
+function StepTitle({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { ref.current?.focus(); }, []);
+  return <h3 ref={ref} tabIndex={-1} className="font-semibold outline-none">{children}</h3>;
+}
+
+type Form = { add: ReturnType<typeof useAddMcpServer>; onBack: () => void; onClose: () => void; onAdded: (s: McpServerView) => void };
+
+function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdded }: Form & { root: string; setRoot: (v: string) => void; initial: string; save: React.RefObject<(() => Promise<boolean>) | null> }) {
+  const [checked, setChecked] = useState(root || initial); // the root the folder list was read for: a blur commits it
   const probe = useAiProbe(checked);
   const rootId = useId();
-  const add = useAddMcpServer();
   const addId = add.error ? `${rootId}-add` : undefined; // a failed add's error is on screen
   const folders = probe.data?.folders;
   const failed = !folders && probeFailed(probe); // ProbeProblem's error line is on screen
   const [picked, setPicked] = useState<string[] | null>(null);
   const ticked = picked ?? (folders ?? []).filter((f) => defaultTicked(f.name)).map((f) => f.name);
+  const ready = !!folders && root === checked;
+  const body = () => ({ kind: 'reports' as const, name: 'Reports', root: checked, include: ticked });
+  save.current = () => (ready ? add.mutateAsync(body()).then((s) => { onAdded(s); return true; }, () => false) : Promise.resolve(false));
+  const read = () => { if (root !== checked) { setChecked(root); setPicked(null); } else if (failed && !probe.isFetching) void probe.refetch(); };
   return (
     <div className="grid gap-3">
-      <b>Add Reports</b>
+      <StepTitle>Add your reports</StepTitle>
       <div className="grid gap-1.5">
-        <Label htmlFor={rootId}>Reports folder</Label>
-        <Input id={rootId} className="font-mono" value={root} aria-invalid={(failed && probeFolderBad(probe)) || inputRefused(add.error) || undefined} aria-describedby={describedBy(failed && `${rootId}-why`, addId)} onChange={(e) => { setRoot(e.target.value); if (add.isError) add.reset(); }} onBlur={() => { if (root !== checked) { setChecked(root); setPicked(null); } else if (failed && !probe.isFetching) void probe.refetch(); }} />
+        <Label htmlFor={rootId}>Folder with your reports</Label>
+        <Input id={rootId} className={cn('font-mono', CONTROL, BOX)} readOnly={add.isPending} value={root} aria-invalid={(failed && probeFolderBad(probe)) || inputRefused(add.error) || undefined} aria-describedby={describedBy(failed && `${rootId}-why`, addId)} onChange={(e) => { setRoot(e.target.value); if (add.isError) add.reset(); }} onBlur={read} onKeyDown={(e) => { if (e.key === 'Enter') read(); }} />
+        <div><Act onClick={read}>Find folders</Act></div>
       </div>
-      <div className="grid gap-1.5">
-        <span className="text-sm font-medium">Folders it may read</span>
+      <fieldset className="grid gap-1.5">
+        <legend className="mb-1.5 font-medium">Folders it may read</legend>
         {folders ? <FolderPicker folders={folders} ticked={ticked} onChange={setPicked} />
           : <ProbeProblem probe={probe} id={`${rootId}-why`} hint="Check the folder path, then leave the field to look again." />}
-      </div>
-      <p className="text-sm text-muted-foreground">{REDACTION}</p>
-      <FormFooter error={add.error} errorId={addId} hint="Check the folder, then try again." disabled={!folders || add.isPending || root !== checked} onAdd={() => add.mutate({ kind: 'reports', name: 'Reports', root: checked, include: ticked }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
+      </fieldset>
+      <p className="text-muted-foreground">{REDACTION}</p>
+      <FormFooter error={add.error} errorId={addId} hint="Check the folder, then try again." busy={add.isPending} disabled={!ready} onAdd={() => add.mutate(body(), { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }
 
-function CustomForm({ onBack, onClose, onAdded }: { onBack: () => void; onClose: () => void; onAdded: (s: McpServerView) => void }) {
-  const [name, setName] = useState('');
-  const [command, setCommand] = useState('');
-  const add = useAddMcpServer();
+function CustomForm({ name, setName, command, setCommand, add, onBack, onClose, onAdded }: Form & { name: string; setName: (v: string) => void; command: string; setCommand: (v: string) => void }) {
   const nameId = useId();
   const addId = add.error ? `${nameId}-add` : undefined; // a failed add's error is on screen
   // The field a 400 names: `name: ...` is the Name box; the did-not-start response (it has a tail) and `command: ...` are the command box; any other error marks neither.
@@ -112,34 +124,50 @@ function CustomForm({ onBack, onClose, onAdded }: { onBack: () => void; onClose:
   const commandBad = inputRefused(e) && (e.tail !== undefined || e.message.startsWith('command: '));
   return (
     <div className="grid gap-3">
-      <b>Add custom MCP server</b>
-      <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} value={name} aria-invalid={nameBad || undefined} aria-describedby={nameBad ? addId : undefined} onChange={(ev) => { setName(ev.target.value); if (nameBad) add.reset(); }} /></div>
+      <StepTitle>Add an MCP server</StepTitle>
+      <div className="grid gap-1.5"><Label htmlFor={nameId}>Name</Label><Input id={nameId} className={cn(CONTROL, BOX)} readOnly={add.isPending} value={name} placeholder="Notes" aria-invalid={nameBad || undefined} aria-describedby={nameBad ? addId : undefined} onChange={(ev) => { setName(ev.target.value); if (nameBad) add.reset(); }} /></div>
       <CommandField value={command} onChange={(v) => { setCommand(v); if (add.isError && !nameBad) add.reset(); }} addErrorId={nameBad ? undefined : addId} addRefused={commandBad} />
-      <FormFooter error={add.error} errorId={addId} hint="Check the command, then try again." disabled={!name.trim() || !parseCommand(command).ok || add.isPending} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
+      <FormFooter error={add.error} errorId={addId} hint="Check the command, then try again." busy={add.isPending} disabled={!name.trim() || !parseCommand(command).ok} onAdd={() => add.mutate({ kind: 'custom', name, command }, { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }
 
-/** Add server, inline in the box: choose Reports or Custom, then that form. */
+/** Add a tool, inline: which kind, then that form. What was typed stays through Back, and leaving the page asks. */
 export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClose: () => void; onAdded: (s: McpServerView) => void }) {
-  const [choice, setChoice] = useState<'reports' | 'custom' | null>(null);
-  const [step, setStep] = useState<'choose' | 'form'>('choose');
+  const [step, setStep] = useState<'choose' | 'reports' | 'custom'>('choose');
+  const [root, setRoot] = useState(data.reportsRoot);
+  const [name, setName] = useState('');
+  const [command, setCommand] = useState('');
+  const add = useAddMcpServer();
+  const reportsSave = useRef<(() => Promise<boolean>) | null>(null);
   const hasReports = data.servers.some((s) => s.kind === 'reports');
   const added = (s: McpServerView) => { onAdded(s); onClose(); };
-  if (step === 'form' && choice === 'reports') return <ReportsForm root={data.reportsRoot} onBack={() => setStep('choose')} onClose={onClose} onAdded={added} />;
-  if (step === 'form' && choice === 'custom') return <CustomForm onBack={() => setStep('choose')} onClose={onClose} onAdded={added} />;
+  const save = () => {
+    if (step === 'reports') return reportsSave.current!();
+    if (step !== 'custom' || !name.trim() || !parseCommand(command).ok) return Promise.resolve(false);
+    return add.mutateAsync({ kind: 'custom', name, command }).then((s) => { added(s); return true; }, () => false);
+  };
+  useUnsaved(root !== data.reportsRoot || !!name.trim() || !!command.trim(), { name: 'New tool', busy: add.isPending, save, discard: onClose });
+  const back = () => { add.reset(); setStep('choose'); };
+  const form = { add, onBack: back, onClose, onAdded: added };
   const opt = (id: 'reports' | 'custom', title: string, note: string, disabled: boolean) => (
-    <label className={`flex gap-3 rounded-lg border p-3 ${disabled ? 'opacity-50' : ''}`}>
-      <input type="radio" name="mcp-kind" checked={choice === id} aria-disabled={disabled || undefined} onChange={() => { if (!disabled) setChoice(id); }} />
-      <span><b>{title}</b><span className="block text-sm text-muted-foreground">{note}</span></span>
-    </label>
+    <button type="button" aria-disabled={disabled || undefined} onClick={() => { if (!disabled) setStep(id); }}
+      className="grid min-h-11 gap-0.5 rounded-lg border border-input px-4 py-3 text-left hover:bg-muted aria-disabled:border-border aria-disabled:opacity-60">
+      <b>{title}</b><span className="text-muted-foreground">{note}</span>
+    </button>
   );
   return (
-    <div className="grid gap-2 border-t py-3">
-      <b>Add server</b>
-      {opt('reports', 'Reports', hasReports ? 'Already added. Add more report folders from its entry.' : 'Search your own engineering reports, read-only.', hasReports)}
-      {opt('custom', 'Custom MCP server', data.customAllowed ? 'Any MCP server that runs on this machine, by its start command.' : FLAG_OFF, !data.customAllowed)}
-      <div className="flex gap-2"><Button disabled={!choice} onClick={() => setStep('form')}>Next</Button><Button variant="ghost" onClick={onClose}>Cancel</Button></div>
+    <div className="mt-3 grid gap-3 rounded-lg border p-4 text-sm">
+      {step === 'reports' ? <ReportsForm {...form} root={root} setRoot={setRoot} initial={data.reportsRoot} save={reportsSave} onAdded={(s) => added(s)} />
+        : step === 'custom' ? <CustomForm {...form} name={name} setName={setName} command={command} setCommand={setCommand} />
+        : (
+          <>
+            <StepTitle>Add a tool: which kind?</StepTitle>
+            {opt('reports', 'Your reports', hasReports ? 'Already added. Use Change folders to add more.' : 'The chat can search your own reports. Read-only.', hasReports)}
+            {opt('custom', 'Another tool (MCP server)', data.customAllowed ? 'Any MCP server on this computer, by its start command.' : FLAG_OFF, !data.customAllowed)}
+            <div><Act variant="ghost" onClick={onClose}>Cancel</Act></div>
+          </>
+        )}
     </div>
   );
 }

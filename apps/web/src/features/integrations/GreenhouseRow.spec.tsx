@@ -13,7 +13,7 @@ const gh = (o: Partial<GreenhouseIntegration> = {}): GreenhouseIntegration => ({
 const btn = (name: string) => screen.getByRole('button', { name });
 const has = (name: string) => screen.queryByRole('button', { name }) != null;
 const HELP = 'Logging out of Greenhouse does not log you out of Google or Apple.';
-const render = (o: Partial<GreenhouseIntegration> = {}, onLogin = vi.fn()) => ({ onLogin, ...renderWithClient(<GreenhouseRow gh={gh(o)} onLogin={onLogin} />) });
+const render = (o: Partial<GreenhouseIntegration> = {}, onLogin = vi.fn()) => ({ onLogin, ...renderWithClient(<GreenhouseRow gh={gh(o)} filled onLogin={onLogin} />) });
 /** Records the calls to a path (with the app's header) and answers with the status. */
 const spy = (method: 'post' | 'delete', path: string, status = 200, message = 'x') => {
   const hits: string[] = [];
@@ -24,8 +24,7 @@ const spy = (method: 'post' | 'delete', path: string, status = 200, message = 'x
 describe('GreenhouseRow', () => {
   it('logged in: chip, checked time, Log in again / Check now / Log out / Remove, the Google-or-Apple help, no profile', () => {
     render();
-    expect(screen.getByText('Logged in')).toBeTruthy();
-    expect(screen.getByText(/Logged in, in the app's own browser\. Checked /)).toBeTruthy();
+    expect(screen.getByText('Logged in.').parentElement!.textContent).toMatch(/^Logged in\. Checked /);
     expect(['Log in again', 'Check now', 'Log out', 'Remove'].every(has)).toBe(true);
     expect(has('Log in')).toBe(false);
     expect(screen.getByText(HELP)).toBeTruthy();
@@ -34,19 +33,18 @@ describe('GreenhouseRow', () => {
     expect(btn('Log in again').className).not.toMatch(/bg-primary/);
   });
 
-  it('expired: red callout, primary Log in again', () => {
+  it('expired: amber callout, filled Log in', () => {
     render({ login: { state: 'expired', at: NOW } });
-    expect(screen.getByText('Login expired')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toMatch(/^Greenhouse signed the app's browser out \(it asked to sign in at .+\)\. Until you log in again, Apply for me fills Greenhouse forms itself\.$/);
-    expect(btn('Log in again').className).toMatch(/bg-primary/);
+    expect(screen.getByText('Login ran out.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/^Login ran out\. Greenhouse signed the app's browser out \(it asked to sign in at .+\)\. Until you log in again, Apply for me fills Greenhouse forms itself\.$/);
+    expect(btn('Log in').className).toMatch(/bg-primary/);
     expect(has('Check now') && has('Log out') && has('Remove')).toBe(true);
     expect(screen.getByText(HELP)).toBeTruthy();
   });
 
   it('no login: chip, Log in and Remove only, no help text', () => {
     const { onLogin } = render({ login: { state: 'none', at: null } });
-    expect(screen.getByText('No login')).toBeTruthy();
-    expect(screen.getByText(/^No login: Apply for me fills Greenhouse forms itself, without your Greenhouse profile\.$/)).toBeTruthy();
+    expect(screen.getByText('Not logged in.').parentElement!.textContent).toBe('Not logged in. Apply for me fills Greenhouse forms itself, without your Greenhouse profile.');
     expect(has('Log in again') || has('Check now') || has('Log out')).toBe(false);
     expect(has('Remove')).toBe(true);
     expect(screen.queryByText(HELP)).toBeNull();
@@ -59,7 +57,7 @@ describe('GreenhouseRow', () => {
     it('expired: the callout stops at the sign-out; Apply for me is not named', async () => {
       off();
       render({ login: { state: 'expired', at: NOW } });
-      await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/^Greenhouse signed the app's browser out \(it asked to sign in at .+\)\.$/));
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/^Login ran out\. Greenhouse signed the app's browser out \(it asked to sign in at .+\)\.$/));
     });
     it('the intro does not say it fills forms', async () => {
       off();
@@ -67,10 +65,10 @@ describe('GreenhouseRow', () => {
       expect(await screen.findByText("Signs in to Greenhouse as you in the app's own browser.")).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/fill/);
     });
-    it('no login: says "No login." only', async () => {
+    it('no login: says "Not logged in." only', async () => {
       off();
       render({ login: { state: 'none', at: null } });
-      expect(await screen.findByText('No login.')).toBeTruthy();
+      await waitFor(() => expect(screen.getByText('Not logged in.').parentElement!.textContent).toBe('Not logged in.'));
       expect(screen.queryByText(/Apply for me/)).toBeNull();
     });
   });

@@ -171,7 +171,7 @@ describe('App shell', () => {
     const side = await screen.findByRole('complementary', { name: 'Apply for me' });
     fireEvent.click(await within(side).findByRole('button', { name: link }));
     expect((await screen.findByRole('button', { name: /^Application answers/ })).getAttribute('aria-current')).toBe('page');
-    expect(await screen.findByRole('heading', { name: 'Before Submit' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
     await goTo('Profile & settings');
     expect((await screen.findByRole('button', { name: /^Resume and preferences/ })).getAttribute('aria-current')).toBe('page');
@@ -252,7 +252,7 @@ describe('App shell', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
     fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     fireEvent.click(screen.getByRole('button', { name: /Add a source…/ }));
-    expect(await screen.findByRole('button', { name: 'Next' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Add a tool: which kind?' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Chat and AI tools/ }).getAttribute('aria-current')).toBe('page');
   });
 
@@ -274,8 +274,8 @@ describe('App shell', () => {
     release();
     fireEvent.click(screen.getByRole('button', { name: /^Chat and AI tools/ }));
     fireEvent.click(screen.getByRole('button', { name: /^Chat and AI tools/ }));
-    expect(await screen.findByRole('button', { name: 'Add server' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Add a tool' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Add a tool: which kind?' })).toBeNull();
   });
 
   it('Open run goes to the run on Applying, and Ask chat puts the chat about its job beside it', async () => {

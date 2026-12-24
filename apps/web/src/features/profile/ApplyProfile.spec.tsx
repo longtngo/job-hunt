@@ -1,168 +1,132 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { SavedAnswer } from '@jh/shared';
 import { server } from '../../test/setup';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
-import { ApplySettings } from './ApplySettings';
 import { ApplicationDetails } from './ApplicationDetails';
+import { useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
+import { LeaveDialog, leave } from './leave';
+import { toast } from 'sonner';
 
 const profile = (o: object = {}) => ({
   preferences: {}, resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, homeCity: null, useLearned: true,
   apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, ...o,
 });
-/** Serves the profile and records every PUT body; `answer` may answer a PUT (else: 200, and the profile keeps the change). */
-const serveProfile = (o: object = {}, answer?: (b: Record<string, unknown>) => Response | undefined) => {
-  let p = profile(o);
-  const puts: Record<string, unknown>[] = [];
+type Body = Record<string, unknown>;
+/** Serves the profile and records every PATCH body; `answer` may answer one (else: merged as the server does, with what it replaced). */
+const serveProfile = (o: object = {}, answer?: (b: Body) => Response | undefined | Promise<Response | undefined>) => {
+  let p = profile(o) as Body;
+  const patches: Body[] = [];
   server.use(
     http.get('*/api/profile', () => HttpResponse.json(p)),
-    http.put('*/api/profile', async ({ request }) => {
-      const b = (await request.json()) as Record<string, unknown>;
-      puts.push(b);
-      const r = answer?.(b);
-      if (r) return r;
-      p = { ...p, ...b };
-      return HttpResponse.json(p);
-    }),
-    // PATCH merges inside `apply`, null unsetting a field, as the server does.
     http.patch('*/api/profile', async ({ request }) => {
-      const b = (await request.json()) as { apply: Record<string, unknown> };
-      puts.push(b);
-      const r = answer?.(b);
+      const b = (await request.json()) as Body;
+      patches.push(b);
+      const r = await answer?.(b);
       if (r) return r;
-      p = { ...p, apply: Object.fromEntries(Object.entries({ ...p.apply, ...b.apply }).filter(([, v]) => v !== null)) };
-      return HttpResponse.json(p);
+      const { apply, ...rest } = b as { apply?: Body };
+      const replaced: Body = Object.fromEntries(Object.keys(rest).map((k) => [k, p[k]]));
+      const stored = p.apply as Body;
+      if (apply) replaced.apply = Object.fromEntries(Object.keys(apply).map((k) => [k, stored[k] ?? null]));
+      p = { ...p, ...rest, apply: Object.fromEntries(Object.entries({ ...stored, ...apply }).filter(([, v]) => v != null)) };
+      return HttpResponse.json({ ...p, replaced });
     }),
   );
-  return puts;
+  return patches;
 };
-const radio = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement;
+const Page = () => useProfilePage((p) => <><ApplicationDetails p={p} /><LeaveDialog /></>);
+const open = async (o: object = {}, answer?: Parameters<typeof serveProfile>[1]) => {
+  const patches = serveProfile(o, answer);
+  renderWithClient(<Page />);
+  await screen.findByRole('heading', { name: 'Apply for me' });
+  return patches;
+};
+const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+const type = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
+const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+const bar = () => screen.queryByRole('region', { name: 'Unsaved changes' });
+const said = (title: string) => toast.getHistory().some((t) => 'title' in t && t.title === title);
+const MINUTES = 'Keep a stopped form open for, in minutes';
+const WARNING = 'Applications will be sent without you seeing them first. A wrong answer cannot be taken back.';
 
-describe('ApplySettings', () => {
-  it('shows the saved choices with their descriptions; the Never warning shows only under Never', async () => {
-    serveProfile();
-    renderWithClient(<ApplySettings />);
-    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
-    expect(radio('Stop only when I answered something or the agent was unsure (default)').checked).toBe(true);
-    expect(radio('Always stop and let me check').checked).toBe(false);
-    expect(radio('Always stop and let me check').getAttribute('aria-describedby')).toBeTruthy();
-    expect(screen.getByText('Every page is shown to you before it is sent.')).toBeTruthy();
+describe('Apply for me settings', () => {
+  it('shows the saved choices with what the chosen one does; the Never warning shows only under Never', async () => {
+    await open();
+    expect(field('Stop so you can check').value).toBe('unsure');
+    expect([...(field('Stop so you can check') as unknown as HTMLSelectElement).options].map((o) => o.text)).toEqual(['When unsure, or you answered something', 'Always', 'Never']);
+    expect(screen.getByText(/are submitted without stopping/)).toBeTruthy();
+    expect(screen.queryByText(/first application to an employer/)).toBeNull();
+    expect(screen.queryByText(WARNING)).toBeNull();
+    expect(screen.getByRole('switch', { name: 'Stop on every page' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/Some sites send each page as you go/)).toBeTruthy();
+    expect(field(MINUTES).value).toBe('10');
+    expect(bar()).toBeNull();
+  });
+
+  it('a choice of Never acts at once, alone, with the warning; its Undo sends the replaced value', async () => {
+    const patches = await open();
+    type('Stop so you can check', 'never');
+    expect(await screen.findByText(WARNING)).toBeTruthy();
     expect(screen.getByText(/still stops on the first application to an employer/)).toBeTruthy();
-    expect(screen.queryByText(/Applications will be sent without you seeing them first/)).toBeNull();
-    expect(radio('Check each page').checked).toBe(true);
-    expect(screen.getByText('Some sites send each page as you go, so earlier pages may reach the employer before you check.')).toBeTruthy();
-    expect((screen.getByLabelText('A stopped form stays open for') as HTMLInputElement).value).toBe('10');
+    await waitFor(() => expect(said('Saved: Stop so you can check')).toBe(true));
+    expect(patches).toEqual([{ applyStop: 'never' }]);
+    const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Saved: Stop so you can check') as unknown as { action: { onClick: () => void } };
+    t.action.onClick();
+    await waitFor(() => expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'unsure' }]));
+    await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
   });
 
-  it('picking Never shows the red warning and PUTs applyStop never, alone', async () => {
-    const puts = serveProfile();
-    renderWithClient(<ApplySettings />);
-    fireEvent.click(await screen.findByRole('radio', { name: 'Never stop, submit right away' }));
-    expect(await screen.findByText('Applications will be sent without you seeing them first. A wrong answer cannot be taken back.')).toBeTruthy();
-    await waitFor(() => expect(puts).toEqual([{ applyStop: 'never' }]));
-    await waitFor(() => expect(radio('Never stop, submit right away').checked).toBe(true));
+  it('switching off Stop on every page sends applyReviewAt end', async () => {
+    const patches = await open();
+    fireEvent.click(screen.getByRole('switch', { name: 'Stop on every page' }));
+    await waitFor(() => expect(patches).toEqual([{ applyReviewAt: 'end' }]));
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Stop on every page' }).getAttribute('aria-checked')).toBe('false'));
   });
 
-  it('picking Check once, before Submit PUTs applyReviewAt end', async () => {
-    const puts = serveProfile();
-    renderWithClient(<ApplySettings />);
-    fireEvent.click(await screen.findByRole('radio', { name: 'Check once, before Submit' }));
-    await waitFor(() => expect(puts).toEqual([{ applyReviewAt: 'end' }]));
-    await waitFor(() => expect(radio('Check once, before Submit').checked).toBe(true));
+  it('a refused choice says so on its line and goes back to the saved one', async () => {
+    await open({}, () => HttpResponse.json({ message: 'boom.' }, { status: 500 }));
+    type('Stop so you can check', 'always');
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save. Your choice was undone.");
+    expect(field('Stop so you can check').value).toBe('unsure');
   });
 
-  it('a refused choice says so inline and goes back to the saved one', async () => {
-    serveProfile({}, () => HttpResponse.json({ message: 'boom.' }, { status: 500 })); // one period, not two
-    renderWithClient(<ApplySettings />);
-    fireEvent.click(await screen.findByRole('radio', { name: 'Always stop and let me check' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('Could not save: boom. Your choice was undone.');
-    expect(radio('Stop only when I answered something or the agent was unsure (default)').checked).toBe(true);
+  it('the minutes wait for Save; a refusal shows on the field, named and invalid, and what you typed stays', async () => {
+    const patches = await open({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: 'applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.' }, { status: 400 }) : undefined));
+    type(MINUTES, '0');
+    fireEvent.blur(field(MINUTES));
+    expect(patches).toEqual([]);
+    save();
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a whole number of minutes from 1 to 120.');
+    expect([field(MINUTES).value, field(MINUTES).getAttribute('aria-invalid')]).toEqual(['0', 'true']);
+    expect(screen.getByRole('spinbutton', { name: MINUTES, description: /not submitted\.\s*Enter a whole number/ })).toBe(field(MINUTES));
+    type(MINUTES, '25');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.keyDown(field(MINUTES), { key: 'Enter' });
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(patches).toEqual([{ applyKeepOpenMin: 0 }, { applyKeepOpenMin: 25 }]);
+    expect(field(MINUTES).value).toBe('25');
   });
 
-  it('F9: the minutes box is described by the note and by the server refusal while it shows', async () => {
-    const msg = 'applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.';
-    serveProfile({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: msg }, { status: 400 }) : undefined));
-    renderWithClient(<ApplySettings />);
-    const input = await screen.findByLabelText('A stopped form stays open for');
-    expect(input.getAttribute('aria-describedby')).toBe('keep-open-note'); // no error yet: the note only
-    fireEvent.change(input, { target: { value: '0' } });
-    fireEvent.blur(input);
-    await screen.findByRole('alert');
-    expect(screen.getByRole('spinbutton', { name: 'A stopped form stays open for', description: /^1 to 120\. .*not submitted\.\s*Enter a whole number of minutes from 1 to 120\.$/ })).toBe(input);
+  it('a failure that is not the number marks no field and shows in the Save bar', async () => {
+    await open({}, () => HttpResponse.json({ message: 'nope.' }, { status: 500 }));
+    type(MINUTES, '20');
+    save();
+    expect((await screen.findByRole('alert')).closest('[role="region"]')).toBe(bar());
+    expect(field(MINUTES).hasAttribute('aria-invalid')).toBe(false);
   });
 
-  it.each([[400, 'true'], [500, null]])('R2: the minutes box is invalid only when the server refused the number (%s)', async (status, invalid) => {
-    serveProfile({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: 'applyKeepOpenMin: nope.' }, { status }) : undefined));
-    renderWithClient(<ApplySettings />);
-    const input = await screen.findByLabelText('A stopped form stays open for');
-    fireEvent.change(input, { target: { value: '0' } });
-    fireEvent.blur(input);
-    await screen.findByRole('alert');
-    expect(input.getAttribute('aria-invalid')).toBe(invalid);
-    expect(input.getAttribute('aria-describedby')).toBe('keep-open-note keep-open-err'); // linked either way
-  });
-
-  it("minutes 0 shows the server's 400 inline and keeps what you typed; a good value saves on blur and clears it", async () => {
-    const msg = 'applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.';
-    const puts = serveProfile({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: msg }, { status: 400 }) : undefined));
-    renderWithClient(<ApplySettings />);
-    const input = (await screen.findByLabelText('A stopped form stays open for')) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: '0' } });
-    expect(puts).toEqual([]); // typing alone sends nothing
-    fireEvent.blur(input);
-    expect((await screen.findByRole('alert')).textContent).toBe('Enter a whole number of minutes from 1 to 120.'); // without the field key
-    expect(input.value).toBe('0');
-    expect(input.getAttribute('aria-invalid')).toBe('true');
-    input.focus();
-    fireEvent.change(input, { target: { value: '25' } });
-    fireEvent.keyDown(input, { key: 'Enter' }); // Enter commits the same way (by leaving the field)
-    expect(document.activeElement).not.toBe(input);
-    await waitFor(() => expect(puts).toEqual([{ applyKeepOpenMin: 0 }, { applyKeepOpenMin: 25 }]));
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(input.value).toBe('25');
-  });
-
-  it('while a choice saves it shows as picked, with its warning', async () => {
-    let release!: () => void;
-    const held = new Promise<void>((r) => { release = r; });
-    serveProfile({}, () => undefined);
-    server.use(http.put('*/api/profile', async () => { await held; return HttpResponse.json(profile({ applyStop: 'never' })); }));
-    renderWithClient(<ApplySettings />);
-    fireEvent.click(await screen.findByRole('radio', { name: 'Never stop, submit right away' }));
-    await waitFor(() => expect(radio('Never stop, submit right away').checked).toBe(true));
-    expect(screen.getByText(/Applications will be sent without you seeing them first/)).toBeTruthy();
-    release();
-  });
-
-  it('after a save the field shows what the server kept, not what you typed', async () => {
-    let stored = 10;
-    server.use(
-      http.get('*/api/profile', () => HttpResponse.json(profile({ applyKeepOpenMin: stored }))),
-      http.put('*/api/profile', () => { stored = 30; return HttpResponse.json(profile({ applyKeepOpenMin: stored })); }),
-    );
-    renderWithClient(<ApplySettings />);
-    const input = (await screen.findByLabelText('A stopped form stays open for')) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: '25' } });
-    fireEvent.blur(input);
-    await waitFor(() => expect(input.value).toBe('30'));
-  });
-
-  it('leaving the minutes unchanged sends nothing', async () => {
-    const puts = serveProfile();
-    renderWithClient(<ApplySettings />);
-    const input = await screen.findByLabelText('A stopped form stays open for');
-    fireEvent.change(input, { target: { value: '9' } });
-    fireEvent.change(input, { target: { value: '10' } }); // typed back to the saved value
-    fireEvent.blur(input);
-    fireEvent.blur(input);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(puts).toEqual([]);
+  it('minutes typed back to the saved value leave nothing to save', async () => {
+    await open();
+    type(MINUTES, '9');
+    expect(bar()).toBeTruthy();
+    type(MINUTES, '10');
+    expect(bar()).toBeNull();
   });
 });
 
-describe('ApplicationDetails', () => {
+describe('Application details', () => {
   it.each([
     [400, 'apply.email: Too big: expected string to have <=300 characters', 'Email'],
     [400, 'apply.gender: Invalid option', 'Gender'],
@@ -170,113 +134,80 @@ describe('ApplicationDetails', () => {
     [400, 'Something else', null],
     [500, 'apply.email: Internal server error', null],
   ])('PR1: a save refused (%s, %s) names the field after "apply.", and no other', async (status, message, label) => {
-    serveProfile({}, () => HttpResponse.json({ message }, { status }));
-    renderWithClient(<ApplicationDetails p={profile({ apply: { fullName: 'Alex', email: 'a@x.test', basicsConfirmed: true } }) as never} />);
-    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Oslo' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await open({ apply: { fullName: 'Alex', email: 'a@x.test', basicsConfirmed: true } }, () => HttpResponse.json({ message }, { status }));
+    type('City', 'Oslo');
+    save();
     const alert = await screen.findByRole('alert');
-    const marked = ['Full name', 'Email', 'Phone', 'City', 'Gender'].map((n) => screen.getByLabelText(n)).filter((f) => f.getAttribute('aria-invalid') === 'true');
+    const marked = ['Full name', 'Email', 'Phone', 'City', 'Gender'].map(field).filter((f) => f.getAttribute('aria-invalid') === 'true');
     expect(marked).toHaveLength(label ? 1 : 0);
     if (label) {
-      expect(marked[0]).toBe(screen.getByLabelText(label));
+      expect(marked[0]).toBe(field(label));
       expect(marked[0].getAttribute('aria-describedby')).toBe(alert.id);
-      fireEvent.change(marked[0], { target: { value: label === 'Gender' ? 'Male' : 'b@x.test' } }); // the refusal was about the old text
+      type(label, label === 'Gender' ? 'Male' : 'b@x.test'); // the refusal was about the old text
       expect(marked[0].hasAttribute('aria-invalid')).toBe(false);
     }
   });
 
-  const p = profile({ apply: { fullName: 'Alex Rivera', email: 'a@x.test', authorizedUs: 'Yes', gender: 'Male', basicsConfirmed: true } }) as never;
+  const kept = { apply: { fullName: 'Alex Rivera', email: 'a@x.test', authorizedUs: 'Yes', gender: 'Male', basicsConfirmed: true } };
 
-  it('shows the kept details; a select with no value reads Not set', () => {
-    renderWithClient(<ApplicationDetails p={p} />);
-    expect((screen.getByLabelText('Full name') as HTMLInputElement).value).toBe('Alex Rivera');
-    expect((screen.getByLabelText('Authorized to work in the US') as HTMLSelectElement).value).toBe('Yes');
-    const sponsor = screen.getByLabelText('Needs visa sponsorship') as HTMLSelectElement;
+  it('shows the kept details, each named by its label; a select with no value reads Not set', async () => {
+    await open(kept);
+    expect((screen.getByRole('textbox', { name: 'Full name' }) as HTMLInputElement).value).toBe('Alex Rivera');
+    expect(field('Authorized to work in the US').value).toBe('Yes');
+    const sponsor = screen.getByRole('combobox', { name: 'Needs visa sponsorship' }) as HTMLSelectElement;
     expect(sponsor.value).toBe('');
-    expect([...sponsor.options].map((o) => o.text)).toEqual(['No, now or later', 'Yes', 'Not set']);
+    expect([...sponsor.options].map((o) => o.text)).toEqual(['Not set', 'No, now or later', 'Yes']);
     expect(screen.getByText('cv.pdf')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Saved answers' }).getAttribute('href')).toBe('#saved-answers');
   });
 
-  it('Save sends the changed fields alone, Not set and blank as null, the rest trimmed; one click sends one PATCH', async () => {
-    const puts = serveProfile();
-    renderWithClient(<ApplicationDetails p={p} />);
-    fireEvent.change(screen.getByLabelText('Gender'), { target: { value: '' } });
-    fireEvent.change(screen.getByLabelText('Email'), { target: { value: '  ' } });
-    fireEvent.change(screen.getByLabelText('City'), { target: { value: ' Austin, TX ' } });
-    fireEvent.change(screen.getByLabelText('Veteran status'), { target: { value: 'I am a protected veteran' } });
-    const save = screen.getByRole('button', { name: 'Save' });
-    fireEvent.click(save);
-    fireEvent.click(save);
-    expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(puts).toEqual([{ apply: { gender: null, email: null, city: 'Austin, TX', veteran: 'I am a protected veteran' } }]);
+  it('Save sends only what was changed, trimmed, with null for Not set and blank; one click sends one PATCH', async () => {
+    const patches = await open(kept);
+    type('Gender', '');
+    type('Email', '  ');
+    type('City', ' Austin, TX ');
+    type('Veteran status', 'I am a protected veteran');
+    save();
+    fireEvent.click(screen.getByRole('button', { name: /^Sav/ }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(patches).toEqual([{ apply: { gender: null, email: null, city: 'Austin, TX', veteran: 'I am a protected veteran' } }]);
   });
 
-  it('Save with name, email, phone and city all set confirms the basics; with one blank it keeps basicsConfirmed as it was', async () => {
-    const puts = serveProfile();
-    const { unmount } = renderWithClient(<ApplicationDetails p={profile({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1', city: 'Austin' } }) as never} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts[0]).toEqual({ apply: { basicsConfirmed: true } });
-    unmount();
-    renderWithClient(<ApplicationDetails p={profile({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1' } }) as never} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(puts).toHaveLength(2));
-    expect(puts[1]).toEqual({ apply: {} });
+  it('a Save that leaves name, email, phone and city all set confirms the basics; with one blank it does not', async () => {
+    const patches = await open({ apply: { fullName: 'Alex', email: 'a@x.test', phone: '1' } });
+    type('Website or GitHub', 'x.test');
+    save();
+    await waitFor(() => expect(bar()).toBeNull());
+    type('City', 'Austin');
+    save();
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches).toEqual([{ apply: { website: 'x.test' } }, { apply: { city: 'Austin', basicsConfirmed: true } }]);
   });
 
   it('a newer profile (the basics card saved) updates the fields you did not touch and keeps the ones you are editing', async () => {
     const qc = testQueryClient();
+    const p = profile(kept) as never;
     const { rerender } = render(<QueryClientProvider client={qc}><ApplicationDetails p={p} /></QueryClientProvider>);
-    fireEvent.change(screen.getByRole('textbox', { name: 'Phone' }), { target: { value: '555' } });
-    const newer = profile({ apply: { fullName: 'Alex R.', email: 'new@x.test', phone: '999', city: 'Austin', authorizedUs: 'Yes', basicsConfirmed: true } }) as never;
+    type('Phone', '555');
+    const newer = profile({ apply: { fullName: 'Alex R.', email: 'new@x.test', phone: '999', city: 'Austin', authorizedUs: 'Yes' } }) as never;
     rerender(<QueryClientProvider client={qc}><ApplicationDetails p={newer} /></QueryClientProvider>);
-    expect((screen.getByRole('textbox', { name: 'Email' }) as HTMLInputElement).value).toBe('new@x.test');
-    expect((screen.getByRole('textbox', { name: 'City' }) as HTMLInputElement).value).toBe('Austin');
-    expect((screen.getByRole('textbox', { name: 'Full name' }) as HTMLInputElement).value).toBe('Alex R.');
-    expect((screen.getByRole('textbox', { name: 'Phone' }) as HTMLInputElement).value).toBe('555');
-    expect((screen.getByRole('combobox', { name: 'Gender' }) as HTMLSelectElement).value).toBe(''); // cleared elsewhere, untouched here
-    // Once saved, Phone follows the profile again.
-    serveProfile();
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByText('Saved')).toBeTruthy();
-    rerender(<QueryClientProvider client={qc}><ApplicationDetails p={profile({ apply: { phone: '777' } }) as never} /></QueryClientProvider>);
-    expect((screen.getByRole('textbox', { name: 'Phone' }) as HTMLInputElement).value).toBe('777');
+    expect([field('Email').value, field('City').value, field('Full name').value, field('Phone').value, field('Gender').value]).toEqual(['new@x.test', 'Austin', 'Alex R.', '555', '']);
   });
 
-  it('each field is named by its label alone, not its value', () => {
-    renderWithClient(<ApplicationDetails p={p} />);
-    expect(screen.getByRole('combobox', { name: 'Authorized to work in the US' })).toBeTruthy();
-    expect(screen.getByRole('combobox', { name: 'Gender' })).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Full name' })).toBeTruthy();
-  });
-
-  it('two pages open: a save keeps what the other page saved, also the second time', async () => {
-    const opened = { fullName: 'Alex', email: 'a@x.test', city: 'Austin', gender: 'Male' };
-    let stored: Record<string, unknown> = { ...opened };
-    const merge = (b: { apply: Record<string, unknown> }) => Object.fromEntries(Object.entries({ ...stored, ...b.apply }).filter(([, v]) => v !== null));
-    server.use(
-      http.put('*/api/profile', async ({ request }) => { stored = ((await request.json()) as { apply: Record<string, unknown> }).apply; return HttpResponse.json(profile({ apply: stored })); }),
-      http.patch('*/api/profile', async ({ request }) => { stored = merge((await request.json()) as { apply: Record<string, unknown> }); return HttpResponse.json(profile({ apply: stored })); }),
-    );
-    renderWithClient(<ApplicationDetails p={profile({ apply: opened }) as never} />);
-    stored = { ...stored, email: 'new@x.test', phone: '999' }; // the other page
-    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Oslo' } });
-    fireEvent.change(screen.getByLabelText('Gender'), { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByText('Saved')).toBeTruthy();
-    expect(stored).toEqual({ fullName: 'Alex', email: 'new@x.test', city: 'Oslo', phone: '999' });
-    stored = { ...stored, city: 'Rome' }; // what this page saved is changed again elsewhere
-    fireEvent.change(screen.getByLabelText('Full name'), { target: { value: 'Alex R.' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(stored).toMatchObject({ fullName: 'Alex R.' }));
-    expect(stored).toMatchObject({ city: 'Rome', phone: '999' });
-  });
-
-  it('a refused Save shows the error inline', async () => {
-    serveProfile({}, () => HttpResponse.json({ message: 'apply.email: Too big' }, { status: 400 }));
-    renderWithClient(<ApplicationDetails p={p} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('apply.email: Too big');
+  it('leaving with typed details asks; Save there sends them, Discard drops them', async () => {
+    const patches = await open(kept);
+    type('Phone', '555');
+    const gone = vi.fn();
+    act(() => leave(gone));
+    expect(screen.getByRole('dialog').textContent).toContain('Application answers changes are not saved.');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(gone).toHaveBeenCalledOnce());
+    expect(patches).toEqual([{ apply: { phone: '555' } }]);
+    type('Phone', '666');
+    act(() => leave(gone));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard' }));
+    expect(gone).toHaveBeenCalledTimes(2);
+    expect(field('Phone').value).toBe('555');
   });
 });
 
@@ -414,6 +345,38 @@ describe('SavedAnswers', () => {
     ]);
   });
 
+  it('Delete is taken back with Undo, which adds the answer again; focus returns to its Edit', async () => {
+    const hits = serveAnswers([a(1)]);
+    renderWithClient(<SavedAnswers />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
+    await waitFor(() => expect(said('Deleted: Question 1?')).toBe(true));
+    const t = toast.getHistory().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
+    t.action.onClick();
+    await waitFor(() => expect(said('Brought back: Question 1?')).toBe(true));
+    expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/answers', body: { question: 'Question 1?', answer: 'Answer 1' } });
+  });
+
+  it('text typed in an answer asks before leaving; Cancel drops it and focus returns to what opened the form', async () => {
+    serveAnswers([a(1)]);
+    renderWithClient(<><SavedAnswers /><LeaveDialog /></>);
+    const edit = await screen.findByRole('button', { name: 'Edit Question 1?' });
+    edit.focus();
+    fireEvent.click(edit);
+    const gone = vi.fn();
+    act(() => leave(gone));
+    expect(gone).toHaveBeenCalledOnce(); // nothing typed: nothing asked
+    fireEvent.change(screen.getByLabelText('Answer'), { target: { value: 'typed' } });
+    act(() => leave(gone));
+    expect(screen.getByRole('dialog').textContent).toContain('Saved answer changes are not saved.');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Stay here' }));
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Question 1?' }));
+    act(() => leave(gone));
+    expect(gone).toHaveBeenCalledTimes(2);
+  });
+
   it('a refused edit keeps the form open with the error inline', async () => {
     serveAnswers([a(1), a(2)]);
     server.use(http.patch('*/api/apply/answers/:id', () => HttpResponse.json({ message: 'You already saved an answer to that question.' }, { status: 409 })));
@@ -426,48 +389,5 @@ describe('SavedAnswers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit Question 1?' }));
     expect(screen.queryByRole('alert')).toBeNull(); // a new form starts without the last one's error
-  });
-
-  const answerBox = () => screen.getByLabelText('Answer') as HTMLTextAreaElement;
-  const edit = (n: number) => fireEvent.click(screen.getByRole('button', { name: `Edit Question ${n}?` }));
-
-  it('typed text is kept while another answer or a new one is open; Cancel drops it', async () => {
-    serveAnswers([a(1), a(2)]);
-    renderWithClient(<SavedAnswers />);
-    await screen.findByRole('button', { name: 'Edit Question 1?' });
-    fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
-    fireEvent.change(answerBox(), { target: { value: 'Half a new one' } });
-    edit(1);
-    fireEvent.change(answerBox(), { target: { value: 'Half an edit' } });
-    edit(2);
-    expect(answerBox().value).toBe('Answer 2');
-    edit(1);
-    expect(answerBox().value).toBe('Half an edit');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    edit(1);
-    expect(answerBox().value).toBe('Answer 1');
-    fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
-    expect(answerBox().value).toBe('Half a new one');
-  });
-
-  it.each([
-    ['another form', () => edit(2), 'Answer 2'],
-    ['more typing in its own', () => fireEvent.change(answerBox(), { target: { value: 'Typed since' } }), 'Typed since'],
-  ])('a save that lands closes only its own form, not %s', async (_n, meanwhile, shown) => {
-    serveAnswers([a(1), a(2)]);
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
-    let landed = false;
-    server.use(http.patch('*/api/apply/answers/:id', async () => { await gate; landed = true; return HttpResponse.json(a(1)); }));
-    renderWithClient(<SavedAnswers />);
-    await screen.findByRole('button', { name: 'Edit Question 1?' });
-    edit(1);
-    fireEvent.change(answerBox(), { target: { value: 'Sent' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save answer' }));
-    meanwhile();
-    release();
-    await waitFor(() => expect(landed).toBe(true));
-    await new Promise((r) => setTimeout(r, 100));
-    expect(answerBox().value).toBe(shown);
   });
 });

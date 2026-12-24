@@ -8,7 +8,6 @@ import { useApplyEnabled } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
-import { ApplySettings } from './ApplySettings';
 import { AppSettings } from './ChatSettings';
 import { ExtensionSettings } from './ExtensionSettings';
 import { LabsSettings } from './LabsSettings';
@@ -33,22 +32,17 @@ const PAGES: [PageId, string, string][] = [
   ['labs', 'Labs', 'Features on trial'],
 ];
 // These bring their own heading.
-const OWN_TITLE: PageId[] = ['integrations', 'ai-tools', 'extension'];
+const OWN_TITLE: PageId[] = ['extension'];
 
 // The pages kept as they were: their buttons and rows may wrap, so nothing is cut at large text.
 const WRAP = 'grid grid-cols-[minmax(0,1fr)] wrap-anywhere [&_.flex]:flex-wrap [&_.grid]:grid-cols-[minmax(0,1fr)] [&_[data-slot=button]]:h-auto [&_[data-slot=button]]:min-h-9 [&_[data-slot=button]]:max-w-full [&_[data-slot=button]]:shrink [&_[data-slot=button]]:whitespace-normal';
 
-const Answers = () => {
+function Answers() {
   const applyOn = useApplyEnabled(); // off: the details are hidden, the data is kept
-  const details = useProfilePage((p) => <ApplicationDetails p={p} />);
-  return (
-    <>
-      {applyOn && <ApplySettings />}
-      {applyOn && <Section id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them.">{details}</Section>}
-      <Section id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Section>
-    </>
-  );
-};
+  const saved = <Section id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Section>;
+  const on = useProfilePage((p) => <ApplicationDetails p={p}>{saved}</ApplicationDetails>);
+  return applyOn ? on : saved;
+}
 
 /** `tab`: the App's choice, which the address names; without it the page keeps its own. */
 export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void }) {
@@ -111,7 +105,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
             {page === 'profile' && <ProfilePage />}
             {page === 'scoring' && <ScoringPage />}
             {page === 'apply' && <Answers />}
-            {page === 'integrations' && <div className={WRAP}><IntegrationsPage /><ClaudeAccount /></div>}
+            {page === 'integrations' && <><IntegrationsPage /><div className={WRAP}><ClaudeAccount /></div></>}
             {page === 'ai-tools' && <AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} />}
             {page === 'app' && <AppSettings />}
             {page === 'extension' && <div className={WRAP}><ExtensionSettings /></div>}

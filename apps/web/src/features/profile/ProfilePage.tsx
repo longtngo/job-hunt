@@ -23,7 +23,7 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A saved choice: acts at once, says so with its Undo, and a refused one goes back by itself. `write` sends one value and resolves to
  * the one it replaced. */
-function useChoice<T>(id: string, label: string, write: (v: T) => Promise<T>) {
+export function useChoice<T>(id: string, label: string, write: (v: T) => Promise<T>) {
   const track = useLostSave();
   const [failed, setFailed] = useState(false);
   const change = (next: T) => {

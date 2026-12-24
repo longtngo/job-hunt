@@ -6,6 +6,9 @@ import { ConfirmButton } from '@/components/ui/confirm-button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { rootsPatch, rootsRemove, useAiProbe, usePatchMcpServer, usePatchMcpServerInline, useRemoveMcpServer, useTestMcpServer } from '@/api/hooks';
 import { ago, fileCount, plural } from '@/lib/format';
+import { useUnsaved } from '@/features/profile/leave';
+import { Act, CONTROL, Toggle, undoable, WARN } from '@/features/profile/SettingRow';
+import { cn } from '@/lib/utils';
 import { CommandField, FLAG_OFF, ProbeProblem, StartFailed } from './AddServer';
 import { AddRoot } from './AddRoot';
 import { filesIn, FolderPicker, REDACTION } from './FolderPicker';
@@ -26,9 +29,9 @@ function Folders({ s, r, e }: { s: McpServerView; r: ReportsRootView; e: Edits }
   const several = e.roots.length > 1;
   return (
     <Collapsible open={shown} onOpenChange={setOpen} className="mt-2">
-      <CollapsibleTrigger className="text-left text-sm font-medium">Folders it may read · {none ? 'none ticked' : listed ? `${r.include.length} of ${plural(listed.length, 'folder')}, ${fileCount(files ?? 0)}` : `${plural(r.include.length, 'folder')} ticked`}</CollapsibleTrigger>
+      <CollapsibleTrigger className="min-h-9 text-left text-sm font-medium max-[839px]:min-h-11">Folders it may read · {none ? 'none ticked' : listed ? `${r.include.length} of ${plural(listed.length, 'folder')}, ${fileCount(files ?? 0)}` : `${plural(r.include.length, 'folder')} ticked`}</CollapsibleTrigger>
       <CollapsibleContent className="mt-2 grid gap-2">
-        {none && <div className="rounded-lg bg-mid-soft px-3 py-2 text-sm text-mid">{several ? `No folder ticked in ${r.name}: features that use Reports will find nothing there.` : 'No folder ticked: features that use Reports will find nothing.'}</div>}
+        {none && <div className={WARN}>{several ? `No folder ticked in ${r.name}: features that use Reports will find nothing there.` : 'No folder ticked: features that use Reports will find nothing.'}</div>}
         {folders ? <FolderPicker folders={folders} ticked={r.include} disabled={busy(e)} onChange={(names) => e.patch.mutate(rootsPatch(s.id, e.roots, e.roots.map((x) => ({ root: x.root, include: x === r ? names : x.include }))))} />
           : <ProbeProblem probe={probe} hint="Check that the report folder still exists." />}
       </CollapsibleContent>
@@ -45,77 +48,107 @@ function RootSection({ s, r, e }: { s: McpServerView; r: ReportsRootView; e: Edi
         <div className="min-w-0">
           <b className="mr-1.5 inline-block max-w-48 truncate align-bottom" title={r.name}>{r.name}</b><code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">{r.root}</code>
         </div>
-        <ConfirmButton className="ml-auto flex-none" label={<Trash2 className="size-4" aria-hidden />} aria-label={`Remove root ${r.name}`} title={last ? 'Remove root (last folder: removes the Reports server)' : 'Remove root'} variant="destructive"
+        <ConfirmButton className={cn('ml-auto min-w-9 flex-none max-[839px]:min-w-11', CONTROL)} label={<Trash2 className="size-4" aria-hidden />} aria-label={`Remove root ${r.name}`} title={last ? 'Remove root (last folder: removes the Reports server)' : 'Remove root'} variant="destructive"
           disabled={busy(e)}
           onConfirm={() => (last ? e.remove.mutate(rootsRemove(s.id, e.roots)) : e.patch.mutate(rootsPatch(s.id, e.roots, e.roots.filter((x) => x !== r))))} />
       </div>
-      {r.refused !== undefined ? <div className="mt-2 rounded-lg bg-lo-soft px-3 py-2 text-sm text-lo">{r.refused}</div> : <Folders s={s} r={r} e={e} />}
+      {r.refused !== undefined ? <div className={`mt-2 ${WARN}`}>{r.refused}</div> : <Folders s={s} r={r} e={e} />}
     </div>
   );
 }
 
 const quote = (a: string) => (a.includes(' ') ? `'${a}'` : a); // the parser's own way to keep a space inside one token
 
-export function ServerRow({ s, customAllowed, highlight }: { s: McpServerView; customAllowed: boolean; highlight?: boolean }) {
+/** One tool: what it is, Test, Change folders (reports) or Edit and Remove (your own), and whether it is used at all. */
+export function ServerRow({ s, customAllowed, isNew }: { s: McpServerView; customAllowed: boolean; isNew?: boolean }) {
   const patch = usePatchMcpServer();
   const add = usePatchMcpServerInline();
   const test = useTestMcpServer();
   const remove = useRemoveMcpServer();
   const [editing, setEditing] = useState(false);
+  const [folders, setFolders] = useState(false); // Change folders is open
+  const [why, setWhy] = useState(false);
   const initial = s.argv?.map(quote).join(' ') ?? '';
   const [command, setCommand] = useState(initial);
   const locked = s.kind === 'custom' && !customAllowed; // custom servers are off on this server
   const t = s.test;
   const testing = test.isPending;
   const n = t?.tools.length ?? 0;
-  const [chip, tone] = !s.enabled || locked ? ['Off', 'bg-muted text-muted-foreground'] : testing ? ['Testing…', 'bg-mid-soft text-mid'] : !t ? ['Not tested', 'bg-muted text-muted-foreground'] : !t.ok ? ['Not starting', 'bg-lo-soft text-lo'] : [`Connected · ${plural(n, 'tool')}`, 'bg-hi-soft text-hi'];
+  const [chip, tone] = !s.enabled || locked ? ['Off', 'bg-muted text-muted-foreground'] : testing ? ['Testing…', 'bg-mid-soft text-mid'] : !t ? ['Not tested', 'bg-muted text-muted-foreground'] : !t.ok ? ['Not starting', 'bg-mid-soft text-mid'] : [`Connected · ${plural(n, 'tool')}`, 'bg-hi-soft text-hi'];
   const reports = s.kind === 'reports';
   const roots = s.roots ?? [];
   const edits = { patch, add, remove, roots };
   const wait = busy(edits);
   const shownCommand = s.argv?.join(' ');
+  const refused = roots.filter((r) => r.refused !== undefined);
+  const empty = roots.filter((r) => r.refused === undefined && r.include.length === 0);
+  const closeEdit = () => { setEditing(false); setCommand(initial); };
+  const saveCommand = () => patch.mutateAsync({ id: s.id, command }).then(() => { setEditing(false); return true; }, () => false); // the hook says why
+  useUnsaved(editing && command !== initial, { name: 'Tool command', busy: patch.isPending, save: () => (parseCommand(command).ok ? saveCommand() : Promise.resolve(false)), discard: closeEdit });
+  const flip = () => {
+    const on = !s.enabled;
+    patch.mutateAsync({ id: s.id, enabled: on }).then(() => undoable(`Use ${s.name}`, `tool-${s.id}`, () => patch.mutateAsync({ id: s.id, enabled: !on })), () => undefined); // the hook's own message says it
+  };
   return (
-    <div className={`flex gap-3 border-t py-3 ${highlight ? 'bg-mid-soft' : ''}`}>
-      <button type="button" role="switch" aria-checked={s.enabled} aria-label={s.name} aria-disabled={wait || locked || undefined} onClick={() => { if (!wait && !locked) patch.mutate({ id: s.id, enabled: !s.enabled }); }}
-        className="relative mt-0.5 h-[22px] w-10 flex-none rounded-full bg-input transition-colors after:absolute after:left-[3px] after:top-[3px] after:size-4 after:rounded-full after:bg-white after:transition-[left] aria-checked:bg-primary aria-checked:after:left-[21px] aria-disabled:opacity-50" />
-      <div className="min-w-0 grow">
-        <div className="flex flex-wrap items-center gap-2"><b>{s.name}</b><span role="status" className={`rounded-full px-2 py-0.5 text-xs ${tone}`}>{chip}</span></div>
-        <p className="text-sm text-muted-foreground">{reports ? `Your engineering reports in ${roots.length === 1 ? roots[0].root : `${roots.length} folders`}, read-only.` : 'Custom MCP server.'}</p>
-        {!reports && <code className="my-1 block break-all rounded bg-muted px-2 py-1 text-xs">{shownCommand}</code>}
-        {s.enabled && t?.ok && !testing && (
-          <>
-            <div className="my-1 flex flex-wrap gap-1">{t.tools.map((x) => <code key={x} className="rounded bg-muted px-1.5 py-0.5 text-xs">{x}</code>)}</div>
-            <p className="text-sm text-muted-foreground">Started and answered in {(t.ms / 1000).toFixed(1)} s. Tested {ago(t.at)}.</p>
-          </>
-        )}
-        {s.enabled && t && !t.ok && !testing && <StartFailed tail={t.tail} refused={t.refused} refusedRoots={roots.filter((r) => r.refused !== undefined).length} hint={reports ? 'Check the report folders, then Test.' : undefined} />}
-        {!s.enabled && <p className="text-sm text-muted-foreground">Off: not offered to any feature, nothing is started.</p>}
-        {locked && <p className="text-sm text-lo">{FLAG_OFF}</p>}
-        {!reports && <p className="text-sm text-muted-foreground">The app does not check what a custom server reads or sends. Tick it below only if you trust it.</p>}
-        {reports && roots.map((r) => <RootSection key={r.root} s={s} r={r} e={edits} />)}
-        {reports && <AddRoot s={s} add={add} busy={wait} />}
-        {reports && <p className="mt-2 text-sm text-muted-foreground">{REDACTION}</p>}
-        {reports && (
-          <Collapsible className="mt-1">
-            <CollapsibleTrigger className="text-sm text-muted-foreground">Command</CollapsibleTrigger>
-            <CollapsibleContent><code className="block break-all rounded bg-muted px-2 py-1 text-xs">{shownCommand}</code></CollapsibleContent>
-          </Collapsible>
-        )}
-        {editing && (
-          <div className="mt-2 grid gap-2">
-            <CommandField value={command} onChange={setCommand} />
-            <div className="flex gap-2">
-              <Button size="sm" disabled={!parseCommand(command).ok || wait || testing} onClick={() => patch.mutate({ id: s.id, command }, { onSuccess: () => setEditing(false) })}>Save</Button>
-              <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setCommand(initial); }}>Cancel</Button>
-            </div>
-          </div>
-        )}
-        <div className="mt-2 flex gap-2">
-          <Button size="sm" variant="outline" disabled={testing || locked} onClick={() => test.mutate(s.id)}>{testing ? 'Testing…' : 'Test'}</Button>
-          {!reports && <Button size="sm" variant="outline" disabled={locked || testing} onClick={() => setEditing(true)}>Edit</Button>}
-          <ConfirmButton label="Remove" variant="destructive" onConfirm={() => remove.mutate(rootsRemove(s.id))} disabled={wait} />
+    <li className="border-b py-3 text-sm" aria-label={s.name}>
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-56 wrap-anywhere">
+          <p className="flex flex-wrap items-center gap-2"><b>{s.name}</b>{isNew && <span className="rounded-full bg-new-soft px-2 py-0.5 text-xs font-semibold text-new">New</span>}<span role="status" className={`rounded-full px-2 py-0.5 text-xs ${tone}`}>{chip}</span></p>
+          {reports
+            ? <p className="text-muted-foreground"><span>Your engineering reports in {roots.length === 1 ? roots[0].root : `${roots.length} folders`}, read-only.</span> {REDACTION}</p>
+            : <p className="text-muted-foreground">Runs <code className="rounded bg-muted px-1.5 py-0.5 text-xs break-all">{shownCommand}</code></p>}
+          {isNew && <p className="text-muted-foreground">The chat uses it from now on.</p>}
+          {!s.enabled && <p className="text-muted-foreground">Off: not offered to any feature, nothing is started.</p>}
+          {locked && <p className="text-mid">{FLAG_OFF}</p>}
+          {!reports && <p className="text-muted-foreground">The app does not check what a custom server reads or sends. Leave it on only if you trust it.</p>}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <Act busy={testing || locked} onClick={() => test.mutate(s.id)}>{testing ? 'Testing…' : 'Test'}</Act>
+          {reports ? <Act aria-expanded={folders} onClick={() => setFolders((o) => !o)}>Change folders</Act> : (
+            <>
+              <Act busy={locked || testing} onClick={() => setEditing(true)}>Edit</Act>
+              <ConfirmButton className={CONTROL} label="Remove" variant="destructive" onConfirm={() => remove.mutate(rootsRemove(s.id))} disabled={wait} />
+            </>
+          )}
+          <Toggle id={`tool-${s.id}`} on={s.enabled} label={`Use ${s.name}`} disabled={wait || locked} onFlip={flip} />
         </div>
       </div>
-    </div>
+      {s.enabled && t?.ok && !testing && (
+        <>
+          <div className="my-1 flex flex-wrap gap-1">{t.tools.map((x) => <code key={x} className="rounded bg-muted px-1.5 py-0.5 text-xs">{x}</code>)}</div>
+          <p className="text-muted-foreground">Started and answered in {(t.ms / 1000).toFixed(1)} s. Tested {ago(t.at)}.</p>
+        </>
+      )}
+      {s.enabled && t && !t.ok && !testing && <StartFailed tail={t.tail} refused={t.refused} refusedRoots={refused.length} hint={reports ? 'Check the report folders, then test.' : undefined} />}
+      {!folders && refused.length > 0 && (
+        <div className={`mt-2 ${WARN}`}>
+          {refused.length === 1 ? `One folder cannot be read: ${refused[0].name}.` : `${refused.length} folders cannot be read: ${refused.map((r) => r.name).join(', ')}.`}{' '}
+          <Button variant="link" className="h-auto min-h-6 p-0 text-mid underline" aria-expanded={why} onClick={() => setWhy((w) => !w)}>{why ? 'Hide' : 'See why'}</Button>
+          {why && refused.map((r) => <p key={r.root}>{r.refused}</p>)}
+        </div>
+      )}
+      {!folders && empty.length > 0 && <div className={`mt-2 ${WARN}`}>No folder ticked{roots.length > 1 ? ` in ${empty.map((r) => r.name).join(', ')}` : ''}: features that use Reports will find nothing{roots.length > 1 ? ' there' : ''}.</div>}
+      {/* Hidden, not removed: a path being typed stays. */}
+      {reports && (
+        <div hidden={!folders}>
+          {roots.map((r) => <RootSection key={r.root} s={s} r={r} e={edits} />)}
+          <AddRoot s={s} add={add} busy={wait} />
+          <Collapsible className="mt-1">
+            <CollapsibleTrigger className="min-h-9 text-sm text-muted-foreground max-[839px]:min-h-11">Command</CollapsibleTrigger>
+            <CollapsibleContent><code className="block rounded bg-muted px-2 py-1 text-xs break-all">{shownCommand}</code></CollapsibleContent>
+          </Collapsible>
+          <ConfirmButton className={cn('mt-1', CONTROL)} label="Remove" variant="destructive" onConfirm={() => remove.mutate(rootsRemove(s.id))} disabled={wait} />
+        </div>
+      )}
+      {editing && (
+        <div className="mt-2 grid gap-2 rounded-lg border p-4">
+          <CommandField value={command} onChange={setCommand} />
+          <div className="flex gap-2">
+            <Act busy={!parseCommand(command).ok || wait || testing} onClick={() => void saveCommand()}>Save</Act>
+            <Act variant="ghost" onClick={closeEdit}>Cancel</Act>
+          </div>
+        </div>
+      )}
+    </li>
   );
 }

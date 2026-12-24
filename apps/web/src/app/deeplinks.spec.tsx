@@ -651,7 +651,7 @@ describe('deep links while Apply for me is off', () => {
     expect(await screen.findByRole('heading', { name: 'Saved answers' })).toBeTruthy();
     await settle();
     expect(window.location.search).toBe('?tab=settings&section=apply');
-    expect(screen.queryByRole('heading', { name: 'Before Submit' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Apply for me' })).toBeNull();
     expect(calls(s)).toEqual([0, 0]);
   });
   it('off: a run link alone is dropped by replace and no tab piles up for when the switch comes on', async () => {
@@ -976,9 +976,9 @@ describe('unsaved text in Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     await pickPage(/^Chat and AI tools/);
     await onPage(/^Chat and AI tools/);
-    const add = await screen.findByRole('button', { name: 'Add server' }, { timeout: 4000 });
+    await screen.findByRole('button', { name: 'Add a tool' }, { timeout: 4000 });
     await act(() => new Promise((r) => setTimeout(r, 100)));
-    expect(add.matches(':disabled, [aria-disabled="true"]')).toBe(false); // the add form did not open
+    expect(screen.queryByRole('heading', { name: 'Add a tool: which kind?' })).toBeNull(); // the add form did not open
   });
 
   it('Save in the question saves, then goes', async () => {

@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { ReportsFolder } from '@jh/shared';
 import { Input } from '@/components/ui/input';
 import { fileCount, plural } from '@/lib/format';
+import { cn } from '@/lib/utils';
+import { BOX, CONTROL } from '@/features/profile/SettingRow';
 
 const WORK = [/^uniexpress-/, /^uniuni/, /^unimap/, /^pickup-v2$/, /^delivery-api$/, /^bundle/, /^dcr-/, /^dispatch-/, /^prm/, /^netsuite-sync-defects$/, /^warehouse$/];
 const UNSURE = [/^velrayo$/, /^data-download$/, /^routing-/, /^cost-optimization$/];
@@ -23,12 +25,12 @@ export function FolderPicker({ folders, ticked, onChange, disabled }: { folders:
   const toggle = (name: string) => onChange(ticked.includes(name) ? ticked.filter((n) => n !== name) : [...ticked, name]);
   return (
     <div className="grid gap-2">
-      <Input aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <Input aria-label="Find a folder" placeholder="Find a folder" className={cn(CONTROL, BOX)} value={filter} onChange={(e) => setFilter(e.target.value)} />
       <div data-testid="folder-list" className="max-h-56 overflow-y-auto rounded-lg border p-1 text-sm">
         {shown.length === 0 ? <p className="p-2 text-muted-foreground">No folder matches.</p> : shown.map((f) => {
           const label = folderLabel(f.name);
           return (
-            <label key={f.name} className="flex items-center gap-2 rounded px-2 py-1 hover:bg-muted">
+            <label key={f.name} className="flex min-h-9 items-center gap-2 rounded px-2 py-1 hover:bg-muted max-[839px]:min-h-11">
               <input type="checkbox" className="flex-none aria-disabled:opacity-50" checked={ticked.includes(f.name)} aria-disabled={disabled || undefined} onChange={() => { if (!disabled) toggle(f.name); }} />
               <span title={f.name} className="min-w-0 break-all">{f.name}</span>
               {label && <span className="flex-none text-mid">· {label}</span>}
