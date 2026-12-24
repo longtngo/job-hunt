@@ -189,11 +189,11 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   useEffect(() => { if (ready) seenChat(qc, jobId); }, [qc, jobId, ready]);
   // A question that could not be sent comes back to the box, in front of what was typed since.
   useEffect(() => {
-    if (!unsent) return;
+    const q = unsent && takeBack(qc, jobId);
+    if (!q) return;
     const typed = drafts.get(key);
-    setText(typed ? `${unsent}\n${typed}` : unsent);
+    setText(typed ? `${q}\n${typed}` : q);
     setPutBack(!!typed);
-    takeBack(qc, jobId);
   }, [unsent, drafts, key, setText, qc, jobId]);
 
   // I15: the live reply is derived, never cleared by an effect. It shows while a reply is coming and its saved row has not arrived: the saved
@@ -253,7 +253,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const press = (k: 'p' | 'a') => document.querySelector<HTMLElement>(`[data-job-view="${jobId}"] [data-key="${k}"]`)?.click();
   return (
     <section
-      aria-label="Chat" data-chat={jobId} className="flex min-h-0 min-w-0 flex-1 flex-col bg-card text-sm"
+      aria-label="Chat" data-chat={jobId} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-card text-sm"
       // A menu or a box that took Escape has said so.
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); onClose(); } }}
     >
@@ -320,31 +320,34 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           )}
           {researching && <p className="text-muted-foreground">Company research is still running. Answers use the post, the score and your resume until it finishes.</p>}
         </div>
-        {bar && <MessageBar />}
-        {essays.length > 0 && (
-          <div className="flex shrink-0 flex-wrap gap-1.5 px-4 pt-2">
-            {essays.map((q) => (
-              <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-1 text-left whitespace-normal pointer-coarse:min-h-11" onClick={() => { const ask = `Draft an answer to: ${q.label}`; setText(text.trim() ? `${text.replace(/\n+$/, '')}\n${ask}` : ask); input.current?.focus(); }}>Ask about: {q.label}</Button>
-            ))}
+        {/* Short windows with large text: the chat scrolls and this stays at its bottom, so Send is always on screen. */}
+        <div className="sticky bottom-0 shrink-0 bg-card">
+          {bar && <MessageBar />}
+          {essays.length > 0 && (
+            <div className="flex shrink-0 flex-wrap gap-1.5 px-4 pt-2">
+              {essays.map((q) => (
+                <Button key={q.fieldId} size="sm" variant="outline" className="h-auto border-dashed py-1 text-left whitespace-normal pointer-coarse:min-h-11" onClick={() => { const ask = `Draft an answer to: ${q.label}`; setText(text.trim() ? `${text.replace(/\n+$/, '')}\n${ask}` : ask); input.current?.focus(); }}>Ask about: {q.label}</Button>
+              ))}
+            </div>
+          )}
+          {putBack && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-mid">The question that wasn&apos;t sent is back in the box, above what you typed.</p>}
+          {over > 0 && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-lo">{over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'} over the {CHAT_TEXT_MAX.toLocaleString('en-US')} limit.</p>}
+          <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3">
+            <Textarea
+              ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
+              className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:min-h-11 [@media(height<480px)]:text-base [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
+            />
+            {answering
+              // The second press of a double click on Send does not stop what it started.
+              ? <Button key="stop" variant="outline" className={icon} aria-label="Stop" title="Stop" onClick={(e) => {
+                if (e.detail > 1) return;
+                input.current?.focus();
+                if (live?.reading && !live.text && !live.calls.length && !busy) void stopWhenHeard(qc, jobId, () => stop.mutate());
+                else stop.mutate();
+              }}><SquareIcon /></Button>
+              : <Button key="send" className={icon} aria-label="Send" title="Send" disabled={!canSend || !text.trim() || over > 0} onClick={() => { input.current?.focus(); submit(text); }}><ArrowUpIcon /></Button>}
           </div>
-        )}
-        {putBack && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-mid">The question that wasn&apos;t sent is back in the box, above what you typed.</p>}
-        {over > 0 && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-lo">{over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'} over the {CHAT_TEXT_MAX.toLocaleString('en-US')} limit.</p>}
-        <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3">
-          <Textarea
-            ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
-            className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:min-h-11 [@media(height<480px)]:text-base [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
-          />
-          {answering
-            // The second press of a double click on Send does not stop what it started.
-            ? <Button key="stop" variant="outline" className={icon} aria-label="Stop" title="Stop" onClick={(e) => {
-              if (e.detail > 1) return;
-              input.current?.focus();
-              if (live?.reading && !live.text && !live.calls.length && !busy) void stopWhenHeard(qc, jobId, () => stop.mutate());
-              else stop.mutate();
-            }}><SquareIcon /></Button>
-            : <Button key="send" className={icon} aria-label="Send" title="Send" disabled={!canSend || !text.trim() || over > 0} onClick={() => { input.current?.focus(); submit(text); }}><ArrowUpIcon /></Button>}
         </div>
         <p role="status" data-said="" className="sr-only">{said}</p>
       </>}

@@ -443,3 +443,112 @@ test('a sentence that goes on after the chat has lost the focus decides nothing'
   await page.keyboard.press('p');
   await expect.poll(() => writes.length, WAIT).toBeGreaterThan(0);
 });
+
+// The connection, not the server: the browser gets a cut-off reply and loses the chat's reads for a moment, while the server answers.
+test('a lost connection: the open chat waits for the answer and shows it, with no Retry', async ({ page, request }) => {
+  const id = await seed(request, 'Juniperus Lost');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  let down = 0;
+  await page.route(`**/api/jobs/${id}/chat`, async (route) => {
+    if (route.request().method() === 'POST') {
+      await request.post(`/api/jobs/${id}/chat`, { headers: H, data: route.request().postDataJSON() });
+      down = Date.now() + 2500;
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: 'Fake re' });
+    }
+    return Date.now() < down ? route.abort('connectionfailed') : route.continue();
+  });
+  await ask(page, 'lost?');
+  await expect(messages(page).getByText('Fake reply about Juniperus Lost: lost?')).toBeVisible(WAIT);
+  await expect(chat(page).getByRole('button', { name: 'Retry' })).toHaveCount(0);
+});
+
+test('a server gone in mid-answer: the question is marked as not answered and said, also after leaving', async ({ page, request }) => {
+  const id = await seed(request, 'Kapok Gone');
+  const other = await seed(request, 'Linden Other');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  let asked = false, release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  // What a restarted server holds: the question, no answer, nothing coming.
+  await page.route(`**/api/jobs/${id}/chat`, async (route) => {
+    if (route.request().method() === 'POST') { await gate; asked = true; return route.fulfill({ status: 200, contentType: 'text/plain', body: 'Fa' }); }
+    const rows = asked ? [{ id: 1, role: 'user', text: 'still there?', outcome: null, error: null, at: new Date().toISOString() }] : [];
+    return route.fulfill({ json: { messages: rows, busy: false, sources: [] } });
+  });
+  await ask(page, 'still there?');
+  await row(page, other).getByRole('button', { name: /^Ask about Linden Other/ }).click();
+  await expect(heading(page, 'Linden Other')).toBeVisible(WAIT);
+  release();
+  await expect(page.locator('[data-message-bar]')).toContainText('No answer about Kapok Gone. The question is kept.', WAIT);
+  const marked = row(page, id).getByRole('button', { name: 'Ask about Kapok Gone, answer failed' });
+  await expect(marked).toBeVisible();
+  await marked.click();
+  await expect(messages(page).getByText('No answer came back.')).toBeVisible(WAIT);
+  await expect(chat(page).getByRole('button', { name: 'Try again' })).toBeVisible();
+});
+
+test('a question that did not get through is back in its box after a reload', async ({ page, request }) => {
+  const id = await seed(request, 'Magnolia Kept');
+  const other = await seed(request, 'Nutmeg Other');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  // Not yet read by the server when the page is reloaded.
+  await held(page, id);
+  await ask(page, 'unread question');
+  await page.reload();
+  await expect(box(page)).toHaveValue('unread question', WAIT);
+  await page.unroute(`**/api/jobs/${id}/chat`);
+  await box(page).fill('');
+  // Refused while another job's chat is on screen.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route(`**/api/jobs/${id}/chat`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await gate;
+    return route.fulfill({ status: 409, json: { message: 'A reply is still coming.' } });
+  });
+  await ask(page, 'refused question');
+  await row(page, other).getByRole('button', { name: /^Ask about Nutmeg Other/ }).click();
+  await expect(heading(page, 'Nutmeg Other')).toBeVisible(WAIT);
+  release();
+  await expect(page.locator('[data-message-bar]')).toContainText('A reply is still coming.', WAIT);
+  await page.reload();
+  await row(page, id).getByRole('button', { name: /^Ask about Magnolia Kept/ }).click(WAIT);
+  await expect(box(page)).toHaveValue('refused question', WAIT);
+});
+
+test('at 844x390 with text 200% the lines above the box leave Send on screen', async ({ page, request }) => {
+  const id = await seed(request, 'Olive Big');
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '32px'; }));
+  await page.goto(`/?job=${id}&chat=${id}`);
+  await expect(box(page)).toBeVisible(WAIT);
+  const measure = () => page.evaluate(() => {
+    const at = (e: Element | null | undefined) => { if (!e) return null; const c = e.getBoundingClientRect(); return [Math.round(c.top), Math.round(c.bottom)]; };
+    const c = document.querySelector('[data-chat]')!;
+    const send = c.querySelector('[aria-label="Send"]')!;
+    const s = send.getBoundingClientRect();
+    return { chat: at(c), send: at(send), box: at(c.querySelector('textarea')), note: at([...c.querySelectorAll('[role="status"]')].find((p) => !p.matches('[data-said]'))), inside: s.bottom <= innerHeight + 0.5 && send.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2)) };
+  });
+  // Too long.
+  await box(page).fill('x'.repeat(8003));
+  const over = await measure();
+  // Put back in front of newer words.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route(`**/api/jobs/${id}/chat`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await gate;
+    return route.fulfill({ status: 409, json: { message: 'A reply is still coming.' } });
+  });
+  await ask(page, 'first');
+  await box(page).fill('second');
+  release();
+  await expect(box(page)).toHaveValue('first\nsecond', WAIT);
+  const back = await measure();
+  expect([over.inside, back.inside]).toEqual([true, true]);
+});

@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -58,7 +59,8 @@ beforeEach(() => {
   );
 });
 
-const start = () => render(<QueryClientProvider client={testQueryClient()}><App /></QueryClientProvider>);
+// Strict, as the dev build is: an effect that runs twice on mount must do its work once.
+const start = () => render(<StrictMode><QueryClientProvider client={testQueryClient()}><App /></QueryClientProvider></StrictMode>);
 const card = (id: number) => document.querySelector<HTMLElement>(`article[data-job-id="${id}"]`)!;
 const rowChat = (id: number) => within(card(id)).getByRole('button', { name: new RegExp(`^Ask about Co${id}`) });
 const openRowChat = async (id: number) => { await waitFor(() => expect(card(id)).toBeTruthy()); fireEvent.click(rowChat(id)); await heading(id); };

@@ -54,10 +54,13 @@ function putBack(qc: QueryClient, jobId: number, q: string) {
   putChat(qc, jobId, (s) => ({ draft: s.draft || q }));
   keep(BACK, jobId, q);
 }
-/** The chat's box has it now. */
-export function takeBack(qc: QueryClient, jobId: number) {
+/** The chat's box takes it, once. */
+export function takeBack(qc: QueryClient, jobId: number): string {
+  const q = qc.getQueryData<Chats>(KEY)?.[jobId]?.draft ?? '';
+  if (!q) return q;
   putChat(qc, jobId, () => ({ draft: '' }));
   keep(BACK, jobId);
+  return q;
 }
 
 const liveOf = (qc: QueryClient, jobId: number) => qc.getQueryData<Chats>(KEY)?.[jobId]?.live;
