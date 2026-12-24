@@ -14,7 +14,7 @@ import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { snoozeChoices, type SnoozeKey, type TimedKey } from './snooze';
 
 export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[]; /** Your score line. */ line?: number }
-/** Which set of buttons the bar draws. `none`: a job still being read or that could not be read, whose own box holds its ways out. */
+/** Which set of buttons the bar draws. `none`: a job still being read or that could not be read, whose own box holds its ways out; the bar has only the post. */
 export type BarPlace = 'none' | 'copy' | 'decide' | 'applying' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished';
 
 export function barPlace(d: JobDetail, lists: Lists, today: string): BarPlace {
@@ -232,7 +232,8 @@ export function PlaceButtons(p: BarProps) {
           {canMove(d.status, 'ingested') && !d.moved && <Button key="reopen" variant="outline" className={h} disabled={runs.sending} onClick={() => act.move('ingested')}>Move back to Inbox</Button>}
         </>
       );
-    case 'none': return null;
+    // A job that could not be read, or is being read: the post itself is what the person needs.
+    case 'none': return <Post d={d} compact={compact} />;
   }
 }
 

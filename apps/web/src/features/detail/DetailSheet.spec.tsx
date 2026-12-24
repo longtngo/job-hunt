@@ -2787,21 +2787,32 @@ describe('Open post in every state', () => {
   const url = 'https://www.linkedin.com/jobs/view/4505986417/';
   const job = (o: Partial<JobDetail>) => detail(1, { url, status: 'initialized', score: null, scoreDetail: null, ...o });
   const readError = { run: 'read' as const, kind: 'removed' as const, message: 'gone' };
-  it.each([
+  const states: [string, JobDetail][] = [
     ['a failed read', job({ error: readError })],
     ['failed research on an initialized job', job({ error: { run: 'research', kind: 'unknown', message: 'Reached maximum number of turns (12)' } })],
     ['a job being read', job({ progress: { step: 1, label: 'Reading' } })],
     ['the normal view', detail(1, { url })],
-  ])('%s: exactly one Open post, to the post in a new tab', async (_, d) => {
+  ];
+  const phone = () => vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
+  afterEach(() => { vi.unstubAllGlobals(); });
+  it.each(states.flatMap(([name, d]) => [[name, 'desktop', d], [name, 'phone', d]] as const))('%s, %s: exactly one Open post, to the post in a new tab', async (name, size, d) => {
+    if (size === 'phone') phone();
     await open(d);
-    const links = screen.getAllByRole('link', { name: 'Open post' });
+    // The phone's way out is 44 px high.
+    if (size === 'phone') expect(screen.getByRole('button', { name: 'Close' }).className.split(/\s+/)).toContain('h-11');
+    let links = screen.queryAllByRole('link', { name: 'Open post' });
+    // A phone's bar with Apply for me on has no room for it: it is in "...".
+    if (size === 'phone' && name === 'the normal view') {
+      expect(links).toHaveLength(0);
+      links = within(await openActions()).getAllByRole('menuitem', { name: 'Open post' });
+    }
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute('href')).toBe(url);
     expect(links[0]?.getAttribute('target')).toBe('_blank');
     expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(screen.getByRole('button', { name: 'Close' }).className.split(/\s+/)).toContain('max-sm:min-h-10');
   });
-  it('a failed job with no URL: no Open post', async () => {
+  it.each(['desktop', 'phone'])('a failed job with no URL, %s: no Open post', async (size) => {
+    if (size === 'phone') phone();
     await open(job({ url: '', error: readError }));
     expect(screen.queryByText('Open post')).toBeNull(); // not a role query: React drops an empty href
   });

@@ -462,7 +462,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         // In line with the job's text, which is centred and no wider than 760 px.
         // The buttons flow as one run of rows (large text); what steps and closes stays together at the right.
         <Toolbar on={!working} label={toolbar} className="flex flex-wrap items-center gap-2 border-b px-[max(1rem,calc((100%-760px)/2))] py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
-          {!working && <PlaceButtons {...bar} />}
+          <PlaceButtons {...bar} />
           <div className="ml-auto flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
@@ -540,7 +540,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         </div>
       </div>
       {compact && jobBar && <MessageBar />}
-      {compact && !working && <Toolbar on label={toolbar} className="flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></Toolbar>}
+      {compact && (!working || d.url !== '') && <Toolbar on={!working} label={toolbar} className="flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></Toolbar>}
       {!compact && jobBar && <MessageBar />}
       {followAt && <FollowUpDialog d={d} focus={followAt} onSave={follow.save} onClose={() => setFollowAt(null)}
         // Opened from the bell, or from "..." where the bar has none.
