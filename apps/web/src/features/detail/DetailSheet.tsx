@@ -203,7 +203,7 @@ function Body({ d, onClose, onOpen, onLearned, onOpenRun, onChat }: { d: JobDeta
           <SnoozeSplit company={name} last={last} onPick={snoozeFor} onSpecify={() => setSpecify({ from: 'chevron' })} />
         )}
         {working && d.url !== '' && openPost}
-        <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
+        <Button variant="ghost" size="sm" className="max-sm:min-h-10" onClick={onClose}>Close</Button>
       </div>
     </div>
   );

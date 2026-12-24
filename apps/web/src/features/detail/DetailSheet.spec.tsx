@@ -960,13 +960,14 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(document.activeElement).toBe(change));
     });
 
-    it('the status select, the main part, the chevron, Open post, the ⋯ trigger and the fold toggle share a size and grow to 40 px on a phone', async () => {
+    it('the status select, the main part, the chevron, Open post, the ⋯ trigger, the fold toggle and Close share a size and grow to 40 px on a phone', async () => {
       await open(detail(1, { status: 'applied', url: 'https://x.test/1' }));
       // Open post is an asChild anchor: it carries the Button's classes, so it is measured like the rest of the toolbar.
       // The fold toggle reads 'Collapse all' while only history is folded: no duplicate company jobs and no saved fold here.
-      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('link', { name: 'Open post' }), screen.getByRole('button', { name: 'More actions' }), screen.getByRole('button', { name: 'Collapse all' })];
-      expect(parts.map((p) => p.className.split(/\s+/).includes('max-sm:min-h-10'))).toEqual([true, true, true, true, true, true]);
-      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true, true, true, true]);
+      const parts = [screen.getByRole('combobox', { name: 'Status' }), screen.getByRole('button', { name: 'Snooze for 1 day' }), chevron(), screen.getByRole('link', { name: 'Open post' }), screen.getByRole('button', { name: 'More actions' }), screen.getByRole('button', { name: 'Collapse all' }), screen.getByRole('button', { name: 'Close' })];
+      // Mapped to names, so a red run says which part lost its phone height.
+      expect(parts.filter((p) => !p.className.split(/\s+/).includes('max-sm:min-h-10')).map((p) => p.getAttribute('aria-label') ?? p.textContent)).toEqual([]);
+      expect(parts.map((p) => /(^| )(h-7|size-7)( |$)|data-\[size=sm\]:h-7/.test(p.className))).toEqual([true, true, true, true, true, true, true]);
     });
 
     describe('focus stays in the panel', () => {
@@ -2890,6 +2891,7 @@ describe('Open post in every state', () => {
     expect(links[0]?.getAttribute('href')).toBe(url);
     expect(links[0]?.getAttribute('target')).toBe('_blank');
     expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(screen.getByRole('button', { name: 'Close' }).className.split(/\s+/)).toContain('max-sm:min-h-10');
   });
   it('a failed job with no URL: no Open post', async () => {
     await open(job({ url: '', error: readError }));
