@@ -88,8 +88,12 @@ export function SavedAnswers() {
   const remove = (a: SavedAnswer) => once(`delete-${a.id}`, async () => {
     await del.mutateAsync(a.id);
     toast(`Deleted: ${a.question}`, { id: `answer-${a.id}`, duration: UNDO_MS, action: { label: 'Undo', onClick: () =>
-      // The row if it came back, else the section's heading.
-      takeBack(() => restore.mutateAsync(a.id), `Brought back: ${a.question}`, `Couldn't bring back: ${a.question}.`, () => document.querySelector<HTMLElement>(`[data-answer="${a.id}"]`) ?? document.querySelector<HTMLElement>('#saved-answers h2')) } });
+      {
+        // The row when it is back (drawn a moment after the answer lands); the section's heading only if it was refused.
+        let refused = false;
+        takeBack(() => { refused = false; return restore.mutateAsync(a.id).catch((e: unknown) => { refused = true; throw e; }); }, `Brought back: ${a.question}`, `Couldn't bring back: ${/[.?!]$/.test(a.question) ? a.question : `${a.question}.`}`,
+          () => document.querySelector<HTMLElement>(`[data-answer="${a.id}"]`) ?? (refused ? document.querySelector<HTMLElement>('#saved-answers h2') : null));
+      } } });
   });
   if (list.isError && !list.data) return <p className="text-sm">Could not load your saved answers.</p>;
   if (!list.data) return <p className={NOTE}>Loading…</p>;

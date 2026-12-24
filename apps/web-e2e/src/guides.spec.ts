@@ -125,7 +125,7 @@ test('the setup page: sign in held and refused, sign out asked first, resume ref
   await page.getByLabel('Resume file').setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: Buffer.from('x') });
   await expect(page.getByText('Reading r.pdf...')).toBeVisible();
   await expect(page.getByRole('alert').filter({ hasText: 'Not this time' })).toHaveCount(2);
-  await expect(page.getByRole('button', { name: 'Choose a file' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Choose file' })).toBeVisible();
 
   signedIn = true;
   await page.reload(); // setup left and taken up again
@@ -137,4 +137,50 @@ test('the setup page: sign in held and refused, sign out asked first, resume ref
   await yes.click();
   await expect(page.getByRole('alert')).toContainText('Not this time');
   await expect(yes).toBeVisible();
+});
+
+test.describe('against the real API, on a phone by touch', () => {
+  test.use(PHONE);
+
+  test('a save by hand is said, its Undo takes the job away and puts the text back; Clear and its Undo work over the box', async ({ page }) => {
+    const company = `Takeback ${Date.now()}`;
+    await page.goto('/');
+    const dialog = page.getByRole('dialog');
+    const openAdd = () => page.getByRole('button', { name: 'Add jobs' }).first().tap();
+    await openAdd();
+    await expect(dialog.getByLabel('Job links')).toBeFocused();
+    await dialog.getByRole('tab', { name: 'Type it in' }).tap();
+    await dialog.getByLabel('Company').fill(company);
+    await dialog.getByLabel('Job title').fill('Engineer');
+    await dialog.getByLabel('Link to the post').fill(`https://example.com/undo/${Date.now()}`);
+    await dialog.getByRole('button', { name: 'Save job' }).tap();
+    await expect(page.getByText(`Saved ${company}, Engineer to your Inbox.`)).toBeVisible();
+    const row = page.locator('article').filter({ hasText: company });
+    await expect(row).toHaveCount(1);
+    await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(page.getByText(`${company}, Engineer is taken out again. What you typed is in Add jobs.`)).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add jobs' }).first()).toBeFocused();
+
+    await openAdd();
+    await expect(dialog.getByLabel('Company')).toHaveValue(company);
+    await dialog.getByRole('button', { name: 'Clear' }).tap();
+    await expect(dialog.getByLabel('Company')).toHaveValue('');
+    await expect(dialog.getByLabel('Company')).toBeFocused();
+    await page.getByText('Cleared what you typed').locator('xpath=ancestor::li').getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(dialog).toBeVisible(); // a press on the message leaves the box up
+    await expect(dialog.getByLabel('Company')).toHaveValue(company);
+    await expect(dialog.getByLabel('Company')).toBeFocused();
+    // The same link saves again: the job was taken away, not put aside.
+    await dialog.getByRole('button', { name: 'Save job' }).tap();
+    await expect(row).toHaveCount(1);
+    // Taken back while the new job is the open one: it closes, not left as a job that is gone.
+    await row.tap();
+    await expect(page).toHaveURL(/job=\d+/);
+    await page.getByText(`Saved ${company}, Engineer to your Inbox.`).locator('xpath=ancestor::li').getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(page.getByText(`${company}, Engineer is taken out again.`, { exact: false }).last()).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByText("This job isn't here any more")).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add jobs' }).first()).toBeFocused();
+  });
 });

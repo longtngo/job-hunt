@@ -22,12 +22,12 @@ const ASKED: Key[] = ['company', 'title', 'url'];
 const SALARY_HINT = 'Type it as posted; the card shows it short, like $177K/yr - $284K/yr.';
 const NO_ANSWER = "Couldn't save the job: it did not go through. What you typed is kept.";
 const opt = (s: string) => s.trim() || undefined;
-// Saving disabled every field, so focus fell to <body>; the answer takes it. Module scope: a stable ref runs on mount only.
+// The answer is read out from where it lands: it takes focus. Module scope: a stable ref runs on mount only.
 const take = (el: HTMLElement | null) => el?.focus();
 
-export interface HandFormProps { draft: HandDraft; onDraft: (d: HandDraft) => void; onOpen: (id: number) => void; onAdded: (id: number) => void; onCancel: () => void; homeCity?: string | null; create: ReturnType<typeof useCreateManual> }
+export interface HandFormProps { draft: HandDraft; onDraft: (d: HandDraft) => void; onOpen: (id: number) => void; onAdded: (id: number) => void; onCancel: () => void; /** Given while something is typed. */ onClear?: () => void; homeCity?: string | null; create: ReturnType<typeof useCreateManual> }
 
-export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity = null, create }: HandFormProps) {
+export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, onClear, homeCity = null, create }: HandFormProps) {
   const id = useId();
   const qc = useQueryClient();
   const form = useRef<HTMLFormElement>(null);
@@ -40,7 +40,9 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
   const salary = draft.salary.trim();
   const short = shortSalary(salary, homeCity);
 
+  const busy = create.isPending;
   const set = (k: Key) => (e: { target: { value: string } }) => {
+    if (busy) return; // read-only, not disabled: focus stays where it is
     onDraft({ ...draft, [k]: e.target.value });
     setErrs(({ [k]: _, ...rest }) => rest);
     // An error answered the old text. The note about a job you have stays unless what it was found by changes.
@@ -58,6 +60,8 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
     const first = Object.keys(e)[0];
     if (first) return (form.current?.elements.namedItem(first) as HTMLElement | null)?.focus();
     inFlight.current = true;
+    // Add anyway goes with its note: focus to the button that says Saving.
+    if (anyway) form.current?.querySelector<HTMLElement>('[type="submit"]')?.focus();
     // Not `mutate`'s own callbacks: they are dropped if the form is gone when the answer lands, and a saved job must let its draft go.
     create.mutateAsync({ company, title, url: opt(url), location: opt(draft.location), workMode: draft.workMode || undefined, salary: opt(draft.salary), description: opt(draft.description), notes: opt(draft.notes), anyway })
       .then((r) => { if ('created' in r) onAdded(r.created.id); }, () => undefined) // the form shows the refusal
@@ -67,6 +71,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
   const box = cn(CONTROL, BOX);
   const ctl = (k: Key) => ({
     id: id + k, name: k, value: draft[k], onChange: set(k), maxLength: k === 'workMode' ? undefined : MANUAL_MAX[k],
+    ...(k === 'workMode' ? { 'aria-disabled': busy || undefined } : { readOnly: busy }),
     'aria-invalid': errs[k] ? true : undefined, 'aria-describedby': errs[k] || k === 'url' || k === 'salary' ? `${id}${k}-m` : undefined,
   });
   const field = (k: Key, label: string, control: React.ReactNode, o: { full?: true; hint?: string } = {}) => (
@@ -79,8 +84,6 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
 
   return (
     <form ref={form} noValidate onSubmit={(e) => { e.preventDefault(); save(); }}>
-      {/* contents: the fieldset natively disables every field and button (Buttons too) while saving; the form's grid lays the fields out. */}
-      <fieldset disabled={create.isPending} className="contents">
         <div className="grid gap-3 sm:grid-cols-2">
           {field('company', 'Company', <Input className={box} placeholder="e.g. Datadog" aria-required="true" {...ctl('company')} />, { full: true })}
           {field('title', 'Job title', <Input className={box} placeholder="e.g. Senior Software Engineer" aria-required="true" {...ctl('title')} />, { full: true })}
@@ -112,10 +115,10 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, homeCity =
           {errText && <p role="alert" tabIndex={-1} ref={take} className={cn(WARN, 'break-words outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:col-span-2')}>{errText}</p>}
         </div>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
+          {onClear && <Button type="button" variant="ghost" className={cn(CONTROL, 'mr-auto')} disabled={busy} onClick={() => { setErrs({}); create.reset(); onClear(); }}>Clear</Button>}
           <Button type="button" variant="outline" className={CONTROL} disabled={create.isPending} onClick={onCancel}>Cancel</Button>
           <Button type="submit" className={CONTROL} disabled={!!dup || create.isPending}>{create.isPending ? 'Saving…' : err ? 'Try again' : 'Save job'}</Button>
         </div>
-      </fieldset>
     </form>
   );
 }

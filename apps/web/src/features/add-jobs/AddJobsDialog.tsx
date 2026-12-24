@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { CheckIcon, MinusIcon, XIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { copy, isLinkedinUrl, JOBS_BATCH_MAX, stripTracking, type CreateJobsResult, type JobsData } from '@jh/shared';
@@ -8,8 +8,9 @@ import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
-import { BOX, CONTROL } from '@/features/profile/SettingRow';
+import { api } from '@/api/client';
+import { UNDO_MS, useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
+import { BOX, CONTROL, takeBack } from '@/features/profile/SettingRow';
 import { useDrafts } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -24,6 +25,58 @@ export interface AddJobsDialogProps { onClose: () => void; onOpen: (id: number) 
 type Row = { line: string; badge: string; ok?: boolean; note?: string; action?: { name: string; run: () => void } };
 type Tab = 'links' | 'hand';
 const LINKS = 'add-links';
+const HAND = 'add-hand';
+// The box on screen, so an Undo that lands while it is open shows there too.
+let shown: { links: (v: string) => void; hand: (d: HandDraft) => void } | null = null;
+const blank = (d: HandDraft | undefined) => !d || Object.values(d).every((v) => v === '');
+/** Where focus goes after an Undo: the field in the open box, else the button that opens it. */
+const boxField = (sel: string) => () => {
+  const el = document.querySelector<HTMLElement>(`[role="dialog"] ${sel}`) ?? document.querySelector<HTMLElement>('button[aria-label="Add jobs"], button[title="Add jobs"]');
+  return el?.closest('[inert]') ? null : el; // under a phone's job page it cannot take focus yet
+};
+/** A job being taken away closes if it is the open one, by the app's own Back to where it was opened from. */
+function leaveJob(id: number) {
+  const opened = (window.history.state as { jh?: { back?: boolean } } | null)?.jh?.back;
+  if (opened && new URLSearchParams(window.location.search).get('job') === String(id)) window.history.back();
+}
+/** A full stop, unless the words end with their own mark. */
+const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
+
+/** Text someone pasted, as the links in it: brackets, quotes and the sentence's own marks around a link are not part of it. A line with no
+ * link is read word for word, so what is not a link is still said to be none. */
+function linksIn(text: string): string[] {
+  const trim = (u: string) => {
+    for (;;) {
+      const last = u.at(-1)!, open = last === ')' ? '(' : last === ']' ? '[' : null;
+      if (/[.,;:!?'’]/.test(last) || (open && u.split(open).length < u.split(last).length)) u = u.slice(0, -1); else return u;
+    }
+  };
+  return text.split('\n').flatMap((line) => {
+    const has = /https?:\/\//i.test(line);
+    return line.split(/\s+/).filter(Boolean).flatMap((word) => {
+      const found = word.match(/https?:\/\/[^\s<>"“”]+/gi);
+      if (found) return found.map(trim);
+      // Beside a link, words are talk; one that looks like a link without its https:// is still listed.
+      return !has || /^[\w-]+(\.[\w-]+)+\/\S*$/.test(word) ? [word] : [];
+    });
+  });
+}
+
+/** A job typed by hand is saved: say so, with an Undo that takes it away and puts the typed text back. */
+function saidSaved(qc: QueryClient, kept: Map<string, HandDraft>, keep: (d: HandDraft) => void, id: number, typed: HandDraft) {
+  const name = `${typed.company.trim()}, ${typed.title.trim()}`;
+  kept.delete(HAND);
+  toast(`Saved ${name} to your Inbox.`, { id: `hand-${id}`, duration: UNDO_MS, action: { label: 'Undo', onClick: () => {
+    const free = blank(kept.get(HAND)); // something typed since wins
+    takeBack(async () => {
+      await api('POST', `jobs/${id}/manual/undo`, { notes: typed.notes.trim() || undefined });
+      leaveJob(id);
+      if (blank(kept.get(HAND))) { kept.set(HAND, typed); keep(typed); shown?.hand(typed); }
+      qc.removeQueries({ queryKey: ['job', id] });
+      await Promise.all(['jobs', 'activity'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    }, free ? `${name} is taken out again. What you typed is in Add jobs.` : `${name} is taken out again.`, `Couldn't take it out: ${stop(`${name} stays in your Inbox`)}`, boxField('[name="company"]'));
+  } } });
+}
 const TAB = 'add-tab';
 const TAB_LOOK = cn(CONTROL, 'data-active:bg-accent! data-active:shadow-none!');
 // The whole screen on a phone.
@@ -36,9 +89,18 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   // An answer that lands after the box is gone (the phone's Back) still clears what it used, but moves nobody.
   const open = useRef(true);
   useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
+  const drafts = useDrafts<HandDraft>();
   const [draft, setDraft] = useState(start);
-  const onDraft = (d: HandDraft) => { setDraft(d); keep(d); };
+  const onDraft = (d: HandDraft) => { setDraft(d); keep(d); drafts.set(HAND, d); };
   const [text, setText] = useState(() => kept.get(LINKS) ?? '');
+  useEffect(() => {
+    const me = { links: setText, hand: setDraft };
+    shown = me;
+    return () => { if (shown === me) shown = null; };
+  }, []);
+  const content = useRef<HTMLDivElement>(null);
+  /** The first field of the tab shown. */
+  const first = () => content.current?.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"] :is(textarea, input)')?.focus();
   const [tab, setTab] = useState<Tab>(() => {
     const typed = Object.values(start).some((v) => v !== '');
     // Both half done: the one used last.
@@ -54,7 +116,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   const patch = usePatchJob();
   const busy = adding || manual.isPending;
   // Any whitespace: two links on one line are two links. Sent and listed without tracking parameters, so the API holds less.
-  const lines = text.split(/\s+/).filter(Boolean).map(stripTracking);
+  const lines = linksIn(text).map(stripTracking);
   const tooMany = lines.length > JOBS_BATCH_MAX; // the API refuses the whole batch above it
   const jobs = qc.getQueryData<JobsData>(['jobs']);
 
@@ -105,11 +167,25 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
     }, () => undefined).finally(() => setAdding(false)); // a refusal is said by the app's own message; the links stay
   };
   const n = result?.new.length ?? 0;
+  const clearLinks = () => {
+    const was = text;
+    edit('');
+    first();
+    toast('Cleared the links', { id: 'add-cleared', duration: UNDO_MS, action: { label: 'Undo', onClick: () =>
+      takeBack(async () => { if (!kept.get(LINKS)) { kept.set(LINKS, was); shown?.links(was); } }, 'Brought back the links', "Couldn't bring back the links.", boxField('textarea')) } });
+  };
+  const clearHand = () => {
+    const was = draft;
+    onDraft(EMPTY_DRAFT);
+    first();
+    toast('Cleared what you typed', { id: 'add-cleared', duration: UNDO_MS, action: { label: 'Undo', onClick: () =>
+      takeBack(async () => { if (blank(drafts.get(HAND))) { drafts.set(HAND, was); keep(was); shown?.hand(was); } }, 'Brought back what you typed', "Couldn't bring back what you typed.", boxField('[name="company"]')) } });
+  };
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
       {/* After a save App focuses the new row; Radix would otherwise hand focus back to Add jobs once it closes. */}
-      <DialogContent showCloseButton={false} className={cn('sm:max-w-[35rem]', FULL)} onCloseAutoFocus={(e) => { if (saved.current) e.preventDefault(); }}>
+      <DialogContent ref={content} showCloseButton={false} onOpenAutoFocus={(e) => { e.preventDefault(); first(); }} className={cn('sm:max-w-[35rem]', FULL)} onCloseAutoFocus={(e) => { if (saved.current) e.preventDefault(); }}>
         <DialogHeader>
           <DialogTitle className="text-base font-semibold">Add jobs</DialogTitle>
         </DialogHeader>
@@ -124,9 +200,9 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
           </TabsList>
           <TabsContent value="links" className="grid gap-3">
             <div className="grid gap-1.5">
-              <Label htmlFor="add-links">Job links</Label>
+              <Label htmlFor="add-links">Job links, one on each line</Label>
               <Textarea id="add-links" rows={5} className={cn('max-h-48 break-all', BOX)} aria-describedby="add-links-h" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
-              <p id="add-links-h" className="text-muted-foreground">One on each line, or separated by spaces. Each new job is read, researched and scored, then shows up in your Inbox.</p>
+              <p id="add-links-h" className="text-muted-foreground">Each new job is read, researched and scored, then shows up in your Inbox.</p>
             </div>
             {tooMany && <p role="alert" className="text-destructive">{copy.tooManyLinks(lines.length)}</p>}
             {result && (
@@ -147,6 +223,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
               </ul>
             )}
             <div className="flex flex-wrap justify-end gap-2 pt-1">
+              {text && <Button variant="ghost" className={cn(CONTROL, 'mr-auto')} disabled={adding || create.isPending} onClick={clearLinks}>Clear</Button>}
               <Button variant="outline" className={CONTROL} disabled={adding} onClick={onClose}>{added ? 'Close' : 'Cancel'}</Button>
               {added ? null : result
                 ? <Button className={CONTROL} onClick={add} disabled={!n || create.isPending}>{adding ? 'Adding...' : n ? `Add ${plural(n, 'new job')}` : 'Nothing new to add'}</Button>
@@ -155,9 +232,10 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
           </TabsContent>
           <TabsContent value="hand" className="grid gap-3">
             <p className="text-muted-foreground">For a job with no link, or one you want on the board as is. Only the first two are needed. Nothing is read, researched or scored.</p>
-            <HandForm create={manual} draft={draft} onDraft={onDraft} homeCity={homeCity} onOpen={onOpen} onCancel={onClose}
+            <HandForm create={manual} draft={draft} onDraft={onDraft} homeCity={homeCity} onOpen={onOpen} onCancel={onClose} onClear={blank(draft) ? undefined : clearHand}
               onAdded={(id) => {
-                if (!open.current) { keep(EMPTY_DRAFT); toast('Saved the job you typed'); return; }
+                saidSaved(qc, drafts, keep, id, draft);
+                if (!open.current) { keep(EMPTY_DRAFT); return; }
                 saved.current = true; onAdded(id);
               }} />
           </TabsContent>

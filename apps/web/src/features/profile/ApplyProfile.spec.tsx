@@ -445,10 +445,25 @@ describe('SavedAnswers', () => {
     const toastNamed = (title: string) => toast.getHistory().find((x) => 'title' in x && x.title === title) as unknown as { action: { label: string; onClick: () => void } };
     await waitFor(() => expect(toastNamed('Deleted: Question 1?')).toBeTruthy());
     toastNamed('Deleted: Question 1?').action.onClick();
-    await waitFor(() => expect(toastNamed("Couldn't bring back: Question 1?.")).toBeTruthy());
-    expect(toastNamed("Couldn't bring back: Question 1?.").action.label).toBe('Try again');
-    toastNamed("Couldn't bring back: Question 1?.").action.onClick();
+    await waitFor(() => expect(toastNamed("Couldn't bring back: Question 1?")).toBeTruthy()); // the question's own mark ends it
+    expect(toastNamed("Couldn't bring back: Question 1?").action.label).toBe('Try again');
+    toastNamed("Couldn't bring back: Question 1?").action.onClick();
     await waitFor(() => expect(said('Brought back: Question 1?')).toBe(true));
+  });
+
+  it('after an Undo whose answer is slow, focus goes to the row that came back, not the heading', async () => {
+    let rows = [a(1), a(2)];
+    server.use(
+      http.get('*/api/apply/answers', async () => { await new Promise((r) => setTimeout(r, 100)); return HttpResponse.json(rows); }),
+      http.delete('*/api/apply/answers/1', () => { rows = [a(2)]; return new HttpResponse(null, { status: 204 }); }),
+      http.post('*/api/apply/answers/1/restore', async () => { await new Promise((r) => setTimeout(r, 100)); rows = [a(1), a(2)]; return HttpResponse.json(a(1)); }),
+    );
+    renderWithClient(<section id="saved-answers"><h2 tabIndex={-1}>Saved answers</h2><SavedAnswers /></section>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Question 1?' }));
+    await waitFor(() => expect(screen.queryByText('Question 1?')).toBeNull());
+    const t = [...toast.getHistory()].reverse().find((x) => 'title' in x && x.title === 'Deleted: Question 1?') as unknown as { action: { onClick: () => void } };
+    t.action.onClick();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText('Question 1?').closest('li')));
   });
 
   it('a refused edit keeps the form open with the error inline', async () => {

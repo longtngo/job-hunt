@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
 import { http, HttpResponse } from 'msw';
 import { copy, JOBS_BATCH_MAX, type CreateJobsResult } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -30,7 +31,7 @@ const setup = (result: CreateJobsResult = mixed, draft: HandDraft = EMPTY_DRAFT)
   renderWithClient(<AddJobsDialog {...props} />);
   return { posts, ...props };
 };
-const type = (v: string) => fireEvent.change(screen.getByLabelText('Job links'), { target: { value: v } });
+const type = (v: string) => fireEvent.change(screen.getByLabelText('Job links, one on each line'), { target: { value: v } });
 const check = async () => { fireEvent.click(screen.getByRole('button', { name: /^Check/ })); await screen.findByRole('button', { name: /^Add \d+ new job/ }); };
 const row = (u: string) => screen.getByText(u).closest('li')!;
 
@@ -38,7 +39,7 @@ describe('AddJobsDialog', () => {
   it('opens on Paste links; Type it in shows its intro and form', () => {
     setup();
     expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByLabelText('Job links')).toBeTruthy();
+    expect(screen.getByLabelText('Job links, one on each line')).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
     expect(screen.getByText('For a job with no link, or one you want on the board as is. Only the first two are needed. Nothing is read, researched or scored.')).toBeTruthy();
     expect(screen.getByLabelText('Company')).toBeTruthy();
@@ -56,7 +57,7 @@ describe('AddJobsDialog', () => {
     type('https://a.test/1');
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
-    expect((screen.getByLabelText('Job links') as HTMLTextAreaElement).value).toBe('https://a.test/1');
+    expect((screen.getByLabelText('Job links, one on each line') as HTMLTextAreaElement).value).toBe('https://a.test/1');
   });
 
   describe('a save in flight', () => {
@@ -134,7 +135,7 @@ describe('AddJobsDialog', () => {
     it('Esc gives focus back to what opened the dialog', async () => {
       renderWithClient(<Host />);
       const opener = open();
-      fireEvent.keyDown(screen.getByLabelText('Job links'), { key: 'Escape' });
+      fireEvent.keyDown(screen.getByLabelText('Job links, one on each line'), { key: 'Escape' });
       await waitFor(() => expect(document.activeElement).toBe(opener));
     });
 
@@ -170,13 +171,86 @@ describe('AddJobsDialog', () => {
         </>
       );
     }
-    const box = () => screen.getByLabelText('Job links') as HTMLTextAreaElement;
+    const box = () => screen.getByLabelText('Job links, one on each line') as HTMLTextAreaElement;
     const toggle = () => fireEvent.click(screen.getByRole('button', { name: 'Toggle', hidden: true }));
     const jobs = (answer: (b: { urls: string[]; dryRun?: boolean }) => CreateJobsResult | Promise<CreateJobsResult>) => server.use(
       http.post('*/api/jobs', async ({ request }) => HttpResponse.json(await answer((await request.json()) as { urls: string[] }))),
       http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })),
     );
     const add = async () => { fireEvent.click(screen.getByRole('button', { name: /^Check/ })); fireEvent.click(await screen.findByRole('button', { name: /^Add \d/ })); };
+
+    it('opens with the field of the tab shown focused, not the close button', async () => {
+      jobs(() => empty);
+      renderWithClient(<Host />);
+      await waitFor(() => expect(document.activeElement).toBe(box()));
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
+      fireEvent.change(screen.getByLabelText('Company'), { target: { value: 'A' } });
+      toggle();
+      toggle();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Company')));
+    });
+
+    it('both half done: the tab used last comes back', async () => {
+      jobs(() => empty);
+      renderWithClient(<Host />);
+      type('https://a.test/1');
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
+      fireEvent.change(screen.getByLabelText('Company'), { target: { value: 'A' } });
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
+      toggle();
+      toggle();
+      expect(screen.getByRole('tab', { name: 'Paste links' }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
+      toggle();
+      toggle();
+      expect(screen.getByRole('tab', { name: 'Type it in' }).getAttribute('aria-selected')).toBe('true');
+    });
+
+    const undo = (title: string) => ([...toast.getHistory()].reverse().find((x) => 'title' in x && x.title === title) as unknown as { action: { onClick: () => void } }).action.onClick();
+
+    it('Clear empties the links, and its Undo brings them back', async () => {
+      jobs(() => empty);
+      renderWithClient(<Host />);
+      expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+      type('https://a.test/1');
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      expect(box().value).toBe('');
+      expect(document.activeElement).toBe(box());
+      act(() => undo('Cleared the links'));
+      await waitFor(() => expect(box().value).toBe('https://a.test/1'));
+    });
+
+    it('Clear empties the typed job, and its Undo brings it back', async () => {
+      jobs(() => empty);
+      renderWithClient(<Host />);
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Type it in' }), { button: 0 });
+      const company = () => screen.getByLabelText('Company') as HTMLInputElement;
+      expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+      fireEvent.change(company(), { target: { value: 'Typed Co' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      expect(company().value).toBe('');
+      expect(document.activeElement).toBe(company());
+      act(() => undo('Cleared what you typed'));
+      await waitFor(() => expect(company().value).toBe('Typed Co'));
+    });
+
+    it.each([
+      ['in brackets', 'the role (https://a.test/1)', ['https://a.test/1']],
+      ['in angle brackets', '<https://a.test/1>', ['https://a.test/1']],
+      ['as a markdown link', '[Senior Engineer](https://a.test/1)', ['https://a.test/1']],
+      ['in quotes', '"https://a.test/1" \u201chttps://a.test/2\u201d \'https://a.test/3\'', ['https://a.test/1', 'https://a.test/2', 'https://a.test/3']],
+      ['before a full stop or comma', 'see https://a.test/1, then https://a.test/2.', ['https://a.test/1', 'https://a.test/2']],
+      ['with brackets of its own', 'https://a.test/role_(remote)', ['https://a.test/role_(remote)']],
+      ['beside one with no https', 'https://a.test/1 www.b.test/2', ['https://a.test/1', 'www.b.test/2']],
+      ['on a line of its own words', 'not-a-url\nhttps://a.test/1', ['not-a-url', 'https://a.test/1']],
+    ])('reads a link %s', async (_how, text, urls) => {
+      const sent: string[][] = [];
+      jobs((b) => { sent.push(b.urls); return empty; });
+      renderWithClient(<Host />);
+      type(text);
+      fireEvent.click(screen.getByRole('button', { name: /^Check/ }));
+      await waitFor(() => expect(sent).toEqual([urls]));
+    });
 
     it('pasted links come back after Escape, Cancel and a click outside', async () => {
       jobs(() => empty);
@@ -382,9 +456,9 @@ describe('AddJobsDialog', () => {
     server.use(http.post('*/api/jobs', async () => { await new Promise((r) => setTimeout(r, 150)); return HttpResponse.json(mixed); }));
     type(TEXT);
     fireEvent.click(screen.getByRole('button', { name: /^Check/ }));
-    await waitFor(() => expect((screen.getByLabelText('Job links') as HTMLTextAreaElement).disabled).toBe(true));
+    await waitFor(() => expect((screen.getByLabelText('Job links, one on each line') as HTMLTextAreaElement).disabled).toBe(true));
     await screen.findByRole('button', { name: /^Add/ });
-    expect((screen.getByLabelText('Job links') as HTMLTextAreaElement).disabled).toBe(false);
+    expect((screen.getByLabelText('Job links, one on each line') as HTMLTextAreaElement).disabled).toBe(false);
   });
 
   it('sends each link without its tracking parameters, and lists it that way', async () => {

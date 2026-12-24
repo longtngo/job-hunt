@@ -1003,7 +1003,7 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Accounts/ }).getAttribute('aria-current')).toBe('page'));
     // Add jobs is the one way to open a job while Settings shows: Open on a link already on the board.
     fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
-    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://x.test/1' } });
+    fireEvent.change(await screen.findByLabelText('Job links, one on each line'), { target: { value: 'https://x.test/1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: copy.learning.seeLearned }));
@@ -1175,7 +1175,7 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true'));
     const empty = (await screen.findByText('No jobs yet')).parentElement as HTMLElement;
     fireEvent.click(within(empty).getByRole('button', { name: 'Add jobs' }));
-    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://a.test/1' } });
+    fireEvent.change(await screen.findByLabelText('Job links, one on each line'), { target: { value: 'https://a.test/1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Add 1 new job' }));
     await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());
@@ -1189,12 +1189,12 @@ describe('App shell', () => {
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' }).getAttribute('aria-selected')).toBe('true'));
     fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
-    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://a.test/1' } });
+    fireEvent.change(await screen.findByLabelText('Job links, one on each line'), { target: { value: 'https://a.test/1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Add 1 new job' }));
     await waitFor(() => expect(screen.getByRole('tab', { name: /^Inbox/ }).getAttribute('aria-selected')).toBe('true'));
     fireEvent.click(screen.getByRole('button', { name: 'Add jobs' }));
-    expect((await screen.findByLabelText('Job links') as HTMLTextAreaElement).value).toBe('');
+    expect((await screen.findByLabelText('Job links, one on each line') as HTMLTextAreaElement).value).toBe('');
   });
 
   describe('Type it in', () => {
@@ -1295,6 +1295,24 @@ describe('App shell', () => {
       expect(company().value).toBe('');
     });
 
+    it('a save by hand says so; its Undo takes the job away and puts the typed text back in Add jobs', async () => {
+      serveSave();
+      const undone: unknown[] = [];
+      server.use(http.post('*/api/jobs/99/manual/undo', async ({ request }) => { undone.push(await request.json()); jobs = jobs.filter((j) => j.id !== 99); saved = false; return HttpResponse.json({}); }));
+      renderApp();
+      await saveAcme();
+      const said = await screen.findByText('Saved Acme, Hand Engineer to your Inbox.');
+      await waitFor(() => expect(activeRow(99)).toBeTruthy());
+      fireEvent.click(within(said.closest('li')!).getByRole('button', { name: 'Undo' }));
+      await screen.findByText('Acme, Hand Engineer is taken out again. What you typed is in Add jobs.');
+      expect(undone).toEqual([{}]);
+      await waitFor(() => expect(activeRow(99)).toBeNull());
+      await openAdd();
+      expect(screen.getByRole('tab', { name: 'Type it in' }).getAttribute('aria-selected')).toBe('true');
+      expect(company().value).toBe('Acme');
+      expect((screen.getByLabelText('Job title') as HTMLInputElement).value).toBe('Hand Engineer');
+    });
+
     it('adding pasted links keeps a typed hand draft', async () => {
       serve({ jobs: [job(1)] });
       server.use(http.post('*/api/jobs', async ({ request }) => HttpResponse.json({ created: ((await request.json()) as { dryRun?: boolean }).dryRun ? [] : [{ url: 'https://a.test/1', id: 9 }], new: ['https://a.test/1'], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] })));
@@ -1303,7 +1321,7 @@ describe('App shell', () => {
       hand();
       fireEvent.change(company(), { target: { value: 'Typed Co' } });
       fireEvent.mouseDown(screen.getByRole('tab', { name: 'Paste links' }), { button: 0 });
-      fireEvent.change(screen.getByLabelText('Job links'), { target: { value: 'https://a.test/1' } });
+      fireEvent.change(screen.getByLabelText('Job links, one on each line'), { target: { value: 'https://a.test/1' } });
       fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Add 1 new job' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -1352,7 +1370,7 @@ describe('App shell', () => {
     );
     renderApp();
     fireEvent.click(await screen.findByRole('button', { name: 'Add jobs' }));
-    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://x.test/1' } });
+    fireEvent.change(await screen.findByLabelText('Job links, one on each line'), { target: { value: 'https://x.test/1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());

@@ -68,6 +68,9 @@ describe('ExtensionSettings', () => {
     expect(screen.getByText(c.alreadyHave(window.location.origin))).toBeTruthy();
     expect(screen.getByText(c.devNotice)).toBeTruthy();
     expect(screen.queryByText('Not found yet.')).toBeNull();
+    expect(screen.getByText('Check that App address there reads this:')).toBeTruthy();
+    expect(screen.getAllByText(window.location.origin, { selector: 'code' }).length).toBeGreaterThan(1);
+    expect(document.querySelector('details')!.open).toBe(false);
     press('Show again');
     expect(openStep()).toBe(c.stepDownload);
     expect(screen.getByRole('link', { name: c.download })).toBeTruthy();
@@ -93,6 +96,29 @@ describe('ExtensionSettings', () => {
     notInstalled();
     expect(openStep()).toBe(c.stepLoad);
     expect(screen.getByRole('alert').textContent).toContain('Not found yet.');
+    expect(screen.getByRole('alert').textContent).toContain('A different App address looks the same as not installed');
+    expect(document.querySelector('details')!.open).toBe(true);
+  });
+
+  it('a finished step shown again at step 3 leaves Connect and the address there, and a connection that comes then is shown', () => {
+    open();
+    reply({ connected: false });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show again' })[0]!);
+    expect(screen.getByRole('link', { name: c.download })).toBeTruthy();
+    expect(screen.getByRole('button', { name: c.connectButton })).toBeTruthy();
+    expect(screen.getByText(c.connectIntro)).toBeTruthy();
+    expect(openStep()).toBe(c.stepConnect);
+    reply();
+    expect(screen.getByText(c.ready('1.0.0'))).toBeTruthy();
+  });
+
+  it('after the update is downloaded the filled button is Check again', () => {
+    open();
+    reply({ hash: 'old' });
+    const variant = (name: string, role = 'button') => screen.getByRole(role, { name }).getAttribute('data-variant');
+    expect([variant(c.downloadNew, 'link'), variant(c.checkAgain)]).toEqual(['default', 'outline']);
+    fireEvent.click(screen.getByRole('link', { name: c.downloadNew }));
+    expect([variant(c.downloadNew, 'link'), variant(c.checkAgain)]).toEqual(['outline', 'default']);
   });
 
   it('once it is found, the kept step and the check are forgotten', () => {
@@ -172,7 +198,7 @@ describe('ExtensionSettings', () => {
     expect(within(items[1]!).getByText(c.extensionsUrl, { selector: 'code' })).toBeTruthy();
     expect(within(items[1]!).getByText(c.noLink)).toBeTruthy();
     expect(items[2]!.textContent).toContain(c.updateSteps[1]);
-    expect(within(items[2]!).getByRole('img', { name: /reload button/ }).textContent).toContain('1.0.0');
+    expect(within(items[2]!).getByRole('img', { name: /reload button/ }).textContent).not.toMatch(/\d+\.\d+/); // a drawing, with no version of anyone's
     expect(items[3]!.textContent).toContain(c.reloadStep);
   });
 

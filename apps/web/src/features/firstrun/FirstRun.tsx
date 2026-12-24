@@ -186,7 +186,7 @@ function ResumeBody({ file, up, main, pick }: { file: string | null; up: ReturnT
       <p className="text-muted-foreground">PDF or Word (.docx). job-hunt reads it to work out how well each job fits you.</p>
       {err}
       <div className="flex w-full flex-wrap items-center justify-center gap-3 rounded-lg border border-dashed border-input p-5 text-center" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); send(e.dataTransfer.files[0]); }}>
-        <Button variant={main ? 'default' : 'outline'} className={BTN} onClick={() => pick.current?.click()}>Choose a file</Button>
+        <Button variant={main ? 'default' : 'outline'} className={BTN} onClick={() => pick.current?.click()}>Choose file</Button>
         <span className="text-muted-foreground">or drop it here</span>
         {input}
       </div>
@@ -238,7 +238,8 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
     void install();
   }, [b, install]);
 
-  if (auth.isPending || browser.isPending || profile.isPending) return <LoadingScreen />;
+  // The first load only: a later retry is `pending` again while a read has nothing, and swapping the page out drops a typed code.
+  if (!auth.isFetched || !browser.isFetched || !profile.isFetched) return <LoadingScreen />;
   const signedIn = auth.data?.loggedIn === true; // anything else (an error, an odd answer) is not signed in
   const browserOk = b?.installed === true;
   const file = profile.data?.resumeFile ?? null;
@@ -262,12 +263,12 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
               : <SignInBody s={signin} size="default" className={BTN} intro={<p className="text-muted-foreground">job-hunt uses your Claude account to {applyOn ? 'read job posts and write your applications' : 'read and score job posts'}. You sign in on Claude's own page, never here.</p>} />}
           </Step>
           <Step n={2} title="Get the browser ready" done={browserOk}>
-            {!b && browser.isError
+            {!b && browser.errorUpdateCount > 0
               ? <Failed what="Couldn't check the browser." retry={() => void browser.refetch()} />
               : <BrowserBody applyOn={applyOn} main={main === 'browser'} b={b ?? { installed: false, installing: false, percent: null, error: null }} retry={() => void install()} />}
           </Step>
           <Step n={3} title="Add your resume" done={haveFile} action={haveFile && <Button variant="ghost" className={BTN} onClick={() => pick.current?.click()}>Replace</Button>}>
-            {!profile.data && profile.isError
+            {!profile.data && profile.errorUpdateCount > 0
               ? <Failed what="Couldn't load your resume." retry={() => void profile.refetch()} />
               : <ResumeBody file={file} up={up} main={main === 'resume'} pick={pick} />}
           </Step>

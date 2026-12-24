@@ -127,7 +127,7 @@ describe('HandForm', () => {
     expect(posts[0].workMode).toBe('Onsite');
   });
 
-  it('saving: Saving…, every field disabled; a second press before the answer sends nothing (I12)', async () => {
+  it('saving: Saving…, every field read-only and focus kept; a second press before the answer sends nothing (I12)', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const { posts, onAdded } = setup(() => gate.then(() => HttpResponse.json({ created: { id: 42 } }, { status: 201 })));
@@ -135,8 +135,11 @@ describe('HandForm', () => {
     const btn = saveBtn();
     act(() => { btn.click(); btn.click(); }); // one batch: the second press lands before a render could disable the button
     await screen.findByRole('button', { name: 'Saving…' });
-    for (const l of ['Company', 'Job title', 'Link to the post', 'Place', 'Work mode', 'Pay', 'Description', 'Notes']) expect(field(l).matches(':disabled')).toBe(true);
-    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).matches(':disabled')).toBe(true);
+    for (const l of ['Company', 'Job title', 'Link to the post', 'Place', 'Pay', 'Description', 'Notes']) expect([field(l).readOnly, field(l).matches(':disabled')]).toEqual([true, false]);
+    expect(field('Work mode').getAttribute('aria-disabled')).toBe('true');
+    fill('Company', 'Typed during the save');
+    expect(field('Company').value).toBe('Linear');
+    for (const name of ['Cancel', 'Saving…']) expect([screen.getByRole('button', { name }).getAttribute('aria-disabled'), screen.getByRole('button', { name }).matches(':disabled')]).toEqual(['true', false]);
     release();
     await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
     expect(posts).toHaveLength(1);
@@ -198,6 +201,7 @@ describe('HandForm', () => {
       save();
       fireEvent.click(await screen.findByRole('button', { name: 'Add anyway' }));
       await waitFor(() => expect(posts).toHaveLength(2));
+      expect(document.activeElement).toBe(saveBtn()); // the pressed button went with its note
       // Open it and Add anyway are unmounted while a save is out (a new save clears the duplicate answer), so only these two can be pressed.
       for (const name of ['Cancel', 'Saving…']) expect(screen.getByRole('button', { name }).getAttribute('aria-disabled')).toBe('true');
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -205,6 +209,15 @@ describe('HandForm', () => {
       expect(onCancel).not.toHaveBeenCalled();
       expect(posts).toHaveLength(2);
       release();
+    });
+
+    it('a changed link drops the note, as a company or title does', async () => {
+      setup(() => ({ duplicate: DATADOG, sameLink: false }));
+      fillLinear();
+      save();
+      await screen.findByRole('alert');
+      fill('Link to the post', 'https://jobs.test/other');
+      expect(screen.queryByRole('alert')).toBeNull();
     });
 
     it('Open it opens the matched job', async () => {

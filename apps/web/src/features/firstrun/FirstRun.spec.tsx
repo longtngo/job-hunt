@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -374,7 +375,7 @@ describe('FirstRun: the setup page', () => {
       page();
       fireEvent.drop(await screen.findByText('or drop it here'), { dataTransfer: { files: [file()] } });
       expect(await screen.findByText('That file is not a PDF or Word document.')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Choose a file' })).toBeTruthy(); // still empty: try again
+      expect(screen.getByRole('button', { name: 'Choose file' })).toBeTruthy(); // still empty: try again
     });
   });
 
@@ -413,6 +414,62 @@ describe('FirstRun: the setup page', () => {
     fireEvent.click(b);
     await screen.findByText('Finish signing in in your browser...');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: /^Sign in with Claude/ })));
+  });
+
+  it('a typed code stays while a read that failed is asked again', async () => {
+    let gate: Promise<void> = Promise.resolve();
+    server.use(http.get('*/api/browser', async () => { await gate; return new HttpResponse(null, { status: 500 }); }));
+    const fire = holdPasteTimer();
+    const qc = testQueryClient();
+    render(<QueryClientProvider client={qc}><FirstRun onDone={vi.fn()} /></QueryClientProvider>);
+    await signIn();
+    await fire();
+    fireEvent.change(screen.getByLabelText('Code from your browser'), { target: { value: 'typed-code' } });
+    let release!: () => void;
+    gate = new Promise((r) => { release = r; });
+    act(() => { void qc.refetchQueries({ queryKey: ['browser'] }); });
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect((screen.getByLabelText('Code from your browser') as HTMLInputElement).value).toBe('typed-code');
+    expect(screen.getByText("Couldn't check the browser.")).toBeTruthy();
+    release();
+  });
+
+  it('a browser that cannot be set up does not take the filled button: nothing there can be pressed', async () => {
+    auth = { loggedIn: true, method: 'claude.ai' };
+    browser = { installed: false, installing: false, percent: null, error: 'config' };
+    page();
+    await screen.findByText('job-hunt cannot set up its browser.');
+    expect(filled()).toEqual(['Choose file']);
+  });
+
+  it('Stay signed in clears the refusal, so asking again starts clean', async () => {
+    auth = { loggedIn: true, method: 'claude.ai' };
+    server.use(post('ai/auth/logout', 500, { message: 'No luck' }));
+    page();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await screen.findByText('No luck');
+    fireEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(screen.getByText('Sign out of Claude?')).toBeTruthy();
+    expect(screen.queryByText('No luck')).toBeNull();
+  });
+
+  it('Go to Inbox passes focus on to what the app shows', async () => {
+    auth = { loggedIn: true, method: 'claude.ai' };
+    browser = { installed: true, installing: false, percent: null, error: null };
+    resumeFile = 'r.pdf';
+    function Host() {
+      const [done, setDone] = useState(false);
+      return done ? <div data-job-host><h2 data-job-title tabIndex={-1}>The first job</h2></div> : <FirstRun onDone={() => setDone(true)} />;
+    }
+    renderWithClient(<Host />);
+    const go = await screen.findByRole('button', { name: 'Go to Inbox' });
+    await waitFor(() => expect(off(go)).toBe(false));
+    go.focus();
+    fireEvent.click(go);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'The first job' }));
   });
 
   describe('Go to Inbox', () => {

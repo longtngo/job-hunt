@@ -116,7 +116,7 @@ describe('focus return', () => {
     renderApp();
     await screen.findByText('Beta');
     fireEvent.click(screen.getAllByRole('button', { name: 'Add jobs' })[0]);
-    fireEvent.change(await screen.findByLabelText('Job links'), { target: { value: 'https://x.test/2' } });
+    fireEvent.change(await screen.findByLabelText('Job links, one on each line'), { target: { value: 'https://x.test/2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     const open = await screen.findByRole('button', { name: 'Open' });
     open.focus();
