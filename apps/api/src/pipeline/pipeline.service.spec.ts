@@ -4157,10 +4157,10 @@ describe('flagExact: every exact copy flag queues a review of that original', ()
     return { f, s, ids, asked, release: () => gate.get(ids[n - 1])?.() };
   }
 
-  it('only flagExact, the judge write and the exact check\'s clear write duplicate_of in production code', () => {
+  it('only flagExact, the judge write, the exact check\'s clear and the Undo of Different job (which puts a flag back) write duplicate_of in production code', () => {
     const hits = execFileSync('git', ['grep', '-n', '-E', 'duplicateOf: original|set\\(\\{ duplicateOf', '--', '.', ':!*.spec.ts', ':!*test-helpers.ts'], { encoding: 'utf8', cwd: join(__dirname, '..') })
       .trim().split('\n').map((l) => l.replace(/^[^:]+:\d+:\s*/, ''));
-    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: other.id', 'duplicateOf: flag'].find((k) => h.includes(k)))).toEqual(['duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: other.id']);
+    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: other.id', 'duplicateOf: flag', 'duplicateOf: other,'].find((k) => h.includes(k)))).toEqual(['duplicateOf: other,', 'duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: other.id']);
   });
 
   it('a read that finds an exact copy flags it and queues one match; no screen is queued', async () => {
