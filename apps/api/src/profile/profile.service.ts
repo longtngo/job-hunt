@@ -274,7 +274,11 @@ export class ProfileService {
       }
       if (apply) {
         const stored = readFields(ApplyDetails.shape, json(p.applyJson), {}) as Record<string, unknown>;
-        next.apply = Object.fromEntries(Object.entries({ ...stored, ...apply }).filter(([, v]) => v !== undefined && v !== null && v !== '')) as ApplyDetails;
+        const merged = Object.fromEntries(Object.entries({ ...stored, ...apply }).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+        // All four basics set is the same check the basics card asks for once, so it no longer asks. Decided here, on what is stored
+        // now: a page showing old values cannot confirm a phone cleared elsewhere.
+        if (['fullName', 'email', 'phone', 'city'].every((k) => merged[k])) merged['basicsConfirmed'] = true;
+        next.apply = merged as ApplyDetails;
         replaced['apply'] = Object.fromEntries(Object.keys(apply).map((k) => [k, stored[k] ?? null]));
       }
       return { ...this.update(next), replaced };

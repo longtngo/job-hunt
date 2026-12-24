@@ -22,10 +22,14 @@ export const longNumber = (v: string): boolean => /\d{7,}/.test(v.replace(/[\s.-
 export const PHONE = /^(your )?(mobile |cell )?phone( number)?$/;
 
 type Row = typeof savedAnswers.$inferSelect;
+/** How long a deleted answer can be brought back. */
+const KEEP_MS = 10 * 60_000;
 const view = (r: Row): SavedAnswer => ({ id: r.id, key: r.key, question: r.question, answer: r.answer, uses: r.uses, lastUsedOn: r.lastUsedOn, secret: isSecret({ name: null, attrs: '', label: r.question }) });
 
 @Injectable()
 export class SavedAnswers {
+  // ponytail: deleted rows wait in memory, so a restart ends their Undo; a deleted_at column if that ever matters.
+  private readonly removed = new Map<number, { row: Row; until: number }>();
   constructor(@Inject(DB) private readonly handle: DbHandle) {}
   private get db() {
     return this.handle.db;
@@ -60,8 +64,20 @@ export class SavedAnswers {
   }
 
   remove(id: number): void {
-    this.row(id);
+    const row = this.row(id);
     this.db.delete(savedAnswers).where(eq(savedAnswers.id, id)).run();
+    for (const [k, v] of this.removed) if (v.until < Date.now()) this.removed.delete(k);
+    this.removed.set(id, { row, until: Date.now() + KEEP_MS });
+  }
+
+  /** Undo of a delete: the same row, with its id (so its place), use count and last use. Ids are never reused (AUTOINCREMENT). */
+  restore(id: number): SavedAnswer {
+    const gone = this.removed.get(id);
+    if (!gone || gone.until < Date.now()) throw new NotFoundException('That answer can no longer be brought back.');
+    if (this.find(gone.row.question)) throw new ConflictException('You already saved an answer to that question.');
+    const back = view(this.db.insert(savedAnswers).values(gone.row).returning().get());
+    this.removed.delete(id);
+    return back;
   }
 
   find(label: string): SavedAnswer | undefined {

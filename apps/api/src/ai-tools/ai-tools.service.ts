@@ -119,7 +119,7 @@ export class AiToolsService {
     if (body.kind === 'custom') {
       let argv: string[];
       ({ argv, r } = await this.probeCustom(body.command));
-      row = { ...base, kind: 'custom', configJson: JSON.stringify({ argv }), featuresJson: JSON.stringify(['chat']) };
+      row = { ...base, kind: 'custom', configJson: JSON.stringify({ argv }), featuresJson: '[]' };
     } else {
       const bin = this.reportsBin();
       const root = checkRoot(this.opts.cfg, this.opts.home, body.root);

@@ -131,6 +131,10 @@ export class ApplyController {
     return this.answers.add(parse(SavedAnswerInput, body));
   }
 
+  @Post('answers/:id/restore') restore(@Param('id', ParseIntPipe) id: number) {
+    return this.answers.restore(id);
+  }
+
   @Patch('answers/:id') edit(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     return this.answers.edit(id, parse(SavedAnswerInput, body));
   }

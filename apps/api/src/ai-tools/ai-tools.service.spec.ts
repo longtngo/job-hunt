@@ -251,7 +251,7 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
     await rejects(svc.add({ ...c, command: custom() }), ForbiddenException, OFF);
     expect(rows()).toEqual([]);
     opts.cfg.allowCustomMcp = true;
-    expect(await svc.add({ ...c, command: custom() })).toMatchObject({ kind: 'custom', features: ['chat'], argv: [process.execPath, stub, 'ok'], test: { ok: true } });
+    expect(await svc.add({ ...c, command: custom() })).toMatchObject({ kind: 'custom', features: [], argv: [process.execPath, stub, 'ok'], test: { ok: true } });
   });
   it('patch and test, then enabledFor and list', async () => {
     opts.cfg.allowCustomMcp = true;

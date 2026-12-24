@@ -359,6 +359,12 @@ describe('PATCH /profile: only what changed', () => {
     expect((await get()).apply).toEqual({ fullName: 'Sample Person', email: 'a@example.com', basicsConfirmed: true, phone: '555-0100', city: 'Austin, TX' });
   });
 
+  it('application details: the basics are confirmed from what is stored, not from what a page shows', async () => {
+    await json('PUT', '/profile', { apply: { fullName: 'Sample Person', email: 'a@example.com' } });
+    expect((await patch({ apply: { city: 'Austin, TX' } })).body.apply.basicsConfirmed).toBeUndefined();
+    expect((await patch({ apply: { phone: '1' } })).body.apply.basicsConfirmed).toBe(true);
+  });
+
   it('application details: a bad or unknown field is refused by name and nothing changes; a bad stored one does not block its neighbours', async () => {
     await json('PUT', '/profile', { apply: { fullName: 'Sample Person' } });
     for (const apply of [{ phone: '1', gender: 'x' }, { phone: '1', nope: 'y' }]) expect((await patch({ apply })).status).toBe(400);

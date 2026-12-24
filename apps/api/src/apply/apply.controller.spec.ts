@@ -5,6 +5,8 @@ import { Test } from '@nestjs/testing';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { eq } from 'drizzle-orm';
+import { savedAnswers } from '../db/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApp } from '../app/configure';
 import { openDb, type DbHandle } from '../db/db';
@@ -216,6 +218,31 @@ describe('/apply routes', () => {
     const one = await send('GET', '/apply/live');
     expect([one.status, one.body, one.headers.get('cache-control')]).toEqual([200, { seq: 6, runId: 1, jpeg: 'abc', path: '/apply', host: 'acme.example' }, 'no-store']);
     expect(svc.frame).toHaveBeenLastCalledWith(0);
+  });
+});
+
+describe('a deleted saved answer can be brought back', () => {
+  it('the same row returns with its id, count, last use and place; once, and not over a newer answer', async () => {
+    const a = (await json('POST', '/apply/answers', { question: 'Restore one', answer: 'yes' })).body;
+    const b = (await json('POST', '/apply/answers', { question: 'Restore two', answer: 'no' })).body;
+    handle.db.update(savedAnswers).set({ uses: 3, lastUsedOn: 'Acme' }).where(eq(savedAnswers.id, a.id)).run();
+    const before = (await json('GET', '/apply/answers')).body;
+    expect((await json('DELETE', `/apply/answers/${a.id}`)).status).toBe(204);
+    expect((await json('POST', `/apply/answers/${a.id}/restore`)).body).toMatchObject({ id: a.id, uses: 3, lastUsedOn: 'Acme' });
+    expect((await json('GET', '/apply/answers')).body).toEqual(before);
+    expect((await json('POST', `/apply/answers/${a.id}/restore`)).status).toBe(404);
+    expect((await json('POST', `/apply/answers/${b.id}/restore`)).status).toBe(404); // never deleted
+    await json('DELETE', `/apply/answers/${b.id}`);
+    await json('POST', '/apply/answers', { question: 'restore TWO?', answer: 'newer' });
+    expect((await json('POST', `/apply/answers/${b.id}/restore`)).status).toBe(409);
+  });
+
+  it('not after the Undo window', async () => {
+    const a = (await json('POST', '/apply/answers', { question: 'Restore late', answer: 'yes' })).body;
+    await json('DELETE', `/apply/answers/${a.id}`);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    expect((await json('POST', `/apply/answers/${a.id}/restore`)).status).toBe(404);
+    later.mockRestore();
   });
 });
 
