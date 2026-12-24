@@ -181,7 +181,7 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
     const after = acts.decide(j.id);
     const sent: Promise<unknown> = e ? back.mutateAsync({ eventId }) : answer.mutateAsync({ same: false, eventId });
     const run = () => {
-      const p: Promise<unknown> = e ? undoBack.mutateAsync(j.id) : undoAnswer.mutateAsync({ eventId });
+      const p: Promise<unknown> = e ? sent.then((r) => undoBack.mutateAsync({ id: j.id, eventId: (r as { eventId?: number }).eventId })) : undoAnswer.mutateAsync({ eventId });
       focusAfterUndo(`article[data-job-id="${j.id}"]`, p);
       const arrive = after?.reopen?.();
       if (arrive) void p.then(arrive, () => undefined);

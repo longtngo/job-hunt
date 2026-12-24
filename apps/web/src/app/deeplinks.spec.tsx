@@ -554,6 +554,7 @@ describe('deep links: apply-run links', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Pop out' }));
       const dock = await screen.findByRole('dialog', { name: 'Apply for me, floating' });
+      expect(dock.hasAttribute('data-floating-run')).toBe(true); // what the message bar keeps clear of
       await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
       const go = hold(7);
       popQuiet('/?tab=applying&run=7');

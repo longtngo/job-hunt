@@ -4,15 +4,30 @@ import { dismissMessage, holdMessage, runUndo, useCanUndo, useMessage } from '@/
 import { focusLost, focusShown, undoOwnsFocus } from '@/lib/return-focus';
 import { Kbd } from './Shortcuts';
 
-const BUTTON = 'min-h-9 min-w-11 cursor-pointer rounded-sm px-2 font-semibold whitespace-nowrap outline-offset-2 outline-background focus-visible:outline-2 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11 pointer-coarse:min-h-11';
+// Sizes that must not grow with the text are in px: at 200% the three still share a row on a narrow phone.
+const BUTTON = 'min-h-9 min-w-[44px] cursor-pointer rounded-sm px-[4px] font-semibold whitespace-nowrap outline-offset-2 outline-background focus-visible:outline-2 max-[839px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]';
 
 /** True where the open job holds the bar (above a phone's action bar, under a job beside the Board); else it is under the list. */
 export const JobBar = createContext(false);
 
-/** Reads each message once. Mounted once for the whole app: the bar itself moves with the layout. */
+/** A pointer's press this soon after the bar appeared was aimed at what stood there before. */
+const APPEARS = 350;
+/** Beside the floating apply window where there is room, else above it: its buttons are never under it. */
+function clear(bar: HTMLElement) {
+  bar.style.margin = '';
+  const w = document.querySelector('[data-floating-run]');
+  if (!w) return;
+  const b = bar.getBoundingClientRect(), f = w.getBoundingClientRect();
+  if (b.right <= f.left || b.left >= f.right || b.bottom <= f.top || b.top >= f.bottom) return;
+  if (f.left - b.left >= 280) bar.style.marginRight = `${b.right - f.left + 8}px`;
+  else bar.style.marginBottom = `${b.bottom - f.top + 8}px`;
+}
+
+/** Reads each message once. Mounted once for the whole app: the bar itself moves with the layout. `aria-live` as an attribute: an open
+ * dialog hides the rest of the app from a screen reader, all but the live regions so marked. */
 export function Announcer() {
   const m = useMessage();
-  return <p role="status" data-announcer="" className="sr-only">{m && <span key={m.key}>{m.text}{m.undo && '. Undo is available.'}</span>}</p>;
+  return <p role="status" aria-live="polite" data-announcer="" className="sr-only">{m && <span key={m.key}>{m.error && 'Error: '}{m.text}{m.undo && `${/[.!?]$/.test(m.text) ? '' : '.'} Undo is available.`}</span>}</p>;
 }
 
 /** The message, in its own row of the layout: it covers nothing and never takes focus. */
@@ -37,6 +52,22 @@ export function MessageBar() {
     // A frame later, once that box has it.
     requestAnimationFrame(back);
   });
+  const up = !!m;
+  const since = useRef(0);
+  useLayoutEffect(() => {
+    if (!up) return;
+    since.current = performance.now();
+    const bar = box.current!;
+    clear(bar);
+    // The window may open or grow under a message already there.
+    const watch = setInterval(() => clear(bar), 300);
+    // The bar takes room at the bottom: the row the person is on stays in sight above it.
+    // (Looked at again: focus moves to the row in the passed one's place only once the list has settled.)
+    const looks = [100, 400, 1000].map((ms) => setTimeout(() => document.activeElement?.closest('article[data-job-id]')?.scrollIntoView?.({ block: 'nearest' }), ms));
+    return () => { clearInterval(watch); looks.forEach(clearTimeout); };
+  }, [up]);
+  useLayoutEffect(() => { if (box.current) clear(box.current); }, [m?.key]);
+  const early = () => performance.now() - since.current < APPEARS;
   // Gone from the screen under the pointer, no leave is heard.
   useLayoutEffect(() => () => holdMessage(false), []);
   if (!m) return null;
@@ -44,16 +75,18 @@ export function MessageBar() {
   return (
     <div
       ref={box} data-message-bar={m.error ? 'error' : ''}
-      className="flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-end gap-x-1 overflow-y-auto bg-foreground py-1 pr-1 pl-4 text-sm text-background"
+      className="@container flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-end gap-x-[4px] overflow-y-auto bg-foreground py-1 pr-[4px] pl-[12px] text-sm text-background"
+      onMouseDownCapture={(e) => { if (early()) e.preventDefault(); }}
+      onClickCapture={(e) => { if (e.detail > 0 && early()) { e.preventDefault(); e.stopPropagation(); } }}
       onPointerEnter={(e) => { if (e.pointerType === 'mouse') holdMessage(true); }} onPointerLeave={() => holdMessage(false)}
       onFocus={(e) => { had.current = e.target.hasAttribute('data-undo') ? 'undo' : 'other'; if (!e.currentTarget.contains(e.relatedTarget)) from.current = e.relatedTarget as HTMLElement | null; }}
       onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) had.current = false; }}
     >
       {m.error && <span className="sr-only">Error: </span>}
-      <span className="min-w-0 flex-1 basis-24 py-2 wrap-anywhere">{m.text}</span>
+      <span className="@max-[12rem]:-order-2 max-h-[max(2.25rem,calc(16dvh-2rem))] min-w-0 flex-1 basis-24 overflow-y-auto py-[8px] wrap-anywhere">{m.text}</span>
       {m.action && <span key={m.action.label}>{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}
       {canUndo && <span key="undo">{button(<><span className="underline underline-offset-4">Undo</span><Kbd k="Z" /></>, () => runUndo(m.undo), undefined, true)}</span>}
-      <span key="x">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message')}</span>
+      <span key="x" className="@max-[12rem]:-order-1">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message')}</span>
     </div>
   );
 }

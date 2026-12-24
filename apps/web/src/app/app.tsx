@@ -621,7 +621,7 @@ export function App() {
             {compact && <div inert={pageUp} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
           </div>
           {state.tabs.map((t, i) => t.kind === 'apply' && t.mode !== 'side' && runShown(t.runId) && <ApplyPanel key={t.runId} {...applyProps} runId={t.runId} mode={t.mode} onMode={(m) => m !== 'tab' && userDispatch({ type: 'setMode', runId: t.runId, mode: m })} onClose={() => userDispatch({ type: 'close', index: i })} />)}
-          <SidePanel panel={{ ...panel, dispatch: userDispatch }} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden) => <SideChat jobId={jobId} hidden={hidden} onClose={() => userDispatch({ type: 'close', index: state.tabs.findIndex((t) => t.kind === 'chat' && t.jobId === jobId) })} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
+          <SidePanel panel={{ ...panel, dispatch: userDispatch }} expanded={expanded} applyProps={applyProps} renderChat={(jobId, hidden, bar) => <SideChat jobId={jobId} hidden={hidden} bar={bar} onClose={() => userDispatch({ type: 'close', index: state.tabs.findIndex((t) => t.kind === 'chat' && t.jobId === jobId) })} onAddSource={() => { openAiTools(); setAddSource(true); }} onManageSources={openAiTools} />} />
         </div>
         {adding && (
           <AddJobsDialog draft={draft.current} onDraft={(d) => { draft.current = d; }} homeCity={homeCity} onClose={() => setAdding(false)} onOpen={(id) => { openJob(id); setAdding(false); }}

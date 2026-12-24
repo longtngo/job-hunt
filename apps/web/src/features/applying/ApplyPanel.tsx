@@ -232,7 +232,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     const asks = r.questions.length > 0 && !youHave(r);
     const line = (asks && r.questions[0].label) || r.line;
     return (
-      <div role="dialog" aria-label="Apply for me, floating" className="fixed right-4 bottom-4 z-40 w-[330px] max-w-[calc(100%-32px)] overflow-hidden rounded-xl border bg-popover shadow-[0_10px_30px_rgba(0,0,0,.18)]">
+      <div role="dialog" aria-label="Apply for me, floating" data-floating-run className="fixed right-4 bottom-4 z-40 w-[330px] max-w-[calc(100%-32px)] overflow-hidden rounded-xl border bg-popover shadow-[0_10px_30px_rgba(0,0,0,.18)]">
         <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[12.5px]"><span aria-hidden="true" className="size-2.5 flex-none rounded-full bg-primary" /><b className="min-w-0 truncate">{company}</b><span className="ml-auto"><RunStatePill r={r} /></span></div>
         <div className="[&>div]:rounded-none [&>div]:border-x-0">{live}</div>
         <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 text-[12.5px]">

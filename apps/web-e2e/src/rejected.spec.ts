@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, frames, noOverflow, jobBox } from './support';
+import { contrast, frames, noOverflow, jobBox, barReady } from './support';
 
 // The Inbox's lists in a real browser: focus after a row leaves or comes back, targets and widths, and real touch on a phone. The API is
 // answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection, a copy or a due follow-up.
@@ -126,6 +126,7 @@ for (const rate of [1, 8]) {
     await expect(rows(page)).toHaveCount(0, slow(rate));
     await frames(page);
     await expect(page.getByRole('heading', { name: 'Nothing filtered out' })).toBeFocused(slow(rate));
+    await barReady(page);
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(card(page, 103)).toHaveCount(1, slow(rate));
     await expect(page.locator('[data-message-bar]')).toContainText('back'); // the message has changed to what came back
@@ -181,6 +182,7 @@ for (const rate of [1, 8]) {
     await expect(card(page, 101)).toHaveCount(0, slow(rate));
     const filter = page.getByLabel('Find a job');
     await filter.click();
+    await barReady(page);
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(card(page, 101)).toBeFocused(slow(rate));
     await filter.click();
@@ -200,6 +202,7 @@ test('typing in the search box while an Undo is on its way keeps focus and every
   await expect(card(page, 101)).toHaveCount(0);
   const filter = page.getByLabel('Find a job');
   const undone = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs/rejected/ok/undo');
+  await barReady(page);
   await page.getByRole('button', { name: 'Undo' }).click();
   await filter.click(); // before the undo lands
   await page.keyboard.type('Co1'); // still matches Co101, so the row is there to take focus

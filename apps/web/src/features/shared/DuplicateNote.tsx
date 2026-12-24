@@ -4,7 +4,7 @@ import { copy, type HistoryItem, type JobRef, type JobSummary } from '@jh/shared
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { toast } from '@/lib/messages';
-import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useSameCopy, useUndoDupAnswer, useUndoMove } from '@/api/hooks';
+import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useSameCopy, useUndoDupAnswer, useUndoMove, useUndoNotDuplicate } from '@/api/hooks';
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -125,9 +125,25 @@ export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: {
 
 const PHONE_44 = 'max-[839px]:h-11 [@media(height<480px)]:h-11';
 
+/** "Different job" on a copy that was waiting: it is scored, and the message takes that back. */
+export function useDifferent() {
+  const notDuplicate = useNotDuplicate();
+  const undo = useUndoNotDuplicate();
+  return (j: Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'duplicateOf'>) => {
+    const other = j.duplicateOf?.id;
+    void notDuplicate.mutateAsync(j.id).then(
+      () => toast(`${jobInSentence(j, true)} is being scored.`, other == null ? {} : { undo: {
+        said: `${jobInSentence(j, true)} is waiting for you again.`, failed: `Couldn't undo the answer on ${jobInSentence(j)}.`,
+        run: () => undo.mutateAsync({ id: j.id, other }),
+      } }),
+      () => undefined, // the MutationCache toasts the refusal
+    );
+  };
+}
+
 /** What a waiting copy offers: Check again after a failed review, Same, Different; Apply anyway? only in the job's sheet (`detail`). The Board card and the sheet draw them in the note. */
 function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: boolean; /** Same and Different are in the action bar. */ barred?: boolean }) {
-  const notDuplicate = useNotDuplicate();
+  const different = useDifferent();
   const same = useSameCopy();
   const undoMove = useUndoMove();
   const again = useApplyAgain();
@@ -140,7 +156,7 @@ function WaitingButtons({ job: j, detail, barred }: { job: JobSummary; detail?: 
         <>
           <Button size="sm" variant={j.matchFailed ? 'outline' : 'default'} disabled={same.isPending}
             onClick={() => same.mutateAsync(j.id).then(({ eventId }) => toast(copy.copies.sameToast(jobInSentence(j, true)), { undo: { said: `${jobInSentence(j, true)} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run: () => undoMove.mutateAsync({ id: j.id, eventId }) } }), () => undefined /* the MutationCache toasts the refusal */)}>{copy.copies.same}</Button>
-          <Button size="sm" variant="outline" disabled={notDuplicate.isPending} onClick={() => notDuplicate.mutate(j.id)}>{copy.copies.different}</Button>
+          <Button size="sm" variant="outline" onClick={() => different(j)}>{copy.copies.different}</Button>
         </>
       )}
       {detail && applyOn && <ConfirmButton size="sm" className={cn(barred && PHONE_44)} disabled={again.isPending} label={copy.copies.applyAnyway} onConfirm={() => again.mutate({ id: j.id, on: true })} />}

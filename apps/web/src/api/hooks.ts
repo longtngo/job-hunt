@@ -11,7 +11,7 @@ export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some(
 // card back and a refused move simply stops showing.
 const fetchJobs = () => api<JobsData>('GET', 'jobs');
 export function useJobs() {
-  const moves = useMutationState({ filters: { mutationKey: ['setStatus'], status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
+  const moves = useMutationState({ filters: { mutationKey: MOVES, status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
   const select = useCallback((d: JobsData) => moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d), [moves]);
   return useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
 }
@@ -106,9 +106,13 @@ export function useLostSave() {
 // Every mutation refreshes the list, all open details (prefix match on ['job']) and the Activity report, except one that writes no activity event
 // (`writesActivity` says so for its variables).
 const REFRESHED = ['jobs', 'job', 'activity'];
-export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true) {
+/** The key of every move, answer and archive while it is out: Z waits for them. */
+export const DECIDES = ['decision'];
+const MOVES = [...DECIDES, 'status'];
+export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true, mutationKey?: string[]) {
   const qc = useQueryClient();
   return useMutation({
+    mutationKey,
     mutationFn: fn,
     meta,
     scope, // one scope id runs its mutations one at a time, in the order they were made
@@ -146,7 +150,7 @@ export function useSetStatus(meta?: { silent: true }) {
   const qc = useQueryClient();
   const refresh = () => Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })));
   return useMutation({
-    mutationKey: ['setStatus'],
+    mutationKey: MOVES,
     meta, // silent: the caller shows the error inline; otherwise the toast comes from the app's MutationCache
     // A move to Applied sets a follow-up a week from the user's own calendar day, so it carries the browser's today.
     mutationFn: ({ id, ...b }: SetStatus) => {
@@ -170,7 +174,7 @@ export async function stillSo(id: number, same: (now: JobDetail) => boolean) {
   if (!same(await api<JobDetail>('GET', `jobs/${id}`))) throw new ApiError(409, 'It has changed since.');
 }
 /** The note of the move that left the job Done (`JobDetail.doneMove`); '' removes it, and its Undo is the same call with the old note. */
-export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b), ['learning'], { silent: true });
+export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b), ['learning'], { silent: true }, undefined, undefined, DECIDES);
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
 // HandForm shows the error inline. A duplicate answer created nothing: it shows at once, with no list refetch to wait for.
 export function useCreateManual() {
@@ -188,14 +192,16 @@ export const useMarkWakeSeen = (meta?: { silent: true }) => useApi((b: { ids: nu
 export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs'], meta, undefined, queuesOnly);
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
 export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
-export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly);
-export const useSameCopy = () => useApi((id: number) => api<{ eventId: number }>('POST', `jobs/${id}/same`));
+export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly, DECIDES);
+/** Its Undo, on a copy that was waiting: `other` is the job it was flagged against. */
+export const useUndoNotDuplicate = () => useApi(({ id, other }: { id: number; other: number }) => api('POST', `jobs/${id}/not-duplicate/undo`, { other }), ['runs'], { silent: true });
+export const useSameCopy = () => useApi((id: number) => api<{ eventId: number }>('POST', `jobs/${id}/same`), [], undefined, undefined, undefined, DECIDES);
 export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean }) => api('POST', `jobs/${id}/apply-again`, { on }), ['runs'], undefined, undefined, queuesOnly);
 type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string };
 const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
-export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], meta, undefined, writesEvent);
+export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], meta, undefined, writesEvent, DECIDES);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 /** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
 export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });
@@ -243,13 +249,13 @@ export function usePendingScores(d: Pick<JobDetail, 'id' | 'yourScores'>): YourS
 // The Filtered list. A move back shares the job's scores scope, so a card save and a move back never land out of order; the card's
 // editor passes `silent` and shows the error itself, the plain Not right button leaves it to the toast.
 type RejectedItem = { jobId: number; eventId: number; same?: true }; // `same`: OK on a moved copy, the user's agreement; OK all sends none (not counted)
-export const useOkRejected = (meta?: { silent: true }) => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b), [], meta);
+export const useOkRejected = (meta?: { silent: true }) => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b), [], meta, undefined, undefined, DECIDES);
 export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b), [], { silent: true });
 export const useMoveBack = (jobId: number, meta?: { silent: true }) =>
-  useApi((b: { eventId: number; scores?: YourScoresPatch }) => api('POST', `jobs/${jobId}/move-back`, b), [], meta, { id: `scores-${jobId}` });
-export const useUndoMoveBack = () => useApi((jobId: number) => api('POST', `jobs/${jobId}/move-back/undo`), [], { silent: true });
+  useApi((b: { eventId: number; scores?: YourScoresPatch }) => api<{ eventId?: number }>('POST', `jobs/${jobId}/move-back`, b), [], meta, { id: `scores-${jobId}` }, undefined, DECIDES);
+export const useUndoMoveBack = () => useApi(({ id, eventId }: { id: number; eventId?: number }) => api('POST', `jobs/${id}/move-back/undo`, { eventId }), [], { silent: true });
 // An answer on a moved copy: Not the same job (same false) or Same job, apply anyway (same true); `eventId` is the move's. Its Undo names the same move.
-export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer`, b));
+export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer`, b), [], undefined, undefined, undefined, DECIDES);
 export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b), [], { silent: true });
 // Dismissing the "score stale" label (one job, or every stale one). The label goes at once and comes back if the request fails; one error toast
 // (silent: the MutationCache stays out), one Undo toast on success. ponytail: Undo sends back the ids the server changed; a refused one is said by the message itself.
@@ -274,6 +280,7 @@ function useDismissStale<V>(send: (v: V) => Promise<{ ids: number[] }>, which: (
   const qc = useQueryClient();
   const undo = useStaleOkUndo();
   return useMutation({
+    mutationKey: DECIDES,
     mutationFn: send,
     meta: { silent: true },
     onMutate: async (v: V) => {

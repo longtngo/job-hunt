@@ -90,3 +90,6 @@ export const jobBox = (page: Page) => page.locator('[data-job-host]:visible, [da
 
 /** "After you decide on a job: Stay", for a spec about what happens to the job itself (the default opens the next one). Before goto. */
 export const stay = (page: Page) => page.addInitScript(() => localStorage.setItem('jh.afterMove', '"stay"'));
+
+/** The message bar ignores a pointer for its first 350 ms, so a second click aimed at what stood there does nothing. */
+export const barReady = (page: Page) => page.waitForTimeout(400);

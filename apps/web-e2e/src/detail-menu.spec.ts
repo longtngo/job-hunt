@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrast, detail, job, jobBox, stay } from './support';
+import { contrast, detail, job, jobBox, stay, barReady } from './support';
 
 // The job's less frequent actions are behind ⋯, and Radix portals the menu outside the panel, so the items are only reachable from
 // the page. Only a real browser shows whether they are at a phone width, and whether the sheet still declares the right side
@@ -119,6 +119,8 @@ for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 
     await one(page, {});
     const pass = page.getByRole('button', { name: 'Pass', exact: true }), add = page.getByRole('button', { name: 'Add a reason' });
     await (phone ? pass.tap() : pass.click());
+    await add.waitFor();
+    await barReady(page);
     await (phone ? add.tap() : add.click());
     const box = page.getByRole('dialog', { name: /^Reason for/ });
     await expect(box.getByRole('textbox')).toBeFocused();

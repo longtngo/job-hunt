@@ -74,7 +74,7 @@ beforeEach(() => {
     write('patch', 'jobs/:id', (id, b) => change(id, b as Partial<JobSummary>)),
     write('post', 'jobs/:id/run'), write('post', 'jobs/:id/source'), write('post', 'jobs/:id/source/file'), write('post', 'jobs/viewed'), write('post', 'jobs/wake-seen'),
     write('post', 'jobs/rejected/ok'), write('post', 'jobs/rejected/ok/undo'),
-    write('post', 'jobs/:id/move-back'), write('post', 'jobs/:id/move-back/undo'),
+    write('post', 'jobs/:id/move-back', (id) => ({ eventId: id * 1000 })), write('post', 'jobs/:id/move-back/undo'),
     write('post', 'jobs/:id/duplicate-answer'), write('post', 'jobs/:id/duplicate-answer/undo'),
     write('post', 'apply', () => ({ queued: [{ jobId: 2, runId: 7 }], skipped: [{ id: 6, why: 'open' }] })),
   );
@@ -407,7 +407,7 @@ describe('the Filtered list', () => {
     await live({ start: 'filtered' });
     press('Move to Inbox: Co11');
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/move-back', { eventId: 110 }], ['/api/jobs/11/move-back/undo', null]]));
+    await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/move-back', { eventId: 110 }], ['/api/jobs/11/move-back/undo', { eventId: 11000 }]]));
     expect(await screen.findByText(copy.rejected.undoBack('Co11'))).toBeTruthy();
   });
 

@@ -218,6 +218,15 @@ describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', 
     fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/status/undo', body: { eventId: 77 } }));
   });
+  it('Different says so, and its Undo names the job it was flagged against', async () => {
+    server.use(http.post('*/api/jobs/:id/not-duplicate/undo', async ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: await request.json() }); return new HttpResponse(null, { status: 202 }); }));
+    waiting({}, line);
+    fireEvent.click(screen.getByRole('button', { name: 'Different' }));
+    const t = (await screen.findByText('Co1 is being scored.')).closest('[data-message-bar]') as HTMLElement;
+    fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/not-duplicate/undo', body: { other: 99 } }));
+    expect(await screen.findByText('Co1 is waiting for you again.')).toBeTruthy();
+  });
   it('the sheet (detail) shows Apply anyway? after Same and Different; the card does not; a waiting copy with the switch on in both', () => {
     waiting({}, line, true);
     expect(screen.getAllByRole('button').filter((b) => !b.hasAttribute('tabindex')).map((b) => b.textContent)).toEqual(['Same', 'Different', 'Apply anyway?']);

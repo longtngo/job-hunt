@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { jobBox } from './support';
 
 // The message bar, Undo and the single-letter shortcuts against the real API.
@@ -14,6 +14,13 @@ async function add(request: APIRequestContext, company: string) {
 }
 const bar = (page: Page) => page.locator('[data-message-bar]');
 const row = (page: Page, company: string) => page.locator(`article[data-job-id]`).filter({ hasText: company });
+/** A press on the bar, once it has been up long enough to be meant. */
+const press = async (b: Locator) => { await b.page().waitForTimeout(400); await b.click(); };
+/** A message from nowhere, on the page as it stands. */
+const sayLong = (page: Page) => page.evaluate(async () => {
+  const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/src\/lib\/messages\.ts/.test(n))!;
+  (await import(/* @vite-ignore */ url)).toast('Moved Internationalized Infrastructure Consolidated Holdings and Partners to Interviewing. The outcome (Rejected) was cleared.', { action: { label: 'Add a reason', onClick: () => undefined }, undo: { said: '', failed: '', run: async () => undefined } });
+});
 const archive = (request: APIRequestContext, ids: number[]) => Promise.all(ids.map((id) => request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } })));
 /** The bar is on screen, inside it, and overlaps nothing the person can press or read. */
 const coversNothing = (page: Page) => page.evaluate(() => {
@@ -71,7 +78,7 @@ test('three decisions, three Undos: status, date, follow-up and reason come back
     await expect(bar(page)).toContainText(`Snoozed ${names[2]} until`);
     expect((await read(request, ids[0])).status).toBe('done');
     // By the button, then twice by Z: newest first, and each says what it put back.
-    await bar(page).getByRole('button', { name: /^Undo/ }).click();
+    await press(bar(page).getByRole('button', { name: /^Undo/ }));
     await expect(bar(page)).toContainText(`${names[2]} is back in To decide.`);
     await page.keyboard.press('z');
     await expect(bar(page)).toContainText(`${names[1]} is back in To decide.`);
@@ -104,9 +111,9 @@ for (const [name, key] of [['Pass', 'p'], ['I applied', 'a']] as const) {
       await expect(bar(page)).toContainText(`Couldn't move ${company}. Not now.`);
       expect((await read(request, id)).status).toBe('ingested');
       refuse = false;
-      await bar(page).getByRole('button', { name: 'Try again' }).click();
+      await press(bar(page).getByRole('button', { name: 'Try again' }));
       await expect(bar(page).getByRole('button', { name: /^Undo/ })).toBeVisible();
-      await bar(page).getByRole('button', { name: /^Undo/ }).click();
+      await press(bar(page).getByRole('button', { name: /^Undo/ }));
       await expect(bar(page)).toContainText(`${company} is back in To decide.`);
       expect((await read(request, id)).status).toBe('ingested');
     } finally {
@@ -130,7 +137,7 @@ test('a job changed since elsewhere: its Undo is refused and dropped, the older 
     expect((await request.patch(`/api/jobs/${ids[1]}/status`, { headers: H, data: { status: 'ingested' } })).ok()).toBe(true);
     await page.keyboard.press('z');
     await expect(bar(page)).toContainText(`Couldn't undo the move of ${b}. It has changed since.`);
-    await bar(page).getByRole('button', { name: 'Dismiss message' }).click();
+    await press(bar(page).getByRole('button', { name: 'Dismiss message' }));
     await page.keyboard.press('z');
     await expect(bar(page)).toContainText(`${a} is back in To decide.`);
     await expect.poll(async () => (await read(request, ids[0])).status).toBe('ingested');
@@ -245,7 +252,7 @@ for (const [width, height, font] of SIZES) {
       await row(page, company).getByRole('button', { name: `Pass on ${company}` }).dispatchEvent('click', {}, { timeout: 60_000 });
       await expect(bar(page)).toContainText('Passed on');
       expect(await coversNothing(page)).toEqual([]);
-      await bar(page).getByRole('button', { name: /^Undo/ }).click();
+      await press(bar(page).getByRole('button', { name: /^Undo/ }));
       await expect(bar(page)).toContainText('is back in To decide.');
       await row(page, company).dispatchEvent('click');
       await expect(jobBox(page).locator('[data-job-title]')).toBeVisible();
@@ -256,10 +263,7 @@ for (const [width, height, font] of SIZES) {
         // A message of its own on each page: the app says a link could not be found.
         await page.goto(at);
         await page.waitForTimeout(300);
-        await page.evaluate(async () => {
-          const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/src\/lib\/messages\.ts/.test(n))!;
-          (await import(/* @vite-ignore */ url)).toast('Moved Internationalized Infrastructure Consolidated Holdings and Partners to Interviewing. The outcome (Rejected) was cleared.', { action: { label: 'Add a reason', onClick: () => undefined }, undo: { said: '', failed: '', run: async () => undefined } });
-        });
+        await sayLong(page);
         await expect(bar(page)).toBeVisible();
         expect(await coversNothing(page), at).toEqual([]);
       }
@@ -287,9 +291,11 @@ test('on a phone, a finger passes, undoes and dismisses, and no key is drawn', a
     // (Polled: the next job takes this one's place, and the bar is drawn anew with it.)
     await expect.poll(async () => (await undo.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await expect(undo.locator('kbd:visible')).toHaveCount(0);
+    await page.waitForTimeout(400);
     await undo.tap();
     await expect(bar(page)).toContainText(`${company} is back in To decide.`);
     expect((await read(request, id)).status).toBe('ingested');
+    await page.waitForTimeout(400);
     await bar(page).getByRole('button', { name: 'Dismiss message' }).tap();
     await expect(bar(page)).toHaveCount(0);
   } finally {
@@ -297,3 +303,105 @@ test('on a phone, a finger passes, undoes and dismisses, and no key is drawn', a
     await context.close();
   }
 });
+
+for (const [width, height] of [[320, 640], [844, 390]] as const) {
+  test(`at ${width}x${height} with text 200% the message leaves the job's buttons and its own on screen`, async ({ page, request }) => {
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '32px'; }));
+    const company = `Big${width}x${height} Internationalized Infrastructure Consolidated Holdings ${Date.now().toString(36)}`;
+    const id = await add(request, company);
+    try {
+      await page.goto(`/?job=${id}`);
+      await expect(page.getByRole('toolbar', { name: `Actions for ${company}` })).toBeVisible({ timeout: 60_000 });
+      await sayLong(page);
+      await expect(bar(page)).toBeVisible();
+      const off = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-job-view] [role="toolbar"] button, [data-message-bar] button')].filter((e) => e.checkVisibility()).flatMap((e) => {
+        const c = e.getBoundingClientRect();
+        const at = document.elementFromPoint((c.left + c.right) / 2, (c.top + c.bottom) / 2);
+        return c.top >= 0 && c.bottom <= innerHeight + 1 && c.left >= 0 && c.right <= innerWidth + 1 && at && e.contains(at) ? [] : [`${e.getAttribute('aria-label') ?? e.textContent} ${Math.round(c.left)},${Math.round(c.top)}-${Math.round(c.bottom)}`];
+      }));
+      await page.screenshot({ path: `${process.env.T8_SHOTS ?? 'test-results'}/big-${width}x${height}.png` });
+      await expect.poll(off).toEqual([]);
+    } finally {
+      await archive(request, [id]);
+    }
+  });
+}
+
+for (const [width, height] of [[390, 844], [900, 700], [1440, 900]] as const) {
+  test(`at ${width}x${height} the message keeps clear of the floating apply window`, async ({ page, request }) => {
+    await page.setViewportSize({ width, height });
+    const id = await add(request, `Float${width} ${Date.now().toString(36)}`);
+    try {
+      await page.goto(width < 840 ? '/' : `/?job=${id}`);
+      await expect(page.locator('article[data-job-id]').first()).toBeVisible({ timeout: 60_000 });
+      await sayLong(page);
+      await expect(bar(page)).toBeVisible();
+      // The window as ApplyPanel draws it (its classes), here with no run behind it.
+      await page.evaluate(() => {
+        const w = document.body.appendChild(document.createElement('div'));
+        w.className = 'fixed right-4 bottom-4 z-40 w-[330px] max-w-[calc(100%-32px)] rounded-xl border bg-popover';
+        w.style.height = '280px';
+        w.dataset.floatingRun = '';
+      });
+      await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('[data-message-bar] button')].filter((e) => {
+        const c = e.getBoundingClientRect();
+        const at = document.elementFromPoint((c.left + c.right) / 2, (c.top + c.bottom) / 2);
+        return !(at && e.contains(at));
+      }).map((e) => e.textContent))).toEqual([]);
+    } finally {
+      await archive(request, [id]);
+    }
+  });
+}
+
+test('at 900x700 a second click where Pass was does not dismiss the message, and the row in its place is in sight', async ({ page, request }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  const tag = Date.now().toString(36);
+  const ids: number[] = [];
+  for (let i = 0; i < 12; i++) ids.push(await add(request, `Stack${i} ${tag}`));
+  try {
+    await page.goto('/');
+    await expect(row(page, `Stack11 ${tag}`)).toBeVisible({ timeout: 60_000 });
+    // The Pass button lowest on screen.
+    const at = await page.evaluate(() => {
+      const all = [...document.querySelectorAll<HTMLElement>('article[data-job-id] [aria-label^="Pass on "]')].map((e) => e.getBoundingClientRect())
+        .filter((c) => c.bottom <= innerHeight - 4);
+      const c = all.sort((a, b) => b.top - a.top)[0];
+      return { x: c.left + c.width / 2, y: c.top + c.height / 2 };
+    });
+    await page.mouse.click(at.x, at.y);
+    await expect(bar(page)).toContainText('Passed on');
+    await page.mouse.click(at.x, at.y, { clickCount: 2 });
+    await page.waitForTimeout(300);
+    await expect(bar(page)).toContainText('Passed on');
+    // The ignored press takes no focus either, and the row that has it, in the passed one's place, is above the bar.
+    await expect.poll(() => page.evaluate(() => {
+      const a = document.activeElement?.closest('article[data-job-id]');
+      return a ? a.getBoundingClientRect().bottom - document.querySelector('[data-message-bar]')!.getBoundingClientRect().top : 'no row has focus';
+    })).toBeLessThanOrEqual(1);
+  } finally {
+    await archive(request, ids);
+  }
+});
+
+for (const [width, height] of [[390, 844], [844, 390], [900, 700], [1440, 900]] as const) {
+  test(`at ${width}x${height} a message does not move the open chat's Send`, async ({ page, request }) => {
+    await page.setViewportSize({ width, height });
+    const company = `Chat${width} ${Date.now().toString(36)}`;
+    const id = await add(request, company);
+    try {
+      await page.goto('/');
+      await page.getByRole('button', { name: `Side chat about ${company}`, exact: true }).click({ timeout: 60_000 });
+      const send = page.getByRole('button', { name: 'Send', exact: true });
+      await expect(send).toBeVisible();
+      await page.waitForTimeout(500);
+      const before = await send.boundingBox();
+      await sayLong(page);
+      await expect(bar(page)).toBeVisible();
+      expect(await send.boundingBox()).toEqual(before);
+    } finally {
+      await archive(request, [id]);
+    }
+  });
+}

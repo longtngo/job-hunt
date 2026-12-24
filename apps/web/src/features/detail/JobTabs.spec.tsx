@@ -225,7 +225,7 @@ describe('scores on a job filtered for its score', () => {
     calls.length = 0;
     current = job({ yourScores: { skills: 9 } }); // what the server holds now
     act(() => { lastToast()[1].undo!.run(); });
-    await waitFor(() => expect(sent()).toEqual([{ method: 'POST', path: '/api/jobs/1/move-back/undo', body: undefined }, { method: 'PUT', path: '/api/jobs/1/scores', body: { skills: null } }]));
+    await waitFor(() => expect(sent()).toEqual([{ method: 'POST', path: '/api/jobs/1/move-back/undo', body: { eventId: 7 } }, { method: 'PUT', path: '/api/jobs/1/scores', body: { skills: null } }]));
   });
 
   const hold = () => { let release!: () => void; gate = new Promise<void>((r) => { release = r; }); return release; };

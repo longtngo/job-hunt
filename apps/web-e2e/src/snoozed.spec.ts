@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { frames, jobBox, stay } from './support';
+import { frames, jobBox, stay, barReady } from './support';
 
 // Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
 const H = { 'x-job-hunt': '1' };
@@ -92,6 +92,7 @@ test('snooze 1 hour from the split button, Pick a date, Change date, Move back a
   const toast = page.locator('[data-message-bar]').filter({ hasText: a.company }).filter({ hasText: 'back to To decide' });
   await expect(toast).toBeVisible(WAIT);
   await expect(ra).toHaveCount(0, WAIT);
+  await barReady(page);
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(ra).toHaveCount(1, WAIT);
   await expect(ra).toContainText(BACK('\\d+:\\d\\d\\s?[AP]M'));

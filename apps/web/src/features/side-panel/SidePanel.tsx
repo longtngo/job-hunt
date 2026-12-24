@@ -14,7 +14,7 @@ type ApplyProps = Omit<React.ComponentProps<typeof ApplyPanel>, 'runId' | 'mode'
 const STEP = 40;
 
 /** Right of the app: a strip of tabs (Apply runs and side chats) over the active tab's view. */
-export function SidePanel({ panel, expanded = false, renderChat, applyProps }: { panel: ReturnType<typeof useSidePanel>; /** A run fills the app area: below 900 px the panel steps aside (Back to side panel brings it back). */ expanded?: boolean; renderChat: (jobId: number, hidden: boolean) => React.ReactNode; applyProps: ApplyProps }) {
+export function SidePanel({ panel, expanded = false, renderChat, applyProps }: { panel: ReturnType<typeof useSidePanel>; /** A run fills the app area: below 900 px the panel steps aside (Back to side panel brings it back). */ expanded?: boolean; renderChat: (jobId: number, hidden: boolean, /** The message's row is the chat's to draw, above its box. */ bar: boolean) => React.ReactNode; applyProps: ApplyProps }) {
   const covers = usePanelCovers();
   const { state, dispatch, width, setWidth } = panel;
   const jobs = useJobs().data?.jobs;
@@ -52,6 +52,8 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
     drag.current = null;
   };
 
+  // Over an open chat the message sits above its box, so Send does not move.
+  const chatBar = covers && state.open && !expanded && state.tabs[cur]?.kind === 'chat';
   return (
     <>
       <div
@@ -109,7 +111,7 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
         </div>
         {state.tabs.map((t, i) => {
           const on = i === cur;
-          if (t.kind === 'chat') return <div key={`c${t.jobId}`} id={`side-tabpanel-${i}`} role="tabpanel" aria-labelledby={`side-tab-${i}`} hidden={!on} className="flex min-h-0 flex-1 flex-col">{renderChat(t.jobId, !on || !state.open)}</div>;
+          if (t.kind === 'chat') return <div key={`c${t.jobId}`} id={`side-tabpanel-${i}`} role="tabpanel" aria-labelledby={`side-tab-${i}`} hidden={!on} className="flex min-h-0 flex-1 flex-col">{renderChat(t.jobId, !on || !state.open, on && chatBar)}</div>;
           // An expanded or floating apply tab has no strip tab; every strip tab keeps its panel element, mounted only while active.
           if (t.mode !== 'side' || !runShown(t.runId)) return null;
           return (
@@ -119,7 +121,7 @@ export function SidePanel({ panel, expanded = false, renderChat, applyProps }: {
           );
         })}
         {/* Below 900 px the panel stands where the app was, the message's row with it. */}
-        {covers && state.open && !expanded && <div className="mt-auto"><MessageBar /></div>}
+        {covers && state.open && !expanded && !chatBar && <div className="mt-auto"><MessageBar /></div>}
       </aside>
       {picking && <JobPicker onClose={() => setPicking(false)} onPick={(jobId) => { dispatch({ type: 'openChat', jobId }); setPicking(false); }} />}
     </>

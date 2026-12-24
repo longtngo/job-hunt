@@ -368,6 +368,37 @@ describe('focus moves only for a control that went away while it had it', () => 
     await undoToast();
     await waitFor(() => expect(calls.at(-1)!.body).toMatchObject({ status: 'snoozed', snoozeUntil: '2099-01-01T10:00:00.000Z' }));
   });
+
+  const redate = async (old: string) => {
+    const s = await serve(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: old }), { answer: (cur, b) => ({ snoozeUntil: (b.snoozeUntil as string) ?? cur.snoozeUntil }) });
+    await menuItem(named('Change date'), /^1 hour/);
+    await waitFor(() => expect(lastToast()?.[0]).toMatch(/^Snoozed Co1 until /));
+    return s;
+  };
+
+  it('Undo of a new date whose old time has passed brings the job back awake where it was, and says so', async () => {
+    await redate('2020-01-01T10:00:00.000Z');
+    await expect(lastToast()![1].undo!.run()).resolves.toBe('The old wake time has passed: Co1 is back in Applied.');
+    expect(calls.at(-1)!.body).toMatchObject({ status: 'applied', from: 'snoozed' });
+  });
+
+  it('Undo of a new date writes nothing once the date was changed since', async () => {
+    const s = await redate('2099-01-01T10:00:00.000Z');
+    s.set({ snoozeUntil: '2099-05-05T10:00:00.000Z' });
+    const before = calls.length;
+    await expect(lastToast()![1].undo!.run()).rejects.toThrow('It has changed since.');
+    expect(calls).toHaveLength(before);
+  });
+
+  it('Undo of a follow-up writes nothing once it was changed since', async () => {
+    const s = await serve(detail(1, { followUpOn: '2099-01-02' }));
+    await menuItem(named(/^Follow up .*Change$/), 'No follow-up');
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
+    s.set({ followUpOn: '2099-03-03' });
+    const before = calls.length;
+    await expect(lastToast()![1].undo!.run()).rejects.toThrow('It has changed since.');
+    expect(calls).toHaveLength(before);
+  });
 });
 
 describe('the note box', () => {

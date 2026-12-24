@@ -3,6 +3,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { covered, runUndo, typing } from '@/lib/messages';
+import { DECIDES } from '@/api/hooks';
 
 const KEY = 'jh.shortcuts';
 const listeners = new Set<() => void>();
@@ -51,12 +52,18 @@ function onJob(k: string) {
   const own = all(`[data-key="${k}"]`, row)[0];
   if (own) return press(own);
   row.click();
-  // ponytail: waits up to 3 s for the job to load, and gives up if the person moves on; upgrade path: the rows get these actions themselves.
+  // ponytail: waits up to 3 s for the job to load, and gives up if the person does anything else; upgrade path: the rows get these actions themselves.
   let left = 30;
+  let moved = false;
+  const move = () => { moved = true; };
+  const MOVES = ['pointerdown', 'click', 'keydown', 'popstate'];
+  MOVES.forEach((t) => window.addEventListener(t, move, true));
+  const stop = () => MOVES.forEach((t) => window.removeEventListener(t, move, true));
   const look = () => {
     const v = view(id);
-    if (v) return press(all(IN_VIEW[k], v)[0]);
-    if (--left && !covered() && !typing(document.activeElement)) setTimeout(look, 100);
+    if (!moved && !v && --left && !covered() && !typing(document.activeElement)) return void setTimeout(look, 100);
+    stop();
+    if (!moved && v) press(all(IN_VIEW[k], v)[0]);
   };
   setTimeout(look, 0);
 }
@@ -65,7 +72,8 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
   if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !on()) return;
   const t = e.target instanceof Element ? e.target : null;
   const k = e.key.toLowerCase();
-  if (e.shiftKey && k !== '?') return;
+  // `/` and `?` by what was typed: many layouts need Shift for them.
+  if (e.shiftKey && k !== '?' && k !== '/') return;
   // While typing, with a menu or a box open, or with a card picked up.
   if (typing(t) || t?.matches('input, textarea, select') || covered() || t?.matches('[aria-roledescription="draggable"][aria-pressed="true"]')) return;
   if (k === '?') openList();
@@ -75,7 +83,7 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
     if (box && !typing(box)) box.click();
   } else if (k === 'z') {
     // A decision still out is the newest one: nothing older is taken back under it.
-    if (!qc.isMutating({ mutationKey: ['setStatus'] })) runUndo();
+    if (!qc.isMutating({ mutationKey: DECIDES })) runUndo();
   } else if (k === 'j' || k === 'k') {
     if (window.matchMedia('(width < 840px), (height < 480px)').matches) return;
     const step = view()?.querySelector<HTMLElement>(`[aria-label="${k === 'j' ? 'Next' : 'Previous'} job"]`);

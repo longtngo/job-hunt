@@ -1,7 +1,7 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
-import { MessageBar } from '@/features/shell/MessageBar';
+import { Announcer, MessageBar } from '@/features/shell/MessageBar';
 import { dismissMessage, runUndo, toast, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
@@ -39,7 +39,7 @@ it('a failure is never replaced unseen: the success waits for it to go, and only
 
 it.each([
   ['a menu is open', () => { document.body.appendChild(Object.assign(document.createElement('div'), { role: 'menu' })); return () => document.querySelector('[role="menu"]')!.remove(); }],
-  ['text is being typed', () => { const box = document.body.appendChild(document.createElement('input')); box.focus(); return () => box.blur(); }],
+  ['text is being typed', () => { const box = document.body.appendChild(document.createElement('input')); box.focus(); const press = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })); press(); const key = setInterval(press, 1000); return () => { clearInterval(key); box.blur(); }; }],
 ])('while %s, a message neither ends nor is replaced by background work', async (_, busy) => {
   say(() => toast('Passed'));
   const free = busy();
@@ -48,7 +48,7 @@ it.each([
   await tick(60_000);
   expect(shown()).toBe('Passed');
   free();
-  await tick(1000);
+  await tick(10_500);
   expect(shown()).toBe('Acme is back.');
 });
 
@@ -95,11 +95,103 @@ it('a floating run box beside the app holds no message back; an open box does', 
   expect(shown()).toBe('Later');
 });
 
-it('an Undo leaves an unrelated failure on screen', async () => {
+it('an Undo shows what it did at once, and an unrelated failure comes back after it', async () => {
   say(() => toast('a', { undo: undo('a') }));
   say(() => toast.error('Something else failed'));
   await act(async () => { runUndo(); });
-  expect(shown()).toBe('Something else failed');
-  say(dismissMessage);
   expect(shown()).toBe('a is back.');
+  say(dismissMessage);
+  expect(shown()).toBe('Something else failed');
+});
+
+it('after a refused Undo the next Z shows what it did, and a new answer replaces the refusal', async () => {
+  const gone = () => Promise.reject(new ApiError(400, 'Nothing to undo.'));
+  say(() => { toast('a', { undo: undo('a') }); toast('b', { undo: undo('b', gone) }); });
+  await act(async () => { runUndo(); });
+  expect(shown()).toBe("Couldn't undo b. It has changed since.");
+  await act(async () => { runUndo(); });
+  expect(shown()).toBe('a is back.');
+  say(dismissMessage);
+  expect(shown()).toBeNull();
+  say(() => toast('c', { undo: undo('c', gone) }));
+  await act(async () => { runUndo(); });
+  say(() => toast('News', { waits: true }));
+  expect(shown()).toBe("Couldn't undo c. It has changed since.");
+  say(() => toast('Passed on Acme.'));
+  expect(shown()).toBe('Passed on Acme.');
+});
+
+it('a failure that comes during an open box keeps its 10 seconds until the person is free', async () => {
+  const box = document.body.appendChild(Object.assign(document.createElement('div'), { role: 'alertdialog' }));
+  say(() => toast.error('Lost'));
+  await tick(60_000);
+  box.remove();
+  await tick(9_000);
+  expect(shown()).toBe('Lost');
+  await tick(1_100);
+  expect(shown()).toBeNull();
+});
+
+it('a text box counts as being typed in for 3 seconds after a key, not for as long as it has focus', async () => {
+  const box = document.body.appendChild(document.createElement('input'));
+  box.focus();
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+  say(() => toast('News', { waits: true }));
+  await tick(2_500);
+  expect(shown()).toBeNull();
+  await tick(1_000);
+  expect(shown()).toBe('News');
+});
+
+it('news of one kind that piled up is said as one; else each gets 5 seconds while others wait', async () => {
+  const box = document.body.appendChild(Object.assign(document.createElement('div'), { role: 'menu' }));
+  const read = (name: string) => toast(`${name} is in To decide.`, { waits: true, kind: { name: 'read', n: 1, many: (n) => `${n} jobs were read.` } });
+  say(() => { read('A'); read('B'); read('C'); toast('Other news.', { waits: true }); });
+  box.remove();
+  await tick(600);
+  expect(shown()).toBe('3 jobs were read.');
+  await tick(5_100);
+  expect(shown()).toBe('Other news.');
+  await tick(9_000);
+  expect(shown()).toBe('Other news.');
+});
+
+it('the pointer on the bar holds the message', async () => {
+  say(() => toast('Passed'));
+  const bar = document.querySelector('[data-message-bar]')!;
+  fireEvent.pointerEnter(bar, { pointerType: 'mouse' });
+  await tick(60_000);
+  expect(shown()).toBe('Passed');
+  fireEvent.pointerLeave(bar);
+  await tick(10_100);
+  expect(shown()).toBeNull();
+});
+
+it('one Undo at a time: a second press while it is out does nothing', async () => {
+  const first = vi.fn(async () => undefined);
+  const second = vi.fn(() => new Promise<void>(() => undefined));
+  say(() => { toast('a', { undo: undo('a', first) }); toast('b', { undo: undo('b', second) }); });
+  await act(async () => { runUndo(); runUndo(); });
+  expect([second.mock.calls.length, first.mock.calls.length]).toEqual([1, 0]);
+});
+
+it('a press on the bar just after it appeared does nothing; the keyboard is not held back', async () => {
+  say(() => toast('Passed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }), { detail: 2 });
+  expect(shown()).toBe('Passed');
+  await tick(400);
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }), { detail: 1 });
+  expect(shown()).toBeNull();
+  say(() => toast('Again'));
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }));
+  expect(shown()).toBeNull();
+});
+
+it('reads a failure as one, with no double full stop', async () => {
+  render(createElement(Announcer));
+  const read = () => document.querySelector('[data-announcer]')!.textContent;
+  say(() => toast('Passed on Acme.', { undo: undo('a') }));
+  expect(read()).toBe('Passed on Acme. Undo is available.');
+  say(() => toast.error('Could not save.'));
+  expect([read(), document.querySelector('[data-announcer]')!.getAttribute('aria-live')]).toEqual(['Error: Could not save.', 'polite']);
 });

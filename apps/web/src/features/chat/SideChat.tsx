@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '@/lib/messages';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { useQueryClient } from '@tanstack/react-query';
 import { TriangleAlert } from 'lucide-react';
 import { EMPTY_TRACE, type ChatEvent, type ChatInput, type ChatMessage } from '@jh/shared';
@@ -94,7 +95,7 @@ function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
 }
 
 /** `onClose` closes this chat's tab in the side panel (the notice for a job that is not there has a Close). */
-export function SideChat({ jobId, hidden, onAddSource, onManageSources, onClose }: { jobId: number; hidden: boolean; onAddSource: () => void; onManageSources: () => void; onClose: () => void }) {
+export function SideChat({ jobId, hidden, bar, onAddSource, onManageSources, onClose }: { jobId: number; hidden: boolean; /** The message is shown above the box. */ bar?: boolean; onAddSource: () => void; onManageSources: () => void; onClose: () => void }) {
   const qc = useQueryClient();
   const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -172,7 +173,7 @@ export function SideChat({ jobId, hidden, onAddSource, onManageSources, onClose 
   };
 
   const error = chat.error;
-  if (notFound(error) || notFound(jobQ.error)) return <Gone jobId={jobId} onClose={onClose} />;
+  if (notFound(error) || notFound(jobQ.error)) return <><Gone jobId={jobId} onClose={onClose} />{bar && <MessageBar />}</>;
 
   // progress.phase is set on a research run only.
   const researching = job?.progress?.phase === 'researching' || job?.progress?.phase === 'finding';
@@ -214,6 +215,7 @@ export function SideChat({ jobId, hidden, onAddSource, onManageSources, onClose 
           </>
         )}
       </div>
+      {bar && <MessageBar />}
       <div className="grid gap-1.5 px-3 py-2.5">
         {essays.length > 0 && (
           <div className="flex flex-wrap gap-1.5">

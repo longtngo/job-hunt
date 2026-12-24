@@ -12,7 +12,7 @@ import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { ComparePosts, DuplicateNote } from '@/features/shared/DuplicateNote';
+import { ComparePosts, DuplicateNote, useDifferent } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { jobInSentence, linkLabel, shortDate } from '@/lib/format';
@@ -26,7 +26,7 @@ import { CompanyHistory } from './CompanyHistory';
 import { FailedSource } from './FailedSource';
 import { FollowUpDialog, useFollowUp } from './FollowUp';
 import { MoveNoteLine, noteRequest, type NoteRequest } from './MoveNote';
-import { moveFailedToast, moveToast, snoozeToast } from './moveToast';
+import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { SpecifyDialog } from './SpecifyDialog';
@@ -243,7 +243,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     const send = (to: Date | null) => setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: again ? d.status : 'snoozed', ...snoozeBody(to) });
     const old = d.snoozeUntil ? new Date(d.snoozeUntil) : null;
     const change = () => {
-      const back = stillSo(d.id, (now) => now.status === 'snoozed' && sameSecond(now.snoozeUntil, until)).then(() => send(old));
+      // An old time already passed cannot be snoozed to: the job comes back awake where it was.
+      const woken = d.snoozedFrom ?? 'ingested';
+      const back: Promise<unknown> = stillSo(d.id, (now) => now.status === 'snoozed' && sameSecond(now.snoozeUntil, until)).then((): Promise<unknown> => (old && old.getTime() <= Date.now()
+        ? setStatus.mutateAsync({ id: d.id, status: woken, from: 'snoozed' }).then(() => `The old wake time has passed: ${jobInSentence(d)} is back in ${targetLabel(woken)}.`)
+        : send(old)));
       focusAfterUndo(() => jobControl('[data-act="delay"]'), back, jobPanel);
       return back;
     };
@@ -267,15 +271,16 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const undoAnswer = useUndoDupAnswer(d.id);
   const same = useSameCopy();
   const notDuplicate = useNotDuplicate();
+  const differentWaiting = useDifferent();
   const rejected = lists.rejected.find((e) => e.jobId === d.id);
   const listed = lists.duplicates?.find((e) => e.jobId === d.id);
   const sentence = jobInSentence(d, true);
   // `where`: the list the job is in again once the answer is taken back. An answer is a decision: "After you decide" runs on it too.
-  const answered = (send: () => Promise<unknown>, text: string, takeBack: () => Promise<unknown>, where = 'Filtered', { go, reopen } = after()) => {
+  const answered = <T,>(send: () => Promise<T>, text: string, takeBack: (sent: T) => Promise<unknown>, where = 'Filtered', { go, reopen } = after()) => {
     void send().then(
-      () => {
+      (sent) => {
         toast(text, { undo: { said: `${sentence} is back in ${where}.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => {
-          const undone = takeBack();
+          const undone = takeBack(sent);
           const arrive = reopen?.();
           if (arrive) void undone.then(arrive, () => undefined);
           else if (document.querySelector('[data-job-view]')) focusAfterUndo(() => jobControl('[data-act="delay"]', '[data-act="stage"]'), undone, jobPanel);
@@ -292,21 +297,21 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     const items = [{ jobId: d.id, eventId: rejected.eventId }];
     answered(() => ok.mutateAsync({ items }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
   };
-  const moveIn = () => { if (rejected) answered(() => back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), () => undoBack.mutateAsync(d.id)); };
+  const moveIn = () => { if (rejected) answered(() => back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), (sent) => undoBack.mutateAsync({ id: d.id, eventId: sent.eventId })); };
   // Save and move to Inbox: the scores are saved by now, so a move that fails says that they stay. Undo puts back the job, then the ratings.
   const moveInSilently = useMoveBack(d.id, { silent: true });
   const putScores = useSetScores(d.id, { silent: true });
   // Asked at the press: the scores are saved first, and the person may have gone on by then.
   const moveScored = (at = after()) => (before: YourScoresPatch, sent: YourScoresPatch) => {
     if (!rejected) return Promise.resolve();
-    let move: Promise<unknown> = Promise.resolve();
+    let move: Promise<{ eventId?: number }> = Promise.resolve({});
     const send = () => {
       move = moveInSilently.mutateAsync({ eventId: rejected.eventId });
       move.catch((e: Error) => toast.error(`Your scores are saved, but ${jobInSentence(d)} could not be moved to your Inbox. ${e.message}`));
       return move;
     };
-    answered(send, copy.rejected.backToast(sentence), async () => {
-      await undoBack.mutateAsync(d.id);
+    answered(send, copy.rejected.backToast(sentence), async (went) => {
+      await undoBack.mutateAsync({ id: d.id, eventId: went.eventId });
       try {
         // Only what still holds the value this saved: a rating changed again since stays.
         const now = (await api<JobDetail>('GET', `jobs/${d.id}`)).yourScores ?? {};
@@ -329,7 +334,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     answered(() => ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
   };
   const different = () => {
-    if (d.stopped || !d.moved) return notDuplicate.mutate(d.id);
+    if (d.stopped) return differentWaiting(d);
+    if (!d.moved) return notDuplicate.mutate(d.id);
     const { eventId } = d.moved;
     answered(() => answer.mutateAsync({ same: false, eventId }), copy.rejected.backToast(sentence), () => undoAnswer.mutateAsync({ eventId }), listed ? 'Filtered' : 'Finished');
   };
@@ -459,7 +465,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
           <div className="ml-auto flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 max-sm:px-4 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 max-sm:px-4 [&>:first-child]:mt-4 [&>:last-child]:mb-8 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
         <div className="mx-auto max-w-[760px]">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">

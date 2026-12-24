@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { detail, frames, job, jobBox, stay } from './support';
+import { detail, frames, job, jobBox, stay, barReady } from './support';
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.
@@ -69,6 +69,7 @@ test.describe('focus returns', () => {
     await page.waitForTimeout(400); // past a double click
     await card('Beta').getByRole('button', { name: /^Pass/ }).click();
     await expect(card('Beta')).toHaveCount(0);
+    await barReady(page);
     await page.getByRole('button', { name: 'Undo' }).click(); // the newest pass
     await expect(card('Beta')).toBeFocused();
     const find = page.getByLabel('Find a job');
@@ -91,6 +92,7 @@ test.describe('focus returns', () => {
       await page.waitForTimeout(400); // past a double click
     }
     for (const name of ['Beta', 'Acme']) {
+      await barReady(page);
       await page.getByRole('button', { name: 'Undo' }).click(); // newest first
       await expect(card(name)).toBeFocused();
       await page.waitForTimeout(700); // the message has changed to what came back
@@ -313,7 +315,7 @@ test.describe('focus returns', () => {
   };
   const undo = async (page: Page, text: string, how: string) => {
     const b = page.locator('[data-message-bar]').filter({ hasText: text }).getByRole('button', { name: 'Undo' });
-    if (how === 'keyboard') { await b.focus(); await page.keyboard.press('Enter'); } else await b.click();
+    if (how === 'keyboard') { await b.focus(); await page.keyboard.press('Enter'); } else { await b.waitFor(); await barReady(page); await b.click(); }
   };
 
   for (const how of ['mouse', 'keyboard']) {

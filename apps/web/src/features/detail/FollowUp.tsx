@@ -87,7 +87,10 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
   const undo = (set: { followUpOn: string | null; followUpReason: string | null }) => {
     const back = stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason)
       .then(() => putBack.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) }));
-    focusAfterUndo(() => (fromRow ? null : jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]')) ?? document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`), back, jobPanel);
+    // Focus goes to this job's own control or row. With another job on screen and no row of this one, it stays where it is.
+    const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
+    const row = () => document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`);
+    focusAfterUndo(() => (own() ? jobControl('[data-act="bell"]', '[data-act="delay"]', '[data-act="more"]') : null) ?? row(), back, jobPanel);
     return back;
   };
   /** Rejects when the save was refused, so the date box sends the same day again. */

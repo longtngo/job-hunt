@@ -3,7 +3,7 @@ import { ApiError } from '@/api/client';
 
 /** One decision that can be taken back. `run` sends it, and rejects when it can no longer be done. */
 export interface Undo { /** What it says once it is done. */ said: string; /** How a refusal starts; the reason follows. */ failed: string; run: () => Promise<unknown> }
-/** What `run` resolves with when it has already said how it ended. */
+/** `run` may resolve with what to say instead of `said`, or with this when it has already said how it ended. */
 export const SAID = Symbol('said');
 export interface Options {
   id?: string;
@@ -15,16 +15,25 @@ export interface Options {
   undo?: Undo;
   /** Background work, not an answer to a press: it waits while a menu, a dialog or a text box is in use, and never replaces another such. */
   waits?: boolean;
+  /** News of a kind: several waiting are said as one, "3 jobs were read." */
+  kind?: { name: string; n: number; many: (n: number) => string };
 }
-export interface Message extends Options { text: string; error?: boolean; key: number }
+export interface Message extends Options { text: string; error?: boolean; key: number; /** An Undo was refused: it goes once the person acts again. */ refused?: boolean }
 
 const STAYS = 10_000;
+/** Each one's time while other news waits behind it. */
+const NEWS = 5_000;
+const STEP = 250;
+/** How long after a key a text box still counts as being typed in. */
+const TYPING = 3_000;
 const DEPTH = 20;
 let shown: Message | null = null;
 let queue: Message[] = [];
 let undos: Undo[] = [];
 let undoing = false;
 let hovered = false;
+let seen = 0; // ms the shown message has had while the person was free to read it
+let typedAt = -Infinity;
 let keys = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
@@ -34,7 +43,8 @@ const changed = () => listeners.forEach((l) => l());
 export const typing = (el: Element | null) => !!el?.matches('textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], input:not([type="checkbox"], [type="radio"], [type="button"], [type="range"])');
 /** A menu or a box is open. A floating apply run is a box too, but one the app is used beside. */
 export const covered = () => !!document.querySelector('[role="menu"], [role="listbox"], [role="dialog"][data-state="open"], [role="alertdialog"]');
-const busy = () => covered() || typing(document.activeElement);
+const busy = () => covered() || (typing(document.activeElement) && Date.now() - typedAt < TYPING);
+for (const t of ['keydown', 'input']) globalThis.document?.addEventListener(t, () => { typedAt = Date.now(); }, true);
 const focusInBar = () => !!document.activeElement?.closest('[data-message-bar]');
 const held = () => {
   if (hovered) return true;
@@ -44,34 +54,47 @@ const held = () => {
 };
 export const holdMessage = (on: boolean) => { hovered = on; };
 
-// ponytail: polled, not observed: a menu closing or focus leaving a box is looked for every half second.
+// ponytail: polled, not observed: a menu closing or focus leaving a box is looked for every quarter second.
 function after(ms: number, f: () => void) { clearTimeout(timer); timer = setTimeout(f, ms); }
-function end() {
-  if (shown && (busy() || held())) return after(500, end);
-  next();
+/** A message's time runs only while the person is free: not in a menu, a box or mid-typing, and not holding it. */
+function tick() {
+  if (!shown) return;
+  if (!(busy() || held())) seen += STEP;
+  if (seen >= (shown.waits && queue.length ? NEWS : Math.max(STAYS, shown.duration ?? 0))) return next();
+  after(STEP, tick);
 }
 /** The shown message goes, and the next one that may show takes its place. */
 function next() {
   const i = queue.findIndex((m) => !m.waits || !(busy() || focusInBar()));
-  show(i < 0 ? null : queue.splice(i, 1)[0]);
+  if (i < 0) return show(null);
+  let [m] = queue.splice(i, 1);
+  const { kind } = m;
+  const alike = kind ? queue.filter((q) => q.kind?.name === kind.name) : [];
+  if (kind && alike.length) {
+    queue = queue.filter((q) => !alike.includes(q));
+    m = { ...m, action: undefined, text: kind.many(alike.reduce((n, q) => n + q.kind!.n, kind.n)) };
+  }
+  show(m);
 }
 function show(m: Message | null) {
   shown = m;
+  seen = 0;
   hovered &&= !!m;
   clearTimeout(timer);
-  if (m) after(Math.max(STAYS, m.duration ?? 0), end);
+  if (m) after(STEP, tick);
   else if (queue.length) after(500, next);
   changed();
 }
 
 /** One message at a time, the newest. Two things wait instead: what would replace a failure still showing (it is never replaced unseen), and
  * background work while the person is busy. */
-function push(text: string, o: Options, error?: boolean) {
-  const m: Message = { ...o, text, error, key: ++keys };
+function push(text: string, o: Options, error?: boolean, refused?: boolean) {
+  const m: Message = { ...o, text, error, refused, key: ++keys };
   if (o.undo && !undos.includes(o.undo)) { undos.push(o.undo); if (undos.length > DEPTH) undos.shift(); }
   if (m.id) queue = queue.filter((q) => q.id !== m.id);
   const same = !!m.id && shown?.id === m.id;
-  const wait = !same && (!!shown?.error || (!!m.waits && (busy() || focusInBar() || !!shown?.waits)));
+  const holds = !!shown?.error && !(shown.refused && !m.waits);
+  const wait = !same && (holds || (!!m.waits && (busy() || focusInBar() || !!shown?.waits)));
   if (!wait) return show(m);
   // Of the answers waiting, only the newest is still news; failures and background news all get their turn.
   if (!m.error && !m.waits) queue = queue.filter((q) => q.error || q.waits);
@@ -97,14 +120,21 @@ export function runUndo(u: Undo | undefined = undos.at(-1)) {
   undos.splice(at, 1);
   changed();
   const done = () => { undoing = false; };
-  // A refused Undo's own message goes when its retry is answered; any other failure on screen stays.
-  const say = (text: string, undo: Undo | undefined, error?: boolean) => { done(); if (shown?.error && shown.undo === u) shown = null; push(text, { undo }, error); };
+  // What the Undo just did is shown at once. A refusal, or its own earlier failure, goes; another failure comes back after.
+  const say = (text: string, undo: Undo | undefined, error?: boolean, refused?: boolean) => {
+    done();
+    if (shown?.error) {
+      if (!shown.refused && shown.undo !== u) queue.unshift(shown);
+      shown = null;
+    }
+    push(text, { undo }, error, refused);
+  };
   void u.run().then(
-    (v) => (v === SAID ? done() : say(u.said, undos.at(-1))),
+    (v) => (v === SAID ? done() : say(typeof v === 'string' ? v : u.said, undos.at(-1))),
     (e: Error) => {
       const refused = e instanceof ApiError && e.status < 500;
       if (!refused) undos.splice(at, 0, u);
-      say(`${u.failed} ${e.message === 'Nothing to undo.' ? 'It has changed since.' : e.message}`, refused ? undefined : u, true);
+      say(`${u.failed} ${e.message === 'Nothing to undo.' ? 'It has changed since.' : e.message}`, refused ? undefined : u, true, refused);
     },
   );
 }

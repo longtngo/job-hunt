@@ -21,7 +21,8 @@ export function useWakeToasts(jobs: JobSummary[] | undefined, open: (id: number)
     const fresh = woke.filter(({ j, at }) => at > cutoff.current! && !shown.has(`wake-${j.id}-${j.wokeAt}`));
     for (const { j } of fresh) shown.add(`wake-${j.id}-${j.wokeAt}`);
     // Three or more in one refetch (the app was asleep) make one toast, not a stack.
-    if (fresh.length >= 3) return void toast(`${fresh.length} jobs are back from snooze.`, { id: `wake-batch-${fresh.map(({ j }) => `${j.id}-${j.wokeAt}`).join()}`, waits: true });
-    for (const { j } of fresh) toast(`${jobInSentence(j, true)} is back in ${targetLabel(j.status)}.`, { id: `wake-${j.id}-${j.wokeAt}`, waits: true, action: { label: 'Open', onClick: () => opener.current(j.id) } });
+    const kind = (n: number) => ({ name: 'wake', n, many: (all: number) => `${all} jobs are back from snooze.` });
+    if (fresh.length >= 3) return void toast(`${fresh.length} jobs are back from snooze.`, { id: `wake-batch-${fresh.map(({ j }) => `${j.id}-${j.wokeAt}`).join()}`, waits: true, kind: kind(fresh.length) });
+    for (const { j } of fresh) toast(`${jobInSentence(j, true)} is back in ${targetLabel(j.status)}.`, { id: `wake-${j.id}-${j.wokeAt}`, waits: true, kind: kind(1), action: { label: 'Open', onClick: () => opener.current(j.id) } });
   }, [jobs]);
 }
