@@ -208,7 +208,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   useEffect(() => {
     if (shown.current === mode) return;
     shown.current = mode;
-    (mode === 'side' ? expand : back).current?.focus();
+    (mode === 'side' ? expand : back).current?.focus({ preventScroll: true });
   }, [mode]);
 
   // A move of the run takes away the button that asked for it (Stop, Take control): focus left on nothing goes to the mode switch.
@@ -218,7 +218,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     onBlur: (e: React.FocusEvent) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inside.current = false; },
   };
   useEffect(() => {
-    if (inside.current && (!document.activeElement || document.activeElement === document.body)) (mode === 'side' ? expand : back).current?.focus();
+    if (inside.current && (!document.activeElement || document.activeElement === document.body)) (mode === 'side' ? expand : back).current?.focus({ preventScroll: true });
   }, [r?.state, r?.control]);
 
   const close = <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
