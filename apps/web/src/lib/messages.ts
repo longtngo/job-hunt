@@ -60,7 +60,7 @@ function after(ms: number, f: () => void) { clearTimeout(timer); timer = setTime
 function tick() {
   if (!shown) return;
   if (!(busy() || held())) seen += STEP;
-  if (seen >= (shown.waits && queue.length ? NEWS : Math.max(STAYS, shown.duration ?? 0))) return next();
+  if (seen >= (shown.waits && !shown.undo && !shown.action && queue.length ? NEWS : Math.max(STAYS, shown.duration ?? 0))) return next();
   after(STEP, tick);
 }
 /** The shown message goes, and the next one that may show takes its place. */
@@ -87,14 +87,14 @@ function show(m: Message | null) {
 }
 
 /** One message at a time, the newest. Two things wait instead: what would replace a failure still showing (it is never replaced unseen), and
- * background work while the person is busy. */
+ * background work while the person is busy, or while the shown one offers Undo or another button, which keeps its full time. */
 function push(text: string, o: Options, error?: boolean, refused?: boolean) {
   const m: Message = { ...o, text, error, refused, key: ++keys };
   if (o.undo && !undos.includes(o.undo)) { undos.push(o.undo); if (undos.length > DEPTH) undos.shift(); }
   if (m.id) queue = queue.filter((q) => q.id !== m.id);
   const same = !!m.id && shown?.id === m.id;
   const holds = !!shown?.error && !(shown.refused && !m.waits);
-  const wait = !same && (holds || (!!m.waits && (busy() || focusInBar() || !!shown?.waits)));
+  const wait = !same && (holds || (!!m.waits && (busy() || focusInBar() || !!(shown?.waits || shown?.undo || shown?.action))));
   if (!wait) return show(m);
   // Of the answers waiting, only the newest is still news; failures and background news all get their turn.
   if (!m.error && !m.waits) queue = queue.filter((q) => q.error || q.waits);

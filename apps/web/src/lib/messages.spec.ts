@@ -195,3 +195,17 @@ it('reads a failure as one, with no double full stop', async () => {
   say(() => toast.error('Could not save.'));
   expect([read(), document.querySelector('[data-announcer]')!.getAttribute('aria-live')]).toEqual(['Error: Could not save.', 'polite']);
 });
+
+it.each([
+  ['an Undo', { undo: undo('a') }],
+  ['a button', { action: { label: 'Open', onClick: vi.fn() } }],
+  ['a button, itself news', { waits: true, action: { label: 'Open', onClick: vi.fn() } }],
+])('a message offering %s keeps its full 10 seconds; news waits behind it', async (_, offer) => {
+  say(() => toast('Moved Acme.', offer));
+  await tick(100);
+  say(() => toast('Beta is back.', { waits: true }));
+  await tick(9_700);
+  expect(shown()).toBe('Moved Acme.');
+  await tick(500);
+  expect(shown()).toBe('Beta is back.');
+});
