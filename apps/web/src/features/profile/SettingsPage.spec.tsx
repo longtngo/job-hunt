@@ -124,6 +124,15 @@ describe('App page', () => {
     expect(after().value).toBe('next');
   });
 
+  it('Z after leaving the page and coming back shows the choice it put back', () => {
+    const first = renderWithClient(<SettingsPage tab="app" />);
+    fireEvent.change(after(), { target: { value: 'stay' } });
+    first.unmount();
+    renderWithClient(<SettingsPage tab="app" />);
+    act(() => { void undoOf('After you decide on a job')(); });
+    expect([readAfterMove(), after().value]).toEqual(['next', 'next']);
+  });
+
   it.each([['stay'], ['close']])('a stored %s wins', (v) => {
     localStorage.setItem('jh.afterMove', JSON.stringify(v));
     renderWithClient(<SettingsPage tab="app" />);

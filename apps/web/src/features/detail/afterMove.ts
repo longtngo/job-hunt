@@ -1,14 +1,19 @@
+import { useSyncExternalStore } from 'react';
 import { safeJson } from '@/lib/utils';
 
 export type AfterMove = 'stay' | 'close' | 'next';
 const KEY = 'jh.afterMove';
+const listeners = new Set<() => void>();
 /** What happens after a move: anything not stored as 'stay' or 'close' (nothing, bad JSON, storage off) is the next job. */
 export function readAfterMove(): AfterMove {
   try { const v = safeJson(localStorage.getItem(KEY)); return v === 'close' || v === 'stay' ? v : 'next'; } catch { return 'next'; }
 }
 export function saveAfterMove(v: AfterMove) {
   try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* storage unavailable: the choice does not persist */ }
+  listeners.forEach((l) => l());
 }
+/** The choice as it stands, also when an Undo writes it from a page that has gone. */
+export const useAfterMove = () => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, readAfterMove);
 
 /** What a decision on job `id` does in the list `ids`: stay on it, open another, or close with `focus` on a row (null: no other). The job
  * beside it is the following one, else the one before. Archive closes under Stay too. */

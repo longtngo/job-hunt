@@ -273,7 +273,7 @@ describe('ProfilePage', () => {
     await waitFor(() => expect(body).toEqual({ preferences: { dealbreakers: { add: ['Crypto'], remove: ['Onsite'] } } }));
   });
 
-  it('typed fields wait for Save, which PUTs them (the typed dealbreaker included) with the saved work mode', async () => {
+  it('typed fields wait for Save, which sends them (the typed dealbreaker included) with the saved work mode', async () => {
     serve();
     let body: unknown;
     server.use(http.patch('*/api/profile', async ({ request }) => { body = await request.json(); return HttpResponse.json(base); }));
@@ -714,7 +714,7 @@ describe('Home city', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Saved: Home city', expect.anything()), { timeout: 2000 });
   });
 
-  it('shows the profile home city, and Not set PUTs { homeCity: null }', async () => {
+  it('shows the profile home city, and Not set sends { homeCity: null }', async () => {
     serve({ homeCity: 'Austin, TX' });
     const sent = puts();
     renderWithClient(<ProfilePage />);

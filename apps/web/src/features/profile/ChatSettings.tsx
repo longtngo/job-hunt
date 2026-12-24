@@ -1,8 +1,7 @@
-import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { setShortcuts, showShortcuts, useShortcutsOn } from '@/features/shell/Shortcuts';
 import { useTheme } from 'next-themes';
-import { readAfterMove, saveAfterMove, type AfterMove } from '@/features/detail/afterMove';
+import { saveAfterMove, useAfterMove, type AfterMove } from '@/features/detail/afterMove';
 import { setChatMeta, useChatMeta, type ChatMeta } from '@/features/chat/chatMeta';
 import { RemoveApp } from '@/features/firstrun/FirstRun';
 import { CONTROL, Section, SELECT, SettingRow, Toggle, undoable } from './SettingRow';
@@ -16,7 +15,7 @@ const THEMES: [string, string][] = [['light', 'Light'], ['dark', 'Dark'], ['syst
 
 /** What this browser remembers about how the app behaves. Every choice acts at once, with its Undo. */
 export function AppSettings() {
-  const [after, setAfter] = useState(readAfterMove);
+  const after = useAfterMove();
   const { theme = 'system', setTheme } = useTheme();
   const meta = useChatMeta();
   const keys = useShortcutsOn();
@@ -24,13 +23,12 @@ export function AppSettings() {
     write(next);
     undoable(label, id, () => { write(was); return Promise.resolve(); });
   }
-  const afterWrite = (v: AfterMove) => { setAfter(v); saveAfterMove(v); };
   const metaWrite = (v: ChatMeta) => setChatMeta(v);
   return (
     <>
       <Section>
         <SettingRow id="after-move" label="After you decide on a job" hint={AFTER_MOVE.find(([v]) => v === after)![2]}>
-          <select id="after-move" aria-describedby="after-move-h" className={SELECT} value={after} onChange={(e) => choose('after-move', 'After you decide on a job', after, e.target.value as AfterMove, afterWrite)}>
+          <select id="after-move" aria-describedby="after-move-h" className={SELECT} value={after} onChange={(e) => choose('after-move', 'After you decide on a job', after, e.target.value as AfterMove, saveAfterMove)}>
             {AFTER_MOVE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </SettingRow>
