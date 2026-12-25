@@ -78,19 +78,6 @@ function HomeCity({ saved }: { saved: string | null }) {
   );
 }
 
-function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
-  const put = usePatchProfile();
-  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { workMode } }).then((was) => was.preferences!.workMode!));
-  const shown = put.isPending ? put.variables.preferences!.workMode! : saved;
-  return (
-    <SettingRow id="work-mode" label="Work mode" error={choice.error}>
-      <select id="work-mode" value={shown} aria-describedby={choice.error ? 'work-mode-m' : undefined} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'])}>
-        {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-      </select>
-    </SettingRow>
-  );
-}
-
 const PREF_FIELDS = [['minSalary', 'Lowest base salary'], ['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
 
 function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>; homeCity: string | null; onBar: (shown: boolean) => void }) {
@@ -100,7 +87,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   const key = 'settings:preferences';
   const saved: Preferences = { minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '', ...initial };
   const { value: f, set, clear, dirty } = useDraft(key, {
-    minSalary: saved.minSalary, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
+    minSalary: saved.minSalary, workMode: saved.workMode, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
     more: [] as string[], gone: [] as string[], add: '',
   });
   const flow = useSave(key, () => { clear(); toTitle(); });
@@ -123,7 +110,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
     const all: Partial<Omit<Preferences, 'dealbreakers'>> = {
-      minSalary: f.minSalary, titles: f.titles, companySize: f.companySize, note: f.note,
+      minSalary: f.minSalary, workMode: f.workMode, titles: f.titles, companySize: f.companySize, note: f.note,
       locations: list(f.locations), preferredTech: list(f.preferredTech),
     };
     // Only the fields the person changed.
@@ -141,7 +128,12 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
     <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={enterSaves(dirty, save)} noValidate>
       <Section title="What you want">
         {PREF_FIELDS.slice(0, 1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
-        <WorkMode saved={saved.workMode} />
+        {/* Part of the Save bar: it goes into the score, so one arrow key must not make every score old. Never disabled: that drops focus. */}
+        <SettingRow id="work-mode" label="Work mode">
+          <select id="work-mode" value={f.workMode} aria-disabled={flow.busy || undefined} className={SELECT} onChange={(e) => { if (!flow.busy) set('workMode', e.target.value as Preferences['workMode']); }}>
+            {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </SettingRow>
         {PREF_FIELDS.slice(1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
         <HomeCity saved={homeCity} />
         <div className="grid gap-1.5 py-2.5">
@@ -352,17 +344,41 @@ export function useProfilePage(children: (p: ProfileData) => React.ReactNode) {
   return <>{children(p)}</>;
 }
 
+/** Above this many, a re-score asks first: each job costs a call on the person's AI plan. */
+const ASK_ABOVE = 20;
+
 /** Old and missing scores, over the preferences that made them old. */
 function StaleScores({ p }: { p: ProfileData }) {
   const rescore = useRescoreStale();
   const dismissAll = useStaleOkAll();
+  const [asking, setAsking] = useState(false);
+  const ask = useRef<HTMLButtonElement>(null);
+  const no = useRef<HTMLButtonElement>(null);
+  const n = p.staleCount + p.unscoredCount;
+  // No, never Yes, takes the focus: a second Enter must not spend anything.
+  const open = () => { flushSync(() => setAsking(true)); no.current?.focus(); };
+  const close = () => { flushSync(() => setAsking(false)); ask.current?.focus(); };
+  // The pressed button goes with the banner: the page's heading takes the focus, at the press.
+  const home = () => document.querySelector<HTMLElement>('[data-focus-home]')?.focus();
+  const yes = () => { flushSync(() => setAsking(false)); rescore.mutate(undefined); home(); };
+  const dismiss = () => { dismissAll.mutate(undefined); home(); };
   return (
-    <div role="status">{p.staleCount + p.unscoredCount > 0 && (
+    <div role="status">{n > 0 && (
       <div className="my-2 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
         {p.staleCount > 0 && <span>{copy.staleScores(p.staleCount)}</span>}
         {p.unscoredCount > 0 && <span>{copy.unscoredJobs(p.unscoredCount)}</span>}
-        <Button variant="outline" className={CONTROL} disabled={rescore.isPending} onClick={() => rescore.mutate(undefined)}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(p.staleCount + p.unscoredCount, 'job')}</Button>
-        {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={() => dismissAll.mutate(undefined)}>{copy.staleOk.all}</Button>}
+        {asking ? (
+          <>
+            <span className="font-semibold">{p.staleCount > 0 ? `Score ${n} jobs again?` : `Score ${n} jobs?`} This uses your AI plan.</span>
+            <Button variant="outline" className={CONTROL} onClick={yes}>Yes</Button>
+            <Button ref={no} variant="outline" className={CONTROL} onClick={close}>No</Button>
+          </>
+        ) : (
+          <>
+            <Button ref={ask} variant="outline" className={CONTROL} disabled={rescore.isPending} onClick={() => (n > ASK_ABOVE ? open() : rescore.mutate(undefined))}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(n, 'job')}</Button>
+            {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={dismiss}>{copy.staleOk.all}</Button>}
+          </>
+        )}
       </div>
     )}</div>
   );

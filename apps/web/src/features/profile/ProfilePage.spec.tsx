@@ -6,6 +6,8 @@ import { copy, HOME_CITY_NAMES, LISTED_MAX } from '@jh/shared';
 import { server } from '../../test/setup';
 import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { ProfilePage, ScoringPage } from './ProfilePage';
+import { ApplySettings } from './ApplySettings';
+import { useProfile } from '@/api/hooks';
 
 /** Stands in for `!`: a lookup that found nothing fails the test naming what was missing, rather than dereferencing null. */
 const need = <T,>(v: T | null | undefined, what: string): NonNullable<T> => {
@@ -189,35 +191,39 @@ describe('ProfilePage', () => {
     await waitFor(() => expect(sent).toEqual([{ preferences: { locations: ['Berlin'] } }]));
   });
 
-  it('the choice being saved shows while it is out, and after a refused first of two, Undo goes back to what was saved', async () => {
-    const st = { preferences: base.preferences as Record<string, unknown> };
+  it('the choice being saved shows while it is out, and after a refused first of two, Undo goes back to what was saved and says no value', async () => {
+    let saved = 'unsure';
     const sent: unknown[] = [];
     let refuse!: () => void;
     const held = new Promise<void>((r) => (refuse = r));
     server.use(
-      http.get('*/api/profile', () => HttpResponse.json({ ...base, preferences: st.preferences })),
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, applyStop: saved })),
       http.patch('*/api/profile', async ({ request }) => {
-        const b = (await request.json()) as { preferences: Record<string, unknown> };
-        sent.push(b.preferences.workMode);
+        const b = (await request.json()) as { applyStop: string };
+        sent.push(b.applyStop);
         if (sent.length === 1) { await held; return HttpResponse.json({ message: 'no' }, { status: 500 }); }
-        const before = st.preferences;
-        st.preferences = { ...st.preferences, ...b.preferences };
-        return HttpResponse.json(patched({ preferences: before }, b));
+        const before = saved;
+        saved = b.applyStop;
+        return HttpResponse.json(patched({ applyStop: before }, b));
       }),
     );
-    renderWithClient(<ProfilePage />);
-    const mode = (await screen.findByLabelText('Work mode')) as HTMLSelectElement;
-    fireEvent.change(mode, { target: { value: 'any' } });
-    await waitFor(() => expect(sent).toEqual(['any']));
-    expect(mode.value).toBe('any');
-    fireEvent.change(mode, { target: { value: 'remote-or-hybrid' } });
+    const Stop = () => { const { data: p } = useProfile(); return p ? <ApplySettings p={p} keep="10" busy={false} onKeep={() => undefined} onKeyDown={() => undefined} /> : null; };
+    renderWithClient(<Stop />);
+    const stop = (await screen.findByLabelText('Stop so you can check')) as HTMLSelectElement;
+    fireEvent.change(stop, { target: { value: 'never' } });
+    await waitFor(() => expect(sent).toEqual(['never']));
+    expect(stop.value).toBe('never');
+    fireEvent.change(stop, { target: { value: 'always' } });
     refuse();
-    const undo = await offered('Work mode');
-    act(() => { void undo(); });
-    await waitFor(() => expect(sent).toEqual(['any', 'remote-or-hybrid', 'remote-only']));
+    const undo = await offered('Stop so you can check');
+    let said: unknown = 'not yet';
+    act(() => { void undo().then((v) => { said = v; }); });
+    await waitFor(() => expect(sent).toEqual(['never', 'always', 'unsure']));
+    // The message shows a string its Undo resolves to: the replaced value must not be it.
+    await waitFor(() => expect(said).toBeUndefined());
   });
 
-  it.each([['Work mode', 'any'], ['Home city', HOME_CITY_NAMES[0]]])('a refused %s is described by its control', async (label, value) => {
+  it.each([['Home city', HOME_CITY_NAMES[0]]])('a refused %s is described by its control', async (label, value) => {
     serve();
     server.use(http.patch('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
     renderWithClient(<ProfilePage />);
@@ -237,22 +243,64 @@ describe('ProfilePage', () => {
     expect(upload.getAttribute('data-variant')).toBe('outline');
   });
 
-  it('Work mode acts at once with the saved preferences, not the typed ones; Undo leaves the typed text alone', async () => {
-    const st = { preferences: base.preferences as Record<string, unknown> };
-    const puts: unknown[] = [];
-    server.use(
-      http.get('*/api/profile', () => HttpResponse.json({ ...base, preferences: st.preferences })),
-      http.patch('*/api/profile', async ({ request }) => { const b = (await request.json()) as { preferences: Record<string, unknown> }; puts.push(b); const before = st.preferences; st.preferences = { ...st.preferences, ...b.preferences }; return HttpResponse.json(patched({ preferences: before }, b)); }),
-    );
+  it('Work mode waits for the Save bar: picking one saves nothing, Save sends it with the rest, Discard puts it back', async () => {
+    serve();
+    const sent: unknown[] = [];
+    server.use(http.patch('*/api/profile', async ({ request }) => { sent.push(await request.json()); return HttpResponse.json(base); }));
     renderWithClient(<ProfilePage />);
-    fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Berlin' } });
-    fireEvent.change(screen.getByLabelText('Work mode'), { target: { value: 'any' } });
-    const undo = await offered('Work mode');
-    expect(puts).toEqual([{ preferences: { workMode: 'any' } }]);
-    act(() => { void undo(); });
-    await waitFor(() => expect(puts[1]).toEqual({ preferences: { workMode: 'remote-only' } }));
-    expect((screen.getByLabelText('Places') as HTMLInputElement).value).toBe('Berlin');
-    await waitFor(() => expect((screen.getByLabelText('Work mode') as HTMLSelectElement).value).toBe('remote-only'));
+    const mode = (await screen.findByLabelText('Work mode')) as HTMLSelectElement;
+    fireEvent.change(mode, { target: { value: 'any' } });
+    await settle(20);
+    expect(sent).toEqual([]);
+    expect(mode.value).toBe('any');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(mode.value).toBe('remote-only');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    fireEvent.change(mode, { target: { value: 'any' } });
+    save();
+    await waitFor(() => expect(sent).toEqual([{ preferences: { workMode: 'any' } }]));
+  });
+
+  it('a re-score of more than 20 jobs asks first: No spends nothing and gives the button back, Yes sends it', async () => {
+    serve({ staleCount: 800 });
+    let hits = 0;
+    server.use(http.post('*/api/jobs/rescore-stale', () => { hits++; return HttpResponse.json({ queued: 800 }); }));
+    renderWithClient(<><h2 tabIndex={-1} data-focus-home>Resume and preferences</h2><ProfilePage /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-score 800 jobs' }));
+    expect(screen.getByText('Score 800 jobs again? This uses your AI plan.')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'No' }));
+    fireEvent.click(screen.getByRole('button', { name: 'No' }));
+    await settle(20);
+    expect(hits).toBe(0);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Re-score 800 jobs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-score 800 jobs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    await waitFor(() => expect(hits).toBe(1));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Resume and preferences' }));
+  });
+
+  it('20 jobs re-score at the press; 21 ask', async () => {
+    serve({ staleCount: 20 });
+    let hits = 0;
+    server.use(http.post('*/api/jobs/rescore-stale', () => { hits++; return HttpResponse.json({ queued: 20 }); }));
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-score 20 jobs' }));
+    await waitFor(() => expect(hits).toBe(1));
+    expect(screen.queryByText(/This uses your AI plan/)).toBeNull();
+    cleanup();
+    serve({ unscoredCount: 21 });
+    renderWithClient(<ProfilePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Score 21 jobs' }));
+    expect(screen.getByText('Score 21 jobs? This uses your AI plan.')).toBeTruthy();
+    expect(hits).toBe(1);
+  });
+
+  it('Dismiss all leaves focus on the page heading', async () => {
+    serve({ staleCount: 3 });
+    server.use(http.post('*/api/jobs/stale-ok/all', () => HttpResponse.json({ ids: [1, 2, 3] })));
+    renderWithClient(<><h2 tabIndex={-1} data-focus-home>Resume and preferences</h2><ProfilePage /></>);
+    fireEvent.click(await screen.findByRole('button', { name: copy.staleOk.all }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Resume and preferences' }));
   });
 
   it('chips go as what was added and removed; one removed and added back is no change', async () => {
@@ -1117,7 +1165,8 @@ describe('status lines are mounted before their text arrives (some screen reader
     await screen.findByLabelText('Work mode');
     const before = regions();
     stale = 2;
-    fireEvent.change(screen.getByLabelText('Work mode'), { target: { value: 'any' } }); // the save refetches the profile
+    fireEvent.change(screen.getByLabelText('Places'), { target: { value: 'Oslo' } });
+    save(); // the save refetches the profile
     await screen.findByRole('button', { name: 'Re-score 2 jobs' });
     was(before, /2 jobs/);
   });
@@ -1348,7 +1397,7 @@ describe('a page whose values are old', () => {
   const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   it.each([
     ['a text field', () => { set('Lowest base salary', '9'); save(); }, { preferences: { minSalary: '9' } }],
-    ['work mode', () => set('Work mode', 'any'), { preferences: { workMode: 'any' } }],
+    ['work mode', () => { set('Work mode', 'any'); save(); }, { preferences: { workMode: 'any' } }],
     ['home city', () => set('Home city', HOME_CITY_NAMES[0]), { homeCity: HOME_CITY_NAMES[0] }],
     ['a removed dealbreaker', () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Onsite' })); save(); }, { preferences: { dealbreakers: { add: [], remove: ['Onsite'] } } }],
     ['the note', () => { set('Anything else', 'new'); save(); }, { preferences: { note: 'new' } }],
@@ -1381,7 +1430,7 @@ describe('a page whose values are old', () => {
     renderWithClient(<ProfilePage />);
     fireEvent.change(await screen.findByLabelText('Places'), { target: { value: 'Oslo' } });
     min = '$200k';
-    set('Work mode', 'any'); // its answer brings what is stored now
+    set('Home city', HOME_CITY_NAMES[0]); // its answer brings what is stored now
     await waitFor(() => expect((screen.getByLabelText('Lowest base salary') as HTMLInputElement).value).toBe('$200k'));
     save();
     await waitFor(() => expect(sent).toHaveLength(2));

@@ -53,7 +53,8 @@ const still = (el: HTMLElement | null) => (el?.matches('button, a') ? (el.closes
 
 /** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns. */
 export function undoable(label: string, control: string, undo: () => Promise<unknown>) {
-  toast(`Saved: ${label}`, { id: `set-${control}`, undo: undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, undo, `#${control}`) });
+  // Resolves to nothing: `undo` answers with the value it replaced, which the message would show as its own words.
+  toast(`Saved: ${label}`, { id: `set-${control}`, undo: undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, () => undo().then(() => undefined), `#${control}`) });
 }
 
 /** Enter in a one-line field saves what was typed, as in a form with one field (a browser submits no other without a submit button). */

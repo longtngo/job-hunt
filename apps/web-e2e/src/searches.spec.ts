@@ -198,3 +198,36 @@ test.describe('phone', () => {
     await expect(page.getByRole('button', { name: /^Phone roles/ })).toHaveCount(0);
   });
 });
+
+// Wide, a run is picked in place: Back and the Add jobs box's Escape are the address's business, not the page's.
+test('wide: Back leaves Searches at the first press and Forward returns to the older run; Escape in Add jobs keeps it', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const H = { 'x-job-hunt': '1' };
+  const made = await (await page.request.post('/api/searches', { headers: H, data: { name: 'Two runs', queries: 'x', sites: '', everyHours: null, cap: 1 } })).json();
+  const id = (made as { id: number }).id;
+  for (let i = 0; i < 2; i++) {
+    await expect.poll(async () => (await page.request.post(`/api/searches/${id}/run`, { headers: H })).status(), { timeout: 30_000 }).toBe(202);
+  }
+  await page.goto('/?tab=board');
+  await page.getByRole('tab', { name: /^Searches/ }).click();
+  await list(page).getByRole('button', { name: /^Two runs/ }).click();
+  const older = runs(page).getByRole('button').nth(1);
+  await older.click();
+  await expect(older).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveURL(/srun=\d+/);
+  const picked = page.url();
+
+  await page.getByRole('button', { name: 'Add jobs', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(older).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveURL(picked);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/tab=board/);
+  await page.goForward();
+  await expect(page).toHaveURL(picked);
+  await expect(older).toHaveAttribute('aria-current', 'true');
+});

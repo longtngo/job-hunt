@@ -108,6 +108,8 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   });
   const now = useRef(at);
   now.current = at;
+  const phone = useRef(compact);
+  phone.current = compact;
   const shownRef = useRef<number>(undefined);
   // The phone's page keeps its entry true: one is made when a page shows without it (the screen turned), and a reload reads what shows now.
   useEffect(() => {
@@ -123,6 +125,8 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
       if (own.current) setTimeout(() => setLanded((n) => n + 1));
       const was = now.current, to = marked();
       if (to) return setAt(to);
+      // Wide, no page stands on an entry: what shows follows the address. A step that leaves the pick alone (the Add jobs box closing) keeps it.
+      if (!phone.current) return;
       // Over what is set, not what was drawn: a Save's own Back can land before React has drawn the saved search.
       setAt((now) => (now.view ? { ...now, view: null, run: null } : now));
       if (!was.view) return;

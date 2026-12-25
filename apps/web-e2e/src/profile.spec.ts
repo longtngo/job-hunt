@@ -16,13 +16,21 @@ test('a choice acts at once with Undo, which leaves typed text alone; every way 
   await page.goto('/');
   await openSettings(page);
   await page.getByLabel('Places').fill('Oslo');
+  // Work mode goes into the score: it waits for the Save bar.
   await page.getByLabel('Work mode').selectOption('any');
-  await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('any');
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+  expect((await prefs(page)).preferences['workMode'] ?? 'remote-or-hybrid').toBe('remote-or-hybrid');
+  const city = page.getByLabel('Home city');
+  const first = await city.locator('option').nth(1).textContent();
+  await city.selectOption(first!);
+  const home = async () => ((await (await page.request.get('/api/profile')).json()) as { homeCity: string | null }).homeCity;
+  await expect.poll(home).toBe(first);
   await barReady(page); // the message bar ignores a pointer for its first 350 ms
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('remote-or-hybrid');
+  await expect.poll(home).toBe(null);
+  await expect(page.locator('[data-message-bar]')).toContainText('Changed back: Home city');
   await expect(page.getByLabel('Places')).toHaveValue('Oslo');
-  await expect(page.getByLabel('Work mode')).toBeFocused();
+  await expect(city).toBeFocused();
   expect((await prefs(page)).preferences['locations'] ?? []).toEqual([]);
 
   const ask = page.getByRole('dialog', { name: 'Save your changes?' });
