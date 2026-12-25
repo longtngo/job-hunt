@@ -456,7 +456,8 @@ for (const [size, use] of SIZES) {
     await open();
     await page.goBack();
     await expect(chat(page)).toHaveCount(0);
-    await page.waitForTimeout(1500);
+    // Past the 1.5 s, not on it: the wait starts when the chat goes, and the two clocks round apart by a millisecond.
+    await page.waitForTimeout(1600);
     await page.keyboard.press('p');
     await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('done');
     await context.close();
