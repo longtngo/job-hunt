@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
@@ -11,6 +12,9 @@ import { FileAskCard, PanelCards, skippedText } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 import { MessageBar } from '@/features/shell/MessageBar';
+import { ScoreTile } from '@/features/shared/ScoreTile';
+import { useCompact } from '@/lib/use-compact';
+import { ChevronLeftIcon } from 'lucide-react';
 
 /** Beside the list of the Applying page, or the run screen that fills it. */
 export type PanelMode = 'side' | 'expanded';
@@ -26,6 +30,8 @@ interface ApplyPanelProps {
   onApplying?: () => void;
   /** Opens the chat about the run's job beside the run. */
   onChat?: (jobId: number) => void;
+  /** The list of runs is on screen beside the panel: no line about the others. */
+  listShown?: boolean;
 }
 
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
@@ -35,28 +41,60 @@ const couldnt = (r: ApplyRunDetail) => r.state === 'stopped' && noUsableApply(r)
 const youHave = (r: ApplyRunDetail) => r.control === 'user' && SLOT.includes(r.state);
 
 export const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi'; children: React.ReactNode }) => (
-  <div className={cn('rounded-[7px] px-3 py-2 text-[13px]', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>
+  <div className={cn('rounded-[7px] px-3 py-2 text-sm', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>
 );
 export const Row = ({ children }: { children: React.ReactNode }) => <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
 export const Note = ({ children }: { children: React.ReactNode }) => <div className="whitespace-pre-line text-xs text-muted-foreground">{children}</div>;
 
+/** The panel's action bar. A card's main buttons go there; with no bar (the run screen) they stay in the card. */
+const Bar = createContext<HTMLElement | null>(null);
+export function Actions({ children }: { children: React.ReactNode }) {
+  const bar = useContext(Bar);
+  return bar ? createPortal(children, bar) : <Row>{children}</Row>;
+}
 
-/** Take control and Stop while the agent can be taken over; Hand back and Stop while you have control; nothing otherwise (as v3). */
-function Controls({ r }: { r: ApplyRunDetail }) {
-  const ctl = useControl(r.id);
+/** True once `key` has been on screen for `ms`: a button that sends or decides, drawn where another one just was, takes no press meant for that one. */
+export function useArmed(key: string | null, ms = 800) {
+  const [armed, setArmed] = useState<string | null>(null);
+  useEffect(() => {
+    setArmed(null);
+    if (key === null) return;
+    const t = setTimeout(() => setArmed(key), ms);
+    return () => clearTimeout(t);
+  }, [key, ms]);
+  return key !== null && armed === key;
+}
+
+/** A long button wraps inside the panel, at 320 px and at 200% text too. */
+const WRAP = '[&_button]:h-auto [&_button]:min-h-9 [&_button]:max-w-full [&_button]:shrink [&_button]:whitespace-normal [&_button]:[overflow-wrap:anywhere]';
+/** Every button, field and fold 44 px on a phone, 844x390 included; text in a field 16 px there. */
+export const TOUCH = '[&_button]:min-h-11 [&_button]:min-w-11 [&_:is(input:not([type=checkbox]),select)]:min-h-11 [&_:is(input,select,textarea)]:text-base! [&_:is(label,summary)]:min-h-11 [&_summary]:content-center';
+
+
+/** The run can be taken over or stopped. */
+const open = (r: ApplyRunDetail) => youHave(r) || ['starting', 'running', 'waiting', 'review'].includes(r.state) || couldnt(r);
+
+/** The one Stop of the run, whatever card is up. */
+function Stop({ r }: { r: ApplyRunDetail }) {
   const act = useApplyAction();
   const { once, pending } = useOnce();
+  if (!open(r)) return null;
+  const why = r.state === 'review' ? applyCopy.review.stop : r.turn === 'sign-in' ? "Stop, I'll apply myself" : undefined;
+  return <Button variant="outline" className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
+}
+
+/** Take control while the agent can be taken over, Hand back while you have control. */
+function Take({ r }: { r: ApplyRunDetail }) {
+  const ctl = useControl(r.id);
+  const { once } = useOnce();
   const you = youHave(r);
   const attaching = useAttaching(r.id);
-  if (!you && !(['starting', 'running', 'waiting', 'review'].includes(r.state) || couldnt(r))) return null;
-  return (
-    <>
-      {you
-        ? <Button size="sm" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
-        : <Button size="sm" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
-      <Button size="sm" variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
-    </>
-  );
+  // Hand back lets the agent go on, and it stands where Take control was.
+  const armed = useArmed(you ? `hand:${r.id}` : null);
+  if (!open(r)) return null;
+  return you
+    ? <Button key="hand-back" data-typed-past="" disabled={ctl.isPending || attaching || !armed} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
+    : <Button key="take" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>;
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
@@ -70,28 +108,27 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   const enqueue = useEnqueue();
   const { once, pending } = useOnce();
   const attaching = useAttaching(r.id);
+  // Hand back and Try again let the agent go on, and each takes the place of the button that was just pressed: not for a moment.
+  const armed = useArmed(youHave(r) ? `hand:${r.id}` : couldnt(r) ? `try:${r.id}` : null);
   const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending || attaching;
   const take = () => once('take', () => ctl.mutateAsync(true));
-  const startOver = r.jobBack && <Button variant="outline" disabled={busy} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
+  const startOver = (variant: 'default' | 'outline' = 'default') => r.jobBack && <Button key="start-over" variant={variant} disabled={busy} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
   // A page you stopped gets v3's closing card in its last minute; any other card stays, with the countdown as a line under it.
-  const line = closingIn != null && <div className="text-[13px] text-mid"><b>Closes in {closingIn}.</b></div>;
+  const line = closingIn != null && <div className="text-sm text-mid"><b>Closes in {closingIn}.</b></div>;
   if (closingIn != null && r.reason === 'by-you' && !youHave(r)) return (
     <>
       <Callout tone="mid"><b>Closes in {closingIn}.</b>{applyCopy.closing(closingIn, r.filled, r.keepOpenMin).slice(`Closes in ${closingIn}.`.length)}</Callout>
-      <Row>
-        <Button disabled={busy} onClick={() => once('keep', async () => { await keep.mutateAsync(); await ctl.mutateAsync(true); })}>Keep it open and finish myself</Button>
+      <Actions>
         <Button variant="outline" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close now</Button>
-      </Row>
+        <Button key="keep" disabled={busy} onClick={() => once('keep', async () => { await keep.mutateAsync(); await ctl.mutateAsync(true); })}>Keep it open and finish myself</Button>
+      </Actions>
     </>
   );
   if (youHave(r)) return (
     <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
-      <div className="text-[11px] font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">You have control</div>
-      <div>Click and type in the page above. The agent is paused and watches; it does not act while you have control.</div>
-      <Row>
-        <Button disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button>
-        <Button variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
-      </Row>
+      <div className="text-xs font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">You have control</div>
+      <div>Click and type in the form below. The agent is paused and watches; it does not act while you have control.</div>
+      <Actions><Button key="hand-back-card" data-typed-past="" disabled={busy || !armed} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button></Actions>
       <Note>When you hand back, the agent looks at the page again and continues from where you left it.</Note>
       {line}
     </div>
@@ -103,11 +140,10 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
     return (
     <>
       {r.ask ? <FileAskCard r={r} onProfile={onProfile} /> : file ? null : <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>}
-      <Row>
-        {r.reason !== 'needs-file' && <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={take}>Take control and click Apply</Button>}
-        {(r.reason !== 'needs-file' || file) && <Button variant={file && r.ask === null ? 'default' : 'outline'} disabled={busy || (file && r.ask !== null)} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>}
-        <Button variant="ghost" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
-      </Row>
+      <Actions>
+        {(r.reason !== 'needs-file' || file) && <Button key="try-again" variant={file && r.ask === null ? 'default' : 'outline'} data-typed-past="" disabled={busy || !armed || (file && r.ask !== null)} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>}
+        {r.reason !== 'needs-file' && <Button key="take-apply" disabled={busy} onClick={take}>Take control and click Apply</Button>}
+      </Actions>
       <Note>{applyCopy.notSent(r.filled)} If you apply some other way, use I applied on the card.</Note>
       {file && r.ask === null && <Note>The file is in. The agent waits until you click Try again.</Note>}
       {line}
@@ -158,11 +194,11 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
     return (
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
-        <Row>
-          {r.filled && <Button variant="outline" disabled={busy} onClick={take}>Open it and finish myself</Button>}
-          {startOver}
-          <Button variant="ghost" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close</Button>
-        </Row>
+        <Actions>
+          <Button variant="ghost" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close the form</Button>
+          {startOver(r.filled ? 'outline' : 'default')}
+          {r.filled && <Button key="finish" disabled={busy} onClick={take}>Open it and finish myself</Button>}
+        </Actions>
         <Note>Answers you gave in this run are kept in Saved answers.</Note>
       </>
     );
@@ -172,7 +208,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
     return (
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
-        <Row>{startOver}<Button variant="ghost" onClick={onClose}>Close</Button></Row>
+        <Actions><Button variant="ghost" onClick={onClose}>Close</Button>{startOver()}</Actions>
         <Note>Change the {plural(r.keepOpenMin, 'minute')} in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
       </>
     );
@@ -180,17 +216,19 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   // Queued again, held until the other job's "Did it go through?" is answered: there is nothing to start over.
   if (r.state === 'closed' && r.reason === 'copy-pending') return <Callout tone="muted">{applyCopy.finished(r, '')}</Callout>;
   // Any other end (closed by you, crash, restart, removed, the job moved, ...) reads as the Finished row does.
-  if (r.state === 'closed') return <><Callout tone="muted">{applyCopy.finished(r, '')}</Callout><Row>{startOver}</Row></>;
+  if (r.state === 'closed') return <><Callout tone="muted">{applyCopy.finished(r, '')}</Callout>{r.jobBack && <Actions>{startOver()}</Actions>}</>;
   return null;
 }
 
 /** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
-export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat }: ApplyPanelProps) {
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown }: ApplyPanelProps) {
   const { data: r, isError } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
+  const compact = useCompact();
+  const [bar, setBar] = useState<HTMLElement | null>(null);
   // Off, the panel is only the "Did it go through?" card: no queue line pointing at the Applying tab.
   const waiting = useApply().data?.queue ?? [];
-  const queue = applyOn ? waiting.filter((q) => q.id !== runId) : [];
+  const queue = applyOn && !listShown ? waiting.filter((q) => q.id !== runId) : [];
   // The stopped page's keep-open countdown: from a minute before closeAt, ticking each second.
   const ticking = r?.state === 'stopped' && r.closeAt != null;
   const [now, setNow] = useState(Date.now);
@@ -211,22 +249,25 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     (mode === 'side' ? expand : back).current?.focus();
   }, [mode]);
 
-  // A move of the run takes away the button that asked for it (Stop, Take control): focus left on nothing goes to the mode switch.
+  // A move of the run takes away the button that asked for it (Stop, Take control): focus left on nothing goes to the heading, never to a button.
+  const heading = useRef<HTMLHeadingElement>(null);
   const inside = useRef(false);
   const held = {
     onFocus: () => { inside.current = true; },
     onBlur: (e: React.FocusEvent) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) inside.current = false; },
   };
   useEffect(() => {
-    if (inside.current && (!document.activeElement || document.activeElement === document.body)) (mode === 'side' ? expand : back).current?.focus({ preventScroll: true });
-  }, [r?.state, r?.control]);
+    if (inside.current && (!document.activeElement || document.activeElement === document.body)) heading.current?.focus({ preventScroll: true });
+  }, [r?.state, r?.control, r?.turn, r?.questions.map((q) => q.fieldId).join(), r?.review?.page]);
 
-  const close = <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>;
+  // The same elements as the loaded panel around it, so what holds the panel holds it still once the run is read.
   if (!r) return (
-    <aside aria-label="Apply for me" className="flex w-[540px] max-w-full shrink-0 flex-col gap-2 border-l bg-popover p-3.5 max-[900px]:flex-1 max-[900px]:border-l-0">
-      <div className="flex justify-end">{close}</div>
-      <p className="text-sm text-muted-foreground">{isError ? "Couldn't load this run." : 'Loading…'}</p>
-    </aside>
+    <Bar.Provider value={null}>
+      <aside aria-label="Apply for me" className={cn('flex min-w-0 flex-1 flex-col gap-2 bg-popover p-3.5', compact && TOUCH)}>
+        <div className="flex justify-end"><Button variant="ghost" onClick={onClose}>Close</Button></div>
+        <p className="text-sm text-muted-foreground">{isError ? "Couldn't load this run." : 'Loading…'}</p>
+      </aside>
+    </Bar.Provider>
   );
 
   const left = r.state === 'stopped' && r.closeAt ? Date.parse(r.closeAt) - now : Infinity;
@@ -235,15 +276,16 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const live = <RunLive key={r.id} runId={r.id} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
   const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
+  const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
 
   if (mode === 'expanded') return (
-    <section {...held} aria-label="Run screen" className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1">
+    <section {...held} aria-label="Run screen" className={cn('grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1', WRAP, compact && TOUCH)}>
       <div className="grid min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2">
-          <b>{company}</b><span className="text-[12.5px] text-muted-foreground">· {r.title}</span>
-          <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Controls r={r} />
-            {onChat && <Button size="sm" variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>}
-            <Button ref={back} size="sm" variant="ghost" onClick={() => onMode('side')}>⤡ Show the list</Button>
+          <h2 ref={heading} tabIndex={-1} className="text-base font-semibold [overflow-wrap:anywhere]">{company}</h2><span className="min-w-0 text-xs [overflow-wrap:anywhere] text-muted-foreground">· {r.title}</span>
+          <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Take r={r} /><Stop r={r} />
+            {chat}
+            <Button ref={back} variant="ghost" onClick={() => onMode('side')}>⤡ Show the list</Button>
           </span>
         </div>
         <div>{live}</div>
@@ -257,32 +299,58 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     </section>
   );
 
+  // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
+  const actions = (
+    <div data-actions className={cn('z-10 flex shrink-0 flex-wrap items-center gap-2 bg-popover px-4 py-2 [&:not(:has(button))]:hidden', compact ? 'sticky bottom-0 mt-auto border-t' : 'sticky top-0 border-b')}>
+      <Stop r={r} />
+      <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
+    </div>
+  );
   return (
-    // No scroll anchoring from 900px up: under the pinned view Chrome anchors on the card being swapped out and jumps to the top.
-    <aside {...held} aria-label="Apply for me" className="flex min-h-0 w-[540px] max-w-full shrink-0 flex-col overflow-auto border-l bg-popover max-[900px]:w-auto max-[900px]:flex-1 max-[900px]:border-l-0 min-[900px]:[overflow-anchor:none]">
-      <div className="grid gap-1.5 border-b px-3.5 py-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold [overflow-wrap:anywhere]">Applying: {company}</span>
-          <span className="ml-auto flex flex-wrap gap-1.5">
-            {onChat && <Button size="sm" variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>}
-            <Button ref={expand} size="sm" variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button>
-            {close}
-          </span>
-        </div>
-        <div className="text-xs text-muted-foreground">{r.title}</div>
-        <div className="flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><span className="ml-auto flex flex-wrap gap-1.5"><Controls r={r} /></span></div>
-      </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-3 px-3.5 py-3">
-        {queue.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-            {queue.length} more queued: {queue.map((q) => q.company).join(', ')} ·{' '}
-            <Button variant="link" className="h-auto p-0 text-[12.5px] underline" onClick={onApplying}>See the list</Button>
+    <Bar.Provider value={bar}>
+      <aside {...held} aria-label="Apply for me" className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-popover [overflow-anchor:none]', WRAP, compact ? cn(TOUCH, 'scroll-pb-20') : 'scroll-pt-16')}>
+        {!compact && actions}
+        <div className="mx-auto grid w-full max-w-[760px] grid-cols-[minmax(0,1fr)] content-start gap-4 px-4 py-4">
+          <div className="grid gap-1.5">
+            {compact && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button variant="ghost" className="-ml-2.5" aria-label="Back to Applying" onClick={onClose}><ChevronLeftIcon />Applying</Button>
+                <span className="ml-auto flex flex-wrap gap-1.5">{chat}<Button ref={expand} variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button></span>
+              </div>
+            )}
+            <div className="flex items-start gap-3">
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <h2 ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></h2>
+                <p data-run-company className="text-sm">{company}</p>
+              </div>
+              <ScoreTile score={r.score} className="size-11 shrink-0 rounded-lg text-base" />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <RunStatePill r={r} />
+              {!compact && <span className="ml-auto flex flex-wrap gap-1.5">{chat}<Button ref={expand} variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button><Button variant="ghost" onClick={onClose}>Close</Button></span>}
+            </div>
           </div>
-        )}
-        <div className="sticky top-0 z-10 bg-popover max-[900px]:static min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[calc(40dvh*1366/900)]">{live}</div>
-        {/* contents: the grid still lays them out. The margin keeps a focused control below the pinned view (Chrome ignores it when focusing a textarea, so onFocus scrolls that one in); scroll-padding on the panel would also move it when you type into the view. */}
-        <div className="contents min-[900px]:[&_*]:scroll-mt-[calc(40dvh+3rem)]" onFocus={(e) => { if (e.target instanceof HTMLTextAreaElement) e.target.scrollIntoView({ block: 'nearest' }); }}>{cards}{steps}</div>
-      </div>
-    </aside>
+          {queue.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 text-xs [overflow-wrap:anywhere] text-muted-foreground">
+              {queue.length} more queued: {queue.map((q) => q.company).join(', ')} ·{' '}
+              <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onApplying}>See the list</Button>
+            </div>
+          )}
+          {/* contents: the grid still lays the cards out. A box focused by keyboard is scrolled clear of the bar (Chrome ignores scroll-padding when it focuses a textarea). */}
+          <div className="contents" onFocus={(e) => { if (e.target instanceof HTMLTextAreaElement) e.target.scrollIntoView({ block: 'nearest' }); }}>{cards}</div>
+          <section aria-label="The form, live" className="grid grid-cols-[minmax(0,1fr)] gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold">The form, live</h3>
+              {/* Where the card has no way of its own to take over. */}
+              {!youHave(r) && (r.state === 'starting' || r.state === 'running' || (r.state === 'waiting' && r.turn === 'question')) && <span className="ml-auto"><Take r={r} /></span>}
+            </div>
+            {/* The whole page in sight under the bar, in a short window too. */}
+            <div className="w-full min-[900px]:mx-auto min-[900px]:max-w-[calc(65dvh*1366/900)]">{live}</div>
+          </section>
+          {steps}
+        </div>
+        {compact && actions}
+      </aside>
+    </Bar.Provider>
   );
 }

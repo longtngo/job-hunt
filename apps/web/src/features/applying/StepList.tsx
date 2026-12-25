@@ -22,10 +22,10 @@ export function StepList({ steps, startedAt, live }: { steps: RunStep[]; started
           // Only the newest step can be in progress, and only while the run is.
           const now = s.kind === 'now' && live && i === steps.length - 1;
           return (
-            <li key={i} data-kind={s.kind} className="grid grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-1.5 py-1 text-[13px]">
+            <li key={i} data-kind={s.kind} className="grid grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-1.5 py-1 text-sm">
               <span aria-hidden="true" className={cn('text-center', tone)}>{now ? <Spin /> : icon}</span>
               <span>{s.text}{s.sub && <span className="block text-xs [overflow-wrap:anywhere] text-muted-foreground">{s.sub}</span>}</span>
-              <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">{now ? 'now' : clock(s.at)}</span>
+              <span className="text-xs whitespace-nowrap text-muted-foreground">{now ? 'now' : clock(s.at)}</span>
             </li>
           );
         })}

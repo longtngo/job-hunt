@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
-import { useApply, useApplyAction, useApplyEnabled, useConfirmSent, useOnce, usePauseQueue, useRunNext, useStartOver } from '@/api/hooks';
+import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext } from '@/api/hooks';
+import { useCompact } from '@/lib/use-compact';
+import { TOUCH } from './ApplyPanel';
 import { clock, dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -19,11 +21,12 @@ function RunPill({ state, label, tone: as }: { state: ApplyState; label?: string
   const [text, own] = PILL[state];
   const tone = as ?? own;
   return (
-    <span data-pill={tone} className={cn('inline-flex items-center gap-1.5 rounded-full px-[9px] py-0.5 text-xs font-semibold whitespace-nowrap', TONE[tone])}>
+    <span data-pill={tone} className={cn('inline-flex items-center gap-1.5 rounded-full px-[9px] py-0.5 text-xs font-semibold', TONE[tone])}>
       <i aria-hidden="true" className="size-[7px] rounded-full bg-current" />{label ?? text}
     </span>
   );
 }
+const BTN = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 /** The pill for a run, the same in the Now row and the run panel: your control first, then a post with no usable Apply waits for you (v3). */
 function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label: string; tone: keyof typeof TONE } {
@@ -33,31 +36,30 @@ function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label:
   return { label, tone };
 }
 export const RunStatePill = ({ r }: { r: Pick<ApplyRunView, 'state' | 'reason' | 'control'> }) => <RunPill state={r.state} {...pillOf(r)} />;
-const Badge = ({ children }: { children: React.ReactNode }) => <span className="inline-block rounded-full bg-muted px-[7px] py-px text-[11.5px] whitespace-nowrap text-muted-foreground">{children}</span>;
+const Badge = ({ children }: { children: React.ReactNode }) => <span className="inline-block rounded-full bg-muted px-[7px] py-px text-xs text-muted-foreground">{children}</span>;
 
-/** One run; its company and title open the job's detail. */
-function Row({ r, n, line, onOpenJob, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; onOpenJob: (id: number) => void; children: React.ReactNode }) {
+/** One run: its press opens it on the right (a waiting one opens its job); `children` are the row's own buttons. */
+function Row({ r, n, line, current, onOpen, title, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; current?: boolean; onOpen: () => void; title?: string; children?: React.ReactNode }) {
   const name = `apply-run-${r.id}`;
   return (
-    <article aria-labelledby={name} className="mb-2 grid grid-cols-[60px_minmax(0,1fr)_auto] overflow-hidden rounded-lg border bg-card max-[700px]:grid-cols-[52px_minmax(0,1fr)] max-[700px]:[&_button]:min-h-10">
-      <ScoreTile score={r.score} className="text-[21px]" />
-      <div className="min-w-0 px-3.5 py-2.5">
-        <button type="button" title="Open the job" className="block w-full min-w-0 cursor-pointer text-left hover:underline focus-visible:underline" onClick={() => onOpenJob(r.jobId)}>
-          <div className="truncate font-semibold">{n != null && <span className="font-normal text-muted-foreground">{n}. </span>}<span id={name}>{r.company}</span></div>
-          <div className="text-[13px]">{r.title}</div>
-        </button>
-        {line && <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">{line}</div>}
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2.5 empty:hidden max-[700px]:col-span-2 max-[700px]:border-t">{children}</div>
+    <article aria-labelledby={name} className={cn('flex flex-wrap items-center gap-x-2 border-b px-4', current && 'bg-accent')}>
+      <button type="button" title={title} aria-current={current || undefined} className="flex min-h-11 min-w-0 flex-[1_1_14rem] cursor-pointer items-start gap-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset" onClick={onOpen}>
+        <ScoreTile score={r.score} className="h-7 w-10 shrink-0 rounded-md text-sm" />
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span className="truncate font-semibold" title={r.company ?? undefined}>{n != null && <span className="font-normal text-muted-foreground">{n}. </span>}<span id={name}>{r.company}</span></span>
+          <span className="truncate text-sm" title={r.title ?? undefined}>{r.title}</span>
+          {line && <span className="flex flex-wrap items-center gap-1.5 text-xs [overflow-wrap:anywhere] text-muted-foreground">{line}</span>}
+        </span>
+      </button>
+      <span className="ml-auto flex flex-wrap gap-1.5 py-1.5 empty:hidden">{children}</span>
     </article>
   );
 }
 
-const Head = ({ title, note, children }: { title: string; note: string; children?: React.ReactNode }) => (
-  <div className="mt-4 mb-2 flex flex-wrap items-center gap-2 first:mt-0">
-    <h2 className="text-lg font-semibold">{title}</h2>
-    <span className="text-sm text-muted-foreground">{note}</span>
-    {children && <span className="ml-auto">{children}</span>}
+const Head = ({ title, note }: { title: string; note?: string }) => (
+  <div className="flex flex-wrap items-baseline gap-2 border-b px-4 pt-3 pb-1">
+    <h2 className="text-sm font-semibold">{title}</h2>
+    {note && <span className="text-xs text-muted-foreground">{note}</span>}
   </div>
 );
 
@@ -69,90 +71,86 @@ function Queued({ r, n, onOpenJob }: { r: ApplyRunView; n: number; onOpenJob: (i
   const [started, setStarted] = useState(false);
   const remove = () => once('remove', () => act.mutateAsync({ id: r.id, action: 'remove' }).catch((e: unknown) => { setStarted(e instanceof ApiError && e.status === 409); throw e; }));
   return (
-    <Row r={r} n={n} onOpenJob={onOpenJob} line={r.heldBy && <span>{applyCopy.heldBy(r.heldBy.company)}</span>}>
-      <Button size="sm" variant="outline" disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
+    <Row r={r} n={n} title="Open the job" onOpen={() => onOpenJob(r.jobId)} line={r.heldBy ? <span>{applyCopy.heldBy(r.heldBy.company)}</span> : <span>Waiting</span>}>
+      <Button variant="ghost" className={BTN} disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
-        ? <Button size="sm" variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
-        : <Button size="sm" variant="ghost" disabled={pending('remove')} onClick={remove}>Remove</Button>}
+        ? <Button variant="outline" className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+        : <Button variant="ghost" className={BTN} aria-label={`Remove ${r.company ?? 'the job'}`} disabled={pending('remove')} onClick={remove}>Remove</Button>}
     </Row>
   );
 }
 
 const COULDNT = "Couldn't apply";
 
-function Finished({ r, onOpenJob, onOpenRun }: { r: ApplyRunView; onOpenJob: (id: number) => void; onOpenRun: (runId: number, jobId: number) => void }) {
-  const confirm = useConfirmSent(r.id);
-  const over = useStartOver();
-  const { once } = useOnce();
+/** A finished run's line: how it ended, when, and where the job went. Its buttons are on the run's own panel. */
+function Finished({ r, current, onOpenRun }: { r: ApplyRunView; current: boolean; onOpenRun: (runId: number, jobId: number) => void }) {
   const ended = r.endedAt ?? '';
-  if (r.state === 'confirm') return (
-    <Row r={r} onOpenJob={onOpenJob} line={<><RunPill state="confirm" /> {applyCopy.confirm.title}</>}>
-      <Button size="sm" variant="outline" disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>Yes</Button>
-      <Button size="sm" variant="ghost" disabled={confirm.isPending} onClick={() => once('no', () => confirm.mutateAsync(false))}>No</Button>
-      {/* It needs you as the Now row does: Show opens the panel on it. */}
-      <Button size="sm" onClick={() => onOpenRun(r.id, r.jobId)}>Show</Button>
-    </Row>
-  );
-  if (r.state === 'submitted') return (
-    <Row r={r} onOpenJob={onOpenJob} line={<><RunPill state="submitted" /> <span>{applyCopy.finished(r, ended && dateTime(ended))}</span></>}>
-      <Button size="sm" variant="outline" onClick={() => onOpenJob(r.jobId)}>What was sent</Button>
-    </Row>
-  );
+  const open = () => onOpenRun(r.id, r.jobId);
+  if (r.state === 'confirm') return <Row r={r} current={current} onOpen={open} line={<><RunPill state="confirm" /> {applyCopy.confirm.title}</>} />;
+  if (r.state === 'submitted') return <Row r={r} current={current} onOpen={open} line={<><RunPill state="submitted" /> <span>{applyCopy.finished(r, ended && dateTime(ended))}</span></>} />;
   // As v3: the reason in a badge (Couldn't apply in the red pill, its detail after it), then the date and where the job went.
   const reason = applyCopy.finished({ ...r, jobBack: false }, '');
   const back = applyCopy.finished(r, '').slice(reason.length); // " · back in the Inbox", or nothing
   const couldnt = noUsableApply(r);
   const [head, detail] = couldnt ? [<RunPill state="closed" label={COULDNT} />, reason.slice(`${COULDNT} · `.length)] : [<Badge>{reason}</Badge>, ''];
-  return (
-    <Row r={r} onOpenJob={onOpenJob} line={<>{head} <span>{[detail, ended && shortDate(ended)].filter(Boolean).join(' · ')}{back}</span></>}>
-      {r.jobBack && r.reason !== 'copy-pending' && <Button size="sm" variant="outline" disabled={over.isPending} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>}
-    </Row>
-  );
+  return <Row r={r} current={current} onOpen={open} line={<>{head} <span>{[detail, ended && shortDate(ended)].filter(Boolean).join(' · ')}{back}</span></>} />;
 }
 
-interface ApplyingPageProps { onOpenRun: (runId: number, jobId: number) => void; onOpenJob: (id: number) => void; onInbox: () => void }
+/** `openId`: the run on the right, if any. */
+interface ApplyingPageProps { onOpenRun: (runId: number, jobId: number) => void; onOpenJob: (id: number) => void; onInbox: () => void; openId?: number }
 
-export function ApplyingPage({ onOpenRun, onOpenJob, onInbox }: ApplyingPageProps) {
+export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: ApplyingPageProps) {
   const { data, isError, refetch } = useApply();
   const on = useApplyEnabled();
   const pause = usePauseQueue();
   const { once } = useOnce();
-  if (!data) return isError ? <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load Apply for me. <Button size="sm" variant="outline" className="ml-1 h-7" onClick={() => void refetch()}>Retry</Button></p></div> : null;
+  const compact = useCompact();
+  if (!data) return isError ? <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load Apply for me. <Button variant="outline" className="ml-1" onClick={() => void refetch()}>Retry</Button></p></div> : null;
   const { now, queue, paused } = data;
   // Off: only the runs waiting at "Did it go through?" (no Now, queue, Pause or Start over); none, no page.
   const finished = on ? data.finished : data.finished.filter((r) => r.state === 'confirm');
-  if (!on) return finished.length ? <div className="w-full max-w-[820px] p-4">{finished.map((r) => <Finished key={r.id} r={r} onOpenJob={onOpenJob} onOpenRun={onOpenRun} />)}</div> : null;
+  const done = finished.map((r) => <Finished key={r.id} r={r} current={openId === r.id} onOpenRun={onOpenRun} />);
+  if (!on && !finished.length) return null;
   const idle = !now && !queue.length;
   return (
-    <div className="w-full max-w-[820px] p-4">
-      {idle ? (
-        <div className="mb-4 grid justify-items-center gap-2 rounded-lg border bg-card p-6 text-center">
-          <h2 className="text-base font-semibold">Nothing to apply for</h2>
-          <p className="text-sm text-muted-foreground">In the Inbox, press Apply for me on a job, or Select several and add them all at once. They wait here, one at a time.</p>
-          <Button onClick={onInbox}>Go to Inbox</Button>
-        </div>
-      ) : (
+    <div className={cn('w-full', openId === undefined && 'max-w-[820px]', compact && TOUCH)}>
+      <div className="grid gap-2 border-b px-4 py-3">
+        <h1 tabIndex={-1} data-focus-home className={cn('text-xl font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50', compact && 'sr-only')}>Applying</h1>
+        {on && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto text-sm text-muted-foreground">{idle ? 'Nothing is running.' : 'One at a time, best fit first'}</span>
+            {!idle && <Button variant="outline" className={BTN} disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume queue' : 'Pause queue'}</Button>}
+          </div>
+        )}
+      </div>
+      {!on ? done : (
         <>
-          <Head title="Now" note="one at a time">
-            <Button size="sm" variant="outline" disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume the queue' : 'Pause the queue'}</Button>
-          </Head>
-          {now && (
-            <Row r={now} onOpenJob={onOpenJob} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>}>
-              <Button size="sm" onClick={() => onOpenRun(now.id, now.jobId)}>Show</Button>
-            </Row>
-          )}
-          {queue.length > 0 && (
+          {idle ? (
+            <div className="grid justify-items-center gap-2 border-b p-6 text-center">
+              <h2 className="text-base font-semibold">Nothing to apply for</h2>
+              <p className="max-w-sm text-sm text-muted-foreground">In the Inbox, press Apply for me on a job, or Select several and add them all at once. They wait here, one at a time.</p>
+              <Button className={BTN} variant={openId === undefined ? 'default' : 'outline'} onClick={onInbox}>Go to Inbox</Button>
+            </div>
+          ) : (
             <>
-              <Head title="Up next" note={`${queue.length} queued, best fit first · they left the Inbox; Remove puts one back`} />
-              {queue.map((r, i) => <Queued key={r.id} r={r} n={i + (now ? 2 : 1)} onOpenJob={onOpenJob} />)}
+              <Head title="Now" />
+              {now
+                ? <Row r={now} current={openId === now.id} onOpen={() => onOpenRun(now.id, now.jobId)} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>} />
+                : <p className="border-b px-4 py-3 text-sm text-muted-foreground">Nothing is running.</p>}
+              {queue.length > 0 && (
+                <>
+                  <Head title="Next" note={`${queue.length} queued, best fit first · they left the Inbox; Remove puts one back`} />
+                  {queue.map((r, i) => <Queued key={r.id} r={r} n={i + (now ? 2 : 1)} onOpenJob={onOpenJob} />)}
+                </>
+              )}
             </>
           )}
+          <Head title="Last 7 days" />
+          {finished.length
+            ? done
+            : <p className="px-4 py-3 text-sm text-muted-foreground">No applications yet. Submitted ones move to Applied on the Board; stopped ones go back to the Inbox.</p>}
         </>
       )}
-      <Head title="Finished" note="last 7 days" />
-      {finished.length
-        ? finished.map((r) => <Finished key={r.id} r={r} onOpenJob={onOpenJob} onOpenRun={onOpenRun} />)
-        : <p className="text-sm text-muted-foreground">No applications yet. Submitted ones move to Applied on the Board; stopped ones go back to the Inbox.</p>}
     </div>
   );
 }

@@ -69,6 +69,17 @@ const mount = (ui: React.ReactElement) => {
 const cbs = () => ({ onOpenJob: vi.fn(), onClose: vi.fn(), onSettings: vi.fn() });
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+/** A button that sends or decides is off for a moment after it appears. */
+const armed = (b: HTMLElement) => waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
+/** Sending asks first: the card's button, then the dialog's. */
+async function send(name: string) {
+  const open = btn(`${name}…`);
+  await armed(open);
+  fireEvent.click(open);
+  const b = within(await screen.findByRole('dialog')).getByRole('button', { name });
+  await armed(b);
+  fireEvent.click(b);
+}
 
 describe('Fields', () => {
   it('a sent answer keeps its line breaks', () => {
@@ -98,6 +109,7 @@ describe('PanelCards: questions', () => {
     expect(within(card).getByRole('button', { name: 'take control and type it yourself' })).toBeTruthy();
     expect(within(card).getByRole('button', { name: 'leave it blank and stop before Submit' })).toBeTruthy();
     fireEvent.change(within(card).getByRole('textbox', { name: 'Your answer' }), { target: { value: '$195,000 base' } });
+    await armed(within(card).getByRole('button', { name: 'Use this answer' }));
     fireEvent.click(within(card).getByRole('button', { name: 'Use this answer' }));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', value: '$195,000 base', remember: true } }]));
   });
@@ -108,6 +120,7 @@ describe('PanelCards: questions', () => {
     expect(screen.getByText('The agent needs you · page 4')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox', { name: /Remember for next time/ }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'x' } });
+    await armed(btn('Use this answer'));
     fireEvent.click(btn('Use this answer'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', value: 'x', remember: false } }]));
   });
@@ -128,6 +141,7 @@ describe('PanelCards: questions', () => {
     const sel = screen.getByRole('combobox', { name: 'Your answer' });
     expect(within(sel).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose one', 'Male', 'Female', '-$|[*] other']);
     fireEvent.change(sel, { target: { value: '-$|[*] other' } });
+    await armed(btn('Use this answer'));
     fireEvent.click(btn('Use this answer'));
     await waitFor(() => expect(hits[0].body).toEqual({ fieldId: 'f1', value: '-$|[*] other', remember: true }));
   });
@@ -147,6 +161,7 @@ describe('PanelCards: questions', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByText(/Remember for next time/)).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: '123' } });
+    await armed(btn('Use this answer'));
     fireEvent.click(btn('Use this answer'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f1', value: '123' } }]));
   });
@@ -170,6 +185,7 @@ describe('PanelCards: questions', () => {
     expect(screen.queryByRole('button', { name: 'Redraft from my edit' })).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.change(box, { target: { value: 'My own words' } });
+    await armed(btn('Use this answer'));
     fireEvent.click(btn('Use this answer'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/answer', body: { fieldId: 'f2', value: 'My own words' } }]));
     expect(screen.queryByRole('button', { name: 'Draft again' })).toBeNull();
@@ -344,7 +360,7 @@ describe('PanelCards: questions', () => {
 });
 
 describe('PanelCards: your turn', () => {
-  it("sign in: the label, the company's site, the note; Take control, and Stop, I'll apply myself stops", async () => {
+  it("sign in: the label, the company's site, the note; Take control", async () => {
     const hits = serve();
     mount(<PanelCards run={run({ turn: 'sign-in' })} {...cbs()} />);
     expect(screen.getByText('Your turn · sign in')).toBeTruthy();
@@ -352,8 +368,6 @@ describe('PanelCards: your turn', () => {
     expect(screen.getByText('The agent never types passwords. Take control, sign in or create the account, then hand back; it carries on from there.')).toBeTruthy();
     fireEvent.click(btn('Take control'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: { take: true } }]));
-    fireEvent.click(btn("Stop, I'll apply myself"));
-    await waitFor(() => expect(hits[1]).toEqual({ method: 'DELETE', path: '/api/apply/runs/1?action=stop', body: null }));
   });
 
   it.each([['captcha', "The site wants you to prove you're human."], ['code', 'The site sent you a code.'], ['not-ready', "The form isn't ready."], ['no-move', "The form didn't move on."], ['stuck', "The agent can't go on from here."]] as const)(
@@ -398,25 +412,20 @@ describe('PanelCards: review', () => {
     expect(screen.getByText(`Check this page before it goes to ${CO}`)).toBeTruthy();
     expect(screen.getByText('Check the 3 marked fields, then press Submit application.')).toBeTruthy();
     expect(screen.getByText(`It stopped because you answered 2 questions and it guessed 1 field. Sending it to ${CO} cannot be undone.`, { exact: false })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Send this page' })).toBeNull();
-    fireEvent.click(btn('Submit application'));
+    expect(screen.queryByRole('button', { name: 'Send this page…' })).toBeNull();
+    await send('Submit application');
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/submit', body: null }]));
     // One write at a time: each next click once the last has settled.
     await waitFor(() => expect((btn('Take control to change something') as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(btn('Take control to change something'));
     await waitFor(() => expect(hits).toHaveLength(2));
-    await waitFor(() => expect((btn("Stop, don't send") as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull());
-    fireEvent.click(btn("Stop, don't send"));
-    await waitFor(() => expect(hits.slice(1)).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: { take: true } }, { method: 'DELETE', path: '/api/apply/runs/1?action=stop', body: null }]));
-    fireEvent.click(btn('Change when it stops'));
-    expect(c.onSettings).toHaveBeenCalledOnce();
   });
 
   it('not final: Send this page; nothing marked reads Check what this page sends', () => {
     serve();
     mount(<PanelCards run={at({ final: false, answered: 0, guessed: 0, reason: 'always', fields: [field('Email', 'a@b.test', 'profile')] })} {...cbs()} />);
-    expect(btn('Send this page')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Submit application' })).toBeNull();
+    expect(btn('Send this page…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Submit application…' })).toBeNull();
     expect(screen.getByText('Check what this page sends, then press Send this page.')).toBeTruthy();
   });
 
@@ -772,6 +781,7 @@ describe('PanelCards: confirm', () => {
     mount(<PanelCards run={run({ state: 'confirm', turn: null })} {...cbs()} />);
     expect(screen.getByText('Did it go through?')).toBeTruthy();
     expect(screen.getByText('The agent pressed a button that may have sent your application, but it saw no confirmation page.')).toBeTruthy();
+    await armed(btn('Yes, it was sent'));
     fireEvent.click(btn('Yes, it was sent'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/confirm', body: { sent: true } }]));
     fireEvent.click(btn('No'));
@@ -922,30 +932,6 @@ describe('MissingBasics', () => {
 });
 
 describe('one write per click', () => {
-  it.each([
-    ['Submit application', "Stop, don't send", run({ state: 'review', turn: null, review: review() })],
-    ['Take control to change something', "Stop, don't send", run({ state: 'review', turn: null, review: review() })],
-    ['Take control', "Stop, I'll apply myself", run({ turn: 'sign-in' })],
-  ] as const)('%s held pending: %s still sends, exactly once', async (held, out, r) => {
-    const hits = serve();
-    let release = () => undefined as void;
-    server.use(http.post('*/api/apply/runs/:id/*', async ({ request }) => {
-      hits.push({ method: 'POST', path: new URL(request.url).pathname, body: null });
-      await new Promise<void>((res) => { release = res; });
-      return new HttpResponse(null, { status: 204 });
-    }));
-    mount(<PanelCards run={r} {...cbs()} />);
-    fireEvent.click(btn(held));
-    await waitFor(() => expect(hits).toHaveLength(1));
-    expect((btn(out) as HTMLButtonElement).getAttribute('aria-disabled')).toBeNull();
-    fireEvent.click(btn(out));
-    fireEvent.click(btn(out));
-    await waitFor(() => expect(hits.filter((h) => h.method === 'DELETE')).toHaveLength(1));
-    await wait(150);
-    expect(hits.filter((h) => h.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/api/apply/runs/1?action=stop', body: null }]);
-    release();
-  });
-
   const rev = (o: Partial<ReviewInfo> = {}) => run({ state: 'review', turn: null, review: review(o) });
   const done = run({ state: 'submitted', undoableForMs: 60_000, turn: null, endedAt: AT, record: null });
   it.each([
@@ -954,11 +940,7 @@ describe('one write per click', () => {
     ['take control and type it yourself', run({ questions: [q()] }), 'POST /api/apply/runs/1/control'],
     ['leave it blank and stop before Submit', run({ questions: [q()] }), 'POST /api/apply/runs/1/answer'],
     ['Take control', run({ turn: 'sign-in' }), 'POST /api/apply/runs/1/control'],
-    ["Stop, I'll apply myself", run({ turn: 'sign-in' }), 'DELETE /api/apply/runs/1?action=stop'],
-    ['Submit application', rev(), 'POST /api/apply/runs/1/submit'],
-    ['Send this page', rev({ final: false }), 'POST /api/apply/runs/1/submit'],
     ['Take control to change something', rev(), 'POST /api/apply/runs/1/control'],
-    ["Stop, don't send", rev(), 'DELETE /api/apply/runs/1?action=stop'],
     ['Yes, it was sent', run({ state: 'confirm', turn: null }), 'POST /api/apply/runs/1/confirm'],
     ['No', run({ state: 'confirm', turn: null }), 'POST /api/apply/runs/1/confirm'],
     ['Undo the move to Applied', done, 'PATCH /api/jobs/101/status'],
@@ -966,6 +948,7 @@ describe('one write per click', () => {
     const hits = serve({ once: true });
     mount(<><PanelCards run={r} {...cbs()} /><MessageBar /></>);
     const b = await screen.findByRole('button', { name });
+    await armed(b);
     fireEvent.click(b);
     fireEvent.click(b);
     await waitFor(() => expect(hits).toHaveLength(1));
@@ -976,6 +959,73 @@ describe('one write per click', () => {
     expect(screen.queryByText('Refused-409')).toBeNull();
     fireEvent.click(btn(name));
     await waitFor(() => expect(hits).toHaveLength(2));
+  });
+
+  it.each([['Submit application', true], ['Send this page', false]] as const)('%s: the card asks first; two clicks on either button send one request and no refusal', async (name, final) => {
+    const hits = serve({ once: true });
+    mount(<><PanelCards run={rev({ final })} {...cbs()} /><MessageBar /></>);
+    const open = btn(`${name}…`);
+    // Off when it appears: a press meant for what stood there before does nothing.
+    fireEvent.click(open);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await armed(open);
+    fireEvent.click(open);
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('dialog');
+    // Focus is on the question, never on a button.
+    expect(document.activeElement).toBe(within(dialog).getByRole('heading', { name: `Send ${final ? 'this application' : 'this page'} to ${CO}?` }));
+    const yes = within(dialog).getByRole('button', { name });
+    fireEvent.click(yes);
+    await wait(100);
+    expect(hits).toEqual([]); // nor does the dialog's own button, as it opens
+    await armed(yes);
+    fireEvent.click(yes);
+    fireEvent.click(yes);
+    await waitFor(() => expect(hits).toHaveLength(1));
+    await wait(150);
+    expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/submit', body: null }]);
+    expect(screen.queryByText('Refused-409')).toBeNull();
+  });
+
+  it('Keep checking sends nothing and gives focus back to the button', async () => {
+    const hits = serve();
+    mount(<PanelCards run={rev()} {...cbs()} />);
+    const open = btn('Submit application…');
+    await armed(open);
+    open.focus();
+    fireEvent.click(open);
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep checking' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(open));
+    expect(hits).toEqual([]);
+  });
+
+  it('a page that changes under the question cannot be sent from it', async () => {
+    const hits = serve();
+    const { rerender } = mount(<PanelCards run={rev()} {...cbs()} />);
+    await armed(btn('Submit application…'));
+    fireEvent.click(btn('Submit application…'));
+    const dialog = await screen.findByRole('dialog');
+    await armed(within(dialog).getByRole('button', { name: 'Submit application' }));
+    rerender(<PanelCards run={rev({ page: 4 })} {...cbs()} />);
+    expect(within(dialog).getByText('The page changed while this was open. Close this and check it again.')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Submit application' })).toBeNull();
+    expect(hits).toEqual([]);
+  });
+
+  it.each([
+    ['Use this answer', run({ questions: [essay] })],
+    ['Yes, it was sent', run({ state: 'confirm', turn: null })],
+    ['No', run({ state: 'confirm', turn: null })],
+  ] as const)('%s takes no press as it appears, where another button may have just stood', async (name, r) => {
+    const hits = serve();
+    mount(<PanelCards run={r} {...cbs()} />);
+    fireEvent.click(btn(name));
+    await wait(100);
+    expect(hits).toEqual([]);
+    await armed(btn(name));
+    fireEvent.click(btn(name));
+    await waitFor(() => expect(hits).toHaveLength(1));
   });
 
   it.each([['Save and start', ['PATCH']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {

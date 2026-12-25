@@ -48,6 +48,8 @@ const panel = () => screen.findByRole('complementary', { name: 'Apply for me' })
 const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 
+/** A button that lets the agent go on is off for a moment after it appears. */
+const armed = async (name: string | RegExp) => { const b = () => screen.getAllByRole('button', { name }).at(-1)!; await waitFor(() => expect(b().getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 }); return b(); };
 describe('ApplyPanel', () => {
   afterEach(() => vi.useRealTimers());
 
@@ -179,7 +181,7 @@ describe('ApplyPanel', () => {
     serve(() => detail({ state: 'starting', steps: [{ at: AT, kind: 'now', text: 'Opening the job post', sub: 'job-boards.greenhouse.io' }] }));
     renderWithClient(<ApplyPanel {...props()} />);
     const p = await panel();
-    expect(await within(p).findByText('Applying: Northwind Robotics')).toBeTruthy();
+    expect(await within(p).findByText('Northwind Robotics', { selector: '[data-run-company]' })).toBeTruthy();
     expect(within(p).getByText('Senior Backend Engineer')).toBeTruthy();
     expect(within(p).getByText('Starting')).toBeTruthy();
     for (const n of ['Take control', 'Stop', '⤢ Expand', 'Close']) expect(within(p).getByRole('button', { name: n })).toBeTruthy();
@@ -209,12 +211,28 @@ describe('ApplyPanel', () => {
     fireEvent.click(btn('Take control'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":true}' }]));
     expect(await screen.findByText('You have control', { selector: '[data-pill]' })).toBeTruthy();
-    expect(screen.getByText(/Click and type in the page above\. The agent is paused and watches/)).toBeTruthy();
+    expect(screen.getByText(/Click and type in the form below\. The agent is paused and watches/)).toBeTruthy();
     expect(screen.getByAltText('Live view of the application page').closest('.ring-2')).toBeTruthy();
-    fireEvent.click(btn('Hand back'));
+    // One way to hand back: the card's.
+    expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull();
+    fireEvent.click(await armed('Hand back to the agent'));
     await waitFor(() => expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":false}' }));
-    fireEvent.click(btn('Hand back to the agent'));
-    await waitFor(() => expect(hits).toHaveLength(3));
+  });
+
+  it.each([
+    ['Hand back to the agent', { control: 'user' }, 'side'],
+    ['Hand back', { control: 'user' }, 'expanded'],
+    ['Try again', { state: 'stopped', reason: 'no-apply' }, 'side'],
+  ] as const)('%s takes no press as it appears, where the button just pressed stood', async (name, o, mode) => {
+    const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
+    renderWithClient(<ApplyPanel {...props()} mode={mode} />);
+    const b = (await screen.findAllByRole('button', { name }))[0];
+    fireEvent.click(b);
+    await wait(100);
+    expect(hits).toEqual([]);
+    await waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
+    fireEvent.click(b);
+    await waitFor(() => expect(hits).toHaveLength(1));
   });
 
   it('input reaches the run only while you have control', async () => {
@@ -260,11 +278,10 @@ describe('ApplyPanel', () => {
 
   it.each([
     ['Take control', 'Stop', {}],
-    ['Hand back', 'Stop', { control: 'user' }],
     ['Hand back to the agent', 'Stop', { control: 'user' }],
     ['Try again', 'Stop', { state: 'stopped', reason: 'no-apply' }],
     ['Keep it open and finish myself', 'Close now', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 50_000).toISOString() }],
-    ['Open it and finish myself', 'Close', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }],
+    ['Open it and finish myself', 'Close the form', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }],
   ] as const)('%s held pending: %s still sends, exactly once', async (held, out, o) => {
     const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
     let release = () => undefined as void;
@@ -274,7 +291,8 @@ describe('ApplyPanel', () => {
       return new HttpResponse(null, { status: 204 });
     }));
     renderWithClient(<ApplyPanel {...props()} />);
-    fireEvent.click(await screen.findByRole('button', { name: held }));
+    await screen.findByRole('button', { name: held });
+    fireEvent.click(await armed(held));
     await waitFor(() => expect(hits).toHaveLength(1));
     // The way out is never blocked by another button's pending write: enabled, and it sends; a second click of it does not.
     const exit = screen.getAllByRole('button', { name: out }).at(-1) as HTMLButtonElement;
@@ -290,6 +308,8 @@ describe('ApplyPanel', () => {
   it.each([
     ['Take control', {}, 'POST /api/apply/runs/1/control'],
     ['Stop', {}, 'DELETE /api/apply/runs/1?action=stop'],
+    ['Stop', { state: 'waiting', turn: 'sign-in' }, 'DELETE /api/apply/runs/1?action=stop'],
+    ['Stop', { state: 'review', turn: null, review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }, 'DELETE /api/apply/runs/1?action=stop'],
     ['Hand back to the agent', { control: 'user' }, 'POST /api/apply/runs/1/control'],
     ['Open it and finish myself', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/control'],
     ['Start over', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/start-over'],
@@ -300,6 +320,7 @@ describe('ApplyPanel', () => {
     const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
     renderWithClient(<ApplyPanel {...props()} />);
     const b = await screen.findByRole('button', { name });
+    await waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
     fireEvent.click(b);
     fireEvent.click(b);
     await waitFor(() => expect(hits.length).toBeGreaterThan(0));
@@ -319,7 +340,7 @@ describe('ApplyPanel', () => {
     expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
     fireEvent.click(btn('Open it and finish myself'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":true}' }]));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!); // the card's; the head's closes the panel
+    fireEvent.click(btn('Close the form'));
     await waitFor(() => expect(hits.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/apply/runs/1?action=close' }));
     await waitFor(() => expect(btn('Start over').getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(btn('Start over'));
@@ -415,7 +436,7 @@ describe('ApplyPanel', () => {
     expect(screen.queryByText(/^Stopped\./)).toBeNull();
     fireEvent.click(btn('Take control and click Apply'));
     await waitFor(() => expect(hits).toHaveLength(1));
-    fireEvent.click(btn('Try again'));
+    fireEvent.click(await armed('Try again'));
     await waitFor(() => expect(hits).toHaveLength(2));
     fireEvent.click(screen.getAllByRole('button', { name: 'Stop' }).at(-1)!);
     await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path} ${h.body}`)).toEqual([
@@ -473,7 +494,8 @@ describe('ApplyPanel', () => {
       server.use(http.post('*/api/apply/runs/:id/file', async () => { await gate; return HttpResponse.json({ result: 'taken' }); }));
       renderWithClient(<ApplyPanel {...props()} />);
       expect(await screen.findByText('The page asked for a file for Resume/CV.')).toBeTruthy();
-      expect(screen.getAllByRole('button', { name: /Hand back/ }).every((b) => !off(b))).toBe(true);
+      await armed(/Hand back/);
+    expect(screen.getAllByRole('button', { name: /Hand back/ }).every((b) => !off(b))).toBe(true);
       fireEvent.click(btn('Use my saved resume (Alex.pdf)'));
       await screen.findByText(/Uploading…/);
       expect(screen.getAllByRole('button', { name: /Hand back/ }).every(off)).toBe(true);
@@ -521,7 +543,8 @@ describe('ApplyPanel', () => {
       serve(() => detail({ state: 'stopped', reason: 'no-apply', ask: null }));
       renderWithClient(<ApplyPanel {...props()} />);
       expect(await screen.findByText("Couldn't find an Apply button on this page.")).toBeTruthy();
-      expect(off(tryAgain())).toBe(false);
+      await armed('Try again');
+    expect(off(tryAgain())).toBe(false);
       expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
     });
   });
@@ -550,7 +573,7 @@ describe('ApplyPanel', () => {
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText("Couldn't open the job post.")).toBeTruthy();
     expect(screen.getByText(/^Not submitted\. If you apply/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Take control and click Apply' })).toBeTruthy();
   });
 
   it('the queue line names the others and links to the list', async () => {

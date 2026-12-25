@@ -10,7 +10,9 @@ import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
 import { useDrafts } from '@/lib/drafts';
-import { Callout, Note, Row } from './ApplyPanel';
+import { Actions, Callout, Note, Row, TOUCH, useArmed } from './ApplyPanel';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { useCompact } from '@/lib/use-compact';
 import { Spin } from './StepList';
 
 interface PanelCardsProps {
@@ -25,9 +27,9 @@ interface PanelCardsProps {
 }
 
 const ASK = 'grid grid-cols-[minmax(0,1fr)] gap-2 rounded-[9px] border border-mid bg-[color-mix(in_srgb,var(--mid-soft)_60%,var(--card))] p-3 text-sm';
-const LABEL = 'text-[11px] font-bold tracking-[.05em] uppercase';
+const LABEL = 'text-xs font-bold tracking-[.05em] uppercase';
 const LINK = 'h-auto p-0 text-xs underline';
-const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-[13.5px] md:text-[13.5px]';
+const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-sm md:text-sm';
 
 /** Where a sent value came from, as v3's table says it under the value. */
 const SOURCE: Record<FieldSource, string> = {
@@ -44,7 +46,7 @@ const Lookups = ({ lookups, folders }: { lookups: number; folders: string[] }) =
   <Note>Draft · used {plural(lookups, 'report lookup')}{folders.length > 0 && ` (${folders.join(', ')})`}. Check it before you use it.</Note>
 );
 
-function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: boolean }) {
+function QuestionCard({ r, q, first, only }: { r: ApplyRunDetail; q: Question; first: boolean; only: boolean }) {
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
   const again = useDraftAgain(r.id);
@@ -58,6 +60,8 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const setV = (text: string) => { drafts.set(key, text); setOwn(text); };
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
+  // Where the answer is the last thing the form needs, it goes on to be sent: a press meant for the button that stood here does nothing.
+  const armed = useArmed(`${q.fieldId}:${q.label}:${q.draft}`);
   const essay = q.kind === 'essay';
   // Essays, secret fields, voluntary questions and another person's section (rememberable false) are never remembered: no box, and the answer carries no remember.
   const keep = !essay && q.rememberable;
@@ -68,7 +72,8 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
   const sent = () => drafts.delete(key);
   const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }).then(sent));
   const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }).then(sent));
-  const useBtn = <Button size="sm" disabled={busy || blank} onClick={use}>Use this answer</Button>;
+  // One question: its button is the card's main action, in the bar. More: each keeps its own beside its box, the first one filled.
+  const useBtn = <Button key="use" data-typed-past="" variant={first ? 'default' : 'outline'} disabled={busy || blank || !armed} onClick={use}>Use this answer</Button>;
   if (essay) return (
     <div className={ASK}>
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
@@ -77,7 +82,8 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
       <Textarea aria-label="Draft answer" aria-describedby={again.data?.drafted === false ? keptId : undefined} className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} readOnly={again.isPending} onChange={(e) => setV(e.target.value)} />
       {q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
       <Note>{!q.draft ? 'The agent could not draft this one. Write your answer, or Draft again.' : q.lookups > 0 ? 'Drafted from your resume, the job post and your reports. Edit it or write your own.' : 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.'} Essays are not remembered; each job gets its own.</Note>
-      <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
+      {only && <Actions>{useBtn}</Actions>}
+      <Row>{!only && useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
       {again.data?.drafted === false && <p id={keptId} role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
@@ -96,10 +102,10 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
             </select>
           )
           : <Input aria-label="Your answer" className={cn('min-w-0 flex-[1_1_160px]', FIELD)} value={v} onChange={(e) => setV(e.target.value)} />}
-        {useBtn}
+        {only ? <Actions>{useBtn}</Actions> : useBtn}
       </Row>
       {keep && (
-        <label className="flex items-start gap-[7px] text-[12.5px]">
+        <label className="flex items-start gap-[7px] text-xs">
           <input type="checkbox" className="mt-0.5" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for next time (Profile, Saved answers)
         </label>
       )}
@@ -113,20 +119,15 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
 
 function TurnCard({ r }: { r: ApplyRunDetail }) {
   const ctl = useControl(r.id);
-  const act = useApplyAction();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   const t = r.turn;
   // A turn this build does not know (or none) reads as stuck: Take control is always the way on.
   const c = (t && t !== 'question' && applyCopy.turn[t]) || applyCopy.turn.stuck;
-  const busy = ctl.isPending || act.isPending;
   return (
     <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
       <div className={cn(LABEL, 'text-blue-700 dark:text-blue-300')}>{t ? applyCopy.turn.label(t) : 'Your turn'}</div>
       <div><b>{typeof c.title === 'function' ? c.title(r.company ?? '') : c.title}</b><Note>{c.note}</Note></div>
-      <Row>
-        <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>
-        {t === 'sign-in' && <Button variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop, I&apos;ll apply myself</Button>}
-      </Row>
+      <Actions><Button key="turn" disabled={ctl.isPending} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button></Actions>
     </div>
   );
 }
@@ -135,7 +136,7 @@ function TurnCard({ r }: { r: ApplyRunDetail }) {
 /** `plain`: on the job's record, rows are not tinted; only the word is marked. */
 export function Fields({ fields, plain }: { fields: SentField[]; plain?: boolean }) {
   return (
-    <table className="w-full border-collapse text-[12.5px]">
+    <table className="w-full border-collapse text-xs">
       <tbody>
         {fields.map((f, i) => {
           // A source this build does not know is marked check (the safe side).
@@ -143,10 +144,10 @@ export function Fields({ fields, plain }: { fields: SentField[]; plain?: boolean
           return (
             <tr key={i} data-marked={m ?? undefined} className={cn(m && !plain && 'bg-[color-mix(in_srgb,var(--mid-soft)_60%,transparent)]')}>
               <td className="w-[38%] border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere] text-muted-foreground">
-                {f.label}{m && <> <span className="rounded-full bg-mid-soft px-[7px] py-px text-[10.5px] font-semibold whitespace-nowrap text-mid">{m}</span></>}
+                {f.label}{m && <> <span className="rounded-full bg-mid-soft px-[7px] py-px text-xs font-semibold whitespace-nowrap text-mid">{m}</span></>}
               </td>
               <td className={cn('border-t px-1.5 py-[5px] align-top whitespace-pre-wrap [overflow-wrap:anywhere]', m === 'you answered' && 'font-semibold')}>
-                {f.value}<span className="block text-[11px] font-normal text-muted-foreground">{SOURCE[f.source] ?? f.source}</span>
+                {f.value}<span className="block text-xs font-normal text-muted-foreground">{SOURCE[f.source] ?? f.source}</span>
               </td>
             </tr>
           );
@@ -155,16 +156,44 @@ export function Fields({ fields, plain }: { fields: SentField[]; plain?: boolean
     </table>
   );
 }
-const Summary = ({ children }: { children: React.ReactNode }) => <summary className="cursor-pointer text-[13px] font-semibold">{children}</summary>;
+const Summary = ({ children }: { children: React.ReactNode }) => <summary className="cursor-pointer text-sm font-semibold">{children}</summary>;
+
+/** Sending asks first. The dialog's own button waits a moment too, and goes if the page under it changes: the send names no page. */
+function Send({ label, company, page, busy, onSend }: { label: string; company: string; page: string; busy: boolean; onSend: () => void }) {
+  const compact = useCompact();
+  const [asked, setAsked] = useState<string | null>(null);
+  const armed = useArmed(page);
+  const sure = useArmed(asked);
+  const title = useRef<HTMLHeadingElement>(null);
+  const sent = useRef(false);
+  const changed = asked !== null && asked !== page;
+  return (
+    <>
+      <Button key="send" data-typed-past="" disabled={busy || !armed} onClick={() => setAsked(page)}>{label}…</Button>
+      <Dialog open={asked !== null} onOpenChange={(o) => { if (!o) setAsked(null); }}>
+        <DialogContent showCloseButton={false} className={cn(compact && TOUCH)}
+          // Never a button: a second Enter must not answer the question.
+          onOpenAutoFocus={(e) => { e.preventDefault(); title.current?.focus(); }}
+          onCloseAutoFocus={(e) => { if (!sent.current) return; sent.current = false; e.preventDefault(); document.querySelector<HTMLElement>('[data-run-title]')?.focus(); }}>
+          <DialogTitle ref={title} tabIndex={-1} className="leading-6 [overflow-wrap:anywhere] outline-none">{label === applyCopy.review.submit ? 'Send this application to' : 'Send this page to'} {company}?</DialogTitle>
+          <DialogDescription>{changed ? 'The page changed while this was open. Close this and check it again.' : 'It goes to the employer right away and cannot be taken back.'}</DialogDescription>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" data-typed-past="" onClick={() => setAsked(null)}>Keep checking</Button>
+            {!changed && <Button data-typed-past="" disabled={busy || !sure} onClick={() => { sent.current = true; setAsked(null); onSend(); }}>{label}</Button>}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
 
 function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: ReviewInfo; onSettings: () => void }) {
   const approve = useApprove(r.id);
   const ctl = useControl(r.id);
-  const act = useApplyAction();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   const c = applyCopy.review;
   const co = r.company ?? '';
-  const busy = approve.isPending || ctl.isPending || act.isPending;
+  const busy = approve.isPending || ctl.isPending;
   const button = review.final ? c.submit : c.send;
   const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? ''), unread: c.reasons.unread }[review.reason];
   const pages = [...new Set(review.sentBefore.map((f) => f.page))];
@@ -177,11 +206,8 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
           <Note>{reason && `${reason} `}{c.tail(co)} <Button variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></Note>
           {review.unread.length > 0 && <Note>{c.unread(review.unread)}</Note>}
         </div>
-        <Row>
-          <Button disabled={busy} onClick={() => once('send', () => approve.mutateAsync())}>{button}</Button>
-          <Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button>
-          <Button variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>{c.stop}</Button>
-        </Row>
+        <Row><Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button></Row>
+        <Actions><Send label={button} company={co} page={`${r.id}:${JSON.stringify(review)}`} busy={busy} onSend={() => once('send', () => approve.mutateAsync())} /></Actions>
       </div>
       {/* Review at the end: what earlier pages already sent, read-only, by page (none under per-page review). */}
       {pages.length > 0 && (
@@ -237,8 +263,8 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   return (
     <>
       <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
+      <Actions><Button key="sent" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button></Actions>
       <Row>
-        <Button variant="outline" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button>
         <Button variant="outline" onClick={onClose}>Close</Button>
         {canUndo && <Button variant="ghost" disabled={undo.isPending} onClick={() => once('undo', async () => { await undo.mutateAsync({ id: r.jobId, status: 'ingested', from: 'applied' }); })}>Undo the move to Applied</Button>}
       </Row>
@@ -252,13 +278,14 @@ function ConfirmCard({ r }: { r: ApplyRunDetail }) {
   const confirm = useConfirmSent(r.id);
   const { once } = useOnce();
   const c = applyCopy.confirm;
+  const armed = useArmed(`confirm:${r.id}`);
   return (
     <div className={ASK}>
       <div><b>{c.title}</b><Note>{c.note}</Note></div>
-      <Row>
-        <Button disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>{c.yes}</Button>
-        <Button variant="outline" disabled={confirm.isPending} onClick={() => once('no', () => confirm.mutateAsync(false))}>{c.no}</Button>
-      </Row>
+      <Actions>
+        <Button key="no" variant="outline" data-typed-past="" disabled={confirm.isPending || !armed} onClick={() => once('no', () => confirm.mutateAsync(false))}>{c.no}</Button>
+        <Button key="yes" data-typed-past="" disabled={confirm.isPending || !armed} onClick={() => once('yes', () => confirm.mutateAsync(true))}>{c.yes}</Button>
+      </Actions>
     </div>
   );
 }
@@ -333,7 +360,7 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   }
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
-  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} />)}</>;
+  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} only={r.questions.length === 1} />)}</>;
   // A question turn whose questions are all answered is about to go on: nothing to show.
   return r.turn === 'question' ? null : <TurnCard r={r} />;
 }
@@ -378,7 +405,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
       <div><b>Your application details are not set up yet.</b> Forms ask for these on almost every application. Read from your resume; check them once.</div>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-2">
         {BASICS.map(([k, name]) => (
-          <label key={k} className="grid gap-1 text-[13px] font-medium">
+          <label key={k} className="grid gap-1 text-sm font-medium">
             {name}
             <Input className={cn(FIELD, !v[k].trim() && 'border-mid')} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
           </label>
