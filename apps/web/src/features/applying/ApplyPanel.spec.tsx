@@ -254,13 +254,13 @@ describe('ApplyPanel', () => {
     expect(screen.getByText('job-boards.greenhouse.io/apply')).toBeTruthy();
   });
 
-  it('submitting: Agent has control, the Submit callout, nothing to take or stop', async () => {
+  it('submitting: Agent has control, words true for a Next and for the send, Stop but nothing to take', async () => {
     serve(() => detail({ state: 'submitting' }));
     renderWithClient(<ApplyPanel {...props()} />);
-    expect(await screen.findByText("Pressing Submit and waiting for the confirmation page. Don't close the app.", { exact: false })).toBeTruthy();
+    expect(await screen.findByText("Sending this page and waiting for the site to answer. Don't close the app.", { exact: false })).toBeTruthy();
     expect(screen.getByText('Agent has control')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   });
 
   it.each([

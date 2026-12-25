@@ -6,7 +6,8 @@ import { useEffect } from 'react';
  * (b) the press before this one on the page, wherever it landed, was more than `quiet` ms ago or was on this button as it is now.
  * Meaning: its own `data-sig`, else its words; plus the `data-sig` around it. Place: a keyboard press has no finger, so it is not asked.
  * Stop (`data-stop`, the run's id) is the safe side: the same button in every state, no (b), and `stop` ms is enough.
- * A card that came where an answered one stood (`data-late`) takes a finger's press after `late` ms, or once the person has been in it (`data-card`).
+ * What came where the person just acted (`data-late`: a later question card, a list row that changed place, Pause turned Resume) takes a finger's
+ * press after `late` ms, or once the person has been in it (`data-card`), or has moved the mouse off it (`data-away`).
  * A refused press shows on the button for a moment, so the person presses again.
  */
 export const TIMES = { stood: 800, quiet: 500, scrolled: 300, stop: 300, late: 2000 };
@@ -74,8 +75,19 @@ function press(e: Event) {
 /** A press on the button that waits is not being in its card: it may be the second press meant for the card before. */
 function visit(e: Event) {
   const t = e.target as Element;
-  const card = !t.closest?.('button[data-late]') && t.closest?.('[data-card]')?.getAttribute('data-card');
+  const card = !t.closest?.('button[data-late], span[data-late] button') && t.closest?.('[data-card]')?.getAttribute('data-card');
   if (card) been.add(card);
+}
+/** A mouse that moved outside what waits has to come back to press it: that is the person looking again. */
+let mouse = '';
+function away(e: MouseEvent) {
+  const at = `${e.clientX},${e.clientY}`;
+  if (at === mouse) return; // the page moved under a still mouse
+  mouse = at;
+  for (const el of document.querySelectorAll('[data-away]')) {
+    const card = el.closest('[data-card]');
+    if (card && !card.contains(e.target as Node)) been.add(card.getAttribute('data-card') as string);
+  }
 }
 const SCROLLS = /^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/;
 if (typeof document !== 'undefined') {
@@ -87,6 +99,7 @@ if (typeof document !== 'undefined') {
   document.addEventListener('pointermove', () => { if (bar) by(); }, true);
   document.addEventListener('scroll', () => { const now = performance.now(); if (now - hand < 200 || now - scrolled < 150) scrolled = now; }, true);
   for (const t of ['pointerdown', 'focusin', 'input']) document.addEventListener(t, visit, true);
+  document.addEventListener('mousemove', away, true);
   document.addEventListener('pointerdown', press, true);
   document.addEventListener('keydown', (e) => {
     if (SCROLLS.test(e.key)) by();
@@ -106,7 +119,7 @@ if (typeof document !== 'undefined') {
     const prior = last?.el === b ? before : last;
     const stood = now >= (finger ? s.ready : s.meant + (stop ? TIMES.stop : TIMES.stood));
     const quiet = stop || !prior || now - prior.t >= TIMES.quiet || (prior.el === b && prior.key === s.key);
-    if (stood && quiet && !(finger && early(s, now))) return;
+    if (stood && quiet && !(finger && !stop && early(s, now))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     // Seen, not read: an outline moves nothing, says nothing to a screen reader and is no motion.
@@ -122,7 +135,7 @@ function tick() {
   const now = performance.now();
   for (const b of document.querySelectorAll(GUARDED)) {
     const s = look(b, now);
-    b.toggleAttribute('data-armed', now >= s.ready && !early(s, now));
+    b.toggleAttribute('data-armed', now >= s.ready && (b.hasAttribute('data-stop') || !early(s, now)));
   }
 }
 export function useGuard() {

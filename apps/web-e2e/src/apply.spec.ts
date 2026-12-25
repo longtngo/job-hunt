@@ -56,6 +56,14 @@ Object.assign(ROUTES, {
   '/h/done': OK_PAGE,
 });
 
+// And one more for the run that is stopped and then finished by hand.
+Object.assign(ROUTES, {
+  '/i/post': '<h1>Engineer</h1><a href=/i/form>Apply for this job</a>',
+  '/i/form': `<form method=post action=/i/step2>${NAME_EMAIL}<button type=submit>Next</button></form>`,
+  '/i/step2': page2('i'),
+  '/i/done': OK_PAGE,
+});
+
 // Page 2's essay box takes 5 characters, so the agent's draft does not fit and the run asks for a "Draft answer".
 Object.assign(ROUTES, {
   '/e/post': '<h1>Engineer</h1><a href=/e/form>Apply for this job</a>',
@@ -644,6 +652,47 @@ test('Hand back is never where control was taken, and on a phone Expand puts "Sh
       await page.getByRole('region', { name: 'Run screen' }).waitFor();
       expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent, [at.x + at.width / 2, at.y + at.height / 2]), `${width}x${height}`).toBe('⤡ Show the list');
     }
+  }
+  await free();
+});
+
+test('"Open it and finish myself" pressed again 1.5 s later gives nothing back: Hand back has its own place', async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const now = async () => ((await (await request.get('/api/apply')).json()) as { now: { id: number; state: string; control: string } | null }).now;
+  const free = async () => {
+    for (let i = 0; i < 4; i++) {
+      const n = await now();
+      if (!n) return;
+      await request.delete(`/api/apply/runs/${n.id}?action=${n.state === 'stopped' ? 'close' : 'stop'}`, { headers: H });
+      await page.waitForTimeout(1000);
+    }
+  };
+  await free();
+  await page.goto('/');
+  await startFromInbox(page, await addJob(request, '/i/post'));
+  await expect.poll(async () => (await now())?.state, WAIT).toBe('review');
+  const url = page.url();
+  const id = (await now())!.id;
+  expect((await request.delete(`/api/apply/runs/${id}?action=stop`, { headers: H })).ok()).toBe(true);
+  const gives: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith(`/runs/${id}/control`)) gives.push(r.postData() ?? ''); });
+  for (const [width, height] of [[1440, 900], [390, 844], [320, 640]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(url);
+    const finish = panelOf(page).getByRole('button', { name: 'Open it and finish myself' });
+    await ready(finish);
+    const at = (await finish.boundingBox())!;
+    gives.length = 0;
+    await finish.click();
+    await page.waitForTimeout(1500);
+    await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    await page.waitForTimeout(500);
+    expect(gives, `${width}x${height}`).toEqual(['{"take":true}']);
+    // Back to stopped, as before the press.
+    expect((await request.post(`/api/apply/runs/${id}/control`, { headers: H, data: { take: false } })).ok()).toBe(true);
+    await expect.poll(async () => (await now())?.control).toBe('agent');
+    if ((await now())?.state !== 'stopped') await request.delete(`/api/apply/runs/${id}?action=stop`, { headers: H });
+    await expect.poll(async () => (await now())?.state).toBe('stopped');
   }
   await free();
 });

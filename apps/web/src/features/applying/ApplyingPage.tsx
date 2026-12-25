@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { APPLY_SLOT_STATES, applyCopy, needsYouOf, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
-import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext } from '@/api/hooks';
+import { toast } from '@/lib/messages';
+import { useApply, useApplyAction, useApplyEnabled, useEnqueue, useOnce, usePauseQueue, useRunNext } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { TOUCH } from './ApplyPanel';
 import { useGuard } from './press';
@@ -41,10 +42,10 @@ export const RunStatePill = ({ r }: { r: Pick<ApplyRunView, 'state' | 'reason' |
 const Badge = ({ children }: { children: React.ReactNode }) => <span className="inline-block rounded-full bg-muted px-[7px] py-px text-xs text-muted-foreground">{children}</span>;
 
 /** One run: its press opens it on the right (a waiting one opens its job); `children` are the row's own buttons. */
-function Row({ r, n, line, current, onOpen, title, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; current?: boolean; onOpen: () => void; title?: string; children?: React.ReactNode }) {
+function Row({ r, n, line, current, onOpen, title, children, late }: { r: ApplyRunView; n?: number; line?: React.ReactNode; current?: boolean; onOpen: () => void; title?: string; children?: React.ReactNode; late?: string }) {
   const name = `apply-run-${r.id}`;
   return (
-    <article aria-labelledby={name} data-sig={`${r.id}|${r.state}`} className={cn('flex flex-wrap items-center gap-x-2 border-b px-4', current && 'bg-accent')}>
+    <article aria-labelledby={name} data-sig={`${r.id}|${r.state}`} data-card={late} className={cn('flex flex-wrap items-center gap-x-2 border-b px-4', current && 'bg-accent')}>
       <button type="button" title={title} aria-current={current || undefined} className="flex min-h-11 min-w-0 flex-[1_1_14rem] cursor-pointer items-start gap-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset" onClick={onOpen}>
         <ScoreTile score={r.score} className="h-7 w-10 shrink-0 rounded-md text-sm" />
         <span className="grid min-w-0 flex-1 gap-0.5">
@@ -53,7 +54,7 @@ function Row({ r, n, line, current, onOpen, title, children }: { r: ApplyRunView
           {line && <span className="flex flex-wrap items-center gap-1.5 text-xs [overflow-wrap:anywhere] text-muted-foreground">{line}</span>}
         </span>
       </button>
-      <span data-guard className="ml-auto flex flex-wrap gap-1.5 py-1.5 empty:hidden">{children}</span>
+      <span data-guard data-late={late} data-away="" className="ml-auto flex flex-wrap gap-1.5 py-1.5 empty:hidden">{children}</span>
     </article>
   );
 }
@@ -65,19 +66,35 @@ const Head = ({ title, note }: { title: string; note?: string }) => (
   </div>
 );
 
+/** The `data-late` name of what stands where it did not before (press.ts): none until `at` first changes. */
+function useLater(kind: string, id: number, at: unknown) {
+  const seen = useRef({ at, times: 0 });
+  // `undefined` is "not read yet": the first reading is no change.
+  if (seen.current.at !== at) seen.current = { at, times: seen.current.times + (seen.current.at === undefined ? 0 : 1) };
+  return seen.current.times ? `${kind}:${id}:${seen.current.times}` : undefined;
+}
+
 /** One queued run; a Remove the server refuses with 409 (the run started meanwhile) shows Stop instead. */
 function Queued({ r, n, onOpenJob }: { r: ApplyRunView; n: number; onOpenJob: (id: number) => void }) {
   const act = useApplyAction();
   const next = useRunNext();
   const { once, pending } = useOnce();
   const [started, setStarted] = useState(false);
-  const remove = () => once('remove', () => act.mutateAsync({ id: r.id, action: 'remove' }).catch((e: unknown) => { setStarted(e instanceof ApiError && e.status === 409); throw e; }));
+  const late = useLater('row', r.id, n);
+  const enqueue = useEnqueue();
+  const name = r.company ?? 'the job';
+  // Put back, it joins the end of the queue: the server has no way to its old place.
+  const run = () => enqueue.mutateAsync([r.jobId]).then((x) => (x.queued.length ? undefined : `${name} could not be queued again.`));
+  const remove = () => once('remove', () => act.mutateAsync({ id: r.id, action: 'remove' }).then(
+    () => toast(`Removed ${name} from the queue.`, { undo: { said: `${name} is back, at the end of the queue.`, failed: `Couldn't put ${name} back.`, run } }),
+    (e: unknown) => { setStarted(e instanceof ApiError && e.status === 409); throw e; },
+  ));
   return (
-    <Row r={r} n={n} title="Open the job" onOpen={() => onOpenJob(r.jobId)} line={r.heldBy ? <span>{applyCopy.heldBy(r.heldBy.company)}</span> : <span>Waiting</span>}>
+    <Row r={r} n={n} late={late} title="Open the job" onOpen={() => onOpenJob(r.jobId)} line={r.heldBy ? <span>{applyCopy.heldBy(r.heldBy.company)}</span> : <span>Waiting</span>}>
       <Button variant="ghost" className={BTN} disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
         ? <Button variant="outline" data-stop={r.id} className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
-        : <Button variant="ghost" className={BTN} aria-label={`Remove ${r.company ?? 'the job'}`} disabled={pending('remove')} onClick={remove}>Remove</Button>}
+        : <Button variant="ghost" className={BTN} aria-label={`Remove ${name}`} disabled={pending('remove')} onClick={remove}>Remove</Button>}
     </Row>
   );
 }
@@ -108,6 +125,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
   const { once } = useOnce();
   const compact = useCompact();
   useGuard();
+  const turned = useLater('pause', 0, data?.paused);
   if (!data) return isError ? <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load Apply for me. <Button variant="outline" className="ml-1" onClick={() => void refetch()}>Retry</Button></p></div> : null;
   const { now, queue, paused } = data;
   // Off: only the runs waiting at "Did it go through?" (no Now, queue, Pause or Start over); none, no page.
@@ -128,7 +146,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
         {on && (
           <div className="flex flex-wrap items-center gap-2">
             <span className="mr-auto text-sm text-muted-foreground">{idle ? 'Nothing is running.' : 'One at a time, best fit first'}</span>
-            {(now || queue.length > 0) && <span data-guard><Button variant="outline" className={BTN} disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume queue' : 'Pause queue'}</Button></span>}
+            {(now || queue.length > 0) && <span data-guard data-late={turned} data-card={turned} data-away=""><Button variant="outline" className={BTN} disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume queue' : 'Pause queue'}</Button></span>}
           </div>
         )}
       </div>

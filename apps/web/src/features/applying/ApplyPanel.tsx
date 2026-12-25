@@ -75,14 +75,21 @@ const open = (r: ApplyRunDetail) => youHave(r) || ['starting', 'running', 'waiti
 function Stop({ r }: { r: ApplyRunDetail }) {
   const act = useApplyAction();
   const { once, pending } = useOnce();
-  // Its place stays empty once it has stopped the run: no other button moves to where the finger is.
-  if (!open(r) || byYou(r)) return r.state === 'stopped' || r.state === 'closed' ? <Gap>Stop</Gap> : null;
+  // While a page is on its way too: the server stops there, and then asks whether it went through.
+  const stoppable = r.state === 'submitting' || (open(r) && !byYou(r));
+  const was = useRef<number>(undefined);
+  if (stoppable) was.current = r.id;
+  // Its place stays empty once it has stopped the run, or the run turned to that question under it: no other button moves to where the finger is.
+  if (!stoppable) {
+    if (r.state === 'confirm' && was.current === r.id) return <Gap held>Stop</Gap>;
+    return r.state === 'stopped' || r.state === 'closed' ? <Gap>Stop</Gap> : null;
+  }
   const why = r.state === 'review' ? applyCopy.review.stop : r.turn === 'sign-in' ? "Stop, I'll apply myself" : undefined;
   return <Button variant="outline" data-stop={r.id} className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
 }
 
 /** An empty place the size of a button, so what stands beside it does not move. */
-const Gap = ({ children }: { children: string }) => <span aria-hidden className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[839px]:h-11 [@media(height<480px)]:h-11">{children}</span>;
+const Gap = ({ children, held }: { children: string; held?: boolean }) => <span aria-hidden data-held={held ? '' : undefined} className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[839px]:h-11 [@media(height<480px)]:h-11">{children}</span>;
 
 /** Take control while the agent can be taken over. While you have control its place stays empty: Hand back is never where it was. */
 function Take({ r }: { r: ApplyRunDetail }) {
@@ -99,7 +106,7 @@ function HandBack({ r }: { r: ApplyRunDetail }) {
   const ctl = useControl(r.id);
   const { once } = useOnce();
   const attaching = useAttaching(r.id);
-  if (!youHave(r)) return open(r) || r.state === 'stopped' ? <Gap>Hand back</Gap> : null;
+  if (!youHave(r)) return open(r) || ['submitting', 'confirm', 'stopped'].includes(r.state) ? <Gap>Hand back</Gap> : null;
   return <Button data-typed-past="" aria-label="Hand back to the agent" title="Hand back to the agent" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>;
 }
 
@@ -141,7 +148,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
       {line}
     </div>
   );
-  if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Pressing Submit and waiting for the confirmation page. Don&apos;t close the app.</Callout>;
+  if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Sending this page and waiting for the site to answer. Don&apos;t close the app.</Callout>;
   if (couldnt(r)) {
     // An API that sends `ask` (null once the file is in) gives needs-file the file card and a Try again, the primary button once the file is in (no banner then: the stop is answered); an older one gets today's card.
     const file = r.reason === 'needs-file' && r.ask !== undefined;
@@ -329,7 +336,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
   const actions = (
-    <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2 [&:not(:has(button))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
+    <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2 [&:not(:has(button,[data-held]))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
       {/* On the card's column, as the prototype has it. Hand back's row is the edge one: under Stop's on a phone, over it elsewhere. */}
       <div className={cn('mx-auto flex w-full max-w-[760px] gap-2 px-4', compact ? 'flex-col' : 'flex-col-reverse')}>
         <div className={cn('flex gap-2', compact ? 'items-end' : 'items-start')}>

@@ -8,6 +8,8 @@ import { Shortcuts } from '@/features/shell/Shortcuts';
 import { ApplyPanel, type PanelMode } from './ApplyPanel';
 import { ApplyingPage } from './ApplyingPage';
 import { TIMES, useGuard } from './press';
+import { toast } from '@/lib/messages';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 
 // The rule itself, with its real waits (every other spec runs without them).
@@ -244,6 +246,7 @@ const soon = () => new Date(Date.now() + 50_000).toISOString();
 // Each place a button that acts can stand: the bar, a card, the two Take control spots, the run screen's header.
 const BUTTONS: [string, PanelMode, () => Partial<ApplyRunDetail>][] = [
   ['Stop', 'side', () => ({})],
+  ['Stop', 'side', () => ({ state: 'submitting' })],
   ['Stop', 'expanded', () => ({})],
   ['Take control', 'side', () => ({})],
   ['Take control', 'expanded', () => ({})],
@@ -327,6 +330,73 @@ describe('every button that acts goes through the rule', () => {
     await waitFor(() => expect(hits.filter((h) => h.includes('f2')).length).toBe(1));
   });
 
+  it('the row that comes where one was acted on takes no tap for 2 s, unless the pointer left it or the row was touched', async () => {
+    let queue = [view(11), view(12), view(13)];
+    const hits = serve(detail(), { queue });
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue, finished: [], paused: false, enabled: true, needsYou: 0 })),
+      http.delete('*/api/apply/runs/:id', ({ params }) => { hits.push(`DELETE ${params.id}`); queue = queue.filter((r) => r.id !== +(params.id as string)); return new HttpResponse(null, { status: 204 }); }),
+    );
+    render(<QueryClientProvider client={testQueryClient()}><ApplyingPage onOpenRun={vi.fn()} onOpenJob={vi.fn()} onInbox={vi.fn()} /></QueryClientProvider>);
+    const remove = (co: number) => screen.getByRole('button', { name: `Remove Co${co}` });
+    const tap = (co: number) => fireEvent.click(remove(co), { detail: 1 });
+    await screen.findByRole('button', { name: 'Remove Co11' });
+    await settle();
+    tap(11);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Co11' })).toBeNull(), { timeout: 3000 });
+    await wait(1200);
+    tap(12);
+    await wait(100);
+    expect(hits).toEqual(['DELETE 11']);
+    fireEvent.mouseMove(document.body, { clientX: 5, clientY: 5 }); // away; the press below is back
+    tap(12);
+    await waitFor(() => expect(hits).toEqual(['DELETE 11', 'DELETE 12']));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Co12' })).toBeNull(), { timeout: 3000 });
+    await wait(1200);
+    tap(13);
+    await wait(100);
+    expect(hits).toHaveLength(2);
+    fireEvent.pointerDown(screen.getByText('Co13')); // the row, elsewhere than its buttons
+    await wait(600);
+    tap(13);
+    await waitFor(() => expect(hits).toHaveLength(3));
+  }, 20_000);
+
+  it('Pause becomes Resume: no tap for 2 s', async () => {
+    let paused = false;
+    const hits = serve(detail(), { queue: [view(11)] });
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [view(11)], finished: [], paused, enabled: true, needsYou: 0 })),
+      http.post('*/api/apply/pause', async ({ request }) => { paused = ((await request.json()) as { paused: boolean }).paused; hits.push(`pause ${paused}`); return HttpResponse.json({}); }),
+    );
+    render(<QueryClientProvider client={testQueryClient()}><ApplyingPage onOpenRun={vi.fn()} onOpenJob={vi.fn()} onInbox={vi.fn()} /></QueryClientProvider>);
+    const b = await screen.findByRole('button', { name: 'Pause queue' });
+    await settle();
+    fireEvent.click(b, { detail: 1 });
+    await screen.findByRole('button', { name: 'Resume queue' });
+    await wait(1200);
+    fireEvent.click(b, { detail: 1 });
+    await wait(100);
+    expect(hits).toEqual(['pause true']);
+    await wait(900);
+    fireEvent.click(b, { detail: 1 });
+    await waitFor(() => expect(hits).toEqual(['pause true', 'pause false']));
+  }, 10_000);
+
+  it('Remove says so, with an Undo that queues the job again', async () => {
+    const hits = serve(detail(), { queue: [view(11)] });
+    toast.dismiss();
+    render(<QueryClientProvider client={testQueryClient()}><ApplyingPage onOpenRun={vi.fn()} onOpenJob={vi.fn()} onInbox={vi.fn()} /><MessageBar /></QueryClientProvider>);
+    const b = await screen.findByRole('button', { name: 'Remove Co11' });
+    await settle();
+    fireEvent.click(b);
+    expect(await screen.findByText('Removed Co11 from the queue.')).toBeTruthy();
+    server.use(http.post('*/api/apply', async ({ request }) => { hits.push(`queue ${await request.text()}`); return HttpResponse.json({ queued: [{ jobId: 111, runId: 12 }], skipped: [] }); }));
+    fireEvent.click(screen.getByRole('button', { name: /^Undo/ }));
+    await waitFor(() => expect(hits).toContain('queue {"ids":[111]}'));
+    expect(await screen.findByText('Co11 is back, at the end of the queue.')).toBeTruthy();
+  });
+
   it.each([
     [/^Remove/, 'DELETE /api/apply/runs/11?action=remove'],
     ['Run next', 'POST /api/apply/runs/11/next'],
@@ -345,6 +415,23 @@ describe('every button that acts goes through the rule', () => {
 });
 
 describe('after Stop', () => {
+  it('Stop pressed while a page is on its way: the run asks, and Stop\'s place stays, so nothing comes under a second press', async () => {
+    let d = detail({ state: 'submitting' });
+    const hits = serve(d);
+    server.use(
+      http.get('*/api/apply/runs/:id', () => HttpResponse.json(d)),
+      http.delete('*/api/apply/runs/:id', ({ request }) => { hits.push(`DELETE ${new URL(request.url).search}`); d = detail({ state: 'confirm', endedAt: AT }); return new HttpResponse(null, { status: 204 }); }),
+    );
+    const { container } = render(panel());
+    const stop = await screen.findByRole('button', { name: 'Stop' });
+    await wait(400);
+    fireEvent.click(stop, { detail: 1 });
+    expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
+    expect(hits).toEqual(['DELETE ?action=stop']);
+    expect(container.querySelector('[data-actions] [data-held]')).toBeTruthy();
+  });
+
+
   it('a run you stopped while in control shows the stopped card: no Stop to press again, and only its own Close the form shuts it', async () => {
     serve(detail({ state: 'stopped', reason: 'by-you', control: 'user' }));
     render(panel());
