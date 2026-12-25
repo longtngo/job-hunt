@@ -200,7 +200,7 @@ describe('ApplyPanel', () => {
     expect(await within(p).findByText('Agent has control')).toBeTruthy();
     const ok = within(p).getByText('Opened the job post').closest('li')!;
     expect(ok.textContent).toMatch(/job-boards\.greenhouse\.io\d{1,2}:42/);
-    expect(within(p).queryByText(/Hand back|Not submitted|Nothing was sent/)).toBeNull();
+    expect(within(p).queryByText(/Hand back|Not submitted|Nothing was sent/, { ignore: '[aria-hidden]' })).toBeNull();
   });
 
   it('Take control POSTs control {take:true}; the pill becomes You have control with the control card, Hand back and the blue outline', async () => {

@@ -8,10 +8,13 @@ import { Shortcuts } from '@/features/shell/Shortcuts';
 import { ApplyPanel, type PanelMode } from './ApplyPanel';
 import { ApplyingPage } from './ApplyingPage';
 import { TIMES, useGuard } from './press';
+import { ConfirmButton } from '@/components/ui/confirm-button';
 
 // The rule itself, with its real waits (every other spec runs without them).
-beforeEach(() => { TIMES.stood = 800; TIMES.quiet = 500; });
-afterEach(() => { TIMES.stood = TIMES.quiet = 0; vi.restoreAllMocks(); });
+const REAL = { stood: 800, quiet: 500, scrolled: 300, stop: 300, late: 2000 };
+const NONE = { stood: 0, quiet: 0, scrolled: 0, stop: 0, late: 0 };
+beforeEach(() => { Object.assign(TIMES, REAL); });
+afterEach(() => { Object.assign(TIMES, NONE); vi.restoreAllMocks(); });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Stood long enough, and no other press lately. */
 const settle = () => wait(900);
@@ -97,6 +100,107 @@ describe('the rule', () => {
     expect(go).toHaveBeenCalledTimes(2);
   });
 
+  it('Stop is one button in every state: another press does not spend it, a change under it neither, and 300 ms in place is enough', async () => {
+    const stop = vi.fn();
+    function S({ sig, label }: { sig: string; label: string }) {
+      useGuard();
+      return (<><div data-guard data-sig={sig}><button data-stop="1" title={label} onClick={stop}>{label}</button></div><button>Free</button></>);
+    }
+    const { rerender } = render(<S sig="1|running" label="Stop" />);
+    tap(b('Stop'));
+    expect(stop).not.toHaveBeenCalled();
+    await wait(400);
+    rerender(<S sig="1|review" label="Stop" />);
+    fireEvent.pointerDown(b('Free'));
+    tap(b('Stop'));
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('a move by the person\'s own scroll asks 300 ms of stillness, any other move 800', async () => {
+    let y = 500;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, y, 100, 36));
+    render(<Host />);
+    await settle();
+    y = 440; // nothing the person did
+    fireEvent.scroll(document);
+    await wait(400);
+    tap(b());
+    expect(go).not.toHaveBeenCalled();
+    await settle();
+    for (const by of [() => fireEvent.wheel(document.body), () => fireEvent.touchMove(document.body), () => fireEvent.keyDown(document.body, { key: 'PageDown' })]) {
+      by();
+      y -= 60;
+      fireEvent.scroll(document);
+      go.mockReset();
+      await wait(400);
+      tap(b());
+      expect(go).toHaveBeenCalledOnce();
+      await wait(600);
+    }
+  }, 15_000);
+
+  it('a label that changes by itself under a fixed data-sig is the same button', async () => {
+    const { rerender } = render(<div data-guard><Fixed label="3" /></div>);
+    function Fixed({ label }: { label: string }) { useGuard(); return <button data-sig="armed" onClick={go}>{label}</button>; }
+    await settle();
+    rerender(<div data-guard><Fixed label="3" /></div>);
+    screen.getByRole('button').textContent = '2';
+    tap(screen.getByRole('button'));
+    expect(go).toHaveBeenCalledOnce();
+  });
+
+  it('reduced motion: "Apply anyway" counts down in its label and still takes its second press', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
+    function C() { useGuard(); return <div data-guard><ConfirmButton label="Apply anyway" onConfirm={go} /></div>; }
+    render(<C />);
+    await settle();
+    tap(screen.getByRole('button'));
+    await wait(1300);
+    expect(screen.getByRole('button').textContent).toContain('4');
+    tap(screen.getByRole('button'));
+    expect(go).toHaveBeenCalledOnce();
+  });
+
+  it('a card that came where an answered one stood takes its first press after 2 s, or once the person has been in it', async () => {
+    function L({ card }: { card: string }) {
+      useGuard();
+      return <div data-guard><div data-card={card} data-late={card}><input aria-label="Answer" /><button data-late={card} onClick={go}>Go</button></div></div>;
+    }
+    const { rerender } = render(<L card="c1" />);
+    await settle();
+    tap(b());
+    expect(go).not.toHaveBeenCalled(); // 900 ms
+    fireEvent.click(b()); // a key has no finger
+    expect(go).toHaveBeenCalledOnce();
+    await wait(1300);
+    tap(b());
+    expect(go).toHaveBeenCalledTimes(2);
+    rerender(<L card="c2" />);
+    await settle();
+    fireEvent.pointerDown(b()); // the second press itself is not being in the card
+    tap(b());
+    expect(go).toHaveBeenCalledTimes(2);
+    fireEvent.focusIn(screen.getByRole('textbox'));
+    await wait(600);
+    tap(b());
+    expect(go).toHaveBeenCalledTimes(3);
+  });
+
+  it('a refused press shows on the button, and only there', async () => {
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    try {
+      render(<Host />);
+      tap(b());
+      expect(go).not.toHaveBeenCalled();
+      expect(animate).toHaveBeenCalledOnce();
+      expect(animate.mock.contexts[0]).toBe(b());
+      await settle();
+      tap(b());
+      expect(animate).toHaveBeenCalledOnce();
+    } finally { delete (HTMLElement.prototype as { animate?: unknown }).animate; }
+  });
+
   it('a button outside [data-guard] is left alone', () => {
     const free = vi.fn();
     render(<><Host /><button onClick={free}>Loose</button></>);
@@ -144,7 +248,7 @@ const BUTTONS: [string, PanelMode, () => Partial<ApplyRunDetail>][] = [
   ['Take control', 'side', () => ({})],
   ['Take control', 'expanded', () => ({})],
   ['Hand back to the agent', 'side', () => ({ state: 'waiting', control: 'user' })],
-  ['Hand back', 'expanded', () => ({ state: 'waiting', control: 'user' })],
+  ['Hand back to the agent', 'expanded', () => ({ state: 'waiting', control: 'user' })],
   ['Try again', 'side', () => ({ state: 'stopped', reason: 'no-apply' })],
   ['Take control and click Apply', 'expanded', () => ({ state: 'stopped', reason: 'no-apply' })],
   ['Start over', 'side', () => ({ state: 'stopped', reason: 'by-you' })],
@@ -203,6 +307,26 @@ describe('every button that acts goes through the rule', () => {
     expect(hits.filter((h) => h.includes('f2'))).toEqual([]);
   });
 
+  it('the next question\'s card takes no tap for 2 s unless the person has been in it', async () => {
+    let d = detail({ state: 'waiting', turn: 'question', questions: [q('f1'), q('f2')] });
+    const hits = serve(d);
+    server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json(d)));
+    render(panel());
+    await screen.findAllByRole('button', { name: 'Use this answer' });
+    await settle();
+    d = detail({ state: 'waiting', turn: 'question', questions: [q('f2')] });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Use this answer' })[0]);
+    await waitFor(() => expect(screen.queryByText('Question f1')).toBeNull(), { timeout: 3000 });
+    await wait(1100);
+    fireEvent.click(screen.getByRole('button', { name: 'Use this answer' }), { detail: 1 });
+    await wait(100);
+    expect(hits.filter((h) => h.includes('f2'))).toEqual([]);
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Your answer' }));
+    await wait(600);
+    fireEvent.click(screen.getByRole('button', { name: 'Use this answer' }), { detail: 1 });
+    await waitFor(() => expect(hits.filter((h) => h.includes('f2')).length).toBe(1));
+  });
+
   it.each([
     [/^Remove/, 'DELETE /api/apply/runs/11?action=remove'],
     ['Run next', 'POST /api/apply/runs/11/next'],
@@ -237,7 +361,7 @@ describe('after Stop', () => {
 
 describe('Start over', () => {
   it('opens the new run, the one the server named', async () => {
-    TIMES.stood = TIMES.quiet = 0;
+    Object.assign(TIMES, NONE);
     serve(detail({ state: 'stopped', reason: 'by-you' }));
     const onRun = vi.fn();
     render(panel('side', { onRun }));
@@ -274,7 +398,7 @@ describe('typed past', () => {
     ['Submit application…', () => ({ state: 'review' as const, review })],
     ['Yes, it was sent', () => ({ state: 'confirm' as const })],
   ])('Enter just after typing does not press %s', async (name, o) => {
-    TIMES.stood = TIMES.quiet = 0;
+    Object.assign(TIMES, NONE);
     const hits = serve(detail(o()));
     render(<QueryClientProvider client={testQueryClient()}><Shortcuts /><textarea aria-label="Box" /><ApplyPanel runId={1} mode="side" onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} /></QueryClientProvider>);
     const b = await screen.findByRole('button', { name });
@@ -284,7 +408,7 @@ describe('typed past', () => {
   });
 
   it('the dialog\'s two buttons carry it too', async () => {
-    TIMES.stood = TIMES.quiet = 0;
+    Object.assign(TIMES, NONE);
     serve(detail({ state: 'review', review }));
     render(panel());
     fireEvent.click(await screen.findByRole('button', { name: 'Submit application…' }));

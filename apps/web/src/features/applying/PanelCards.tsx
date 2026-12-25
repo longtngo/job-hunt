@@ -46,7 +46,8 @@ const Lookups = ({ lookups, folders }: { lookups: number; folders: string[] }) =
   <Note>Draft · used {plural(lookups, 'report lookup')}{folders.length > 0 && ` (${folders.join(', ')})`}. Check it before you use it.</Note>
 );
 
-function QuestionCard({ r, q, first, only }: { r: ApplyRunDetail; q: Question; first: boolean; only: boolean }) {
+/** `late`: set when this card came where an answered one stood (press.ts gives its first press longer). */
+function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Question; first: boolean; only: boolean; late?: string }) {
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
   const again = useDraftAgain(r.id);
@@ -71,9 +72,9 @@ function QuestionCard({ r, q, first, only }: { r: ApplyRunDetail; q: Question; f
   const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }).then(sent));
   const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }).then(sent));
   // One question: its button is the card's main action, in the bar. More: each keeps its own beside its box, the first one filled.
-  const useBtn = <Button key="use" data-typed-past="" variant={first ? 'default' : 'outline'} disabled={busy || blank} onClick={use}>Use this answer</Button>;
+  const useBtn = <Button key="use" data-typed-past="" data-late={late} variant={first ? 'default' : 'outline'} disabled={busy || blank} onClick={use}>Use this answer</Button>;
   if (essay) return (
-    <div className={ASK}>
+    <div className={ASK} data-late={late} data-card={late}>
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
       <b className="[overflow-wrap:anywhere]">{q.label}</b>
       {q.context && <Note>{q.context}</Note>}
@@ -87,7 +88,7 @@ function QuestionCard({ r, q, first, only }: { r: ApplyRunDetail; q: Question; f
     </div>
   );
   return (
-    <div className={ASK}>
+    <div className={ASK} data-late={late} data-card={late}>
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
       <div><b className="[overflow-wrap:anywhere]">{q.label}</b>{q.context && <Note>{q.context}</Note>}</div>
       <Row>
@@ -349,6 +350,12 @@ function FileAskBody({ r, ask, onProfile }: { r: ApplyRunDetail; ask: NonNullabl
 /** The run's cards for questions, your turn, review, submitted and confirm (ApplyPanel's StateCard has the rest); only the drafts while you have control. */
 export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   const { run: r } = p;
+  // How many times a question has left the screen (answered, here or elsewhere): what stands there now is a later card.
+  const asked = useRef<{ ids: string[]; gone: number }>({ ids: [], gone: 0 });
+  const ids = r.questions.map((q) => `${q.fieldId}:${q.label}`);
+  if (asked.current.ids.some((id) => !ids.includes(id))) asked.current.gone++;
+  asked.current.ids = ids;
+  const { gone } = asked.current;
   if (r.state === 'submitted') return <Submitted r={r} onOpenJob={p.onOpenJob} onClose={p.onClose} />;
   if (r.state === 'confirm') return <ConfirmCard r={r} />;
   if (r.control === 'user') {
@@ -358,7 +365,7 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   }
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
-  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} only={r.questions.length === 1} />)}</>;
+  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} only={r.questions.length === 1} late={gone ? `${r.id}:${q.fieldId}:${q.label}:${gone}` : undefined} />)}</>;
   // A question turn whose questions are all answered is about to go on: nothing to show.
   return r.turn === 'question' ? null : <TurnCard r={r} />;
 }

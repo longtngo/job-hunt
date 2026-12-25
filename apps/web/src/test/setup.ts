@@ -40,4 +40,4 @@ Element.prototype.checkVisibility ??= () => true;
 
 // A button that acts takes no press until it has stood a moment (features/applying/press.ts). Behaviour tests run without the wait; the
 // rule's own tests (press.spec.tsx) set it.
-TIMES.stood = TIMES.quiet = 0;
+Object.assign(TIMES, { stood: 0, quiet: 0, scrolled: 0, stop: 0, late: 0 });

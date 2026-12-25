@@ -76,7 +76,7 @@ function Queued({ r, n, onOpenJob }: { r: ApplyRunView; n: number; onOpenJob: (i
     <Row r={r} n={n} title="Open the job" onOpen={() => onOpenJob(r.jobId)} line={r.heldBy ? <span>{applyCopy.heldBy(r.heldBy.company)}</span> : <span>Waiting</span>}>
       <Button variant="ghost" className={BTN} disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
-        ? <Button variant="outline" className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+        ? <Button variant="outline" data-stop={r.id} className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
         : <Button variant="ghost" className={BTN} aria-label={`Remove ${r.company ?? 'the job'}`} disabled={pending('remove')} onClick={remove}>Remove</Button>}
     </Row>
   );

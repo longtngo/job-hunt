@@ -76,21 +76,31 @@ function Stop({ r }: { r: ApplyRunDetail }) {
   const act = useApplyAction();
   const { once, pending } = useOnce();
   // Its place stays empty once it has stopped the run: no other button moves to where the finger is.
-  if (!open(r) || byYou(r)) return r.state === 'stopped' || r.state === 'closed' ? <span aria-hidden className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[839px]:h-11 [@media(height<480px)]:h-11">Stop</span> : null;
+  if (!open(r) || byYou(r)) return r.state === 'stopped' || r.state === 'closed' ? <Gap>Stop</Gap> : null;
   const why = r.state === 'review' ? applyCopy.review.stop : r.turn === 'sign-in' ? "Stop, I'll apply myself" : undefined;
-  return <Button variant="outline" className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
+  return <Button variant="outline" data-stop={r.id} className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
 }
 
-/** Take control while the agent can be taken over, Hand back while you have control. */
+/** An empty place the size of a button, so what stands beside it does not move. */
+const Gap = ({ children }: { children: string }) => <span aria-hidden className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[839px]:h-11 [@media(height<480px)]:h-11">{children}</span>;
+
+/** Take control while the agent can be taken over. While you have control its place stays empty: Hand back is never where it was. */
 function Take({ r }: { r: ApplyRunDetail }) {
   const ctl = useControl(r.id);
   const { once } = useOnce();
-  const you = youHave(r);
   const attaching = useAttaching(r.id);
   if (!open(r)) return null;
-  return you
-    ? <Button key="hand-back" data-typed-past="" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
-    : <Button key="take" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>;
+  if (youHave(r)) return <Gap>Take control</Gap>;
+  return <Button variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>;
+}
+
+/** The one way to give the run back. Its place is its own and is held while the run can still be taken, so no button that takes control is ever there. */
+function HandBack({ r }: { r: ApplyRunDetail }) {
+  const ctl = useControl(r.id);
+  const { once } = useOnce();
+  const attaching = useAttaching(r.id);
+  if (!youHave(r)) return open(r) || r.state === 'stopped' ? <Gap>Hand back</Gap> : null;
+  return <Button data-typed-past="" aria-label="Hand back to the agent" title="Hand back to the agent" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>;
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
@@ -127,7 +137,6 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
     <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
       <div className="text-xs font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">You have control</div>
       <div>Click and type in the form below. The agent is paused and watches; it does not act while you have control.</div>
-      <Actions><Button key="hand-back-card" data-typed-past="" disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button></Actions>
       <Note>When you hand back, the agent looks at the page again and continues from where you left it.</Note>
       {line}
     </div>
@@ -199,14 +208,12 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
         {line}
         {/* In the card, never in the bar: nothing that shuts the form stands where Stop did. */}
         <Row>{closeForm}</Row>
-        {yours
-          ? <Actions><Button key="hand-back-card" variant="outline" data-typed-past="" disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button></Actions>
-          : (
+        {!yours && (
             <Actions>
               {startOver(r.filled ? 'outline' : 'default')}
               {r.filled && <Button key="finish" disabled={busy} onClick={take}>Open it and finish myself</Button>}
             </Actions>
-          )}
+        )}
         <Note>Answers you gave in this run are kept in Saved answers.</Note>
       </>
     );
@@ -300,10 +307,13 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
       {/* In sight however far either column, or the screen, is scrolled: Stop is always here. */}
       <div className="sticky top-0 z-20 col-span-full flex flex-wrap items-center gap-2 border-b bg-background px-3.5 py-2">
         <h2 ref={heading} tabIndex={-1} data-run-title className="text-base font-semibold [overflow-wrap:anywhere]">{company}</h2><span className="min-w-0 text-xs [overflow-wrap:anywhere] text-muted-foreground">· {r.title}</span>
-        <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><span data-guard className="contents"><Take r={r} /><Stop r={r} /></span>
+        {/* On a phone the way back is first and at the far end, where Expand was pressed; Stop is not. */}
+        <span className={cn('ml-auto flex flex-wrap items-center gap-1.5', compact && '-order-1 w-full justify-end')}>{compact ? null : <><RunStatePill r={r} /><span data-guard className="contents"><Take r={r} /><Stop r={r} /></span></>}
           {chat}
-          <Button ref={back} variant="ghost" onClick={() => onMode('side')}>⤡ Show the list</Button>
+          <Button ref={back} variant="ghost" data-unguarded="" onClick={() => onMode('side')}>⤡ Show the list</Button>
+          {!compact && <span data-guard className="contents"><HandBack r={r} /></span>}
         </span>
+        {compact && <span data-guard className="flex w-full flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Stop r={r} /><Take r={r} /><span className="ml-auto flex empty:hidden"><HandBack r={r} /></span></span>}
       </div>
       <div className="grid min-h-0 min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
         <div>{live}</div>
@@ -320,16 +330,19 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
   const actions = (
     <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2 [&:not(:has(button))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
-      {/* On the card's column, as the prototype has it. */}
-      <div className="mx-auto flex w-full max-w-[760px] items-end gap-2 px-4">
-        <Stop r={r} />
-        <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
+      {/* On the card's column, as the prototype has it. Hand back's row is the edge one: under Stop's on a phone, over it elsewhere. */}
+      <div className={cn('mx-auto flex w-full max-w-[760px] gap-2 px-4', compact ? 'flex-col' : 'flex-col-reverse')}>
+        <div className={cn('flex gap-2', compact ? 'items-end' : 'items-start')}>
+          <Stop r={r} />
+          <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
+        </div>
+        <div className="flex justify-end empty:hidden"><HandBack r={r} /></div>
       </div>
     </div>
   );
   return (
     <Bar.Provider value={bar}>
-      <aside {...held} aria-label="Apply for me" data-sig={sig} className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-popover [overflow-anchor:none]', WRAP, compact ? cn(TOUCH, 'scroll-pb-20') : 'scroll-pt-16')}>
+      <aside {...held} aria-label="Apply for me" data-sig={sig} className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-popover [overflow-anchor:none]', WRAP, compact ? cn(TOUCH, 'scroll-pb-32') : 'scroll-pt-28')}>
         {!compact && actions}
         <div className="mx-auto grid w-full max-w-[760px] grid-cols-[minmax(0,1fr)] content-start gap-4 px-4 py-4">
           <div className="grid gap-1.5">
@@ -365,7 +378,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold">The form, live</h3>
               {/* Where the card has no way of its own to take over. */}
-              {!youHave(r) && (r.state === 'starting' || r.state === 'running' || (r.state === 'waiting' && r.turn === 'question')) && <span data-guard className="ml-auto"><Take r={r} /></span>}
+              {!youHave(r) && (r.state === 'starting' || r.state === 'running' || (r.state === 'waiting' && r.turn === 'question')) && <span data-guard><Take r={r} /></span>}
             </div>
             {/* The whole page in sight under the bar, in a short window too. */}
             <div className="w-full min-[900px]:mx-auto min-[900px]:max-w-[calc(65dvh*1366/900)]">{live}</div>

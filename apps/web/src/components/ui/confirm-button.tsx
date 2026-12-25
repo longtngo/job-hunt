@@ -36,7 +36,7 @@ export function ConfirmButton({ label, confirmLabel = 'Confirm?', onConfirm, win
   const armed = armedAt !== null;
   return (
     <>
-      <Button ref={ref} variant="outline" size="sm" data-tone={tone} {...rest}
+      <Button ref={ref} variant="outline" size="sm" data-tone={tone} data-sig={armedAt === null ? 'confirm' : 'confirm-armed'} {...rest}
         className={cn('relative overflow-hidden', armed && 'border-mid bg-warning font-semibold text-warning-foreground hover:bg-warning hover:text-warning-foreground dark:border-mid dark:bg-warning dark:hover:bg-warning', className)}
         style={{ ...style, ...(armed && width ? { minWidth: width } : null) }}
         onClick={(e) => { e.stopPropagation(); press(); }}

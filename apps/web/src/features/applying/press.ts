@@ -2,17 +2,24 @@ import { useEffect } from 'react';
 
 /**
  * The one rule for a button that sends, answers, records, stops, closes or restarts (every button under `[data-guard]`). It takes a press only if
- * (a) it has stood at the same place on screen, with the same meaning, for `stood` ms, and (b) the press before this one on the page, wherever it
- * landed, was more than `quiet` ms ago or was on this button as it is now. A press it does not take is dropped without a word: the next one works.
- * Meaning: the button's words and its nearest `[data-sig]` (the state of what it acts on). Place: a keyboard press has no finger, so it is not asked.
+ * (a) it has stood at the same place on screen, with the same meaning, for `stood` ms (`scrolled` after the person's own scroll moved it), and
+ * (b) the press before this one on the page, wherever it landed, was more than `quiet` ms ago or was on this button as it is now.
+ * Meaning: its own `data-sig`, else its words; plus the `data-sig` around it. Place: a keyboard press has no finger, so it is not asked.
+ * Stop (`data-stop`, the run's id) is the safe side: the same button in every state, no (b), and `stop` ms is enough.
+ * A card that came where an answered one stood (`data-late`) takes a finger's press after `late` ms, or once the person has been in it (`data-card`).
+ * A refused press shows on the button for a moment, so the person presses again.
  */
-export const TIMES = { stood: 800, quiet: 500 };
+export const TIMES = { stood: 800, quiet: 500, scrolled: 300, stop: 300, late: 2000 };
 const SLACK = 3; // px: a pressed button sinks by one
 const GUARDED = '[data-guard] button';
 
-type Seen = { key: string; at: number[]; meant: number; placed: number };
+type Seen = { key: string; at: number[]; meant: number; ready: number; late: string | null; lateAt: number };
 const seen = new WeakMap<Element, Seen>();
-const meaning = (b: Element) => `${b.textContent}|${b.getAttribute('aria-label')}|${b.closest('[data-sig]')?.getAttribute('data-sig')}`;
+const meaning = (b: Element) => {
+  const stop = b.getAttribute('data-stop');
+  if (stop !== null) return `stop|${stop}`;
+  return `${b.getAttribute('data-sig') ?? `${b.textContent}|${b.getAttribute('aria-label')}`}|${b.parentElement?.closest('[data-sig]')?.getAttribute('data-sig')}`;
+};
 
 /** Which of five points of the button are its own on screen: a message, a dialog or a bar over it (or off screen) is not "standing there". */
 function shown(b: Element, r: DOMRect) {
@@ -24,19 +31,36 @@ function shown(b: Element, r: DOMRect) {
   }, 0);
 }
 
+// The person's own scroll: a wheel, a finger, a scrolling key or the scrollbar, and the scrolling that carries on from it.
+let hand = -Infinity;
+let scrolled = -Infinity;
+
 function look(b: Element, now: number): Seen {
   const r = b.getBoundingClientRect();
   // ponytail: the cover is sampled at five points; a sliver uncovered between them is not seen. Weighted by 100 so a change beats the slack.
   const at = [r.x, r.y, r.width, r.height, shown(b, r) * 100];
+  const stop = b.hasAttribute('data-stop');
   const key = meaning(b);
+  const late = b.closest('[data-late]')?.getAttribute('data-late') ?? null;
   const s = seen.get(b);
-  const meant = s && s.key === key ? s.meant : now;
-  const placed = s && meant === s.meant && s.at.every((v, i) => Math.abs(v - at[i]) <= SLACK) ? s.placed : now;
-  // The place is kept from when it settled, so a slow drift is a move too.
-  const next = { key, at: placed === now ? at : s!.at, meant, placed };
+  const changed = !s || s.key !== key;
+  const moved = !changed && s.at.some((v, i) => Math.abs(v - at[i]) > SLACK);
+  const wait = stop ? TIMES.stop : moved && now - scrolled < 100 ? TIMES.scrolled : TIMES.stood;
+  // The place is kept from when it settled, so a slow drift is a move too. A wait still running is never cut short by a later move.
+  const next = {
+    key, late,
+    at: changed || moved ? at : s.at,
+    meant: changed ? now : s.meant,
+    ready: changed ? now + wait : moved ? Math.max(s.ready, now + wait) : s.ready,
+    lateAt: s && s.late === late ? s.lateAt : now,
+  };
   seen.set(b, next);
   return next;
 }
+
+/** The cards the person has touched or focused, by `data-card`. */
+const been = new Set<string>();
+const early = (s: Seen, now: number) => s.late !== null && !been.has(s.late) && now - s.lateAt < TIMES.late;
 
 type Press = { t: number; el: Element; key: string };
 let last: Press | null = null;
@@ -47,35 +71,59 @@ function press(e: Event) {
   before = last;
   last = { t: performance.now(), el, key: meaning(el) };
 }
+/** A press on the button that waits is not being in its card: it may be the second press meant for the card before. */
+function visit(e: Event) {
+  const t = e.target as Element;
+  const card = !t.closest?.('button[data-late]') && t.closest?.('[data-card]')?.getAttribute('data-card');
+  if (card) been.add(card);
+}
+const SCROLLS = /^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/;
 if (typeof document !== 'undefined') {
+  const by = () => { hand = performance.now(); };
+  for (const t of ['wheel', 'touchmove']) document.addEventListener(t, by, { capture: true, passive: true });
+  let bar = false; // the scrollbar is held
+  document.addEventListener('pointerdown', (e) => { const t = e.target as HTMLElement; bar = !!t.clientWidth && e.offsetX >= t.clientWidth; if (bar) by(); }, true);
+  document.addEventListener('pointerup', () => { bar = false; }, true);
+  document.addEventListener('pointermove', () => { if (bar) by(); }, true);
+  document.addEventListener('scroll', () => { const now = performance.now(); if (now - hand < 200 || now - scrolled < 150) scrolled = now; }, true);
+  for (const t of ['pointerdown', 'focusin', 'input']) document.addEventListener(t, visit, true);
   document.addEventListener('pointerdown', press, true);
   document.addEventListener('keydown', (e) => {
+    if (SCROLLS.test(e.key)) by();
     if (e.key !== 'Enter' && e.key !== ' ') return;
     // A held key is one press: its repeats click nothing that acts.
     if (!e.repeat) press(e);
     else if ((e.target as Element).closest?.(GUARDED)) e.preventDefault();
   }, true);
   document.addEventListener('click', (e) => {
-    const b = (e.target as Element).closest?.(GUARDED);
+    const b = (e.target as Element).closest?.<HTMLElement>(GUARDED);
     if (!b) return;
     const now = performance.now();
     const s = look(b, now);
+    const stop = b.hasAttribute('data-stop');
+    const finger = e.detail > 0;
     // This click's own press is the last one noted; the one before it is what counts.
     const prior = last?.el === b ? before : last;
-    const stood = now - (e.detail > 0 ? s.placed : s.meant) >= TIMES.stood;
-    const quiet = !prior || now - prior.t >= TIMES.quiet || (prior.el === b && prior.key === s.key);
-    if (stood && quiet) return;
+    const stood = now >= (finger ? s.ready : s.meant + (stop ? TIMES.stop : TIMES.stood));
+    const quiet = stop || !prior || now - prior.t >= TIMES.quiet || (prior.el === b && prior.key === s.key);
+    if (stood && quiet && !(finger && early(s, now))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    // Seen, not read: an outline moves nothing, says nothing to a screen reader and is no motion.
+    const outline = { outline: '3px solid var(--mid)', outlineOffset: '2px' };
+    b.animate?.([outline, outline], { duration: 350 });
   }, true);
 }
 
-/** Watches where the guarded buttons stand while the caller is mounted. `data-armed` says which have stood long enough (the browser specs wait on it). */
+/** Watches where the guarded buttons stand while the caller is mounted. `data-armed` says which take a press by now (the browser specs wait on it). */
 let watchers = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 function tick() {
   const now = performance.now();
-  for (const b of document.querySelectorAll(GUARDED)) b.toggleAttribute('data-armed', now - look(b, now).placed >= TIMES.stood);
+  for (const b of document.querySelectorAll(GUARDED)) {
+    const s = look(b, now);
+    b.toggleAttribute('data-armed', now >= s.ready && !early(s, now));
+  }
 }
 export function useGuard() {
   useEffect(() => {

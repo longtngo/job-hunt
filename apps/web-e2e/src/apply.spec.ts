@@ -48,6 +48,14 @@ Object.assign(ROUTES, {
   '/f/done': OK_PAGE,
 });
 
+// Its own question, for the run that is taken over and handed back.
+Object.assign(ROUTES, {
+  '/h/post': '<h1>Engineer</h1><a href=/h/form>Apply for this job</a>',
+  '/h/form': page1('h').replace('Years of TypeScript experience', 'Years of Elm experience'),
+  '/h/step2': page2('h'),
+  '/h/done': OK_PAGE,
+});
+
 // Page 2's essay box takes 5 characters, so the agent's draft does not fit and the run asks for a "Draft answer".
 Object.assign(ROUTES, {
   '/e/post': '<h1>Engineer</h1><a href=/e/form>Apply for this job</a>',
@@ -592,4 +600,50 @@ test('an OK given in one tab after another sent that page is refused, and the ne
   await expect(page.locator('[data-message-bar]')).toContainText('The page changed. Check it again.');
   expect(sent('/g/done')).toEqual([]);
   await other.close();
+});
+
+test('Hand back is never where control was taken, and on a phone Expand puts "Show the list" under the finger', async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const free = async () => {
+    for (let i = 0; i < 4; i++) {
+      const { now } = (await (await request.get('/api/apply')).json()) as { now: { id: number; state: string } | null };
+      if (!now) return;
+      await request.delete(`/api/apply/runs/${now.id}?action=${now.state === 'stopped' ? 'close' : 'stop'}`, { headers: H });
+      await page.waitForTimeout(1000);
+    }
+  };
+  await free();
+  await page.goto('/');
+  await startFromInbox(page, await addJob(request, '/h/post'));
+  await panelOf(page).getByRole('textbox', { name: 'Your answer' }).waitFor(WAIT);
+  const url = page.url();
+  for (const [width, height] of [[1440, 900], [390, 844], [320, 568], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(url);
+    const panel = panelOf(page);
+    const take = panel.getByRole('button', { name: 'Take control', exact: true });
+    await ready(take);
+    const was = (await take.boundingBox())!;
+    await take.click();
+    const back = panel.getByRole('button', { name: 'Hand back to the agent' });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    // Refused while it is new: an outline on the button says so, with reduced motion too.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await back.click();
+    expect(await back.evaluate((e) => e.getAnimations().filter((x) => !(x instanceof CSSTransition)).length), `${width}x${height}`).toBe(1);
+    await page.emulateMedia({ reducedMotion: null });
+    const is = (await back.boundingBox())!;
+    expect(is.x < was.x + was.width && was.x < is.x + is.width && is.y < was.y + was.height && was.y < is.y + is.height, `${width}x${height}`).toBe(false);
+    await press(back);
+    await expect(back).toHaveCount(0);
+    if (width < 840) {
+      const expand = panel.getByRole('button', { name: '⤢ Expand' });
+      await expand.scrollIntoViewIfNeeded();
+      const at = (await expand.boundingBox())!;
+      await expand.click();
+      await page.getByRole('region', { name: 'Run screen' }).waitFor();
+      expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent, [at.x + at.width / 2, at.y + at.height / 2]), `${width}x${height}`).toBe('⤡ Show the list');
+    }
+  }
+  await free();
 });
