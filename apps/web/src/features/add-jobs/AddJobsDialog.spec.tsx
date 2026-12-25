@@ -511,5 +511,6 @@ describe('Undo of a job added by hand while text typed on it is not saved (M1)',
     fireEvent.click(undo, { detail: 0 });
     expect(await screen.findByText(/Couldn't take it out: Zed, Engineer stays in your Inbox\. It has text you typed that is not saved\./, undefined, { timeout: 500 })).toBeTruthy();
     expect(undone).toBe(0);
+    await act(() => new Promise<void>((r) => setTimeout(r, 700))); // the note's own debounce saves inside this test, not at its end
   });
 });
