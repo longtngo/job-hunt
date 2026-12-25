@@ -8,24 +8,39 @@ import { stillSo, useSetMoveNote } from '@/api/hooks';
 import { jobInSentence } from '@/lib/format';
 import { focusFallback, focusLost, focusRest } from '@/lib/return-focus';
 import { jobControl } from './job-control';
-import { noteLabel } from './moveToast';
+import { noteWord } from './moveToast';
 
 /** The box for the note of the move that finished a job. `old`: the note it has now, '' for none. */
-export interface NoteRequest { id: number; eventId: number; old: string; ended: Ended | undefined; name: string; /** Where focus goes when the job's row is gone. */ back?: () => HTMLElement | undefined }
+export interface NoteRequest { id: number; eventId: number; old: string; ended: Ended | undefined; name: string }
 
 // `duplicate` is the app's own word on a "Same copy" move, never the user's reason.
 const userNote = (d: JobDetail) => (d.doneMove?.note === 'duplicate' ? '' : (d.doneMove?.note ?? ''));
 export const noteRequest = (d: JobDetail, eventId: number, ended = d.ended): NoteRequest => ({ id: d.id, eventId, old: userNote(d), ended, name: jobInSentence(d) });
 
-/** Progress: the reason or note of the user's own finishing move, and the button that adds or changes it. */
+/** The one way a reason or note is saved. Resolves with how to say so, with its own Undo (the old words back). */
+function useNoteSave() {
+  const save = useSetMoveNote();
+  const send = (r: NoteRequest, note: string) => save.mutateAsync({ id: r.id, eventId: r.eventId, note }).then(() => (waits: boolean) => {
+    const word = noteWord(r.ended);
+    toast(!note ? `The ${word} is removed.` : word === 'reason' ? 'Reason saved.' : 'Note saved.', { waits, undo: {
+      said: r.old ? `The ${word} for ${r.name} is as it was.` : `The ${word} for ${r.name} is removed.`, failed: `Couldn't undo the ${word} for ${r.name}.`,
+      run: () => stillSo(r.id, (now) => userNote(now) === note).then(() => save.mutateAsync({ id: r.id, eventId: r.eventId, note: r.old })),
+    } });
+  });
+  return { send, pending: save.isPending, error: save.error };
+}
+export type SaveNote = ReturnType<typeof useNoteSave>['send'];
+export const useSaveNote = () => useNoteSave().send;
+
+/** The job's header: the reason or note of the user's own finishing move, and the button that adds or changes it. */
 export function MoveNoteLine({ d, onNote }: { d: JobDetail; onNote: (r: NoteRequest) => void }) {
   if (!d.doneMove) return null;
   const note = userNote(d);
-  const label = noteLabel(d.ended, !!note);
+  const word = noteWord(d.ended);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      {note && <p className="min-w-0 wrap-anywhere">{label.endsWith('reason') ? 'Your reason' : 'Your note'}: {note}</p>}
-      <Button variant="outline" className="h-9 max-sm:h-11" onClick={() => onNote(noteRequest(d, d.doneMove!.eventId))}>{label}</Button>
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+      {note && <p className="min-w-0 wrap-anywhere">Your {word}: {note}</p>}
+      <Button variant="outline" className="h-9 max-[839px]:h-11 [@media(height<480px)]:h-11" aria-label={note ? `Change the ${word}` : undefined} onClick={() => onNote(noteRequest(d, d.doneMove!.eventId))}>{note ? 'Change' : `Add a ${word}`}</Button>
     </div>
   );
 }
@@ -42,28 +57,18 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
     e.preventDefault();
     const view = document.querySelector('[data-job-view]');
     const was = from.current;
-    // A box asked for from a row (`back`) goes back to the list, not to the job on screen beside it.
-    if (view && !r.back) return (was instanceof HTMLElement && view.contains(was) ? was : jobControl())?.focus();
-    const next = !document.querySelector(`article[data-job-id="${r.id}"]`) && r.back?.();
-    if (next) return next.focus();
+    if (view) return (was instanceof HTMLElement && view.contains(was) ? was : jobControl())?.focus();
     focusFallback(String(r.id));
     if (focusLost(null)) focusRest();
   };
-  const save = useSetMoveNote();
+  const save = useNoteSave();
   const errId = useId();
-  const reason = noteLabel(r.ended, false).endsWith('reason');
+  const reason = noteWord(r.ended) === 'reason';
   const send = () => {
     const note = text.trim();
     if (note === r.old) return done();
-    void save.mutateAsync({ id: r.id, eventId: r.eventId, note }).then(
-      () => {
-        done();
-        const word = reason ? 'reason' : 'note';
-        toast(!note ? `The ${word} is removed.` : reason ? 'Reason saved.' : 'Note saved.', { undo: {
-          said: r.old ? `The ${word} for ${r.name} is as it was.` : `The ${word} for ${r.name} is removed.`, failed: `Couldn't undo the ${word} for ${r.name}.`,
-          run: () => stillSo(r.id, (now) => userNote(now) === note).then(() => save.mutateAsync({ id: r.id, eventId: r.eventId, note: r.old })),
-        } });
-      },
+    void save.send(r, note).then(
+      (said) => { done(); said(false); },
       () => undefined, // shown in the box, which keeps the text
     );
   };
@@ -75,7 +80,7 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
         {save.error && <p id={errId} role="alert" className="text-xs text-lo">{save.error.message}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={done}>Cancel</Button>
-          <Button disabled={save.isPending} onClick={send}>Save</Button>
+          <Button disabled={save.pending} onClick={send}>Save</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

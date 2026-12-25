@@ -231,3 +231,13 @@ it.each([['goes by itself', true, 0, true], ['goes by itself before a key is typ
   expect(undone).toHaveBeenCalledTimes(calls);
   vi.useRealTimers();
 });
+
+it('R puts the cursor in the message\'s box, and is nothing without one', () => {
+  mount();
+  key('r');
+  expect(document.activeElement).toBe(document.body);
+  add('<input data-message-box aria-label="Reason" />');
+  const press = new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true });
+  act(() => { document.body.dispatchEvent(press); });
+  expect([document.activeElement?.getAttribute('aria-label'), press.defaultPrevented]).toEqual(['Reason', true]);
+});

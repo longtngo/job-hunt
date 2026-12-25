@@ -175,7 +175,7 @@ export async function stillSo(id: number, same: (now: JobDetail) => boolean) {
   if (!same(await api<JobDetail>('GET', `jobs/${id}`))) throw new ApiError(409, 'It has changed since.');
 }
 /** The note of the move that left the job Done (`JobDetail.doneMove`); '' removes it, and its Undo is the same call with the old note. */
-export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b), ['learning'], { silent: true }, undefined, undefined, DECIDES);
+export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b, undefined, true), ['learning'], { silent: true }, undefined, undefined, DECIDES);
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
 // HandForm shows the error inline. A duplicate answer created nothing: it shows at once, with no list refetch to wait for.
 export function useCreateManual() {

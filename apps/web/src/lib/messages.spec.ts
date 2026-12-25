@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, runUndo, toast, type Undo } from './messages';
+import { dismissMessage, runUndo, toast, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -208,4 +208,86 @@ it.each([
   expect(shown()).toBe('Moved Acme.');
   await tick(500);
   expect(shown()).toBe('Beta is back.');
+});
+
+describe('a message with a box', () => {
+  const sent: string[] = [];
+  const said = vi.fn();
+  const box = (of: string, send?: MessageBox['send']): MessageBox => ({ label: 'Reason', placeholder: 'Why? (optional)', text: '', send: send ?? (async (t) => { sent.push(`${of}: ${t}`); return said; }) });
+  const input = () => screen.queryByRole('textbox', { name: 'Reason' }) as HTMLInputElement | null;
+  const type = (value: string) => say(() => fireEvent.change(input()!, { target: { value } }));
+  const passed = (of = 'a', o: Parameters<typeof toast>[1] = {}) => say(() => toast(`Passed on ${of}.`, { box: box(of), ...o }));
+  const enter = () => act(async () => { fireEvent.submit(input()!.closest('form')!); });
+  beforeEach(() => { sent.length = 0; said.mockClear(); window.history.replaceState(null, '', '/'); });
+
+  it('stays 20 seconds while empty, and as long as it holds words', async () => {
+    passed();
+    await tick(19_500);
+    expect(shown()).toBe('Passed on a.');
+    await tick(800);
+    expect(shown()).toBeNull();
+    passed();
+    type('too far');
+    await tick(120_000);
+    expect([shown(), input()!.value, sent]).toEqual(['Passed on a.', 'too far', []]);
+  });
+
+  it('Enter sends once, and nothing for an empty box', async () => {
+    passed();
+    await enter();
+    expect([sent, !!input()]).toEqual([[], true]);
+    type('  too far  ');
+    const form = input()!.closest('form')!;
+    await act(async () => { fireEvent.submit(form); fireEvent.submit(form); });
+    expect([sent, input(), said.mock.calls]).toEqual([['a: too far'], null, [[false]]]);
+  });
+
+  it.each([
+    ['the next message takes its place', () => say(() => toast('Passed on b.'))],
+    ['it is dismissed', () => say(dismissMessage)],
+    ['the person goes to another job', async () => { window.history.pushState(null, '', '/?job=2'); await tick(300); }],
+    ['the page is left', () => say(() => window.dispatchEvent(new Event('pagehide')))],
+  ])('words left unsent are sent once, unsaid, when %s', async (_, leave) => {
+    passed();
+    type('too far');
+    await act(async () => { await leave(); });
+    await tick(60_000);
+    expect([sent, said.mock.calls.length]).toEqual([['a: too far'], 0]);
+  });
+
+  it('nothing takes the box from under the person in it', async () => {
+    passed();
+    say(() => input()!.focus());
+    say(() => toast('Passed on b.'));
+    expect([shown(), sent]).toEqual(['Passed on a.', []]);
+  });
+
+  it('Escape leaves the box and keeps the words', async () => {
+    passed();
+    say(() => input()!.focus());
+    type('too far');
+    say(() => fireEvent.keyDown(input()!, { key: 'Escape' }));
+    expect([document.activeElement === input(), input()!.value, shown(), sent]).toEqual([false, 'too far', 'Passed on a.', []]);
+  });
+
+  it('Undo drops the words; an Undo the server did not answer gives them back', async () => {
+    passed('a', { undo: undo('a') });
+    type('too far');
+    await act(async () => { runUndo(); });
+    expect([shown(), input(), sent]).toEqual(['a is back.', null, []]);
+    say(dismissMessage);
+    passed('b', { undo: undo('b', () => Promise.reject(new ApiError(503, 'No server.'))) });
+    type('too near');
+    await act(async () => { runUndo(); });
+    expect([shown(), input()!.value, sent]).toEqual(["Couldn't undo b. No server.", 'too near', []]);
+  });
+
+  it('a send that was refused waits with its words; closing it drops them', async () => {
+    say(() => toast.error('Could not save.', { box: { ...box('a'), text: 'kept' } }));
+    window.history.pushState(null, '', '/?job=3');
+    await tick(60_000);
+    expect([shown(), input()!.value, sent]).toEqual(['Could not save.', 'kept', []]);
+    say(dismissMessage);
+    expect([shown(), sent]).toEqual([null, []]);
+  });
 });

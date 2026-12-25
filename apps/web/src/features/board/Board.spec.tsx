@@ -1113,23 +1113,25 @@ describe('Board', () => {
   });
 
   it.each([
-    ['Rejected', { outcome: 'Rejected' }, 'Finished Co1: rejected.', 'Add a note'],
-    ['No reply', { outcome: 'Abandoned', ending: 'noReply' }, 'Finished Co1: no reply.', 'Add a note'],
-    ['I withdrew', { outcome: 'Abandoned', ending: 'withdrew' }, 'Finished Co1: I withdrew.', 'Add a reason'],
-    ['Accepted', { outcome: 'Accepted' }, 'Finished Co1: accepted.', 'Add a note'],
-  ])('%s at the drop finishes the job, with Undo and the offer of a word', async (pick, body, said, offer) => {
+    ['Rejected', { outcome: 'Rejected' }, 'Finished Co1: rejected.', 'Add a note (optional)'],
+    ['No reply', { outcome: 'Abandoned', ending: 'noReply' }, 'Finished Co1: no reply.', 'Add a note (optional)'],
+    ['I withdrew', { outcome: 'Abandoned', ending: 'withdrew' }, 'Finished Co1: I withdrew.', 'Why? (optional)'],
+    ['Accepted', { outcome: 'Accepted' }, 'Finished Co1: accepted.', 'Add a note (optional)'],
+  ])('%s at the drop finishes the job, with Undo and a box for the words', async (pick, body, said, asks) => {
     server.use(http.patch('*/api/jobs/:id/status', async ({ params, request }) => { patches.push({ id: String(params.id), body: (await request.json()) as Record<string, unknown> }); return HttpResponse.json({ eventId: 7 }); }));
     const undone: unknown[] = [];
     server.use(http.post('*/api/jobs/:id/status/undo', async ({ request }) => { undone.push(await request.json()); return HttpResponse.json({}); }));
+    const noted: unknown[] = [];
+    server.use(http.patch('*/api/jobs/:id/status/note', async ({ request }) => { noted.push(await request.json()); return HttpResponse.json({}); }));
     await view([job(1, { status: 'applied' })]);
     await drop(1, 'done');
     fireEvent.click(screen.getByRole('button', { name: pick }));
     await waitFor(() => expect(patches).toEqual([{ id: '1', body: { status: 'done', from: 'applied', ...body } }]));
     await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-    const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void }; undo: { run: () => void } }];
-    expect([text, !!opts.undo, opts.action.label]).toEqual([said, true, offer]);
-    act(() => opts.action.onClick());
-    expect(await screen.findByRole('dialog', { name: /(Note|Reason) for Co1/ })).toBeTruthy();
+    const [text, opts] = vi.mocked(toast).mock.calls[0] as unknown as [string, { box: { placeholder: string; send: (t: string) => Promise<unknown> }; undo: { run: () => void } }];
+    expect([text, !!opts.undo, opts.box.placeholder]).toEqual([said, true, asks]);
+    await act(() => opts.box.send('gone quiet'));
+    expect(noted).toEqual([{ eventId: 7, note: 'gone quiet' }]);
     opts.undo.run();
     await waitFor(() => expect(undone).toEqual([{ eventId: 7 }]));
   });

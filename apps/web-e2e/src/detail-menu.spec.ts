@@ -114,13 +114,10 @@ for (const how of ['Done', 'Escape']) {
 for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 844]] as const) test.describe(`on ${size}`, () => {
   const phone = width < 840;
   test.use({ hasTouch: phone });
-  test(`on ${size}, "Add a reason" from the message opens on its text box, and Escape stays in the job`, async ({ page }) => {
+  test(`on ${size}, "Add a reason" in a passed job's header opens on its text box, and Escape stays in the job`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    await one(page, {});
-    const pass = page.getByRole('button', { name: 'Pass', exact: true }), add = page.getByRole('button', { name: 'Add a reason' });
-    await (phone ? pass.tap() : pass.click());
-    await add.waitFor();
-    await barReady(page);
+    await one(page, { status: 'done', outcome: 'Abandoned', ended: 'passed', doneMove: { eventId: 4, note: null } });
+    const add = page.getByRole('button', { name: 'Add a reason' });
     await (phone ? add.tap() : add.click());
     const box = page.getByRole('dialog', { name: /^Reason for/ });
     await expect(box.getByRole('textbox')).toBeFocused();
@@ -128,7 +125,7 @@ for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 
     await expect(box.getByRole('textbox')).toHaveValue('too far');
     await page.keyboard.press('Escape');
     await expect(box).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-job-view]'))).toBe(true);
+    await expect(add).toBeFocused();
   });
 });
 

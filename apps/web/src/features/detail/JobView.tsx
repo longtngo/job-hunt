@@ -25,7 +25,7 @@ import { ApplicationSent } from './ApplicationSent';
 import { CompanyHistory } from './CompanyHistory';
 import { FailedSource } from './FailedSource';
 import { FollowUpDialog, useFollowUp } from './FollowUp';
-import { MoveNoteLine, noteRequest, type NoteRequest } from './MoveNote';
+import { MoveNoteLine, useSaveNote, type NoteRequest } from './MoveNote';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
@@ -210,6 +210,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
+  const saveNote = useSaveNote();
   // With no view of a job left on screen, the job's row takes focus once it is back where it was; one that is open, or reopens, keeps focus itself.
   const backFocus = (back: Promise<unknown>) => {
     if (!document.querySelector('[data-job-view]')) return focusAfterUndo(`article[data-job-id="${d.id}"]`, back);
@@ -228,7 +229,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     // A job that only changed columns on the Board stays open, whatever the setting says.
     const { go, reopen } = stays?.(to) ? { go: () => undefined, reopen: undefined } : after();
     void setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...(finish && ENDING[finish]) }).then(
-      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, note: (eventId) => onNote(noteRequest(d, eventId, finish)) }, r.followUpCleared); go(); },
+      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, save: saveNote }, r.followUpCleared); go(); },
       (e: Error) => moveFailedToast(d, e, () => move(to, finish)),
     );
   };
@@ -433,7 +434,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         <>
           <ApplicationSent d={d} onOpenRun={onOpenRun} />
           <Rounds d={d} />
-          <Block title="Timeline"><Timeline d={d} /><MoveNoteLine d={d} onNote={onNote} /></Block>
+          <Block title="Timeline"><Timeline d={d} /></Block>
           <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>
         </>
       ),
@@ -501,6 +502,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
               {d.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
             </p>
             {line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>}
+            <MoveNoteLine d={d} onNote={onNote} />
           </>
         )}
         {readFailed ? <FailedSource job={d} onArchive={archive} />

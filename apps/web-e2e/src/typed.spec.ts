@@ -54,9 +54,9 @@ const BOXES: [string, 'applied' | undefined, (page: Page, press: Press) => Promi
   }],
   ['a reason after Pass', undefined, async (page, press) => {
     await press(jobBox(page).getByRole('button', { name: 'Pass', exact: true }));
-    await page.getByRole('button', { name: 'Add a reason' }).waitFor(WAIT);
+    await page.getByRole('textbox', { name: 'Reason' }).waitFor(WAIT);
     await barReady(page); // the message bar ignores a pointer for its first 350 ms
-    await press(page.getByRole('button', { name: 'Add a reason' }));
+    await press(page.getByRole('textbox', { name: 'Reason' }));
     await expect(page.getByRole('textbox', { name: 'Reason' })).toBeFocused();
     await page.keyboard.type('too junior', { delay: 40 });
   }],
