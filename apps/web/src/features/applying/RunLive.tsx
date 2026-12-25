@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ApplyFrame } from '@jh/shared';
-import { pollFrames } from '@/api/hooks';
+import { pollFrames, useJob } from '@/api/hooks';
 import { LiveFrame } from '@/features/live/LiveFrame';
 import { Spin } from './StepList';
 
@@ -11,7 +11,7 @@ type Shown = { jpeg: string; path: string; host: string } | null;
  * another run, or of none, never replaces what this run showed). Input goes to this run's own route, only while `enabled`.
  * `ended`: the run has left the slot, so no frame can come; the last one stays. The panel keys it by run, so a new run starts blank.
  */
-export function RunLive({ runId, enabled, you, ended = false }: { runId: number; enabled: boolean; you: boolean; ended?: boolean }) {
+export function RunLive({ runId, jobId, enabled, you, ended = false }: { runId: number; jobId: number; enabled: boolean; you: boolean; ended?: boolean }) {
   const [shown, setShown] = useState<Shown>(null);
   useEffect(() => {
     if (ended) return;
@@ -37,15 +37,23 @@ export function RunLive({ runId, enabled, you, ended = false }: { runId: number;
     return () => ac.abort();
   }, [runId, ended]);
 
+  // The page is gone: a line, not an empty box, and the post to check it by.
+  const url = useJob(ended ? jobId : null).data?.url;
+  const post = url && /^https?:/i.test(url) && <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center text-sm text-primary underline underline-offset-4 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">Open post</a>;
+  if (ended && !shown) return <p className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">The page is closed. {post}</p>;
+
   return (
+    <div className="grid gap-1">
+    {ended && post}
     <LiveFrame
       jpeg={shown?.jpeg ?? null} path={shown?.path ?? ''} host={shown?.host ?? ''} enabled={enabled && !!shown} you={you}
       imgAlt="Live view of the application page" inputLabel="Application page: click and type here" inputPath={`apply/runs/${runId}/input`}
       placeholder={
         <div className="absolute inset-0 flex items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
-          {ended ? 'The page is closed.' : <><Spin /> Opening the post…</>}
+          <Spin /> Opening the post…
         </div>
       }
     />
+    </div>
   );
 }

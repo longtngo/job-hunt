@@ -446,7 +446,8 @@ export const useAnswer = (runId: number) => useApi((b: AnswerInput) => api('POST
 /** `mine`: your edited box, rewritten instead of a fresh draft. `drafted: false`: no new draft, the earlier one is kept. */
 export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mine?: string }) => api<{ drafted: boolean }>('POST', `apply/runs/${runId}/draft`, b), ['apply']);
 export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
-export const useApprove = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/submit`), ['apply']);
+/** `page`: the server's name for the page that was checked (`review.key`); it refuses if another one waits now. */
+export const useApprove = (runId: number) => useApi((page?: string) => api('POST', `apply/runs/${runId}/submit`, page ? { page } : undefined), ['apply']);
 export const useConfirmSent = (runId: number) => useApi((sent: boolean) => api('POST', `apply/runs/${runId}/confirm`, { sent }), ['apply']);
 export type AttachResult = { result: 'taken' } | { result: 'refused'; reason: string };
 const attachScope = (runId: number) => `attach-${runId}`;

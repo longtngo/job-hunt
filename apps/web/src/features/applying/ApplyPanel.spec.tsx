@@ -220,40 +220,7 @@ describe('ApplyPanel', () => {
     await waitFor(() => expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":false}' }));
   });
 
-  it.each([
-    ['Hand back to the agent', { control: 'user' }, 'side'],
-    ['Hand back', { control: 'user' }, 'expanded'],
-    ['Try again', { state: 'stopped', reason: 'no-apply' }, 'side'],
-  ] as const)('%s takes no press as it appears, where the button just pressed stood', async (name, o, mode) => {
-    const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
-    renderWithClient(<ApplyPanel {...props()} mode={mode} />);
-    const b = (await screen.findAllByRole('button', { name }))[0];
-    fireEvent.click(b);
-    await wait(100);
-    expect(hits).toEqual([]);
-    await waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
-    fireEvent.click(b);
-    await waitFor(() => expect(hits).toHaveLength(1));
-  });
 
-  // Stop is in the bar: once it has stopped the run, what closes the form or starts again must not take the second press.
-  const soon = () => new Date(Date.now() + 50_000).toISOString();
-  it.each([
-    ['Close the form', { state: 'stopped', reason: 'by-you', closeAt: null }],
-    ['Start over', { state: 'stopped', reason: 'by-you', closeAt: null }],
-    ['Close now', { state: 'stopped', reason: 'by-you', closeAt: soon() }],
-    ['Start over', { state: 'closed', reason: 'crash' }],
-  ] as const)('%s takes no press as it appears (%o)', async (name, o) => {
-    const hits = serve(() => detail({ ...o, jobBack: true } as Partial<ApplyRunDetail>));
-    renderWithClient(<ApplyPanel {...props()} />);
-    const b = await screen.findByRole('button', { name });
-    fireEvent.click(b);
-    await wait(100);
-    expect(hits).toEqual([]);
-    await waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
-    fireEvent.click(b);
-    await waitFor(() => expect(hits).toHaveLength(1));
-  });
 
   it('input reaches the run only while you have control', async () => {
     let d = detail();

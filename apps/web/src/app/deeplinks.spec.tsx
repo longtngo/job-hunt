@@ -461,7 +461,7 @@ describe('deep links: apply-run links', () => {
   });
 
   it('opening a run from Applying pushes ?tab=applying&run=<id>', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [{ ...ARUN, state: 'confirm' }], paused: false, enabled: true, needsYou: 0 })));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [{ ...ARUN, state: 'closed', reason: 'crash' }], paused: false, enabled: true, needsYou: 0 })));
     renderApp();
     await pick(/^Applying/);
     const show = await screen.findByRole('button', { name: /Co\d\s*Engineer/ });
@@ -494,6 +494,30 @@ describe('deep links: apply-run links', () => {
     await settle();
     expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
   });
+  it('a phone opens no run by itself: the list, with what needs you first', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((m: string) => ({ ...real(m), matches: m.includes('840px') })) as typeof real;
+    try {
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })));
+      window.history.replaceState(null, '', '/?tab=applying');
+      renderApp();
+      expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
+      await settle();
+      expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
+      expect(window.location.search).toBe('?tab=applying');
+    } finally { window.matchMedia = real; }
+  });
+
+  // The link names a job: that is what to show, not a run beside it.
+  it('a link to a job on Applying opens no run beside it', async () => {
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })));
+    window.history.replaceState(null, '', '/?tab=applying&job=1');
+    renderApp();
+    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
+    await settle();
+    expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
+  });
+
   it('Back to ?run=8 (fetched after) writes nothing', async () => {
     renderApp();
     await selected(/^Inbox/);

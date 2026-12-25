@@ -965,9 +965,6 @@ describe('one write per click', () => {
     const hits = serve({ once: true });
     mount(<><PanelCards run={rev({ final })} {...cbs()} /><MessageBar /></>);
     const open = btn(`${name}…`);
-    // Off when it appears: a press meant for what stood there before does nothing.
-    fireEvent.click(open);
-    expect(screen.queryByRole('dialog')).toBeNull();
     await armed(open);
     fireEvent.click(open);
     fireEvent.click(open);
@@ -975,9 +972,6 @@ describe('one write per click', () => {
     // Focus is on the question, never on a button.
     expect(document.activeElement).toBe(within(dialog).getByRole('heading', { name: `Send ${final ? 'this application' : 'this page'} to ${CO}?` }));
     const yes = within(dialog).getByRole('button', { name });
-    fireEvent.click(yes);
-    await wait(100);
-    expect(hits).toEqual([]); // nor does the dialog's own button, as it opens
     await armed(yes);
     fireEvent.click(yes);
     fireEvent.click(yes);
@@ -1013,20 +1007,6 @@ describe('one write per click', () => {
     expect(hits).toEqual([]);
   });
 
-  it.each([
-    ['Use this answer', run({ questions: [essay] })],
-    ['Yes, it was sent', run({ state: 'confirm', turn: null })],
-    ['No', run({ state: 'confirm', turn: null })],
-  ] as const)('%s takes no press as it appears, where another button may have just stood', async (name, r) => {
-    const hits = serve();
-    mount(<PanelCards run={r} {...cbs()} />);
-    fireEvent.click(btn(name));
-    await wait(100);
-    expect(hits).toEqual([]);
-    await armed(btn(name));
-    fireEvent.click(btn(name));
-    await waitFor(() => expect(hits).toHaveLength(1));
-  });
 
   it.each([['Save and start', ['PATCH']]] as const)('MissingBasics %s: two clicks in one tick start once', async (name, first) => {
     const hits = serve({ once: true });

@@ -46,7 +46,7 @@ describe('ApplyingPage', () => {
     serve(seeded());
     const p = props();
     renderWithClient(<ApplyingPage {...p} />);
-    expect(await screen.findByRole('heading', { name: 'Now' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
     expect(screen.getByText('One at a time, best fit first')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pause queue' })).toBeTruthy();
     const now = row('Acme');
@@ -62,7 +62,7 @@ describe('ApplyingPage', () => {
     serve(seeded());
     const p = props();
     renderWithClient(<ApplyingPage {...p} openId={14} />);
-    await screen.findByRole('heading', { name: 'Now' });
+    await screen.findByRole('heading', { name: 'Needs you' });
     for (const [company, runId] of [['Acme', 10], ['Datadog', 14], ['Kestrel Bank', 16]] as const) {
       fireEvent.click(within(row(company)).getByRole('button', { name: new RegExp(company) }));
       expect(p.onOpenRun).toHaveBeenLastCalledWith(runId, runId + 100);
@@ -202,11 +202,29 @@ describe('ApplyingPage', () => {
   });
 
   it('empty with finished runs lists them', async () => {
-    serve(seeded({ now: null, queue: [] }));
+    serve(seeded({ now: null, queue: [], finished: seeded().finished.filter((r) => r.state !== 'confirm') }));
     renderWithClient(<ApplyingPage {...props()} />);
     expect(await screen.findByRole('heading', { name: 'Nothing to apply for' })).toBeTruthy();
     expect(screen.getByText('Datadog')).toBeTruthy();
     expect(screen.queryByText(/^No applications yet/)).toBeNull();
+  });
+
+  // The page leads with what waits for the person, and says "nothing to apply for" only when nothing does.
+  it('a run at "Did it go through?" with an empty queue stands first, under Needs you, with no Nothing to apply for', async () => {
+    serve(seeded({ now: null, queue: [] }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    const heads = await screen.findAllByRole('heading', { level: 2 });
+    expect(heads.map((h) => h.textContent)).toEqual(['Needs you', 'Now', 'Last 7 days']);
+    expect(screen.queryByText(/Nothing to apply for/)).toBeNull();
+    expect(screen.getAllByRole('article', { name: 'Northwind' })).toHaveLength(1);
+  });
+
+  it('a Now run the agent has is under Now, and no Needs you', async () => {
+    serve(seeded({ now: { ...seeded().now!, state: 'running' }, finished: [] }));
+    renderWithClient(<ApplyingPage {...props()} />);
+    expect(await screen.findByRole('heading', { name: 'Now' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Needs you' })).toBeNull();
+
   });
 });
 
@@ -335,6 +353,7 @@ describe('ApplyingPage while Apply for me is off', () => {
     expect(within(row('Northwind')).getByText(/Did it go through/)).toBeTruthy();
     for (const co of ['Acme', 'Lumen Health', 'Brightline Freight', 'Datadog', 'Parcelwise', 'Kestrel Bank', 'Orbital Freight']) expect(screen.queryByText(co)).toBeNull();
     for (const h of ['Now', 'Next', 'Last 7 days']) expect(screen.queryByRole('heading', { name: h })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeTruthy();
     for (const b of [/Pause queue/, /Resume queue/, 'Start over', 'Run next', /^Remove/]) expect(screen.queryByRole('button', { name: b })).toBeNull();
     expect(screen.getAllByRole('article')).toHaveLength(1);
     fireEvent.click(within(north.closest('article') as HTMLElement).getByRole('button', { name: /Northwind/ }));
@@ -352,7 +371,7 @@ describe('ApplyingPage while Apply for me is off', () => {
   it('on, the same data shows Now, Up next, Finished and Pause (the other arm)', async () => {
     serve(seeded({ enabled: true }));
     renderWithClient(<ApplyingPage {...props()} />);
-    for (const h of ['Now', 'Next', 'Last 7 days']) expect(await screen.findByRole('heading', { name: h })).toBeTruthy();
+    for (const h of ['Needs you', 'Next', 'Last 7 days']) expect(await screen.findByRole('heading', { name: h })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pause queue' })).toBeTruthy();
     expect(screen.getByText('Datadog')).toBeTruthy();
   });

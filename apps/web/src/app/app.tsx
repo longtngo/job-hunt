@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { localDay } from '@jh/shared';
+import { localDay, needsYouOf } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
 import { toast } from '@/lib/messages';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
@@ -357,16 +357,18 @@ export function App() {
     try { window.history[write](state, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
     setCame(entry()?.jh?.from);
   }, [search, popped]);
-  // Arriving on Applying with room for both, the run that is Now shows beside the list. Once a visit, so a run that starts later
+  // Arriving on Applying with room for both, the run that waits for the person, else the one that is Now, shows beside the list. Once a visit, so a run that starts later
   // never takes the screen from under the person. After the address's writer: this is no place to go Back to.
   const arrived = useRef(false);
   useEffect(() => {
     if (tab !== 'applying') { arrived.current = false; return; }
     if (!apply || arrived.current) return;
     arrived.current = true;
-    if (run || oneColumn || chatOn || !apply.now) return;
+    const first = (apply.now && needsYouOf(apply.now) ? apply.now : apply.finished.find((r) => r.state === 'confirm')) ?? apply.now;
+    // A link to a job shows the job, not a run as well.
+    if (run || oneColumn || chatOn || selectedId !== null || !first) return;
     swap.current = true;
-    setRun({ id: apply.now.id, mode: 'side' });
+    setRun({ id: first.id, mode: 'side' });
   }, [tab, apply]);
   // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
   // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
@@ -614,9 +616,15 @@ export function App() {
   };
   const toProfile = () => goSettings('profile');
   const openAiTools = (then?: () => void) => goSettings('ai-tools', then);
-  const applyProps = { listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
-  const applyingCount = !apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms;
+  // A new run from Start over takes the panel; the button that made it is gone, so the new heading takes focus.
+  const runTitle = useRef(false);
+  const followRun = (id: number) => { runTitle.current = true; setRun((now) => ({ id, mode: now?.mode ?? 'side' })); };
+  // A phone's run page draws the message itself, above its own buttons.
+  const runPage = compact && !q && tab === 'applying' && !!run && !chatShown;
+  const applyProps = { onRun: followRun, focus: runTitle, messages: runPage, listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
+  // The badge, the same on the desktop's tab and the phone's: what needs the person, else what is queued or going, else none.
+  const applyingCount = !apply ? null : needsYou || (applyOn ? (apply.now ? 1 : 0) + apply.queue.length : 0) || null;
   // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
   const named = (t: Tab) => (compact ? { 'aria-labelledby': undefined, 'aria-label': PAGE_NAMES[t] } : {});
   const banners = data && (
@@ -666,7 +674,7 @@ export function App() {
   // Out of sight behind the chat's page or a run's own screen, the app draws none: those have their own.
   const chatPage = chatShown && (compact || (nar && tab === 'applying'));
   // The Add jobs box draws the bar itself, above what it covers.
-  const away = expanded || chatPage || adding;
+  const away = expanded || chatPage || adding || runPage;
   const unreadBar = unreadSide && pageUp && !away;
   const jobBar = !away && !unreadSide && !q && !chatCovers && (pageUp || aside || (mode === 'pane' && !listPage && shownId !== null));
 
@@ -721,7 +729,7 @@ export function App() {
                 </div>
               )}
             </main>
-            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} searching={searching} /></div>}
+            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} applying={applyingCount} searching={searching} /></div>}
           </div>
         </div>
         <LeaveDialog />

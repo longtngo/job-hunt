@@ -148,7 +148,7 @@ describe('App shell', () => {
     // A stopped run's job is back in the Inbox (Stop puts the job back).
     expect(screen.getByRole('tab', { name: 'Inbox 3 2 new' })).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /^Applying/ }), { button: 0 });
-    expect(await screen.findByRole('heading', { name: 'Now' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
     // The search covers every page, the Applying tab too.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'zzz' } });
     expect(screen.getByText(/No jobs match "zzz"/)).toBeTruthy();
@@ -775,7 +775,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1)] });
     renderApp();
     await screen.findByRole('tab', { name: 'Inbox 1' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 1', 'Applying 0', 'Board', 'Searches', 'Activity']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 1', 'Applying ', 'Board', 'Searches', 'Activity']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
     await goTo('Profile & settings');
     expect(await screen.findByLabelText('Lowest base salary')).toBeTruthy();
@@ -1457,7 +1457,7 @@ describe('App shell', () => {
       fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
       expect(await screen.findByText('Nothing to apply for')).toBeTruthy();
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByRole('tab', { name: 'Applying 0' }).getAttribute('aria-selected')).toBe('true'); // a loaded 0 shows
+      expect(screen.getByRole('tab', { name: 'Applying' }).getAttribute('aria-selected')).toBe('true'); // a loaded 0 shows
     });
 
     it('while the first read is loading, the Applying tab stays on a link to it; off elsewhere the tab is not drawn until the read says on', async () => {

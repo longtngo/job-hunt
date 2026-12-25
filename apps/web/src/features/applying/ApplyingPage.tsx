@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { APPLY_SLOT_STATES, applyCopy, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
+import { APPLY_SLOT_STATES, applyCopy, needsYouOf, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
 import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { TOUCH } from './ApplyPanel';
+import { useGuard } from './press';
 import { clock, dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -42,7 +43,7 @@ const Badge = ({ children }: { children: React.ReactNode }) => <span className="
 function Row({ r, n, line, current, onOpen, title, children }: { r: ApplyRunView; n?: number; line?: React.ReactNode; current?: boolean; onOpen: () => void; title?: string; children?: React.ReactNode }) {
   const name = `apply-run-${r.id}`;
   return (
-    <article aria-labelledby={name} className={cn('flex flex-wrap items-center gap-x-2 border-b px-4', current && 'bg-accent')}>
+    <article aria-labelledby={name} data-sig={`${r.id}|${r.state}`} className={cn('flex flex-wrap items-center gap-x-2 border-b px-4', current && 'bg-accent')}>
       <button type="button" title={title} aria-current={current || undefined} className="flex min-h-11 min-w-0 flex-[1_1_14rem] cursor-pointer items-start gap-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset" onClick={onOpen}>
         <ScoreTile score={r.score} className="h-7 w-10 shrink-0 rounded-md text-sm" />
         <span className="grid min-w-0 flex-1 gap-0.5">
@@ -51,7 +52,7 @@ function Row({ r, n, line, current, onOpen, title, children }: { r: ApplyRunView
           {line && <span className="flex flex-wrap items-center gap-1.5 text-xs [overflow-wrap:anywhere] text-muted-foreground">{line}</span>}
         </span>
       </button>
-      <span className="ml-auto flex flex-wrap gap-1.5 py-1.5 empty:hidden">{children}</span>
+      <span data-guard className="ml-auto flex flex-wrap gap-1.5 py-1.5 empty:hidden">{children}</span>
     </article>
   );
 }
@@ -105,13 +106,20 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
   const pause = usePauseQueue();
   const { once } = useOnce();
   const compact = useCompact();
+  useGuard();
   if (!data) return isError ? <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load Apply for me. <Button variant="outline" className="ml-1" onClick={() => void refetch()}>Retry</Button></p></div> : null;
   const { now, queue, paused } = data;
   // Off: only the runs waiting at "Did it go through?" (no Now, queue, Pause or Start over); none, no page.
   const finished = on ? data.finished : data.finished.filter((r) => r.state === 'confirm');
-  const done = finished.map((r) => <Finished key={r.id} r={r} current={openId === r.id} onOpenRun={onOpenRun} />);
+  const rowOf = (r: ApplyRunView) => <Finished key={r.id} r={r} current={openId === r.id} onOpenRun={onOpenRun} />;
+  const live = (r: ApplyRunView) => <Row r={r} current={openId === r.id} onOpen={() => onOpenRun(r.id, r.jobId)} line={<><RunStatePill r={r} /> <span>{[r.line, r.startedAt && `started ${clock(r.startedAt)}`].filter(Boolean).join(' · ')}</span></>} />;
   if (!on && !finished.length) return null;
-  const idle = !now && !queue.length;
+  // What waits for the person comes first, wherever it stands in the queue's life.
+  const waiting = now && on && needsYouOf(now) ? now : null;
+  const asked = finished.filter((r) => r.state === 'confirm');
+  const needs = !!waiting || !!asked.length;
+  const rest = finished.filter((r) => r.state !== 'confirm');
+  const idle = !now && !queue.length && !needs;
   return (
     <div className={cn('w-full', openId === undefined && 'max-w-[820px]', compact && TOUCH)}>
       <div className="grid gap-2 border-b px-4 py-3">
@@ -119,11 +127,18 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
         {on && (
           <div className="flex flex-wrap items-center gap-2">
             <span className="mr-auto text-sm text-muted-foreground">{idle ? 'Nothing is running.' : 'One at a time, best fit first'}</span>
-            {!idle && <Button variant="outline" className={BTN} disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume queue' : 'Pause queue'}</Button>}
+            {(now || queue.length > 0) && <span data-guard><Button variant="outline" className={BTN} disabled={pause.isPending} onClick={() => once('pause', () => pause.mutateAsync(!paused))}>{paused ? 'Resume queue' : 'Pause queue'}</Button></span>}
           </div>
         )}
       </div>
-      {!on ? done : (
+      {needs && (
+        <>
+          <Head title="Needs you" />
+          {waiting && live(waiting)}
+          {asked.map(rowOf)}
+        </>
+      )}
+      {!on ? null : (
         <>
           {idle ? (
             <div className="grid justify-items-center gap-2 border-b p-6 text-center">
@@ -133,10 +148,12 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
             </div>
           ) : (
             <>
-              <Head title="Now" />
-              {now
-                ? <Row r={now} current={openId === now.id} onOpen={() => onOpenRun(now.id, now.jobId)} line={<><RunStatePill r={now} /> <span>{[now.line, now.startedAt && `started ${clock(now.startedAt)}`].filter(Boolean).join(' · ')}</span></>} />
-                : <p className="border-b px-4 py-3 text-sm text-muted-foreground">Nothing is running.</p>}
+              {!waiting && (
+                <>
+                  <Head title="Now" />
+                  {now ? live(now) : <p className="border-b px-4 py-3 text-sm text-muted-foreground">Nothing is running.</p>}
+                </>
+              )}
               {queue.length > 0 && (
                 <>
                   <Head title="Next" note={`${queue.length} queued, best fit first · they left the Inbox; Remove puts one back`} />
@@ -146,8 +163,8 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
             </>
           )}
           <Head title="Last 7 days" />
-          {finished.length
-            ? done
+          {rest.length
+            ? rest.map(rowOf)
             : <p className="px-4 py-3 text-sm text-muted-foreground">No applications yet. Submitted ones move to Applied on the Board; stopped ones go back to the Inbox.</p>}
         </>
       )}

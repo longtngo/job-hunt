@@ -12,6 +12,7 @@ import { FileAskCard, PanelCards, skippedText } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 import { MessageBar } from '@/features/shell/MessageBar';
+import { useGuard } from './press';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { useCompact } from '@/lib/use-compact';
 import { ChevronLeftIcon } from 'lucide-react';
@@ -32,12 +33,20 @@ interface ApplyPanelProps {
   onChat?: (jobId: number) => void;
   /** The list of runs is on screen beside the panel: no line about the others. */
   listShown?: boolean;
+  /** Start over made a new run: it is what to show. */
+  onRun?: (runId: number) => void;
+  /** Set when the panel is opened by a press that took its own button away: the heading takes focus once. */
+  focus?: React.RefObject<boolean>;
+  /** A phone's run page draws the message itself, above the buttons under the thumb. */
+  messages?: boolean;
 }
 
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 const ENDED: readonly string[] = ['confirm', 'submitted', 'closed'];
 /** Stopped because the post has no usable Apply: v3's error state. */
 const couldnt = (r: ApplyRunDetail) => r.state === 'stopped' && noUsableApply(r);
+/** You stopped it: Stop has been said, and only the card's own Close shuts the form. */
+const byYou = (r: ApplyRunDetail) => r.state === 'stopped' && r.reason === 'by-you';
 const youHave = (r: ApplyRunDetail) => r.control === 'user' && SLOT.includes(r.state);
 
 export const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi'; children: React.ReactNode }) => (
@@ -53,18 +62,6 @@ export function Actions({ children }: { children: React.ReactNode }) {
   return bar ? createPortal(children, bar) : <Row>{children}</Row>;
 }
 
-/** True once `key` has been on screen for `ms`: a button that sends or decides, drawn where another one just was, takes no press meant for that one. */
-export function useArmed(key: string | null, ms = 800) {
-  const [armed, setArmed] = useState<string | null>(null);
-  useEffect(() => {
-    setArmed(null);
-    if (key === null) return;
-    const t = setTimeout(() => setArmed(key), ms);
-    return () => clearTimeout(t);
-  }, [key, ms]);
-  return key !== null && armed === key;
-}
-
 /** A long button wraps inside the panel, at 320 px and at 200% text too. */
 const WRAP = '[&_button]:h-auto [&_button]:min-h-9 [&_button]:max-w-full [&_button]:shrink [&_button]:whitespace-normal [&_button]:[overflow-wrap:anywhere]';
 /** Every button, field and fold 44 px on a phone, 844x390 included; text in a field 16 px there. */
@@ -78,7 +75,7 @@ const open = (r: ApplyRunDetail) => youHave(r) || ['starting', 'running', 'waiti
 function Stop({ r }: { r: ApplyRunDetail }) {
   const act = useApplyAction();
   const { once, pending } = useOnce();
-  if (!open(r)) return null;
+  if (!open(r) || byYou(r)) return null;
   const why = r.state === 'review' ? applyCopy.review.stop : r.turn === 'sign-in' ? "Stop, I'll apply myself" : undefined;
   return <Button variant="outline" className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
 }
@@ -89,16 +86,14 @@ function Take({ r }: { r: ApplyRunDetail }) {
   const { once } = useOnce();
   const you = youHave(r);
   const attaching = useAttaching(r.id);
-  // Hand back lets the agent go on, and it stands where Take control was.
-  const armed = useArmed(you ? `hand:${r.id}` : null);
   if (!open(r)) return null;
   return you
-    ? <Button key="hand-back" data-typed-past="" disabled={ctl.isPending || attaching || !armed} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
+    ? <Button key="hand-back" data-typed-past="" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
     : <Button key="take" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>;
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
-function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void }) {
+function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
   const keep = useKeepOpen(r.id);
@@ -108,27 +103,30 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   const enqueue = useEnqueue();
   const { once, pending } = useOnce();
   const attaching = useAttaching(r.id);
-  // What lets the agent go on, starts again or closes the form can take the place of the button just pressed (Stop above all): not for a moment.
-  const armed = useArmed(youHave(r) ? `hand:${r.id}` : r.state === 'stopped' || r.state === 'closed' ? `${r.state}:${r.id}:${closingIn != null}` : null);
+  // Another run of this job is queued or going: it is the one to watch, and there is nothing to start again.
+  const apply = useApply().data;
+  const newer = !!apply && [apply.now, ...apply.queue].some((x) => x != null && x.jobId === r.jobId && x.id !== r.id);
+  const restart = async () => { const { id } = await over.mutateAsync(r.id); onRun?.(id); };
   const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending || attaching;
   const take = () => once('take', () => ctl.mutateAsync(true));
-  const startOver = (variant: 'default' | 'outline' = 'default') => r.jobBack && <Button key="start-over" variant={variant} data-typed-past="" disabled={busy || !armed} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
+  const startOver = (variant: 'default' | 'outline' = 'default') => r.jobBack && !newer && <Button key="start-over" variant={variant} data-typed-past="" disabled={busy} onClick={() => once('start-over', restart)}>Start over</Button>;
+  const closeForm = <Button variant="ghost" data-typed-past="" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close the form</Button>;
   // A page you stopped gets v3's closing card in its last minute; any other card stays, with the countdown as a line under it.
   const line = closingIn != null && <div className="text-sm text-mid"><b>Closes in {closingIn}.</b></div>;
   if (closingIn != null && r.reason === 'by-you' && !youHave(r)) return (
     <>
       <Callout tone="mid"><b>Closes in {closingIn}.</b>{applyCopy.closing(closingIn, r.filled, r.keepOpenMin).slice(`Closes in ${closingIn}.`.length)}</Callout>
       <Actions>
-        <Button variant="outline" data-typed-past="" disabled={!armed || pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close now</Button>
+        <Button variant="outline" data-typed-past="" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close now</Button>
         <Button key="keep" disabled={busy} onClick={() => once('keep', async () => { await keep.mutateAsync(); await ctl.mutateAsync(true); })}>Keep it open and finish myself</Button>
       </Actions>
     </>
   );
-  if (youHave(r)) return (
+  if (youHave(r) && !byYou(r)) return (
     <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
       <div className="text-xs font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">You have control</div>
       <div>Click and type in the form below. The agent is paused and watches; it does not act while you have control.</div>
-      <Actions><Button key="hand-back-card" data-typed-past="" disabled={busy || !armed} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button></Actions>
+      <Actions><Button key="hand-back-card" data-typed-past="" disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button></Actions>
       <Note>When you hand back, the agent looks at the page again and continues from where you left it.</Note>
       {line}
     </div>
@@ -141,7 +139,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
     <>
       {r.ask ? <FileAskCard r={r} onProfile={onProfile} /> : file ? null : <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>}
       <Actions>
-        {(r.reason !== 'needs-file' || file) && <Button key="try-again" variant={file && r.ask === null ? 'default' : 'outline'} data-typed-past="" disabled={busy || !armed || (file && r.ask !== null)} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>}
+        {(r.reason !== 'needs-file' || file) && <Button key="try-again" variant={file && r.ask === null ? 'default' : 'outline'} data-typed-past="" disabled={busy || (file && r.ask !== null)} onClick={() => once('try-again', () => ctl.mutateAsync(false))}>Try again</Button>}
         {r.reason !== 'needs-file' && <Button key="take-apply" disabled={busy} onClick={take}>Take control and click Apply</Button>}
       </Actions>
       <Note>{applyCopy.notSent(r.filled)} If you apply some other way, use I applied on the card.</Note>
@@ -162,9 +160,10 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
     const go = async () => {
       setSkipped(null);
       await again.mutateAsync({ id: r.jobId, on: true });
-      if (r.state === 'stopped') { await over.mutateAsync(r.id); return; }
+      if (r.state === 'stopped') return restart();
       const res = await enqueue.mutateAsync([r.jobId]);
       if (!res.queued.length) setSkipped(skippedText(res.skipped));
+      else onRun?.(res.queued[0].runId);
     };
     return (
       <>
@@ -181,8 +180,8 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
           )}
         </Callout>
         <Row>
-          {r.jobBack && <ConfirmButton label={copy.copies.applyAnyway} onConfirm={() => once('again', go)} />}
-          {r.state === 'stopped' && <Button variant="ghost" data-typed-past="" disabled={!armed || pending('close') || pending('again')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Remove</Button>}
+          {r.jobBack && !newer && <ConfirmButton label={copy.copies.applyAnyway} onConfirm={() => once('again', go)} />}
+          {r.state === 'stopped' && <Button variant="ghost" data-typed-past="" disabled={pending('close') || pending('again')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Remove</Button>}
         </Row>
         {skipped && <p role="alert" className="text-xs text-lo">Couldn&apos;t start: {skipped}.</p>}
         {before && <Note>{copy.copies.runFootnote}</Note>}
@@ -191,14 +190,22 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   }
   if (r.state === 'stopped') {
     const [bold, rest] = applyCopy.stopped(r.filled, r.keepOpenMin);
+    const yours = youHave(r);
     return (
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
-        <Actions>
-          <Button variant="ghost" data-typed-past="" disabled={!armed || pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close the form</Button>
-          {startOver(r.filled ? 'outline' : 'default')}
-          {r.filled && <Button key="finish" disabled={busy} onClick={take}>Open it and finish myself</Button>}
-        </Actions>
+        {yours && <div className="text-sm">You have control: click and type in the form below.</div>}
+        {line}
+        {/* In the card, never in the bar: nothing that shuts the form stands where Stop did. */}
+        <Row>{closeForm}</Row>
+        {yours
+          ? <Actions><Button key="hand-back-card" variant="outline" data-typed-past="" disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button></Actions>
+          : (
+            <Actions>
+              {startOver(r.filled ? 'outline' : 'default')}
+              {r.filled && <Button key="finish" disabled={busy} onClick={take}>Open it and finish myself</Button>}
+            </Actions>
+          )}
         <Note>Answers you gave in this run are kept in Saved answers.</Note>
       </>
     );
@@ -221,7 +228,8 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
 }
 
 /** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
-export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown }: ApplyPanelProps) {
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages }: ApplyPanelProps) {
+  useGuard();
   const { data: r, isError } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
   const compact = useCompact();
@@ -261,6 +269,12 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   }, [r?.state, r?.control, r?.turn, r?.questions.map((q) => q.fieldId).join(), r?.review?.page]);
 
   // The same elements as the loaded panel around it, so what holds the panel holds it still once the run is read.
+  useEffect(() => {
+    if (!r || !focus?.current) return;
+    focus.current = false;
+    heading.current?.focus({ preventScroll: true });
+  }, [!!r]);
+
   if (!r) return (
     <Bar.Provider value={null}>
       <aside aria-label="Apply for me" className={cn('flex min-w-0 flex-1 flex-col gap-2 bg-popover p-3.5', compact && TOUCH)}>
@@ -273,26 +287,30 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const left = r.state === 'stopped' && r.closeAt ? Date.parse(r.closeAt) - now : Infinity;
   const closingIn = left <= 60_000 ? mmss(left) : null;
   const company = r.company ?? '';
-  const live = <RunLive key={r.id} runId={r.id} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
-  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
+  const live = <RunLive key={r.id} runId={r.id} jobId={r.jobId} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
+  // What the run's buttons act on: a change of it is a new meaning for each of them (press.ts).
+  const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
+  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
+  const Title = compact ? 'h1' : 'h2';
   const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
 
   if (mode === 'expanded') return (
-    <section {...held} aria-label="Run screen" className={cn('grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1', WRAP, compact && TOUCH)}>
-      <div className="grid min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 ref={heading} tabIndex={-1} className="text-base font-semibold [overflow-wrap:anywhere]">{company}</h2><span className="min-w-0 text-xs [overflow-wrap:anywhere] text-muted-foreground">· {r.title}</span>
-          <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Take r={r} /><Stop r={r} />
-            {chat}
-            <Button ref={back} variant="ghost" onClick={() => onMode('side')}>⤡ Show the list</Button>
-          </span>
-        </div>
+    <section {...held} aria-label="Run screen" data-sig={sig} className={cn('grid min-h-0 min-w-0 flex-1 auto-rows-max grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1 min-[900px]:grid-rows-[auto_minmax(0,1fr)_auto] min-[900px]:overflow-hidden', WRAP, compact && TOUCH)}>
+      {/* In sight however far either column, or the screen, is scrolled: Stop is always here. */}
+      <div className="sticky top-0 z-20 col-span-full flex flex-wrap items-center gap-2 border-b bg-background px-3.5 py-2">
+        <h2 ref={heading} tabIndex={-1} data-run-title className="text-base font-semibold [overflow-wrap:anywhere]">{company}</h2><span className="min-w-0 text-xs [overflow-wrap:anywhere] text-muted-foreground">· {r.title}</span>
+        <span className="ml-auto flex flex-wrap items-center gap-1.5"><RunStatePill r={r} /><span data-guard className="contents"><Take r={r} /><Stop r={r} /></span>
+          {chat}
+          <Button ref={back} variant="ghost" onClick={() => onMode('side')}>⤡ Show the list</Button>
+        </span>
+      </div>
+      <div className="grid min-h-0 min-w-0 content-start gap-2.5 p-3.5 min-[900px]:overflow-y-auto">
         <div>{live}</div>
       </div>
-      <aside aria-label="What the agent is doing" className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0 min-[900px]:overflow-y-auto">
+      <aside aria-label="What the agent is doing" className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 border-l bg-popover p-3.5 max-[900px]:border-t max-[900px]:border-l-0 min-[900px]:overflow-y-auto">
         <h3 className="text-sm font-semibold">Agent</h3>
-        {cards}
+        <div data-guard className="contents">{cards}</div>
         {steps}
       </aside>
       <div className="sticky bottom-0 col-span-full self-end"><MessageBar /></div>
@@ -301,14 +319,17 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
   const actions = (
-    <div data-actions className={cn('z-10 flex shrink-0 flex-wrap items-center gap-2 bg-popover px-4 py-2 [&:not(:has(button))]:hidden', compact ? 'sticky bottom-0 mt-auto border-t' : 'sticky top-0 border-b')}>
-      <Stop r={r} />
-      <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
+    <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2 [&:not(:has(button))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
+      {/* On the card's column, as the prototype has it. */}
+      <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center gap-2 px-4">
+        <Stop r={r} />
+        <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
+      </div>
     </div>
   );
   return (
     <Bar.Provider value={bar}>
-      <aside {...held} aria-label="Apply for me" className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-popover [overflow-anchor:none]', WRAP, compact ? cn(TOUCH, 'scroll-pb-20') : 'scroll-pt-16')}>
+      <aside {...held} aria-label="Apply for me" data-sig={sig} className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-popover [overflow-anchor:none]', WRAP, compact ? cn(TOUCH, 'scroll-pb-20') : 'scroll-pt-16')}>
         {!compact && actions}
         <div className="mx-auto grid w-full max-w-[760px] grid-cols-[minmax(0,1fr)] content-start gap-4 px-4 py-4">
           <div className="grid gap-1.5">
@@ -320,7 +341,8 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             )}
             <div className="flex items-start gap-3">
               <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                <h2 ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></h2>
+                {/* A phone's run page has no other heading of the first level. */}
+                <Title ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></Title>
                 <p data-run-company className="text-sm">{company}</p>
               </div>
               <ScoreTile score={r.score} className="size-11 shrink-0 rounded-lg text-base" />
@@ -337,19 +359,25 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             </div>
           )}
           {/* contents: the grid still lays the cards out. A box focused by keyboard is scrolled clear of the bar (Chrome ignores scroll-padding when it focuses a textarea). */}
-          <div className="contents" onFocus={(e) => { if (e.target instanceof HTMLTextAreaElement) e.target.scrollIntoView({ block: 'nearest' }); }}>{cards}</div>
+          <div data-guard className="contents" onFocus={(e) => { if (e.target instanceof HTMLTextAreaElement) e.target.scrollIntoView({ block: 'nearest' }); }}>{cards}</div>
           <section aria-label="The form, live" className="grid grid-cols-[minmax(0,1fr)] gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold">The form, live</h3>
               {/* Where the card has no way of its own to take over. */}
-              {!youHave(r) && (r.state === 'starting' || r.state === 'running' || (r.state === 'waiting' && r.turn === 'question')) && <span className="ml-auto"><Take r={r} /></span>}
+              {!youHave(r) && (r.state === 'starting' || r.state === 'running' || (r.state === 'waiting' && r.turn === 'question')) && <span data-guard className="ml-auto"><Take r={r} /></span>}
             </div>
             {/* The whole page in sight under the bar, in a short window too. */}
             <div className="w-full min-[900px]:mx-auto min-[900px]:max-w-[calc(65dvh*1366/900)]">{live}</div>
           </section>
           {steps}
         </div>
-        {compact && actions}
+        {compact && (
+          // The message stands above the buttons, so they stay put when it comes and goes.
+          <div className="sticky bottom-0 z-10 mt-auto">
+            {messages && <MessageBar />}
+            {actions}
+          </div>
+        )}
       </aside>
     </Bar.Provider>
   );

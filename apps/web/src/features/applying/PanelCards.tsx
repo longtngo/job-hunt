@@ -10,7 +10,7 @@ import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
 import { useDrafts } from '@/lib/drafts';
-import { Actions, Callout, Note, Row, TOUCH, useArmed } from './ApplyPanel';
+import { Actions, Callout, Note, Row, TOUCH } from './ApplyPanel';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useCompact } from '@/lib/use-compact';
 import { Spin } from './StepList';
@@ -60,8 +60,6 @@ function QuestionCard({ r, q, first, only }: { r: ApplyRunDetail; q: Question; f
   const setV = (text: string) => { drafts.set(key, text); setOwn(text); };
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
-  // Where the answer is the last thing the form needs, it goes on to be sent: a press meant for the button that stood here does nothing.
-  const armed = useArmed(`${q.fieldId}:${q.label}:${q.draft}`);
   const essay = q.kind === 'essay';
   // Essays, secret fields, voluntary questions and another person's section (rememberable false) are never remembered: no box, and the answer carries no remember.
   const keep = !essay && q.rememberable;
@@ -73,7 +71,7 @@ function QuestionCard({ r, q, first, only }: { r: ApplyRunDetail; q: Question; f
   const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }).then(sent));
   const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }).then(sent));
   // One question: its button is the card's main action, in the bar. More: each keeps its own beside its box, the first one filled.
-  const useBtn = <Button key="use" data-typed-past="" variant={first ? 'default' : 'outline'} disabled={busy || blank || !armed} onClick={use}>Use this answer</Button>;
+  const useBtn = <Button key="use" data-typed-past="" variant={first ? 'default' : 'outline'} disabled={busy || blank} onClick={use}>Use this answer</Button>;
   if (essay) return (
     <div className={ASK}>
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
@@ -159,27 +157,25 @@ export function Fields({ fields, plain }: { fields: SentField[]; plain?: boolean
 const Summary = ({ children }: { children: React.ReactNode }) => <summary className="cursor-pointer text-sm font-semibold">{children}</summary>;
 
 /** Sending asks first. The dialog's own button waits a moment too, and goes if the page under it changes: the send names no page. */
-function Send({ label, company, page, busy, onSend }: { label: string; company: string; page: string; busy: boolean; onSend: () => void }) {
+function Send({ label, company, page, busy, onSend }: { label: string; company: string; page: string; busy: boolean; onSend: (page: string) => void }) {
   const compact = useCompact();
   const [asked, setAsked] = useState<string | null>(null);
-  const armed = useArmed(page);
-  const sure = useArmed(asked);
   const title = useRef<HTMLHeadingElement>(null);
   const sent = useRef(false);
   const changed = asked !== null && asked !== page;
   return (
     <>
-      <Button key="send" data-typed-past="" disabled={busy || !armed} onClick={() => setAsked(page)}>{label}…</Button>
+      <Button key="send" data-typed-past="" disabled={busy} onClick={() => setAsked(page)}>{label}…</Button>
       <Dialog open={asked !== null} onOpenChange={(o) => { if (!o) setAsked(null); }}>
-        <DialogContent showCloseButton={false} className={cn(compact && TOUCH)}
+        <DialogContent showCloseButton={false} className={cn(compact && TOUCH)} data-guard data-sig={`${asked}|${changed}`}
           // Never a button: a second Enter must not answer the question.
           onOpenAutoFocus={(e) => { e.preventDefault(); title.current?.focus(); }}
           onCloseAutoFocus={(e) => { if (!sent.current) return; sent.current = false; e.preventDefault(); document.querySelector<HTMLElement>('[data-run-title]')?.focus(); }}>
           <DialogTitle ref={title} tabIndex={-1} className="leading-6 [overflow-wrap:anywhere] outline-none">{label === applyCopy.review.submit ? 'Send this application to' : 'Send this page to'} {company}?</DialogTitle>
           <DialogDescription>{changed ? 'The page changed while this was open. Close this and check it again.' : 'It goes to the employer right away and cannot be taken back.'}</DialogDescription>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="outline" data-typed-past="" onClick={() => setAsked(null)}>Keep checking</Button>
-            {!changed && <Button data-typed-past="" disabled={busy || !sure} onClick={() => { sent.current = true; setAsked(null); onSend(); }}>{label}</Button>}
+            <Button variant="outline" className="h-9" data-typed-past="" onClick={() => setAsked(null)}>Keep checking</Button>
+            {!changed && <Button className="h-9" data-typed-past="" disabled={busy} onClick={() => { sent.current = true; setAsked(null); onSend(asked!); }}>{label}</Button>}
           </div>
         </DialogContent>
       </Dialog>
@@ -207,7 +203,8 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
           {review.unread.length > 0 && <Note>{c.unread(review.unread)}</Note>}
         </div>
         <Row><Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button></Row>
-        <Actions><Send label={button} company={co} page={`${r.id}:${JSON.stringify(review)}`} busy={busy} onSend={() => once('send', () => approve.mutateAsync())} /></Actions>
+        {/* The server names the page it is waiting on: what is sent is what was asked about, or nothing. */}
+        <Actions><Send label={button} company={co} page={review.key ?? `${r.id}:${JSON.stringify(review)}`} busy={busy} onSend={(page) => once('send', () => approve.mutateAsync(review.key ? page : undefined))} /></Actions>
       </div>
       {/* Review at the end: what earlier pages already sent, read-only, by page (none under per-page review). */}
       {pages.length > 0 && (
@@ -278,14 +275,14 @@ function ConfirmCard({ r }: { r: ApplyRunDetail }) {
   const confirm = useConfirmSent(r.id);
   const { once } = useOnce();
   const c = applyCopy.confirm;
-  const armed = useArmed(`confirm:${r.id}`);
   return (
     <div className={ASK}>
       <div><b>{c.title}</b><Note>{c.note}</Note></div>
-      <Actions>
-        <Button key="no" variant="outline" data-typed-past="" disabled={confirm.isPending || !armed} onClick={() => once('no', () => confirm.mutateAsync(false))}>{c.no}</Button>
-        <Button key="yes" data-typed-past="" disabled={confirm.isPending || !armed} onClick={() => once('yes', () => confirm.mutateAsync(true))}>{c.yes}</Button>
-      </Actions>
+      {/* A yes-or-no question has its answers under it, on a phone too. */}
+      <Row>
+        <Button data-typed-past="" disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>{c.yes}</Button>
+        <Button variant="outline" data-typed-past="" disabled={confirm.isPending} onClick={() => once('no', () => confirm.mutateAsync(false))}>{c.no}</Button>
+      </Row>
     </div>
   );
 }

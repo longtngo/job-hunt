@@ -9,10 +9,10 @@ const ITEMS = [['inbox', Inbox], ['applying', Send], ['board', SquareKanban], ['
 // Over the icon's right shoulder, out of the flow, so every button keeps one height; in the short layout's one row, after the label.
 const BADGE = 'absolute top-0.5 left-1/2 [@media(height<480px)]:static [@media(height<480px)]:m-0';
 
-export interface BottomNavProps { tab: Tab; onTab: (t: Tab) => void; applyingShown: boolean; inboxNew: number; needsYou: number; searching: boolean }
+export interface BottomNavProps { tab: Tab; onTab: (t: Tab) => void; applyingShown: boolean; inboxNew: number; needsYou: number; /** The badge's number, as the desktop's tab has it. */ applying?: number | null; searching: boolean }
 
 /** The phone layout's page switch, in place of the top bar's tabs. */
-export const BottomNav = ({ tab, onTab, applyingShown, inboxNew, needsYou, searching }: BottomNavProps) => (
+export const BottomNav = ({ tab, onTab, applyingShown, inboxNew, needsYou, applying, searching }: BottomNavProps) => (
   <nav aria-label="Main" className="flex flex-none border-t bg-card">
     {ITEMS.map(([value, Icon]) => (value !== 'applying' || applyingShown) && (
       <button key={value} type="button" data-nav={value} aria-current={tab === value ? 'page' : undefined} onClick={() => onTab(value)}
@@ -23,7 +23,7 @@ export const BottomNav = ({ tab, onTab, applyingShown, inboxNew, needsYou, searc
         </span>
         <span className="max-w-full truncate">{PAGE_NAMES[value]}</span>
         {value === 'inbox' && inboxNew > 0 && <>{' '}<NewCount short n={inboxNew} className={`${BADGE} px-1 leading-4`} /></>}
-        {value === 'applying' && needsYou > 0 && <>{' '}<Badge className={`${BADGE} bg-mid-soft px-1 text-xs leading-4 font-bold text-mid`}>{needsYou}<span className="sr-only"> needs you</span></Badge></>}
+        {value === 'applying' && (needsYou > 0 || !!applying) && <>{' '}<Badge className={`${BADGE} px-1 text-xs leading-4 font-bold ${needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground'}`}>{needsYou || applying}{needsYou > 0 && <span className="sr-only"> needs you</span>}</Badge></>}
       </button>
     ))}
   </nav>

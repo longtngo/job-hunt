@@ -99,6 +99,7 @@ export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: P
   void undo.then(() => {
     let tries = 40;
     const settle = () => {
+      if (typeof document === 'undefined') return; // the page is gone (a test that ended): nothing left to focus
       const el = find();
       if (!el && --tries > 0) return void setTimeout(settle, 50);
       owed--;
@@ -111,7 +112,7 @@ export function focusAfterUndo(sel: string | (() => HTMLElement | null), undo: P
       const from = moves;
       // A list can draw after this (an answer is cached before it is rendered), which takes the card away: follow it for a second.
       const follow = (on: HTMLElement, left: number) => setTimeout(() => {
-        if (moves !== from || !left) return;
+        if (typeof document === 'undefined' || moves !== from || !left) return;
         const next = !on.isConnected && focusLost(null) ? find() : null;
         next?.focus({ preventScroll: true });
         follow(next ?? on, left - 1);
