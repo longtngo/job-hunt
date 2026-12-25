@@ -86,6 +86,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     const del = ruleRow.getByRole('button', { name: 'Delete rule' });
     await del.click();
     expect(patches).toBe(0);
+    await page.waitForTimeout(850); // a double tap is not an answer
     await del.click();
     await expect(ruleRow).toHaveCount(0);
     expect(patches).toBe(1);

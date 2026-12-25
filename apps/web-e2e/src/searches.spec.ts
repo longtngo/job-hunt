@@ -87,6 +87,7 @@ test('a save, a run and a delete refused late say so where they were pressed', a
   await expect(page.getByLabel('Name')).toHaveValue('Refused, renamed');
 
   await page.getByRole('button', { name: 'Delete search...' }).click();
+  await page.waitForTimeout(850); // a double tap is not an answer
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveAttribute('aria-disabled', 'true');
   await expect(page.getByRole('button', { name: 'Delete', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
@@ -194,6 +195,7 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Edit', exact: true }).tap();
     await expect(page.getByLabel('Name')).toHaveValue('Phone roles');
     await page.getByRole('button', { name: 'Delete search...' }).tap();
+    await page.waitForTimeout(850); // a double tap is not an answer
     await page.getByRole('button', { name: 'Delete', exact: true }).tap();
     await expect(page.getByRole('button', { name: /^Phone roles/ })).toHaveCount(0);
   });

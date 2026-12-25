@@ -15,6 +15,7 @@ import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
 import { useMounted } from '@/lib/use-mounted';
+import { tooSoon } from '@/lib/too-soon';
 import { useUnsaved, wrongField } from './leave';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves, undoOf } from './SettingRow';
 
@@ -347,8 +348,6 @@ export function useProfilePage(children: (p: ProfileData) => React.ReactNode) {
 
 /** Above this many, a re-score asks first: each job costs a call on the person's AI plan. */
 const ASK_ABOVE = 20;
-/** A finger's press this soon after the buttons changed was aimed at what stood there before (a double tap). */
-const SETTLES = 800;
 
 /** Old and missing scores, over the preferences that made them old. */
 function StaleScores({ p }: { p: ProfileData }) {
@@ -362,7 +361,6 @@ function StaleScores({ p }: { p: ProfileData }) {
   const ask = useRef<HTMLButtonElement>(null);
   const no = useRef<HTMLButtonElement>(null);
   const n = p.staleCount + p.unscoredCount;
-  const early = (e: React.MouseEvent) => e.detail > 0 && Date.now() - turned.current < SETTLES;
   const swap = (to: typeof asking) => { turned.current = Date.now(); flushSync(() => setAsking(to)); };
   // No, never Yes, takes the focus: a second Enter must not spend anything.
   const open = () => { const r = ask.current?.getBoundingClientRect(); swap({ minWidth: r?.width ?? 0, minHeight: r?.height ?? 0 }); no.current?.focus(); };
@@ -391,13 +389,13 @@ function StaleScores({ p }: { p: ProfileData }) {
         {asking ? (
           <>
             <Button ref={no} variant="outline" className={CONTROL} style={asking} aria-describedby="rescore-question" onClick={close}>No</Button>
-            <Button variant="outline" className={CONTROL} onClick={(e) => { if (!early(e)) yes(); }}>Yes</Button>
+            <Button variant="outline" className={CONTROL} onClick={(e) => { if (!tooSoon(e, turned.current)) yes(); }}>Yes</Button>
             <span id="rescore-question" className="basis-full font-semibold">{p.staleCount > 0 ? `Score ${plural(n, 'job')} again?` : `Score ${plural(n, 'job')}?`} This uses your AI plan.</span>
           </>
         ) : (
           <>
             <Button ref={ask} variant="outline" className={CONTROL} disabled={rescore.isPending} onClick={() => (n > ASK_ABOVE ? open() : send(n))}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(n, 'job')}</Button>
-            {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={(e) => { if (!early(e)) dismiss(); }}>{copy.staleOk.all}</Button>}
+            {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={(e) => { if (!tooSoon(e, turned.current)) dismiss(); }}>{copy.staleOk.all}</Button>}
           </>
         )}
       </div>

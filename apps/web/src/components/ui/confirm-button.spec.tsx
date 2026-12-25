@@ -141,4 +141,23 @@ describe('ConfirmButton', () => {
 });
 
 // @ts-expect-error an icon label needs an aria-label
+it('a finger does not confirm until the question has stood 800 ms (a double tap); a key does', () => {
+  vi.useFakeTimers();
+  const onConfirm = vi.fn();
+  render(<ConfirmButton label="Delete" onConfirm={onConfirm} />);
+  const b = screen.getByRole('button');
+  fireEvent.click(b, { detail: 1 });
+  vi.advanceTimersByTime(500);
+  fireEvent.click(b, { detail: 2 });
+  expect(onConfirm).not.toHaveBeenCalled();
+  expect(b.textContent).toBe('Confirm?');
+  vi.advanceTimersByTime(301);
+  fireEvent.click(b, { detail: 1 });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  fireEvent.click(b);
+  fireEvent.click(b);
+  expect(onConfirm).toHaveBeenCalledTimes(2);
+  vi.useRealTimers();
+});
+
 void (<ConfirmButton label={<svg />} onConfirm={vi.fn()} />);

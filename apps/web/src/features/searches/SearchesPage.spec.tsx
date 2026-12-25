@@ -592,6 +592,20 @@ describe('SearchesPage', () => {
     expect(document.getElementById(id as string)?.textContent).toBe('Delete this search? Its run history goes too. Jobs it added stay.');
   });
 
+  it('a double tap on Delete search does not delete: the finger waits 800 ms', async () => {
+    data = { searches: [search(1)] };
+    renderWithClient(<Tabs value="searches"><SearchesPage onOpen={() => undefined} /></Tabs>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }), { detail: 1 });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }), { detail: 2 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.method === 'DELETE')).toEqual([]);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 801);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }), { detail: 1 });
+    now.mockRestore();
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1));
+  });
+
   it('Delete search asks first, then deletes and leaves the empty state', async () => {
     data = { searches: [search(1)] };
     show();
