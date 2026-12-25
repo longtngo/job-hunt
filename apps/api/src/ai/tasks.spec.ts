@@ -175,7 +175,7 @@ describe('models', () => {
           tools: TOOLS[t],
           cwd: join(home, 'ai-cwd'),
           permissionMode: 'bypassPermissions',
-          maxTurns: t === 'research' ? 25 : t === 'pay' ? 29 : 12,
+          maxTurns: t === 'client' || t === 'research' ? 25 : t === 'pay' ? 29 : 12,
           strictMcpConfig: true,
           persistSession: false,
         });
