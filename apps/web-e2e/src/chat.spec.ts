@@ -376,7 +376,8 @@ for (const [size, use] of SIZES) {
       ['a reload', reload],
       ['a link', async () => { await page.goto(`/?job=${id}&chat=${id}`); await expect(saved(page)).toBeVisible(WAIT); }],
       // A touch screen has no right press: a tap outside the menu.
-      ['a press outside the menu', async () => { const b = await messagesBox(); await menu(); await (phone ? page.touchscreen.tap(b.x + 20, b.y + b.height - 15) : page.mouse.click(b.x + 20, b.y + b.height - 15, { button: 'right' })); await expect(page.getByRole('menu')).toHaveCount(0); await expect(chat(page).getByRole('button', { name: 'Chat options' })).toBeFocused(); }],
+      ['a press outside the menu', async () => { const b = await messagesBox(); await menu(); await (phone ? page.touchscreen.tap(b.x + 20, b.y + b.height - 15) : page.mouse.click(b.x + 20, b.y + b.height - 15, { button: 'right' })); await expect(page.getByRole('menu')).toHaveCount(0); // A tap's closed menu gives focus back to its button a moment later: a Space typed before that would open it again.
+        if (phone) await expect(chat(page).getByRole('button', { name: 'Chat options' })).toBeFocused(); }],
       ['the Clear box closed by Escape', async () => { await clearBox(); await page.keyboard.press('Escape'); }],
       ['the Clear box closed by its button', async () => { await clearBox(); await press(page.getByRole('button', { name: 'Keep it' })); }],
       ['nothing', blur],

@@ -69,7 +69,7 @@ const BOXES: [string, 'applied' | undefined, (page: Page, press: Press) => Promi
     const bell = jobBox(page).getByRole('button', { name: /^(Set follow-up|Follow up )/ });
     await press(await bell.count() ? bell : jobBox(page).getByRole('button', { name: /^More actions/ }));
     await press(page.getByRole('menuitem', { name: /the reason|a reason/ }));
-    await press(page.getByRole('textbox', { name: 'Reason' }));
+    await press(page.getByRole('textbox', { name: 'What to follow up on (optional)' }));
     await page.keyboard.type(' soon', { delay: 40 });
   }],
 ];
