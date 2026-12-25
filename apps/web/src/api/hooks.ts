@@ -202,7 +202,7 @@ type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: s
 const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
-export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], meta, undefined, writesEvent, DECIDES);
+export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b, undefined, b.followUpReason !== undefined), [], meta, undefined, writesEvent, DECIDES);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 /** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
 export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });

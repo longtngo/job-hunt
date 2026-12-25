@@ -490,6 +490,18 @@ test.describe('a follow-up, at 1440', () => {
     await expect.poll(() => follow(request, a)).toBe('2026-01-05|ring Sam');
   });
 
+  test('words left in a follow-up box survive a reload', async ({ page, request }) => {
+    const a = await due(request, 'Follow reload');
+    await only(page, [a]);
+    await open(page, a);
+    await inWeek(page).click();
+    await barReady(page);
+    await words(page).click();
+    await page.keyboard.type('before the reload');
+    await page.reload();
+    await expect.poll(() => follow(request, a)).toBe(`${await day(page, 7)}|before the reload`);
+  });
+
   test('the default reason stays when the box is left empty', async ({ page, request }) => {
     const a = await due(request, 'Follow default');
     await only(page, [a]);
