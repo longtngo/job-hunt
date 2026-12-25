@@ -794,3 +794,193 @@ for (const [width, height] of [[390, 844], [844, 390]] as const) {
     await context.close();
   });
 }
+
+// A press on the text box always takes the cursor, however soon; every Save that is taken counts as typing.
+const SENTENCE = 'salary too low, asks for onsite';
+/** The message is that job's pass: the server has answered. */
+const saysPassed = async (page: Page, request: APIRequestContext, id: number) => {
+  const { company } = (await (await request.get(`/api/jobs/${id}`)).json()) as { company: string };
+  await expect(bar(page)).toContainText(`Passed on ${company}`);
+};
+/** The middle of the message's box, the moment it is there. */
+const boxAt = async (page: Page) => {
+  const found = await page.waitForFunction(() => {
+    const b = document.querySelector('[data-message-box]')?.getBoundingClientRect();
+    return b?.width ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+  }, undefined, { polling: 5 });
+  return { at: Date.now(), ...(await found.jsonValue())! };
+};
+for (const [what, use] of [['by mouse', { viewport: DESK }], ['by touch', PHONE]] as const) {
+  const press = (page: Page, x: number, y: number) => ('hasTouch' in use ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+  const passOn = (page: Page) => passButton(page).evaluate((e: HTMLElement) => e.click());
+
+  for (const gap of [50, 150, 300]) {
+    test(`${what}: the box pressed ${gap} ms after the message appears takes the words, and they decide nothing`, async ({ browser, request }) => {
+      const ids = [await seed(request, `Reason soon ${what} ${gap} A`), await seed(request, `Reason soon ${what} ${gap} B`)];
+      const context = await browser.newContext(use);
+      const page = await context.newPage();
+      await only(page, ids);
+      await page.goto(`/?job=${ids[0]}`);
+      await pressed(page, ids[0]);
+      await passOn(page);
+      const b = await boxAt(page);
+      await page.waitForTimeout(Math.max(0, b.at + gap - Date.now()));
+      const sent = writes(page);
+      await press(page, b.x, b.y);
+      await page.keyboard.type(SENTENCE, { delay: 40 });
+      await expect(box(page)).toHaveValue(SENTENCE);
+      await page.keyboard.press('Enter');
+      await expect.poll(async () => held(request, ids)).toEqual([`done:${SENTENCE}`, 'ingested:']);
+      expect(sent.length).toBe(1);
+      await context.close();
+    });
+  }
+
+  for (const gap of [100, 500]) {
+    test(`${what}: the box pressed ${gap} ms after a Save takes the words, on the job just passed`, async ({ browser, request }) => {
+      const ids = [await seed(request, `Reason after ${what} ${gap} A`), await seed(request, `Reason after ${what} ${gap} B`), await seed(request, `Reason after ${what} ${gap} C`)];
+      const context = await browser.newContext(use);
+      const page = await context.newPage();
+      await only(page, ids);
+      await page.goto(`/?job=${ids[0]}`);
+      await pressed(page, ids[0]);
+      await passOn(page);
+      const b = await boxAt(page);
+      await barReady(page);
+      await press(page, b.x, b.y);
+      await page.keyboard.type('why A');
+      const s = (await bar(page).getByRole('button', { name: 'Save' }).boundingBox())!;
+      const next = Number(await jobBox(page).locator('[data-job-view]').getAttribute('data-job-view'));
+      const saved = Date.now();
+      await press(page, s.x + s.width / 2, s.y + s.height / 2);
+      await passOn(page);
+      await saysPassed(page, request, next);
+      const second = await boxAt(page);
+      await page.waitForTimeout(Math.max(0, saved + gap - Date.now()));
+      await press(page, second.x, second.y);
+      await expect(box(page)).toBeFocused();
+      await page.keyboard.type(SENTENCE, { delay: 40 });
+      await page.keyboard.press('Enter');
+      const third = ids.find((id) => id !== ids[0] && id !== next)!;
+      await expect.poll(async () => held(request, [ids[0], next, third])).toEqual(['done:why A', `done:${SENTENCE}`, 'ingested:']);
+      await context.close();
+    });
+  }
+}
+
+test.describe('a Save by the keyboard', () => {
+  test.use({ viewport: DESK });
+  for (const key of ['Enter', 'Space']) {
+    test(`${key} on Save, reached by Tab, counts as typing: words typed on decide nothing`, async ({ page, request }) => {
+      const ids = [await seed(request, `Reason tab ${key} A`), await seed(request, `Reason tab ${key} B`)];
+      await only(page, ids);
+      const quiet = async () => {
+        await page.waitForTimeout(200);
+        const after = writes(page);
+        await page.keyboard.type('a pay jk so cz? /', { delay: 40 });
+        await page.waitForTimeout(600);
+        expect(after).toEqual([]);
+        await expect(page.locator('[role="menu"], [role="dialog"], [data-chat]')).toHaveCount(0);
+      };
+      await page.goto(`/?job=${ids[0]}`);
+      await pressed(page, ids[0]);
+      await page.keyboard.press('p');
+      await expect(box(page)).toBeVisible();
+      await page.waitForTimeout(400);
+      await page.keyboard.press('r');
+      await page.keyboard.type('why A');
+      await page.keyboard.press('Tab');
+      await expect(bar(page).getByRole('button', { name: 'Save' })).toBeFocused();
+      await page.keyboard.press(key);
+      await quiet();
+      // The reason box, from the header.
+      await page.waitForTimeout(1600);
+      await page.goto(`/?job=${ids[0]}`);
+      await jobBox(page).getByRole('button', { name: 'Change the reason' }).click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' more');
+      const save = page.getByRole('dialog').getByRole('button', { name: 'Save' });
+      for (let i = 0; i < 3 && !(await save.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press('Tab');
+      await page.keyboard.press(key);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await quiet();
+      expect(await held(request, ids)).toEqual(['done:why A more', 'ingested:']);
+    });
+  }
+});
+
+test.describe('a save that fails, with more decisions after it', () => {
+  test.use({ viewport: DESK });
+  const failFirst = async (page: Page, ms: number) => {
+    let n = 0;
+    await page.route('**/status/note', async (route) => {
+      if (n++) return route.continue();
+      await new Promise((r) => setTimeout(r, ms));
+      return route.fulfill({ status: 500, json: { message: 'No room on the disk.' } });
+    });
+  };
+  const passNext = async (page: Page, request: APIRequestContext) => {
+    const open = () => jobBox(page).locator('[data-job-view]').getAttribute('data-job-view');
+    const now = Number(await open());
+    await page.keyboard.press('p');
+    await expect.poll(open).not.toBe(String(now));
+    await saysPassed(page, request, now);
+    await page.waitForTimeout(400);
+    return now;
+  };
+
+  test('the failure waits while another job holds the box: each word stays on its own job', async ({ page, request }) => {
+    const ids = [await seed(request, 'Reason fails A'), await seed(request, 'Reason fails B'), await seed(request, 'Reason fails C'), await seed(request, 'Reason fails D')];
+    await only(page, ids);
+    // Slow enough for the next job to be passed before it is refused.
+    test.setTimeout(60_000);
+    await failFirst(page, 7000);
+    await page.goto(`/?job=${ids[0]}`);
+    await pressed(page, ids[0]);
+    const passed = [await passNext(page, request)];
+    await page.keyboard.press('r');
+    await page.keyboard.type('why A');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(1600);
+    passed.push(await passNext(page, request));
+    await expect(box(page)).toHaveValue('');
+    await page.keyboard.press('r');
+    await page.keyboard.type('why B');
+    await page.keyboard.press('Enter');
+    await expect(bar(page)).not.toContainText("Couldn't save");
+    await page.waitForTimeout(1600);
+    passed.push(await passNext(page, request));
+    await page.keyboard.press('r');
+    await page.keyboard.type('why C');
+    await page.keyboard.press('Enter');
+    // Said in its turn, with its words, and sent again from there.
+    await expect(bar(page)).toContainText('Reason saved.');
+    await saveHeld(page);
+    await bar(page).getByRole('button', { name: 'Dismiss message' }).click();
+    await expect(bar(page)).toContainText("Couldn't save the reason", WAIT);
+    await expect(box(page)).toHaveValue('why A');
+    await saveHeld(page);
+    await bar(page).getByRole('button', { name: 'Save' }).click();
+    await expect.poll(async () => held(request, passed)).toEqual(['done:why A', 'done:why B', 'done:why C']);
+  });
+
+  test('sent again because a box opens, it leaves no "Saving…" behind', async ({ page, request }) => {
+    const a = await seed(request, 'Reason resent A'), b = await seed(request, 'Reason resent B', 'done');
+    await only(page, [a, b]);
+    await failFirst(page, 30);
+    await page.goto(`/?job=${a}`);
+    await pressed(page, a);
+    await page.keyboard.press('p');
+    await expect(box(page)).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.keyboard.press('r');
+    await page.keyboard.type('why A');
+    await page.keyboard.press('Enter');
+    await expect(bar(page)).toContainText("Couldn't save the reason", WAIT);
+    await page.evaluate((id) => { history.pushState({}, '', `/?job=${id}`); dispatchEvent(new PopStateEvent('popstate')); }, b);
+    await jobBox(page).getByRole('button', { name: 'Add a reason' }).click();
+    await expect.poll(async () => held(request, [a])).toEqual(['done:why A']);
+    await page.keyboard.press('Escape');
+    await expect(bar(page).filter({ hasText: 'Saving…' })).toHaveCount(0, { timeout: 2000 });
+  });
+});

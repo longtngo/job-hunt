@@ -17,6 +17,9 @@ import { jobControl, jobPanel } from './job-control';
 type FollowJob = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'followUpOn' | 'followUpReason'>;
 const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
+/** Words from a message still being saved, by job: another day picked meanwhile goes by them. `done`: what is stored once it ends. */
+const writing = new Map<number, { reason: string | null; done: Promise<string | null> }>();
+
 /** A day picked (a menu, a bar button or the date box): saved at once, with a message that undoes it (the day and the reason as they were).
  * A quick day's message holds a box for what to follow up on. Clearing the day drops the reason (the API). mutateAsync: Undo and the box
  * run after the job's view has moved on. Errors toast from the MutationCache.
@@ -30,11 +33,15 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
     return patch.mutateAsync({ id: d.id, followUpOn, ...(typed !== undefined && { followUpReason: typed }) }).then(() => {
       // A row that stays but is no longer due loses its bell, and with it focus: to the row.
       if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
+      const out = writing.get(d.id);
+      const stored = out ? out.reason : d.followUpReason;
       // What this save left, so a date or reason changed since is not written over. The box keeps it up to date.
-      const set = { followUpOn, followUpReason: followUpOn ? (typed === undefined ? d.followUpReason : typed || null) : null };
+      const set = { followUpOn, followUpReason: followUpOn ? (typed === undefined ? stored : typed || null) : null };
+      if (followUpOn && typed === undefined) void out?.done.then((now) => { set.followUpReason = now; });
       const undo = () => {
-        const back = stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason)
-          .then(() => silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) }));
+        const back = Promise.resolve(out?.done)
+          .then(() => stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason))
+          .then(async () => silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: (out ? await out.done : d.followUpReason) ?? '' }) }));
         // Focus goes to this job's own heading or row. With another job on screen and no row of this one, it stays where it is.
         const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
         const at = () => document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`);
@@ -42,8 +49,15 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
         return back;
       };
       // The words the app itself put there ("I applied") are none of the person's.
-      const had = d.followUpReason && d.followUpReason !== copy.followUpDefault ? d.followUpReason : '';
-      const write = (reason: string) => silent.mutateAsync({ id: d.id, followUpReason: reason }).then(() => { set.followUpReason = reason || null; });
+      const had = stored && stored !== copy.followUpDefault ? stored : '';
+      const write = (reason: string) => {
+        const before = set.followUpReason;
+        const sent = silent.mutateAsync({ id: d.id, followUpReason: reason });
+        const mine = { reason: reason || null, done: sent.then(() => reason || null, () => before) };
+        writing.set(d.id, mine);
+        void mine.done.then(() => { if (writing.get(d.id) === mine) writing.delete(d.id); });
+        return sent.then(() => { set.followUpReason = reason || null; });
+      };
       const box = followUpOn && typed === undefined ? messageBox({
         label: 'Follow-up reason', placeholder: 'What to follow up on? (optional)', maxLength: 120, saved: had,
         failed: `Couldn't save the follow-up reason for ${name}.`,
@@ -92,8 +106,8 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
   const send = () => {
     // An empty or half-typed date reads ''. ISO days sort as text.
     if (!on || on < MIN_DAY || on > MAX_DAY) return setMissing(true);
-    if (on === (d.followUpOn ?? '') && reason.trim() === (d.followUpReason ?? '')) return drop();
     saveTaken();
+    if (on === (d.followUpOn ?? '') && reason.trim() === (d.followUpReason ?? '')) return drop();
     // Closed by the answer itself: `useSave` alone misses one that lands before it has seen the save go out.
     form.save(() => onSave(on, reason.trim()), () => { saved.current = true; form.drop(); onClose(); });
   };
@@ -114,7 +128,7 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
           {missing && <p id={errId} role="alert" className="text-xs text-lo">Pick a date.</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={drop}>Cancel</Button>
-            <Button type="submit" data-saves disabled={form.busy}>Save</Button>
+            <Button type="submit" disabled={form.busy}>Save</Button>
           </DialogFooter>
         </form>
       </DialogContent>

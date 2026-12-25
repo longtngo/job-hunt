@@ -82,3 +82,34 @@ it('Undo of the day still works after a save of the words was refused', async ()
   await act(async () => { await opts.undo!.run(); });
   expect([now().followUpOn, now().followUpReason]).toEqual(['2099-01-02', 'Ask Sam']);
 });
+
+it('another day picked while the words are still being saved: the new box has them, and its Undo works', async () => {
+  vi.mocked(toast).mockClear();
+  let now = detail(1, { status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  let release!: () => void;
+  server.use(
+    http.get('*/api/jobs/1', () => HttpResponse.json(now)),
+    http.patch('*/api/jobs/1', async ({ request }) => {
+      const b = await request.json() as { followUpOn?: string };
+      if (b.followUpOn === undefined) await new Promise<void>((r) => { release = r; });
+      now = { ...now, ...b };
+      return HttpResponse.json(now);
+    }),
+  );
+  const qc = testQueryClient(false);
+  const { result } = renderHook(() => useFollowUp(now), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
+  await act(async () => { result.current.inDays(7); });
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  const first = vi.mocked(toast).mock.calls[0][1]!;
+  act(() => { void first.box!.send('Call Priya'); });
+  await waitFor(() => expect(release).toBeTruthy());
+  act(() => { result.current.inDays(14); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  await act(async () => release());
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  const second = vi.mocked(toast).mock.calls[1][1]!;
+  expect([second.box!.text, second.box!.saved]).toEqual(['Call Priya', 'Call Priya']);
+  await act(async () => { await second.undo!.run(); });
+  expect(now.followUpReason).toBe('Call Priya');
+  expect(now.followUpOn).not.toBe('2099-01-02');
+});

@@ -1,4 +1,4 @@
-import { createContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { XIcon } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { dismissMessage, holdMessage, justSaved, runUndo, SAVE_HOLDS, saveTaken, sendBox, typeBox, unsent, useCanUndo, useMessage } from '@/lib/messages';
@@ -80,7 +80,8 @@ export function MessageBar() {
     const t = setTimeout(() => setTall(0), SAVE_HOLDS);
     return () => clearTimeout(t);
   }, [tall]);
-  const refuses = () => early() || justSaved();
+  // The text box always takes a press: the cursor there decides nothing, and without it the words typed next are shortcuts.
+  const refuses = (e: MouseEvent) => (early() || justSaved()) && !(e.target as Element).matches('[data-message-box]');
   // Gone from the screen under the pointer, no leave is heard.
   useLayoutEffect(() => () => holdMessage(false), []);
   if (!m) return null;
@@ -89,9 +90,9 @@ export function MessageBar() {
     <div
       ref={box} data-message-bar={m.error ? 'error' : ''}
       className="@container flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-end gap-x-[4px] overflow-y-auto bg-foreground py-1 pr-[4px] pl-[12px] text-sm text-background"
-      data-refusing={tall ? '' : undefined} style={tall ? { minHeight: tall } : undefined}
-      onMouseDownCapture={(e) => { if (refuses()) e.preventDefault(); }}
-      onClickCapture={(e) => { if (e.detail > 0 && refuses()) { e.preventDefault(); e.stopPropagation(); } }}
+      style={tall ? { minHeight: tall } : undefined}
+      onMouseDownCapture={(e) => { if (refuses(e)) e.preventDefault(); }}
+      onClickCapture={(e) => { if (e.detail > 0 && refuses(e)) { e.preventDefault(); e.stopPropagation(); } }}
       onPointerEnter={(e) => { if (e.pointerType === 'mouse') holdMessage(true); }} onPointerLeave={() => holdMessage(false)}
       onFocus={(e) => { had.current = e.target.hasAttribute('data-undo') ? 'undo' : 'other'; if (!e.currentTarget.contains(e.relatedTarget)) from.current = e.relatedTarget as HTMLElement | null; }}
       onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) had.current = false; }}
@@ -118,7 +119,7 @@ export function MessageBar() {
             />
             {!m.box.text && <Kbd k="R" className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground" />}
           </span>
-          {unsent(m.box) && <button type="submit" data-saves className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
+          {unsent(m.box) && <button type="submit" className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
         </form>
       )}
       {m.action && <span key={m.action.label} className="flex">{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}

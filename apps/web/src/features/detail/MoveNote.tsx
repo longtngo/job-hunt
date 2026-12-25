@@ -82,7 +82,7 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
         {save.error && <p id={errId} role="alert" className="text-xs text-lo">{save.error.message}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={done}>Cancel</Button>
-          <Button data-saves disabled={save.pending} onClick={() => { saveTaken(); send(); }}>Save</Button>
+          <Button disabled={save.pending} onClick={() => { saveTaken(); send(); }}>Save</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

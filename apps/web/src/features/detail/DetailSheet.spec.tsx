@@ -3,7 +3,7 @@ import { QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/re
 import { useApply, useCreateJobs, useCreateManual, useJob, useSetNote, useSetStatus } from '../../api/hooks';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from '@/lib/messages';
+import { saveTaken, toast } from '@/lib/messages';
 import { canMove, copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, STATUSES, type JobDetail } from '@jh/shared';
 import { ApiError } from '../../api/client';
 import { createQueryClient } from '../../api/query-client';
@@ -11,7 +11,7 @@ import { server } from '../../test/setup';
 import { company, detail, openActions, openTab, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
-vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), saveTaken: vi.fn(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); }); // lets in-flight query results land inside act
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
@@ -2063,7 +2063,9 @@ describe('DetailSheet', () => {
       fireEvent.blur(reason);
       await settle(30);
       expect(patches()).toEqual([]); // nothing before Save
+      vi.mocked(saveTaken).mockClear();
       fireEvent.click(row().getByRole('button', { name: 'Save' }));
+      expect(saveTaken).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Follow up with/ })).toBeNull());
       // Saved: to the heading, so words typed on press no button.
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));

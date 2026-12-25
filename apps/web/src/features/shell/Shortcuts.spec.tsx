@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClientProvider, useMutation } from '@tanstack/react-query';
 import { http } from 'msw';
 import { DECIDES, useDupAnswer, useMoveBack, useNotDuplicate, useOkRejected, usePatchJob, useSameCopy, useSetMoveNote, useSetStatus } from '@/api/hooks';
-import { toast } from '@/lib/messages';
+import { saveTaken, toast } from '@/lib/messages';
 import { server } from '../../test/setup';
 import { testQueryClient } from '../../test/fixtures';
 import { Shortcuts } from './Shortcuts';
@@ -242,13 +242,14 @@ it('R puts the cursor in the message\'s box, and is nothing without one', () => 
   expect([document.activeElement?.getAttribute('aria-label'), press.defaultPrevented]).toEqual(['Reason', true]);
 });
 
-it('a click that saves counts as typing: what is typed next is no shortcut, until a pause or a click elsewhere', async () => {
+it('a Save that is taken counts as typing, however it was pressed, until a pause or a click elsewhere', async () => {
   vi.useFakeTimers();
   mount();
   decision();
-  add('<button data-saves>Save</button><div data-message-bar data-refusing><button id="x">x</button></div><p>page</p>');
+  add('<div data-message-bar data-refusing><button id="x">x</button></div><p>page</p>');
   const up = (sel: string) => act(() => { document.querySelector(sel)!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true })); });
-  up('[data-saves]');
+  key('Tab'); // the way to the button
+  act(() => saveTaken());
   key('z');
   up('#x'); // a press the bar refuses is nothing at all
   key('z');
@@ -258,7 +259,7 @@ it('a click that saves counts as typing: what is typed next is no shortcut, unti
   expect(undone).toHaveBeenCalledTimes(1);
   await act(() => Promise.resolve());
   decision();
-  up('[data-saves]');
+  act(() => saveTaken());
   up('p');
   key('z');
   expect(undone).toHaveBeenCalledTimes(2);

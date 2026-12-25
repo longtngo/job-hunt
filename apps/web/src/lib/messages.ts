@@ -85,7 +85,9 @@ export const holdMessage = (on: boolean) => { hovered = on; };
 let savedAt = -Infinity;
 /** A Save was taken: a second tap aimed at it lands on what took its place, so the bar takes no press for this long. */
 export const SAVE_HOLDS = 800;
-export const saveTaken = () => { savedAt = performance.now(); };
+/** Said of every Save that is taken, however it was pressed: the shortcuts read it too (`SAVED`). */
+export const SAVED = 'jh-saved';
+export const saveTaken = () => { savedAt = performance.now(); document.dispatchEvent(new Event(SAVED)); };
 export const justSaved = () => performance.now() - savedAt < SAVE_HOLDS;
 
 /** Whether the box holds words that are not saved. */
@@ -112,11 +114,19 @@ export function sendBox(asked?: boolean) {
   if (!m || !unsent(m.box)) return;
   seen = 0;
   // A retry: the failure goes as it is sent, and the words stay on screen until they are saved or refused again.
-  shown = m.drops || (asked && m.error)
+  const retry = m.drops || (asked && m.error);
+  shown = retry
     ? { ...m, id: m.box!.id, text: 'Saving…', error: false, refused: false, drops: false, box: { ...m.box!, saved: m.box!.text } }
     : { ...m, box: undefined };
   changed();
-  send(m, asked);
+  const out = send(m, asked);
+  // Sent again by itself, nothing is said once it is saved: "Saving…" goes, or says so where new words hold it.
+  if (retry && !asked) void out?.then((ok) => {
+    if (!ok || shown?.key !== m.key) return;
+    if (!unsent(shown.box)) return next();
+    shown = { ...shown, text: 'Saved.' };
+    changed();
+  });
 }
 function send(m: Message | null, asked?: boolean) {
   if (!m || !unsent(m.box)) return;
@@ -126,10 +136,11 @@ function send(m: Message | null, asked?: boolean) {
     if (asked && !(of && takenBack.has(of))) said(shown?.key !== m.key);
     return true;
   }, () => false);
-  if (!of) return;
+  if (!of) return done;
   const out = { box: { ...box, text }, done };
   saving.set(of, out);
   void done.then(() => { if (saving.get(of) === out) saving.delete(of); });
+  return done;
 }
 // A reload or a closed tab: what is shown, and the failures waiting behind it. ponytail: relies on the save's `keepalive`; a browser killed
 // outright loses the words.
@@ -189,8 +200,9 @@ function push(text: string, o: Options, error?: boolean, refused?: boolean) {
     shown = { ...shown!, box: undefined };
   }
   const holds = !!shown?.error && !(shown.refused && !m.waits);
-  // Nothing takes the box from under the person in it.
-  const wait = !same && (holds || (!!shown?.box && focusInBox()) || (!!m.waits && (busy() || focusInBar() || !!(shown?.waits || shown?.undo || shown?.action))));
+  // Nothing takes the box from under the person in it, and a failed save never takes the place of a box: what is typed there next would
+  // go on to the job that failed.
+  const wait = !same && (holds || (!!shown?.box && (focusInBox() || !!m.drops)) || (!!m.waits && (busy() || focusInBar() || !!(shown?.waits || shown?.undo || shown?.action))));
   if (!wait) return show(m);
   // Of the answers waiting, only the newest is still news; failures and background news all get their turn.
   if (!m.error && !m.waits) queue = queue.filter((q) => q.error || q.waits);

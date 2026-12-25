@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, messageBox, runUndo, toast, type MessageBox, type Undo } from './messages';
+import { dismissMessage, messageBox, runUndo, sendBox, toast, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -430,6 +430,57 @@ describe('a message with a box', () => {
     await tick(200);
     x();
     expect(shown()).toBeNull();
+  });
+
+  it.each(['a message that has just appeared', 'a bar that has just taken a Save'])('%s takes a press on its text box, and on no button', async (when) => {
+    passed('a');
+    if (when.startsWith('a bar')) { await tick(400); type('x'); await enter(); passed('b'); await tick(400); }
+    const press = (el: Element) => fireEvent.mouseDown(el, { detail: 1 });
+    expect([press(input()!), press(screen.getByRole('button', { name: 'Dismiss message' }))]).toEqual([true, false]);
+  });
+
+  it.each([['by itself', false], ['by Save', true]])('a failed save sent again %s: "Saving…" goes when it is saved', async (_, asked) => {
+    const s = slow();
+    say(() => toast.error("Couldn't save.", { drops: true, box: { ...box('a', s.send), id: 'box-x', text: 'too far' } }));
+    if (asked) await enter(); else say(() => sendBox());
+    expect(shown()).toBe('Saving…');
+    await s.ok();
+    expect(said.mock.calls.length).toBe(asked ? 1 : 0);
+    if (!asked) expect(shown()).toBeNull();
+  });
+
+  it('one decision\'s failure waits behind another\'s box, and is said when that message goes', async () => {
+    const s = slow();
+    say(() => toast('Passed on a.', { undo: undo('a'), box: messageBox({ label: 'Reason', placeholder: '', failed: "Couldn't save a.", send: s.send }) }));
+    type('why A');
+    await enter();
+    passed('b', { undo: undo('b') });
+    await s.no();
+    expect([shown(), input()!.value]).toEqual(['Passed on b.', '']);
+    passed('c', { undo: undo('c') });
+    expect(shown()).toBe('Passed on c.');
+    say(dismissMessage);
+    expect([shown(), input()!.value]).toEqual(["Couldn't save a. No room.", 'why A']);
+  });
+
+  it('a save that fails under an Undo leaves nothing waiting to be said either', async () => {
+    const s = slow();
+    say(() => toast('Passed.', { undo: undo('a'), box: messageBox({ label: 'Reason', placeholder: '', failed: "Couldn't save.", send: s.send }) }));
+    type('too far');
+    await enter();
+    await act(async () => { runUndo(); });
+    await s.no();
+    say(dismissMessage);
+    expect(shown()).toBeNull();
+  });
+
+  it('after a refused Undo, a save of the words that fails is said again', async () => {
+    say(() => toast('Passed.', { undo: undo('a', () => Promise.reject(new ApiError(409, 'Changed.'))), box: fails('a') }));
+    type('too far');
+    await act(async () => { runUndo(); });
+    await tick(1000);
+    await enter();
+    expect(shown()).toBe("Couldn't save a. No room.");
   });
 });
 
