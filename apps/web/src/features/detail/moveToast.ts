@@ -35,6 +35,7 @@ export const noteWord = (ended: Ended | undefined) => (ended === 'passed' || end
 function noteBox(r: NoteRequest, save: SaveNote) {
   const word = noteWord(r.ended);
   return messageBox({
+    words: `note:${r.id}`,
     label: word === 'reason' ? 'Reason' : 'Note', placeholder: word === 'reason' ? 'Why? (optional)' : 'Add a note (optional)',
     failed: `Couldn't save the ${word} for ${r.name}.`, send: (text) => save(r, text),
   });

@@ -9,6 +9,8 @@ export const SAID = Symbol('said');
 export interface MessageBox {
   /** The failure of its save takes the place of what says it is being saved. */
   id?: string;
+  /** What its words are written to (`saveWords`). */
+  words?: string;
   /** The decision its words are about, where the message that holds it has no Undo of its own. */
   of?: Undo;
   label: string;
@@ -93,10 +95,44 @@ export const justSaved = () => performance.now() - savedAt < SAVE_HOLDS;
 /** Whether the box holds words that are not saved. */
 export const unsent = (b: MessageBox | undefined) => !!b && b.text.trim() !== b.saved.trim();
 
+/** Saves of words still out, the latest by what it writes. */
+const lanes = new Map<string, Promise<unknown>>();
+/** Those waiting for the one before: a page being left sends them at once. */
+const waiting = new Set<() => unknown>();
+let leaving = false;
+/** Refusals of words that newer ones have taken the place of: nothing is said of them. */
+const outdated = new WeakSet<Error>();
+/** Takes away messages whose words are not to be sent again. */
+function drop(gone: (m: Message) => boolean) {
+  queue = queue.filter((m) => !gone(m));
+  if (!shown || !gone(shown)) return;
+  shown = { ...shown, box: undefined };
+  next();
+}
+
+/** The words the person saved last win. `key` is what they are written to, one job's: a save waits for the one still out, and an older
+ * one's failure goes, or is not said, so it is never sent again. */
+export function saveWords<T>(key: string, send: () => Promise<T>): Promise<T> {
+  let sent: Promise<T> | undefined;
+  const go = () => { waiting.delete(go); return (sent ??= send()); };
+  const before = leaving ? undefined : lanes.get(key);
+  drop((m) => !!m.drops && m.box?.words === key);
+  if (before) waiting.add(go);
+  const out: Promise<T> = (before ? before.then(go, go) : go()).catch((e: Error) => {
+    if (lanes.get(key) !== out) outdated.add(e);
+    throw e;
+  });
+  lanes.set(key, out);
+  const end = () => { if (lanes.get(key) === out) lanes.delete(key); };
+  void out.then(end, end);
+  return out;
+}
+
 /** A message's box. `send` saves; where it is refused, `failed` and the reason are said in a message that holds the words again. */
-export function messageBox({ send, failed, saved = '', ...b }: { label: string; placeholder: string; maxLength?: number; saved?: string; failed: string; send: (text: string) => ReturnType<MessageBox['send']> }): MessageBox {
+export function messageBox({ send, failed, saved = '', ...b }: { words?: string; label: string; placeholder: string; maxLength?: number; saved?: string; failed: string; send: (text: string) => ReturnType<MessageBox['send']> }): MessageBox {
   const box: MessageBox = { ...b, id: `box-${++boxes}`, saved, text: saved, send: (text, of) => send(text).catch((e: Error) => {
-    if (!of || !takenBack.has(of)) toast.error(`${failed} ${e.message}`, { id: box.id, drops: true, box: { ...box, text, of } });
+    if (outdated.has(e)) drop((m) => m.id === box.id && !unsent(m.box));
+    else if (!of || !takenBack.has(of)) toast.error(`${failed} ${e.message}`, { id: box.id, drops: true, box: { ...box, text, of } });
     throw e;
   }) };
   return box;
@@ -144,7 +180,10 @@ function send(m: Message | null, asked?: boolean) {
 }
 // A reload or a closed tab: what is shown, and the failures waiting behind it. ponytail: relies on the save's `keepalive`; a browser killed
 // outright loses the words.
+globalThis.window?.addEventListener('pageshow', () => { leaving = false; });
 globalThis.window?.addEventListener('pagehide', () => {
+  leaving = true;
+  waiting.forEach((go) => void go());
   sendBox();
   queue.forEach((m) => send(m));
   queue = queue.map((m) => ({ ...m, box: undefined }));

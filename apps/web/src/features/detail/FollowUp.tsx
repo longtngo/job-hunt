@@ -36,7 +36,8 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
     const row = fromRow ? document.querySelector(`article[data-job-id="${d.id}"] [data-act="bell"]`)?.closest('article') : null;
     // Read at the press: the words may be saved before the day's answer comes.
     const held = writing.get(d.id);
-    return patch.mutateAsync({ id: d.id, followUpOn, ...(typed !== undefined && { followUpReason: typed }) }).then(() => {
+    // Words left as stored are not sent: they are no later save, and a refused one's words stay to be sent again.
+    return patch.mutateAsync({ id: d.id, followUpOn, ...(typed !== undefined && typed !== (d.followUpReason ?? '') && { followUpReason: typed }) }).then(() => {
       // A row that stays but is no longer due loses its bell, and with it focus: to the row.
       if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
       const out = writing.get(d.id) ?? held;
@@ -47,7 +48,10 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
       const undo = () => {
         const back = Promise.resolve(out?.done)
           .then(() => stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason))
-          .then(async () => silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: (out ? await out.done : d.followUpReason) ?? '' }) }));
+          .then(async () => {
+            const old = d.followUpOn ? ((out ? await out.done : d.followUpReason) ?? '') : undefined;
+            await silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(old !== undefined && old !== (set.followUpReason ?? '') && { followUpReason: old }) });
+          });
         // Focus goes to this job's own heading or row. With another job on screen and no row of this one, it stays where it is.
         const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
         const at = () => document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`);
@@ -57,9 +61,9 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
       // The words the app itself put there ("I applied") are none of the person's.
       const had = stored && stored !== copy.followUpDefault ? stored : '';
       const write = (reason: string) => {
-        const before = set.followUpReason;
         const sent = silent.mutateAsync({ id: d.id, followUpReason: reason });
-        const mine = { reason: reason || null, done: sent.then(() => reason || null, () => before) };
+        // Refused: what is stored then, which an earlier save still out at the press may have changed.
+        const mine = { reason: reason || null, done: sent.then(() => reason || null, () => set.followUpReason) };
         writing.set(d.id, mine);
         told();
         // Once it ends, `reason` is what is stored, for a day pressed while it was out.
@@ -67,7 +71,7 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
         return sent.then(() => { set.followUpReason = reason || null; });
       };
       const box = followUpOn && typed === undefined ? messageBox({
-        label: 'Follow-up reason', placeholder: 'What to follow up on? (optional)', maxLength: 120, saved: had,
+        words: `follow:${d.id}`, label: 'Follow-up reason', placeholder: 'What to follow up on? (optional)', maxLength: 120, saved: had,
         failed: `Couldn't save the follow-up reason for ${name}.`,
         send: (text) => {
           // What was stored, the app's own words too: its Undo puts exactly that back.

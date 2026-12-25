@@ -189,3 +189,45 @@ it('Undo of a day picked while words are being saved waits for them', async () =
   await waitFor(() => expect(ended).toBe('undone'));
   expect([t.now().followUpOn, t.now().followUpReason]).toEqual([first, 'Call Priya']);
 });
+
+it('a day answered after the words were refused starts its box with what is stored', async () => {
+  const t = await sending(true);
+  act(() => { t.result.current.inDays(14); });
+  await t.words(500);
+  await t.day();
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(toast).mock.calls[1][1]!.box!.saved).toBe('Ask Sam');
+});
+
+it('a date box already open follows words sent after it', async () => {
+  dismissMessage();
+  const { opts, now } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  const qc = testQueryClient(false);
+  render(createElement(FollowUpDialog, { d: now(), focus: 'reason', onSave: () => Promise.resolve(), onClose: () => undefined }), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
+  let sent!: Promise<unknown>;
+  act(() => { sent = opts.box!.send('Call Priya'); });
+  expect(field().value).toBe('Call Priya');
+  await act(() => sent);
+});
+
+it('Save on a date box left as it shows the words being saved sends nothing of its own', async () => {
+  const t = await sending();
+  const onSave = vi.fn(() => Promise.resolve());
+  const qc = testQueryClient(false);
+  render(createElement(FollowUpDialog, { d: t.now(), focus: 'reason', onSave, onClose: () => undefined }), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
+  expect(onSave).not.toHaveBeenCalled();
+  await t.words();
+});
+
+it('a day saved with the words untouched, and its Undo, send no words: a refused save keeps them to send again', async () => {
+  dismissMessage();
+  const { sent, now } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  const qc = testQueryClient(false);
+  const { result } = renderHook(() => useFollowUp(now()), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
+  sent.length = 0;
+  vi.mocked(toast).mockClear();
+  await act(async () => { await result.current.save('2099-03-04', 'Ask Sam'); });
+  await act(async () => { await vi.mocked(toast).mock.calls[0][1]!.undo!.run(); });
+  expect(sent).toEqual([{ followUpOn: '2099-03-04' }, { followUpOn: expect.any(String) }]);
+});

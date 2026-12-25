@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, messageBox, runUndo, sendBox, toast, type MessageBox, type Undo } from './messages';
+import { dismissMessage, messageBox, runUndo, saveWords, sendBox, toast, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -484,3 +484,55 @@ describe('a message with a box', () => {
   });
 });
 
+
+describe('the words saved last win', () => {
+  const later = () => { let ok!: () => void, no!: (e: Error) => void; const p = new Promise<void>((y, n) => { ok = y; no = n; }); return { p, ok, no }; };
+
+  it('a save waits for the one still out on the same job, and no other job waits', async () => {
+    window.dispatchEvent(new Event('pageshow')); // tests above left the page
+    const first = later();
+    const sent: string[] = [];
+    void saveWords('x:1', () => { sent.push('first'); return first.p; }).catch(() => 0);
+    void saveWords('x:1', async () => { sent.push('second'); });
+    void saveWords('x:2', async () => { sent.push('other'); });
+    expect(sent).toEqual(['first', 'other']);
+    await act(async () => first.no(new Error('No room.')));
+    expect(sent).toEqual(['first', 'other', 'second']);
+  });
+
+  it('a page being left sends the waiting save at once', async () => {
+    const first = later();
+    const sent: string[] = [];
+    void saveWords('x:3', () => first.p);
+    void saveWords('x:3', async () => { sent.push('second'); });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(sent).toEqual(['second']);
+    window.dispatchEvent(new Event('pageshow'));
+    await act(async () => first.ok());
+    expect(sent).toEqual(['second']);
+  });
+});
+
+describe('a refused save of words that newer ones replace', () => {
+  const box = (words: string, send: () => Promise<unknown>) => messageBox({ words, label: 'Reason', placeholder: '', failed: "Couldn't save.", send: () => saveWords(words, send).then(() => () => undefined) });
+  const refused = () => Promise.reject(new Error('No room.'));
+  const shown = () => screen.queryByText(/Couldn't save/);
+
+  it('goes once later words are saved, and is not sent again', async () => {
+    window.dispatchEvent(new Event('pageshow'));
+    await act(async () => { await box('y:1', refused).send('mine').catch(() => 0); });
+    expect(shown()).not.toBeNull();
+    await act(async () => { await saveWords('y:1', async () => undefined); });
+    expect(shown()).toBeNull();
+  });
+
+  it('is not said when the later words are already on their way: only theirs are kept', async () => {
+    let no!: (e: Error) => void;
+    const first = box('y:2', () => new Promise((_y, n) => { no = n; })).send('mine').catch(() => 0);
+    const second = box('y:2', refused).send('later').catch(() => 0);
+    await act(async () => { no(new Error('No room.')); await first; await second; });
+    expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('later');
+    act(() => dismissMessage());
+    expect(shown()).toBeNull();
+  });
+});

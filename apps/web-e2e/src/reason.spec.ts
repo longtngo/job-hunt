@@ -984,3 +984,69 @@ test.describe('a save that fails, with more decisions after it', () => {
     await expect(bar(page).filter({ hasText: 'Saving…' })).toHaveCount(0, { timeout: 2000 });
   });
 });
+
+test.describe('the words saved last for a job win', () => {
+  test.use({ viewport: DESK });
+  /** The first words sent are held `ms`, then refused or let through; later ones go straight. */
+  const holdFirst = async (page: Page, url: string, ms: number, refused: boolean) => {
+    let n = 0;
+    await page.route(url, async (route) => {
+      const r = route.request();
+      const body = r.method() === 'PATCH' ? (r.postDataJSON() as { followUpOn?: string; note?: string; followUpReason?: string }) : {};
+      if ((body.note === undefined && (body.followUpReason === undefined || body.followUpOn !== undefined)) || n++) return route.fallback();
+      await new Promise((done) => setTimeout(done, ms));
+      return refused ? route.fulfill({ status: 500, json: { message: 'No room on the disk.' } }) : route.fallback();
+    });
+  };
+  const sayMine = async (page: Page, field: ReturnType<typeof box>) => {
+    await expect(field).toBeVisible();
+    await barReady(page);
+    await field.fill('mine');
+    await field.press('Enter');
+    await saveHeld(page);
+  };
+  const cases = [['refused', 2500, true], ['slow', 4000, false]] as const;
+
+  for (const [how, ms, refused] of cases) {
+    test(`follow-up words, the earlier save ${how}: the later words stay, through a reload`, async ({ page, request }) => {
+      const a = await due(request, `Follow later ${how}`);
+      await only(page, [a]);
+      await open(page, a);
+      await holdFirst(page, `**/api/jobs/${a}`, ms, refused);
+      await inWeek(page).click();
+      await sayMine(page, words(page));
+      await jobBox(page).locator('[data-act="bell"]').first().click();
+      await page.getByRole('menuitem', { name: 'Change the reason' }).click();
+      const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
+      await dialog.getByLabel('What to follow up on (optional)').fill('later');
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await page.waitForTimeout(ms);
+      await expect(dialog).toHaveCount(0);
+      await page.reload();
+      await pressed(page, a);
+      await page.waitForTimeout(1000);
+      expect(await follow(request, a)).toBe(`${await day(page, 7)}|later`);
+    });
+
+    test(`an ending's reason, the earlier save ${how}: the later words stay, through a reload`, async ({ page, request }) => {
+      const a = await seed(request, `Reason later ${how}`);
+      await only(page, [a]);
+      await open(page, a);
+      await holdFirst(page, '**/status/note', ms, refused);
+      await passButton(page).click();
+      await sayMine(page, box(page));
+      // Back to the job just passed, without leaving the page.
+      await page.evaluate((id) => { history.pushState({}, '', `/?job=${id}`); dispatchEvent(new PopStateEvent('popstate')); }, a);
+      await pressed(page, a);
+      await jobBox(page).getByRole('button', { name: /^(Add a|Change the) reason/ }).click();
+      const dialog = page.getByRole('dialog', { name: /^Reason for/ });
+      await dialog.getByRole('textbox', { name: 'Reason' }).fill('later');
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await page.waitForTimeout(ms);
+      await expect(dialog).toHaveCount(0);
+      await page.reload();
+      await page.waitForTimeout(1500);
+      expect(await held(request, [a])).toEqual(['done:later']);
+    });
+  }
+});
