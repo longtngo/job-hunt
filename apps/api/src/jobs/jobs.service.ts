@@ -1864,14 +1864,14 @@ export class JobsService implements OnModuleInit {
       pasted: j.sourceText !== null,
       profileVersion: scoreRun?.profileVersion ?? null,
       scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
-      learning: this.learning(j, pipeline, scoreRun, score),
+      learning: this.learning(j, pipeline, scoreRun, score, mine, weights),
     };
   }
 
   /** The line under the score (design section 4); null with no real score, since a job never scored has nothing to say how it moved.
    * Each learning read runs only when the line's case asks for it, once: detail() never reads every rating row for a line that does
    * not show a count or the agreement drop. */
-  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null): LearnedLine | null {
+  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null, mine: YourScores, weights: Record<BreakdownKey, number>): LearnedLine | null {
     if (!scoreRun || !score) return null;
     // A screen or research queued now ends in a score run, so the re-score is already coming (the card shows its step).
     const LIVE_FOR_LINE = ['screen', 'research', 'score'];
@@ -1887,6 +1887,8 @@ export class JobsService implements OnModuleInit {
       noAdjust: j.noAdjust,
       scoreLive: pipeline.some((r) => LIVE_FOR_LINE.includes(r.kind) && (r.state === 'queued' || r.state === 'running')),
       newest: { ...score, learned: learnedOf(score) },
+      mine,
+      weights,
       previous: prev && { breakdown: prev.breakdown, learned: learnedOf(prev) },
       get deleted() { return deleted(); },
       get rated() { return rated(); },

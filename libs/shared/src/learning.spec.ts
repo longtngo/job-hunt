@@ -1,3 +1,4 @@
+import { effectiveScore, DEFAULT_WEIGHTS } from './your-scores';
 import { copy } from './copy';
 import {
   agreement,
@@ -468,6 +469,8 @@ describe('learnedLine', () => {
     use: true,
     active: 2,
     dropped: null,
+    mine: {},
+    weights: DEFAULT_WEIGHTS,
   };
   const adj = (criterion: 'pay' | 'level', delta: number, preferenceId: number, because: string) => ({ criterion, delta, preferenceId, because });
   const withAdj = (adjustments: ReturnType<typeof adj>[], o: Partial<NonNullable<LineInput['newest']>> = {}): LineInput => ({
@@ -491,19 +494,33 @@ describe('learnedLine', () => {
         { criterion: 'level', net: 2, because: 'Staff scope' },
         { criterion: 'pay', net: -3, because: 'base over equity; cash' },
       ],
-      before: 4.2,
-      after: 4,
+      before: 4.6, // level 3, pay 5 with nothing learned: (5+3+5+5+5)/5
+      after: 4.4, // the breakdown's mean, as the tile shows it; not the AI's own 4
       deletedShaped: false,
       dropped: DROP,
     });
   });
-  it('(2) no arrow when a dealbreaker was hit; the arrow is clamped to 0-10', () => {
-    expect(learnedLine(withAdj([adj('pay', -1, 7, 'x')], { dealbreakersHit: ['on-site'] }))).toMatchObject({ kind: 'adjusted', before: null });
-    expect(learnedLine(withAdj([adj('level', 5, 7, 'x')], { score: 0.5 }))).toMatchObject({ before: 0 });
+  it('(2) the numbers are the tile\'s: with weights, your own scores and the dealbreaker cap', () => {
+    const adjustments = [adj('pay', -2, 7, 'x')];
+    const tile = (o: Partial<NonNullable<LineInput['newest']>>, mine: LineInput['mine'], weights: LineInput['weights']) =>
+      effectiveScore({ ...NEWEST, ...o }, mine, weights).score;
+    const weights = { ...DEFAULT_WEIGHTS, pay: 5 };
+    expect(learnedLine({ ...withAdj(adjustments), weights })).toMatchObject({ before: 4.4, after: tile({}, {}, weights) });
+    expect(tile({}, {}, weights)).toBe(3.3);
+    const mine = { skills: 10 };
+    expect(learnedLine({ ...withAdj(adjustments), mine })).toMatchObject({ before: 5.8, after: tile({}, mine, DEFAULT_WEIGHTS) });
+    // Both capped at 2, your own rating over the only criterion moved, a weight of 0 on it: the tile would not have moved, so no totals.
+    for (const i of [
+      withAdj(adjustments, { dealbreakersHit: ['on-site'] }),
+      { ...withAdj(adjustments), mine: { pay: 8 } },
+      { ...withAdj(adjustments), weights: { ...DEFAULT_WEIGHTS, pay: 0 } },
+    ]) expect(learnedLine(i)).toMatchObject({ kind: 'adjusted', before: null, items: [{ criterion: 'pay' }] });
+    // A cap that only the earlier score reached still reads off the tile: 2 before, 1.5 now.
+    expect(learnedLine(withAdj([adj('pay', -2, 7, 'x')], { dealbreakersHit: ['on-site'], breakdown: { skills: 2, level: 2, location: 2, pay: 0, culture: 2 } }))).toMatchObject({ before: 2, after: 1.6 });
   });
   it('(2) a deleted preference is left out of the list but keeps its share of the arrow', () => {
     const l = learnedLine({ ...withAdj([adj('pay', -1, 7, 'base'), adj('level', 2, 8, 'scope')]), deleted: new Set([8]) });
-    expect(l).toEqual({ kind: 'adjusted', items: [{ criterion: 'pay', net: -1, because: 'base' }], before: 3.8, after: 4, deletedShaped: true, dropped: null });
+    expect(l).toEqual({ kind: 'adjusted', items: [{ criterion: 'pay', net: -1, because: 'base' }], before: 4.2, after: 4.4, deletedShaped: true, dropped: null });
   });
   it('(2) a deleted preference that nets to 0 on this job did not shape it; one that moves a listed net did', () => {
     const own = learnedLine({ ...withAdj([adj('pay', -1, 7, 'base'), adj('level', 1, 8, 'a'), adj('level', -1, 8, 'b')]), deleted: new Set([8]) });

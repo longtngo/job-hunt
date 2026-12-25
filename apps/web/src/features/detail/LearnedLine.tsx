@@ -50,7 +50,7 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
       <>
         <button type="button" aria-expanded={open} className="flex min-h-9 w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-[839px]:min-h-11" onClick={() => setOpen(!open)}>
           <ChevronRight aria-hidden className={cn('size-4 shrink-0 text-muted-foreground', open && 'rotate-90')} />
-          <span className="min-w-0">{moved ? <>{moved} from <b className="tabular-nums">{f1(l.before!)}</b> to <b className="tabular-nums">{f1(l.after)}</b></> : 'Adjusted'} by what it learned from you</span>
+          <span className="min-w-0">{moved ? <>{moved} from <b className="tabular-nums">{f1(l.before!)}</b> to <b className="tabular-nums">{f1(l.after)}</b></> : `Adjusted ${l.items.map((i) => criterionName(i.criterion).toLowerCase()).join(', ')}`} by what it learned from you</span>
         </button>
         {open && (
           <div className="pl-6">
