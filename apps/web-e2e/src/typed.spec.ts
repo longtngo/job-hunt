@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { barReady, jobBox } from './support';
+import { barReady, dropNote, jobBox } from './support';
 
 // Words typed on after a text box are never shortcuts, and Escape and focus around the chat.
 const H = { 'x-job-hunt': '1' };
@@ -9,7 +9,10 @@ test.afterAll(async ({ request }) => {
   // The company typed by hand is a job too: the tracker counts every job left to score.
   const { jobs } = (await (await request.get('/api/jobs')).json()) as { jobs: { id: number; company: string | null }[] };
   added.push(...jobs.filter((j) => /^Typed \d/.test(j.company ?? '')).map((j) => j.id));
-  for (const id of added) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
+  for (const id of added) {
+    await dropNote(request, id);
+    await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
+  }
 });
 async function seed(request: APIRequestContext, company: string, status?: 'applied') {
   const made = await request.post('/api/jobs/manual', { headers: H, data: { company, title: 'Engineer', description: `Company: ${company}\nBuild services.` } });

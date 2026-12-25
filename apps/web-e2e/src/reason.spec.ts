@@ -1,12 +1,18 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { barReady, jobBox } from './support';
+import { barReady, dropNote, jobBox } from './support';
 
 // The reason after a job is finished: the message holds its box. Real API and database; each page lists only its own test's jobs,
 // so nothing here passes another spec's job.
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 30_000 };
 const added: number[] = [];
-test.afterAll(async ({ request }) => { for (const id of added) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } }); });
+// Reasons are what the scorer learns from, and learning.spec counts them: none is left behind.
+test.afterAll(async ({ request }) => {
+  for (const id of added) {
+    await dropNote(request, id);
+    await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
+  }
+});
 
 async function seed(request: APIRequestContext, company: string, status?: string) {
   // A repeat or a retry must not make a copy of an earlier run's job.
