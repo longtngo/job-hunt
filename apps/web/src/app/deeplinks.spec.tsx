@@ -76,8 +76,8 @@ const popTo = (url: string) => act(() => { window.history.replaceState(null, '',
 const popQuiet = (url: string) => act(() => { History.prototype.replaceState.call(window.history, null, '', url); dispatchEvent(new PopStateEvent('popstate')); });
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
 /** The run open on the Applying page, by its company; the chat beside the job, by its heading. */
-const applyRun = (co: string) => screen.queryByText(`Applying: ${co}`);
-const findRun = (co: string) => screen.findByText(`Applying: ${co}`);
+const applyRun = (co: string) => screen.queryByText(co, { selector: '[data-run-company]' });
+const findRun = (co: string) => screen.findByText(co, { selector: '[data-run-company]' });
 const chatOf = (co: string) => screen.queryByRole('heading', { name: new RegExp(`^Ask about ${co}`), hidden: true });
 const findChat = (co: string) => screen.findByRole('heading', { name: new RegExp(`^Ask about ${co}`), hidden: true });
 
@@ -461,10 +461,10 @@ describe('deep links: apply-run links', () => {
   });
 
   it('opening a run from Applying pushes ?tab=applying&run=<id>', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [{ ...ARUN, state: 'confirm' }], paused: false, enabled: true, needsYou: 0 })));
     renderApp();
     await pick(/^Applying/);
-    const show = await screen.findByRole('button', { name: 'Show' });
+    const show = await screen.findByRole('button', { name: /Co\d\s*Engineer/ });
     const s = spies();
     fireEvent.click(show);
     await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
@@ -472,6 +472,28 @@ describe('deep links: apply-run links', () => {
     expect(await findRun('Co2')).toBeTruthy();
   });
 
+  // With room for both, arriving shows the run that is Now; it is no place to go Back to, and closing it keeps it closed.
+  it('arriving on Applying shows the Now run by one replace after the tab\'s push; closed, it stays closed', async () => {
+    let paused = false;
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused, enabled: true, needsYou: 0 })),
+      http.post('*/api/apply/pause', () => { paused = true; return new HttpResponse(null, { status: 204 }); }),
+    );
+    renderApp();
+    await selected(/^Inbox/);
+    const s = spies();
+    await pick(/^Applying/);
+    expect(await findRun('Co2')).toBeTruthy();
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
+    expect(calls(s)).toEqual([1, 1]);
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
+    // The list reads again, changed: the run the person closed does not come back.
+    fireEvent.click(screen.getByRole('button', { name: 'Pause queue' }));
+    expect(await screen.findByRole('button', { name: 'Resume queue' })).toBeTruthy();
+    await settle();
+    expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
+  });
   it('Back to ?run=8 (fetched after) writes nothing', async () => {
     renderApp();
     await selected(/^Inbox/);
@@ -552,7 +574,7 @@ describe('deep links: apply-run links', () => {
     at('/?tab=applying&run=7');
     server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
     renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
     await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
     go();
     await settle();

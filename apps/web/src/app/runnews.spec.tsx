@@ -44,7 +44,7 @@ const move = async (change: Partial<ApplyRunDetail>) => {
 const loaded = () => waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
 const bar = () => [...document.querySelectorAll('[data-message-bar]')].map((b) => b.textContent).join();
 const tab = async (name: RegExp) => fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0 });
-const panel = () => screen.findByText('Applying: Co1');
+const panel = () => screen.findByText('Co1', { selector: '[data-run-company]' });
 
 it.each([
   [{ state: 'waiting', turn: 'question' }, 'Co1: the agent has a question for you.'],
@@ -91,10 +91,10 @@ it('a typed answer and the open run are there after Expand, after closing the ru
   expect((await box() as HTMLInputElement).value).toBe('two weeks');
   fireEvent.click(screen.getByRole('button', { name: /Show the list/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
   expect((await box() as HTMLInputElement).value).toBe('two weeks');
   await tab(/^Inbox/);
-  expect(screen.queryByText('Applying: Co1')).toBeNull();
+  expect(screen.queryByText('Co1', { selector: '[data-run-company]' })).toBeNull();
   await tab(/^Applying/);
   expect(await panel()).toBeTruthy();
   expect((await box() as HTMLInputElement).value).toBe('two weeks');
@@ -118,7 +118,8 @@ it('after Stop the focus is in the run, not on nothing', async () => {
   act(() => stop.focus());
   fireEvent.click(stop);
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Expand/ })));
+  // The heading, never a button that acts.
+  await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-run-title]')));
 });
 
 it('the chat opened from a run on a phone has a way back to the application', async () => {

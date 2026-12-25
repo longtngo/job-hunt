@@ -167,7 +167,7 @@ describe('App shell', () => {
     );
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
     const side = await screen.findByRole('complementary', { name: 'Apply for me' });
     fireEvent.click(await within(side).findByRole('button', { name: link }));
     expect((await screen.findByRole('button', { name: /^Application answers/ })).getAttribute('aria-current')).toBe('page');
@@ -188,7 +188,7 @@ describe('App shell', () => {
     );
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
     expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Now' })).toBeTruthy(); // the list beside it
     const bar = () => screen.getByRole('banner').parentElement!;
@@ -217,7 +217,7 @@ describe('App shell', () => {
     );
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Show' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
     fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
     const screenRegion = await screen.findByRole('region', { name: 'Run screen' });
     fireEvent.click(await within(screenRegion).findByRole('button', { name: link }));
@@ -1427,9 +1427,9 @@ describe('App shell', () => {
       expect(await screen.findByText('Co5')).toBeTruthy();
       expect(screen.queryByText('Co6')).toBeNull();
       expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+      fireEvent.click(screen.getByRole('button', { name: /Co\d\s*Engineer/ }));
       expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
-      expect(screen.getByText('Applying: Co5')).toBeTruthy();
+      expect(screen.getByText('Co5', { selector: '[data-run-company]' })).toBeTruthy();
     });
 
     it('a link to the Applying tab is not left before the apply read lands: on, it stays', async () => {
@@ -1489,10 +1489,15 @@ describe('App shell', () => {
       server.use(
         http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: answered ? [] : [run(5, { state: 'confirm', endedAt: AT })], paused: false, enabled: false, needsYou: answered ? 0 : 1 })),
         http.post('*/api/apply/runs/:id/confirm', () => { answered = true; return new HttpResponse(null, { status: 204 }); }),
+        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
+        http.get('*/api/apply/runs/5', () => HttpResponse.json({ ...run(5, { state: 'confirm', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
       );
       renderApp();
       fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' }), { button: 0 });
-      fireEvent.click(await screen.findByRole('button', { name: 'Yes' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Co5/ }));
+      const yes = await screen.findByRole('button', { name: 'Yes, it was sent' });
+      await waitFor(() => expect(yes.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
+      fireEvent.click(yes);
       const inbox = await screen.findByRole('tab', { name: 'Inbox 1' });
       await waitFor(() => expect(inbox.getAttribute('aria-selected')).toBe('true'));
       expect(screen.queryByRole('tab', { name: /^Applying/ })).toBeNull();
@@ -1510,14 +1515,14 @@ describe('App shell', () => {
       renderApp();
       await screen.findByRole('tab', { name: 'Inbox 1' });
       await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
-      expect(screen.queryByText('Applying: Co1')).toBeNull();
+      expect(screen.queryByText('Co1', { selector: '[data-run-company]' })).toBeNull();
       expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
       cleanup();
       window.history.replaceState(null, '', '/?run=7'); // the first render, off, replaced the run link away
       read({ finished: [run(7, { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT })], needsYou: 1 });
       server.use(http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })));
       renderApp();
-      expect(await screen.findByText('Applying: Co1')).toBeTruthy();
+      expect(await screen.findByText('Co1', { selector: '[data-run-company]' })).toBeTruthy();
     });
 
     it('an expanded run left open when it goes off neither fills the screen nor hides the app', async () => {

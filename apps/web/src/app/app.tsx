@@ -264,7 +264,9 @@ export function App() {
   // The chat stands where the job or the run was: a phone's page, a narrow window.
   const chatCovers = chatShown && (compact || nar);
   const expanded = tab === 'applying' && run?.mode === 'expanded';
-  const oneColumn = useMedia(chatShown ? '(max-width: 1365px)' : '(max-width: 1100px)');
+  // The list and the run side by side, as everywhere; a phone, and a chat in a small window, leave room for one.
+  const narrowChat = useMedia('(max-width: 1365px)');
+  const oneColumn = compact || (chatShown && narrowChat);
   // A run is on screen on Applying: its panel, or its row in the list.
   useRunToasts(apply, (id) => tab === 'applying' && !q && !chatCovers && (!run || run.id === id || !(expanded || oneColumn)), (id) => openRun(id));
   // Off, a run that is not shown closes; one from a link that is gone says so.
@@ -355,6 +357,17 @@ export function App() {
     try { window.history[write](state, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
     setCame(entry()?.jh?.from);
   }, [search, popped]);
+  // Arriving on Applying with room for both, the run that is Now shows beside the list. Once a visit, so a run that starts later
+  // never takes the screen from under the person. After the address's writer: this is no place to go Back to.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (tab !== 'applying') { arrived.current = false; return; }
+    if (!apply || arrived.current) return;
+    arrived.current = true;
+    if (run || oneColumn || chatOn || !apply.now) return;
+    swap.current = true;
+    setRun({ id: apply.now.id, mode: 'side' });
+  }, [tab, apply]);
   // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
   // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
   const applyPlace = (p: Place) => {
@@ -601,7 +614,7 @@ export function App() {
   };
   const toProfile = () => goSettings('profile');
   const openAiTools = (then?: () => void) => goSettings('ai-tools', then);
-  const applyProps = { onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
+  const applyProps = { listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
   const applyingCount = !apply ? null : applyOn ? (apply.now ? 1 : 0) + apply.queue.length : confirms;
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
   // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
@@ -639,7 +652,7 @@ export function App() {
       <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} at={found} onAt={setFound} onPage={setSearchPage} startNew={newSearch} onStarted={() => setNewSearch(false)} /></TabsContent>
       {/* The list of runs (kept with no live jobs left, as Profile is), and the open run beside it or, where there is no room, in its place. */}
       <TabsContent value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
-        {!(run && (expanded || oneColumn)) && <div className="min-h-0 min-w-0 flex-1 overflow-auto"><ApplyingPage onOpenRun={openRun} onOpenJob={openJob} onInbox={() => setTab('inbox')} /></div>}
+        {!(run && (expanded || oneColumn)) && <div className={cn('min-h-0 min-w-0 overflow-auto', run ? 'w-[360px] shrink-0 border-r' : 'flex-1')}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={openJob} onInbox={() => setTab('inbox')} /></div>}
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
@@ -660,7 +673,7 @@ export function App() {
   // What a phone's page or chat covers is out of reach.
   const under = pageUp || (compact && chatShown);
   // A phone's Settings page and search page have the screen to themselves: the app's bars and notices step aside, as for a job's.
-  const subPage = compact && !q && ((tab === 'profile' && settingsTab !== 'list') || (tab === 'searches' && searchPage));
+  const subPage = compact && !q && ((tab === 'profile' && settingsTab !== 'list') || (tab === 'searches' && searchPage) || (tab === 'applying' && !!run));
 
   // scriptProps type=application/json: React 19 warns about a script element it will not run, and next-themes' never runs on the client.
   return (
