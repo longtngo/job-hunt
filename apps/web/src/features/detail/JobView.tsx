@@ -461,11 +461,12 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
       ) : (
         // What steps and closes stands at the pane's top right, whatever this job's buttons are: Next stays under the pointer from one
         // job to the next. The buttons start on the edge of the job's text (centred, no wider than 760 px) and give that edge up before
-        // they break into two rows.
-        <Toolbar on={!working} label={toolbar} className="flex items-start border-b py-2 pr-4 @max-[700px]:pr-3">
-          <span aria-hidden className="w-[calc((100%+1rem-760px)/2)] min-w-4 shrink-[999999] @max-[700px]:min-w-3" />
-          <div data-bar-row className="flex min-w-0 flex-auto flex-wrap items-center gap-2 @max-[700px]:gap-1"><PlaceButtons {...bar} /></div>
-          <div data-bar-end className="ml-2 flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
+        // they break into two rows. In a pane under 35rem (large text) a column of its own would leave the buttons four rows: there the
+        // right end flows after them.
+        <Toolbar on={!working} label={toolbar} className="flex items-start border-b py-2 pr-4 @max-[700px]:pr-3 @max-[35rem]:flex-wrap @max-[35rem]:items-center @max-[35rem]:gap-2 @max-[35rem]:pl-3">
+          <span aria-hidden className="w-[calc((100%+1rem-760px)/2)] min-w-4 shrink-[999999] @max-[700px]:min-w-3 @max-[35rem]:hidden" />
+          <div data-bar-row className="flex min-w-0 flex-auto flex-wrap items-center gap-2 @max-[700px]:gap-1 @max-[35rem]:contents"><PlaceButtons {...bar} /></div>
+          <div data-bar-end className="ml-2 flex shrink-0 @max-[35rem]:ml-auto items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 max-sm:px-4 [&>:first-child]:mt-4 [&>:last-child]:mb-8 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
