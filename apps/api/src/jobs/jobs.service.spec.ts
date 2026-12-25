@@ -6,7 +6,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch, type Status } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, skillMatches, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
 import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
@@ -1990,6 +1990,13 @@ describe('createManual', () => {
   it('its Undo takes only a job typed by hand, however alike another looks', () => {
     const id = made(f.svc.createManual(base));
     f.handle.db.update(jobs).set({ byHand: false }).where(eq(jobs.id, id)).run();
+    expect(() => f.svc.undoManual(id)).toThrow('so it stays');
+    expect(status(id)).toBeTruthy();
+  });
+
+  it('its Undo refuses, in words, once a skill match row stands on the job', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.insert(skillMatches).values({ jobId: id }).run();
     expect(() => f.svc.undoManual(id)).toThrow('so it stays');
     expect(status(id)).toBeTruthy();
   });
