@@ -1575,3 +1575,40 @@ describe('SearchesPage run window', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load the runs. Retry');
   });
 });
+
+describe('a link to what the page cannot show (M2)', () => {
+  const show = (at: { search: number | null; run: number | null }) => {
+    const onAt = vi.fn();
+    renderWithClient(<Tabs value="searches"><SearchesPage onOpen={() => undefined} at={at} onAt={onAt} /></Tabs>);
+    return onAt;
+  };
+  beforeEach(() => { localStorage.clear(); data = { searches: [search(1)] }; runs = { 1: [run(5)] }; });
+
+  it('an unknown search says so, shows the first and leaves the address naming nothing', async () => {
+    const onAt = show({ search: 999, run: null });
+    expect(await screen.findByText('That search is not here any more.')).toBeTruthy();
+    await waitFor(() => expect(onAt).toHaveBeenLastCalledWith({ search: null, run: null }));
+  });
+
+  it('a run outside the chosen days says so, drops it from the address, and Show all runs brings it', async () => {
+    server.use(http.get('*/api/searches/1/runs', ({ request }) => {
+      const all = !new URL(request.url).searchParams.get('days');
+      return HttpResponse.json({ runs: all ? [run(5), run(2, { added: 3, found: 9 })] : [run(5)], olderCount: all ? 0 : 1 });
+    }));
+    const onAt = show({ search: 1, run: 2 });
+    expect(await screen.findByText('That run is not in the last 7 days.')).toBeTruthy();
+    await waitFor(() => expect(onAt).toHaveBeenLastCalledWith({ search: 1, run: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all runs' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /3 new jobs, 9 links found/ }).getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(onAt).toHaveBeenLastCalledWith({ search: 1, run: 2 }));
+    expect(screen.queryByText(/^That run/)).toBeNull();
+  });
+
+  it('a run that is there says nothing', async () => {
+    const onAt = show({ search: 1, run: 5 });
+    await screen.findByRole('list', { name: 'Runs' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/^That (run|search)/)).toBeNull();
+    expect(onAt).not.toHaveBeenCalled();
+  });
+});

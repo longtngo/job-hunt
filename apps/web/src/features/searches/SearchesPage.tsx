@@ -135,6 +135,16 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
   }, []);
+  // A link (or fewer days) can name what this page cannot show: it is said here, and the address names what does show.
+  const [missing, setMissing] = useState<Missing | null>(null);
+  const started = useRef<number | null>(null);
+  const { data: read, isFetching } = useSearches();
+  useEffect(() => {
+    if (isFetching || at.search === null || !Array.isArray(read?.searches) || read.searches.some((s) => s.id === at.search)) return;
+    setMissing({ what: 'search' });
+    setAt((a) => ({ view: a.view === 'new' ? 'new' : null, search: null, run: null }));
+  }, [at.search, isFetching, read]);
+  const gotRun = (id: number) => { setMissing({ what: 'run', id, days }); setAt((a) => (a.run === id ? { ...a, run: null } : a)); };
   const h = compact ? 'h-11' : 'h-9';
 
   // Shown only as a list; a failure, or a 200 that is not one (null included), is the error (a later failed poll keeps the list shown).
@@ -149,6 +159,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   const running = (run.isPending && run.variables === sel?.id) || !!sel?.running;
 
   const open = (next: At) => {
+    setMissing(null);
     if (compact) {
       const state = { n: ((window.history.state as { n?: number } | null)?.n ?? 0) + (marked() ? 0 : 1), jhSearch: next };
       window.history[marked() ? 'replaceState' : 'pushState'](state, '');
@@ -162,7 +173,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     setLand(focus);
     if (marked() && !backing.current) { backing.current = true; own.current = true; window.history.back(); }
   };
-  const pick = (id: number) => { if (id !== sel?.id) { setExtra(0); if (!run.isPending) run.reset(); } setAt({ view: null, search: id, run: null }); };
+  const pick = (id: number) => { setMissing(null); if (id !== sel?.id) { setExtra(0); if (!run.isPending) run.reset(); } setAt({ view: null, search: id, run: null }); };
   const start = (runId: number | null, button: HTMLElement) => {
     if (!sel || run.isPending || reason) return;
     const s = sel;
@@ -172,6 +183,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     if (runId !== null) setAt((a) => ({ ...a, search: s.id, run: runId }));
     run.mutateAsync(s.id).then((res) => {
       // The run now going is the one to watch, unless the person has picked another meanwhile.
+      started.current = (res as { runId?: number } | null)?.runId ?? null;
       setAt((a) => (a.run === was && (a.search ?? s.id) === s.id ? { ...a, run: (res as { runId?: number } | null)?.runId ?? null } : a));
       if (runId !== null) afterGone(() => !button.isConnected, () => root.current?.querySelector<HTMLElement>('[data-land="page"]')?.focus(), () => false, () => focusLost(null));
     }, (e: Error) => {
@@ -220,6 +232,16 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     );
   }
 
+  const watch = sel && at.run !== null && at.run !== started.current && <Watch key={`${sel.id}-${at.run}`} search={sel} days={days} run={at.run} onMissing={gotRun} />;
+  const note = missing && (
+    <div role="status" className="flex flex-wrap items-center gap-2 border-b bg-new-soft px-4 py-2 text-sm">
+      <span>{missing.what === 'search' ? 'That search is not here any more.' : missing.days === null ? 'That run is not here any more.' : `That run is not in the last ${missing.days} days.`}</span>
+      {missing.what === 'run' && missing.days !== null && (
+        <Button variant="outline" className={h} onClick={() => { const id = missing.id; setMissing(null); setBase(null); setExtra(0); setAt((a) => ({ ...a, view: compact ? 'run' : a.view, run: id })); setLand('[data-land="page"]'); }}>Show all runs</Button>
+      )}
+    </div>
+  );
+
   const list = (
     <>
       <div className="flex flex-wrap items-center gap-2 border-b p-4">
@@ -227,6 +249,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
         {newSearch}
       </div>
       {unsent}
+      {compact && note}
       <ul aria-label="Saved searches">
         {searches.map((s) => (
           <li key={s.id}>
@@ -271,9 +294,11 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
         {page ? (
           <>
             <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" onClick={() => shut(at.search, view === 'edit' ? '[data-land="edit"]' : view === 'new' ? '[data-land="new"]' : at.run === null ? '[data-run]' : `[data-run="${at.run}"]`)}><ChevronLeftIcon aria-hidden />Searches</Button></div>
+            {note}
             {pane}
           </>
         ) : list}
+        {watch}
       </div>
     );
   }
@@ -281,7 +306,8 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     <div ref={(el) => { root.current = el; split.row(el); }} className={cn('flex h-full min-h-0', WHITE)}>
       <aside aria-label="Searches" style={{ width: split.width }} className="min-h-0 shrink-0 overflow-auto border-r bg-card">{list}</aside>
       <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />
-      <section aria-label="Search details" className="min-h-0 min-w-0 flex-1 overflow-auto bg-card">{pane}</section>
+      <section aria-label="Search details" className="min-h-0 min-w-0 flex-1 overflow-auto bg-card">{note}{pane}</section>
+      {watch}
     </div>
   );
 }
@@ -292,6 +318,16 @@ const useRuns = (s: SearchView, days: number | null) => {
   return { ...q, list: Array.isArray(q.data?.runs) ? q.data : undefined };
 };
 const none = (olderCount: number, days: number | null) => (olderCount > 0 && days !== null ? `No runs in the last ${days} days.` : 'No runs yet. Run now, or wait for the schedule.');
+
+type Missing = { what: 'search' } | { what: 'run'; id: number; days: number | null };
+
+/** Says when the run named is not among those its search shows, once the read of them has settled. */
+function Watch({ search: s, days, run, onMissing }: { search: SearchView; days: number | null; run: number; onMissing: (id: number) => void }) {
+  const { list, isFetching, isPlaceholderData } = useRuns(s, days);
+  const gone = !!list && !isFetching && !isPlaceholderData && !list.runs.some((r) => r.id === run);
+  useEffect(() => { if (gone) onMissing(run); }, [gone]);
+  return null;
+}
 
 function Runs({ search: s, days, base, compact, shown, root, onDays, onMore, onPick }: { search: SearchView; days: number | null; base: RunDays; compact: boolean; shown: number | null | undefined; root: React.RefObject<HTMLDivElement | null>; onDays: (v: RunDays) => void; onMore: () => void; onPick: (id: number) => void }) {
   const { list, data, isError, isPlaceholderData, refetch } = useRuns(s, days);
