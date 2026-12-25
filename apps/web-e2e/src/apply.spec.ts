@@ -378,6 +378,9 @@ test('the run view and its agent column scroll on their own, the live view stays
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Back to Applying' })).toBeVisible(); // the phone's layout is drawn
+    // Buttons grow to the phone's 44 px by a transition: wait for it, or what is measured next moves under the measurement.
+    await page.evaluate(() => Promise.all(document.getAnimations().filter((x) => x instanceof CSSTransition).map((x) => x.finished.catch(() => undefined))));
     await panel.evaluate((e) => { e.scrollTop = 0; });
     const y0 = (await box(frame)).y;
     const d = await panel.evaluate((e) => ({ sw: e.scrollWidth, cw: e.clientWidth, sh: e.scrollHeight, ch: e.clientHeight }));
@@ -433,6 +436,7 @@ test('keyboard focus on the Draft answer box lands below the action bar, and a s
   await draft.fill('Yes');
   await panel.evaluate((e) => { e.scrollTop = 150; });
   expect(await panel.evaluate((e) => e.scrollTop)).toBe(150);
+  await expect(use).toBeEnabled(); // off for a moment as the card appears, and a dispatched click does not wait
   await use.dispatchEvent('click'); // a real click would scroll the button into view first
   await expect(panel.getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
   const after = await panel.evaluate((e) => e.scrollTop);
@@ -455,6 +459,7 @@ test('nothing is sent by a press meant for something else: a double click where 
   await startFromInbox(page, id);
   const panel = panelOf(page);
   await panel.getByRole('textbox', { name: 'Your answer' }).fill('3', WAIT);
+  await expect(panel.getByRole('button', { name: 'Use this answer' })).toBeEnabled(); // a raw mouse press does not wait
   const use = (await panel.getByRole('button', { name: 'Use this answer' }).boundingBox())!;
   const at = { x: use.x + use.width / 2, y: use.y + use.height / 2 };
   await page.mouse.click(at.x, at.y);
