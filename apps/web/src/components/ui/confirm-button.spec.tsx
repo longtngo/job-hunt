@@ -140,7 +140,6 @@ describe('ConfirmButton', () => {
   });
 });
 
-// @ts-expect-error an icon label needs an aria-label
 it('a finger does not confirm until the question has stood 800 ms (a double tap); a key does', () => {
   vi.useFakeTimers();
   const onConfirm = vi.fn();
@@ -160,4 +159,5 @@ it('a finger does not confirm until the question has stood 800 ms (a double tap)
   vi.useRealTimers();
 });
 
+// @ts-expect-error an icon label needs an aria-label
 void (<ConfirmButton label={<svg />} onConfirm={vi.fn()} />);
