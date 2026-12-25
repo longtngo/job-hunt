@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
+import type { ReviewInfo, AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
 import { applyRuns, jobs, profile, ratingEvents, runs, savedAnswers, statusEvents } from '../db/schema';
@@ -133,8 +133,9 @@ class FakeRunner {
     this.attaching = false;
     return this.attachResult;
   }
+  review: ReviewInfo | null = null;
   snapshot() {
-    return { questions: this.questions, review: null, stepOf: null, page: 1, host: null, filled: false, ask: this.ask };
+    return { questions: this.questions, review: this.review, stepOf: null, page: 1, host: null, filled: false, ask: this.ask };
   }
 }
 
@@ -667,6 +668,25 @@ describe('answers (I6)', () => {
     runners[0].drafted = false;
     expect(await svc.draftAgain(runId, 'f1', 'My own words')).toBe(false);
     expect(runners[0].calls.filter((c) => c.startsWith('draft'))).toEqual(['draft f1', 'draft f1 mine=My own words']);
+  });
+
+  // Another tab may have sent the page a person is still looking at: their OK must not send the next one unseen.
+  it('an OK that names the page it checked is 409 once another page waits, and nothing is approved', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    const page = (n: number): ReviewInfo => ({ page: n, final: false, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] });
+    runners[0].review = page(1);
+    const seen = svc.detail(runId).review?.key;
+    expect(seen).toBeTruthy();
+    runners[0].review = page(2);
+    expect(svc.detail(runId).review?.key).not.toBe(seen);
+    expect(() => svc.approve(runId, seen)).toThrow('The page changed. Check it again.');
+    runners[0].review = null;
+    expect(() => svc.approve(runId, seen)).toThrow('The page changed. Check it again.');
+    expect(runners[0].calls).not.toContain('approve');
+    runners[0].review = page(2);
+    svc.approve(runId, svc.detail(runId).review?.key);
+    expect(runners[0].calls.filter((c) => c === 'approve')).toHaveLength(1);
   });
 
   it('a run that is not the current one is 409 for every run action', async () => {

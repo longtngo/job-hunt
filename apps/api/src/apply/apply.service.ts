@@ -1,4 +1,5 @@
 // The apply queue and its one browser slot (design §4 One browser slot, Queue, Stopped form, restart, I4-I9, I18).
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { basename, extname, join } from 'node:path';
@@ -6,6 +7,7 @@ import { BadRequestException, ConflictException, HttpException, Inject, Injectab
 import {
   APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf, noUsableApply,
   type AnswerInput, type ApplyData, type ApplyDetails, type EnabledResult, type ApplyFrame, type ApplyReason, type ApplyReviewAt, type ApplyRunDetail, type ApplyRunView, type ApplyState, type ApplyStop, type ApplyTurn, type JobSummary, type RunStep, type ViewInput,
+type ReviewInfo,
 } from '@jh/shared';
 import { and, asc, eq, gte, inArray, isNotNull, max, min, or, sql } from 'drizzle-orm';
 import type { BrowserContext, CDPSession, Cookie, Page } from 'playwright';
@@ -121,6 +123,9 @@ export function basicsOf(text: string | null): { fullName: string | null; email:
   const phone = (t.match(/\+?\(?\d[\d \t().-]*\d/g) ?? []).map((m) => m.trim()).find((m) => (m.match(/\d/g) ?? []).length >= 7) ?? null;
   return { fullName: t.split('\n').map((l) => l.trim()).find(Boolean) ?? null, email: t.match(/[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[A-Za-z]{2,}/)?.[0] ?? null, phone };
 }
+
+/** A name for a review as the person saw it: another page, or other values on it, has another name. */
+const pageKey = (review: ReviewInfo) => createHash('sha256').update(JSON.stringify(review)).digest('hex').slice(0, 16);
 
 @Injectable()
 export class ApplyService implements OnModuleInit, OnModuleDestroy {
@@ -468,8 +473,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     return this.slot(runId).runner.draftAgain(fieldId, mine);
   }
 
-  approve(runId: number): void {
-    this.slot(runId).runner.approve();
+  approve(runId: number, page?: string): void {
+    const { runner } = this.slot(runId);
+    const { review } = runner.snapshot();
+    if (page !== undefined && (!review || pageKey(review) !== page)) throw new ConflictException('The page changed. Check it again.');
+    runner.approve();
   }
 
   // --- reads ---
@@ -511,7 +519,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       steps: l?.steps ?? this.steps(r),
       questions: snap?.questions ?? [],
       drafts: snap?.drafts ?? [],
-      review: snap?.review ?? null,
+      review: snap?.review ? { ...snap.review, key: pageKey(snap.review) } : null,
       closeAt: l?.closeAt ? new Date(l.closeAt).toISOString() : null,
       keepOpenMin: l?.stopped ? l.keepMin : this.prof().applyKeepOpenMin,
       record: json ? applyRecordOf(json) : null,

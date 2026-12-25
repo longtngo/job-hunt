@@ -17,6 +17,8 @@ const Action = z.enum(['remove', 'stop', 'close']);
 const Draft = z.strictObject({ fieldId: AnswerInput.shape.fieldId, mine: AnswerInput.shape.value });
 const Take = z.strictObject({ take: z.boolean() });
 const Sent = z.strictObject({ sent: z.boolean() });
+/** The page the person checked (`review.key`). Without it (an older page) the OK is for whatever waits. */
+const Checked = z.strictObject({ page: z.string().optional() });
 const Saved = z.strictObject({ saved: z.literal(true) });
 
 /** Every write is behind requestGuard (x-job-hunt); every run action re-checks the run's state in the service (409 when stale). */
@@ -96,8 +98,8 @@ export class ApplyController {
     await this.svc.input(id, parse(ViewInput, body));
   }
 
-  @Post('runs/:id/submit') @HttpCode(204) submit(@Param('id', ParseIntPipe) id: number) {
-    this.svc.approve(id);
+  @Post('runs/:id/submit') @HttpCode(204) submit(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.svc.approve(id, parse(Checked, body ?? {}).page);
   }
 
   @Post('runs/:id/confirm') @HttpCode(204) confirm(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
