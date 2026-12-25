@@ -1,11 +1,11 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactNode } from 'react';
 import { http, HttpResponse } from 'msw';
-import { toast } from '@/lib/messages';
+import { dismissMessage, toast } from '@/lib/messages';
 import { server } from '../../test/setup';
 import { detail, testQueryClient } from '../../test/fixtures';
-import { useFollowUp } from './FollowUp';
+import { FollowUpDialog, useFollowUp } from './FollowUp';
 
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
@@ -112,4 +112,80 @@ it('another day picked while the words are still being saved: the new box has th
   await act(async () => { await second.undo!.run(); });
   expect(now.followUpReason).toBe('Call Priya');
   expect(now.followUpOn).not.toBe('2099-01-02');
+});
+
+/** A quick day, then 'Call Priya' sent from its box. The words' answer waits for `words(status)`; with `holdDay`, a later day's waits for `day()`. */
+const sending = async (holdDay = false) => {
+  dismissMessage(); // A failure an earlier test left: the date box would send it again as it opens.
+  vi.mocked(toast).mockClear();
+  let now = detail(1, { status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  const sent: object[] = [];
+  let words!: (status?: number) => void, day: (() => void) | undefined;
+  let days = 0;
+  server.use(
+    http.get('*/api/jobs/1', () => HttpResponse.json(now)),
+    http.patch('*/api/jobs/1', async ({ request }) => {
+      const b = await request.json() as { followUpOn?: string };
+      sent.push(b);
+      if (b.followUpOn === undefined && sent.length === 2) {
+        const status = await new Promise<number | undefined>((r) => { words = r; });
+        if (status) return new HttpResponse('', { status });
+      } else if (holdDay && b.followUpOn !== undefined && ++days === 2) await new Promise<void>((r) => { day = r; });
+      now = { ...now, ...b };
+      return HttpResponse.json(now);
+    }),
+  );
+  const qc = testQueryClient(false);
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children);
+  const { result } = renderHook(() => useFollowUp(now), { wrapper });
+  await act(async () => { result.current.inDays(7); });
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  act(() => { void vi.mocked(toast).mock.calls[0][1]!.box!.send('Call Priya').catch(() => undefined); });
+  await waitFor(() => expect(words).toBeTruthy());
+  const dialog = () => render(createElement(FollowUpDialog, { d: now, focus: 'reason', onSave: result.current.save, onClose: () => undefined }), { wrapper });
+  return { sent, result, dialog, now: () => now, words: (status?: number) => act(async () => words(status)), day: async () => { await waitFor(() => expect(day).toBeTruthy()); await act(async () => day!()); } };
+};
+const field = () => screen.getByLabelText<HTMLInputElement>(/What to follow up on/);
+
+it('the date box opened while words are being saved shows them, and what is stored again if the save fails', async () => {
+  const t = await sending();
+  t.dialog();
+  expect(field().value).toBe('Call Priya');
+  await t.words(500);
+  await waitFor(() => expect(field().value).toBe('Ask Sam'));
+});
+
+it('and what is typed in the date box wins over the words being saved', async () => {
+  const t = await sending();
+  t.dialog();
+  fireEvent.change(field(), { target: { value: 'Call Priya today' } });
+  await t.words(500);
+  expect(field().value).toBe('Call Priya today');
+});
+
+it('another day whose answer comes after the words: the new box has them, and its Undo works', async () => {
+  const t = await sending(true);
+  act(() => { t.result.current.inDays(14); });
+  await t.words();
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  await t.day();
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  const second = vi.mocked(toast).mock.calls[1][1]!;
+  expect([second.box!.text, second.box!.saved]).toEqual(['Call Priya', 'Call Priya']);
+  await act(async () => { await second.undo!.run(); });
+  expect(t.now().followUpReason).toBe('Call Priya');
+});
+
+it('Undo of a day picked while words are being saved waits for them', async () => {
+  const t = await sending();
+  const first = t.now().followUpOn;
+  act(() => { t.result.current.inDays(14); });
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  let ended = 'no';
+  act(() => { void vi.mocked(toast).mock.calls[1][1]!.undo!.run().then(() => { ended = 'undone'; }, () => { ended = 'refused'; }); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+  expect([ended, t.sent.length]).toEqual(['no', 3]);
+  await t.words();
+  await waitFor(() => expect(ended).toBe('undone'));
+  expect([t.now().followUpOn, t.now().followUpReason]).toEqual([first, 'Call Priya']);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { messageBox, saveTaken, sendBox, toast } from '@/lib/messages';
 import { addDays, copy, localDay, MAX_DAY, MIN_DAY, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,10 @@ const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
 /** Words from a message still being saved, by job: another day picked meanwhile goes by them. `done`: what is stored once it ends. */
 const writing = new Map<number, { reason: string | null; done: Promise<string | null> }>();
+/** The open date box hears of a save starting and ending. */
+const listeners = new Set<() => void>();
+const told = () => listeners.forEach((l) => l());
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
 /** A day picked (a menu, a bar button or the date box): saved at once, with a message that undoes it (the day and the reason as they were).
  * A quick day's message holds a box for what to follow up on. Clearing the day drops the reason (the API). mutateAsync: Undo and the box
@@ -30,10 +34,12 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
   const name = jobInSentence(d);
   const save = (followUpOn: string | null, typed?: string) => {
     const row = fromRow ? document.querySelector(`article[data-job-id="${d.id}"] [data-act="bell"]`)?.closest('article') : null;
+    // Read at the press: the words may be saved before the day's answer comes.
+    const held = writing.get(d.id);
     return patch.mutateAsync({ id: d.id, followUpOn, ...(typed !== undefined && { followUpReason: typed }) }).then(() => {
       // A row that stays but is no longer due loses its bell, and with it focus: to the row.
       if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
-      const out = writing.get(d.id);
+      const out = writing.get(d.id) ?? held;
       const stored = out ? out.reason : d.followUpReason;
       // What this save left, so a date or reason changed since is not written over. The box keeps it up to date.
       const set = { followUpOn, followUpReason: followUpOn ? (typed === undefined ? stored : typed || null) : null };
@@ -55,7 +61,9 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
         const sent = silent.mutateAsync({ id: d.id, followUpReason: reason });
         const mine = { reason: reason || null, done: sent.then(() => reason || null, () => before) };
         writing.set(d.id, mine);
-        void mine.done.then(() => { if (writing.get(d.id) === mine) writing.delete(d.id); });
+        told();
+        // Once it ends, `reason` is what is stored, for a day pressed while it was out.
+        void mine.done.then((now) => { mine.reason = now; if (writing.get(d.id) === mine) { writing.delete(d.id); told(); } });
         return sent.then(() => { set.followUpReason = reason || null; });
       };
       const box = followUpOn && typed === undefined ? messageBox({
@@ -93,7 +101,10 @@ export function followItems(d: FollowJob, f: ReturnType<typeof useFollowUp>, ope
  * Cancel throws it away. */
 export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: { d: FollowJob; focus: 'date' | 'reason'; onSave: (day: string, reason: string) => Promise<unknown>; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
   const key = `follow:${d.id}`;
-  const { value: { on, reason }, set } = useDraft(key, { on: d.followUpOn ?? '', reason: d.followUpReason ?? '' });
+  // An untouched field follows the words being saved: what is stored once they end, and old words are never saved over them.
+  const out = useSyncExternalStore(subscribe, () => writing.get(d.id));
+  const stored = (out ? out.reason : d.followUpReason) ?? '';
+  const { value: { on, reason }, set } = useDraft(key, { on: d.followUpOn ?? '', reason: stored });
   const form = useSave(key, onClose);
   const [missing, setMissing] = useState(false);
   const errId = useId();
@@ -107,7 +118,7 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
     // An empty or half-typed date reads ''. ISO days sort as text.
     if (!on || on < MIN_DAY || on > MAX_DAY) return setMissing(true);
     saveTaken();
-    if (on === (d.followUpOn ?? '') && reason.trim() === (d.followUpReason ?? '')) return drop();
+    if (on === (d.followUpOn ?? '') && reason.trim() === stored) return drop();
     // Closed by the answer itself: `useSave` alone misses one that lands before it has seen the save go out.
     form.save(() => onSave(on, reason.trim()), () => { saved.current = true; form.drop(); onClose(); });
   };
