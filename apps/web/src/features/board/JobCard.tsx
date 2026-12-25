@@ -67,9 +67,9 @@ export function JobCard({ job: j, onOpen, onChat, today, draggable, describedBy,
         <ScoreTile className="h-6 w-10 flex-none rounded text-sm" score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} />
       </div>
       {j.title && <div className="line-clamp-2 break-words" title={j.title}>{j.title}</div>}
-      {/* The pay is never split over lines; the place is what gives way. */}
+      {/* A short pay is never split over lines; a long one, like the place, ends in an ellipsis with all of it in the tooltip. */}
       <div className="flex min-w-0 flex-wrap gap-x-3 text-muted-foreground">
-        <span className="whitespace-nowrap">{pay}</span>
+        <span className="max-w-full truncate" title={pay}>{pay}</span>
         <span className="max-w-full truncate" title={place}>{place}</span>
       </div>
       {/* Room at the end for the chat icon, which shows with a chat, under the pointer and with focus in the card. A narrow card takes
