@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useDrafts } from '@/lib/drafts';
 import { useDraft, useSave } from '@/lib/drafts';
 import { createPortal } from 'react-dom';
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
@@ -718,13 +719,14 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
   const patch = usePatchJob();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef<string | null>(null);
+  const waiting = useDrafts<string>(); // what is not sent yet: the hand-added job's Undo reads it
   const save = useRef(() => undefined as void);
-  save.current = () => { clearTimeout(timer.current); if (dirty.current !== null) patch.mutate({ id, notes: dirty.current }); dirty.current = null; };
+  save.current = () => { clearTimeout(timer.current); if (dirty.current !== null) patch.mutate({ id, notes: dirty.current }); dirty.current = null; waiting.delete(`notes:${id}`); };
   useEffect(() => () => save.current(), []);
   return (
     <Textarea
       aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
-      onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
+      onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; waiting.set(`notes:${id}`, e.target.value); clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
     />
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { scoresNotSaved } from '@/features/detail/Sections';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { CheckIcon, MinusIcon, XIcon } from 'lucide-react';
 import { toast } from '@/lib/messages';
@@ -68,6 +69,8 @@ function saidSaved(qc: QueryClient, kept: Map<string, HandDraft>, keep: (d: Hand
   const name = `${typed.company.trim()}, ${typed.title.trim()}`;
   kept.delete(HAND);
   toast(`Saved ${name} to your Inbox.`, { id: `hand-${id}`, undo: undoOf(`${name} is taken out again.`, `Couldn't take it out: ${stop(`${name} stays in your Inbox`)}`, async () => {
+    // The job's own unsaved text (a note, a chat question, a new round, a score edit) would go with it, or be saved to a job that is gone.
+    if ([`notes:${id}`, `chat:${id}`, `new-${id}`].some((k) => (kept as Map<string, unknown>).has(k)) || scoresNotSaved(qc, id)) throw new Error('It has text you typed that is not saved.');
     const free = blank(kept.get(HAND)); // something typed since wins
     await api('POST', `jobs/${id}/manual/undo`, { notes: typed.notes.trim() || undefined });
     leaveJob(id);

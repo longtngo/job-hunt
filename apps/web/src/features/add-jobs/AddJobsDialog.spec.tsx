@@ -6,6 +6,8 @@ import { copy, JOBS_BATCH_MAX, type CreateJobsResult } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { AddJobsDialog } from './AddJobsDialog';
+import { Notes } from '@/features/detail/Sections';
+import { useDrafts } from '@/lib/drafts';
 import { EMPTY_DRAFT, type HandDraft } from './HandForm';
 
 vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
@@ -484,5 +486,30 @@ describe('AddJobsDialog', () => {
     type(links(JOBS_BATCH_MAX));
     expect(screen.getByRole('button', { name: /^Check/ }).getAttribute('aria-disabled')).toBeNull();
     expect(screen.queryByText(copy.tooManyLinks(JOBS_BATCH_MAX + 1))).toBeNull();
+  });
+});
+
+describe('Undo of a job added by hand while text typed on it is not saved (M1)', () => {
+  /** A question typed in the job's chat box, or words in a new round's form. */
+  const Typed = ({ k }: { k: string }) => { useDrafts<string>().set(k, 'typed'); return null; };
+  it.each([
+    ['a note', <Notes id={41} initial="" />, () => fireEvent.change(screen.getByPlaceholderText('Anything you want to remember about this job'), { target: { value: 'call Sam' } })],
+    ['a chat question', <Typed k="chat:41" />, () => undefined],
+    ['a new round', <Typed k="new-41" />, () => undefined],
+  ])('%s: refused in words, nothing taken out', async (_n, extra, type) => {
+    let undone = 0;
+    server.use(
+      http.post('*/api/jobs/manual', () => HttpResponse.json({ created: { id: 41 } }, { status: 201 })),
+      http.post('*/api/jobs/41/manual/undo', () => { undone++; return HttpResponse.json({}); }),
+      http.patch('*/api/jobs/41', () => HttpResponse.json({})),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
+    );
+    renderWithClient(<><AddJobsDialog onClose={() => undefined} onOpen={() => undefined} onAdded={() => undefined} draft={{ ...EMPTY_DRAFT, company: 'Zed', title: 'Engineer' }} onDraft={() => undefined} homeCity={null} />{extra}</>);
+    fireEvent.click(screen.getByRole('button', { name: /^Save job/ }));
+    const undo = await screen.findByRole('button', { name: /^Undo/, hidden: true });
+    type();
+    fireEvent.click(undo, { detail: 0 });
+    expect(await screen.findByText(/Couldn't take it out: Zed, Engineer stays in your Inbox\. It has text you typed that is not saved\./, undefined, { timeout: 500 })).toBeTruthy();
+    expect(undone).toBe(0);
   });
 });
