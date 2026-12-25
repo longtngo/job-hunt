@@ -115,10 +115,10 @@ it('another day picked while the words are still being saved: the new box has th
 });
 
 /** A quick day, then 'Call Priya' sent from its box. The words' answer waits for `words(status)`; with `holdDay`, a later day's waits for `day()`. */
-const sending = async (holdDay = false) => {
+const sending = async (holdDay = false, before = 'Ask Sam') => {
   dismissMessage(); // A failure an earlier test left: the date box would send it again as it opens.
   vi.mocked(toast).mockClear();
-  let now = detail(1, { status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  let now = detail(1, { status: 'applied', followUpOn: '2099-01-02', followUpReason: before });
   const sent: object[] = [];
   let words!: (status?: number) => void, day: (() => void) | undefined;
   let days = 0;
@@ -231,3 +231,26 @@ it('a day saved with the words untouched, and its Undo, send no words: a refused
   await act(async () => { await vi.mocked(toast).mock.calls[0][1]!.undo!.run(); });
   expect(sent).toEqual([{ followUpOn: '2099-03-04' }, { followUpOn: expect.any(String) }]);
 });
+
+for (const [how, status] of [['accepted', undefined], ['refused', 500]] as const) {
+  for (const [what, before, typed] of [['cleared, none before', '', ''], ['typed back to the old', 'Ask Sam', 'Ask Sam']] as const) {
+    it(`words still out, ${how}, then ${what} in the date box: the later words are stored`, async () => {
+      const t = await sending(false, before);
+      let saved!: Promise<unknown>;
+      act(() => { saved = t.result.current.save('2099-03-04', typed); });
+      await t.words(status);
+      await act(() => saved);
+      expect([t.now().followUpOn, t.now().followUpReason]).toEqual(['2099-03-04', typed]);
+    });
+  }
+
+  it(`a day saved showing the words still out, ${how}: no words sent, and its Undo moves the day back`, async () => {
+    const t = await sending();
+    const day = t.now().followUpOn;
+    await act(() => t.result.current.save('2099-03-04', 'Call Priya'));
+    expect(t.sent.at(-1)).toEqual({ followUpOn: '2099-03-04' });
+    await t.words(status);
+    await act(async () => { await vi.mocked(toast).mock.calls.at(-1)![1]!.undo!.run(); });
+    expect([t.now().followUpOn, t.now().followUpReason]).toEqual([day, status ? 'Ask Sam' : 'Call Priya']);
+  });
+}
