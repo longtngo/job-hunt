@@ -19,6 +19,7 @@ import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { leave, LeaveDialog, unsaved } from '@/features/profile/leave';
 import { useWakeToasts } from './useWakeToasts';
+import { readTabs, saveTabs } from './tabs-memory';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
@@ -135,7 +136,8 @@ export function App() {
   const profile = useProfile().data;
   const homeCity = profile?.homeCity ?? null;
   const profileName = profile?.name ?? null; // older answers carry no name
-  const searching = !!useSearches().data?.searches?.some((s) => s.running);
+  const searches = useSearches().data?.searches;
+  const searching = !!searches?.some((s) => s.running);
   // A search run that ends is said wherever the person is, from the app's start.
   useEffect(() => watchRuns(qc), [qc]);
   // The saved search and run shown on Searches, named in the URL while it shows. A phone's search, form or run page has the screen.
@@ -625,6 +627,16 @@ export function App() {
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
   // The badge, the same on the desktop's tab and the phone's: what needs the person, else what is queued or going, else none.
   const applyingCount = !apply ? null : needsYou || (applyOn ? (apply.now ? 1 : 0) + apply.queue.length : 0) || null;
+  // Until a read lands the tabs show what they showed last: a tab that arrives late pushes the others from under a press.
+  const [last] = useState(readTabs);
+  const tabs = {
+    applying: apply ? applyOn || confirms > 0 : last.applying,
+    ...(apply ? { count: applyingCount, needsYou } : { count: last.count, needsYou: last.needsYou }),
+    ...(data ? { inbox: inboxCount, fresh: inboxNew } : { inbox: last.inbox, fresh: last.fresh }),
+    searching: searches ? searching : last.searching,
+  };
+  const drawApplying = showApplying || (!apply && tabs.applying);
+  useEffect(() => saveTabs(tabs), [JSON.stringify(tabs)]);
   // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
   const named = (t: Tab) => (compact ? { 'aria-labelledby': undefined, 'aria-label': PAGE_NAMES[t] } : {});
   const banners = data && (
@@ -692,7 +704,7 @@ export function App() {
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
         <div inert={under} className={expanded || subPage ? 'hidden' : 'contents'}>
-          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applyingCount} needsYou={needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={searching} applyingShown={showApplying} />
+          <TopBar inboxCount={tabs.inbox} inboxNew={tabs.fresh} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -729,7 +741,7 @@ export function App() {
                 </div>
               )}
             </main>
-            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={showApplying} inboxNew={inboxNew} needsYou={needsYou} applying={applyingCount} searching={searching} /></div>}
+            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={drawApplying} inboxNew={tabs.fresh} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
           </div>
         </div>
         <LeaveDialog />

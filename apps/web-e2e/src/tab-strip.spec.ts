@@ -88,3 +88,29 @@ test('on the bottom bar the new count stays inside its own button', async ({ pag
     expect(badge.x + badge.width, `${width}`).toBeLessThanOrEqual(own.x + own.width);
   }
 });
+
+// A tab that arrives late pushes the others from under a press: each keeps its place from the first paint of the next visit.
+for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no tab moves once the reads land`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  let wait = 0;
+  await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/health') return route.fulfill({ json: { ok: true, version: 't', commit: 't' } });
+    await new Promise((r) => setTimeout(r, wait));
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 1 } });
+    if (path === '/api/jobs') return route.fulfill({ json: { jobs: [1, 2, 3].map((i) => job(i, `Co${i}`, { isNew: true })), noProfile: false, rejected: [], line: 5 } });
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'x', queries: 'x', sites: '', everyHours: null, cap: 5, nextRunAt: null, running: true, last: null, adapters: [] }] } });
+    return route.fulfill({ json: {} });
+  });
+  const nav = page.getByRole(width < 840 ? 'navigation' : 'tablist', { name: 'Main' });
+  const places = () => nav.locator('[data-nav]').evaluateAll((all) => all.map((e) => `${e.getAttribute('data-nav')} ${Math.round(e.getBoundingClientRect().x)} ${Math.round(e.getBoundingClientRect().width)}`));
+  await page.goto('/');
+  await expect(nav).toContainText('3 new');
+  await expect(nav.getByRole('img', { name: '(a search is running)' })).toBeAttached();
+  const settled = await places();
+  expect(settled.map((p) => p.split(' ')[0])).toEqual(['inbox', 'applying', 'board', 'searches', 'activity']);
+  wait = 4000;
+  await page.reload();
+  await expect(nav.locator('[data-nav="inbox"]')).toBeVisible();
+  expect(await places()).toEqual(settled);
+});
