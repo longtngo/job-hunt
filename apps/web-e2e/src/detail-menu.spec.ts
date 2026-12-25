@@ -35,6 +35,21 @@ for (const width of [360, 390]) test.describe(`at ${width}px by touch`, () => {
   });
 });
 
+// The bar is as wide as the text while its buttons fit; with "Apply for me" they do not, and there is room beside the list.
+test('at 1440px beside the list the job bar with "Apply for me" is one row', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page);
+  // Two jobs: the bar also holds previous and next.
+  const two = [job(1, 'Acme'), job(2, 'Bolt')];
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { jobs: two, noProfile: false, rejected: [], line: 5 } }));
+  await page.goto('/?job=1');
+  const bar = page.getByRole('toolbar');
+  await expect(bar.getByRole('button', { name: 'Apply for me' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Next job' })).toBeVisible();
+  const tops = await bar.locator('button:visible, a:visible').evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+});
+
 // The widest labels at the narrowest phone, measured by the layout engine: nothing in the bottom bar or the tab row is cut off.
 test('at 360px the bar with "Move back to Interviewing" and five tabs fit', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });

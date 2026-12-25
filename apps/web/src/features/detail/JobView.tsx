@@ -459,11 +459,14 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
       {compact ? (
         <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
       ) : (
-        // In line with the job's text, which is centred and no wider than 760 px.
+        // In line with the job's text, which is centred and no wider than 760 px, as long as the buttons fit in that.
         // The buttons flow as one run of rows (large text); what steps and closes stays together at the right.
-        <Toolbar on={!working} label={toolbar} className="flex flex-wrap items-center gap-2 border-b px-[max(1rem,calc((100%-760px)/2))] py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
-          <PlaceButtons {...bar} />
-          <div className="ml-auto flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
+        <Toolbar on={!working} label={toolbar} className="border-b px-4 py-2 @max-[700px]:px-3">
+          {/* As wide as the text while the buttons fit there; wider, up to the pane, before they break into two rows. */}
+          <div data-bar-row className="mx-auto flex w-max max-w-full min-w-[min(760px,100%)] flex-wrap items-center gap-2 @max-[700px]:gap-1">
+            <PlaceButtons {...bar} />
+            <div className="ml-auto flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
+          </div>
         </Toolbar>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 max-sm:px-4 [&>:first-child]:mt-4 [&>:last-child]:mb-8 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>
