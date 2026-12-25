@@ -36,3 +36,33 @@ it('Undo of a follow-up while another job is on screen leaves focus where it is'
 it('and with a row of that job on screen, focus goes to the row', async () => {
   expect(await undoWith('<button id="here">x</button><div data-job-view="2"><button data-act="bell">Follow up</button></div><div role="tabpanel" data-state="active"><article data-job-id="1" tabindex="-1" id="row">Co1</article></div>')).toBe('row');
 });
+
+const boxed = async (o: Parameters<typeof detail>[1]) => {
+  vi.mocked(toast).mockClear();
+  let now = detail(1, o);
+  const sent: object[] = [];
+  server.use(
+    http.get('*/api/jobs/1', () => HttpResponse.json(now)),
+    http.patch('*/api/jobs/1', async ({ request }) => { const b = await request.json() as object; sent.push(b); now = { ...now, ...b }; return HttpResponse.json(now); }),
+  );
+  const qc = testQueryClient(false);
+  const { result } = renderHook(() => useFollowUp(now), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
+  await act(async () => { result.current.inDays(7); });
+  await waitFor(() => expect(toast).toHaveBeenCalled());
+  return { sent, opts: vi.mocked(toast).mock.calls[0][1]!, now: () => now };
+};
+
+it('a quick day asks what to follow up on; Undo then puts back the day and the reason together', async () => {
+  const { sent, opts, now } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'No reply yet?' });
+  // The app's own words are not the person's: the box starts empty.
+  expect([opts.box!.placeholder, opts.box!.text, opts.box!.saved, opts.box!.maxLength]).toEqual(['What to follow up on? (optional)', '', '', 120]);
+  await act(async () => { await opts.box!.send('Call Priya'); });
+  expect(sent.at(-1)).toEqual({ followUpReason: 'Call Priya' });
+  await act(async () => { await opts.undo!.run(); });
+  expect([now().followUpOn, now().followUpReason]).toEqual(['2099-01-02', 'No reply yet?']);
+});
+
+it('a quick day on a job with a reason of the person\'s starts the box with it', async () => {
+  const { opts } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  expect([opts.box!.text, opts.box!.saved]).toEqual(['Ask Sam', 'Ask Sam']);
+});

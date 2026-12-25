@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, runUndo, toast, type MessageBox, type Undo } from './messages';
+import { dismissMessage, messageBox, runUndo, toast, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -213,7 +213,7 @@ it.each([
 describe('a message with a box', () => {
   const sent: string[] = [];
   const said = vi.fn();
-  const box = (of: string, send?: MessageBox['send']): MessageBox => ({ label: 'Reason', placeholder: 'Why? (optional)', text: '', send: send ?? (async (t) => { sent.push(`${of}: ${t}`); return said; }) });
+  const box = (of: string, send?: MessageBox['send']): MessageBox => ({ label: 'Reason', placeholder: 'Why? (optional)', saved: '', text: '', send: send ?? (async (t) => { sent.push(`${of}: ${t}`); return said; }) });
   const input = () => screen.queryByRole('textbox', { name: 'Reason' }) as HTMLInputElement | null;
   const type = (value: string) => say(() => fireEvent.change(input()!, { target: { value } }));
   const passed = (of = 'a', o: Parameters<typeof toast>[1] = {}) => say(() => toast(`Passed on ${of}.`, { box: box(of), ...o }));
@@ -289,5 +289,41 @@ describe('a message with a box', () => {
     expect([shown(), input()!.value, sent]).toEqual(['Could not save.', 'kept', []]);
     say(dismissMessage);
     expect([shown(), sent]).toEqual([null, []]);
+  });
+
+  it('a box that starts with saved words is held and sent only once they are changed, emptied too', async () => {
+    say(() => toast('Follow up.', { box: { ...box('a'), saved: 'Ask Sam', text: 'Ask Sam' } }));
+    await tick(20_300);
+    expect([shown(), sent]).toEqual([null, []]);
+    say(() => toast('Follow up.', { box: { ...box('b'), saved: 'Ask Sam', text: 'Ask Sam' } }));
+    type('');
+    await tick(120_000);
+    expect(shown()).toBe('Follow up.');
+    await enter();
+    expect(sent).toEqual(['b: ']);
+  });
+
+  it('the same thing said again keeps the words typed and not sent in the new box', async () => {
+    say(() => toast('Jan 7.', { id: 'f', box: box('first') }));
+    type('Call Priya');
+    say(() => toast('Jan 14.', { id: 'f', box: box('second') }));
+    expect([shown(), input()!.value, sent]).toEqual(['Jan 14.', 'Call Priya', []]);
+    await enter();
+    expect(sent).toEqual(['second: Call Priya']);
+  });
+
+  it('the same thing said with no box drops the words: what was cleared takes none', async () => {
+    say(() => toast('Jan 7.', { id: 'f', box: box('first') }));
+    type('Call Priya');
+    say(() => toast('No follow-up.', { id: 'f' }));
+    await tick(30_000);
+    expect(sent).toEqual([]);
+  });
+
+  it('a send that is refused comes back with its words and the reason', async () => {
+    say(() => toast('Passed.', { box: messageBox({ label: 'Reason', placeholder: '', failed: "Couldn't save it.", send: () => Promise.reject(new ApiError(500, 'No room.')) }) }));
+    type('too far');
+    await enter();
+    expect([shown(), input()!.value]).toEqual(["Couldn't save it. No room.", 'too far']);
   });
 });

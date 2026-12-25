@@ -9,7 +9,10 @@ export const SAID = Symbol('said');
 export interface MessageBox {
   label: string;
   placeholder: string;
-  /** What is typed. Never lost: the message stays, and the words are sent when it goes or the person moves on. */
+  maxLength?: number;
+  /** The words it holds already. */
+  saved: string;
+  /** What is typed. Never lost: while it differs from `saved` the message stays, and it is sent when it goes or the person moves on. */
   text: string;
   /** Where the person was at the last key. */
   at?: string;
@@ -69,6 +72,18 @@ const held = () => {
 };
 export const holdMessage = (on: boolean) => { hovered = on; };
 
+/** Whether the box holds words that are not saved. */
+export const unsent = (b: MessageBox | undefined) => !!b && b.text.trim() !== b.saved.trim();
+
+/** A message's box. `send` saves; where it is refused, `failed` and the reason are said in a message that holds the words again. */
+export function messageBox({ send, failed, saved = '', ...b }: { label: string; placeholder: string; maxLength?: number; saved?: string; failed: string; send: MessageBox['send'] }): MessageBox {
+  const box: MessageBox = { ...b, saved, text: saved, send: (text) => send(text).catch((e: Error) => {
+    toast.error(`${failed} ${e.message}`, { box: { ...box, text } });
+    throw e;
+  }) };
+  return box;
+}
+
 export function typeBox(text: string) {
   if (!shown?.box) return;
   shown = { ...shown, box: { ...shown.box, text, at: window.location.href } };
@@ -78,16 +93,15 @@ export function typeBox(text: string) {
 /** Sends the box's words, once: the box goes with them. `asked`: by Enter or Save, so it says when it is done. */
 export function sendBox(asked?: boolean) {
   const m = shown;
-  if (!m?.box?.text.trim()) return;
+  if (!m || !unsent(m.box)) return;
   shown = { ...m, box: undefined };
   seen = 0;
   changed();
   send(m, asked);
 }
 function send(m: Message | null, asked?: boolean) {
-  const text = m?.box?.text.trim();
   // Said at once in the place of its own message; after anything newer, in its turn.
-  if (text) void m!.box!.send(text).then((said) => asked && said(shown?.key !== m!.key), () => undefined);
+  if (m && unsent(m.box)) void m.box!.send(m.box!.text.trim()).then((said) => asked && said(shown?.key !== m.key), () => undefined);
 }
 // A reload or a closed tab. ponytail: relies on the save's `keepalive`; a browser killed outright loses the words.
 globalThis.window?.addEventListener('pagehide', () => sendBox());
@@ -99,7 +113,7 @@ function tick() {
   if (!shown) return;
   // The person went elsewhere (another job, another page) with words unsent. A refused send waits for them instead.
   if (shown.box && !shown.error && !focusInBox() && shown.box.at && shown.box.at !== window.location.href) sendBox();
-  if (!(busy() || held() || shown.box?.text.trim())) seen += STEP;
+  if (!(busy() || held() || unsent(shown.box))) seen += STEP;
   if (seen >= (shown.waits && !shown.undo && !shown.action && queue.length ? NEWS : Math.max(shown.box ? BOX_STAYS : STAYS, shown.duration ?? 0))) return next();
   after(STEP, tick);
 }
@@ -135,6 +149,12 @@ function push(text: string, o: Options, error?: boolean, refused?: boolean) {
   if (o.undo && !undos.includes(o.undo)) { undos.push(o.undo); if (undos.length > DEPTH) undos.shift(); }
   if (m.id) queue = queue.filter((q) => q.id !== m.id);
   const same = !!m.id && shown?.id === m.id;
+  // The same thing said again replaces its box: words not sent go on in the new one (another day picked), and with none they are dropped
+  // (no follow-up takes no reason).
+  if (same && shown!.box) {
+    if (m.box && unsent(shown!.box)) m.box = { ...m.box, text: shown!.box.text, at: shown!.box.at };
+    shown = { ...shown!, box: undefined };
+  }
   const holds = !!shown?.error && !(shown.refused && !m.waits);
   // Nothing takes the box from under the person in it.
   const wait = !same && (holds || (!!shown?.box && focusInBox()) || (!!m.waits && (busy() || focusInBar() || !!(shown?.waits || shown?.undo || shown?.action))));
@@ -182,7 +202,7 @@ export function runUndo(u: Undo | undefined = undos.at(-1)) {
     (e: Error) => {
       const refused = e instanceof ApiError && e.status < 500;
       if (!refused) undos.splice(at, 0, u);
-      say(`${u.failed} ${e.message === 'Nothing to undo.' ? 'It has changed since.' : e.message}`, refused ? undefined : u, true, refused, box?.text.trim() ? box : undefined);
+      say(`${u.failed} ${e.message === 'Nothing to undo.' ? 'It has changed since.' : e.message}`, refused ? undefined : u, true, refused, unsent(box) ? box : undefined);
     },
   );
 }

@@ -358,3 +358,250 @@ for (const [width, height, zoom, wide] of [[390, 844, 100, true], [320, 700, 100
     await context.close();
   });
 }
+
+// The same box after a quick follow-up day.
+const follow = async (request: APIRequestContext, id: number) => { const d = (await (await request.get(`/api/jobs/${id}`)).json()) as { followUpOn: string | null; followUpReason: string | null }; return `${d.followUpOn ?? ''}|${d.followUpReason ?? ''}`; };
+const due = async (request: APIRequestContext, company: string, reason?: string) => {
+  const id = await seed(request, company, 'applied');
+  expect((await request.patch(`/api/jobs/${id}`, { headers: H, data: { followUpOn: '2026-01-05', ...(reason !== undefined && { followUpReason: reason }) } })).ok()).toBe(true);
+  return id;
+};
+const inWeek = (page: Page) => jobBox(page).getByRole('button', { name: /^Follow up in 1 ?w/ });
+const words = (page: Page) => box(page, 'Follow-up reason');
+/** A day `n` from the browser's today, as the database keeps it. */
+const day = (page: Page, n: number) => page.evaluate((n) => { const d = new Date(); d.setDate(d.getDate() + n); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10); }, n);
+const open = async (page: Page, id: number) => { await page.goto(`/?job=${id}`); await pressed(page, id); };
+
+test.describe('a follow-up, at 1440', () => {
+  test.use({ viewport: DESK });
+
+  test('a quick day holds the box: R, words, Enter; seen in the row, the header and the bell; Undo twice puts both back', async ({ page, request }) => {
+    const a = await due(request, 'Follow quick');
+    await only(page, [a]);
+    await open(page, a);
+    await inWeek(page).click();
+    await expect(words(page)).toBeVisible();
+    await expect(words(page)).not.toBeFocused();
+    // The words the app put there are not the person's: the box starts empty.
+    await expect(words(page)).toHaveValue('');
+    await expect(words(page)).toHaveAttribute('placeholder', 'What to follow up on? (optional)');
+    await expect(words(page)).toHaveAttribute('maxlength', '120');
+    const on = await day(page, 7);
+    await expect.poll(() => follow(request, a)).toBe(`${on}|No reply yet?`);
+    await page.waitForTimeout(400);
+    await page.keyboard.press('r');
+    await page.keyboard.type('ask for the salary band');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect(bar(page)).toContainText('Follow-up reason saved.');
+    await typeOn(page);
+    expect(await follow(request, a)).toBe(`${on}|ask for the salary band`);
+    await expect(jobBox(page).getByText(/Follow up on .*: ask for the salary band/)).toBeVisible();
+    await expect(jobBox(page).locator('[data-act="bell"]').first()).toHaveAttribute('title', /another time|ask for the salary band/);
+    // The row in Follow up lists it once the day has come.
+    expect((await request.patch(`/api/jobs/${a}`, { headers: H, data: { followUpOn: '2026-01-05' } })).ok()).toBe(true);
+    await page.goto('/?list=follow');
+    await expect(row(page, a)).toContainText('ask for the salary band');
+    await open(page, a);
+    await inWeek(page).click();
+    await barReady(page);
+    await words(page).fill('and the start date');
+    await page.keyboard.press('Enter');
+    await expect(bar(page)).toContainText('Follow-up reason saved.');
+    await page.waitForTimeout(1600);
+    await page.keyboard.press('z');
+    await expect.poll(() => follow(request, a)).toBe(`${on}|ask for the salary band`);
+    await expect(bar(page)).toContainText('is as it was');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('z');
+    await expect.poll(() => follow(request, a)).toBe('2026-01-05|ask for the salary band');
+  });
+
+  test('a quick day from a row that then leaves the list still saves the box', async ({ page, request }) => {
+    const a = await due(request, 'Follow row');
+    await only(page, [a]);
+    await page.goto('/?list=follow');
+    await row(page, a).getByRole('button', { name: /^Follow up in|^Follow up with/ }).first().click();
+    const week = page.getByRole('menuitem', { name: /^In 1 week/ });
+    if (await week.count()) await week.click();
+    await expect(row(page, a)).toHaveCount(0);
+    await barReady(page);
+    await words(page).click();
+    await page.keyboard.type('after the row went');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => follow(request, a)).toBe(`${await day(page, 7)}|after the row went`);
+  });
+
+  test('words in the message are sent as a box for the same job opens, so the later save wins; No follow-up sends none', async ({ page, request }) => {
+    const a = await due(request, 'Follow both');
+    await only(page, [a]);
+    await open(page, a);
+    const type = async (text: string) => {
+      await expect(words(page)).toBeVisible();
+      await barReady(page);
+      await words(page).click();
+      await page.keyboard.type(text);
+      await page.keyboard.press('Escape');
+    };
+    const menu = async (name: string | RegExp) => {
+      await jobBox(page).locator('[data-act="bell"]').first().click();
+      await page.getByRole('menuitem', { name }).click();
+    };
+    await inWeek(page).click();
+    await type('from the message');
+    await menu('Change the reason');
+    const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
+    await expect(dialog.getByLabel('Reason')).toHaveValue('from the message');
+    await dialog.getByLabel('Reason').fill('from the box');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await page.waitForTimeout(800);
+    expect(await follow(request, a)).toContain('|from the box');
+    const sent = writes(page);
+    await menu(/^In 2 weeks/);
+    await type(' and more');
+    await menu('No follow-up');
+    await expect(bar(page)).toContainText('No follow-up');
+    await page.waitForTimeout(800);
+    expect([sent.length, await follow(request, a)]).toEqual([2, '|']);
+  });
+
+  test('words left unsaved are sent when the person goes on, and Undo of the day then puts both back', async ({ page, request }) => {
+    const a = await due(request, 'Follow left', 'ring Sam');
+    const b = await due(request, 'Follow left other');
+    await only(page, [a, b]);
+    await open(page, a);
+    await inWeek(page).click();
+    // A reason already there is in the box.
+    await expect(words(page)).toHaveValue('ring Sam');
+    await barReady(page);
+    await words(page).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' on Monday');
+    await row(page, b).click();
+    await expect.poll(() => follow(request, a)).toBe(`${await day(page, 7)}|ring Sam on Monday`);
+    await page.waitForTimeout(500);
+    await page.keyboard.press('z');
+    await expect.poll(() => follow(request, a)).toBe('2026-01-05|ring Sam');
+  });
+
+  test('the default reason stays when the box is left empty', async ({ page, request }) => {
+    const a = await due(request, 'Follow default');
+    await only(page, [a]);
+    await open(page, a);
+    await inWeek(page).click();
+    await barReady(page);
+    await words(page).click();
+    await page.keyboard.press('Enter');
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await page.waitForTimeout(600);
+    expect(await follow(request, a)).toBe(`${await day(page, 7)}|No reply yet?`);
+  });
+
+  test('a second tab changed the reason: Undo of the day says so and writes nothing', async ({ page, request }) => {
+    const a = await due(request, 'Follow two tabs');
+    await only(page, [a]);
+    await open(page, a);
+    await inWeek(page).click();
+    await expect(words(page)).toBeVisible();
+    expect((await request.patch(`/api/jobs/${a}`, { headers: H, data: { followUpReason: 'from the other tab' } })).ok()).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press('z');
+    await expect(bar(page)).toContainText('It has changed since.');
+    expect(await follow(request, a)).toBe(`${await day(page, 7)}|from the other tab`);
+  });
+
+  test('a slow save says so once; a refused one keeps the words to send again', async ({ page, request }) => {
+    const a = await due(request, 'Follow slow');
+    await only(page, [a]);
+    let mode: 'slow' | 'fail' | 'fine' = 'fine';
+    await page.route(`**/api/jobs/${a}`, async (route) => {
+      if (route.request().method() !== 'PATCH' || !route.request().postData()?.startsWith('{"followUpReason"')) return route.continue();
+      if (mode === 'fail') return route.fulfill({ status: 500, json: { message: 'No room on the disk.' } });
+      if (mode === 'slow') await new Promise((r) => setTimeout(r, 3000));
+      return route.continue();
+    });
+    await open(page, a);
+    const send = async (text: string) => {
+      // Due: the bar's own button; after that the day is ahead, and the bell's menu has the quick days.
+      if (await inWeek(page).count()) await inWeek(page).click();
+      else { await jobBox(page).locator('[data-act="bell"]').first().click(); await page.getByRole('menuitem', { name: /^In 2 weeks/ }).click(); }
+      await expect(words(page)).toBeVisible();
+      await barReady(page);
+      await words(page).click();
+      await words(page).fill(text);
+      await page.keyboard.press('Enter');
+    };
+    mode = 'slow';
+    await send('slow words');
+    await expect(bar(page)).toContainText('Follow-up reason saved.', WAIT);
+    expect(await follow(request, a)).toContain('|slow words');
+    mode = 'fail';
+    await send('refused words');
+    await expect(bar(page)).toContainText("Couldn't save the follow-up reason for Follow slow");
+    await expect(words(page)).toHaveValue('refused words');
+    expect(await follow(request, a)).toContain('|slow words');
+    mode = 'fine';
+    await barReady(page);
+    await bar(page).getByRole('button', { name: 'Save' }).click();
+    await expect.poll(() => follow(request, a)).toContain('|refused words');
+  });
+
+  test('Pick a date: both fields, nothing saved before Save, one call; Escape keeps the words and changes nothing', async ({ page, request }) => {
+    const a = await seed(request, 'Follow pick', 'applied');
+    await only(page, [a]);
+    await open(page, a);
+    const before = await follow(request, a);
+    const sent = writes(page);
+    const pick = async () => {
+      await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
+      await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
+    };
+    const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
+    await pick();
+    await dialog.getByLabel('Follow-up date').fill('');
+    await dialog.getByLabel('Reason').fill('send the portfolio');
+    await dialog.getByLabel('Reason').press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Pick a date.');
+    await dialog.getByLabel('Follow-up date').fill(await day(page, 10));
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect([sent, await follow(request, a)]).toEqual([[], before]);
+    await page.waitForTimeout(400);
+    await pick();
+    await expect(dialog.getByLabel('Reason')).toHaveValue('send the portfolio');
+    await dialog.getByLabel('Reason').press('Enter');
+    await expect(dialog).toHaveCount(0);
+    const on = await day(page, 10);
+    await expect.poll(() => follow(request, a)).toBe(`${on}|send the portfolio`);
+    expect(sent).toEqual([`PATCH /api/jobs/${a}`]);
+    // Change the reason: the same box, the cursor in the text.
+    await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
+    await page.getByRole('menuitem', { name: 'Change the reason' }).click();
+    await expect(dialog.getByLabel('Reason')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    await page.keyboard.press('z');
+    await expect.poll(() => follow(request, a)).toBe(before);
+  });
+});
+
+for (const [width, height] of [[390, 844], [320, 700], [844, 390]] as const) {
+  test(`phone ${width}x${height}: "Follow up in 1w" holds a usable box, saved by a tap`, async ({ browser, request }) => {
+    const a = await due(request, `Follow phone ${width}`);
+    const context = await browser.newContext({ ...PHONE, viewport: { width, height } });
+    const page = await context.newPage();
+    await only(page, [a]);
+    await open(page, a);
+    await inWeek(page).tap();
+    await expect(words(page)).toBeVisible(WAIT);
+    await expect(words(page)).not.toBeFocused();
+    await barReady(page);
+    const m = await words(page).evaluate((e) => { const r = e.getBoundingClientRect(); return { whole: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, high: r.height >= 44, type: parseFloat(getComputedStyle(e).fontSize) >= 16, hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e, sideways: document.documentElement.scrollWidth > innerWidth }; });
+    expect(m).toEqual({ whole: true, high: true, type: true, hit: true, sideways: false });
+    await words(page).tap();
+    await page.keyboard.type('by finger');
+    await bar(page).getByRole('button', { name: 'Save' }).tap();
+    await expect.poll(() => follow(request, a)).toBe(`${await day(page, 7)}|by finger`);
+    await context.close();
+  });
+}

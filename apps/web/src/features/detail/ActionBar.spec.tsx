@@ -201,16 +201,6 @@ describe('finishing acts at once, with no dialog', () => {
     expect(calls.filter((c) => c.url === 'jobs/1/status')).toHaveLength(1);
   });
 
-  it('a note the message could not save comes back in a message, with its words', async () => {
-    server.use(http.patch('*/api/jobs/:id/status/note', () => HttpResponse.json({ message: 'No room.' }, { status: 500 })));
-    await mount(detail(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
-    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
-    await act(() => boxOf().send('too far').catch(() => undefined));
-    const [text, o] = vi.mocked(toast.error).mock.calls[0] as unknown as [string, { box: MessageBox }];
-    expect([text, o.box.text]).toEqual(["Couldn't save the reason for Co1. No room.", 'too far']);
-  });
-
   it.each([
     ['Pass', detail(1), () => fireEvent.click(screen.getByRole('button', { name: 'Pass' })), { status: 'done', from: 'ingested', outcome: 'Abandoned' }, 'Why? (optional)'],
     ['No reply, close', detail(1, { status: 'applied', followUpOn: '2000-01-02' }), () => fireEvent.click(screen.getByRole('button', { name: 'No reply, close' })), { status: 'done', from: 'applied', outcome: 'Abandoned', ending: 'noReply' }, 'Add a note (optional)'],
@@ -344,12 +334,12 @@ describe('focus moves only for a control that went away while it had it', () => 
     await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
-  it.each(['Done', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
+  it.each(['Cancel', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
     await serve(detail(1));
     named('Set a follow-up').focus();
     await menuItem(named('Set a follow-up'), 'Pick a date…');
     const box = await screen.findByRole('dialog', { name: /^Follow up with/ });
-    if (how === 'Done') fireEvent.click(within(box).getByRole('button', { name: 'Done' }));
+    if (how === 'Cancel') fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
     else fireEvent.keyDown(box, { key: 'Escape' });
     await focused(() => named('Set a follow-up'));
   });
@@ -368,6 +358,7 @@ describe('focus moves only for a control that went away while it had it', () => 
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
     await menuItem(named(/^Follow up .*Change$/), 'Pick a date…');
     fireEvent.change(await screen.findByLabelText('Follow-up date'), { target: { value: '2099-02-03' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(lastToast()?.[0]).toBe('Follow up with Co1 on Tue, Feb 3.'));
     await undoToast();
     await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));

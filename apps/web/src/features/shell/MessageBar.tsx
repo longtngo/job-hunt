@@ -1,7 +1,7 @@
 import { createContext, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { XIcon } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { dismissMessage, holdMessage, runUndo, sendBox, typeBox, useCanUndo, useMessage } from '@/lib/messages';
+import { dismissMessage, holdMessage, runUndo, sendBox, typeBox, unsent, useCanUndo, useMessage } from '@/lib/messages';
 import { focusLost, focusShown, undoOwnsFocus } from '@/lib/return-focus';
 import { Kbd } from './Shortcuts';
 
@@ -94,19 +94,19 @@ export function MessageBar() {
         <form className="flex min-w-0 flex-[1_1_200px] items-center gap-x-[4px] py-[4px] @max-[576px]:order-last @max-[576px]:basis-full" onSubmit={(e) => {
           e.preventDefault();
           // Saved by key: to the heading, so a second Enter opens or presses nothing.
-          if (m.box!.text.trim()) focusShown();
+          if (unsent(m.box)) focusShown();
           sendBox(true);
         }}>
           <span className="relative min-w-0 flex-1">
             <Input
-              data-message-box data-own-escape aria-label={m.box.label} placeholder={m.box.placeholder} value={m.box.text} autoComplete="off" enterKeyHint="done"
+              data-message-box data-own-escape aria-label={m.box.label} placeholder={m.box.placeholder} maxLength={m.box.maxLength} value={m.box.text} autoComplete="off" enterKeyHint="done"
               className="h-auto min-h-[36px] bg-card pr-6 text-foreground outline-offset-2 outline-background focus-visible:ring-0 focus-visible:outline-2 md:text-base dark:bg-card max-[839px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]"
               onChange={(e) => typeBox(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leave(); } }}
             />
             {!m.box.text && <Kbd k="R" className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground" />}
           </span>
-          {m.box.text.trim() && <button type="submit" className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
+          {unsent(m.box) && <button type="submit" className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
         </form>
       )}
       {m.action && <span key={m.action.label}>{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}

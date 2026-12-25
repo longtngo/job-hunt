@@ -94,7 +94,7 @@ test('a refetch after a click on the job moves no focus, so Space snoozes nothin
   expect(s.writes.filter((w) => w.path.endsWith('/status'))).toEqual([]);
 });
 
-for (const how of ['Done', 'Escape']) {
+for (const how of ['Cancel', 'Escape']) {
   test(`the follow-up date box closed by ${how} gives focus back to the bell, and Enter snoozes nothing`, async ({ page }) => {
     const s = await one(page, {});
     const bell = page.getByRole('button', { name: 'Set a follow-up' });
@@ -102,7 +102,7 @@ for (const how of ['Done', 'Escape']) {
     await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
     const box = page.getByRole('dialog', { name: /^Follow up with/ });
     await expect(box).toBeVisible();
-    if (how === 'Done') { await box.getByRole('button', { name: 'Done' }).focus(); await page.keyboard.press('Enter'); } else await page.keyboard.press('Escape');
+    if (how === 'Cancel') { await box.getByRole('button', { name: 'Cancel' }).focus(); await page.keyboard.press('Enter'); } else await page.keyboard.press('Escape');
     await expect(box).toHaveCount(0);
     await expect(bell).toBeFocused();
     await page.keyboard.press('Enter');

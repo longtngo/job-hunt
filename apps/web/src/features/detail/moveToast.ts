@@ -1,4 +1,4 @@
-import { toast, type MessageBox } from '@/lib/messages';
+import { messageBox, toast } from '@/lib/messages';
 import type { NoteRequest, SaveNote } from './MoveNote';
 import { ApiError } from '@/api/client';
 import { endedWord, statusLabel, type Ended, type JobSummary, type Status } from '@jh/shared';
@@ -31,17 +31,13 @@ const backIn = (j: JobSummary) => (j.status === 'initialized' ? `${jobInSentence
 /** A reason for what the user chose (a pass, a withdrawal), a note for what happened to them. */
 export const noteWord = (ended: Ended | undefined) => (ended === 'passed' || ended === 'withdrew' ? 'reason' : 'note');
 
-/** The message's box for the reason or note of the finishing move. One that could not be saved comes back with its words. */
-function noteBox(r: NoteRequest, save: SaveNote): MessageBox {
+/** The message's box for the reason or note of the finishing move. */
+function noteBox(r: NoteRequest, save: SaveNote) {
   const word = noteWord(r.ended);
-  const box: MessageBox = {
-    label: word === 'reason' ? 'Reason' : 'Note', placeholder: word === 'reason' ? 'Why? (optional)' : 'Add a note (optional)', text: '',
-    send: (text) => save(r, text).catch((e: Error) => {
-      toast.error(`Couldn't save the ${word} for ${r.name}. ${e.message}`, { box: { ...box, text } });
-      throw e;
-    }),
-  };
-  return box;
+  return messageBox({
+    label: word === 'reason' ? 'Reason' : 'Note', placeholder: word === 'reason' ? 'Why? (optional)' : 'Add a note (optional)',
+    failed: `Couldn't save the ${word} for ${r.name}.`, send: (text) => save(r, text),
+  });
 }
 
 /** The message after a snooze (a time from the menu, Specify or Change date). A new date on a snoozed job writes no event (eventId null): its

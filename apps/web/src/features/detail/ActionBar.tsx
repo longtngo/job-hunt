@@ -96,7 +96,7 @@ function Bell({ d, compact, act, followUp, word }: BarProps & { word: boolean })
   return (
     <ActionMenu label={`Follow up with ${jobInSentence(d)}`} align="start" items={followItems(d, followUp, act.followDialog)}
       trigger={(
-        <Button variant="outline" className={cn(H(compact), compact && !day && 'w-11')} aria-label={day ? `Follow up ${day}. Change` : 'Set a follow-up'} title={day ? `Follow up ${day}` : 'Set a follow-up'} data-act="bell">
+        <Button variant="outline" className={cn(H(compact), compact && !day && 'w-11')} aria-label={day ? `Follow up ${day}. Change` : 'Set a follow-up'} title={day ? `Follow up ${day}${d.followUpReason ? `: ${d.followUpReason}` : ''}` : 'Set a follow-up'} data-act="bell">
           <BellIcon />
           {word && !compact && <span className="@max-[700px]:hidden">{day ? 'Follow up' : 'Set a follow-up'}</span>}
           {day && <span>{day}</span>}

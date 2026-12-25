@@ -21,7 +21,7 @@ export function Kbd({ k, className }: { k: string; className?: string }) {
   return useShortcutsOn() && !chat ? <kbd aria-hidden="true" className={cn('ml-1 font-sans text-xs font-normal opacity-75 max-[839px]:hidden pointer-coarse:hidden [@media(height<480px)]:hidden', className)}>{k}</kbd> : null;
 }
 
-const LIST = [['J, K', 'Next, previous job'], ['P', 'Pass'], ['S', 'Snooze, then pick how long'], ['A', 'I applied'], ['R', 'Why you passed, or a note'], ['O', 'Open post'], ['C', 'Ask about the job'], ['Z', 'Undo, one step at a time'], ['/', 'Find a job'], ['?', 'This list']];
+const LIST = [['J, K', 'Next, previous job'], ['P', 'Pass'], ['S', 'Snooze, then pick how long'], ['A', 'I applied'], ['R', 'Write in the message: a reason or a note'], ['O', 'Open post'], ['C', 'Ask about the job'], ['Z', 'Undo, one step at a time'], ['/', 'Find a job'], ['?', 'This list']];
 
 let openList: () => void = () => undefined;
 export const showShortcuts = () => openList();

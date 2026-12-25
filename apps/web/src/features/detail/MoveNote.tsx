@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from 'react';
-import { toast } from '@/lib/messages';
+import { useEffect, useId, useRef, useState } from 'react';
+import { sendBox, toast } from '@/lib/messages';
 import type { Ended, JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -53,6 +53,8 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
   // What had focus when the box opened: a control of the job takes it back.
   const from = useRef(document.activeElement);
   const done = () => { onDraft(undefined); onClose(); };
+  // Words still in a message go first: what is saved here is the later word.
+  useEffect(() => sendBox(), []);
   const back = (e: Event) => {
     e.preventDefault();
     const view = document.querySelector('[data-job-view]');

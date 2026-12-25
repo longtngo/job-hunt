@@ -126,7 +126,7 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
     body: <>{next && <b className="font-semibold">{next}</b>}{next && gap}{facts.join(gap)}</>,
     full: [next, ...facts].filter(Boolean).join(', '),
     aside: j.followUpOn
-      ? <span className="flex shrink-0 items-center gap-1" title={`Follow up ${dayLabel(j.followUpOn)}`}><BellIcon aria-hidden className="size-3.5" /><span className="sr-only">Follow up </span>{dayLabel(j.followUpOn, false)}</span>
+      ? <span className="flex shrink-0 items-center gap-1" title={`Follow up ${dayLabel(j.followUpOn)}${j.followUpReason ? `: ${j.followUpReason}` : ''}`}><BellIcon aria-hidden className="size-3.5" /><span className="sr-only">Follow up </span>{dayLabel(j.followUpOn, false)}</span>
       : aged(j.statusChangedAt, 'added'),
   };
 }
@@ -160,7 +160,7 @@ function FollowBell({ job: j, acts }: { job: JobSummary; acts: RowActs }) {
   const follow = useFollowUp(j, true);
   return (
     <ActionMenu label={`Follow up with ${jobInSentence(j)}`} items={followItems(j, follow, (focus) => acts.followDialog(j.id, focus))}
-      trigger={<Button variant="ghost" className={ICON} data-act="bell" aria-label={`Follow up with ${jobInSentence(j)}`} title="Follow up"><BellIcon /></Button>} />
+      trigger={<Button variant="ghost" className={ICON} data-act="bell" aria-label={`Follow up with ${jobInSentence(j)}`} title={j.followUpOn ? `Follow up ${dayLabel(j.followUpOn)}${j.followUpReason ? `: ${j.followUpReason}` : ''}` : 'Follow up'}><BellIcon /></Button>} />
   );
 }
 
