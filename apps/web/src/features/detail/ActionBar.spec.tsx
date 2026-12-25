@@ -350,7 +350,7 @@ describe('focus moves only for a control that went away while it had it', () => 
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     act(() => panel().focus());
     await undoToast();
-    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02' })); // the reason never changed
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
     await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
