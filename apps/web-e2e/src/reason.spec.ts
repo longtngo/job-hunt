@@ -495,6 +495,7 @@ test.describe('a follow-up, at 1440', () => {
     await only(page, [a]);
     await open(page, a);
     await inWeek(page).click();
+    await expect(words(page)).toBeVisible();
     await barReady(page);
     await words(page).click();
     await page.keyboard.type('before the reload');
@@ -507,6 +508,7 @@ test.describe('a follow-up, at 1440', () => {
     await only(page, [a]);
     await open(page, a);
     await inWeek(page).click();
+    await expect(words(page)).toBeVisible();
     await barReady(page);
     await words(page).click();
     await page.keyboard.press('Enter');
