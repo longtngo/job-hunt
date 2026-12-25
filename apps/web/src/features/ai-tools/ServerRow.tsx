@@ -114,7 +114,7 @@ export function ServerRow({ s, customAllowed, isNew }: { s: McpServerView; custo
           {isNew && s.enabled && !locked && (
             <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
               <span>{s.features.includes('chat') ? 'The chat uses it from now on.' : 'New. Off for the chat until you switch it on.'}</span>
-              <Toggle id={`new-chat-${s.id}`} on={s.features.includes('chat')} label={`${s.name} in the chat`} disabled={wait || chat.pending} onFlip={() => chat.flip(s, 'chat', `Side chat may use ${s.name}`, `new-chat-${s.id}`)} />
+              <Toggle id={`new-chat-${s.id}`} on={s.features.includes('chat')} label={`${s.name} in the chat`} disabled={wait || chat.pending} onFlip={() => chat.flip(s, 'chat', `Chat may use ${s.name}`, `new-chat-${s.id}`)} />
             </p>
           )}
           {!s.enabled && <p className="text-muted-foreground">Off: not offered to any feature, nothing is started.</p>}

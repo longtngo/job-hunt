@@ -25,7 +25,7 @@ const ROW = '[data-search-row][aria-current="true"]';
 const WARN_TITLE = 'Adapter has failed 3 runs in a row; that board falls back to AI search';
 const lines = (s: string) => s.split('\n').filter((l) => l.trim()).length;
 const setupSummary = (s: SearchView) =>
-  [s.queries.trim() ? `${lines(s.queries)} ${lines(s.queries) === 1 ? 'search' : 'searches'}` : 'Built from your profile', s.sites.trim() ? plural(lines(s.sites), 'site') : 'whole web', everyLabel(s.everyHours), `up to ${s.cap} per run`].join(' · ');
+  [s.queries.trim() ? `${lines(s.queries)} ${lines(s.queries) === 1 ? 'phrase' : 'phrases'}` : 'Built from your profile', s.sites.trim() ? plural(lines(s.sites), 'site') : 'whole web', everyLabel(s.everyHours), `up to ${s.cap} per run`].join(' · ');
 /** A next time already passed: the search is due and starts on the next tick (or once a run or a pause ends). */
 // ponytail: times read as "Nov 28, 7:00 AM", not the prototype's "Today 7:00 AM"; upgrade path: a relative-day formatter in lib/format.
 const schedule = (s: SearchView) =>

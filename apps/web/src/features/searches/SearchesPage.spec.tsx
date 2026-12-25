@@ -132,7 +132,7 @@ describe('SearchesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches', body: { name: 'Remote $TS | [x]*', queries: 'senior ts\nstaff node', sites: 'lever.co', everyHours: 72, cap: 12 } }]));
     await shownIs('Remote $TS | [x]*');
-    expect(screen.getByText('2 searches · 1 site · Every 3 days · up to 12 per run')).toBeTruthy();
+    expect(screen.getByText('2 phrases · 1 site · Every 3 days · up to 12 per run')).toBeTruthy();
     // and the one just made is the one Edit opens and saves
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Remote $TS | [x]*');

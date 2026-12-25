@@ -1360,6 +1360,7 @@ describe('AiToolsPage', () => {
     expect(screen.getByText('New')).toBeTruthy();
     fireEvent.click(screen.getByRole('switch', { name: 'GitHub in the chat' }));
     expect(await screen.findByText('The chat uses it from now on.')).toBeTruthy();
+    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Chat may use GitHub')).toBe(true));
   });
 
   it('a server that is off disables its boxes and says so', async () => {
