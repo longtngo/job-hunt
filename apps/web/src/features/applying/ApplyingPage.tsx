@@ -31,7 +31,8 @@ const BTN = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 /** The pill for a run, the same in the Now row and the run panel: your control first, then a post with no usable Apply waits for you (v3). */
 function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label: string; tone: keyof typeof TONE } {
-  if (r.control === 'user' && SLOT.includes(r.state)) return { label: applyCopy.pill.you, tone: 'you' };
+  // Stopped by you is stopped, though the page is still yours to type in.
+  if (r.control === 'user' && SLOT.includes(r.state) && !(r.state === 'stopped' && r.reason === 'by-you')) return { label: applyCopy.pill.you, tone: 'you' };
   if (r.state === 'stopped' && noUsableApply(r)) return { label: applyCopy.pill.wait, tone: 'wait' };
   const [label, tone] = PILL[r.state];
   return { label, tone };

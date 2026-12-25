@@ -32,6 +32,14 @@ const ROUTES: Record<string, string> = {
   ])),
 };
 
+// Two pages and no question: for two tabs on one run.
+Object.assign(ROUTES, {
+  '/g/post': '<h1>Engineer</h1><a href=/g/form>Apply for this job</a>',
+  '/g/form': `<form method=post action=/g/step2>${NAME_EMAIL}<button type=submit>Next</button></form>`,
+  '/g/step2': `<form method=post action=/g/done><label for=city>City</label><input id=city name=city><button type=submit>Submit application</button></form>`,
+  '/g/done': OK_PAGE,
+});
+
 // A question of its own, so the run of the presses stops on page 1 for an answer.
 Object.assign(ROUTES, {
   '/f/post': '<h1>Engineer</h1><a href=/f/form>Apply for this job</a>',
@@ -81,10 +89,22 @@ test.afterAll(async ({ request }) => {
 });
 
 const sent = (path: string) => posts.filter((p) => p.path === path);
-/** Sending asks first: the card's button, then the dialog's. Each is off for a moment after it appears. */
+/** A button that acts takes a press once it has stood still, and none just after another press: wait for both, as a person does. */
+async function ready(b: Locator) {
+  await b.waitFor(WAIT);
+  await b.scrollIntoViewIfNeeded();
+  await b.page().waitForTimeout(100); // the watch looks every 50 ms
+  await expect(b).toHaveAttribute('data-armed', '', WAIT);
+  await b.page().waitForTimeout(550);
+}
+async function press(b: Locator) {
+  await ready(b);
+  await b.click();
+}
+/** Sending asks first: the card's button, then the dialog's. */
 async function send(panel: Locator, name: 'Submit application' | 'Send this page') {
-  await panel.getByRole('button', { name: `${name}…` }).click(WAIT);
-  await panel.page().getByRole('dialog').getByRole('button', { name, exact: true }).click();
+  await press(panel.getByRole('button', { name: `${name}…` }));
+  await press(panel.page().getByRole('dialog').getByRole('button', { name, exact: true }));
 }
 
 /** Adds the job at `path` by the real API and waits until it is in To decide; its id. */
@@ -188,7 +208,7 @@ test('review once before Submit: a question remembered, take control and hand ba
   await expect(panel.locator('b', { hasText: YEARS })).toBeVisible(WAIT);
   await expect(panel.getByRole('checkbox', { name: /Remember for next time/ })).toBeChecked();
   await panel.getByRole('textbox', { name: 'Your answer' }).fill('6');
-  await panel.getByRole('button', { name: 'Use this answer' }).click();
+  await press(panel.getByRole('button', { name: 'Use this answer' }));
 
   // Under "once, before Submit" page 1's Next goes without review; page 2's essay is drafted, then the one review, with page 1 as already sent.
   await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
@@ -198,9 +218,9 @@ test('review once before Submit: a question remembered, take control and hand ba
   await expect(panel.getByText(/^Already sent \(\d+ fields?\)$/)).toBeVisible();
 
   // Take control, then hand back: the agent reads the page again and comes back to the same review.
-  await panel.getByRole('button', { name: 'Take control to change something' }).click();
+  await press(panel.getByRole('button', { name: 'Take control to change something' }));
   await expect(panel.locator('[data-pill="you"]')).toHaveText('You have control', WAIT);
-  await panel.getByRole('button', { name: 'Hand back to the agent' }).click();
+  await press(panel.getByRole('button', { name: 'Hand back to the agent' }));
   await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
   expect(sent('/b/done')).toEqual([]);
 
@@ -209,7 +229,7 @@ test('review once before Submit: a question remembered, take control and hand ba
   await expect(panel.getByText('Did it go through?')).toBeVisible(WAIT);
   expect(sent('/b/done')).toHaveLength(1);
   expect(sent('/b/done')[0].body).toContain(`why=${ESSAY}`);
-  await panel.getByRole('button', { name: 'Yes, it was sent' }).click();
+  await press(panel.getByRole('button', { name: 'Yes, it was sent' }));
   await expect.poll(async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { status: string }).status, WAIT).toBe('applied');
 });
 
@@ -296,7 +316,7 @@ test('the run view and its agent column scroll on their own, the action bar stay
 
   // b) with control, a wheel over the live view goes to the page only; a wheel over the cards scrolls the panel.
   await panel.evaluate((e) => { e.scrollTop = 0; });
-  await panel.getByRole('button', { name: 'Take control to change something' }).click();
+  await press(panel.getByRole('button', { name: 'Take control to change something' }));
   await expect(panel.getByRole('button', { name: 'Hand back to the agent' })).toBeVisible(WAIT);
   await frame.evaluate((e) => e.scrollIntoView({ block: 'center' }));
   const start = await scrollTop(panel);
@@ -333,7 +353,7 @@ test('the run view and its agent column scroll on their own, the action bar stay
   m.typing = { before, after: await scrollTop(panel) };
   expect(await scrollTop(panel)).toBe(before);
   await panel.evaluate((e) => { e.scrollTop = 0; });
-  await panel.getByRole('button', { name: 'Hand back to the agent' }).click();
+  await press(panel.getByRole('button', { name: 'Hand back to the agent' }));
   await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
 
   // c) expanded at 1280x600: the agent column scrolls alone; the live view and the section stay put.
@@ -395,7 +415,7 @@ test('the run view and its agent column scroll on their own, the action bar stay
   }
   console.log(`B29 ${JSON.stringify(m)}`);
   // Free the single run slot for the next test.
-  await panel.getByRole('button', { name: 'Stop', exact: true }).click();
+  await press(panel.getByRole('button', { name: 'Stop', exact: true }));
   await expect.poll(async () => ((await (await request.get('/api/apply')).json()) as { now: { state: string } | null }).now?.state ?? 'none', WAIT).toMatch(/stopped|none/);
   const stopped = ((await (await request.get('/api/apply')).json()) as { now: { id: number } | null }).now;
   if (stopped) expect((await request.delete(`/api/apply/runs/${stopped.id}?action=close`, { headers: H })).ok()).toBe(true);
@@ -410,7 +430,7 @@ test('keyboard focus on the Draft answer box lands below the action bar, and a s
   await startFromInbox(page, id);
   const panel = panelOf(page);
   await panel.getByRole('textbox', { name: 'Your answer' }).fill('3', WAIT);
-  await panel.getByRole('button', { name: 'Use this answer' }).click();
+  await press(panel.getByRole('button', { name: 'Use this answer' }));
   await send(panel, 'Send this page');
   const draft = panel.getByRole('textbox', { name: 'Draft answer' });
   await expect(draft).toBeVisible(WAIT);
@@ -436,7 +456,8 @@ test('keyboard focus on the Draft answer box lands below the action bar, and a s
   await draft.fill('Yes');
   await panel.evaluate((e) => { e.scrollTop = 150; });
   expect(await panel.evaluate((e) => e.scrollTop)).toBe(150);
-  await expect(use).toBeEnabled(); // off for a moment as the card appears, and a dispatched click does not wait
+  await expect(use).toHaveAttribute('data-armed', ''); // a dispatched click does not wait
+  await page.waitForTimeout(550);
   await use.dispatchEvent('click'); // a real click would scroll the button into view first
   await expect(panel.getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
   const after = await panel.evaluate((e) => e.scrollTop);
@@ -459,7 +480,7 @@ test('nothing is sent by a press meant for something else: a double click where 
   await startFromInbox(page, id);
   const panel = panelOf(page);
   await panel.getByRole('textbox', { name: 'Your answer' }).fill('3', WAIT);
-  await expect(panel.getByRole('button', { name: 'Use this answer' })).toBeEnabled(); // a raw mouse press does not wait
+  await ready(panel.getByRole('button', { name: 'Use this answer' })); // a raw mouse press does not wait
   const use = (await panel.getByRole('button', { name: 'Use this answer' }).boundingBox())!;
   const at = { x: use.x + use.width / 2, y: use.y + use.height / 2 };
   await page.mouse.click(at.x, at.y);
@@ -495,10 +516,11 @@ test('nothing is sent by a press meant for something else: a double click where 
   expect(sent('/f/step2')).toEqual([]);
 
   // The dialog's button, double clicked: one page sent. It does not stand where the button that opened it does.
+  await ready(trigger);
   const t = (await trigger.boundingBox())!;
   await trigger.click();
   const yes = dialog.getByRole('button', { name: 'Send this page', exact: true });
-  await expect(yes).toBeEnabled();
+  await ready(yes);
   const b = (await yes.boundingBox())!;
   expect(b.x < t.x + t.width && t.x < b.x + b.width && b.y < t.y + t.height && t.y < b.y + b.height, 'the dialog button is not over the card button').toBe(false);
   await yes.dblclick();
@@ -523,15 +545,51 @@ test('nothing is sent by a press meant for something else: a double click where 
     expect(sent('/f/done')).toEqual([]);
   }
   const ask = m.getByRole('dialog');
-  if (await ask.count()) await ask.getByRole('button', { name: 'Keep checking' }).tap();
+  if (await ask.count()) { await ready(ask.getByRole('button', { name: 'Keep checking' })); await ask.getByRole('button', { name: 'Keep checking' }).tap(); }
   await expect(ask).toHaveCount(0);
+  await ready(submit);
   await submit.tap();
   const go = ask.getByRole('button', { name: 'Submit application', exact: true });
-  await expect(go).toBeEnabled();
+  await ready(go);
   const g = (await go.boundingBox())!;
   await m.touchscreen.tap(g.x + g.width / 2, g.y + g.height / 2);
   await m.touchscreen.tap(g.x + g.width / 2, g.y + g.height / 2);
   await expect(small.getByText(/^Submitted at /)).toBeVisible(WAIT);
   expect(sent('/f/done')).toHaveLength(1);
   await phone.close();
+});
+
+// Another tab sent the page this one still shows: its OK must not send the next page, which nobody checked here.
+test('an OK given in one tab after another sent that page is refused, and the next page is not sent', async ({ page, request, context }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const held = ((await (await request.get('/api/apply')).json()) as { now: { id: number; state: string } | null }).now;
+  if (held) await request.delete(`/api/apply/runs/${held.id}?action=${held.state === 'stopped' ? 'close' : 'stop'}`, { headers: H });
+  await expect.poll(async () => ((await (await request.get('/api/apply')).json()) as { now: { state: string } | null }).now?.state ?? 'none', WAIT).toMatch(/stopped|none/);
+  const left = ((await (await request.get('/api/apply')).json()) as { now: { id: number } | null }).now;
+  if (left) await request.delete(`/api/apply/runs/${left.id}?action=close`, { headers: H });
+  await request.put('/api/profile', { headers: H, data: { applyStop: 'always', applyReviewAt: 'page' } });
+  const id = await addJob(request, '/g/post');
+  await page.goto('/');
+  await startFromInbox(page, id);
+  const panel = panelOf(page);
+  await ready(panel.getByRole('button', { name: 'Send this page…' }));
+  await panel.getByRole('button', { name: 'Send this page…' }).click();
+  const yes = page.getByRole('dialog').getByRole('button', { name: 'Send this page', exact: true });
+  await ready(yes);
+
+  const other = await context.newPage();
+  await other.goto(page.url());
+  // This tab hears no more of the run, as a tab that was asleep would not have yet.
+  await page.route('**/api/apply/runs/*', (route) => (route.request().method() === 'GET' ? route.abort() : route.continue()));
+  await send(panelOf(other), 'Send this page');
+  await expect(panelOf(other).getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
+  expect(sent('/g/step2')).toHaveLength(1);
+
+  const answer = page.waitForResponse((r) => r.url().endsWith('/submit'));
+  await yes.click();
+  expect((await answer).status()).toBe(409);
+  await expect(page.locator('[data-message-bar]')).toContainText('The page changed. Check it again.');
+  expect(sent('/g/done')).toEqual([]);
+  await other.close();
 });

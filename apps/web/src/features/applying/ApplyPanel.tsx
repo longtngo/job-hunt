@@ -75,7 +75,8 @@ const open = (r: ApplyRunDetail) => youHave(r) || ['starting', 'running', 'waiti
 function Stop({ r }: { r: ApplyRunDetail }) {
   const act = useApplyAction();
   const { once, pending } = useOnce();
-  if (!open(r) || byYou(r)) return null;
+  // Its place stays empty once it has stopped the run: no other button moves to where the finger is.
+  if (!open(r) || byYou(r)) return r.state === 'stopped' || r.state === 'closed' ? <span aria-hidden className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[839px]:h-11 [@media(height<480px)]:h-11">Stop</span> : null;
   const why = r.state === 'review' ? applyCopy.review.stop : r.turn === 'sign-in' ? "Stop, I'll apply myself" : undefined;
   return <Button variant="outline" className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
 }
@@ -292,7 +293,6 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
   const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
-  const Title = compact ? 'h1' : 'h2';
   const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
 
   if (mode === 'expanded') return (
@@ -321,7 +321,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const actions = (
     <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2 [&:not(:has(button))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
       {/* On the card's column, as the prototype has it. */}
-      <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center gap-2 px-4">
+      <div className="mx-auto flex w-full max-w-[760px] items-end gap-2 px-4">
         <Stop r={r} />
         <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
       </div>
@@ -333,6 +333,8 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         {!compact && actions}
         <div className="mx-auto grid w-full max-w-[760px] grid-cols-[minmax(0,1fr)] content-start gap-4 px-4 py-4">
           <div className="grid gap-1.5">
+            {/* A phone's run page covers the app's bar, so it says its own page. */}
+            {compact && <h1 className="sr-only">Applying</h1>}
             {compact && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button variant="ghost" className="-ml-2.5" aria-label="Back to Applying" onClick={onClose}><ChevronLeftIcon />Applying</Button>
@@ -341,8 +343,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             )}
             <div className="flex items-start gap-3">
               <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                {/* A phone's run page has no other heading of the first level. */}
-                <Title ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></Title>
+                <h2 ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></h2>
                 <p data-run-company className="text-sm">{company}</p>
               </div>
               <ScoreTile score={r.score} className="size-11 shrink-0 rounded-lg text-base" />

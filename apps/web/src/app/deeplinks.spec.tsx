@@ -500,7 +500,7 @@ describe('deep links: apply-run links', () => {
     try {
       server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })));
       window.history.replaceState(null, '', '/?tab=applying');
-      renderApp();
+      renderApp(testQueryClient(false)); // no seeded read: the first one is the server's
       expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
       await settle();
       expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
@@ -512,7 +512,7 @@ describe('deep links: apply-run links', () => {
   it('a link to a job on Applying opens no run beside it', async () => {
     server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })));
     window.history.replaceState(null, '', '/?tab=applying&job=1');
-    renderApp();
+    renderApp(testQueryClient(false)); // no seeded read: the first one is the server's
     expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
     await settle();
     expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();

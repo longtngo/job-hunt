@@ -50,6 +50,30 @@ describe('the rule', () => {
     expect(go).toHaveBeenCalledTimes(2);
   });
 
+  it('a button that was covered takes no press of a finger until it has stood uncovered', async () => {
+    let cover: Element | null = document.body;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, 500, 100, 36));
+    document.elementFromPoint = () => cover ?? screen.getByRole('button', { name: 'Go' });
+    try {
+      render(<Host />);
+      await settle();
+      cover = null; // the message went: the same place, and only now in sight
+      tap(b());
+      expect(go).not.toHaveBeenCalled();
+      await settle();
+      tap(b());
+      expect(go).toHaveBeenCalledOnce();
+    } finally { delete (document as { elementFromPoint?: unknown }).elementFromPoint; }
+  });
+
+  it('a held Enter or Space repeats nothing', async () => {
+    render(<Host />);
+    expect(fireEvent.keyDown(b(), { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(b(), { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(b(), { key: ' ', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(b('Free'), { key: 'Enter', repeat: true })).toBe(true);
+  });
+
   it.each<[string, { sig?: string; label?: string }]>([['the state it acts on', { sig: 'b' }], ['its words', { label: 'Go on' }]])('a change of %s is a new button', async (_, next) => {
     const { rerender } = render(<Host />);
     await settle();
@@ -201,6 +225,7 @@ describe('after Stop', () => {
     serve(detail({ state: 'stopped', reason: 'by-you', control: 'user' }));
     render(panel());
     expect(await screen.findByText('Stopped. Not submitted.')).toBeTruthy();
+    expect(screen.getByText('Stopped', { selector: '[data-pill]' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Start over|Open it and finish/ })).toBeNull();

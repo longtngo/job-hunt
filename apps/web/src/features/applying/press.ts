@@ -14,9 +14,20 @@ type Seen = { key: string; at: number[]; meant: number; placed: number };
 const seen = new WeakMap<Element, Seen>();
 const meaning = (b: Element) => `${b.textContent}|${b.getAttribute('aria-label')}|${b.closest('[data-sig]')?.getAttribute('data-sig')}`;
 
+/** Which of five points of the button are its own on screen: a message, a dialog or a bar over it (or off screen) is not "standing there". */
+function shown(b: Element, r: DOMRect) {
+  if (!document.elementFromPoint) return 0; // jsdom has no layout
+  const x = r.x + r.width / 2, y = r.y + r.height / 2;
+  return [[x, y], [x, r.y + 4], [x, r.bottom - 4], [r.x + 4, y], [r.right - 4, y]].reduce((bits, [px, py], i) => {
+    const top = document.elementFromPoint(px, py);
+    return top && b.contains(top) ? bits | (1 << i) : bits;
+  }, 0);
+}
+
 function look(b: Element, now: number): Seen {
   const r = b.getBoundingClientRect();
-  const at = [r.x, r.y, r.width, r.height];
+  // ponytail: the cover is sampled at five points; a sliver uncovered between them is not seen. Weighted by 100 so a change beats the slack.
+  const at = [r.x, r.y, r.width, r.height, shown(b, r) * 100];
   const key = meaning(b);
   const s = seen.get(b);
   const meant = s && s.key === key ? s.meant : now;
@@ -38,7 +49,12 @@ function press(e: Event) {
 }
 if (typeof document !== 'undefined') {
   document.addEventListener('pointerdown', press, true);
-  document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) press(e); }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    // A held key is one press: its repeats click nothing that acts.
+    if (!e.repeat) press(e);
+    else if ((e.target as Element).closest?.(GUARDED)) e.preventDefault();
+  }, true);
   document.addEventListener('click', (e) => {
     const b = (e.target as Element).closest?.(GUARDED);
     if (!b) return;
@@ -56,15 +72,15 @@ if (typeof document !== 'undefined') {
 
 /** Watches where the guarded buttons stand while the caller is mounted. `data-armed` says which have stood long enough (the browser specs wait on it). */
 let watchers = 0;
-let frame = 0;
+let timer: ReturnType<typeof setInterval> | undefined;
 function tick() {
   const now = performance.now();
   for (const b of document.querySelectorAll(GUARDED)) b.toggleAttribute('data-armed', now - look(b, now).placed >= TIMES.stood);
-  frame = requestAnimationFrame(tick);
 }
 export function useGuard() {
   useEffect(() => {
-    if (!watchers++) tick();
-    return () => { if (!--watchers) cancelAnimationFrame(frame); };
+    if (!watchers++) timer = setInterval(tick, 50);
+    tick();
+    return () => { if (!--watchers) clearInterval(timer); };
   }, []);
 }

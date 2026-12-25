@@ -42,9 +42,7 @@ export function RunLive({ runId, jobId, enabled, you, ended = false }: { runId: 
   const post = url && /^https?:/i.test(url) && <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center text-sm text-primary underline underline-offset-4 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">Open post</a>;
   if (ended && !shown) return <p className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">The page is closed. {post}</p>;
 
-  return (
-    <div className="grid gap-1">
-    {ended && post}
+  const frame = (
     <LiveFrame
       jpeg={shown?.jpeg ?? null} path={shown?.path ?? ''} host={shown?.host ?? ''} enabled={enabled && !!shown} you={you}
       imgAlt="Live view of the application page" inputLabel="Application page: click and type here" inputPath={`apply/runs/${runId}/input`}
@@ -54,6 +52,6 @@ export function RunLive({ runId, jobId, enabled, you, ended = false }: { runId: 
         </div>
       }
     />
-    </div>
   );
+  return ended ? <div className="grid gap-1">{post}{frame}</div> : frame;
 }
