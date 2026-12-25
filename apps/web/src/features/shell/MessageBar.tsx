@@ -64,7 +64,8 @@ export function MessageBar() {
     if (swapped && stood!.cursor && field) { field.focus(); field.setSelectionRange(...stood!.cursor); }
     // The bar takes room at the bottom: the row the person is on stays in sight above it.
     // (Looked at again: focus moves to the row in the passed one's place only once the list has settled.)
-    const looks = [100, 400, 1000].map((ms) => setTimeout(() => document.activeElement?.closest('article[data-job-id]')?.scrollIntoView?.({ block: 'nearest' }), ms));
+    // With the cursor already in the box, it is the row the person came from.
+    const looks = [100, 400, 1000].map((ms) => setTimeout(() => (node.contains(document.activeElement) ? from.current : document.activeElement)?.closest('article[data-job-id]')?.scrollIntoView?.({ block: 'nearest' }), ms));
     return () => {
       // Still in the page here: the bar is being drawn elsewhere. Already out of it: the message ended, and the next one is new.
       const field = document.activeElement;

@@ -376,14 +376,17 @@ test('at 900x700 a second click where Pass was does not dismiss the message, and
     });
     await page.mouse.click(at.x, at.y);
     await expect(bar(page)).toContainText('Passed on');
+    // The row that has the focus, in the passed one's place.
+    const next = () => page.evaluate(() => document.activeElement?.closest('article[data-job-id]')?.getAttribute('data-job-id'));
+    await expect.poll(next).toBeTruthy();
+    const under = await next();
     await page.mouse.click(at.x, at.y, { clickCount: 2 });
     await page.waitForTimeout(300);
     await expect(bar(page)).toContainText('Passed on');
-    // The ignored press takes no focus either, and the row that has it, in the passed one's place, is above the bar.
-    await expect.poll(() => page.evaluate(() => {
-      const a = document.activeElement?.closest('article[data-job-id]');
-      return a ? a.getBoundingClientRect().bottom - document.querySelector('[data-message-bar]')!.getBoundingClientRect().top : 'no row has focus';
-    })).toBeLessThanOrEqual(1);
+    // The second press lands on the message's box here: a box takes every press. The row is still above the bar.
+    await expect(bar(page).locator('[data-message-box]')).toBeFocused();
+    await expect.poll(() => page.evaluate((id) => document.querySelector(`article[data-job-id="${id}"]`)!.getBoundingClientRect().bottom
+      - document.querySelector('[data-message-bar]')!.getBoundingClientRect().top, under)).toBeLessThanOrEqual(1);
   } finally {
     await archive(request, ids);
   }
