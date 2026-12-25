@@ -357,7 +357,7 @@ describe('focus moves only for a control that went away while it had it', () => 
   it('a follow-up date picked in the dialog says so, with an Undo to the old one', async () => {
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
     await menuItem(named(/^Follow up .*Change$/), 'Pick a date…');
-    fireEvent.change(await screen.findByLabelText('Follow-up date'), { target: { value: '2099-02-03' } });
+    fireEvent.change(await screen.findByLabelText('Date'), { target: { value: '2099-02-03' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(lastToast()?.[0]).toBe('Follow up with Co1 on Tue, Feb 3.'));
     await undoToast();

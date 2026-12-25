@@ -137,6 +137,10 @@ export function Shortcuts() {
     let away = false;
     const left = (e: Event) => {
       if (!(e.type === 'keydown' ? ['Escape', 'Tab'].includes((e as KeyboardEvent).key) : e.type === 'pointerup' ? (e as PointerEvent).button < 3 : e.target instanceof Element && e.target.closest('[data-leave-chat]'))) return;
+      // A press on Save is the end of the typing, as Enter is; one the message bar refuses is nothing at all.
+      const at = e.type === 'pointerup' && e.target instanceof Element ? e.target : null;
+      if (at?.closest('[data-saves]')) { away = false; typed = Date.now(); return; }
+      if (at?.closest('[data-refusing]')) return;
       typed = 0;
       away = e.type === 'keydown' || !textBox(e.target as Element);
     };

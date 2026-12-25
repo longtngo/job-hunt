@@ -7,6 +7,10 @@ export interface Undo { /** What it says once it is done. */ said: string; /** H
 export const SAID = Symbol('said');
 /** A one-line box in a message, for words about what it says. */
 export interface MessageBox {
+  /** The failure of its save takes the place of what says it is being saved. */
+  id?: string;
+  /** The decision its words are about, where the message that holds it has no Undo of its own. */
+  of?: Undo;
   label: string;
   placeholder: string;
   maxLength?: number;
@@ -17,10 +21,12 @@ export interface MessageBox {
   /** Where the person was at the last key. */
   at?: string;
   /** Sends the words. Resolves with how to say they are saved; a failure it says itself. */
-  send: (text: string) => Promise<(waits: boolean) => void>;
+  send: (text: string, of?: Undo) => Promise<(waits: boolean) => void>;
 }
 export interface Options {
   box?: MessageBox;
+  /** The failure of a save: its words wait in it, and closing it drops them. */
+  drops?: boolean;
   id?: string;
   /** A message stays 10 seconds, longer only when this says so. */
   duration?: number;
@@ -53,6 +59,11 @@ let seen = 0; // ms the shown message has had while the person was free to read 
 let typedAt = -Infinity;
 let keys = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let boxes = 0;
+/** Saves still out, by the decision their words are about: its Undo waits for them. */
+const saving = new Map<Undo, { box: MessageBox; done: Promise<boolean> }>();
+/** Decisions being or already taken back: nothing is said of their words. */
+const takenBack = new WeakSet<Undo>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 
@@ -71,14 +82,19 @@ const held = () => {
   try { return document.activeElement!.matches(':focus-visible'); } catch { return true; }
 };
 export const holdMessage = (on: boolean) => { hovered = on; };
+let savedAt = -Infinity;
+/** A Save was taken: a second tap aimed at it lands on what took its place, so the bar takes no press for this long. */
+export const SAVE_HOLDS = 800;
+export const saveTaken = () => { savedAt = performance.now(); };
+export const justSaved = () => performance.now() - savedAt < SAVE_HOLDS;
 
 /** Whether the box holds words that are not saved. */
 export const unsent = (b: MessageBox | undefined) => !!b && b.text.trim() !== b.saved.trim();
 
 /** A message's box. `send` saves; where it is refused, `failed` and the reason are said in a message that holds the words again. */
-export function messageBox({ send, failed, saved = '', ...b }: { label: string; placeholder: string; maxLength?: number; saved?: string; failed: string; send: MessageBox['send'] }): MessageBox {
-  const box: MessageBox = { ...b, saved, text: saved, send: (text) => send(text).catch((e: Error) => {
-    toast.error(`${failed} ${e.message}`, { box: { ...box, text } });
+export function messageBox({ send, failed, saved = '', ...b }: { label: string; placeholder: string; maxLength?: number; saved?: string; failed: string; send: (text: string) => ReturnType<MessageBox['send']> }): MessageBox {
+  const box: MessageBox = { ...b, id: `box-${++boxes}`, saved, text: saved, send: (text, of) => send(text).catch((e: Error) => {
+    if (!of || !takenBack.has(of)) toast.error(`${failed} ${e.message}`, { id: box.id, drops: true, box: { ...box, text, of } });
     throw e;
   }) };
   return box;
@@ -94,17 +110,34 @@ export function typeBox(text: string) {
 export function sendBox(asked?: boolean) {
   const m = shown;
   if (!m || !unsent(m.box)) return;
-  shown = { ...m, box: undefined };
   seen = 0;
+  // A retry: the failure goes as it is sent, and the words stay on screen until they are saved or refused again.
+  shown = m.drops || (asked && m.error)
+    ? { ...m, id: m.box!.id, text: 'Saving…', error: false, refused: false, drops: false, box: { ...m.box!, saved: m.box!.text } }
+    : { ...m, box: undefined };
   changed();
   send(m, asked);
 }
 function send(m: Message | null, asked?: boolean) {
+  if (!m || !unsent(m.box)) return;
+  const box = m.box!, text = box.text.trim(), of = m.undo ?? box.of;
   // Said at once in the place of its own message; after anything newer, in its turn.
-  if (m && unsent(m.box)) void m.box!.send(m.box!.text.trim()).then((said) => asked && said(shown?.key !== m.key), () => undefined);
+  const done = box.send(text, of).then((said) => {
+    if (asked && !(of && takenBack.has(of))) said(shown?.key !== m.key);
+    return true;
+  }, () => false);
+  if (!of) return;
+  const out = { box: { ...box, text }, done };
+  saving.set(of, out);
+  void done.then(() => { if (saving.get(of) === out) saving.delete(of); });
 }
-// A reload or a closed tab. ponytail: relies on the save's `keepalive`; a browser killed outright loses the words.
-globalThis.window?.addEventListener('pagehide', () => sendBox());
+// A reload or a closed tab: what is shown, and the failures waiting behind it. ponytail: relies on the save's `keepalive`; a browser killed
+// outright loses the words.
+globalThis.window?.addEventListener('pagehide', () => {
+  sendBox();
+  queue.forEach((m) => send(m));
+  queue = queue.map((m) => ({ ...m, box: undefined }));
+});
 
 // ponytail: polled, not observed: a menu closing or focus leaving a box is looked for every quarter second.
 function after(ms: number, f: () => void) { clearTimeout(timer); timer = setTimeout(f, ms); }
@@ -112,7 +145,7 @@ function after(ms: number, f: () => void) { clearTimeout(timer); timer = setTime
 function tick() {
   if (!shown) return;
   // The person went elsewhere (another job, another page) with words unsent. A refused send waits for them instead.
-  if (shown.box && !shown.error && !focusInBox() && shown.box.at && shown.box.at !== window.location.href) sendBox();
+  if (shown.box && !shown.drops && !focusInBox() && shown.box.at && shown.box.at !== window.location.href) sendBox();
   if (!(busy() || held() || unsent(shown.box))) seen += STEP;
   if (seen >= (shown.waits && !shown.undo && !shown.action && queue.length ? NEWS : Math.max(shown.box ? BOX_STAYS : STAYS, shown.duration ?? 0))) return next();
   after(STEP, tick);
@@ -131,8 +164,8 @@ function next() {
   show(m);
 }
 function show(m: Message | null) {
-  // Words left in the one that goes are sent. A failure's are dropped: it goes only when the person closes it.
-  if (shown && !shown.error && shown.key !== m?.key) send(shown);
+  // Words left in the one that goes are sent. A failed save's are dropped: it goes only when the person closes it.
+  if (shown && !shown.drops && shown.key !== m?.key) send(shown);
   shown = m;
   seen = 0;
   hovered &&= !!m;
@@ -181,28 +214,38 @@ export function runUndo(u: Undo | undefined = undos.at(-1)) {
   if (undoing || !u || at < 0) return;
   undoing = true;
   undos.splice(at, 1);
-  // What was typed about the decision goes with it, and comes back if it cannot be taken back.
-  const box = shown?.undo === u ? shown.box : undefined;
-  if (box) shown = { ...shown!, box: undefined };
-  queue = queue.map((q) => (q.undo === u ? { ...q, box: undefined } : q));
+  // What was typed about the decision goes with it, a failed save of it too, and comes back if it cannot be taken back.
+  const failedSave = (m: Message) => !!m.drops && m.box?.of === u;
+  const held = [shown, ...queue].find((m) => m && (m.undo === u || failedSave(m)) && m.box)?.box;
+  const stale = shown && failedSave(shown) ? shown.key : undefined;
+  queue = queue.filter((q) => !failedSave(q)).map((q) => (q.undo === u ? { ...q, box: undefined } : q));
+  if (shown?.box && (shown.undo === u || failedSave(shown))) shown = { ...shown, box: undefined };
   changed();
   const done = () => { undoing = false; };
   // What the Undo just did is shown at once. A refusal, or its own earlier failure, goes; another failure comes back after.
   const say = (text: string, undo: Undo | undefined, error?: boolean, refused?: boolean, box?: MessageBox) => {
     done();
     if (shown?.error) {
-      if (!shown.refused && shown.undo !== u) queue.unshift(shown);
-      else send(shown);
+      if (shown.key !== stale) {
+        if (!shown.refused && shown.undo !== u) queue.unshift(shown);
+        else send(shown);
+      }
       shown = null;
     }
     push(text, { undo, box }, error, refused);
   };
-  void u.run().then(
+  // Words still being saved are waited for: the save must not land on what is taken back.
+  takenBack.add(u);
+  const out = saving.get(u);
+  let lost = held;
+  void (out ? out.done.then((ok) => { if (!ok) lost = out.box; return u.run(); }) : u.run()).then(
     (v) => (v === SAID ? done() : say(typeof v === 'string' ? v : u.said, undos.at(-1))),
     (e: Error) => {
+      takenBack.delete(u);
       const refused = e instanceof ApiError && e.status < 500;
       if (!refused) undos.splice(at, 0, u);
-      say(`${u.failed} ${e.message === 'Nothing to undo.' ? 'It has changed since.' : e.message}`, refused ? undefined : u, true, refused, unsent(box) ? box : undefined);
+      // The decision stands, so words not saved are still about it: they go when their message goes, like any others.
+      say(`${u.failed} ${e.message === 'Nothing to undo.' ? 'It has changed since.' : e.message}`, refused ? undefined : u, true, refused, unsent(lost) ? { ...lost!, of: u, at: window.location.href } : undefined);
     },
   );
 }

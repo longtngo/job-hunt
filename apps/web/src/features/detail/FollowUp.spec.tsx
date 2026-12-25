@@ -66,3 +66,19 @@ it('a quick day on a job with a reason of the person\'s starts the box with it',
   const { opts } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
   expect([opts.box!.text, opts.box!.saved]).toEqual(['Ask Sam', 'Ask Sam']);
 });
+
+it('Undo of the words puts back exactly what was there, the app\'s own words too', async () => {
+  const { sent, opts } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'No reply yet?' });
+  const said = await act(() => opts.box!.send('mine'));
+  act(() => said(false));
+  await act(async () => { await vi.mocked(toast).mock.calls.at(-1)![1]!.undo!.run(); });
+  expect(sent.at(-1)).toEqual({ followUpReason: 'No reply yet?' });
+});
+
+it('Undo of the day still works after a save of the words was refused', async () => {
+  const { opts, now } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
+  server.use(http.patch('*/api/jobs/1', () => new HttpResponse('', { status: 500 }), { once: true }));
+  await act(() => opts.box!.send('mine').catch(() => undefined));
+  await act(async () => { await opts.undo!.run(); });
+  expect([now().followUpOn, now().followUpReason]).toEqual(['2099-01-02', 'Ask Sam']);
+});

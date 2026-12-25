@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { sendBox, toast } from '@/lib/messages';
+import { saveTaken, sendBox, toast } from '@/lib/messages';
 import type { Ended, JobDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -78,11 +78,11 @@ export function NoteDialog({ request: r, draft, onDraft, onClose }: { request: N
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent aria-describedby={undefined} onOpenAutoFocus={(e) => { e.preventDefault(); box.current?.focus(); }} onCloseAutoFocus={back}>
         <DialogHeader><DialogTitle>{reason ? 'Reason' : 'Note'} for {r.name}</DialogTitle></DialogHeader>
-        <Textarea ref={box} aria-label={reason ? 'Reason' : 'Note'} aria-describedby={save.error ? errId : undefined} rows={3} value={text} onChange={(e) => { setText(e.target.value); onDraft(e.target.value); }} className="max-sm:text-base" />
+        <Textarea ref={box} aria-label={reason ? 'Reason' : 'Note'} aria-describedby={save.error ? errId : undefined} rows={3} value={text} onChange={(e) => { setText(e.target.value); onDraft(e.target.value); }} className="max-sm:text-base pointer-coarse:text-base" />
         {save.error && <p id={errId} role="alert" className="text-xs text-lo">{save.error.message}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={done}>Cancel</Button>
-          <Button disabled={save.pending} onClick={send}>Save</Button>
+          <Button data-saves disabled={save.pending} onClick={() => { saveTaken(); send(); }}>Save</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

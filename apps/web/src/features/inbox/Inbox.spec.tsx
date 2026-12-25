@@ -402,9 +402,9 @@ describe('the bell on a Follow up row', () => {
     await live({ start: 'follow' });
     await open(5);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date…' }));
-    const date = await screen.findByLabelText('Follow-up date');
+    const date = await screen.findByLabelText('Date');
     fireEvent.change(date, { target: { value: addDays(today, 30) } });
-    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Ask Sam' } });
+    fireEvent.change(screen.getByLabelText('What to follow up on (optional)'), { target: { value: 'Ask Sam' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(ids()).toEqual([4, 6]));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

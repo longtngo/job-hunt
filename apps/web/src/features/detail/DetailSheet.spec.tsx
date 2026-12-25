@@ -2053,9 +2053,9 @@ describe('DetailSheet', () => {
       expect(screen.getByRole('button', { name: 'Follow up Dec 1. Change' })).toBeTruthy();
       expect(screen.getByText('Follow up on Tue, Dec 1: No reply yet?')).toBeTruthy();
       await item('Change the reason');
-      const reason = (await screen.findByLabelText('Reason')) as HTMLInputElement;
+      const reason = (await screen.findByLabelText('What to follow up on (optional)')) as HTMLInputElement;
       expect([reason.value, reason.maxLength, document.activeElement === reason]).toEqual(['No reply yet?', 120, true]);
-      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      const date = row().getByLabelText('Date') as HTMLInputElement;
       expect(date.value).toBe('2026-12-01');
       fireEvent.change(date, { target: { value: '2027-01-15' } });
       fireEvent.blur(date);
@@ -2071,13 +2071,13 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15', followUpReason: 'Ask about the team' }, { followUpOn: null }]));
     });
 
-    const field = () => ({ date: row().getByLabelText('Follow-up date') as HTMLInputElement, reason: row().getByLabelText('Reason') as HTMLInputElement });
+    const field = () => ({ date: row().getByLabelText('Date') as HTMLInputElement, reason: row().getByLabelText('What to follow up on (optional)') as HTMLInputElement });
     const submit = () => fireEvent.submit(field().date.closest('form')!);
     const shut = () => waitFor(() => expect(screen.queryByRole('dialog', { name: /^Follow up with/ })).toBeNull());
 
     it('with none set, both fields at once; Save without a date in range says what is missing and sends nothing', async () => {
       await dated(detail(1, { status: 'applied' }));
-      expect([field().date.value, field().reason.placeholder, field().date.min, field().date.max]).toEqual(['', 'What to follow up on? (optional)', '2000-01-01', '2100-12-31']);
+      expect([field().date.value, field().reason.labels![0].textContent, field().date.min, field().date.max]).toEqual(['', 'What to follow up on (optional)', '2000-01-01', '2100-12-31']);
       fireEvent.change(field().reason, { target: { value: 'Call Priya' } });
       for (const v of ['', '0202-12-15', '1999-01-01']) {
         fireEvent.change(field().date, { target: { value: v } });

@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { messageBox, sendBox, toast } from '@/lib/messages';
+import { messageBox, saveTaken, sendBox, toast } from '@/lib/messages';
 import { addDays, copy, localDay, MAX_DAY, MIN_DAY, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { stillSo, usePatchJob } from '@/api/hooks';
 import { useDraft, useSave } from '@/lib/drafts';
 import { dayLabel } from '@/lib/follow-up';
@@ -31,10 +32,8 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
       if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
       // What this save left, so a date or reason changed since is not written over. The box keeps it up to date.
       const set = { followUpOn, followUpReason: followUpOn ? (typed === undefined ? d.followUpReason : typed || null) : null };
-      let sending: Promise<unknown> = Promise.resolve();
       const undo = () => {
-        const back = sending
-          .then(() => stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason))
+        const back = stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason)
           .then(() => silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(d.followUpOn && { followUpReason: d.followUpReason ?? '' }) }));
         // Focus goes to this job's own heading or row. With another job on screen and no row of this one, it stays where it is.
         const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
@@ -44,14 +43,18 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
       };
       // The words the app itself put there ("I applied") are none of the person's.
       const had = d.followUpReason && d.followUpReason !== copy.followUpDefault ? d.followUpReason : '';
-      const write = (reason: string) => (sending = silent.mutateAsync({ id: d.id, followUpReason: reason }).then(() => { set.followUpReason = reason || null; }));
+      const write = (reason: string) => silent.mutateAsync({ id: d.id, followUpReason: reason }).then(() => { set.followUpReason = reason || null; });
       const box = followUpOn && typed === undefined ? messageBox({
         label: 'Follow-up reason', placeholder: 'What to follow up on? (optional)', maxLength: 120, saved: had,
         failed: `Couldn't save the follow-up reason for ${name}.`,
-        send: (text) => write(text).then(() => (waits) => toast(text ? 'Follow-up reason saved.' : 'The follow-up reason is removed.', { waits, undo: {
-          said: `The follow-up reason for ${name} is as it was.`, failed: `Couldn't undo the follow-up reason for ${name}.`,
-          run: () => stillSo(d.id, (now) => (now.followUpReason ?? '') === text).then(() => write(had)),
-        } })),
+        send: (text) => {
+          // What was stored, the app's own words too: its Undo puts exactly that back.
+          const before = set.followUpReason ?? '';
+          return write(text).then(() => (waits) => toast(text ? 'Follow-up reason saved.' : 'The follow-up reason is removed.', { waits, undo: {
+            said: `The follow-up reason for ${name} is as it was.`, failed: `Couldn't undo the follow-up reason for ${name}.`,
+            run: () => stillSo(d.id, (now) => (now.followUpReason ?? '') === text).then(() => write(before)),
+          } }));
+        },
       }) : undefined;
       const said = !followUpOn ? `No follow-up for ${jobAndTitle(d)}.`
         : typed !== undefined && followUpOn === d.followUpOn ? (typed ? 'Follow-up reason saved.' : 'The follow-up reason is removed.')
@@ -80,6 +83,8 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
   const form = useSave(key, onClose);
   const [missing, setMissing] = useState(false);
   const errId = useId();
+  const dateId = useId();
+  const textId = useId();
   const drop = () => { form.drop(); onClose(); };
   // Words still in a message go first: what is saved here is the later word.
   useEffect(() => sendBox(), []);
@@ -88,21 +93,28 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
     // An empty or half-typed date reads ''. ISO days sort as text.
     if (!on || on < MIN_DAY || on > MAX_DAY) return setMissing(true);
     if (on === (d.followUpOn ?? '') && reason.trim() === (d.followUpReason ?? '')) return drop();
+    saveTaken();
     // Closed by the answer itself: `useSave` alone misses one that lands before it has seen the save go out.
     form.save(() => onSave(on, reason.trim()), () => { saved.current = true; form.drop(); onClose(); });
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       {/* Saved by Enter: to the heading, so words typed on press no button. Left without saving: back where the person was. */}
-      <DialogContent aria-describedby={undefined} onCloseAutoFocus={(e) => { if (!saved.current) return onCloseAutoFocus?.(e); e.preventDefault(); focusShown(); }} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[aria-label="Reason"]' : 'input[type="date"]')?.focus(); }}>
+      <DialogContent aria-describedby={undefined} onCloseAutoFocus={(e) => { if (!saved.current) return onCloseAutoFocus?.(e); e.preventDefault(); focusShown(); }} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[data-follow-text]' : 'input[type="date"]')?.focus(); }}>
         <DialogHeader><DialogTitle>Follow up with {jobInSentence(d)}</DialogTitle></DialogHeader>
         <form noValidate className="grid gap-4" onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <Input type="date" aria-label="Follow-up date" aria-invalid={missing || undefined} aria-describedby={missing ? errId : undefined} className="h-9 w-auto max-sm:h-11" min={MIN_DAY} max={MAX_DAY} value={on} onChange={(e) => { setMissing(false); set('on', e.target.value); }} />
-          <Input aria-label="Reason" maxLength={120} value={reason} placeholder="What to follow up on? (optional)" className="h-9 max-sm:h-11 max-sm:text-base" onChange={(e) => set('reason', e.target.value)} />
+          <div className="grid justify-items-start gap-1.5">
+            <Label htmlFor={dateId}>Date</Label>
+            <Input id={dateId} type="date" aria-invalid={missing || undefined} aria-describedby={missing ? errId : undefined} className="h-9 w-auto max-sm:h-11 pointer-coarse:h-11 pointer-coarse:text-base" min={MIN_DAY} max={MAX_DAY} value={on} onChange={(e) => { setMissing(false); set('on', e.target.value); }} />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={textId}>What to follow up on (optional)</Label>
+            <Input id={textId} data-follow-text maxLength={120} value={reason} className="h-9 max-sm:h-11 max-sm:text-base pointer-coarse:h-11 pointer-coarse:text-base" onChange={(e) => set('reason', e.target.value)} />
+          </div>
           {missing && <p id={errId} role="alert" className="text-xs text-lo">Pick a date.</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={drop}>Cancel</Button>
-            <Button type="submit" disabled={form.busy}>Save</Button>
+            <Button type="submit" data-saves disabled={form.busy}>Save</Button>
           </DialogFooter>
         </form>
       </DialogContent>

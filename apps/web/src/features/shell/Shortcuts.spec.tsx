@@ -241,3 +241,26 @@ it('R puts the cursor in the message\'s box, and is nothing without one', () => 
   act(() => { document.body.dispatchEvent(press); });
   expect([document.activeElement?.getAttribute('aria-label'), press.defaultPrevented]).toEqual(['Reason', true]);
 });
+
+it('a click that saves counts as typing: what is typed next is no shortcut, until a pause or a click elsewhere', async () => {
+  vi.useFakeTimers();
+  mount();
+  decision();
+  add('<button data-saves>Save</button><div data-message-bar data-refusing><button id="x">x</button></div><p>page</p>');
+  const up = (sel: string) => act(() => { document.querySelector(sel)!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true })); });
+  up('[data-saves]');
+  key('z');
+  up('#x'); // a press the bar refuses is nothing at all
+  key('z');
+  expect(undone).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  key('z');
+  expect(undone).toHaveBeenCalledTimes(1);
+  await act(async () => {});
+  decision();
+  up('[data-saves]');
+  up('p');
+  key('z');
+  expect(undone).toHaveBeenCalledTimes(2);
+  vi.useRealTimers();
+});

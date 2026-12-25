@@ -1,7 +1,7 @@
-import { createContext, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { XIcon } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { dismissMessage, holdMessage, runUndo, sendBox, typeBox, unsent, useCanUndo, useMessage } from '@/lib/messages';
+import { dismissMessage, holdMessage, justSaved, runUndo, SAVE_HOLDS, saveTaken, sendBox, typeBox, unsent, useCanUndo, useMessage } from '@/lib/messages';
 import { focusLost, focusShown, undoOwnsFocus } from '@/lib/return-focus';
 import { Kbd } from './Shortcuts';
 
@@ -73,6 +73,14 @@ export function MessageBar() {
     };
   }, [up]);
   const early = () => performance.now() - since.current < APPEARS;
+  // After a Save the bar keeps its height while it takes no press: a second tap at Save lands in it, and not on what lay under.
+  const [tall, setTall] = useState(0);
+  useEffect(() => {
+    if (!tall) return;
+    const t = setTimeout(() => setTall(0), SAVE_HOLDS);
+    return () => clearTimeout(t);
+  }, [tall]);
+  const refuses = () => early() || justSaved();
   // Gone from the screen under the pointer, no leave is heard.
   useLayoutEffect(() => () => holdMessage(false), []);
   if (!m) return null;
@@ -81,8 +89,9 @@ export function MessageBar() {
     <div
       ref={box} data-message-bar={m.error ? 'error' : ''}
       className="@container flex max-h-[40dvh] shrink-0 flex-wrap items-center justify-end gap-x-[4px] overflow-y-auto bg-foreground py-1 pr-[4px] pl-[12px] text-sm text-background"
-      onMouseDownCapture={(e) => { if (early()) e.preventDefault(); }}
-      onClickCapture={(e) => { if (e.detail > 0 && early()) { e.preventDefault(); e.stopPropagation(); } }}
+      data-refusing={tall ? '' : undefined} style={tall ? { minHeight: tall } : undefined}
+      onMouseDownCapture={(e) => { if (refuses()) e.preventDefault(); }}
+      onClickCapture={(e) => { if (e.detail > 0 && refuses()) { e.preventDefault(); e.stopPropagation(); } }}
       onPointerEnter={(e) => { if (e.pointerType === 'mouse') holdMessage(true); }} onPointerLeave={() => holdMessage(false)}
       onFocus={(e) => { had.current = e.target.hasAttribute('data-undo') ? 'undo' : 'other'; if (!e.currentTarget.contains(e.relatedTarget)) from.current = e.relatedTarget as HTMLElement | null; }}
       onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) had.current = false; }}
@@ -94,24 +103,27 @@ export function MessageBar() {
         <form className="flex min-w-0 flex-[1_1_200px] items-center gap-x-[4px] py-[4px] @max-[576px]:order-last @max-[576px]:basis-full" onSubmit={(e) => {
           e.preventDefault();
           // Saved by key: to the heading, so a second Enter opens or presses nothing.
-          if (unsent(m.box)) focusShown();
+          if (!unsent(m.box)) return;
+          saveTaken();
+          setTall(box.current!.offsetHeight);
+          focusShown();
           sendBox(true);
         }}>
           <span className="relative min-w-0 flex-1">
             <Input
               data-message-box data-own-escape aria-label={m.box.label} placeholder={m.box.placeholder} maxLength={m.box.maxLength} value={m.box.text} autoComplete="off" enterKeyHint="done"
-              className="h-auto min-h-[36px] bg-card pr-6 text-foreground outline-offset-2 outline-background focus-visible:ring-0 focus-visible:outline-2 md:text-base dark:bg-card max-[839px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]"
+              className="h-auto min-h-[36px] bg-card pr-6 text-foreground outline-offset-2 outline-background focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid md:text-base dark:bg-card max-[839px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]"
               onChange={(e) => typeBox(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leave(); } }}
             />
             {!m.box.text && <Kbd k="R" className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground" />}
           </span>
-          {unsent(m.box) && <button type="submit" className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
+          {unsent(m.box) && <button type="submit" data-saves className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
         </form>
       )}
-      {m.action && <span key={m.action.label}>{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}
-      {canUndo && <span key="undo">{button(<><span className="underline underline-offset-4">Undo</span><Kbd k="Z" /></>, () => runUndo(m.undo), undefined, true)}</span>}
-      <span key="x" className="@max-[12rem]:-order-1">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message')}</span>
+      {m.action && <span key={m.action.label} className="flex">{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}
+      {canUndo && <span key="undo" className="flex">{button(<><span className="underline underline-offset-4">Undo</span><Kbd k="Z" /></>, () => runUndo(m.undo), undefined, true)}</span>}
+      <span key="x" className="flex @max-[12rem]:-order-1">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message')}</span>
     </div>
   );
 }
