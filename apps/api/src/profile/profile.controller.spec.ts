@@ -245,6 +245,8 @@ describe('routes', () => {
 
   it('POST /jobs/rescore-stale -> {queued}; POST /ai/resume -> resumeAi', async () => {
     expect((await json('POST', '/jobs/rescore-stale')).body).toEqual({ queued: 0 });
+    expect((await json('POST', '/jobs/rescore-stale', { seen: 0 })).body).toEqual({ queued: 0 });
+    expect((await json('POST', '/jobs/rescore-stale', { seen: 'all' })).status).toBe(400);
     expect((await json('POST', '/ai/resume')).status).toBe(201);
     expect(pipe.resumeAi).toHaveBeenCalledTimes(1);
   });

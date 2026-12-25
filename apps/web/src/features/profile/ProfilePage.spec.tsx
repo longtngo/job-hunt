@@ -8,6 +8,7 @@ import { job, noLearning, renderWithClient } from '../../test/fixtures';
 import { ProfilePage, ScoringPage } from './ProfilePage';
 import { ApplySettings } from './ApplySettings';
 import { useProfile } from '@/api/hooks';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 
 /** Stands in for `!`: a lookup that found nothing fails the test naming what was missing, rather than dereferencing null. */
 const need = <T,>(v: T | null | undefined, what: string): NonNullable<T> => {
@@ -1435,5 +1436,75 @@ describe('a page whose values are old', () => {
     save();
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]).toEqual({ preferences: { locations: ['Oslo'] } });
+  });
+});
+
+describe('the re-score question and a second press', () => {
+  const stale = (n: number, post?: (seen: number) => Response | undefined) => {
+    const st = { n, sent: [] as number[] };
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, staleCount: st.n })),
+      http.post('*/api/jobs/rescore-stale', async ({ request }) => { const { seen } = (await request.json()) as { seen: number }; st.sent.push(seen); return post?.(seen) ?? HttpResponse.json({ queued: st.n }); }),
+    );
+    return st;
+  };
+  const page = () => renderWithClient(<><h2 tabIndex={-1} data-focus-home>Resume and preferences</h2><ProfilePage /></>);
+  const press = async (name: string | RegExp) => fireEvent.click(await screen.findByRole('button', { name }), { detail: 1 });
+  const heading = () => screen.getByRole('heading', { name: 'Resume and preferences' });
+
+  it('No stands first, before Yes; Yes and Dismiss all take a finger only once the buttons have stood 800 ms', async () => {
+    const st = stale(42);
+    let dismissed = 0;
+    server.use(http.post('*/api/jobs/stale-ok/all', () => { dismissed++; return HttpResponse.json({ ids: [] }); }));
+    page();
+    await press('Re-score 42 jobs');
+    const buttons = screen.getAllByRole('button').map((b) => b.textContent);
+    expect(buttons.indexOf('No')).toBeLessThan(buttons.indexOf('Yes'));
+    await press('Yes');
+    await settle(20);
+    expect(st.sent).toEqual([]);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 801);
+    await press('Yes');
+    now.mockRestore();
+    await press('Dismiss all'); // where Yes just was
+    await waitFor(() => expect(st.sent).toEqual([42]));
+    await settle(20);
+    expect(dismissed).toBe(0);
+  });
+
+  it('a re-score of 20 or fewer sends the count seen and leaves focus on the page heading', async () => {
+    const st = stale(5);
+    page();
+    await press('Re-score 5 jobs');
+    await waitFor(() => expect(st.sent).toEqual([5]));
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it('a count that grew elsewhere is refused: the page reads again and asks with the new number', async () => {
+    const st = stale(5, (seen) => { if (seen < 42) { st.n = 42; return HttpResponse.json({ message: '42 jobs need a new score now.' }, { status: 409 }); } return undefined; });
+    page();
+    await press('Re-score 5 jobs');
+    expect(await screen.findByText('Score 42 jobs again? This uses your AI plan.')).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledWith('42 jobs need a new score now.');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'No' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    await waitFor(() => expect(st.sent).toEqual([5, 42]));
+  });
+
+  it('one job is "1 job"; at none the question closes for good and focus is not lost', async () => {
+    const st = stale(42);
+    let qc!: QueryClient;
+    const Grab = () => { qc = useQueryClient(); return null; };
+    renderWithClient(<><h2 tabIndex={-1} data-focus-home>Resume and preferences</h2><ProfilePage /><Grab /></>);
+    const count = async (n: number) => { st.n = n; await act(() => qc.invalidateQueries({ queryKey: ['profile'] })); };
+    await press('Re-score 42 jobs');
+    await count(1);
+    expect(await screen.findByText('Score 1 job again? This uses your AI plan.')).toBeTruthy();
+    await count(0);
+    await waitFor(() => expect(screen.queryByText(/uses your AI plan/)).toBeNull());
+    expect(document.activeElement).toBe(heading());
+    await count(42);
+    expect(await screen.findByRole('button', { name: 'Re-score 42 jobs' })).toBeTruthy();
+    expect(screen.queryByText(/uses your AI plan/)).toBeNull();
   });
 });

@@ -9,6 +9,8 @@ import { type ProfileChange, ProfileService } from './profile.service';
 // Settings shows it under the minutes field.
 const CALLS = `Enter a whole number of calls from ${TOOL_CALLS_MIN} to ${TOOL_CALLS_MAX}.`;
 const MINUTES = 'Enter a whole number of minutes from 1 to 120.';
+/** `seen`: the count the person pressed on. A page from before it sends none. */
+const RescoreBody = z.strictObject({ seen: z.int().nonnegative().optional() });
 const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), dupAuto: DupAuto.optional(), scoreWeights: scoreWeights.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional(), useLearned: z.boolean().optional(), learnRuleMin: z.int().min(1).max(10).optional(), apply: ApplyDetails.optional(), applyStop: ApplyStop.optional(), applyReviewAt: ApplyReviewAt.optional(), applyKeepOpenMin: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(120, MINUTES).optional(), toolCalls: z.number(CALLS).int(CALLS).min(TOOL_CALLS_MIN, CALLS).max(TOOL_CALLS_MAX, CALLS).optional() });
 /** PATCH: only what changed, inside the objects too; the merged result is checked again by the whole schemas (ProfileService.patch). */
 const chips = z.strictObject({ add: z.array(z.string()), remove: z.array(z.string()) });
@@ -55,8 +57,8 @@ export class ProfileController {
     return this.profile.uploadLinkedin(file.originalname, file.buffer);
   }
 
-  @Post('jobs/rescore-stale') rescoreStale() {
-    return this.profile.rescoreStale();
+  @Post('jobs/rescore-stale') rescoreStale(@Body() body: unknown) {
+    return this.profile.rescoreStale(parse(RescoreBody, body ?? {}).seen);
   }
 
   @Post('jobs/stale-ok/all') dismissAllStale() {
