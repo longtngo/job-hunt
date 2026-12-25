@@ -44,6 +44,8 @@ export interface BarProps {
   d: JobDetail; place: BarPlace; compact: boolean; act: Acts; followUp: ReturnType<typeof useFollowUp>; last: TimedKey;
   /** Apply for me may start this job. */
   canApply: boolean;
+  /** Apply for me is on, whatever this job is. */
+  applyOn?: boolean;
   /** The job's open apply run can be shown. */
   runOpen: boolean;
   /** A moved copy still listed as waiting for your OK: it takes Same job too. */
@@ -266,14 +268,15 @@ export function moreItems(p: BarProps): Item[] {
 
 /** The chat button and the "..." menu, after the place's buttons (in the job's own top line in the phone layout). */
 export function JobTools(p: BarProps) {
-  const { d, compact, act, canApply } = p;
+  const { d, compact, act, applyOn } = p;
   const chatOn = useContext(ChatOn).on === d.id;
   const name = jobInSentence(d);
   const size = compact ? 'size-11' : 'size-9';
   return (
     <>
-      {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line. */}
-      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && canApply && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
+      {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line: by the setting, not by the job,
+          or Next would move from one job to the next. */}
+      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && applyOn && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
       <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );
