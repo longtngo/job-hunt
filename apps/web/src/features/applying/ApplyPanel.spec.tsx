@@ -76,6 +76,7 @@ describe('ApplyPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/jobs/9/apply-again', '/api/apply/runs/1/start-over']));
       expect(JSON.parse(hits[0].body)).toEqual({ on: true });
+      await armed('Remove');
       fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
       await waitFor(() => expect(hits.at(-1)?.path).toBe('/api/apply/runs/1?action=close'));
     });
@@ -235,6 +236,25 @@ describe('ApplyPanel', () => {
     await waitFor(() => expect(hits).toHaveLength(1));
   });
 
+  // Stop is in the bar: once it has stopped the run, what closes the form or starts again must not take the second press.
+  const soon = () => new Date(Date.now() + 50_000).toISOString();
+  it.each([
+    ['Close the form', { state: 'stopped', reason: 'by-you', closeAt: null }],
+    ['Start over', { state: 'stopped', reason: 'by-you', closeAt: null }],
+    ['Close now', { state: 'stopped', reason: 'by-you', closeAt: soon() }],
+    ['Start over', { state: 'closed', reason: 'crash' }],
+  ] as const)('%s takes no press as it appears (%o)', async (name, o) => {
+    const hits = serve(() => detail({ ...o, jobBack: true } as Partial<ApplyRunDetail>));
+    renderWithClient(<ApplyPanel {...props()} />);
+    const b = await screen.findByRole('button', { name });
+    fireEvent.click(b);
+    await wait(100);
+    expect(hits).toEqual([]);
+    await waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
+    fireEvent.click(b);
+    await waitFor(() => expect(hits).toHaveLength(1));
+  });
+
   it('input reaches the run only while you have control', async () => {
     let d = detail();
     const hits = serve(() => d, { frames: [{ seq: 1, runId: 1, jpeg: 'MINE', path: '/apply', host: 'job-boards.greenhouse.io' }] });
@@ -295,7 +315,7 @@ describe('ApplyPanel', () => {
     fireEvent.click(await armed(held));
     await waitFor(() => expect(hits).toHaveLength(1));
     // The way out is never blocked by another button's pending write: enabled, and it sends; a second click of it does not.
-    const exit = screen.getAllByRole('button', { name: out }).at(-1) as HTMLButtonElement;
+    const exit = (await armed(out)) as HTMLButtonElement;
     expect(exit.getAttribute('aria-disabled')).toBeNull();
     fireEvent.click(exit);
     fireEvent.click(exit);
@@ -340,9 +360,11 @@ describe('ApplyPanel', () => {
     expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
     fireEvent.click(btn('Open it and finish myself'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":true}' }]));
+    await armed('Close the form');
     fireEvent.click(btn('Close the form'));
     await waitFor(() => expect(hits.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/apply/runs/1?action=close' }));
     await waitFor(() => expect(btn('Start over').getAttribute('aria-disabled')).toBeNull());
+    await armed('Start over');
     fireEvent.click(btn('Start over'));
     await waitFor(() => expect(hits.at(-1)).toMatchObject({ method: 'POST', path: '/api/apply/runs/1/start-over' }));
   });
@@ -373,7 +395,8 @@ describe('ApplyPanel', () => {
   it('closing: Close now closes the page', async () => {
     const hits = serve(() => detail({ state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 30_000).toISOString() }));
     renderWithClient(<ApplyPanel {...props()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Close now' }));
+    await screen.findByRole('button', { name: 'Close now' });
+    fireEvent.click(await armed('Close now'));
     await waitFor(() => expect(hits).toMatchObject([{ method: 'DELETE', path: '/api/apply/runs/1?action=close' }]));
   });
 
@@ -405,6 +428,7 @@ describe('ApplyPanel', () => {
     expect(p.onSettings).toHaveBeenCalledOnce();
     expect(screen.getByText('Stopped', { selector: '[data-pill]' })).toBeTruthy();
     expect(screen.getByText('The page is closed.')).toBeTruthy();
+    await armed('Start over');
     fireEvent.click(btn('Start over'));
     await waitFor(() => expect(hits).toMatchObject([{ method: 'POST', path: '/api/apply/runs/1/start-over' }]));
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);

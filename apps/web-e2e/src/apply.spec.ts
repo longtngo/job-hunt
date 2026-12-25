@@ -252,7 +252,7 @@ test('review each page under Always stop: the remembered answer fills page 1, bo
   await expect(saved).toContainText('Used 1 time · last Acme', WAIT);
 });
 
-test('the run view and its agent column scroll on their own, the live view stays in sight', async ({ page, request }) => {
+test('the run view and its agent column scroll on their own, the action bar stays in sight', async ({ page, request }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 600 });
   const id = await addJob(request, '/d/post');

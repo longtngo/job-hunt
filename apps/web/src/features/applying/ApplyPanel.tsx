@@ -108,18 +108,18 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   const enqueue = useEnqueue();
   const { once, pending } = useOnce();
   const attaching = useAttaching(r.id);
-  // Hand back and Try again let the agent go on, and each takes the place of the button that was just pressed: not for a moment.
-  const armed = useArmed(youHave(r) ? `hand:${r.id}` : couldnt(r) ? `try:${r.id}` : null);
+  // What lets the agent go on, starts again or closes the form can take the place of the button just pressed (Stop above all): not for a moment.
+  const armed = useArmed(youHave(r) ? `hand:${r.id}` : r.state === 'stopped' || r.state === 'closed' ? `${r.state}:${r.id}:${closingIn != null}` : null);
   const busy = ctl.isPending || act.isPending || keep.isPending || over.isPending || attaching;
   const take = () => once('take', () => ctl.mutateAsync(true));
-  const startOver = (variant: 'default' | 'outline' = 'default') => r.jobBack && <Button key="start-over" variant={variant} disabled={busy} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
+  const startOver = (variant: 'default' | 'outline' = 'default') => r.jobBack && <Button key="start-over" variant={variant} data-typed-past="" disabled={busy || !armed} onClick={() => once('start-over', () => over.mutateAsync(r.id))}>Start over</Button>;
   // A page you stopped gets v3's closing card in its last minute; any other card stays, with the countdown as a line under it.
   const line = closingIn != null && <div className="text-sm text-mid"><b>Closes in {closingIn}.</b></div>;
   if (closingIn != null && r.reason === 'by-you' && !youHave(r)) return (
     <>
       <Callout tone="mid"><b>Closes in {closingIn}.</b>{applyCopy.closing(closingIn, r.filled, r.keepOpenMin).slice(`Closes in ${closingIn}.`.length)}</Callout>
       <Actions>
-        <Button variant="outline" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close now</Button>
+        <Button variant="outline" data-typed-past="" disabled={!armed || pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close now</Button>
         <Button key="keep" disabled={busy} onClick={() => once('keep', async () => { await keep.mutateAsync(); await ctl.mutateAsync(true); })}>Keep it open and finish myself</Button>
       </Actions>
     </>
@@ -182,7 +182,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
         </Callout>
         <Row>
           {r.jobBack && <ConfirmButton label={copy.copies.applyAnyway} onConfirm={() => once('again', go)} />}
-          {r.state === 'stopped' && <Button variant="ghost" disabled={pending('close') || pending('again')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Remove</Button>}
+          {r.state === 'stopped' && <Button variant="ghost" data-typed-past="" disabled={!armed || pending('close') || pending('again')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Remove</Button>}
         </Row>
         {skipped && <p role="alert" className="text-xs text-lo">Couldn&apos;t start: {skipped}.</p>}
         {before && <Note>{copy.copies.runFootnote}</Note>}
@@ -195,7 +195,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
         <Actions>
-          <Button variant="ghost" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close the form</Button>
+          <Button variant="ghost" data-typed-past="" disabled={!armed || pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close the form</Button>
           {startOver(r.filled ? 'outline' : 'default')}
           {r.filled && <Button key="finish" disabled={busy} onClick={take}>Open it and finish myself</Button>}
         </Actions>
