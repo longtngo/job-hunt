@@ -32,6 +32,14 @@ const ROUTES: Record<string, string> = {
   ])),
 };
 
+// A question of its own, so the run of the presses stops on page 1 for an answer.
+Object.assign(ROUTES, {
+  '/f/post': '<h1>Engineer</h1><a href=/f/form>Apply for this job</a>',
+  '/f/form': page1('f').replace('Years of TypeScript experience', 'Years of Rust experience'),
+  '/f/step2': page2('f'),
+  '/f/done': OK_PAGE,
+});
+
 // Page 2's essay box takes 5 characters, so the agent's draft does not fit and the run asks for a "Draft answer".
 Object.assign(ROUTES, {
   '/e/post': '<h1>Engineer</h1><a href=/e/form>Apply for this job</a>',
@@ -73,6 +81,11 @@ test.afterAll(async ({ request }) => {
 });
 
 const sent = (path: string) => posts.filter((p) => p.path === path);
+/** Sending asks first: the card's button, then the dialog's. Each is off for a moment after it appears. */
+async function send(panel: Locator, name: 'Submit application' | 'Send this page') {
+  await panel.getByRole('button', { name: `${name}…` }).click(WAIT);
+  await panel.page().getByRole('dialog').getByRole('button', { name, exact: true }).click();
+}
 
 /** Adds the job at `path` by the real API and waits until it is in To decide; its id. */
 async function addJob(request: APIRequestContext, path: string): Promise<number> {
@@ -130,7 +143,7 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   for (const [name, v] of [['Full name', 'Ada Lovelace'], ['Email', 'ada@example.com'], ['Phone', '+1 555 0100 200'], ['City', 'London']]) await basics.getByLabel(name).fill(v);
   await basics.getByRole('button', { name: 'Save and start' }).click();
   const panel = panelOf(page);
-  await expect(panel.getByText('Applying: Acme')).toBeVisible(WAIT);
+  await expect(panel.locator('[data-run-company]')).toHaveText('Acme', WAIT);
 
   // The Applying tab has it as Now.
   await page.getByRole('tab', { name: /^Applying/ }).click();
@@ -142,7 +155,7 @@ test('Apply for me fills, reviews and submits a local form', async ({ page, requ
   await expect(panel.getByRole('textbox', { name: 'Draft answer' })).toHaveCount(0);
   await expectDrafted(panel);
   expect(sent('/done')).toEqual([]);
-  await panel.getByRole('button', { name: 'Submit application' }).click();
+  await send(panel, 'Submit application');
   await expect(panel.getByText(/^Submitted at /)).toBeVisible(WAIT);
   expect(sent('/done')).toHaveLength(1);
   expect(sent('/done')[0].body).toContain(`why=${ESSAY}`);
@@ -192,7 +205,7 @@ test('review once before Submit: a question remembered, take control and hand ba
   expect(sent('/b/done')).toEqual([]);
 
   // The site answers with no confirmation: the run asks, and Yes moves the job to Applied.
-  await panel.getByRole('button', { name: 'Submit application' }).click();
+  await send(panel, 'Submit application');
   await expect(panel.getByText('Did it go through?')).toBeVisible(WAIT);
   expect(sent('/b/done')).toHaveLength(1);
   expect(sent('/b/done')[0].body).toContain(`why=${ESSAY}`);
@@ -216,15 +229,15 @@ test('review each page under Always stop: the remembered answer fills page 1, bo
   await expect(row).toContainText('6');
   await expect(row).toContainText('saved answer');
   expect(sent('/c/step2')).toEqual([]);
-  await panel.getByRole('button', { name: 'Send this page' }).click();
+  await send(panel, 'Send this page');
 
   // Page 2: the essay is drafted, then its own review (nothing already sent under per-page review), then Submit.
-  await expect(panel.getByRole('button', { name: 'Submit application' })).toBeVisible(WAIT);
+  await expect(panel.getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
   await expectDrafted(panel);
   expect(sent('/c/step2')[0].body).toContain('yrs=6');
   await expect(panel.getByText(/^Already sent/)).toHaveCount(0);
   expect(sent('/c/done')).toEqual([]);
-  await panel.getByRole('button', { name: 'Submit application' }).click();
+  await send(panel, 'Submit application');
   await expect(panel.getByText(/^Submitted at /)).toBeVisible(WAIT);
   expect(sent('/c/done')).toHaveLength(1);
   expect(sent('/c/done')[0].body).toContain(`why=${ESSAY}`);
@@ -252,53 +265,43 @@ test('the run view and its agent column scroll on their own, the live view stays
   const box = async (l: Locator) => (await l.boundingBox())!;
   const m: Record<string, unknown> = {};
 
-  // a) beside the list at 1280x600: the run overflows; at its bottom the live view still sits at its top, fully visible.
+  // a) beside the list at 1280x600: the run overflows; its action bar stays at the top, and the card is above the live form.
+  const bar = panel.locator('[data-actions]');
   const dims = () => panel.evaluate((e) => ({ sh: e.scrollHeight, ch: e.clientHeight }));
   const pd = await dims();
   m.panel = pd;
   expect(pd.sh).toBeGreaterThan(pd.ch);
+  expect((await box(panel.getByText('Check this page before it goes to Acme'))).y).toBeLessThan((await box(frame)).y);
   await panel.evaluate((e) => { e.scrollTop = e.scrollHeight; });
   await expect.poll(async () => (await scrollTop(panel)) > 0).toBe(true);
   const pb = await box(panel);
-  const fb = await box(frame);
-  m.a = { panelTop: pb.y, frameTop: fb.y, frameBottom: fb.y + fb.height, panelBottom: pb.y + pb.height, scrollTop: await scrollTop(panel) };
-  expect(Math.abs(fb.y - pb.y)).toBeLessThanOrEqual(1);
-  expect(fb.y + fb.height).toBeLessThanOrEqual(pb.y + pb.height);
+  expect(Math.abs((await box(bar)).y - pb.y)).toBeLessThanOrEqual(1);
 
-  // a2) Shift+Tab from the last button: no control the browser scrolls to lands under the pinned live view (the cards' scroll-margin).
-  const send = panel.getByRole('button', { name: 'Send this page' });
-  await send.focus();
+  // a2) Shift+Tab back up the run: no control the browser scrolls to lands under the bar.
+  const last = panel.getByRole('button', { name: 'Draft again' }).or(panel.getByRole('button', { name: 'Take control to change something' }));
+  await last.first().focus();
   const clear: string[] = [];
   for (let i = 0; i < 8; i++) {
     await page.keyboard.press('Shift+Tab');
     const hit = await page.evaluate(() => {
       const a = document.activeElement as HTMLElement;
-      const f = document.querySelector('textarea[aria-label="Application page: click and type here"]')!.closest('.overflow-hidden')!.getBoundingClientRect();
-      const r = a.getBoundingClientRect();
-      return { tag: a.tagName, name: a.getAttribute('aria-label') ?? a.textContent?.slice(0, 30) ?? '', top: r.top, bottom: r.bottom, frameTop: f.top, frameBottom: f.bottom };
+      const b = document.querySelector('[data-actions]')!.getBoundingClientRect();
+      return { in: !!a.closest('[data-actions]') || !a.closest('[aria-label="Apply for me"]'), tag: a.tagName, name: a.getAttribute('aria-label') ?? a.textContent?.slice(0, 30) ?? '', top: a.getBoundingClientRect().top, barBottom: b.bottom };
     });
-    if (hit.tag === 'TEXTAREA') continue;
-    clear.push(`${hit.name}:${Math.round(hit.top)}/${Math.round(hit.frameBottom)}`);
-    expect(hit.bottom <= hit.frameTop + 1 || hit.top >= hit.frameBottom - 1, `${hit.name} is under the pinned live view`).toBe(true);
+    if (hit.tag === 'TEXTAREA' || hit.in) continue;
+    clear.push(`${hit.name}:${Math.round(hit.top)}/${Math.round(hit.barBottom)}`);
+    expect(hit.top, `${hit.name} is under the action bar`).toBeGreaterThanOrEqual(hit.barBottom - 1);
   }
   m.focus = clear;
-
-  // a3) short windows: the pinned view leaves the last button room below it (the pin is capped to ~40% of the window).
-  m.pin = {};
-  for (const h of [800, 450]) {
-    await page.setViewportSize({ width: 1280, height: h });
-    await panel.evaluate((e) => { e.scrollTop = e.scrollHeight; }); // down, so the button has to come up from below
-    await send.evaluate((e) => e.scrollIntoView({ block: 'start' })); // honours the cards' scroll-margin
-    const [p3, f3, b3] = [await box(panel), await box(frame), await box(send)];
-    (m.pin as Record<number, unknown>)[h] = { pin: f3.height, left: p3.y + p3.height - (f3.y + f3.height), buttonTop: b3.y, frameBottom: f3.y + f3.height };
-    expect(b3.y).toBeGreaterThanOrEqual(f3.y + f3.height - 1);
-    expect(b3.y + b3.height).toBeLessThanOrEqual(p3.y + p3.height + 1);
-  }
-  await page.setViewportSize({ width: 1280, height: 600 });
 
   // b) with control, a wheel over the live view goes to the page only; a wheel over the cards scrolls the panel.
   await panel.evaluate((e) => { e.scrollTop = 0; });
   await panel.getByRole('button', { name: 'Take control to change something' }).click();
+  await expect(panel.getByRole('button', { name: 'Hand back to the agent' })).toBeVisible(WAIT);
+  await frame.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  const start = await scrollTop(panel);
+  // A scroll event is sent on the frame after its scroll: the one above is let go before the listener below is put on.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   await expect(panel.locator('[data-pill="you"]')).toHaveText('You have control', WAIT);
   await panel.evaluate((e) => {
     const w = window as unknown as { __ev: string[] };
@@ -311,16 +314,17 @@ test('the run view and its agent column scroll on their own, the live view stays
   await page.mouse.move(live.x + live.width / 2, live.y + live.height / 2);
   await page.mouse.wheel(0, 300);
   await expect.poll(log).toEqual(['wheel:true']);
-  const below = { x: live.x + live.width / 2, y: Math.min(live.y + live.height + 20, pb.y + pb.height - 5) }; // the cards under the live view
+  const below = { x: pb.x + 20, y: live.y + live.height / 2 }; // the panel beside the live view
   await page.mouse.move(below.x, below.y);
   await page.mouse.wheel(0, 300);
   await expect.poll(async () => (await log()).filter((x) => x === 'wheel:false').length).toBe(1);
-  await expect.poll(() => scrollTop(panel)).toBeGreaterThan(0);
+  await expect.poll(() => scrollTop(panel)).toBeGreaterThan(start);
   const events = await log();
-  m.b = { events, liveCentre: live.y + live.height / 2, belowY: below.y, scrollTop: await scrollTop(panel) };
+  m.b = { events, beside: below.x, scrollTop: await scrollTop(panel) };
   expect(events[0]).toBe('wheel:true');
   expect(events.indexOf('scroll')).toBeGreaterThan(events.indexOf('wheel:false')); // nothing scrolled before the cards wheel
-  // Typing into the pinned live view must not move the panel (the keystroke reaches the page; gate on that request).
+  await frame.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  // Typing into the live view must not move the panel (the keystroke reaches the page; gate on that request).
   const before = await scrollTop(panel);
   await page.mouse.click(live.x + live.width / 2, live.y + live.height / 2);
   const typed = page.waitForRequest((q) => q.url().includes('/input') && (q.postData() ?? '').includes('"text":"q"'));
@@ -369,7 +373,7 @@ test('the run view and its agent column scroll on their own, the live view stays
   await page.setViewportSize({ width: 1280, height: 600 });
   await section.getByRole('button', { name: '⤡ Show the list' }).click();
 
-  // d) phone widths: no sideways overflow, and the live view scrolls away with the panel (no sticky).
+  // d) phone widths: no sideways overflow, and the live view scrolls with the panel.
   m.d = {};
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 800 });
@@ -381,7 +385,9 @@ test('the run view and its agent column scroll on their own, the live view stays
     expect(d.sh).toBeGreaterThan(d.ch);
     expect(await frame.evaluate((e) => getComputedStyle(e.parentElement!).position)).toBe('static');
     await panel.evaluate((e) => { e.scrollTop = e.scrollHeight; });
-    await expect.poll(async () => (await box(frame)).y).toBeLessThan((await box(panel)).y); // scrolled out of view, not pinned
+    const moved = await scrollTop(panel);
+    expect(moved).toBeGreaterThan(0);
+    await expect.poll(async () => y0 - (await box(frame)).y).toBeCloseTo(moved, 0); // it goes with the rest, not pinned
     (m.d as Record<number, unknown>)[width] = { ...d, frameTop0: y0, frameTop1: (await box(frame)).y };
   }
   console.log(`B29 ${JSON.stringify(m)}`);
@@ -393,7 +399,7 @@ test('the run view and its agent column scroll on their own, the live view stays
   await expect.poll(async () => ((await (await request.get('/api/apply')).json()) as { now: unknown }).now, WAIT).toBeNull();
 });
 
-test('keyboard focus on the Draft answer box lands below the pinned live view', async ({ page, request }) => {
+test('keyboard focus on the Draft answer box lands below the action bar, and a swapped card keeps the place', async ({ page, request }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 600 });
   const id = await addJob(request, '/e/post');
@@ -402,24 +408,22 @@ test('keyboard focus on the Draft answer box lands below the pinned live view', 
   const panel = panelOf(page);
   await panel.getByRole('textbox', { name: 'Your answer' }).fill('3', WAIT);
   await panel.getByRole('button', { name: 'Use this answer' }).click();
-  await panel.getByRole('button', { name: 'Send this page' }).click(WAIT);
+  await send(panel, 'Send this page');
   const draft = panel.getByRole('textbox', { name: 'Draft answer' });
   await expect(draft).toBeVisible(WAIT);
-  const frame = panel.getByAltText('Live view of the application page').locator('xpath=../..');
   const use = panel.getByRole('button', { name: 'Use this answer' });
+  const again = panel.getByRole('button', { name: 'Draft again' });
   await panel.evaluate((e) => { e.scrollTop = e.scrollHeight; });
-  await use.focus(); // lands just under the pin (scroll-margin); the box above it is then behind the pin
+  await again.evaluate((e: HTMLElement) => e.focus({ preventScroll: true }));
   await page.keyboard.press('Shift+Tab');
   await expect(draft).toBeFocused();
-  const f = (await frame.boundingBox())!;
-  const d = (await draft.boundingBox())!;
-  console.log(`B29 draft ${JSON.stringify({ draftTop: d.y, pinBottom: f.y + f.height })}`);
-  expect(d.y).toBeGreaterThanOrEqual(f.y + f.height - 1); // Chrome ignores scroll-margin on a textarea; the panel's focus handler scrolls it in
-  // Phone width: nothing is pinned, no margin; focusing a textarea that is already in view must not move the panel.
+  const bar = (await panel.locator('[data-actions]').boundingBox())!;
+  expect((await draft.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
+  // Focusing a box that is already in view must not move the panel (phone width).
   await page.setViewportSize({ width: 390, height: 800 });
   await draft.scrollIntoViewIfNeeded();
   const st = await panel.evaluate((e) => e.scrollTop);
-  await use.focus();
+  await again.evaluate((e: HTMLElement) => e.focus({ preventScroll: true }));
   await page.keyboard.press('Shift+Tab');
   await expect(draft).toBeFocused();
   expect(await panel.evaluate((e) => e.scrollTop)).toBe(st);
@@ -430,8 +434,99 @@ test('keyboard focus on the Draft answer box lands below the pinned live view', 
   await panel.evaluate((e) => { e.scrollTop = 150; });
   expect(await panel.evaluate((e) => e.scrollTop)).toBe(150);
   await use.dispatchEvent('click'); // a real click would scroll the button into view first
-  await expect(panel.getByRole('button', { name: 'Submit application' })).toBeVisible(WAIT);
+  await expect(panel.getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
   const after = await panel.evaluate((e) => e.scrollTop);
   console.log(`B29 swap ${JSON.stringify({ before: 150, after })}`);
   expect(Math.abs(after - 150), 'the panel kept its place when the card was swapped').toBeLessThanOrEqual(5);
+});
+
+// What a person's finger or key can do to the send, on the real run: nothing is sent but by a press on the dialog's own button.
+test('nothing is sent by a press meant for something else: a double click where a button stood, Enter or Space again, a letter, Escape', async ({ page, request }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  // The test before leaves its run at the review, in the one slot.
+  const held = ((await (await request.get('/api/apply')).json()) as { now: { id: number } | null }).now;
+  if (held) expect((await request.delete(`/api/apply/runs/${held.id}?action=stop`, { headers: H })).ok()).toBe(true);
+  await expect.poll(async () => ((await (await request.get('/api/apply')).json()) as { now: { state: string } | null }).now?.state ?? 'none', WAIT).toMatch(/stopped|none/);
+  const left = ((await (await request.get('/api/apply')).json()) as { now: { id: number } | null }).now;
+  if (left) expect((await request.delete(`/api/apply/runs/${left.id}?action=close`, { headers: H })).ok()).toBe(true);
+  const id = await addJob(request, '/f/post');
+  await page.goto('/');
+  await startFromInbox(page, id);
+  const panel = panelOf(page);
+  await panel.getByRole('textbox', { name: 'Your answer' }).fill('3', WAIT);
+  const use = (await panel.getByRole('button', { name: 'Use this answer' }).boundingBox())!;
+  const at = { x: use.x + use.width / 2, y: use.y + use.height / 2 };
+  await page.mouse.click(at.x, at.y);
+  const trigger = panel.getByRole('button', { name: 'Send this page…' });
+  const dialog = page.getByRole('dialog');
+  await trigger.waitFor(WAIT);
+  // The next card's button stands where the last one did. Pressed there at once, and again 150, 500 and 1200 ms later.
+  for (const wait of [0, 150, 500, 1200]) {
+    await page.waitForTimeout(wait);
+    await page.mouse.click(at.x, at.y);
+    expect(sent('/f/step2')).toEqual([]);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // Enter and Space, twice or more: the first asks, the rest answer nothing.
+  for (const key of ['Enter', 'Space']) {
+    await trigger.focus();
+    await page.keyboard.press(key);
+    for (const wait of [150, 500, 1200]) { await page.waitForTimeout(wait); await page.keyboard.press(key); }
+    await expect(dialog.getByRole('heading', { name: /^Send this page to Acme\?$/ })).toBeFocused();
+    expect(sent('/f/step2')).toEqual([]);
+    // One Escape, one thing: the question goes, the run stays, focus is back on the button.
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await expect(trigger).toBeFocused();
+  }
+  // No letter sends or decides.
+  await panel.locator('[data-run-title]').evaluate((e: HTMLElement) => e.focus());
+  for (const k of 'pasoynzjk') await page.keyboard.press(k);
+  await expect(dialog).toHaveCount(0);
+  expect(sent('/f/step2')).toEqual([]);
+
+  // The dialog's button, double clicked: one page sent. It does not stand where the button that opened it does.
+  const t = (await trigger.boundingBox())!;
+  await trigger.click();
+  const yes = dialog.getByRole('button', { name: 'Send this page', exact: true });
+  await expect(yes).toBeEnabled();
+  const b = (await yes.boundingBox())!;
+  expect(b.x < t.x + t.width && t.x < b.x + b.width && b.y < t.y + t.height && t.y < b.y + b.height, 'the dialog button is not over the card button').toBe(false);
+  await yes.dblclick();
+  await expect(panel.getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
+  expect(sent('/f/step2')).toHaveLength(1);
+  expect(sent('/f/done')).toEqual([]);
+
+  // The last page, on a phone by touch.
+  const runId = new URL(page.url()).searchParams.get('run')!;
+  const phone = await page.context().browser()!.newContext({ baseURL: new URL(page.url()).origin, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const m = await phone.newPage();
+  await m.goto(`/?tab=applying&run=${runId}`);
+  const small = m.getByRole('complementary', { name: 'Apply for me', exact: true });
+  const submit = small.getByRole('button', { name: 'Submit application…' });
+  await submit.waitFor(WAIT);
+  const s = (await submit.boundingBox())!;
+  const spot = [s.x + s.width / 2, s.y + s.height / 2] as const;
+  expect(s.y + s.height).toBeGreaterThan(844 - 80); // the dock, under the thumb
+  for (const wait of [0, 150, 500, 1200]) {
+    await m.waitForTimeout(wait);
+    await m.touchscreen.tap(...spot);
+    expect(sent('/f/done')).toEqual([]);
+  }
+  const ask = m.getByRole('dialog');
+  if (await ask.count()) await ask.getByRole('button', { name: 'Keep checking' }).tap();
+  await expect(ask).toHaveCount(0);
+  await submit.tap();
+  const go = ask.getByRole('button', { name: 'Submit application', exact: true });
+  await expect(go).toBeEnabled();
+  const g = (await go.boundingBox())!;
+  await m.touchscreen.tap(g.x + g.width / 2, g.y + g.height / 2);
+  await m.touchscreen.tap(g.x + g.width / 2, g.y + g.height / 2);
+  await expect(small.getByText(/^Submitted at /)).toBeVisible(WAIT);
+  expect(sent('/f/done')).toHaveLength(1);
+  await phone.close();
 });

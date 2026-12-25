@@ -49,3 +49,5 @@ tmp/
 *.sqlite
 
 vite.config.*.timestamp*
+# written by the e2e run
+apps/web-e2e/test-results/
