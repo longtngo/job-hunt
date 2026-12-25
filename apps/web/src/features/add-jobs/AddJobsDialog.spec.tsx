@@ -7,7 +7,10 @@ import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
 import { AddJobsDialog } from './AddJobsDialog';
 import { Notes } from '@/features/detail/Sections';
+import { DetailSheet } from '@/features/detail/DetailSheet';
+import { detail } from '../../test/fixtures';
 import { useDrafts } from '@/lib/drafts';
+import { dismissMessage, runUndo } from '@/lib/messages';
 import { EMPTY_DRAFT, type HandDraft } from './HandForm';
 
 vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
@@ -512,5 +515,71 @@ describe('Undo of a job added by hand while text typed on it is not saved (M1)',
     expect(await screen.findByText(/Couldn't take it out: Zed, Engineer stays in your Inbox\. It has text you typed that is not saved\./, undefined, { timeout: 500 })).toBeTruthy();
     expect(undone).toBe(0);
     await act(() => new Promise<void>((r) => setTimeout(r, 700))); // the note's own debounce saves inside this test, not at its end
+  });
+});
+
+describe('what an Undo of a hand-added job looks at, and where it leaves the person', () => {
+  const serve = (notes: () => Response | Promise<Response> = () => HttpResponse.json({})) => {
+    const st = { undone: 0 };
+    server.use(
+      http.post('*/api/jobs/manual', () => HttpResponse.json({ created: { id: 41 } }, { status: 201 })),
+      http.post('*/api/jobs/41/manual/undo', () => { st.undone++; return HttpResponse.json({}); }),
+      http.patch('*/api/jobs/41', notes),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
+      http.get('*/api/jobs/41', () => HttpResponse.json(detail(41, { scoreDetail: { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [], breakdown: { skills: 7, level: 7, location: 7, pay: 7, culture: 7 } } }))),
+      http.get('*/api/jobs/41/runs', () => HttpResponse.json([])),
+    );
+    return st;
+  };
+  const save = async (extra?: React.ReactElement) => {
+    renderWithClient(<><AddJobsDialog onClose={() => undefined} onOpen={() => undefined} onAdded={() => undefined} draft={{ ...EMPTY_DRAFT, company: 'Zed', title: 'Engineer' }} onDraft={() => undefined} homeCity={null} />{extra}</>);
+    fireEvent.click(screen.getByRole('button', { name: /^Save job/ }));
+    return screen.findByRole('button', { name: /^Undo/, hidden: true });
+  };
+  const refused = () => screen.findByText(/It has text you typed that is not saved\./, undefined, { timeout: 1500 });
+  const note = () => fireEvent.change(screen.getByPlaceholderText('Anything you want to remember about this job'), { target: { value: 'call Sam' } });
+  const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+
+  it.each([
+    ['still out', () => new Promise<Response>(() => undefined)],
+    ['refused', () => HttpResponse.json({ message: 'disk full' }, { status: 500 })],
+  ])('a note whose save is %s keeps the job', async (_n, answer) => {
+    const st = serve(answer);
+    const undo = await save(<Notes id={41} initial="" />);
+    note();
+    await wait(800);
+    // A refused save's own error stands over the message: closed, then Z.
+    act(() => { if (undo.isConnected) return runUndo(); dismissMessage(); runUndo(); });
+    expect(await refused()).toBeTruthy();
+    expect(st.undone).toBe(0);
+  });
+
+  it('a note that was saved does not keep it', async () => {
+    const st = serve();
+    const undo = await save(<Notes id={41} initial="" />);
+    note();
+    await wait(800);
+    fireEvent.click(undo, { detail: 0 });
+    await waitFor(() => expect(st.undone).toBe(1));
+  });
+
+  it('a score edit not saved keeps it', async () => {
+    const st = serve();
+    const undo = await save(<DetailSheet id={41} onClose={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit scores', hidden: true }));
+    fireEvent.change(screen.getAllByRole('slider', { hidden: true })[0], { target: { value: '9' } });
+    fireEvent.click(undo, { detail: 0 });
+    expect(await refused()).toBeTruthy();
+    expect(st.undone).toBe(0);
+  });
+
+  it.each([['the job', '/?job=41', undefined, -1], ['its chat', '/?job=41&chat=41', '?job=41', -2]])('with %s open, goes back past it', async (_n, url, beneath, by) => {
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => undefined);
+    serve();
+    const undo = await save();
+    window.history.replaceState({ jh: { from: 'Inbox', back: true }, ...(beneath && { beneath }) }, '', url);
+    fireEvent.click(undo, { detail: 0 });
+    await waitFor(() => expect(go).toHaveBeenCalledWith(by));
+    go.mockRestore();
   });
 });

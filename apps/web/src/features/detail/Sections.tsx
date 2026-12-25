@@ -715,13 +715,19 @@ export function Timeline({ d }: { d: JobDetail }) {
 const NOTES_DEBOUNCE_MS = 600;
 // Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (the job's view closed) is saved then.
 export function Notes({ id, initial }: { id: number; initial: string }) {
-  const [text, setText] = useState(initial);
+  const waiting = useDrafts<string>(); // what is not saved yet, kept until a save lands: the hand-added job's Undo reads it
+  const [text, setText] = useState(() => waiting.get(`notes:${id}`) ?? initial);
   const patch = usePatchJob();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef<string | null>(null);
-  const waiting = useDrafts<string>(); // what is not sent yet: the hand-added job's Undo reads it
   const save = useRef(() => undefined as void);
-  save.current = () => { clearTimeout(timer.current); if (dirty.current !== null) patch.mutate({ id, notes: dirty.current }); dirty.current = null; waiting.delete(`notes:${id}`); };
+  save.current = () => {
+    clearTimeout(timer.current);
+    const sent = dirty.current;
+    dirty.current = null;
+    // mutateAsync: it settles though the box has gone. Words typed since stay marked, and so do refused ones.
+    if (sent !== null) void patch.mutateAsync({ id, notes: sent }).then(() => { if (waiting.get(`notes:${id}`) === sent) waiting.delete(`notes:${id}`); }, () => undefined);
+  };
   useEffect(() => () => save.current(), []);
   return (
     <Textarea

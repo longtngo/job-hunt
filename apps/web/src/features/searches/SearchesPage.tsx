@@ -115,8 +115,11 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   useEffect(() => {
     if (!compact || !at.view || backing.current) return;
     const state = window.history.state as { n?: number } | null;
-    if (marked()) window.history.replaceState({ ...state, jhSearch: at }, '');
-    else window.history.pushState({ ...state, n: (state?.n ?? 0) + 1, jhSearch: at }, '');
+    if (marked()) return window.history.replaceState({ ...state, jhSearch: at }, '');
+    // The entry left under the page is the list's: a link's run goes off it, or Back would show the list at the run's address.
+    const href = window.location.href, under = new URL(href);
+    if (under.searchParams.has('srun')) { under.searchParams.delete('srun'); window.history.replaceState(state, '', under); }
+    window.history.pushState({ ...state, n: (state?.n ?? 0) + 1, jhSearch: at }, '', href);
   }, [compact, at]);
   useEffect(() => {
     const pop = () => {
@@ -144,6 +147,8 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     setMissing({ what: 'search' });
     setAt((a) => ({ view: a.view === 'new' ? 'new' : null, search: null, run: null }));
   }, [at.search, isFetching, read]);
+  // The run "Show all runs" brings: its heading takes focus once it is the one drawn.
+  const [arrive, setArrive] = useState<number | null>(null);
   const gotRun = (id: number) => { setMissing({ what: 'run', id, days }); setAt((a) => (a.run === id ? { ...a, run: null } : a)); };
   const h = compact ? 'h-11' : 'h-9';
 
@@ -237,7 +242,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
     <div role="status" className="flex flex-wrap items-center gap-2 border-b bg-new-soft px-4 py-2 text-sm">
       <span>{missing.what === 'search' ? 'That search is not here any more.' : missing.days === null ? 'That run is not here any more.' : `That run is not in the last ${missing.days} days.`}</span>
       {missing.what === 'run' && missing.days !== null && (
-        <Button variant="outline" className={h} onClick={() => { const id = missing.id; setMissing(null); setBase(null); setExtra(0); setAt((a) => ({ ...a, view: compact ? 'run' : a.view, run: id })); setLand('[data-land="page"]'); }}>Show all runs</Button>
+        <Button variant="outline" className={h} onClick={() => { const id = missing.id; setMissing(null); setBase(null); setExtra(0); setAt((a) => ({ ...a, view: compact ? 'run' : a.view, run: id })); setArrive(id); }}>Show all runs</Button>
       )}
     </div>
   );
@@ -285,7 +290,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   );
   const pane = form || (sel && (
     <Shown key={sel.id} search={sel} days={days} compact={compact} picked={at.run} canRun={!reason} pending={run.isPending} from={from} runError={run.error?.message} onRun={start} onOpen={onOpen}
-      onPin={(id) => setAt((a) => (a.run === null ? { ...a, search: sel.id, run: id } : a))} />
+      onPin={(id) => setAt((a) => (a.run === null ? { ...a, search: sel.id, run: id } : a))} arrive={arrive} onArrived={() => setArrive(null)} />
   ));
 
   if (compact) {
@@ -388,9 +393,15 @@ function RunRow({ run: r, current, onPick }: { run: SearchRunView; current: bool
   );
 }
 
-function Shown({ search: s, days, compact, picked, canRun, pending, from, runError, onRun, onOpen, onPin }: { search: SearchView; days: number | null; compact: boolean; picked: number | null; canRun: boolean; pending: boolean; from: number | null; runError?: string; onRun: (runId: number, button: HTMLElement) => void; onOpen: (id: number) => void; onPin: (id: number) => void }) {
+function Shown({ search: s, days, compact, picked, canRun, pending, from, runError, onRun, onOpen, onPin, arrive, onArrived }: { search: SearchView; days: number | null; compact: boolean; picked: number | null; canRun: boolean; pending: boolean; from: number | null; runError?: string; onRun: (runId: number, button: HTMLElement) => void; onOpen: (id: number) => void; onPin: (id: number) => void; arrive: number | null; onArrived: () => void }) {
   const { list, data, isError, refetch } = useRuns(s, days);
   const r = list?.runs.find((x) => x.id === picked) ?? list?.runs[0];
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (arrive === null || r?.id !== arrive) return;
+    box.current?.querySelector<HTMLElement>('[data-land="page"]')?.focus();
+    onArrived();
+  });
   if (!r) {
     // On a phone the list says this itself.
     if (!list) return compact && (data !== undefined || isError) ? <LoadError h="h-11" what="the runs" onRetry={() => void refetch()} /> : null;
@@ -405,7 +416,7 @@ function Shown({ search: s, days, compact, picked, canRun, pending, from, runErr
   const legacy = list?.runs.find((x) => x.adapters === null)?.id === r.id;
   // The first press or key in the run makes it the one being read: a newer run does not take its place.
   return (
-    <div onPointerDownCapture={() => onPin(r.id)} onKeyDownCapture={() => onPin(r.id)}>
+    <div ref={box} onPointerDownCapture={() => onPin(r.id)} onKeyDownCapture={() => onPin(r.id)}>
       <RunView key={r.id} run={r} searchId={s.id} compact={compact} legacy={legacy} canRun={canRun} pending={pending}
         onRun={(b) => onRun(r.id, b)} runError={from === r.id ? runError : undefined} onOpen={onOpen} />
     </div>

@@ -74,7 +74,7 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     // 44 px on a turned phone (Delete rule, Learn now, what it learns from) and on an upright one.
     for (const [width, height] of [[844, 390], [390, 844]]) {
       await page.setViewportSize({ width, height });
-      for (const target of [ruleRow.getByRole('button', { name: 'Delete rule' }), section.getByRole('button', { name: 'Learn now', exact: true }), section.locator('summary', { hasText: 'What it learns from' })]) {
+      for (const target of [ruleRow.getByRole('button', { name: 'Delete rule' }), section.getByRole('button', { name: 'Learn now', exact: true }), section.locator('summary', { hasText: 'What it learns from' }), ruleRow.getByRole('button', { name: /^From \d+ comments/ })]) {
         await expect.poll(async () => (await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       }
     }

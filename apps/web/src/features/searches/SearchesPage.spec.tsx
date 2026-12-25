@@ -1604,6 +1604,27 @@ describe('a link to what the page cannot show (M2)', () => {
     expect(screen.queryByText(/^That run/)).toBeNull();
   });
 
+  it('Show all runs takes focus to the heading of the run it brings', async () => {
+    server.use(http.get('*/api/searches/1/runs', async ({ request }) => {
+      const all = !new URL(request.url).searchParams.get('days');
+      if (all) await new Promise((r) => setTimeout(r, 50));
+      return HttpResponse.json({ runs: all ? [run(5), run(2, { startedAt: '2026-10-01T07:00:00.000Z' })] : [run(5)], olderCount: all ? 0 : 1 });
+    }));
+    show({ search: 1, run: 2 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all runs' }));
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    await waitFor(() => expect(document.activeElement?.textContent).toMatch(/^Oct 1,/));
+  });
+
+  it('a run just started, not in the list yet, is not called missing', async () => {
+    server.use(http.post('*/api/searches/1/run', () => HttpResponse.json({ runId: 9 }, { status: 202 })));
+    show({ search: 1, run: 5 });
+    await screen.findByRole('list', { name: 'Runs' });
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screen.queryByText(/^That run/)).toBeNull();
+  });
+
   it('a run that is there says nothing', async () => {
     const onAt = show({ search: 1, run: 5 });
     await screen.findByRole('list', { name: 'Runs' });

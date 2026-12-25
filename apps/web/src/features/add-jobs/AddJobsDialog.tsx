@@ -38,8 +38,11 @@ const boxField = (sel: string) => () => {
 };
 /** A job being taken away closes if it is the open one, by the app's own Back to where it was opened from. */
 function leaveJob(id: number) {
-  const opened = (window.history.state as { jh?: { back?: boolean } } | null)?.jh?.back;
-  if (opened && new URLSearchParams(window.location.search).get('job') === String(id)) window.history.back();
+  const state = window.history.state as { jh?: { back?: boolean }; beneath?: string } | null;
+  const at = new URLSearchParams(window.location.search);
+  if (!state?.jh?.back || at.get('job') !== String(id)) return;
+  // The job's chat stands on an entry of its own, over the job's: both go.
+  window.history.go(at.has('chat') && new URLSearchParams(state.beneath).get('job') === String(id) ? -2 : -1);
 }
 /** A full stop, unless the words end with their own mark. */
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);

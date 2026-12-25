@@ -234,7 +234,7 @@ function BringBack({ r }: { r: LearnedRule }) {
 /** "From n comments": opens the jobs that back a rule (the list itself sits under the row, see SourceList). */
 function Sources({ r, open, controls, onToggle }: { r: LearnedRule; open: boolean; controls: string; onToggle: () => void }) {
   return (
-    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="inline-flex items-center gap-0.5 text-muted-foreground underline-offset-2 hover:underline max-[839px]:min-h-11">
+    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="inline-flex items-center gap-0.5 text-muted-foreground underline-offset-2 hover:underline max-[839px]:min-h-11 pointer-coarse:min-h-11 [@media(height<480px)]:min-h-11">
       {L.fromComments(r.support)}<ChevronDown className={`size-3.5 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
     </button>
   );

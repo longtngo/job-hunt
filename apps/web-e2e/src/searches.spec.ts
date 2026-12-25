@@ -231,3 +231,27 @@ test('wide: Back leaves Searches at the first press and Forward returns to the o
   await expect(page).toHaveURL(picked);
   await expect(older).toHaveAttribute('aria-current', 'true');
 });
+
+// A phone's link to a run older than the days shown: Show all runs, then the browser's Back and a reload say the same as the address.
+test('phone: Show all runs keeps the address true through Back and reload', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const run = (id: number, startedAt: string) => ({ id, trigger: 'schedule', state: 'done', phase: null, error: null, note: null, costUsd: 0, found: 0, added: 0, startedAt, finishedAt: startedAt, adapters: [], aiSkipped: false, counts: { added: 0, dropped: 0, overCap: 0 } });
+  await page.route((u) => u.pathname.startsWith('/api/searches'), (route) => {
+    const u = new URL(route.request().url());
+    if (u.pathname === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Old', queries: 'x', sites: '', everyHours: null, cap: 5, nextRunAt: null, running: false, last: null, adapters: [] }] } });
+    if (u.pathname.endsWith('/runs')) return route.fulfill({ json: u.searchParams.get('days') ? { runs: [run(5, new Date().toISOString())], olderCount: 1 } : { runs: [run(5, new Date().toISOString()), run(2, '2026-10-01T07:00:00.000Z')], olderCount: 0 } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/?tab=searches&search=1&srun=2');
+  await page.getByRole('button', { name: 'Show all runs' }).tap();
+  const heading = page.getByRole('heading', { name: /^Oct 1,/ });
+  await expect(heading).toBeFocused();
+  await expect(page).toHaveURL(/srun=2/);
+  await page.goBack();
+  await expect(list(page)).toBeVisible();
+  await expect(page).not.toHaveURL(/srun=/);
+  await page.reload();
+  await expect(list(page)).toBeVisible();
+  await context.close();
+});
