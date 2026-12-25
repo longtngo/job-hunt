@@ -392,7 +392,7 @@ describe('the bell on a Follow up row', () => {
     expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, 7) });
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(ids()).toEqual([5, 4, 6]));
-    expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, -9), followUpReason: 'Ask about the next round' });
+    expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, -9) }); // the reason never changed
     await open(4);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
     await waitFor(() => expect(ids()).toEqual([5, 6]));

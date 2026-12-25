@@ -350,7 +350,7 @@ describe('focus moves only for a control that went away while it had it', () => 
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     act(() => panel().focus());
     await undoToast();
-    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02' })); // the reason never changed
     await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
@@ -361,7 +361,7 @@ describe('focus moves only for a control that went away while it had it', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(lastToast()?.[0]).toBe('Follow up with Co1 on Tue, Feb 3.'));
     await undoToast();
-    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02' })); // the reason never changed
   });
 
   it('a new date for a snoozed job says so, with an Undo to the old one', async () => {
