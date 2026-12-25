@@ -119,7 +119,8 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
   useEffect(() => {
     const pop = () => {
       backing.current = false;
-      if (own.current) setLanded((n) => n + 1);
+      // Once every listener has had this: the browser draws between them, and the App may not have said the new address yet.
+      if (own.current) setTimeout(() => setLanded((n) => n + 1));
       const was = now.current, to = marked();
       if (to) return setAt(to);
       // Over what is set, not what was drawn: a Save's own Back can land before React has drawn the saved search.
