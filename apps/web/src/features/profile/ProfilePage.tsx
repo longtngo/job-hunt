@@ -145,7 +145,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
         <div className="flex flex-wrap gap-2 py-1">
           {chips.map((c) => (
             <span key={c} data-testid="chip" className="inline-flex min-w-0 items-center gap-1 rounded-full border pl-3 text-sm wrap-anywhere">{c}
-              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { remove(c); addBox.current?.focus(); }}>×</Button>
+              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11 [@media(height<480px)]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { remove(c); addBox.current?.focus(); }}>×</Button>
             </span>
           ))}
         </div>
@@ -292,7 +292,7 @@ function Scoring({ p }: { p: ProfileData }) {
           <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
             <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
             <input id={`weight-${k}`} type="range" min={0} max={5} step={0.5} value={f[k]} aria-disabled={flow.busy || undefined} aria-valuetext={`${f[k]} of 5`}
-              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11" onChange={(e) => { if (!flow.busy) set(k, Number(e.target.value)); }} />
+              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11 [@media(height<480px)]:h-11" onChange={(e) => { if (!flow.busy) set(k, Number(e.target.value)); }} />
             <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{total > 0 ? `${Math.round((f[k] / total) * 100)}%` : ''}</output>
           </div>
         ))}

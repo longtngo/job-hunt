@@ -71,6 +71,15 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     }
     await page.setViewportSize({ width: 1280, height: 800 });
 
+    // 44 px on a turned phone (Delete rule, Learn now, what it learns from) and on an upright one.
+    for (const [width, height] of [[844, 390], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      for (const target of [ruleRow.getByRole('button', { name: 'Delete rule' }), section.getByRole('button', { name: 'Learn now', exact: true }), section.locator('summary', { hasText: 'What it learns from' })]) {
+        await expect.poll(async () => (await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
     // Delete: one press sends nothing, the second one PATCH.
     let patches = 0;
     page.on('request', (r) => { if (r.method() === 'PATCH' && new URL(r.url()).pathname.startsWith('/api/learning/prefs/')) patches++; });
