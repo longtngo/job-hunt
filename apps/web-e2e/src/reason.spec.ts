@@ -43,6 +43,8 @@ const row = (page: Page, id: number) => page.locator(`article[data-job-id="${id}
 const bar = (page: Page) => page.locator('[data-message-bar]');
 const passButton = (page: Page) => jobBox(page).getByRole('button', { name: 'Pass', exact: true });
 const pressed = async (page: Page, id: number) => { await expect(jobBox(page).locator(`[data-job-view="${id}"]`)).toBeVisible(WAIT); };
+/** The bar takes no press for 800 ms after a Save. */
+const saveHeld = (page: Page) => page.waitForTimeout(900);
 /** Words typed on after Enter decide nothing. */
 async function typeOn(page: Page) {
   const after = writes(page);
@@ -258,7 +260,7 @@ test.describe('at 1440', () => {
     await expect(box(page)).toHaveValue('refused one');
     expect(await held(request, [ids[1]])).toEqual(['done:']);
     mode = 'fine';
-    await barReady(page);
+    await saveHeld(page);
     await bar(page).getByRole('button', { name: 'Save' }).click();
     await expect.poll(async () => held(request, [ids[1]])).toEqual(['done:refused one']);
   });
@@ -457,8 +459,8 @@ test.describe('a follow-up, at 1440', () => {
     await type('from the message');
     await menu('Change the reason');
     const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
-    await expect(dialog.getByLabel('Reason')).toHaveValue('from the message');
-    await dialog.getByLabel('Reason').fill('from the box');
+    await expect(dialog.getByLabel('What to follow up on (optional)')).toHaveValue('from the message');
+    await dialog.getByLabel('What to follow up on (optional)').fill('from the box');
     await dialog.getByRole('button', { name: 'Save' }).click();
     await page.waitForTimeout(800);
     expect(await follow(request, a)).toContain('|from the box');
@@ -561,7 +563,7 @@ test.describe('a follow-up, at 1440', () => {
     await expect(words(page)).toHaveValue('refused words');
     expect(await follow(request, a)).toContain('|slow words');
     mode = 'fine';
-    await barReady(page);
+    await saveHeld(page);
     await bar(page).getByRole('button', { name: 'Save' }).click();
     await expect.poll(() => follow(request, a)).toContain('|refused words');
   });
@@ -578,18 +580,18 @@ test.describe('a follow-up, at 1440', () => {
     };
     const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
     await pick();
-    await dialog.getByLabel('Follow-up date').fill('');
-    await dialog.getByLabel('Reason').fill('send the portfolio');
-    await dialog.getByLabel('Reason').press('Enter');
+    await dialog.getByLabel('Date').fill('');
+    await dialog.getByLabel('What to follow up on (optional)').fill('send the portfolio');
+    await dialog.getByLabel('What to follow up on (optional)').press('Enter');
     await expect(dialog.getByRole('alert')).toHaveText('Pick a date.');
-    await dialog.getByLabel('Follow-up date').fill(await day(page, 10));
+    await dialog.getByLabel('Date').fill(await day(page, 10));
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     expect([sent, await follow(request, a)]).toEqual([[], before]);
     await page.waitForTimeout(400);
     await pick();
-    await expect(dialog.getByLabel('Reason')).toHaveValue('send the portfolio');
-    await dialog.getByLabel('Reason').press('Enter');
+    await expect(dialog.getByLabel('What to follow up on (optional)')).toHaveValue('send the portfolio');
+    await dialog.getByLabel('What to follow up on (optional)').press('Enter');
     await expect(dialog).toHaveCount(0);
     const on = await day(page, 10);
     await expect.poll(() => follow(request, a)).toBe(`${on}|send the portfolio`);
@@ -597,7 +599,7 @@ test.describe('a follow-up, at 1440', () => {
     // Change the reason: the same box, the cursor in the text.
     await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
     await page.getByRole('menuitem', { name: 'Change the reason' }).click();
-    await expect(dialog.getByLabel('Reason')).toBeFocused();
+    await expect(dialog.getByLabel('What to follow up on (optional)')).toBeFocused();
     await page.keyboard.press('Escape');
     await page.waitForTimeout(400);
     await page.keyboard.press('z');
@@ -622,6 +624,173 @@ for (const [width, height] of [[390, 844], [320, 700], [844, 390]] as const) {
     await page.keyboard.type('by finger');
     await bar(page).getByRole('button', { name: 'Save' }).tap();
     await expect.poll(() => follow(request, a)).toBe(`${await day(page, 7)}|by finger`);
+    await context.close();
+  });
+}
+
+// Two presses on one Save, a press that saves and words typed on, and a save sent again.
+/** The middle of a control, as a finger or a mouse finds it. */
+const middle = async (page: Page, name: string) => { const b = (await bar(page).getByRole('button', { name }).boundingBox())!; return [b.x + b.width / 2, b.y + b.height / 2] as const; };
+for (const [what, use, zoom] of [['a desktop', { viewport: DESK }, 100], ['a phone', PHONE, 100], ['a phone at 200%', PHONE, 200], ['a small phone at 200%', { ...PHONE, viewport: { width: 320, height: 640 } }, 200]] as const) {
+  test(`${what}: a second press on Save does nothing: the words are saved, the pass stands, the message stays`, async ({ browser, request }) => {
+    const ids = [await seed(request, `Reason twice ${what} A`), await seed(request, `Reason twice ${what} B`)];
+    const context = await browser.newContext(use);
+    const page = await context.newPage();
+    await only(page, ids);
+    await page.goto(`/?job=${ids[0]}`);
+    await pressed(page, ids[0]);
+    if (zoom !== 100) await page.addStyleTag({ content: `html{font-size:${zoom}%}` });
+    await passButton(page).evaluate((e: HTMLElement) => e.click());
+    await expect(box(page)).toBeVisible(WAIT);
+    await barReady(page);
+    await box(page).click();
+    await page.keyboard.type('why A');
+    const at = await middle(page, 'Save');
+    const sent = writes(page);
+    const press = () => ('hasTouch' in use ? page.touchscreen.tap(...at) : page.mouse.click(...at));
+    await press();
+    await page.waitForTimeout(200);
+    await press();
+    await page.waitForTimeout(1200);
+    expect([sent.length, ...(await held(request, [ids[0]]))]).toEqual([1, 'done:why A']);
+    await expect(bar(page)).toContainText('Reason saved.');
+    await context.close();
+  });
+}
+
+test.describe('a click that saves', () => {
+  test.use({ viewport: DESK });
+  /** Words typed on after the click: nothing is decided by them. */
+  const typedOn = async (page: Page) => {
+    await page.waitForTimeout(200);
+    const after = writes(page);
+    await page.keyboard.type('a pay jk so cz? /', { delay: 40 });
+    await page.waitForTimeout(600);
+    expect(after).toEqual([]);
+    await expect(page.locator('[role="menu"], [role="dialog"], [data-chat]')).toHaveCount(0);
+  };
+
+  test('in the message and in the reason box: what is typed on decides nothing', async ({ page, request }) => {
+    const ids = [await seed(request, 'Reason click A'), await seed(request, 'Reason click B')];
+    await only(page, ids);
+    await page.goto(`/?job=${ids[0]}`);
+    await pressed(page, ids[0]);
+    await page.keyboard.press('p');
+    await expect(box(page)).toBeVisible();
+    await barReady(page);
+    await box(page).click();
+    await page.keyboard.type('why A');
+    await bar(page).getByRole('button', { name: 'Save' }).click();
+    await typedOn(page);
+    await page.goto(`/?job=${ids[0]}`);
+    await jobBox(page).getByRole('button', { name: 'Change the reason' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' and more');
+    await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await typedOn(page);
+    expect(await held(request, ids)).toEqual(['done:why A and more', 'ingested:']);
+  });
+
+  test('in the date box, its fields named on screen: what is typed on decides nothing', async ({ page, request }) => {
+    const a = await due(request, 'Follow click');
+    await only(page, [a]);
+    await open(page, a);
+    await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
+    await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
+    const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
+    for (const label of ['Date', 'What to follow up on (optional)']) await expect(dialog.getByText(label, { exact: true })).toBeVisible();
+    await dialog.getByLabel('What to follow up on (optional)').fill('ring them');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toHaveCount(0);
+    await typedOn(page);
+    expect(await follow(request, a)).toBe('2026-01-05|ring them');
+  });
+
+  test('a save sent again takes the failure away, keeps the words meanwhile, and says it worked', async ({ page, request }) => {
+    const a = await seed(request, 'Reason retry A');
+    await only(page, [a]);
+    let fail = 2;
+    await page.route('**/status/note', async (route) => {
+      await new Promise((r) => setTimeout(r, 800));
+      return fail-- > 0 ? route.fulfill({ status: 500, json: { message: 'No room on the disk.' } }) : route.continue();
+    });
+    await page.goto(`/?job=${a}`);
+    await pressed(page, a);
+    await page.keyboard.press('p');
+    await expect(box(page)).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.keyboard.press('r');
+    await page.keyboard.type('third time');
+    await page.keyboard.press('Enter');
+    const retry = async () => {
+      await expect(bar(page)).toContainText("Couldn't save the reason", WAIT);
+      await saveHeld(page);
+      await bar(page).getByRole('button', { name: 'Save' }).click();
+      await expect(bar(page)).toContainText('Saving…');
+      await expect(bar(page)).not.toContainText("Couldn't save");
+      await expect(box(page)).toHaveValue('third time');
+    };
+    await retry();
+    await retry();
+    await expect(bar(page)).toContainText('Reason saved.', WAIT);
+    expect(await held(request, [a])).toEqual(['done:third time']);
+  });
+});
+
+/** The contrast between two colours as the browser computed them. */
+const contrastOf = (a: string, b: string) => {
+  const lum = (c: string) => { const [r, g, bl] = c.match(/[\d.]+/g)!.slice(0, 3).map(Number).map((v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; };
+  const [x, y] = [lum(a), lum(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+};
+for (const scheme of ['light', 'dark'] as const) for (const width of [1440, 390]) {
+  test(`${scheme} ${width}: focus in the message's box shows, and the X stands in line with Undo and Save`, async ({ browser, request }) => {
+    const a = await seed(request, `Reason ring ${scheme} ${width}`);
+    const context = await browser.newContext({ ...(width === 390 ? PHONE : { viewport: DESK }), colorScheme: scheme });
+    const page = await context.newPage();
+    await only(page, [a]);
+    await page.goto(`/?job=${a}`);
+    await pressed(page, a);
+    await passButton(page).click();
+    await expect(box(page)).toBeVisible(WAIT);
+    await barReady(page);
+    await box(page).click();
+    await page.keyboard.type('x');
+    const ring = await box(page).evaluate((e) => { const c = getComputedStyle(e); return { style: c.outlineStyle, width: parseFloat(c.outlineWidth), color: c.outlineColor, bar: getComputedStyle(e.closest('[data-message-bar]')!).backgroundColor }; });
+    expect([ring.style, ring.width >= 2]).toEqual(['solid', true]);
+    // The colours may be oklab: painted, then read back as sRGB.
+    const rgb = (c: string) => page.evaluate((c) => { const x = document.createElement('canvas').getContext('2d')!; x.fillStyle = c; x.fillRect(0, 0, 1, 1); return `rgb(${[...x.getImageData(0, 0, 1, 1).data].slice(0, 3)})`; }, c);
+    expect(contrastOf(await rgb(ring.color), await rgb(ring.bar))).toBeGreaterThanOrEqual(3);
+    const tops = await Promise.all([/^Undo/, 'Dismiss message'].map(async (name) => (await bar(page).getByRole('button', { name }).boundingBox())!.y));
+    expect(tops[1]).toBe(tops[0]);
+    // Save stands on the same line where the box does, or on its own row below.
+    const save = (await bar(page).getByRole('button', { name: 'Save' }).boundingBox())!.y;
+    expect(save === tops[0] || save > tops[0] + 30).toBe(true);
+    await context.close();
+  });
+}
+
+for (const [width, height] of [[390, 844], [844, 390]] as const) {
+  test(`the date box and the reason box under fingers at ${width}x${height}: 44 px targets, 16 px text`, async ({ browser, request }) => {
+    const a = await due(request, `Follow fingers ${width}`);
+    const b = await seed(request, `Reason fingers ${width}`, 'done');
+    const context = await browser.newContext({ ...PHONE, viewport: { width, height } });
+    const page = await context.newPage();
+    await only(page, [a, b]);
+    const sizes = () => page.getByRole('dialog').last().evaluate((d) => [...d.querySelectorAll<HTMLElement>('input, textarea, [data-slot="dialog-footer"] button')].map((e) => [e.getBoundingClientRect().height >= 44, e.tagName === 'BUTTON' || parseFloat(getComputedStyle(e).fontSize) >= 16]));
+    await open(page, a);
+    await jobBox(page).getByRole('button', { name: /^More actions/ }).tap();
+    await page.getByRole('menuitem', { name: /^Follow up/ }).tap();
+    await page.getByRole('menuitem', { name: 'Pick a date…' }).tap();
+    await expect(page.getByLabel('Date')).toBeVisible();
+    await page.waitForTimeout(400);
+    expect(await sizes()).toEqual(Array(4).fill([true, true]));
+    await open(page, b);
+    await jobBox(page).getByRole('button', { name: 'Add a reason' }).tap();
+    await expect(page.getByRole('dialog').getByRole('textbox')).toBeVisible();
+    await page.waitForTimeout(400);
+    expect(await sizes()).toEqual(Array(3).fill([true, true]));
     await context.close();
   });
 }

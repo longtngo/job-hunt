@@ -256,7 +256,7 @@ it('a click that saves counts as typing: what is typed next is no shortcut, unti
   await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
   key('z');
   expect(undone).toHaveBeenCalledTimes(1);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   decision();
   up('[data-saves]');
   up('p');
