@@ -1347,7 +1347,7 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     expect(lineOf('builtin.com')).toBe(`not searched: the app was busy${ai}`);
     expect(lineOf('boards.greenhouse.io')).toBe(`not searched: past the limit of the site${ai}`);
     expect(lineOf('simplify.jobs')).toBe(`not searched: no login${ai}`);
-    expect(lineOf('lever.co')).toBe(`not searched: its request limit was used up${ai}`);
+    expect(lineOf('lever.co')).toBe(`not searched: it took too long${ai}`);
     expect(lineOf('Other sites')).toBe('3 links, by the AI');
     expect(screen.getByText(/could not be searched directly, so the AI searched them instead\. Check the login in Settings\.$/)).toBeTruthy();
   });

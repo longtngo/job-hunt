@@ -34,7 +34,7 @@ const why = (e: AdapterEntry) => {
     case 'stale': return 'not searched: its list of jobs is out of date';
     case 'window-overflow': return 'not searched: past the limit of the site';
     case 'no-session': return 'not searched: no login';
-    case 'budget-exhausted': return 'not searched: its request limit was used up';
+    case 'budget-exhausted': return 'not searched: it took too long';
     default: return 'could not be searched';
   }
 };
