@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useDrafts } from '@/lib/drafts';
 import { useDraft, useSave } from '@/lib/drafts';
 import { createPortal } from 'react-dom';
-import { useIsMutating, useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { onlineManager, useIsMutating, useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -720,9 +720,10 @@ const NOTES_DEBOUNCE_MS = 600;
 // Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (the job's view closed) is saved then.
 export function Notes({ id, initial }: { id: number; initial: string }) {
   const waiting = useDrafts<string>(); // what is not saved yet, kept until a save lands: the hand-added job's Undo reads it
-  // `refused`: the server said no to what waits. `base`: the stored note the waiting words were typed over. `clash`: another note is stored
-  // now, so nothing is sent until the person says which one stays.
-  const key = `notes:${id}`, refused = `refused:${key}`, base = `base:${key}`, clash = `clash:${key}`;
+  // `refused`: a save of what waits failed. `base`: the stored note the waiting words were typed over. `lost`: the last words sent that
+  // got no answer. `clash`: another note is stored now, so nothing is sent until the person says which one stays. `asked`: the press of
+  // "Use the other" that is still being read; any later answer to the question takes its place.
+  const key = `notes:${id}`, refused = `refused:${key}`, base = `base:${key}`, clash = `clash:${key}`, lost = `lost:${key}`, asked = `asked:${key}`;
   const [text, setText] = useState(() => {
     const mine = waiting.get(key);
     if (mine === undefined) waiting.set(base, initial);
@@ -738,8 +739,12 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef<string | null>(null);
   const out = useRef<string | null>(null); // the words of the save this box has out
+  const behind = useRef(false); // the stored note changed while this box had focus
+  const online = useSyncExternalStore((f) => onlineManager.subscribe(f), () => onlineManager.isOnline());
   const stored = (notes: string) => {
     waiting.set(base, notes);
+    waiting.delete(lost);
+    waiting.delete(clash); // what is stored is ours now: nothing to ask
     qc.setQueryData<JobDetail>(['job', id], (d) => d && { ...d, notes }); // a box opened before the refetch starts from this
   };
   /** The waiting words are stored or given up. */
@@ -747,14 +752,17 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
   /** `mine`: over whatever is stored. */
   const put = (sent: string, mine = false) => {
     out.current = sent;
+    let from: string | undefined;
+    const was = { get: () => (from = mine ? undefined : waiting.get(base)), unanswered: () => waiting.get(lost), lost: (words: string) => waiting.set(lost, words), set: stored };
     // mutateAsync: it settles though the box has gone. Words typed since stay marked, and so do refused ones.
-    void patch.mutateAsync({ id, notes: sent, was: { get: () => (mine ? undefined : waiting.get(base)), set: stored } }).then(
+    void patch.mutateAsync({ id, notes: sent, was }).then(
       () => { out.current = null; if (waiting.get(key) === sent) settled(); },
       (e: Error) => {
         out.current = null;
         const changed = e instanceof ApiError && e.status === 409;
+        if (changed && waiting.get(base) !== from) return; // about a note that has since been replaced
         if (changed) waiting.set(clash, '');
-        if (changed || waiting.get(key) === sent) { waiting.set(refused, sent); holdUnload(key, true); }
+        if (changed || waiting.get(key) === sent) waiting.set(refused, sent);
         if (!changed || !mounted.current) toast.error(e.message); // the box itself asks about a changed note
       },
     );
@@ -768,9 +776,19 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
     if (sent !== null && !waiting.has(clash)) put(sent);
   };
   useEffect(() => () => save.current(), []);
+  // A box with nothing of its own shows what is stored; one with focus is not redrawn under the person, only once focus has left.
+  const follow = () => {
+    behind.current = false;
+    if (waiting.has(key)) return;
+    if (document.activeElement === box.current) { behind.current = true; return; }
+    waiting.set(base, initial);
+    setText(initial);
+  };
+  useEffect(follow, [initial]);
   const useMine = () => {
     const mine = waiting.get(key);
     waiting.delete(clash);
+    waiting.delete(asked);
     clearTimeout(timer.current);
     dirty.current = null;
     if (mine !== undefined) put(mine, true);
@@ -778,9 +796,11 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
     redraw((n) => n + 1);
   };
   const useTheirs = () => {
-    const mine = waiting.get(key);
+    const mine = waiting.get(key), press = String(Math.random());
+    waiting.set(asked, press);
     void api<JobDetail>('GET', `jobs/${id}`).then(({ notes }) => {
-      if (waiting.get(key) !== mine) return; // typed since the press: the question stands
+      // Changes nothing once the question was answered otherwise, words were typed since the press, or this box has gone.
+      if (!mounted.current || waiting.get(asked) !== press || waiting.get(key) !== mine) return;
       clearTimeout(timer.current);
       dirty.current = null;
       waiting.delete(clash);
@@ -795,8 +815,8 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
     <>
       <Textarea
         ref={box} aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
-        onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; waiting.set(key, e.target.value); clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
-        onBlur={() => { if (waiting.has(refused)) save.current(); }} // another tab of the job keeps this box drawn
+        onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; waiting.set(key, e.target.value); holdUnload(key, true); clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
+        onBlur={() => { if (waiting.has(refused)) save.current(); else if (behind.current) follow(); }} // another tab of the job keeps this box drawn
       />
       {waiting.has(clash) ? (
         <div className="mt-1 text-sm text-mid">
@@ -806,7 +826,7 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
             <Button type="button" variant="outline" className={CONTROL} onClick={useTheirs}>Use the other</Button>
           </div>
         </div>
-      ) : waiting.has(refused) && <p role="alert" className="mt-1 text-sm text-mid">Not saved. It is sent again when you type or leave.</p>}
+      ) : (waiting.has(refused) || (!online && waiting.has(key))) && <p role="alert" className="mt-1 text-sm text-mid">Not saved. It is sent again when you type or leave.</p>}
     </>
   );
 }

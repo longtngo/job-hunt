@@ -44,11 +44,20 @@ export function unsafeHost(hostname: string): boolean {
   return h === 'localhost' || h.endsWith('.localhost') || !h.includes('.') || /^\d+\.\d+\.\d+\.\d+$/.test(h);
 }
 
-/** Thousands written apart ("230 000", "230.000", "120'000") are one number; lakh commas and a decimal tail are not this. */
-const GROUPED = /(?<![\d.,])\d{1,3}([ \u00a0\u202f.'’])\d{3}(?:\1\d{3})*(?![\d.,'’])/g;
-const ungroup = (text: string) => text.replace(GROUPED, (n) => n.replace(/\D/g, ''));
-/** Not a yearly amount: a minus before the number, or pay by the month or the hour. */
-const NOT_YEARLY = /^\D*[-−](?:\s|\p{Sc}|USD)*\d|(?:\/|\bper\b|\ba\b|\ban\b)\s*(?:month|mo|hour|hr)\b/iu;
+/** Digit groups written apart ("230 000", "230.000", "120'000"); lakh commas and a decimal tail are not this. */
+const APART = /(?<![\d.,])\d{1,3}([ \u00a0\u202f.'’])\d{3}(?:\1\d{3})*(?![\d.,'’])/g;
+/** The groups as one number while that is a pay (at most 7 digits). A longer run of an even number of groups is two-group amounts side
+ * by side ("180 000 220 000"). Before a "k" nothing is joined: "180.500k" is 180,500. */
+const ungroup = (text: string) => text.replace(APART, (run: string, sep: string, at: number) => {
+  const g = run.split(sep);
+  if (/^\s?k/i.test(text.slice(at + run.length))) return run;
+  if (g.join('').length <= 7) return g.join('');
+  return g.length % 2 === 0 && g.every((x, i) => i % 2 === 1 || x[0] !== '0') ? g.map((x, i) => (i % 2 ? `${x} ` : x)).join('').trimEnd() : run;
+});
+/** A minus right before the amount the text starts with. */
+const MINUS = /^\s*(?:(?:US)?\$|USD|\p{Sc})?\s*[-−]\s*(?:(?:US)?\$|USD|\p{Sc})?\s*\d/iu;
+/** What follows the first amount (or its range) when it is not pay by the year. */
+const SHORTER = /^(?:\s*(?:-|–|—|to)\s*(?:\p{Sc}\s*)?[\d,.]+\s*k?)?(?:\s*(?:USD|\p{Sc}))?\s*(?:(?:\/|per\b|an?\b)\s*(?:month|mo|hour|hr|week|wk|day)\b|(?:monthly|hourly|weekly|daily)\b)/iu;
 const DOLLARS = /\bUSD\s*\$?|\bUS\$|(?<![A-Za-z])\$/g;
 const OTHER_CURRENCY = /\p{Sc}|\b[A-Z]{3}\b/gu;
 
@@ -56,9 +65,10 @@ const OTHER_CURRENCY = /\p{Sc}|\b[A-Z]{3}\b/gu;
  * positively: once a bare `$`, `US$` and `USD` (or `USD$`) are taken out, any currency sign left (A$, ₹) or any three-letter code is
  * another currency. */
 export function minSalaryOf(text: string | undefined): number | null {
-  if (!text || NOT_YEARLY.test(text) || text.replace(DOLLARS, '').match(OTHER_CURRENCY)) return null;
-  const m = /(?:\$|USD\s*)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?/.exec(ungroup(text));
-  if (!m) return null;
+  if (!text || MINUS.test(text) || text.replace(DOLLARS, '').match(OTHER_CURRENCY)) return null;
+  const joined = ungroup(text);
+  const m = /(?:\$|USD\s*)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?/.exec(joined);
+  if (!m || SHORTER.test(joined.slice(m.index + m[0].length))) return null;
   const v = Number(m[1].replace(/,/g, '')) * (m[2] ? 1000 : 1);
   return v >= 10000 ? v : null;
 }
@@ -68,14 +78,15 @@ export function minSalaryOf(text: string | undefined): number | null {
 export const isPayText = (text: string): boolean => !text.trim() || minSalaryOf(text.replace(OTHER_CURRENCY, '')) !== null;
 export const PAY_TEXT_HELP = 'Enter a yearly amount, like 230,000 or $230k, or leave it empty.';
 
-/** What a lowest salary says, to tell a change from the same amount written otherwise: its currency and every number in it, or the
- * trimmed text where it names no amount. */
-export function salaryKey(text: string): string {
-  const t = text.trim();
-  if (!t || !isPayText(t)) return t;
-  const nums = [...ungroup(t).matchAll(/(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?/g)].map(([, n, k]) => Number(n.replace(/,/g, '')) * (k ? 1000 : 1));
-  return `${t.replace(DOLLARS, '').match(OTHER_CURRENCY)?.join() ?? ''}|${nums.join()}`;
-}
+/** A dollar mark right before an amount, which says nothing a bare amount does not. "A$" and "CA$" are not it. */
+const DOLLAR_MARK = /(?<![a-z])(?:usd\s*\$?|us\$|\$)\s*(?=\d)/g;
+/** A number standing whole: not part of lakh commas or of a longer run of digits. */
+const AMOUNT = /(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(\s?k(?![a-z]))?(?![.,]?\d)/g;
+
+/** What a lowest salary says, to tell a change from the same thing written otherwise: the whole text in lower case with spaces collapsed
+ * and each amount as its plain number. Everything else is kept, so when in doubt two texts differ. */
+export const salaryKey = (text: string): string => ungroup(text.trim().toLowerCase()).replace(/\s+/g, ' ').replace(DOLLAR_MARK, '')
+  .replace(AMOUNT, (_, n: string, k?: string) => String(Number(n.replace(/,/g, '')) * (k ? 1000 : 1)));
 
 const ONSITE = /on-?site|hybrid|in[- ]office/i;
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
