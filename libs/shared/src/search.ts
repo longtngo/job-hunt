@@ -54,6 +54,11 @@ export function minSalaryOf(text: string | undefined): number | null {
   return v >= 10000 ? v : null;
 }
 
+/** A "lowest base salary" the app takes: blank, or a yearly amount in any currency. The score prompt reads the text itself; only the
+ * search's pay filter needs dollars (`minSalaryOf`), and says so on its run when it could not. */
+export const isPayText = (text: string): boolean => !text.trim() || minSalaryOf(text.replace(/\p{Sc}|\b[A-Z]{3}\b/gu, '')) !== null;
+export const PAY_TEXT_HELP = 'Enter a yearly amount, like 230,000 or $230k, or leave it empty.';
+
 const ONSITE = /on-?site|hybrid|in[- ]office/i;
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/messages';
-import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
+import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -80,7 +80,7 @@ function HomeCity({ saved }: { saved: string | null }) {
   );
 }
 
-const PREF_FIELDS = [['minSalary', 'Lowest base salary'], ['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
+const PREF_FIELDS = [['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
 
 function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>; homeCity: string | null; onBar: (shown: boolean) => void }) {
   const put = usePatchProfile();
@@ -94,6 +94,9 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   });
   const flow = useSave(key, () => { clear(); toTitle(); });
   const addBox = useRef<HTMLInputElement>(null);
+  // Said once a Save was asked for, not while the amount is being typed.
+  const [tried, setTried] = useState(false);
+  const badPay = tried && !isPayText(f.minSalary);
   const bar = dirty || flow.busy;
   useLayoutEffect(() => onBar(bar), [bar, onBar]);
   // The chips as they will be: the stored ones less those removed here, plus those added here. Trim, ignore empties, dedupe
@@ -117,26 +120,29 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
     };
     // Only the fields the person changed.
     const mine = Object.keys(drafts.get(key) ?? {});
+    if (mine.includes('minSalary') && !isPayText(f.minSalary)) { setTried(true); return void wrongField(() => document.getElementById('f-minSalary')).then(done); }
     const preferences: NonNullable<ProfilePatch['preferences']> = Object.fromEntries(Object.entries(all).filter(([k]) => mine.includes(k)));
     const next = withChip(f.add); // text typed but not yet added must not be lost
     if (mine.some((k) => k === 'more' || k === 'gone' || k === 'add')) preferences.dealbreakers = { add: next.more, remove: next.gone };
     const s = track('prefs-save', "Couldn't save your preferences. Nothing was changed.");
     flow.save(() => put.mutateAsync({ preferences }), () => { clear(); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
-  const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
+  const discard = () => { flow.drop(); put.reset(); setTried(false); flushSync(clear); toTitle(); };
   useUnsaved(dirty, { name: 'Resume and preferences', busy: flow.busy, save, discard });
   const text = (k: keyof typeof f) => (e: { target: { value: string } }) => set(k, e.target.value);
   return (
     <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={enterSaves(dirty, save)} noValidate>
       <Section title="What you want">
-        {PREF_FIELDS.slice(0, 1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
+        <SettingRow id="f-minSalary" label="Lowest base salary" error={badPay ? PAY_TEXT_HELP : undefined}>
+          <Input id="f-minSalary" readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} aria-invalid={badPay || undefined} aria-describedby={badPay ? 'f-minSalary-m' : undefined} value={f.minSalary} onChange={text('minSalary')} />
+        </SettingRow>
         {/* Part of the Save bar: it goes into the score, so one arrow key must not make every score old. Never disabled: that drops focus. */}
         <SettingRow id="work-mode" label="Work mode">
           <select id="work-mode" value={f.workMode} aria-disabled={flow.busy || undefined} className={SELECT} onChange={(e) => { if (!flow.busy) set('workMode', e.target.value as Preferences['workMode']); }}>
             {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </SettingRow>
-        {PREF_FIELDS.slice(1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
+        {PREF_FIELDS.map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
         <HomeCity saved={homeCity} />
         <div className="grid gap-1.5 py-2.5">
           <Label htmlFor="f-note">Anything else</Label>

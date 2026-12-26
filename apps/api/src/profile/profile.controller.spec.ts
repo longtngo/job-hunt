@@ -267,19 +267,19 @@ describe('POST jobs/stale-ok/all', () => {
 
 describe('PATCH /profile: only what changed', () => {
   const get = async () => (await json('GET', '/profile')).body;
-  const PREFS = { minSalary: '1', workMode: 'any', locations: ['Oslo'], titles: 'Staff', companySize: '', preferredTech: [], dealbreakers: ['onsite'], note: '' };
+  const PREFS = { minSalary: '100000', workMode: 'any', locations: ['Oslo'], titles: 'Staff', companySize: '', preferredTech: [], dealbreakers: ['onsite'], note: '' };
   const seed = () => json('PUT', '/profile', { preferences: PREFS, autoDismiss: { enabled: true, below: 5, quiet: true }, dupAuto: { enabled: true, min: 85 }, scoreWeights: Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, 1])) });
 
   it('two writers each keep the other\'s field, in every object', async () => {
     await seed();
     for (const body of [
-      { preferences: { minSalary: '2' } }, { preferences: { workMode: 'remote-only' } },
+      { preferences: { minSalary: '200000' } }, { preferences: { workMode: 'remote-only' } },
       { autoDismiss: { enabled: false } }, { autoDismiss: { below: 7 } },
       { dupAuto: { enabled: false } }, { dupAuto: { min: 90 } },
       { scoreWeights: { pay: 3 } }, { scoreWeights: { skills: 2 } },
     ]) expect((await json('PATCH', '/profile', body)).status).toBe(200);
     expect(await get()).toMatchObject({
-      preferences: { ...PREFS, minSalary: '2', workMode: 'remote-only' },
+      preferences: { ...PREFS, minSalary: '200000', workMode: 'remote-only' },
       autoDismiss: { enabled: false, below: 7, quiet: true }, dupAuto: { enabled: false, min: 90 },
       scoreWeights: { pay: 3, skills: 2, level: 1, location: 1, bonus_equity: 1, culture: 1 },
     });
@@ -288,7 +288,7 @@ describe('PATCH /profile: only what changed', () => {
   it('answers the whole profile, and bumps the version only when the preferences change', async () => {
     await seed();
     const v = (await get()).version as number;
-    expect((await json('PATCH', '/profile', { preferences: { minSalary: '1' }, homeCity: null })).body).toMatchObject({ version: v, preferences: PREFS });
+    expect((await json('PATCH', '/profile', { preferences: { minSalary: '100000' }, homeCity: null })).body).toMatchObject({ version: v, preferences: PREFS });
     expect((await json('PATCH', '/profile', { preferences: { note: 'x' } })).body.version).toBe(v + 1);
   });
 
@@ -298,15 +298,15 @@ describe('PATCH /profile: only what changed', () => {
   });
 
   it.each([
-    [{ preferences: { minSalary: '9', workMode: 'nope' } }],
-    [{ preferences: { minSalary: '9', nope: 1 } }],
+    [{ preferences: { minSalary: '190000', workMode: 'nope' } }],
+    [{ preferences: { minSalary: '190000', nope: 1 } }],
     [{ autoDismiss: { quiet: true, below: 11 } }],
     [{ autoDismiss: { quiet: true, nope: 1 } }],
     [{ dupAuto: { enabled: false, min: 49 } }],
     [{ scoreWeights: { pay: 2, skills: 6 } }],
     [{ scoreWeights: { pay: 2, nope: 1 } }],
-    [{ preferences: { minSalary: '9' }, nope: 1 }],
-    [{ preferences: { minSalary: '9' }, learnRuleMin: 0 }],
+    [{ preferences: { minSalary: '190000' }, nope: 1 }],
+    [{ preferences: { minSalary: '190000' }, learnRuleMin: 0 }],
   ])('%j is refused and the row stays as it was', async (body) => {
     await seed();
     const before = await get();
@@ -315,6 +315,15 @@ describe('PATCH /profile: only what changed', () => {
   });
 
   const patch = (body: unknown) => json('PATCH', '/profile', body);
+
+  it.each(['PATCH', 'PUT'])('%s refuses a lowest salary that is not an amount, by its reason, and stores nothing', async (method) => {
+    await seed();
+    const before = await get();
+    const r = await json(method, '/profile', { preferences: { ...PREFS, dealbreakers: method === 'PATCH' ? { add: [], remove: [] } : [], minSalary: 'abc' } });
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(r.body)).toContain('Enter a yearly amount');
+    expect(await get()).toEqual(before);
+  });
 
   it('answers with the values it replaced, only for what was sent, and sending them back puts them back', async () => {
     await seed();
@@ -339,9 +348,9 @@ describe('PATCH /profile: only what changed', () => {
   it('a stored value that does not parse takes its default for the merge and blocks no neighbour', async () => {
     await seed();
     handle.db.update(profile).set({ prefsJson: JSON.stringify({ ...PREFS, workMode: 'nope', titles: null }), autoDismissBelow: 0, scoreWeights: JSON.stringify({ skills: 1, level: 1, location: 1, pay: 0.3, bonus_equity: 1, culture: 1 }) }).run();
-    const r = await patch({ preferences: { minSalary: '3' }, autoDismiss: { quiet: false }, scoreWeights: { skills: 2 } });
+    const r = await patch({ preferences: { minSalary: '300000' }, autoDismiss: { quiet: false }, scoreWeights: { skills: 2 } });
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ preferences: { ...PREFS, minSalary: '3', workMode: 'remote-or-hybrid', titles: '' }, autoDismiss: { enabled: true, below: 6, quiet: false }, scoreWeights: { skills: 2, pay: 1 } });
+    expect(r.body).toMatchObject({ preferences: { ...PREFS, minSalary: '300000', workMode: 'remote-or-hybrid', titles: '' }, autoDismiss: { enabled: true, below: 6, quiet: false }, scoreWeights: { skills: 2, pay: 1 } });
   });
 
   it('only then: a group not sent keeps its stored value, and a bad value sent is refused by name', async () => {

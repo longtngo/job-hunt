@@ -1382,6 +1382,39 @@ describe('Auto-dismiss card: copies and the track record', () => {
 
 
 // A page showing old values must not put them back over changes made elsewhere: every save and choice sends only what was changed.
+describe('Lowest base salary', () => {
+  const box = () => screen.getByLabelText('Lowest base salary') as HTMLInputElement;
+  const open = async () => {
+    const sent: unknown[] = [];
+    serve();
+    server.use(http.patch('*/api/profile', async ({ request }) => { const body = (await request.json()) as Record<string, unknown>; sent.push(body); return HttpResponse.json(patched(base, body)); }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByLabelText('Lowest base salary');
+    return sent;
+  };
+
+  it('a text that is no amount is refused at Save: kept, with the reason beside the field, which takes focus', async () => {
+    const sent = await open();
+    fireEvent.change(box(), { target: { value: 'abc' } });
+    save();
+    expect(box().getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(box().getAttribute('aria-describedby')!)?.textContent).toContain('Enter a yearly amount');
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+    expect(box().value).toBe('abc');
+    expect(sent).toEqual([]);
+    fireEvent.change(box(), { target: { value: '$230k' } });
+    expect(box().getAttribute('aria-invalid')).toBeNull();
+  });
+
+  it.each(['230000', '230,000', '$230k', '230k', ''])('%j is saved', async (value) => {
+    const sent = await open();
+    fireEvent.change(box(), { target: { value } });
+    save();
+    await waitFor(() => expect(sent).toEqual([{ preferences: { minSalary: value } }]));
+    expect(box().getAttribute('aria-invalid')).toBeNull();
+  });
+});
+
 describe('a page whose values are old', () => {
   const stored = { ...base, preferences: base.preferences, autoDismiss: { enabled: true, below: 5, quiet: false }, dupAuto: { enabled: true, min: 85 }, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, homeCity: null };
   const open = async (page: React.ReactElement, ready: string) => {
@@ -1397,7 +1430,7 @@ describe('a page whose values are old', () => {
   const sw = (name: string) => screen.getByRole('switch', { name });
   const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   it.each([
-    ['a text field', () => { set('Lowest base salary', '9'); save(); }, { preferences: { minSalary: '9' } }],
+    ['a text field', () => { set('Lowest base salary', '90000'); save(); }, { preferences: { minSalary: '90000' } }],
     ['work mode', () => { set('Work mode', 'any'); save(); }, { preferences: { workMode: 'any' } }],
     ['home city', () => set('Home city', HOME_CITY_NAMES[0]), { homeCity: HOME_CITY_NAMES[0] }],
     ['a removed dealbreaker', () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Onsite' })); save(); }, { preferences: { dealbreakers: { add: [], remove: ['Onsite'] } } }],

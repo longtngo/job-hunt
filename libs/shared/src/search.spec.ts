@@ -1,6 +1,6 @@
 import { copy } from './copy';
 import { prompts } from './prompts';
-import { effectiveQueries, hitRoleKey, minSalaryOf, pass1, pass2, SearchCall, SearchInput, STICKY, unsafeHost, type SearchHit } from './search';
+import { effectiveQueries, hitRoleKey, isPayText, minSalaryOf, pass1, pass2, SearchCall, SearchInput, STICKY, unsafeHost, type SearchHit } from './search';
 import { REAL_HITS } from './search.fixture';
 import { urlKey } from './url-key';
 
@@ -18,6 +18,11 @@ describe('minSalaryOf', () => {
   it.each([['$170,000', 170000], ['170k', 170000], ['USD 170k+', 170000], ['$170K', 170000], ['$150000', 150000], ['competitive', null], ['', null], [undefined, null], ['$5', null], ['£170k', null], ['€170k', null], ['¥17000000', null], ['CA$170k', null], ['CAD 170k', null], ['GBP 170k', null],
     ['US$170k', 170000], ['USD$170k', 170000], ['USD $170k', 170000], ['170k USD', 170000], ['A$150k', null], ['AU$150k', null], ['NZ$150k', null], ['S$150k', null], ['R$200k', null], ['HK$1,000,000', null], ['₹1500000', null], ['₩100000000', null], ['$150k USA', null]])(
     '%j -> %j', (t, v) => expect(minSalaryOf(t)).toBe(v));
+});
+
+describe('isPayText', () => {
+  it.each(['', '  ', '230000', '230,000', '$230k', '230k', 'USD 170k+', '£90k', '€80,000', 'CA$170k'])('%j is taken', (t) => expect(isPayText(t)).toBe(true));
+  it.each(['abc', 'competitive', 'ABC', '$5', '90', '$80/hr'])('%j is refused', (t) => expect(isPayText(t)).toBe(false));
 });
 
 describe('pass1', () => {
