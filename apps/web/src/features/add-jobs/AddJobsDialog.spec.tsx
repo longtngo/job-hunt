@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, cleanup } from '@testing-library/react';
 import { spoken } from '../../test/toasts';
 import { http, HttpResponse } from 'msw';
 import { copy, JOBS_BATCH_MAX, type CreateJobsResult } from '@jh/shared';
@@ -552,6 +552,8 @@ describe('what an Undo of a hand-added job looks at, and where it leaves the per
     act(() => { if (undo.isConnected) return runUndo(); dismissMessage(); runUndo(); });
     expect(await refused()).toBeTruthy();
     expect(st.undone).toBe(0);
+    cleanup(); // leaving sends a refused note again: inside this test, not into the next
+    await wait(50);
   });
 
   it('a note that was saved does not keep it', async () => {
