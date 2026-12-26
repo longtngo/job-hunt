@@ -49,7 +49,7 @@ export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name
           </>
         )}
         <DropdownMenuItem onSelect={onProfile} className={tall}><Settings />Profile &amp; settings</DropdownMenuItem>
-        {onIntegrations && <DropdownMenuItem onSelect={onIntegrations} className={tall}><Plug />Integrations</DropdownMenuItem>}
+        {onIntegrations && <DropdownMenuItem onSelect={onIntegrations} className={tall}><Plug />Accounts</DropdownMenuItem>}
         {/* After the menu has gone: it gives focus back to its button, which the box then returns it to. */}
         {!compact && <DropdownMenuItem onSelect={() => setTimeout(showShortcuts)} className={tall}><Keyboard />Keyboard shortcuts<span className="ml-auto"><Kbd k="?" /></span></DropdownMenuItem>}
         <DropdownMenuSeparator />

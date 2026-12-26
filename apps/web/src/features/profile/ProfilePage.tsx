@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/messages';
-import { AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
+import { endedWord, AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -279,7 +279,7 @@ function Scoring({ p }: { p: ProfileData }) {
       if (n < es.length) toast.error(`Couldn't bring back ${plural(es.length - n, 'job')}.`);
       return `Moved ${plural(n, 'job')} back to your Inbox`;
     }, '#auto-dismiss h2');
-    toast(`Moved ${plural(moved, 'job')} to ${quiet ? 'Finished as Abandoned' : 'Filtered'}`, { id: 'auto-dismiss', ...(moved > 0 && es.length === moved && { undo }) });
+    toast(`Moved ${plural(moved, 'job')} to ${quiet ? `Finished as ${endedWord('passed')}` : 'Filtered'}`, { id: 'auto-dismiss', ...(moved > 0 && es.length === moved && { undo }) });
   };
   const dismiss = (e: React.MouseEvent<HTMLButtonElement>) => {
     const button = e.currentTarget, ids = new Set(under.map((j) => j.id)), quiet = saved.quiet;

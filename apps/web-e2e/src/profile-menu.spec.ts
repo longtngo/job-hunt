@@ -50,7 +50,7 @@ test('profile menu: System follows the computer', async ({ page }) => {
 
 test('profile menu: Profile & settings and Integrations open their Settings pages', async ({ page }) => {
   await page.goto('/');
-  await openSettings(page, 'Integrations');
+  await openSettings(page, 'Accounts');
   await expect(settingsPage(page, 'Accounts')).toHaveAttribute('aria-current', 'page');
   await openSettings(page);
   await expect(settingsPage(page, 'Resume and preferences')).toHaveAttribute('aria-current', 'page');

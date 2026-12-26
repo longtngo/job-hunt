@@ -13,7 +13,7 @@ import { api } from '@/api/client';
 import { useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { BOX, CONTROL, undoOf } from '@/features/profile/SettingRow';
-import { useDrafts } from '@/lib/drafts';
+import { hold, useDrafts } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { EMPTY_DRAFT, HandForm, type HandDraft } from './HandForm';
@@ -75,7 +75,7 @@ function saidSaved(qc: QueryClient, kept: Map<string, HandDraft>, keep: (d: Hand
     const free = blank(kept.get(HAND)); // something typed since wins
     await api('POST', `jobs/${id}/manual/undo`, { notes: typed.notes.trim() || undefined });
     leaveJob(id);
-    if (blank(kept.get(HAND))) { kept.set(HAND, typed); keep(typed); shown?.hand(typed); }
+    if (blank(kept.get(HAND))) { hold(kept, HAND, typed); keep(typed); shown?.hand(typed); }
     qc.removeQueries({ queryKey: ['job', id] });
     await Promise.all(['jobs', 'activity'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
     return free ? `${name} is taken out again. What you typed is in Add jobs.` : `${name} is taken out again.`;
@@ -95,7 +95,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   const drafts = useDrafts<HandDraft>();
   const [draft, setDraft] = useState(start);
-  const onDraft = (d: HandDraft) => { setDraft(d); keep(d); drafts.set(HAND, d); };
+  const onDraft = (d: HandDraft) => { setDraft(d); keep(d); hold(drafts, HAND, d, !blank(d)); };
   const [text, setText] = useState(() => kept.get(LINKS) ?? '');
   useEffect(() => {
     const me = { links: setText, hand: setDraft };
@@ -149,7 +149,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
 
   const edit = (v: string) => {
     setText(v); setResult(null); setAdded(false);
-    if (v) kept.set(LINKS, v); else kept.delete(LINKS);
+    if (v) hold(kept, LINKS, v); else kept.delete(LINKS);
   };
   const pick = (t: string) => { setTab(t as Tab); kept.set(TAB, t); };
   const check = () => create.mutate({ urls: links, dryRun: true }, { onSuccess: setResult });
@@ -162,7 +162,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
       const made = new Set(r.created.map((c) => c.url));
       // What was not used stays in the box: lines with no link, links refused, and any sent that did not become a job.
       const left = all.filter((l) => !LINK.test(l) || was.invalid.includes(l) || r.invalid.includes(l)).join('\n');
-      if (left) kept.set(LINKS, left); else kept.delete(LINKS);
+      if (left) hold(kept, LINKS, left); else kept.delete(LINKS);
       // Lands after the box has gone: news, which waits while the person is busy.
       if (made.size) toast(`Added ${plural(made.size, 'job')}`, { waits: !open.current });
       if (!open.current) return;
@@ -178,14 +178,14 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
     edit('');
     first();
     toast('Cleared the links', { id: 'add-cleared', undo: undoOf('Brought back the links', "Couldn't bring back the links.",
-      async () => { if (!kept.get(LINKS)) { kept.set(LINKS, was); shown?.links(was); } }, boxField('textarea')) });
+      async () => { if (!kept.get(LINKS)) { hold(kept, LINKS, was); shown?.links(was); } }, boxField('textarea')) });
   };
   const clearHand = () => {
     const was = draft;
     onDraft(EMPTY_DRAFT);
     first();
     toast('Cleared what you typed', { id: 'add-cleared', undo: undoOf('Brought back what you typed', "Couldn't bring back what you typed.",
-      async () => { if (blank(drafts.get(HAND))) { drafts.set(HAND, was); keep(was); shown?.hand(was); } }, boxField('[name="company"]')) });
+      async () => { if (blank(drafts.get(HAND))) { hold(drafts, HAND, was); keep(was); shown?.hand(was); } }, boxField('[name="company"]')) });
   };
 
   return (

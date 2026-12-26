@@ -1,3 +1,4 @@
+import { outcomeWord } from '@/lib/company';
 import { messageBox, toast } from '@/lib/messages';
 import type { NoteRequest, SaveNote } from './MoveNote';
 import { ApiError } from '@/api/client';
@@ -16,7 +17,7 @@ export function moveToast(j: JobSummary, to: Status, eventId: number | null, und
   const name = jobInSentence(j);
   const text =
     finish ? (finish.ended === 'passed' ? `Passed on ${name}.` : `Finished ${name}: ${finish.ended === 'withdrew' ? 'I withdrew' : endedWord(finish.ended).toLowerCase()}.`)
-    : j.status === 'done' && to === 'ingested' ? `Moved ${name} to ${targetLabel(to)}. The outcome${j.outcome ? ` (${j.outcome})` : ''} was cleared.`
+    : j.status === 'done' && to === 'ingested' ? `Moved ${name} to ${targetLabel(to)}. The outcome${outcomeWord(j) && ` (${outcomeWord(j)})`} was cleared.`
     : j.status === 'snoozed' && to === (j.snoozedFrom ?? 'ingested') ? `Moved ${name} back to ${targetLabel(to)}.`
     : `Moved ${name} to ${targetLabel(to)}.`;
   toast(followUpCleared ? `${text} Follow-up cleared.` : text, typeof eventId === 'number' ? {

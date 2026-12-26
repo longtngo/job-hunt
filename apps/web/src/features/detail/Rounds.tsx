@@ -39,7 +39,7 @@ function personError({ row, field }: Bad, value: string): string {
   return /^https?:\/\//i.test(value) ? `${who} isn't a valid web address` : `${who} must start with http:// or https://`;
 }
 
-function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, formRef }: { draftKey: string; initial?: Round; pending: boolean; error?: Error | null; onSubmit: (b: RoundInput) => void; onCancel: () => void; formRef?: React.Ref<HTMLFormElement> }) {
+function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, onShut, formRef }: { draftKey: string; initial?: Round; pending: boolean; error?: Error | null; onSubmit: (b: RoundInput) => void; onCancel: () => void; onShut: () => void; formRef?: React.Ref<HTMLFormElement> }) {
   const { value: { kind, when, rows, notes }, set: change, left } = useDraft<Draft>(draftKey, {
     kind: initial?.kind ?? '',
     when: initial?.scheduledAt ? toLocal(initial.scheduledAt) : '',
@@ -97,7 +97,7 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, form
   const invalid = (i: number, f: keyof Row) => (bad?.row === i && bad.field === f ? { 'aria-invalid': true, 'aria-describedby': errId } : flag(serverField?.row === i && serverField.field === f));
   return (
     // data-own-escape: Escape is the form's Cancel and only that; the job stays for the next press.
-    <form ref={formRef} data-own-escape onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); if (!pending) onCancel(); } }} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
+    <form ref={formRef} data-own-escape onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); if (!pending) onShut(); } }} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
       <b>{initial ? `Edit round ${initial.n}` : 'New round'}</b>
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" readOnly={pending} autoFocus={!left} {...flag(named === 'kind')} value={kind} onChange={(e) => change('kind', e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>
@@ -179,7 +179,9 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
   // mutateAsync: mutate's callbacks never fire once the card is gone (panel closed, section collapsed); a success then sets state and
   // focuses refs of a card that is gone, which does nothing.
   const opening = useOpening();
-  const closeEdit = () => { editSave.drop(); opening.current = ++openings; edit.reset(); setEditing(false); };
+  // Escape shuts the form and keeps the words; only Cancel (`closeEdit`) drops them.
+  const shutEdit = () => { opening.current = ++openings; edit.reset(); setEditing(false); };
+  const closeEdit = () => { editSave.drop(); shutEdit(); };
   const editSave = useSave(`edit-${r.id}`, () => setEditing(false));
   const saveEdit = (b: RoundInput) => {
     const at = opening.current;
@@ -191,7 +193,7 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
     const t = track(`round-${r.id}-outcome`, copy.lost.roundSave(r.n, jobInSentence(d)));
     outcome.mutateAsync({ id: r.id, outcome: v as Round['outcome'] & string }).catch(t.failed);
   };
-  if (editing) return <RoundForm draftKey={`edit-${r.id}`} initial={r} pending={editSave.busy} error={edit.error} onCancel={closeEdit} onSubmit={saveEdit} />;
+  if (editing) return <RoundForm draftKey={`edit-${r.id}`} initial={r} pending={editSave.busy} error={edit.error} onCancel={closeEdit} onShut={shutEdit} onSubmit={saveEdit} />;
   return (
     <section aria-label={`Round ${r.n}`} className="my-2 rounded-lg border p-4">
       <div className="flex flex-wrap items-start gap-2">
@@ -237,7 +239,8 @@ export function Rounds({ d }: { d: JobDetail }) {
   const track = useLostSave();
   // Openings numbered, as for the edit form: an add settles for the opening it was made from.
   const opening = useOpening();
-  const closeAdd = () => { addSave.drop(); opening.current = ++openings; add.reset(); setAdding(false); };
+  const shutAdd = () => { opening.current = ++openings; add.reset(); setAdding(false); };
+  const closeAdd = () => { addSave.drop(); shutAdd(); };
   const addSave = useSave(`new-${d.id}`, () => setAdding(false));
   const addRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -257,7 +260,7 @@ export function Rounds({ d }: { d: JobDetail }) {
         <h3 id={id} className="flex-1 text-sm font-semibold">Interview rounds</h3>
         {!adding && <Button ref={addRef} variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal compact:min-h-11" onClick={() => setAdding(true)}><Plus />Add a round</Button>}
       </div>
-      {adding && <RoundForm draftKey={`new-${d.id}`} formRef={formRef} pending={addSave.busy} error={add.error} onCancel={closeAdd} onSubmit={(input) => {
+      {adding && <RoundForm draftKey={`new-${d.id}`} formRef={formRef} pending={addSave.busy} error={add.error} onCancel={closeAdd} onShut={shutAdd} onSubmit={(input) => {
         const at = opening.current;
         const mine = () => opening.current === at;
         const t = track(`round-add-${d.id}-${at}`, copy.lost.roundAdd(jobInSentence(d)), mine);

@@ -30,7 +30,7 @@ const findBox = () => screen.findByRole('searchbox', { name: 'Find a job' });
 const results = () => within(document.querySelector<HTMLElement>('[data-search-results]')!);
 const found = () => results().queryAllByRole('article');
 /** Opens the avatar menu and picks a page from it. */
-const goTo = async (page: 'Profile & settings' | 'Integrations') => { await openProfileMenu(); fireEvent.click(screen.getByRole('menuitem', { name: page })); };
+const goTo = async (page: 'Profile & settings' | 'Accounts') => { await openProfileMenu(); fireEvent.click(screen.getByRole('menuitem', { name: page })); };
 let qc: ReturnType<typeof testQueryClient>;
 const renderApp = () => {
   qc = testQueryClient();
@@ -1049,7 +1049,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1)] });
       integrations();
       renderApp();
-      await goTo('Integrations');
+      await goTo('Accounts');
       await waitFor(() => expect(current(/^Accounts/)).toBe('page'));
       expect(profileButton().getAttribute('aria-current')).toBe('page');
     });
@@ -1058,7 +1058,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1)] });
       integrations();
       renderApp();
-      await goTo('Integrations');
+      await goTo('Accounts');
       await waitFor(() => expect(current(/^Accounts/)).toBe('page'));
       await goTo('Profile & settings');
       await waitFor(() => expect(current(/^Resume and preferences/)).toBe('page'));

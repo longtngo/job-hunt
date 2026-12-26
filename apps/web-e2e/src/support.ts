@@ -68,7 +68,7 @@ export const detail = (j: ReturnType<typeof job>) => ({
 });
 
 /** Open Settings from the profile menu: the avatar button, then one of its two items. */
-export const openSettings = async (page: Page, item: 'Profile & settings' | 'Integrations' = 'Profile & settings') => {
+export const openSettings = async (page: Page, item: 'Profile & settings' | 'Accounts' = 'Profile & settings') => {
   await page.getByRole('button', { name: /^Profile menu/ }).click();
   await page.getByRole('menuitem', { name: item }).click();
 };

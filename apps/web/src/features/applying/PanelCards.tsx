@@ -9,7 +9,7 @@ import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
-import { useDrafts } from '@/lib/drafts';
+import { hold, useDrafts } from '@/lib/drafts';
 import { Actions, Callout, Note, Row, TOUCH } from './ApplyPanel';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useCompact } from '@/lib/use-compact';
@@ -58,7 +58,7 @@ function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Quest
   const drafts = useDrafts<string>();
   const key = `answer:${r.id}:${q.fieldId}:${q.label}:${q.draft}`;
   const [v, setOwn] = useState(() => drafts.get(key) ?? q.draft ?? '');
-  const setV = (text: string) => { drafts.set(key, text); setOwn(text); };
+  const setV = (text: string) => { hold(drafts, key, text, !!text.trim() && text !== (q.draft ?? '')); setOwn(text); };
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
   const essay = q.kind === 'essay';
@@ -105,7 +105,7 @@ function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Quest
       </Row>
       {keep && (
         <label className="flex items-start gap-[7px] text-xs">
-          <input type="checkbox" className="mt-0.5" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for next time (Profile, Saved answers)
+          <input type="checkbox" className="mt-0.5" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for next time (Settings, Application answers)
         </label>
       )}
       <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
@@ -345,7 +345,7 @@ function FileAskBody({ r, ask, onProfile }: { r: ApplyRunDetail; ask: NonNullabl
         {!stop && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDismissed(true)}>Cancel</Button>}
         <input ref={pick} type="file" hidden tabIndex={-1} aria-label={`File for ${ask.label}`} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) attach.mutate(f); }} />
       </Row>
-      {ask.resume && !r.savedResume && <Note>You have no saved resume. Add one in <Button variant="link" className={LINK} onClick={onProfile}>Profile</Button>, or choose a file from your computer.</Note>}
+      {ask.resume && !r.savedResume && <Note>You have no saved resume. Add one in <Button variant="link" className={LINK} onClick={onProfile}>Settings, Resume and preferences</Button>, or choose a file from your computer.</Note>}
       {!stop && <Note>The file goes into the page for you. The agent stays paused: click Hand back when you want it to carry on.</Note>}
     </div>
   );
@@ -420,7 +420,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
           </label>
         ))}
       </div>
-      <Note>Work authorization, sponsorship, employment status and the voluntary questions (gender, race, veteran, disability) are in Profile, Application details. Left blank, the agent asks you when a form needs one.</Note>
+      <Note>Work authorization, sponsorship, employment status and the voluntary questions (gender, race, veteran, disability) are in Settings, Application answers. Left blank, the agent asks you when a form needs one.</Note>
       <Row>
         <Button disabled={busy} onClick={save}>Save and start</Button>
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>

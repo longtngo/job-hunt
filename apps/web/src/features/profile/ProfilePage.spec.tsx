@@ -653,8 +653,8 @@ describe('Scoring: the filter line', () => {
     await sweepNow();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Filtering…' })).toBeTruthy());
     w.release();
-    await waitFor(() => expect(said('Moved 2 jobs to Finished as Abandoned')).toBeTruthy());
-    expect(said('Moved 2 jobs to Finished as Abandoned')!.undo).toBeUndefined();
+    await waitFor(() => expect(said('Moved 2 jobs to Finished as Passed')).toBeTruthy());
+    expect(said('Moved 2 jobs to Finished as Passed')!.undo).toBeUndefined();
   });
 
   it('Undo of the filter when one job was answered meanwhile says how many went back', async () => {

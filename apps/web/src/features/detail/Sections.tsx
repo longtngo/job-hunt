@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useDrafts } from '@/lib/drafts';
+import { outcomeWord } from '@/lib/company';
+import { hold, useDrafts } from '@/lib/drafts';
 import { useDraft, useSave } from '@/lib/drafts';
 import { createPortal } from 'react-dom';
 import { onlineManager, useIsMutating, useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query';
@@ -57,6 +58,10 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
   const has = stored !== '';
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
+  // Words not sent yet: Escape closes the line and keeps them.
+  const drafts = useDrafts<string>();
+  const key = `score-note:${d.id}:${k}`;
+  const type = (v: string) => { setText(v); if (v === stored) drafts.delete(key); else hold(drafts, key, v); };
   const toggle = useRef<HTMLButtonElement>(null);
   const errId = useId();
   // The text the last send carried, '' until one is made. Escape closes the line but leaves the failure showing, and the editor is
@@ -69,10 +74,11 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
   // keeps the line open with its text: "Enter again" retries it, and the error shows under it (design §9).
   const send = (t: string): Promise<boolean> => {
     tried.current = t;
-    if (t === stored) return Promise.resolve(true); // nothing changed: nothing to send, and the line may close
+    const done = () => { if (drafts.get(key) === t) drafts.delete(key); return true; };
+    if (t === stored) return Promise.resolve(done()); // nothing changed: nothing to send, and the line may close
     const lost = track(`note-${d.id}-${k}`, copy.yours.lostNoteError(label, jobInSentence(d)));
     // mutateAsync: the row can be gone before it settles (panel closed, Why collapsed), and then a toast must say it failed.
-    return m.mutateAsync({ note: { [k]: t } }).then(() => true, () => { lost.failed(); return false; });
+    return m.mutateAsync({ note: { [k]: t } }).then(done, () => { lost.failed(); return false; });
   };
   // Browser Back (and a sheet closed from outside) takes the row away with the line open and no blur: send it then, as `Notes` does.
   // Not what was already sent.
@@ -90,7 +96,7 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
         // cancels the line only, as the panel's other inline boxes do (data-own-escape). A composing Enter is the IME candidate being
         // confirmed, not a save, so it is guarded exactly as the chat input's is (chat/SideChat.tsx); Escape stays unguarded.
         <form data-own-escape onSubmit={(e) => { e.preventDefault(); shut(text, true); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); toggle.current?.focus(); } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); shut(text, true); } }}>
-          <Textarea aria-label={`Note on ${label}`} aria-invalid={inputRefused(m.error) || undefined} aria-describedby={m.isError ? errId : undefined} placeholder="Optional note: why this score" autoFocus rows={1} className="min-h-8 py-1 text-[12.5px]" value={text} onChange={(e) => setText(e.target.value)} />
+          <Textarea aria-label={`Note on ${label}`} aria-invalid={inputRefused(m.error) || undefined} aria-describedby={m.isError ? errId : undefined} placeholder="Optional note: why this score" autoFocus rows={1} className="min-h-8 py-1 text-[12.5px]" value={text} onChange={(e) => type(e.target.value)} />
         </form>
       )}
       {m.isPending && <p role="status" className="text-xs text-muted-foreground">{copy.yours.noteSaving(label)}</p>}
@@ -102,7 +108,7 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
     toggle: (
       <Button ref={toggle} size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground compact:size-[44px]" aria-expanded={open}
         aria-label={has ? `Edit your note on ${label}` : `Add a note on ${label}`} title={has ? `Edit your note on ${label}` : `Add a note on ${label}`}
-        onClick={() => { if (open) shut(text); else { if (!m.isError) tried.current = null; setText(m.isError ? tried.current ?? '' : stored); setOpen(true); } }}>
+        onClick={() => { if (open) shut(text); else { if (!m.isError) tried.current = null; setText(drafts.get(key) ?? (m.isError ? tried.current ?? '' : stored)); setOpen(true); } }}>
         <MessageSquare className="size-3.5" fill={has ? 'currentColor' : 'none'} stroke={has ? 'none' : 'currentColor'} />
       </Button>
     ),
@@ -708,7 +714,7 @@ export function Timeline({ d }: { d: JobDetail }) {
           {/* "duplicate" is the app's word on the move of a copy (yours with "Same job", or the AI's), never shown. */}
           <span className="min-w-0 flex-1 wrap-anywhere">
             {e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
-              : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome})`}{e.note && `: ${e.note}`}</>}
+              : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome === 'Abandoned' ? (e === d.timeline.filter((x) => x.toStatus === 'done').at(-1) ? outcomeWord({ ...d, outcome: e.outcome }) || 'Set aside' : 'Passed') : e.outcome})`}{e.note && `: ${e.note}`}</>}
           </span>
         </li>
       ))}

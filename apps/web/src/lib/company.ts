@@ -46,3 +46,6 @@ export function companyNotes(jobs: readonly JobSummary[]): Map<number, string> {
   }
   return notes;
 }
+
+/** A finished job's outcome in the app's words, never the stored "Abandoned"; '' where the app put it aside itself. */
+export const outcomeWord = (j: { outcome?: Outcome | null; ended?: Ended; appMoved?: boolean }) => (j.outcome !== 'Abandoned' ? (j.outcome ?? '') : j.appMoved ? '' : endedWord(j.ended ?? 'passed'));

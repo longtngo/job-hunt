@@ -79,7 +79,7 @@ describe('ProfileMenu', () => {
   it('opens with both pages; the header shows only with a name', async () => {
     mount({ name: 'Ada Lovelace' });
     const menu = await openProfileMenu();
-    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Profile & settings', 'Integrations', 'Keyboard shortcuts?']);
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Profile & settings', 'Accounts', 'Keyboard shortcuts?']);
     expect(menu.textContent).toContain('Ada Lovelace');
     expect(screen.getByText('Ada Lovelace').getAttribute('title')).toBe('Ada Lovelace');
     expect(screen.getByText('From your LinkedIn login')).toBeTruthy();
@@ -103,7 +103,7 @@ describe('ProfileMenu', () => {
   it('Integrations calls onIntegrations and closes the menu', async () => {
     const p = mount();
     await openProfileMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Integrations' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Accounts' }));
     expect(p.onIntegrations).toHaveBeenCalledTimes(1);
     expect(p.onProfile).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());

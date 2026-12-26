@@ -104,7 +104,7 @@ describe('PanelCards: questions', () => {
     expect(screen.getByText('What are your salary expectations for this role?')).toBeTruthy();
     expect(screen.getByText('The post lists $170K - $230K.')).toBeTruthy();
     const card = screen.getByText('The agent needs you · page 2 of 3').parentElement!;
-    const remember = within(card).getByRole('checkbox', { name: 'Remember for next time (Profile, Saved answers)' }) as HTMLInputElement;
+    const remember = within(card).getByRole('checkbox', { name: 'Remember for next time (Settings, Application answers)' }) as HTMLInputElement;
     expect(remember.checked).toBe(true);
     expect(within(card).getByRole('button', { name: 'take control and type it yourself' })).toBeTruthy();
     expect(within(card).getByRole('button', { name: 'leave it blank and stop before Submit' })).toBeTruthy();
@@ -815,7 +815,7 @@ describe('MissingBasics', () => {
     expect(phone.value).toBe('');
     expect(phone.className).toMatch(/border-mid/);
     expect(screen.getByLabelText('Email').className).not.toMatch(/border-mid/);
-    expect(screen.getByText(/Profile, Application details/)).toBeTruthy();
+    expect(screen.getByText(/in Settings, Application answers/)).toBeTruthy();
   });
 
   it('Save and start sends what was typed or suggested, and basicsConfirmed, then enqueues; onStarted gets the run', async () => {
@@ -1104,7 +1104,7 @@ describe('PanelCards: file ask', () => {
     expect(screen.queryByRole('button', { name: /Use my saved resume/ })).toBeNull();
     expect(btn('Choose a file…')).toBeTruthy();
     expect(screen.getByText(/You have no saved resume/)).toBeTruthy();
-    fireEvent.click(btn('Profile'));
+    fireEvent.click(btn('Settings, Resume and preferences'));
     expect(onProfile).toHaveBeenCalledOnce();
   });
 
@@ -1226,4 +1226,16 @@ describe('PanelCards: file ask', () => {
     mount(<PanelCards run={asked({ state: 'stopped', reason: 'needs-file', control: 'agent' })} {...cbs()} />);
     expect(screen.queryByRole('button', { name: 'Choose a file…' })).toBeNull();
   });
+});
+
+it('words typed in an answer box are asked about before a reload; the draft as the agent wrote it is not', async () => {
+  const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  serve();
+  mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+  const box = screen.getByRole('textbox', { name: 'Draft answer' });
+  expect(asks()).toBe(false);
+  fireEvent.change(box, { target: { value: 'my own words' } });
+  expect(asks()).toBe(true);
+  fireEvent.change(box, { target: { value: essay.draft } });
+  expect(asks()).toBe(false);
 });

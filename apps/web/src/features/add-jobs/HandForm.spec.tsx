@@ -173,7 +173,7 @@ describe('HandForm', () => {
       fill('Company', 'Datadog'); fill('Job title', 'Senior Software Engineer');
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('You already have this job: Datadog · Senior Software Engineer, in Finished (Abandoned) since Nov 20.');
+      expect(sentence()).toBe('You already have this job: Datadog · Senior Software Engineer, in Finished (Passed) since Nov 20.');
       expect(screen.getByText('You already have this job:').tagName).toBe('STRONG');
       expect(document.activeElement).toBe(screen.getByRole('alert')); // the fields were disabled while saving, so focus had dropped
       expect(saveBtn().getAttribute('aria-disabled')).toBe('true');
@@ -244,7 +244,7 @@ describe('HandForm', () => {
       fillLinear();
       save();
       await screen.findByRole('alert');
-      expect(sentence()).toBe('You already have this job: -<b>A</b> $x | [y] * · Eng\nineer, in Finished (Abandoned) since Nov 20.');
+      expect(sentence()).toBe('You already have this job: -<b>A</b> $x | [y] * · Eng\nineer, in Finished (Passed) since Nov 20.');
       expect(screen.getByRole('alert').querySelector('b')).toBeNull();
     });
 

@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react';
+import { outcomeWord } from '@/lib/company';
 import { useQueryClient } from '@tanstack/react-query';
 import { InfoIcon } from 'lucide-react';
 import { cn } from 'cn';
@@ -104,7 +105,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, onClear, h
             <div role="alert" tabIndex={-1} ref={take} className="flex gap-2 rounded-lg bg-new-soft px-3 py-2.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:col-span-2">
               <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
               <div className="grid min-w-0 gap-2">
-                <p className="wrap-anywhere"><strong>You already have this job:</strong> {jobAndTitle(dup.duplicate)}{dup.duplicate.archived ? ', archived.' : `, in ${placeName(qc.getQueryData<JobsData>(['jobs']), dup.duplicate)}${dup.duplicate.outcome ? ` (${dup.duplicate.outcome})` : ''} since ${shortDate(dup.duplicate.statusChangedAt)}.`}</p>
+                <p className="wrap-anywhere"><strong>You already have this job:</strong> {jobAndTitle(dup.duplicate)}{dup.duplicate.archived ? ', archived.' : `, in ${placeName(qc.getQueryData<JobsData>(['jobs']), dup.duplicate)}${outcomeWord(dup.duplicate) && ` (${outcomeWord(dup.duplicate)})`} since ${shortDate(dup.duplicate.statusChangedAt)}.`}</p>
                 <div className="flex flex-wrap gap-1.5">
                   <Button type="button" variant="outline" className={CONTROL} onClick={() => onOpen(dup.duplicate.id)}>Open it</Button>
                   {!dup.sameLink && <Button type="button" variant="outline" className={CONTROL} onClick={() => save(true)}>Add anyway</Button>}

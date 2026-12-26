@@ -339,7 +339,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     renderApp();
     await pick(/^Inbox/);
     await openProfileMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Integrations' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Accounts' }));
     await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=integrations'));
     await pick(/^Board/);
     await waitFor(() => expect(window.location.search).toBe('?tab=board'));
@@ -985,7 +985,7 @@ describe('unsaved text in Settings', () => {
   it.each(['Discard', 'Save'])('profile menu > Integrations, then %s: focus is not left on nothing', async (answer) => {
     await typed();
     await openProfileMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Integrations' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Accounts' }));
     await asks();
     press(answer);
     await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=integrations'));

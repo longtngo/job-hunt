@@ -1,11 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { holdUnload } from '@/features/profile/leave';
+
+/** Whatever drops a draft also ends its question before a reload. */
+class Drafts extends Map<string, unknown> {
+  override delete(key: string) { holdUnload(key, false); return super.delete(key); }
+}
+/** Keeps `value` under `key`. `typed`: it holds words of the person's, so a reload or a closed tab asks first. */
+export function hold<T>(drafts: Map<string, T>, key: string, value: T, typed = true) {
+  drafts.set(key, value);
+  holdUnload(key, typed);
+}
 
 const all = new WeakMap<QueryClient, Map<string, unknown>>();
 /** What was typed and not saved, kept by key while the app is open: a form left with its job comes back as it was. */
 export function useDrafts<T>() {
   const qc = useQueryClient();
-  return (all.get(qc) ?? all.set(qc, new Map()).get(qc)!) as Map<string, T>;
+  return (all.get(qc) ?? all.set(qc, new Drafts()).get(qc)!) as Map<string, T>;
 }
 
 /** The fields of a form the person has changed, and only those: the rest follow what the server says now. */
@@ -16,7 +27,7 @@ export function useDraft<T extends object>(key: string, saved: T) {
   const set = <K extends keyof T>(k: K, v: T[K]) => setMine((m) => {
     const next = { ...m, [k]: v };
     if (JSON.stringify(v) === JSON.stringify(saved[k])) delete next[k];
-    if (Object.keys(next).length) drafts.set(key, next); else drafts.delete(key);
+    if (Object.keys(next).length) hold(drafts, key, next); else drafts.delete(key);
     return next;
   });
   // For a form that stays on screen after it is saved or discarded.

@@ -21,7 +21,7 @@ export function IntegrationsPage() {
   const add = (filled: boolean) => <Act variant={filled ? 'default' : 'outline'} onClick={() => setWizard({ start: 1 })}><PlusIcon aria-hidden />Add account</Act>;
   return (
     <div ref={keep.ref}>
-      {!linkedin ? (isError ? <p className="py-3 text-sm">Couldn't load your integrations.</p> : <Skeleton className="my-3 h-40 w-full" />) : (
+      {!linkedin ? (isError ? <p className="py-3 text-sm">Couldn't load your accounts.</p> : <Skeleton className="my-3 h-40 w-full" />) : (
         <>
           {none && (
             <Section title="Job sites">

@@ -68,7 +68,7 @@ test.describe('phone', () => {
     // Reached from inside the app, so the browser's Back has a page to go to.
     await page.goto('/');
     await page.getByRole('button', { name: /^Profile menu/ }).tap();
-    await page.getByRole('menuitem', { name: 'Integrations' }).tap();
+    await page.getByRole('menuitem', { name: 'Accounts' }).tap();
     await page.getByRole('button', { name: 'Add account' }).tap();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: /^LinkedIn/ }).tap();
