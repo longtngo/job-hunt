@@ -372,6 +372,37 @@ test.describe('on a phone', () => {
   });
 });
 
+// The row that goes brings the next one's button up under the pointer (lib/too-soon).
+for (const [name, context] of [['1440', { viewport: { width: 1440, height: 900 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
+  test(`${name}: a double press on Move to Inbox moves one job, and the next moves after the wait`, async ({ browser }) => {
+    const page = await browser.newPage(context);
+    const { drop } = await serve(page);
+    const moved: number[] = [];
+    await page.route('**/api/jobs/*/move-back', (route) => {
+      const id = Number(new URL(route.request().url()).pathname.split('/')[3]);
+      moved.push(id);
+      drop(id);
+      return route.fulfill({ json: { eventId: id * 1000 } });
+    });
+    // From a longer list: the shorter one does not hold the first press.
+    await page.goto('/?list=decide');
+    await expect(rows(page)).toHaveCount(24);
+    await page.getByRole('button', { name: /^Filtered/ }).click();
+    const r = (await move(page, 101).boundingBox())!;
+    const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+    const press = () => (name === 'phone' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+    for (const [gap, taken, left] of [[150, [101], 2], [500, [101, 102], 1]] as const) {
+      await press();
+      await page.waitForTimeout(gap);
+      await press();
+      await page.waitForTimeout(900);
+      expect(moved, `gap ${gap}`).toEqual(taken);
+      await expect(rows(page)).toHaveCount(left);
+    }
+    await page.context().close();
+  });
+}
+
 test.describe('on a phone on its side', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
 

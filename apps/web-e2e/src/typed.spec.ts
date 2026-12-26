@@ -477,6 +477,23 @@ for (const [name, context, faults] of [
       }
     }
     expect(changed).toEqual([]);
+    // A quick drag by mouse, down on the trigger and let go on an option at once, is a pick.
+    if (name === '1440') {
+      await set('Pending');
+      await page.reload();
+      await jobBox(page).getByRole('tab', { name: /^Progress/ }).click();
+      await expect(trigger).toHaveText('Pending');
+      await trigger.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+      await trigger.hover();
+      const began = Date.now();
+      await page.mouse.down();
+      const to = (await page.getByRole('option', { name: 'Passed' }).boundingBox())!;
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 5 });
+      await page.mouse.up();
+      expect(Date.now() - began).toBeLessThan(800);
+      await expect.poll(stored).toBe('Passed');
+      await expect(list).toHaveCount(0);
+    }
     // After the wait, under the opening press too: a pick is a pick, by the pointer and by key.
     await set('Pending');
     await page.reload();

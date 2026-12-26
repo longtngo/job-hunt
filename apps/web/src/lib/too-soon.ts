@@ -83,8 +83,9 @@ if (typeof document !== 'undefined') {
     up = (e.target as Element).closest?.('[data-just-opened]') ?? null;
     setTimeout(() => { up = null; });
     // A select picks on the mouse's way up, not on a click: prevented, Radix skips it, and the event still goes on to Radix's own
-    // listeners. No outline: the click that opens a select often ends over an option.
-    if (up?.matches('[role="option"]') && isMouse(e) && early(up)) e.preventDefault();
+    // listeners. No outline: the click that opens a select often ends over an option. Let go more than 10 px from where it went down
+    // (Radix's own number) it is a drag to the option, not a double press.
+    if (up?.matches('[role="option"]') && isMouse(e) && Math.abs(e.clientX - tap.x) <= 10 && Math.abs(e.clientY - tap.y) <= 10 && early(up)) e.preventDefault();
   }, true);
   // A menu opens on the way down, a row is swiped from there: the page's own handlers do not hear it.
   document.addEventListener('pointerdown', (e) => { down = e.pointerType; tap = { x: e.clientX, y: e.clientY, t: performance.now() }; if (held(e)) { e.preventDefault(); e.stopPropagation(); } }, true);

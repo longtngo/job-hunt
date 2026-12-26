@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode } from 'react';
+import { memo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { toast } from '@/lib/messages';
 import { BanIcon, BellIcon, CopyMinusIcon, InboxIcon, InfoIcon } from 'lucide-react';
@@ -31,8 +31,8 @@ export interface RowActs {
   pass: (j: JobSummary) => void;
   tick: (id: number, on: boolean) => void;
   followDialog: (id: number, focus: 'date' | 'reason') => void;
-  /** Asks to send a Filtered row's answer (false while Keep all out is out); `end` once it settles. */
-  begin: () => boolean;
+  /** Asks to send a Filtered row's answer with its press (false while Keep all out is out, or just after a row went); `end` once it settles. */
+  begin: (e: { detail: number; currentTarget: Element }) => boolean;
   end: () => void;
 }
 
@@ -173,8 +173,8 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
   const busy = useRef(false);
   const [out, setOut] = useState(false);
   const name = jobInSentence(j, true);
-  const press = () => {
-    if (busy.current || !acts.begin()) return;
+  const press = (ev: MouseEvent) => {
+    if (busy.current || !acts.begin(ev)) return;
     busy.current = true;
     setOut(true);
     const eventId = (e ?? d)!.eventId;

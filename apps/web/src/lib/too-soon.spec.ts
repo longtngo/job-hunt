@@ -83,18 +83,21 @@ it('a message button pressed by key holds nothing', () => {
   expect(acted).toHaveBeenCalledOnce();
 });
 
-it('a mouse let go on an option just drawn is prevented with no outline; a menu entry, a finger, and after the wait are not', () => {
+it('a mouse let go on an option just drawn, within 10 px of where it went down, is prevented with no outline; a drag, a menu entry, a finger, and after the wait are not', () => {
   document.body.innerHTML = '<div id="o" role="option">Failed</div><div id="m" role="menuitem">Delete</div>';
   const outline = get('o').animate = vi.fn();
   for (const id of ['o', 'm']) justOpened(get(id));
-  const letGo = (id: string, type: 'touch' | 'mouse') => {
-    const e = new MouseEvent('pointerup', { bubbles: true, cancelable: true });
+  get('o').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 100, clientY: 100 }));
+  const letGo = (id: string, type: 'touch' | 'mouse', x = 100, y = 100) => {
+    const e = new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y });
     Object.defineProperty(e, 'pointerType', { value: type });
     get(id).dispatchEvent(e);
     return e.defaultPrevented;
   };
   now += OPENED_FOR - 1;
   expect([letGo('o', 'mouse'), letGo('o', 'touch'), letGo('m', 'mouse')]).toEqual([true, false, false]);
+  // 10 px from where it went down is still a press on the spot (a double press); farther is a drag to the option, a pick.
+  expect([letGo('o', 'mouse', 100, 110), letGo('o', 'mouse', 90, 100), letGo('o', 'mouse', 100, 111), letGo('o', 'mouse', 89, 100)]).toEqual([true, true, false, false]);
   expect(outline).not.toHaveBeenCalled();
   now += 2;
   expect(letGo('o', 'mouse')).toBe(false);

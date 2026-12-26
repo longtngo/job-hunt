@@ -516,6 +516,9 @@ describe('a double press on a saved answer\'s Delete', () => {
     server.use(http.get('*/api/apply/answers', () => HttpResponse.json(rows)), http.delete('*/api/apply/answers/:id', ({ params }) => {
       gone.push(Number(params.id)); rows = rows.filter((r) => r.id !== Number(params.id)); return new HttpResponse(null, { status: 204 });
     }));
+    const outline = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: outline });
+    onTestFinished(() => { delete (HTMLElement.prototype as { animate?: unknown }).animate; });
     renderWithClient(<SavedAnswers />);
     const press = (id: number, detail: number) => fireEvent.click(screen.getByRole('button', { name: `Delete Question ${id}?` }), { detail });
     const left = (n: number) => waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(n));
@@ -525,6 +528,7 @@ describe('a double press on a saved answer\'s Delete', () => {
     press(2, 1);
     await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(gone).toEqual([1]);
+    expect(outline.mock.contexts).toEqual([screen.getByRole('button', { name: 'Delete Question 2?' })]); // the refusal shows
     now += 801;
     press(2, 1);
     await left(1);

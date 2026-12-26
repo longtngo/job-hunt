@@ -17,6 +17,7 @@ import { jobInSentence, linkLabel } from '@/lib/format';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { beingRead, INBOX_LISTS, inboxLists, type ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
+import { useRowGone } from '@/lib/too-soon';
 import { JobRow, type RowActs } from './JobRow';
 import { UnreadLinks } from './UnreadLinks';
 import { useKeptFocus } from './use-kept-focus';
@@ -119,6 +120,8 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const allOut = useRef(false);
   const rowsOut = useRef(0);
   const [out, setOut] = useState(0);
+  // The Filtered list's own count, whichever list is shown: going to a shorter list takes no row, so holds no press.
+  const rowGone = useRowGone(lists.filtered.length);
   const keepAll = async () => {
     if (allOut.current || rowsOut.current) return;
     allOut.current = true;
@@ -175,7 +178,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     },
     tick: (id, on) => setTicked((t) => { const next = new Set(t); if (on) next.add(id); else next.delete(id); return next; }),
     followDialog: (id, focus) => setFollow({ id, focus }),
-    begin: () => { if (allOut.current) return false; setOut(++rowsOut.current); return true; },
+    begin: (e) => { if (allOut.current || rowGone(e)) return false; setOut(++rowsOut.current); return true; },
     end: () => setOut(--rowsOut.current),
   }));
   const followJob = follow && all.find((j) => j.id === follow.id);
