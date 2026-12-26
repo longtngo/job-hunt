@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { ApiError } from '@/api/client';
+import { onlineManager } from '@tanstack/react-query';
+import { ApiError, noAnswer } from '@/api/client';
 
 /** One decision that can be taken back. `run` sends it, and rejects when it can no longer be done. */
 export interface Undo {
@@ -123,6 +124,12 @@ export function saveWords<T>(key: string, send: () => Promise<T>): Promise<T> {
   const go = () => { waiting.delete(go); return (sent ??= send()); };
   const before = leaving ? undefined : lanes.get(key);
   drop((m) => !!m.drops && m.box?.words === key && !m.box.replaced);
+  if (before && !onlineManager.isOnline()) {
+    // Never sent later (see query-client). The one still out is older than these words: its failure is not said.
+    const older: Promise<unknown> = before.catch(() => undefined).finally(() => { if (lanes.get(key) === older) lanes.delete(key); });
+    lanes.set(key, older);
+    return Promise.reject(noAnswer());
+  }
   if (before) waiting.add(go);
   const out: Promise<T> = (before ? before.then(go, go) : go()).catch((e: Error) => {
     if (lanes.get(key) !== out) outdated.add(e);

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { ArrowLeft, RotateCw } from 'lucide-react';
+import { onlineManager } from '@tanstack/react-query';
 import { ViewKey, type ViewInput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { api } from '@/api/client';
@@ -19,7 +20,13 @@ export function LiveFrame(p: {
   you?: boolean; toolbar?: { backLabel: string; reloadLabel: string }; placeholder?: React.ReactNode;
 }) {
   const queue = useRef(Promise.resolve());
-  const send = (e: ViewInput) => { if (p.enabled) queue.current = queue.current.then(() => api<void>('POST', p.inputPath, e)).catch(() => undefined); };
+  const out = useRef(0);
+  const send = (e: ViewInput) => {
+    // With no connection, nothing waits behind a request still out: it would reach the page later.
+    if (!p.enabled || (out.current > 0 && !onlineManager.isOnline())) return;
+    out.current++;
+    queue.current = queue.current.then(() => api<void>('POST', p.inputPath, e)).catch(() => undefined).finally(() => { out.current--; });
+  };
   // Array.from keeps surrogate pairs whole; 1000 code points are at most 2000 UTF-16 units, the API's limit.
   const sendText = (s: string) => { const cs = Array.from(s); for (let i = 0; i < cs.length; i += 1000) send({ type: 'text', text: cs.slice(i, i + 1000).join('') }); };
   const at = (e: { currentTarget: Element; clientX: number; clientY: number }) => {

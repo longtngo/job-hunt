@@ -717,6 +717,14 @@ export function Timeline({ d }: { d: JobDetail }) {
 }
 
 const NOTES_DEBOUNCE_MS = 600;
+const awaited = new WeakMap<QueryClient, Map<string, () => void>>();
+/** Notes alone are sent again by themselves: `send` runs once, when the connection is back. A later call for a key takes the place of the one before. */
+function whenBack(qc: QueryClient, key: string, send: () => void) {
+  const all = awaited.get(qc) ?? awaited.set(qc, new Map()).get(qc)!;
+  all.get(key)?.();
+  const off = onlineManager.subscribe((online) => { if (online) { off(); all.delete(key); send(); } });
+  all.set(key, off);
+}
 // Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (the job's view closed) is saved then.
 export function Notes({ id, initial }: { id: number; initial: string }) {
   const waiting = useDrafts<string>(); // what is not saved yet, kept until a save lands: the hand-added job's Undo reads it
@@ -763,6 +771,7 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
         if (changed && waiting.get(base) !== from) return; // about a note that has since been replaced
         if (changed) waiting.set(clash, '');
         if (changed || waiting.get(key) === sent) waiting.set(refused, sent);
+        if (!onlineManager.isOnline()) whenBack(qc, key, () => save.current());
         if (!changed || !mounted.current) toast.error(e.message); // the box itself asks about a changed note
       },
     );

@@ -1,6 +1,6 @@
-import { focusManager, MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
+import { focusManager, MutationCache, onlineManager, QueryCache, QueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/messages';
-import { notFound } from './client';
+import { noAnswer, notFound } from './client';
 
 // TanStack only listens for visibilitychange, which does not fire when another window (a terminal, another browser window) had focus.
 const onFocus = (handleFocus: () => void) => {
@@ -19,10 +19,19 @@ export const createQueryClient = () => {
   queryCache.subscribe((e) => {
     if ((e.type === 'observerRemoved' || e.type === 'updated') && e.query.queryKey[0] === 'job' && notFound(e.query.state.error) && e.query.getObserversCount() === 0) queryCache.remove(e.query);
   });
+  const mutationCache: MutationCache = new MutationCache({
+    // Writes of one scope take turns: one made with no connection while another is out would be sent when that one ends, so it is refused.
+    onMutate: (_v, m) => {
+      const turn = m.options.scope?.id;
+      if (turn && !onlineManager.isOnline() && mutationCache.getAll().some((o) => o !== m && o.options.scope?.id === turn && o.state.status === 'pending')) throw noAnswer();
+    },
+    onError: (e, _v, _c, m) => { if (!m.meta?.silent) toast.error(e.message); },
+  });
   return new QueryClient({
     queryCache,
     // One retry for a blip; none for a 404, which is the answer (a link to a job or run that is gone), so its notice shows at once.
-    defaultOptions: { queries: { retry: (n, e) => !notFound(e) && n < 1 } },
-    mutationCache: new MutationCache({ onError: (e, _v, _c, m) => { if (!m.meta?.silent) toast.error(e.message); } }),
+    // A write never waits for the connection: one pressed without it fails at once, with its message, and nothing is sent later.
+    defaultOptions: { queries: { retry: (n, e) => !notFound(e) && n < 1 }, mutations: { networkMode: 'always' } },
+    mutationCache,
   });
 };

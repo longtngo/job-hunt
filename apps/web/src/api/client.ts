@@ -26,6 +26,9 @@ function tailOf(raw: string): string | undefined {
   try { const t: unknown = JSON.parse(raw)?.tail; return typeof t === 'string' ? t : undefined; } catch { return undefined; }
 }
 
+/** A write that would have to wait for one still out, pressed with no connection: it is refused at the press, not sent later. */
+export const noAnswer = () => new ApiError(503, DOWN);
+
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).
 export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive?: boolean): Promise<T> {
   const isForm = body instanceof FormData;

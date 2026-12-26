@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useIsMutating, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
-import { api, ApiError, DOWN, notFound } from './client';
+import { api, ApiError, DOWN, noAnswer, notFound } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
 
@@ -156,6 +156,7 @@ export function useSetStatus(meta?: { silent: true }) {
     // A move to Applied sets a follow-up a week from the user's own calendar day, and a later stage clears a due one: both carry the browser's today.
     mutationFn: ({ id, ...b }: SetStatus) => {
       const moving = chains.get(qc) ?? chains.set(qc, new Map()).get(qc)!;
+      if (moving.has(id) && !onlineManager.isOnline()) return Promise.reject(noAnswer());
       const send = () => api<MoveResult>('PATCH', `jobs/${id}/status`, DATED.has(b.status) ? { ...b, today: localDay() } : b);
       const run = (moving.get(id) ?? Promise.resolve()).then(send, send);
       moving.set(id, run);
@@ -211,14 +212,15 @@ export const usePatchJob = (meta?: { silent: true }, scope?: { id: string }) => 
   const send = (notesWas: string | undefined) => api('PATCH', `jobs/${id}`, { ...b, notesWas }, undefined, b.followUpReason !== undefined);
   const write = async () => {
     const from = was?.get();
+    const connected = onlineManager.isOnline();
     const r = await send(from).catch((e: unknown) => {
       // Refused, though these may be our own words stored: a write that got no answer landed. Once more, from those.
       const last = was?.unanswered();
       if (e instanceof ApiError && e.status === 409 && last !== undefined && last !== from) return send(last);
       throw e;
     }).catch((e: unknown) => {
-      // No answer (dropped, or the server failed part way): the words may be stored.
-      if (b.notes !== undefined && !(e instanceof ApiError && e.status < 500)) was?.lost(b.notes);
+      // No answer (dropped, or the server failed part way): the words may be stored. With no connection they never left.
+      if (connected && b.notes !== undefined && !(e instanceof ApiError && e.status < 500)) was?.lost(b.notes);
       throw e;
     });
     if (b.notes !== undefined) was?.set(b.notes);

@@ -56,7 +56,7 @@ export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
 // The production client (MutationCache toast included); only query retry is switched off so failures show at once.
 export const testQueryClient = (applyRead = true) => {
   const qc = createQueryClient();
-  qc.setDefaultOptions({ queries: { retry: false } });
+  qc.setDefaultOptions({ ...qc.getDefaultOptions(), queries: { retry: false } });
   // Unless `applyRead` is false, the Apply for me read starts as "on" (the body of the default handler in setup.ts), so a surface that gates on it draws on the first
   // render; an off arm answers `enabled: false` from the server and waits for the surface to go.
   if (applyRead) qc.setQueryData(['apply'], { now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true });

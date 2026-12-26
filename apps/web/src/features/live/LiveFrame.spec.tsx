@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
 import { LiveFrame } from './LiveFrame';
@@ -77,4 +78,23 @@ describe('LiveFrame', () => {
     expect(screen.getByText('wait')).toBeTruthy();
     expect(screen.queryByLabelText('type here')).toBeNull();
   });
+});
+
+it('a click made with no connection behind one still out does not reach the page later', async () => {
+  let drop = () => undefined as void;
+  let hits = 0;
+  server.use(http.post(`*/api/${IN}`, async () => { if (++hits === 1) { await new Promise<void>((r) => { drop = r; }); return HttpResponse.error(); } return new HttpResponse(null, { status: 204 }); }));
+  render(<LiveFrame {...base} />);
+  const t = screen.getByLabelText('type here');
+  t.getBoundingClientRect = () => rect as DOMRect;
+  fireEvent.click(t, { clientX: 10, clientY: 10 });
+  await wait();
+  onlineManager.setOnline(false);
+  try {
+    fireEvent.click(t, { clientX: 20, clientY: 20 });
+    onlineManager.setOnline(true);
+    drop();
+    await wait();
+    expect(hits).toBe(1);
+  } finally { onlineManager.setOnline(true); }
 });

@@ -291,22 +291,55 @@ describe('the note was changed somewhere else', () => {
 describe('words not stored yet', () => {
   afterEach(() => onlineManager.setOnline(true));
 
-  it('with the connection lost the box says so, keeps asking before unload, and sends when it is back', async () => {
+  it('with the connection lost the box says so, keeps asking before unload, and sends once when it is back', async () => {
     const api = serve();
     start();
     act(() => onlineManager.setOnline(false));
     expect(screen.queryByText(SAID)).toBeNull(); // nothing typed
     type('call Sam');
     await wait(DEBOUNCE);
-    expect(api.sent).toEqual([]);
+    await api.answer(0, 0);
     expect(screen.getByRole('alert').textContent).toBe(SAID);
     expect(asksBeforeUnload()).toBe(true);
     act(() => onlineManager.setOnline(true));
     await wait();
-    expect(api.sent).toEqual(['call Sam']);
-    await api.answer(0, 200);
+    expect(api.sent).toEqual(['call Sam', 'call Sam']);
+    await api.answer(1, 200);
     expect(screen.queryByText(SAID)).toBeNull();
     expect(asksBeforeUnload()).toBe(false);
+  });
+
+  it('words of a box that was closed with no connection are sent once when it is back', async () => {
+    const api = serve();
+    const { first } = start();
+    act(() => onlineManager.setOnline(false));
+    type('call Sam');
+    first.unmount();
+    await wait();
+    await api.answer(0, 0);
+    act(() => onlineManager.setOnline(true));
+    await wait();
+    expect(api.sent).toEqual(['call Sam', 'call Sam']);
+    await api.answer(1, 200);
+    expect(asksBeforeUnload()).toBe(false);
+  });
+
+  it('words that never left are not taken for stored: a save that landed before them raises no question', async () => {
+    const api = serve();
+    start();
+    type('call'); // it lands, and its answer is lost
+    await wait(DEBOUNCE);
+    await api.answer(0, 0);
+    act(() => onlineManager.setOnline(false));
+    type('call Sam');
+    await wait(DEBOUNCE);
+    await api.answer(1, 0);
+    act(() => onlineManager.setOnline(true));
+    await wait();
+    await api.answer(2, 409); // 'call' is stored
+    expect(api.was).toEqual(['old', 'old', 'old', 'call']);
+    await api.answer(3, 200);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 

@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import { onlineManager, useQuery, type QueryClient } from '@tanstack/react-query';
 import type { ChatData, ChatEvent, ChatInput, ChatMessage } from '@jh/shared';
 import { sendChat } from '@/api/chat';
 import { api, ApiError, notFound } from '@/api/client';
@@ -113,8 +113,9 @@ export function resumeChats(qc: QueryClient, open: (jobId: number) => void) {
 /** Stop pressed before the server is known to have the question: it is sent once the server has. */
 export async function stopWhenHeard(qc: QueryClient, jobId: number, stop: () => void) {
   while (liveOf(qc, jobId)?.reading) {
-    const d = await readChat(jobId).catch(() => undefined);
-    if (d?.busy) return stop();
+    // A read that fails ends the wait: the Stop goes (or fails) at the press, never later.
+    const d = await readChat(jobId).catch(() => null);
+    if (!d || d.busy) return stop();
     await wait(300);
   }
 }
@@ -128,12 +129,14 @@ export async function askChat(qc: QueryClient, jobId: number, input: ChatInput, 
   setAsked(jobId, { from, about, startedAt, q });
   putChat(qc, jobId, () => ({ ready: false, live: { from, q, text: '', calls: [], down: [], startedAt, reading: true } }));
   let refused = false;
+  const connected = onlineManager.isOnline();
   try {
     await sendChat(qc, jobId, input, (e) => { if (known(e)) putChat(qc, jobId, (s) => (s.live ? { live: { ...s.live, ...applyEvent(s.live, e) } } : {})); });
   } catch (e) {
     // A refusal (400/404/409) saved nothing: drop the live reply even when another window's keeps the chat busy.
     // A 5xx (a proxy timing out before the first token) may come while the server still answers: the busy rule decides.
-    refused = e instanceof ApiError && e.status < 500;
+    // With no connection the question never left.
+    refused = !connected || (e instanceof ApiError && e.status < 500);
     // Else the server may have the question: only its rows say, so `follow` puts it back if they lack it.
     if (refused && q !== null) putBack(qc, jobId, q);
     toast.error(e instanceof ApiError ? e.message : "Couldn't send that.");
