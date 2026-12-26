@@ -744,6 +744,7 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
   const stored = (notes: string) => {
     waiting.set(base, notes);
     waiting.delete(lost);
+    waiting.delete(clash); // what is stored is ours now: nothing to ask
     qc.setQueryData<JobDetail>(['job', id], (d) => d && { ...d, notes }); // a box opened before the refetch starts from this
   };
   /** The waiting words are stored or given up. */

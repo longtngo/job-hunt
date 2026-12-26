@@ -250,6 +250,19 @@ describe('the note was changed somewhere else', () => {
     expect(asksBeforeUnload()).toBe(true); // the words still wait
   });
 
+  it('a save queued behind the refused one lands after all (the note was put back): the question goes', async () => {
+    const api = serve();
+    start();
+    type('one');
+    await wait(DEBOUNCE);
+    type('one two');
+    await wait(DEBOUNCE);
+    await api.answer(0, 409);
+    await api.answer(1, 200);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(asksBeforeUnload()).toBe(false);
+  });
+
   it('a save still out when the other was taken asks nothing when it is refused: its note is not the base any more', async () => {
     const api = serve();
     start();
