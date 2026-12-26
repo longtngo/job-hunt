@@ -135,6 +135,24 @@ describe('I11 profile version', () => {
     expect(row().version).toBe(4);
   });
 
+  it.each([
+    [{ minSalary: '100,000' }], [{ minSalary: '100k ' }], [{ minSalary: '$100k' }], [{ minSalary: 'USD 100 000' }], [{ titles: ' Staff ' }], [{ note: '  ' }], [{ preferredTech: ['ts '] }],
+  ])('%j over the same thing written otherwise makes no score old, and is stored as written', (change) => {
+    const was = { ...PREFS, titles: 'Staff' };
+    svc.update({ preferences: was });
+    const v = row().version;
+    svc.update({ preferences: { ...was, ...change } });
+    expect(row().version).toBe(v);
+    expect(svc.get().preferences).toMatchObject(change);
+  });
+
+  it.each([['120k', '100k'], ['£100k', '100k'], ['$100k - $150k', '$100k - $120k'], ['', '100k'], ['lots', 'plenty']])('a lowest salary of %j over %j makes scores old', (next, before) => {
+    svc.update({ preferences: { ...PREFS, minSalary: before } });
+    const v = row().version;
+    svc.update({ preferences: { ...PREFS, minSalary: next } });
+    expect(row().version).toBe(v + 1);
+  });
+
   it('autoDismiss quiet round-trips through update and get', () => {
     expect(svc.get().autoDismiss.quiet).toBe(false);
     expect(svc.update({ autoDismiss: { enabled: true, below: 7, quiet: true } }).autoDismiss).toEqual({ enabled: true, below: 7, quiet: true });

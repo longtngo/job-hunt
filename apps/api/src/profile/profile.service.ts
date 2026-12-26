@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, ConflictException } from '@nestjs/common';
-import { ApplyDetails, ApplyReviewAt, AutoDismiss, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, DUP_AUTO_DEFAULT, DupAuto, LINKEDIN_MAX, listedHomeCity, Preferences, scoreStale, scoreWeights, scoreWeightsFromProfile, staleOkKey, type ApplyStop, type BreakdownKey, type DupAnswer, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { ApplyDetails, ApplyReviewAt, AutoDismiss, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, DUP_AUTO_DEFAULT, DupAuto, LINKEDIN_MAX, listedHomeCity, Preferences, salaryKey, scoreStale, scoreWeights, scoreWeightsFromProfile, staleOkKey, type ApplyStop, type BreakdownKey, type DupAnswer, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +17,9 @@ import { readResume } from './extract';
 export const PROFILE_HOME = Symbol('PROFILE_HOME');
 
 const canon = (p: Preferences) => JSON.stringify(Preferences.parse(p));
+/** What a column says to a score: the preferences with each text trimmed and the lowest salary as its amount, so the same thing written
+ * otherwise makes no score old. */
+const said = (column: string, value: unknown) => (column === 'prefsJson' ? JSON.stringify(json(value as string), (k, v) => (typeof v !== 'string' ? v : k === 'minSalary' ? salaryKey(v) : v.trim())) : value);
 /** PATCH's body, as the controller parsed it: only what changed, chips as what to add and remove. */
 export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'preferences' | 'autoDismiss' | 'dupAuto' | 'scoreWeights' | 'apply'> & {
   /** A field sent null (or blank) is unset. */
@@ -204,7 +207,7 @@ export class ProfileService {
     if (!Object.keys(set).length) return;
     this.db.transaction((tx) => {
       const cur = tx.select().from(profile).where(eq(profile.id, 1)).get()!;
-      const changed = (['prefsJson', 'resumeText', 'linkedinText'] as const).some((k) => k in set && set[k] !== cur[k]);
+      const changed = (['prefsJson', 'resumeText', 'linkedinText'] as const).some((k) => k in set && said(k, set[k]) !== said(k, cur[k]));
       tx.update(profile).set({ ...set, ...(changed && { version: sql`${profile.version} + 1` }) }).where(eq(profile.id, 1)).run();
     });
   }
