@@ -39,7 +39,7 @@ export const TRACK = 'border border-muted-foreground bg-card after:bg-muted-fore
 export function Toggle({ id, on, label, disabled, title, describedBy, onFlip }: { id?: string; on: boolean; label: string; disabled?: boolean; title?: string; describedBy?: string; onFlip: () => void }) {
   return (
     <button id={id} type="button" role="switch" aria-checked={on} aria-label={label} title={title} aria-disabled={disabled} aria-describedby={describedBy} onClick={() => { if (!disabled) onFlip(); }}
-      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[0.1875rem] after:left-[0.1875rem] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[1.4375rem] aria-checked:after:bg-white aria-disabled:opacity-50 max-[839px]:before:absolute max-[839px]:before:-inset-x-0 max-[839px]:before:-inset-y-2.5 [@media(height<480px)]:before:absolute [@media(height<480px)]:before:-inset-y-2.5')} />
+      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[0.1875rem] after:left-[0.1875rem] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[1.4375rem] aria-checked:after:bg-white aria-disabled:opacity-50 max-[839px]:before:absolute max-[839px]:before:-inset-x-0 max-[839px]:before:-inset-y-[11px] [@media(height<480px)]:before:absolute [@media(height<480px)]:before:inset-x-0 [@media(height<480px)]:before:-inset-y-[11px]')} />
   );
 }
 
@@ -53,7 +53,8 @@ const still = (el: HTMLElement | null) => (el?.matches('button, a') ? (el.closes
 
 /** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns. */
 export function undoable(label: string, control: string, undo: () => Promise<unknown>) {
-  toast(`Saved: ${label}`, { id: `set-${control}`, undo: undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, undo, `#${control}`) });
+  // Resolves to nothing: `undo` answers with the value it replaced, which the message would show as its own words.
+  toast(`Saved: ${label}`, { id: `set-${control}`, undo: undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, () => undo().then(() => undefined), `#${control}`) });
 }
 
 /** Enter in a one-line field saves what was typed, as in a form with one field (a browser submits no other without a submit button). */

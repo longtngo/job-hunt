@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { refused } from '@/lib/too-soon';
 
 /**
  * The one rule for a button that sends, answers, records, stops, closes or restarts (every button under `[data-guard]`). It takes a press only if
@@ -122,9 +123,7 @@ if (typeof document !== 'undefined') {
     if (stood && quiet && !(finger && !stop && early(s, now))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    // Seen, not read: an outline moves nothing, says nothing to a screen reader and is no motion.
-    const outline = { outline: '3px solid var(--mid)', outlineOffset: '2px' };
-    b.animate?.([outline, outline], { duration: 350 });
+    refused(b);
   }, true);
 }
 

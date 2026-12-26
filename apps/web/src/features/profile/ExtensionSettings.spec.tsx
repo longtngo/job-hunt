@@ -170,6 +170,8 @@ describe('ExtensionSettings', () => {
     reply();
     expect(screen.getByText(c.ready('1.0.0'))).toBeTruthy();
     c.ways.forEach((w) => expect(screen.getByText(w)).toBeTruthy());
+    // Chrome's own menu words (apps/extension/src/texts.ts contextMenu).
+    expect(screen.getByText('Right-click a link and choose Send link to Job hunt.')).toBeTruthy();
     expect(screen.queryByText(c.updateBadge)).toBeNull();
     press('Show the install steps');
     expect(openStep()).toBe(c.stepDownload);

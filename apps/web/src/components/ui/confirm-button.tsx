@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { cn } from 'cn';
 import { Button } from './button';
+import { refused, tooSoon } from '@/lib/too-soon';
 
 type Props = Omit<ComponentProps<typeof Button>, 'onClick' | 'children' | 'aria-label'> &
   ({ label: string; 'aria-label'?: string } | { label: Exclude<ReactNode, string>; 'aria-label': string }) & { confirmLabel?: string; onConfirm: () => void; windowMs?: number; tone?: 'warning' };
@@ -26,8 +27,12 @@ export function ConfirmButton({ label, confirmLabel = 'Confirm?', onConfirm, win
     document.addEventListener('keydown', escape);
     return () => { clearTimeout(to); clearTimeout(say); clearInterval(iv); document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [armedAt, windowMs, reduce, disarm]);
-  const press = () => {
-    if (armedAt !== null && Date.now() < armedAt + windowMs) { disarm(); onConfirm(); return; }
+  const press = (e: React.MouseEvent) => {
+    if (armedAt !== null && Date.now() < armedAt + windowMs) {
+      if (tooSoon(e, armedAt)) refused(e.currentTarget);
+      else { disarm(); onConfirm(); }
+      return;
+    }
     setLive(''); // a stale-deadline re-arm announces again
     setWidth(ref.current?.offsetWidth); // the armed label never shrinks the button
     setLeft(Math.ceil(windowMs / 1000));
@@ -39,7 +44,7 @@ export function ConfirmButton({ label, confirmLabel = 'Confirm?', onConfirm, win
       <Button ref={ref} variant="outline" size="sm" data-tone={tone} data-sig={armedAt === null ? 'confirm' : 'confirm-armed'} {...rest}
         className={cn('relative overflow-hidden', armed && 'border-mid bg-warning font-semibold text-warning-foreground hover:bg-warning hover:text-warning-foreground dark:border-mid dark:bg-warning dark:hover:bg-warning', className)}
         style={{ ...style, ...(armed && width ? { minWidth: width } : null) }}
-        onClick={(e) => { e.stopPropagation(); press(); }}
+        onClick={(e) => { e.stopPropagation(); press(e); }}
         onBlur={(e) => { disarm(); onBlur?.(e); }}>
         {armed ? (reduce ? `${confirmLabel} ${left}…` : confirmLabel) : label}
         {armed && !reduce && <i data-bar aria-hidden className="absolute bottom-0 left-0 h-[3px] bg-warning-foreground" style={{ animation: `confirm-drain ${windowMs}ms linear forwards` }} />}

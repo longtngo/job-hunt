@@ -1,5 +1,5 @@
 import { BREAKDOWN_KEYS, LEARN_MIN, type Adjustment, type ScoreOutput, type Breakdown, type BreakdownKey, type LearnedOutput, type SignalKind } from './schemas';
-import { SCORE_KEYS, type ScoreKey, type YourScores } from './your-scores';
+import { effectiveScore, SCORE_KEYS, type ScoreKey, type YourScores } from './your-scores';
 
 export { LEARN_MIN };
 /** Auto learning runs once this many new lessons have come in since the last run. */
@@ -344,6 +344,9 @@ type LineInput = {
   /** Active preferences. */
   active: number;
   dropped: Agreement['dropped'];
+  /** The person's own scores and weights: the line's numbers are worked out as the score tile's is. */
+  mine: YourScores;
+  weights: Record<BreakdownKey, number>;
 };
 
 export type LearnedLine =
@@ -393,11 +396,17 @@ export function learnedLine(i: LineInput): LearnedLine {
         because: kept.filter((a) => a.criterion === criterion).map((a) => a.because).join('; '),
       }));
       if (!items.length) return { kind: 'deletedOnly' };
+      const newest = i.newest;
+      const tile = (breakdown: Breakdown) => effectiveScore({ ...newest, breakdown }, i.mine, i.weights).score!; // a breakdown always scores
+      const without = { ...bd };
+      for (const k of moved(all)) without[k] = bd[k]! - all[k]!; // nets() lists only criteria with a number
+      const after = tile(bd), before = tile(without);
       return {
         kind: 'adjusted',
         items,
-        before: i.newest.dealbreakersHit.length ? null : round1(scoreBefore(i.newest.score, all)),
-        after: i.newest.score,
+        // No totals where the tile would not have moved (the dealbreaker cap, your own scores, a weight of 0): the line names what changed.
+        before: before === after ? null : before,
+        after,
         // Shaped only when the deleted ones change a net here; one that nets to 0 for this job has no effect to drop.
         deletedShaped: BREAKDOWN_KEYS.some((k) => (all[k] ?? 0) !== (live[k] ?? 0)),
         dropped: i.dropped,

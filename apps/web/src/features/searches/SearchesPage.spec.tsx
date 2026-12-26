@@ -132,7 +132,7 @@ describe('SearchesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches', body: { name: 'Remote $TS | [x]*', queries: 'senior ts\nstaff node', sites: 'lever.co', everyHours: 72, cap: 12 } }]));
     await shownIs('Remote $TS | [x]*');
-    expect(screen.getByText('2 searches · 1 site · Every 3 days · up to 12 per run')).toBeTruthy();
+    expect(screen.getByText('2 phrases · 1 site · Every 3 days · up to 12 per run')).toBeTruthy();
     // and the one just made is the one Edit opens and saves
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Remote $TS | [x]*');
@@ -590,6 +590,20 @@ describe('SearchesPage', () => {
     const id = keep.getAttribute('aria-describedby');
     expect(id).toBeTruthy();
     expect(document.getElementById(id as string)?.textContent).toBe('Delete this search? Its run history goes too. Jobs it added stay.');
+  });
+
+  it('a double tap on Delete search does not delete: the finger waits 800 ms', async () => {
+    data = { searches: [search(1)] };
+    renderWithClient(<Tabs value="searches"><SearchesPage onOpen={() => undefined} /></Tabs>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete search...' }), { detail: 1 });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }), { detail: 2 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.method === 'DELETE')).toEqual([]);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 801);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }), { detail: 1 });
+    now.mockRestore();
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1));
   });
 
   it('Delete search asks first, then deletes and leaves the empty state', async () => {
@@ -1573,5 +1587,63 @@ describe('SearchesPage run window', () => {
     server.use(http.get('*/api/searches/:id/runs', () => HttpResponse.json([])));
     show();
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load the runs. Retry');
+  });
+});
+
+describe('a link to what the page cannot show (M2)', () => {
+  const show = (at: { search: number | null; run: number | null }) => {
+    const onAt = vi.fn();
+    renderWithClient(<Tabs value="searches"><SearchesPage onOpen={() => undefined} at={at} onAt={onAt} /></Tabs>);
+    return onAt;
+  };
+  beforeEach(() => { localStorage.clear(); data = { searches: [search(1)] }; runs = { 1: [run(5)] }; });
+
+  it('an unknown search says so, shows the first and leaves the address naming nothing', async () => {
+    const onAt = show({ search: 999, run: null });
+    expect(await screen.findByText('That search is not here any more.')).toBeTruthy();
+    await waitFor(() => expect(onAt).toHaveBeenLastCalledWith({ search: null, run: null }));
+  });
+
+  it('a run outside the chosen days says so, drops it from the address, and Show all runs brings it', async () => {
+    server.use(http.get('*/api/searches/1/runs', ({ request }) => {
+      const all = !new URL(request.url).searchParams.get('days');
+      return HttpResponse.json({ runs: all ? [run(5), run(2, { added: 3, found: 9 })] : [run(5)], olderCount: all ? 0 : 1 });
+    }));
+    const onAt = show({ search: 1, run: 2 });
+    expect(await screen.findByText('That run is not in the last 7 days.')).toBeTruthy();
+    await waitFor(() => expect(onAt).toHaveBeenLastCalledWith({ search: 1, run: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all runs' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /3 new jobs, 9 links found/ }).getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(onAt).toHaveBeenLastCalledWith({ search: 1, run: 2 }));
+    expect(screen.queryByText(/^That run/)).toBeNull();
+  });
+
+  it('Show all runs takes focus to the heading of the run it brings', async () => {
+    server.use(http.get('*/api/searches/1/runs', async ({ request }) => {
+      const all = !new URL(request.url).searchParams.get('days');
+      if (all) await new Promise((r) => setTimeout(r, 50));
+      return HttpResponse.json({ runs: all ? [run(5), run(2, { startedAt: '2026-10-01T07:00:00.000Z' })] : [run(5)], olderCount: all ? 0 : 1 });
+    }));
+    show({ search: 1, run: 2 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all runs' }));
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    await waitFor(() => expect(document.activeElement?.textContent).toMatch(/^Oct 1,/));
+  });
+
+  it('a run just started, not in the list yet, is not called missing', async () => {
+    server.use(http.post('*/api/searches/1/run', () => HttpResponse.json({ runId: 9 }, { status: 202 })));
+    show({ search: 1, run: 5 });
+    await screen.findByRole('list', { name: 'Runs' });
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screen.queryByText(/^That run/)).toBeNull();
+  });
+
+  it('a run that is there says nothing', async () => {
+    const onAt = show({ search: 1, run: 5 });
+    await screen.findByRole('list', { name: 'Runs' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/^That (run|search)/)).toBeNull();
+    expect(onAt).not.toHaveBeenCalled();
   });
 });

@@ -14,6 +14,8 @@ import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
+import { useMounted } from '@/lib/use-mounted';
+import { tooSoon } from '@/lib/too-soon';
 import { useUnsaved, wrongField } from './leave';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves, undoOf } from './SettingRow';
 
@@ -78,19 +80,6 @@ function HomeCity({ saved }: { saved: string | null }) {
   );
 }
 
-function WorkMode({ saved }: { saved: Preferences['workMode'] }) {
-  const put = usePatchProfile();
-  const choice = useChoice<Preferences['workMode']>('work-mode', 'Work mode', (workMode) => put.mutateAsync({ preferences: { workMode } }).then((was) => was.preferences!.workMode!));
-  const shown = put.isPending ? put.variables.preferences!.workMode! : saved;
-  return (
-    <SettingRow id="work-mode" label="Work mode" error={choice.error}>
-      <select id="work-mode" value={shown} aria-describedby={choice.error ? 'work-mode-m' : undefined} className={SELECT} onChange={(e) => choice.change(e.target.value as Preferences['workMode'])}>
-        {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-      </select>
-    </SettingRow>
-  );
-}
-
 const PREF_FIELDS = [['minSalary', 'Lowest base salary'], ['titles', 'Titles and level'], ['preferredTech', 'Technology you like'], ['locations', 'Places'], ['companySize', 'Company size']] as const;
 
 function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>; homeCity: string | null; onBar: (shown: boolean) => void }) {
@@ -100,7 +89,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   const key = 'settings:preferences';
   const saved: Preferences = { minSalary: '', workMode: DEFAULT_WORK_MODE, locations: [], titles: '', companySize: '', preferredTech: [], dealbreakers: [], note: '', ...initial };
   const { value: f, set, clear, dirty } = useDraft(key, {
-    minSalary: saved.minSalary, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
+    minSalary: saved.minSalary, workMode: saved.workMode, titles: saved.titles, preferredTech: saved.preferredTech.join(', '), locations: saved.locations.join(', '), companySize: saved.companySize, note: saved.note,
     more: [] as string[], gone: [] as string[], add: '',
   });
   const flow = useSave(key, () => { clear(); toTitle(); });
@@ -123,7 +112,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
     const all: Partial<Omit<Preferences, 'dealbreakers'>> = {
-      minSalary: f.minSalary, titles: f.titles, companySize: f.companySize, note: f.note,
+      minSalary: f.minSalary, workMode: f.workMode, titles: f.titles, companySize: f.companySize, note: f.note,
       locations: list(f.locations), preferredTech: list(f.preferredTech),
     };
     // Only the fields the person changed.
@@ -141,7 +130,12 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
     <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={enterSaves(dirty, save)} noValidate>
       <Section title="What you want">
         {PREF_FIELDS.slice(0, 1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
-        <WorkMode saved={saved.workMode} />
+        {/* Part of the Save bar: it goes into the score, so one arrow key must not make every score old. Never disabled: that drops focus. */}
+        <SettingRow id="work-mode" label="Work mode">
+          <select id="work-mode" value={f.workMode} aria-disabled={flow.busy || undefined} className={SELECT} onChange={(e) => { if (!flow.busy) set('workMode', e.target.value as Preferences['workMode']); }}>
+            {WORK_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </SettingRow>
         {PREF_FIELDS.slice(1).map(([k, label]) => <SettingRow key={k} id={`f-${k}`} label={label}><Input id={`f-${k}`} readOnly={flow.busy} className={cn('w-full bg-card', CONTROL, BOX)} value={f[k]} onChange={text(k)} /></SettingRow>)}
         <HomeCity saved={homeCity} />
         <div className="grid gap-1.5 py-2.5">
@@ -153,7 +147,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
         <div className="flex flex-wrap gap-2 py-1">
           {chips.map((c) => (
             <span key={c} data-testid="chip" className="inline-flex min-w-0 items-center gap-1 rounded-full border pl-3 text-sm wrap-anywhere">{c}
-              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { remove(c); addBox.current?.focus(); }}>×</Button>
+              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11 [@media(height<480px)]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { remove(c); addBox.current?.focus(); }}>×</Button>
             </span>
           ))}
         </div>
@@ -300,7 +294,7 @@ function Scoring({ p }: { p: ProfileData }) {
           <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
             <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
             <input id={`weight-${k}`} type="range" min={0} max={5} step={0.5} value={f[k]} aria-disabled={flow.busy || undefined} aria-valuetext={`${f[k]} of 5`}
-              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11" onChange={(e) => { if (!flow.busy) set(k, Number(e.target.value)); }} />
+              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11 [@media(height<480px)]:h-11" onChange={(e) => { if (!flow.busy) set(k, Number(e.target.value)); }} />
             <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{total > 0 ? `${Math.round((f[k] / total) * 100)}%` : ''}</output>
           </div>
         ))}
@@ -352,17 +346,58 @@ export function useProfilePage(children: (p: ProfileData) => React.ReactNode) {
   return <>{children(p)}</>;
 }
 
+/** Above this many, a re-score asks first: each job costs a call on the person's AI plan. */
+const ASK_ABOVE = 20;
+
 /** Old and missing scores, over the preferences that made them old. */
 function StaleScores({ p }: { p: ProfileData }) {
   const rescore = useRescoreStale();
   const dismissAll = useStaleOkAll();
+  const qc = useQueryClient();
+  const mounted = useMounted();
+  // The size of the button that asked: No takes its place and its size, so a second tap there spends nothing.
+  const [asking, setAsking] = useState<{ minWidth: number; minHeight: number } | null>(null);
+  const turned = useRef(0);
+  const ask = useRef<HTMLButtonElement>(null);
+  const no = useRef<HTMLButtonElement>(null);
+  const n = p.staleCount + p.unscoredCount;
+  const swap = (to: typeof asking) => { turned.current = Date.now(); flushSync(() => setAsking(to)); };
+  // No, never Yes, takes the focus: a second Enter must not spend anything.
+  const open = () => { const r = ask.current?.getBoundingClientRect(); swap({ minWidth: r?.width ?? 0, minHeight: r?.height ?? 0 }); no.current?.focus(); };
+  const close = () => { swap(null); ask.current?.focus(); };
+  // The pressed button goes with the question or the banner: the page's heading takes the focus, at the press.
+  const home = () => document.querySelector<HTMLElement>('[data-focus-home]')?.focus();
+  const send = (seen: number) => {
+    home();
+    rescore.mutateAsync(seen).catch(async (e: Error) => {
+      toast.error(e.message);
+      if (!(e instanceof ApiError && e.status === 409)) return;
+      // More jobs than the person saw: read again, and ask with the right number.
+      await qc.invalidateQueries({ queryKey: ['profile'] });
+      if (mounted.current) open();
+    });
+  };
+  const yes = () => { swap(null); send(n); };
+  const dismiss = () => { dismissAll.mutate(undefined); home(); };
+  // Nothing left to ask about: the question is gone for good.
+  useLayoutEffect(() => { if (asking && n === 0) { setAsking(null); if (focusLost(null)) home(); } }, [n]);
   return (
-    <div role="status">{p.staleCount + p.unscoredCount > 0 && (
+    <div role="status">{n > 0 && (
       <div className="my-2 flex flex-wrap items-center gap-2.5 rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm">
         {p.staleCount > 0 && <span>{copy.staleScores(p.staleCount)}</span>}
         {p.unscoredCount > 0 && <span>{copy.unscoredJobs(p.unscoredCount)}</span>}
-        <Button variant="outline" className={CONTROL} disabled={rescore.isPending} onClick={() => rescore.mutate(undefined)}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(p.staleCount + p.unscoredCount, 'job')}</Button>
-        {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={() => dismissAll.mutate(undefined)}>{copy.staleOk.all}</Button>}
+        {asking ? (
+          <>
+            <Button ref={no} variant="outline" className={CONTROL} style={asking} aria-describedby="rescore-question" onClick={close}>No</Button>
+            <Button variant="outline" className={CONTROL} onClick={(e) => { if (!tooSoon(e, turned.current)) yes(); }}>Yes</Button>
+            <span id="rescore-question" className="basis-full font-semibold">{p.staleCount > 0 ? `Score ${plural(n, 'job')} again?` : `Score ${plural(n, 'job')}?`} This uses your AI plan.</span>
+          </>
+        ) : (
+          <>
+            <Button ref={ask} variant="outline" className={CONTROL} disabled={rescore.isPending} onClick={() => (n > ASK_ABOVE ? open() : send(n))}>{p.staleCount > 0 ? 'Re-score' : 'Score'} {plural(n, 'job')}</Button>
+            {p.staleCount > 0 && <Button variant="outline" className={CONTROL} disabled={dismissAll.isPending} onClick={(e) => { if (!tooSoon(e, turned.current)) dismiss(); }}>{copy.staleOk.all}</Button>}
+          </>
+        )}
       </div>
     )}</div>
   );

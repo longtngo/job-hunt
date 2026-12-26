@@ -396,7 +396,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const readFailed = working && d.error?.run === 'read';
   // A stopped copy is carried on only from its note: the three runs would skip that decision.
   const runs = { read: !d.stopped && d.url !== '', research: !d.stopped, score: !d.stopped && !handNoAi(d), busy: run.isPending || !!d.progress, sending: setStatus.isPending || pending('apply') };
-  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, canApply, runOpen, listedCopy: !!listed, runs };
+  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, applyOn, canApply, runOpen, listedCopy: !!listed, runs };
 
   // A copy waiting on you (also when its check did not finish), or moved by the AI, opens on the two posts side by side.
   const compared = d.moved || (d.stopped && (d.matchFailed || d.matchConfidence !== undefined)) ? d.duplicateOf : null;
@@ -459,11 +459,14 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
       {compact ? (
         <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
       ) : (
-        // In line with the job's text, which is centred and no wider than 760 px.
-        // The buttons flow as one run of rows (large text); what steps and closes stays together at the right.
-        <Toolbar on={!working} label={toolbar} className="flex flex-wrap items-center gap-2 border-b px-[max(1rem,calc((100%-760px)/2))] py-2 @max-[700px]:gap-1 @max-[700px]:px-3">
-          <PlaceButtons {...bar} />
-          <div className="ml-auto flex shrink-0 items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
+        // What steps and closes stands at the pane's top right, whatever this job's buttons are: Next stays under the pointer from one
+        // job to the next. The buttons start on the edge of the job's text (centred, no wider than 760 px) and give that edge up before
+        // they break into two rows. In a pane under 35rem (large text) a column of its own would leave the buttons four rows: there the
+        // right end flows after them.
+        <Toolbar on={!working} label={toolbar} className="flex items-start border-b py-2 pr-4 @max-[700px]:pr-3 @max-[35rem]:flex-wrap @max-[35rem]:items-center @max-[35rem]:gap-2 @max-[35rem]:pl-3">
+          <span aria-hidden className="w-[calc((100%+1rem-760px)/2)] min-w-4 shrink-[999999] @max-[700px]:min-w-3 @max-[35rem]:hidden" />
+          <div data-bar-row className="flex min-w-0 flex-auto flex-wrap items-center gap-2 @max-[700px]:gap-1 @max-[35rem]:contents"><PlaceButtons {...bar} /></div>
+          <div data-bar-end className="ml-2 flex shrink-0 @max-[35rem]:ml-auto items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
         </Toolbar>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 max-sm:px-4 [&>:first-child]:mt-4 [&>:last-child]:mb-8 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card" data-job-scroll>

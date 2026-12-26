@@ -35,6 +35,59 @@ for (const width of [360, 390]) test.describe(`at ${width}px by touch`, () => {
   });
 });
 
+// The bar is as wide as the text while its buttons fit; with "Apply for me" they do not, and there is room beside the list.
+test('at 1440px beside the list the job bar with "Apply for me" is one row', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page);
+  // Two jobs: the bar also holds previous and next.
+  const two = [job(1, 'Acme'), job(2, 'Bolt')];
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { jobs: two, noProfile: false, rejected: [], line: 5 } }));
+  await page.goto('/?job=1');
+  const bar = page.getByRole('toolbar');
+  await expect(bar.getByRole('button', { name: 'Apply for me' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Next job' })).toBeVisible();
+  const tops = await bar.locator('button:visible, a:visible').evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+});
+
+// Next is pressed again and again where it stands: nothing at the bar's right end may move with the job's own buttons.
+for (const apply of [true, false]) test(`Next stays under the pointer from job to job, Apply for me ${apply ? 'on' : 'off'}`, async ({ page }) => {
+  test.setTimeout(90_000);
+  // A follow-up date on every other job; a stopped application (its bar has "Open run", no "Apply for me") on two; a job with no link on one.
+  const jobs = [1, 2, 3, 4, 5, 6, 7].map((i) => job(i, `Co${i}`, {
+    ...(i % 2 === 0 && { followUpOn: '2027-01-28', followUpReason: 'Ask the recruiter about the panel' }),
+    ...((i === 3 || i === 6) && { applying: { runId: i, state: 'stopped' } }),
+    ...(i === 5 && { url: '' }),
+  }));
+  await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: apply, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
+    if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
+    const id = /^\/api\/jobs\/(\d+)$/.exec(path)?.[1];
+    return route.fulfill({ json: id ? detail(jobs[Number(id) - 1]) : [] });
+  });
+  const view = page.locator('[data-job-view]:visible');
+  const next = view.getByRole('button', { name: 'Next job' });
+  for (const width of [1024, 1100, 1280, 1366, 1440, 1600]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/?job=1');
+    await expect(view).toHaveAttribute('data-job-view', '1');
+    const end = () => view.locator('[role=toolbar] :is([aria-label="Next job"], [aria-label^="Ask about"], [aria-label^="More actions"], [aria-label="Close"]):visible').evaluateAll((all) => all.map((e) => { const r = e.getBoundingClientRect(); return `${e.getAttribute('aria-label')?.replace(/Co\d+/, '')} ${Math.round(r.right)},${Math.round(r.top)}`; }));
+    const first = await end();
+    expect(first.length).toBeGreaterThanOrEqual(2);
+    const at = (await next.boundingBox())!;
+    let was = '1';
+    for (let i = 0; i < 6; i++) {
+      await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+      await expect(view, `${width}: press ${i + 1}`).not.toHaveAttribute('data-job-view', was);
+      was = (await view.getAttribute('data-job-view'))!;
+      expect(await end(), `${width}: job ${was}`).toEqual(first);
+    }
+    expect(await page.getByRole('toolbar').evaluate((e) => e.scrollWidth - e.clientWidth), `${width}`).toBeLessThanOrEqual(0);
+  }
+});
+
 // The widest labels at the narrowest phone, measured by the layout engine: nothing in the bottom bar or the tab row is cut off.
 test('at 360px the bar with "Move back to Interviewing" and five tabs fit', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });

@@ -129,6 +129,7 @@ test('rate five jobs, see what it learned, edit the preferences, switch it off, 
     await expect(edited).toHaveCount(1);
     // Delete takes two presses (the second confirms); the row is gone, with no Undo.
     await edited.getByRole('button', { name: 'Delete preference' }).click();
+    await page.waitForTimeout(850); // a double tap is not an answer
     await edited.getByRole('button', { name: 'Delete preference' }).click();
     await expect(edited).toHaveCount(0);
     // The re-score below needs a preference to adjust from.

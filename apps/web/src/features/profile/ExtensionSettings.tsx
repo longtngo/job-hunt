@@ -159,7 +159,7 @@ export function ExtensionSettings() {
                   <li><p>{c.reloadStep}</p><Button type="button" className={cn(CONTROL, 'mt-2')} onClick={again}>{c.checkAgain}</Button></li>
                 </ol>
                 <details open={missing} className="group w-full border-t pt-1">
-                  <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 max-[839px]:min-h-11 [&::-webkit-details-marker]:hidden"><ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />Something looks different?</summary>
+                  <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11 [&::-webkit-details-marker]:hidden"><ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />Something looks different?</summary>
                   <ul className="grid list-disc gap-2 py-2 pl-6 wrap-anywhere">
                     <li>{c.alreadyHave(origin)}<div className="mt-1"><CopyCode text={origin} /></div></li>
                     <li>{c.devNotice}</li>

@@ -322,7 +322,7 @@ function useDismissStale<V>(send: (v: V) => Promise<{ ids: number[] }>, which: (
 export const useStaleOk = () => useDismissStale((b: { ids: number[] }) => api<{ ids: number[] }>('POST', 'jobs/stale-ok', b), (_qc, b) => b.ids);
 export const useStaleOkAll = () => useDismissStale(() => api<{ ids: number[] }>('POST', 'jobs/stale-ok/all'), (qc) => (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []).filter((j) => j.stale).map((j) => j.id), true);
 export const useResumeAi = () => useApi(() => api('POST', 'ai/resume'));
-export const useRescoreStale = () => useApi(() => api('POST', 'jobs/rescore-stale'), ['profile']);
+export const useRescoreStale = () => useApi((seen: number) => api('POST', 'jobs/rescore-stale', { seen }), ['profile'], { silent: true }); // the banner says its own failure
 // How the scorer learns from you. Polls while a run is running, so its end shows; the section shows every error inline.
 export const useLearning = () =>
   useQuery({ queryKey: ['learning'], queryFn: () => api<LearningData>('GET', 'learning'), refetchInterval: (q) => (q.state.data?.run?.state === 'running' ? 2000 : false) });

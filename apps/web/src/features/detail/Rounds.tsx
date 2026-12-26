@@ -96,7 +96,8 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, form
   const flag = (on: boolean) => (on ? { 'aria-invalid': true, 'aria-describedby': serverId } : {});
   const invalid = (i: number, f: keyof Row) => (bad?.row === i && bad.field === f ? { 'aria-invalid': true, 'aria-describedby': errId } : flag(serverField?.row === i && serverField.field === f));
   return (
-    <form ref={formRef} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
+    // data-own-escape: Escape is the form's Cancel and only that; the job stays for the next press.
+    <form ref={formRef} data-own-escape onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); if (!pending) onCancel(); } }} onSubmit={submit} className="my-2 grid grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-4">
       <b>{initial ? `Edit round ${initial.n}` : 'New round'}</b>
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="grid content-start gap-1"><Label htmlFor="r-kind">What kind of round</Label><Input id="r-kind" readOnly={pending} autoFocus={!left} {...flag(named === 'kind')} value={kind} onChange={(e) => change('kind', e.target.value)} /><span className="text-xs text-muted-foreground">For example: Technical, live coding</span></div>

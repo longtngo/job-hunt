@@ -65,6 +65,7 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
   await expect(essay).toHaveAttribute('aria-disabled', 'true');
 
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.waitForTimeout(850); // a double tap is not an answer
   await page.getByRole('button', { name: 'Confirm?', exact: true }).click();
   await expect(page.getByText(/^No tools yet/)).toBeVisible();
 });
@@ -92,10 +93,12 @@ test('AI tools: add a second report folder through the UI, tick it, remove it wi
   const trash = page.getByRole('button', { name: 'Remove root cents-reports' });
   await trash.click();
   await expect(trash).toHaveText('Confirm?');
+  await page.waitForTimeout(850);
   await trash.click();
   await expect(page.getByText(cents, { exact: true })).toHaveCount(0);
   await expect(page.getByText(`Your engineering reports in ${reportsRoot}, read-only.`)).toBeVisible(); // back to the single-root description
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.waitForTimeout(850); // a double tap is not an answer
   await page.getByRole('button', { name: 'Confirm?', exact: true }).click();
   await expect(page.getByText(/^No tools yet/)).toBeVisible();
 });
@@ -144,6 +147,7 @@ test.describe('phone', () => {
     await page.evaluate(() => { localStorage.setItem('theme', 'dark'); document.documentElement.classList.add('dark'); });
     for (const name of ['Remove', 'Remove root reports']) expect(await ratio(page.getByRole('button', { name, exact: true })), name).toBeGreaterThanOrEqual(4.5);
     await page.getByRole('button', { name: 'Remove', exact: true }).tap();
+    await page.waitForTimeout(850); // a double tap is not an answer
     await page.getByRole('button', { name: 'Confirm?', exact: true }).tap();
     await expect(page.getByText(/^No tools yet/)).toBeVisible();
     await expect.poll(onBody).toBe(false);

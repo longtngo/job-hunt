@@ -17,7 +17,7 @@ afterEach(async () => (await import('@/lib/messages')).toast.dismiss?.());
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 // A theme a test picked (next-themes stores it and sets the class and colour-scheme) never leaks into the next test.
-afterEach(() => { sessionStorage.clear(); localStorage.removeItem('theme'); document.documentElement.classList.remove('dark'); document.documentElement.removeAttribute('style'); });
+afterEach(() => { sessionStorage.clear(); localStorage.removeItem('theme'); localStorage.removeItem('jh.tabs'); document.documentElement.classList.remove('dark'); document.documentElement.removeAttribute('style'); });
 // Every test starts at `/`: the app writes its place to the address, which would otherwise carry into the next test.
 afterEach(() => window.history.replaceState(null, '', '/'));
 afterAll(() => server.close());

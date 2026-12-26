@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useDrafts } from '@/lib/drafts';
 import { useDraft, useSave } from '@/lib/drafts';
 import { createPortal } from 'react-dom';
-import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lucide-react';
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -714,17 +715,37 @@ export function Timeline({ d }: { d: JobDetail }) {
 const NOTES_DEBOUNCE_MS = 600;
 // Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (the job's view closed) is saved then.
 export function Notes({ id, initial }: { id: number; initial: string }) {
-  const [text, setText] = useState(initial);
+  const waiting = useDrafts<string>(); // what is not saved yet, kept until a save lands: the hand-added job's Undo reads it
+  const key = `notes:${id}`, refused = `refused:${key}`; // `refused`: the server said no to what waits
+  const [text, setText] = useState(() => waiting.get(key) ?? initial);
   const patch = usePatchJob();
+  // Draws this box again as a save of this job's note settles, whichever box sent it.
+  useMutationState({ filters: { predicate: (m) => { const v = m.state.variables as { id?: number; notes?: string } | undefined; return v?.id === id && v.notes !== undefined; } }, select: (m) => m.state.status });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef<string | null>(null);
+  const out = useRef<string | null>(null); // the words of the save this box has out
   const save = useRef(() => undefined as void);
-  save.current = () => { clearTimeout(timer.current); if (dirty.current !== null) patch.mutate({ id, notes: dirty.current }); dirty.current = null; };
+  save.current = () => {
+    clearTimeout(timer.current);
+    // Nothing new typed: refused words go again, unless they are on their way.
+    const sent = dirty.current ?? (waiting.has(refused) && waiting.get(key) !== out.current ? waiting.get(key) ?? null : null);
+    dirty.current = null;
+    if (sent !== null) out.current = sent;
+    // mutateAsync: it settles though the box has gone. Words typed since stay marked, and so do refused ones.
+    if (sent !== null) void patch.mutateAsync({ id, notes: sent }).then(
+      () => { out.current = null; if (waiting.get(key) === sent) { waiting.delete(key); waiting.delete(refused); } },
+      () => { out.current = null; if (waiting.get(key) === sent) waiting.set(refused, sent); },
+    );
+  };
   useEffect(() => () => save.current(), []);
   return (
-    <Textarea
-      aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
-      onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
-    />
+    <>
+      <Textarea
+        aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
+        onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; waiting.set(key, e.target.value); clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
+        onBlur={() => { if (waiting.has(refused)) save.current(); }} // another tab of the job keeps this box drawn
+      />
+      {waiting.has(refused) && <p role="alert" className="mt-1 text-sm text-mid">Not saved. It is sent again when you type or leave.</p>}
+    </>
   );
 }

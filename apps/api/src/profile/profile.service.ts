@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, ConflictException } from '@nestjs/common';
 import { ApplyDetails, ApplyReviewAt, AutoDismiss, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, DUP_AUTO_DEFAULT, DupAuto, LINKEDIN_MAX, listedHomeCity, Preferences, scoreStale, scoreWeights, scoreWeightsFromProfile, staleOkKey, type ApplyStop, type BreakdownKey, type DupAnswer, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -302,9 +302,11 @@ export class ProfileService {
     return this.get();
   }
 
-  rescoreStale(): { queued: number } {
+  /** Never more AI calls than the person saw: a count that grew meanwhile (another window) is refused, and the page asks again. */
+  rescoreStale(seen?: number): { queued: number } {
     const { stale, unscored } = this.staleAndUnscored(this.row());
     const ids = [...stale, ...unscored];
+    if (seen !== undefined && ids.length > seen) throw new ConflictException(ids.length === 1 ? '1 job needs a new score now.' : `${ids.length} jobs need a new score now.`);
     this.db.transaction(() => ids.forEach((id) => this.pipeline.enqueue(id, 'score')));
     return { queued: ids.length };
   }

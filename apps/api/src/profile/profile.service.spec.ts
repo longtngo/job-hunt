@@ -84,6 +84,20 @@ const row = () => handle.db.select().from(profile).where(eq(profile.id, 1)).get(
 const mkJob = () => jobsSvc.create([`https://a.com/job/${Math.random()}`], false).created[0].id;
 
 describe('I11 profile version', () => {
+  it('rescore-stale with fewer seen than would run is refused and queues nothing; with enough, or none sent, it runs', async () => {
+    mkJob();
+    mkJob();
+    await flush();
+    svc.update({ preferences: PREFS });
+    expect(svc.get().staleCount).toBe(2);
+    expect(() => svc.rescoreStale(1)).toThrow('2 jobs need a new score now.');
+    expect(handle.db.select().from(runs).where(eq(runs.state, 'queued')).all()).toEqual([]);
+    expect(svc.rescoreStale(2)).toEqual({ queued: 2 });
+    await flush();
+    svc.update({ preferences: { ...PREFS, note: 'again' } });
+    expect(svc.rescoreStale()).toEqual({ queued: 2 });
+  });
+
   it('PUT preferences while a score is held open -> that score finishes stale; rescore-stale re-runs it at the new version', async () => {
     const id = mkJob();
     await flush();

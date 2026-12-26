@@ -33,6 +33,7 @@ for (const width of [1280, 360]) {
     await card.getByRole('button', { name: 'Apply anyway?' }).click();
     await expect(card.getByRole('button', { name: 'Confirm?' })).toBeVisible();
     expect(await noOverflow(page)).toBe(true);
+    await page.waitForTimeout(850); // a double tap is not an answer
     await card.getByRole('button', { name: 'Confirm?' }).click();
     await expect.poll(() => posts).toContainEqual({ path: '/api/jobs/202/apply-again', body: { on: true } });
   });

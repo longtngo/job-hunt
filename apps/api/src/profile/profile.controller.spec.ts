@@ -243,8 +243,16 @@ describe('routes', () => {
     expect(r.body.text).toBe('Ada Lovelace profile text');
   });
 
+  it('POST /jobs/rescore-stale with fewer seen than would run -> 409 with the count, nothing queued', async () => {
+    vi.spyOn(app.get(ProfileService) as unknown as { staleAndUnscored: () => { stale: number[]; unscored: number[] } }, 'staleAndUnscored').mockReturnValue({ stale: [1, 2], unscored: [] });
+    expect(await json('POST', '/jobs/rescore-stale', { seen: 1 })).toMatchObject({ status: 409, body: { message: '2 jobs need a new score now.' } });
+    expect(pipe.enqueue).not.toHaveBeenCalled();
+  });
+
   it('POST /jobs/rescore-stale -> {queued}; POST /ai/resume -> resumeAi', async () => {
     expect((await json('POST', '/jobs/rescore-stale')).body).toEqual({ queued: 0 });
+    expect((await json('POST', '/jobs/rescore-stale', { seen: 0 })).body).toEqual({ queued: 0 });
+    expect((await json('POST', '/jobs/rescore-stale', { seen: 'all' })).status).toBe(400);
     expect((await json('POST', '/ai/resume')).status).toBe(201);
     expect(pipe.resumeAi).toHaveBeenCalledTimes(1);
   });

@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, statusEvents, type RunJson } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { DB } from '../db/tokens';
@@ -1054,7 +1054,8 @@ export class JobsService implements OnModuleInit {
       const j = this.job(jobId);
       const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).all();
       const reads = this.db.select().from(runs).where(eq(runs.jobId, jobId)).all();
-      const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get());
+      const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
+        || !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get(); // keyed by its job, no id of its own
       const untouched = j.byHand && j.status === 'ingested' && !j.archivedAt && j.followUpOn === null && j.clientOverride === null && (j.notes ?? '') === (notes ?? '')
         && events.length === 1 && reads.length === 1 && reads[0].kind === 'read' && reads[0].model === null && !added
         && !this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).get()
@@ -1864,14 +1865,14 @@ export class JobsService implements OnModuleInit {
       pasted: j.sourceText !== null,
       profileVersion: scoreRun?.profileVersion ?? null,
       scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
-      learning: this.learning(j, pipeline, scoreRun, score),
+      learning: this.learning(j, pipeline, scoreRun, score, mine, weights),
     };
   }
 
   /** The line under the score (design section 4); null with no real score, since a job never scored has nothing to say how it moved.
    * Each learning read runs only when the line's case asks for it, once: detail() never reads every rating row for a line that does
    * not show a count or the agreement drop. */
-  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null): LearnedLine | null {
+  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null, mine: YourScores, weights: Record<BreakdownKey, number>): LearnedLine | null {
     if (!scoreRun || !score) return null;
     // A screen or research queued now ends in a score run, so the re-score is already coming (the card shows its step).
     const LIVE_FOR_LINE = ['screen', 'research', 'score'];
@@ -1887,6 +1888,8 @@ export class JobsService implements OnModuleInit {
       noAdjust: j.noAdjust,
       scoreLive: pipeline.some((r) => LIVE_FOR_LINE.includes(r.kind) && (r.state === 'queued' || r.state === 'running')),
       newest: { ...score, learned: learnedOf(score) },
+      mine,
+      weights,
       previous: prev && { breakdown: prev.breakdown, learned: learnedOf(prev) },
       get deleted() { return deleted(); },
       get rated() { return rated(); },

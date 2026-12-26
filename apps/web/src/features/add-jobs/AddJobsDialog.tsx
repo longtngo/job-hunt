@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { scoresNotSaved } from '@/features/detail/Sections';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { CheckIcon, MinusIcon, XIcon } from 'lucide-react';
 import { toast } from '@/lib/messages';
@@ -37,8 +38,11 @@ const boxField = (sel: string) => () => {
 };
 /** A job being taken away closes if it is the open one, by the app's own Back to where it was opened from. */
 function leaveJob(id: number) {
-  const opened = (window.history.state as { jh?: { back?: boolean } } | null)?.jh?.back;
-  if (opened && new URLSearchParams(window.location.search).get('job') === String(id)) window.history.back();
+  const state = window.history.state as { jh?: { back?: boolean }; beneath?: string } | null;
+  const at = new URLSearchParams(window.location.search);
+  if (!state?.jh?.back || at.get('job') !== String(id)) return;
+  // The job's chat stands on an entry of its own, over the job's: both go.
+  window.history.go(at.has('chat') && new URLSearchParams(state.beneath).get('job') === String(id) ? -2 : -1);
 }
 /** A full stop, unless the words end with their own mark. */
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
@@ -68,6 +72,8 @@ function saidSaved(qc: QueryClient, kept: Map<string, HandDraft>, keep: (d: Hand
   const name = `${typed.company.trim()}, ${typed.title.trim()}`;
   kept.delete(HAND);
   toast(`Saved ${name} to your Inbox.`, { id: `hand-${id}`, undo: undoOf(`${name} is taken out again.`, `Couldn't take it out: ${stop(`${name} stays in your Inbox`)}`, async () => {
+    // The job's own unsaved text (a note, a chat question, a new round, a score edit) would go with it, or be saved to a job that is gone.
+    if ([`notes:${id}`, `chat:${id}`, `new-${id}`].some((k) => (kept as Map<string, unknown>).has(k)) || scoresNotSaved(qc, id)) throw new Error('It has text you typed that is not saved.');
     const free = blank(kept.get(HAND)); // something typed since wins
     await api('POST', `jobs/${id}/manual/undo`, { notes: typed.notes.trim() || undefined });
     leaveJob(id);

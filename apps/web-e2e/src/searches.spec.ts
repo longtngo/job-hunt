@@ -87,6 +87,7 @@ test('a save, a run and a delete refused late say so where they were pressed', a
   await expect(page.getByLabel('Name')).toHaveValue('Refused, renamed');
 
   await page.getByRole('button', { name: 'Delete search...' }).click();
+  await page.waitForTimeout(850); // a double tap is not an answer
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveAttribute('aria-disabled', 'true');
   await expect(page.getByRole('button', { name: 'Delete', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
@@ -194,7 +195,65 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Edit', exact: true }).tap();
     await expect(page.getByLabel('Name')).toHaveValue('Phone roles');
     await page.getByRole('button', { name: 'Delete search...' }).tap();
+    await page.waitForTimeout(850); // a double tap is not an answer
     await page.getByRole('button', { name: 'Delete', exact: true }).tap();
     await expect(page.getByRole('button', { name: /^Phone roles/ })).toHaveCount(0);
   });
+});
+
+// Wide, a run is picked in place: Back and the Add jobs box's Escape are the address's business, not the page's.
+test('wide: Back leaves Searches at the first press and Forward returns to the older run; Escape in Add jobs keeps it', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const H = { 'x-job-hunt': '1' };
+  const made = await (await page.request.post('/api/searches', { headers: H, data: { name: 'Two runs', queries: 'x', sites: '', everyHours: null, cap: 1 } })).json();
+  const id = (made as { id: number }).id;
+  for (let i = 0; i < 2; i++) {
+    await expect.poll(async () => (await page.request.post(`/api/searches/${id}/run`, { headers: H })).status(), { timeout: 30_000 }).toBe(202);
+  }
+  await page.goto('/?tab=board');
+  await page.getByRole('tab', { name: /^Searches/ }).click();
+  await list(page).getByRole('button', { name: /^Two runs/ }).click();
+  const older = runs(page).getByRole('button').nth(1);
+  await older.click();
+  await expect(older).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveURL(/srun=\d+/);
+  const picked = page.url();
+
+  await page.getByRole('button', { name: 'Add jobs', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(older).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveURL(picked);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/tab=board/);
+  await page.goForward();
+  await expect(page).toHaveURL(picked);
+  await expect(older).toHaveAttribute('aria-current', 'true');
+});
+
+// A phone's link to a run older than the days shown: Show all runs, then the browser's Back and a reload say the same as the address.
+test('phone: Show all runs keeps the address true through Back and reload', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const run = (id: number, startedAt: string) => ({ id, trigger: 'schedule', state: 'done', phase: null, error: null, note: null, costUsd: 0, found: 0, added: 0, startedAt, finishedAt: startedAt, adapters: [], aiSkipped: false, counts: { added: 0, dropped: 0, overCap: 0 } });
+  await page.route((u) => u.pathname.startsWith('/api/searches'), (route) => {
+    const u = new URL(route.request().url());
+    if (u.pathname === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Old', queries: 'x', sites: '', everyHours: null, cap: 5, nextRunAt: null, running: false, last: null, adapters: [] }] } });
+    if (u.pathname.endsWith('/runs')) return route.fulfill({ json: u.searchParams.get('days') ? { runs: [run(5, new Date().toISOString())], olderCount: 1 } : { runs: [run(5, new Date().toISOString()), run(2, '2026-10-01T07:00:00.000Z')], olderCount: 0 } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/?tab=searches&search=1&srun=2');
+  await page.getByRole('button', { name: 'Show all runs' }).tap();
+  const heading = page.getByRole('heading', { name: /^Oct 1,/ });
+  await expect(heading).toBeFocused();
+  await expect(page).toHaveURL(/srun=2/);
+  await page.goBack();
+  await expect(list(page)).toBeVisible();
+  await expect(page).not.toHaveURL(/srun=/);
+  await page.reload();
+  await expect(list(page)).toBeVisible();
+  await context.close();
 });

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { barReady, noOverflow, openSettings, settingsPage } from './support';
 
 // It writes the shared profile's preferences and Home city, and puts them back.
@@ -16,13 +16,21 @@ test('a choice acts at once with Undo, which leaves typed text alone; every way 
   await page.goto('/');
   await openSettings(page);
   await page.getByLabel('Places').fill('Oslo');
+  // Work mode goes into the score: it waits for the Save bar.
   await page.getByLabel('Work mode').selectOption('any');
-  await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('any');
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+  expect((await prefs(page)).preferences['workMode'] ?? 'remote-or-hybrid').toBe('remote-or-hybrid');
+  const city = page.getByLabel('Home city');
+  const first = await city.locator('option').nth(1).textContent();
+  await city.selectOption(first!);
+  const home = async () => ((await (await page.request.get('/api/profile')).json()) as { homeCity: string | null }).homeCity;
+  await expect.poll(home).toBe(first);
   await barReady(page); // the message bar ignores a pointer for its first 350 ms
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect.poll(async () => (await prefs(page)).preferences['workMode']).toBe('remote-or-hybrid');
+  await expect.poll(home).toBe(null);
+  await expect(page.locator('[data-message-bar]')).toContainText('Changed back: Home city');
   await expect(page.getByLabel('Places')).toHaveValue('Oslo');
-  await expect(page.getByLabel('Work mode')).toBeFocused();
+  await expect(city).toBeFocused();
   expect((await prefs(page)).preferences['locations'] ?? []).toEqual([]);
 
   const ask = page.getByRole('dialog', { name: 'Save your changes?' });
@@ -172,3 +180,21 @@ for (const [width, height, zoom] of [...SIZES.map(([w, h]) => [w, h, 1] as const
     expect(bad).toEqual([]);
   });
 }
+
+test('44 px of reach on a turned phone: sliders, chip Remove, switches', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.request.put('/api/profile', { headers: H, data: { preferences: { ...NO_PREFS, dealbreakers: ['Travel'] } } });
+  const tall = async (l: Locator) => expect((await l.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  /** A switch is drawn 24 px tall: what a touch 21 px above and below its middle lands on is what counts. */
+  const reaches = async (l: Locator) => {
+    await l.scrollIntoViewIfNeeded();
+    expect(await l.evaluate((e) => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [-21, 21].every((d) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2 + d) === e); })).toBe(true);
+  };
+  await page.goto('/?tab=settings&section=scoring');
+  await tall(page.getByRole('slider', { name: 'Skills' }));
+  await reaches(page.getByRole('switch', { name: 'Filter out low scores' }));
+  await page.goto('/?tab=settings&section=profile');
+  await tall(page.getByRole('button', { name: 'Remove Travel' }));
+  await page.goto('/?tab=settings&section=labs');
+  await reaches(page.getByRole('switch', { name: 'Apply for me' }));
+});

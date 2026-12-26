@@ -552,3 +552,27 @@ it('C from the Pass button, then Escape: focus does not go back to Pass, where E
   await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   expect(document.activeElement!.matches('[data-job-title]')).toBe(true);
 });
+
+it('with the list hidden behind the chat, moving to a job scrolls no list row (it would scroll the page); the row comes into sight with the list', async () => {
+  const real = window.matchMedia;
+  window.matchMedia = ((q: string) => ({ ...real(q), media: q, matches: q === '(max-width: 1365px)', addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+  const orig = Element.prototype.scrollIntoView;
+  const rows: (string | null)[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) { if (this.matches('article')) rows.push(this.getAttribute('data-job-id')); };
+  try {
+    start();
+    await waitFor(() => expect(card(2)).toBeTruthy());
+    openJob(1);
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Pass' }), { key: 'c' });
+    await heading(1);
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+    rows.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: /^Next job/ }));
+    await heading(2);
+    await pause(50);
+    expect(rows).toEqual([]);
+    fireEvent.keyDown(box(), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull());
+    await waitFor(() => expect(rows).toContain('2'));
+  } finally { window.matchMedia = real; Element.prototype.scrollIntoView = orig; }
+});

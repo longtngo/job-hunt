@@ -48,7 +48,7 @@ describe('LearnedLine copy', () => {
 
   it.each([['no before (a dealbreaker capped it)', null], ['the same score as shown', 4.04]])('adjusted with %s names no numbers', (_l, before) => {
     show(adjusted({ before }));
-    expect(screen.getByRole('button', { name: 'Adjusted by what it learned from you' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Adjusted pay by what it learned from you' })).toBeTruthy();
   });
 
   it('adjusted by a deleted preference says so with Re-score; a drop in agreement shows its count', () => {

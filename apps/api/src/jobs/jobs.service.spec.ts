@@ -6,7 +6,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch, type Status } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, skillMatches, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
 import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
@@ -1990,6 +1990,13 @@ describe('createManual', () => {
   it('its Undo takes only a job typed by hand, however alike another looks', () => {
     const id = made(f.svc.createManual(base));
     f.handle.db.update(jobs).set({ byHand: false }).where(eq(jobs.id, id)).run();
+    expect(() => f.svc.undoManual(id)).toThrow('so it stays');
+    expect(status(id)).toBeTruthy();
+  });
+
+  it('its Undo refuses, in words, once a skill match row stands on the job', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.insert(skillMatches).values({ jobId: id }).run();
     expect(() => f.svc.undoManual(id)).toThrow('so it stays');
     expect(status(id)).toBeTruthy();
   });
@@ -4306,7 +4313,8 @@ describe('learned line and Don\'t adjust (item 5)', () => {
       { criterion: 'pay', delta: -1, preferenceId: a, because: 'pay is low' },
     ];
     const id = scored({ sent: [a, b], runId: null, adjustments });
-    const all = { kind: 'adjusted', before: 7.3, after: 7, dropped: null };
+    // The breakdown's mean as the list shows it (6.8), and the same with the nets taken back: not the AI's own 7.
+    const all = { kind: 'adjusted', before: 7.1, after: 6.8, dropped: null };
     expect(line(id)).toEqual({ ...all, deletedShaped: false, items: [{ criterion: 'level', net: -0.5, because: 'too senior' }, { criterion: 'pay', net: -1, because: 'pay is low' }] });
     expect(listScore(id)).toBe(6.8); // nothing rated: the mean of the run's breakdown, (7+7+7+6+7)/5
     del(b);
@@ -4319,6 +4327,17 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     seedRun(f, { jobId: id, kind: 'score', state: 'done', output: { ...scoreOut(6, BD), learned: { sent: [c], runId: null, adjustments: [] } } });
     expect(line(id)).toEqual({ kind: 'nothing', deletedGone: 'level' });
     expect(listScore(id)).toBe(6.8); // the re-seed keeps BD, so the mean is unchanged
+  });
+
+  it('WB5: the line ends at the score the job shows, with your weights and your own scores', () => {
+    rate(5);
+    const a = pref('pay is low');
+    const id = scored({ sent: [a], runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: a, because: 'low' }] });
+    f.handle.db.update(profile).set({ scoreWeights: JSON.stringify({ skills: 1, level: 1, location: 1, pay: 5, bonus_equity: 1, culture: 1 }) }).run();
+    f.svc.setScores(id, { skills: 10 });
+    const l = line(id) as { after: number; before: number };
+    expect(l.after).toBe(listScore(id));
+    expect(l).toMatchObject({ before: 7.3, after: 6.8 }); // (10+7+7+7*5+7)/9 and (10+7+7+6*5+7)/9
   });
 
   it('a preference not deleted in an older adjusted run says nothing about it', () => {

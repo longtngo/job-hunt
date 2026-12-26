@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { tooSoon } from '@/lib/too-soon';
 import { SEARCH_EVERY, type SearchView } from '@jh/shared';
 import { toast } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
@@ -54,6 +55,7 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: S
   const [full, setFull] = useState(false);
   const [errs, setErrs] = useState<{ name?: string; cap?: string }>({});
   const [confirm, setConfirm] = useState(false);
+  const asked = useRef(0);
   const save = useSaveSearch();
   const del = useDeleteSearch();
   const deleteRef = useRef<HTMLButtonElement>(null);
@@ -116,7 +118,7 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: S
       {confirm && search && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-lo-soft px-3 py-2 text-sm" onKeyDown={(e) => { if (e.key === 'Escape') keep(); }}>
           <span id="delete-search-question" className="min-w-0 flex-1 basis-48">Delete this search? Its run history goes too. Jobs it added stay.</span>
-          <Button type="button" variant="destructive" disabled={flow.busy} className={cn(h, 'bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:text-black dark:hover:bg-destructive/90')} onClick={remove}>Delete</Button>
+          <Button type="button" variant="destructive" disabled={flow.busy} className={cn(h, 'bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:text-black dark:hover:bg-destructive/90')} onClick={(e) => { if (!tooSoon(e, asked.current)) remove(); }}>Delete</Button>
           <Button type="button" variant="outline" className={h} autoFocus aria-describedby="delete-search-question" onClick={keep}>Keep it</Button>
         </div>
       )}
@@ -125,7 +127,7 @@ export function SearchForm({ search, compact, onCancel, onDeleted, onClosed }: S
         <Button type="submit" className={h} disabled={flow.busy}>{flow.busy && !del.isPending ? 'Saving...' : 'Save search'}</Button>
         <Button type="button" variant="outline" className={h} disabled={flow.busy} onClick={() => { const kept = drafts.get(key); flow.drop(); onCancel(kept); }}>Cancel</Button>
         <span className="flex-1" />
-        {search && <Button ref={deleteRef} type="button" variant="ghost" className={cn('text-destructive', h)} onClick={() => setConfirm(true)}>Delete search...</Button>}
+        {search && <Button ref={deleteRef} type="button" variant="ghost" className={cn('text-destructive', h)} onClick={() => { asked.current = Date.now(); setConfirm(true); }}>Delete search...</Button>}
       </div>
     </form>
   );

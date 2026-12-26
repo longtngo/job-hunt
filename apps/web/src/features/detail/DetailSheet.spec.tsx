@@ -1749,6 +1749,19 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(calls).toEqual([{ method: 'DELETE', url: '/api/rounds/7', body: undefined }]));
     });
 
+    it.each([['Add a round', 'Add a round'], ['Edit round 1', 'Edit round 1']])('Escape in the %s form closes the form only; the next one closes the panel', async (_n, opener) => {
+      const onClose = await openOn(/^Progress/)(detail(1, { rounds: [round()] }));
+      fireEvent.click(screen.getByRole('button', { name: opener }));
+      const kind = screen.getByLabelText('What kind of round');
+      fireEvent.change(kind, { target: { value: 'Half typed' } });
+      fireEvent.keyDown(kind, { key: 'Escape' });
+      expect(screen.queryByLabelText('What kind of round')).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: opener })));
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it('the confirm takes focus on Keep; Escape cancels the confirm only, not the panel', async () => {
       const onClose = await open(withRound());
       fireEvent.click(screen.getByRole('button', { name: 'Delete round 1' }));

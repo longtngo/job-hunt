@@ -7,6 +7,26 @@ beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setI
 afterEach(() => vi.useRealTimers());
 
 describe('ConfirmButton', () => {
+  it('a finger on Confirm? too soon after it came is refused with the short outline; one that is taken shows none', () => {
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    try {
+      const onConfirm = vi.fn();
+      render(<ConfirmButton label="Apply anyway?" onConfirm={onConfirm} />);
+      fireEvent.click(btn(), { detail: 1 });
+      expect(animate).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(799));
+      fireEvent.click(btn(), { detail: 1 });
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(animate).toHaveBeenCalledOnce();
+      expect(animate.mock.contexts[0]).toBe(btn());
+      act(() => vi.advanceTimersByTime(1));
+      fireEvent.click(btn(), { detail: 1 });
+      expect(onConfirm).toHaveBeenCalledOnce();
+      expect(animate).toHaveBeenCalledOnce();
+    } finally { delete (HTMLElement.prototype as { animate?: unknown }).animate; }
+  });
+
   it('a second click at windowMs - 1 confirms', () => {
     const onConfirm = vi.fn();
     render(<ConfirmButton label="Apply anyway?" onConfirm={onConfirm} />);
@@ -138,6 +158,25 @@ describe('ConfirmButton', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(within(b).getByTestId('trash')).toBeTruthy();
   });
+});
+
+it('a finger does not confirm until the question has stood 800 ms (a double tap); a key does', () => {
+  vi.useFakeTimers();
+  const onConfirm = vi.fn();
+  render(<ConfirmButton label="Delete" onConfirm={onConfirm} />);
+  const b = screen.getByRole('button');
+  fireEvent.click(b, { detail: 1 });
+  vi.advanceTimersByTime(500);
+  fireEvent.click(b, { detail: 2 });
+  expect(onConfirm).not.toHaveBeenCalled();
+  expect(b.textContent).toBe('Confirm?');
+  vi.advanceTimersByTime(301);
+  fireEvent.click(b, { detail: 1 });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  fireEvent.click(b);
+  fireEvent.click(b);
+  expect(onConfirm).toHaveBeenCalledTimes(2);
+  vi.useRealTimers();
 });
 
 // @ts-expect-error an icon label needs an aria-label

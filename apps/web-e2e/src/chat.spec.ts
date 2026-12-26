@@ -484,6 +484,7 @@ for (const [name, width, height, text, n] of [['844x390', 844, 390, 100, 6], ['8
     await ask(page, 'pay');
     await expect(saved(page)).toBeAttached(WAIT);
     await expect(chat(page).getByRole('button', { name: /^Ask about:/ })).toHaveCount(n);
+    await expect(send(page)).toBeAttached(WAIT); // Stop stands there until the answer has ended
     const got = await page.evaluate(() => {
       const c = document.querySelector('[data-chat]')!;
       const send = c.querySelector('[aria-label="Send"]')!;
