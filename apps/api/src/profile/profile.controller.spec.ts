@@ -244,7 +244,7 @@ describe('routes', () => {
   });
 
   it('POST /jobs/rescore-stale with fewer seen than would run -> 409 with the count, nothing queued', async () => {
-    vi.spyOn(app.get(ProfileService) as never, 'staleAndUnscored').mockReturnValue({ stale: [1, 2], unscored: [] } as never);
+    vi.spyOn(app.get(ProfileService) as unknown as { staleAndUnscored: () => { stale: number[]; unscored: number[] } }, 'staleAndUnscored').mockReturnValue({ stale: [1, 2], unscored: [] });
     expect(await json('POST', '/jobs/rescore-stale', { seen: 1 })).toMatchObject({ status: 409, body: { message: '2 jobs need a new score now.' } });
     expect(pipe.enqueue).not.toHaveBeenCalled();
   });
