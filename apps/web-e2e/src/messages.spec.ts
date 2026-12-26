@@ -262,7 +262,8 @@ for (const [width, height, font] of SIZES) {
       expect(await coversNothing(page)).toEqual([]);
       for (const at of ['/?tab=board', '/?tab=board&stage=finished', '/?tab=settings', '/?tab=activity', '/?tab=searches']) {
         // A message of its own on each page: the app says a link could not be found.
-        await page.goto(at);
+        // (The page's data first: a notice that comes with it moves everything.)
+        await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/jobs')), page.goto(at)]);
         await page.waitForTimeout(300);
         await sayLong(page);
         await expect(bar(page)).toBeVisible();
@@ -273,6 +274,21 @@ for (const [width, height, font] of SIZES) {
     }
   });
 }
+
+test('under two notices the message stays above the tabs: 390x844, text 200%', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '32px'; }));
+  await page.route('**/api/jobs', async (r) => {
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...(await res.json()), noProfile: true, aiPaused: { kind: 'ai_quota', message: 'The plan is used up.' } } });
+  });
+  await page.goto('/?tab=activity');
+  await expect(page.getByRole('button', { name: 'Resume' })).toBeAttached({ timeout: 60_000 });
+  await expect(page.getByRole('button', { name: 'Set up profile' })).toBeAttached();
+  await sayLong(page);
+  await expect(bar(page)).toBeVisible();
+  expect(await coversNothing(page)).toEqual([]);
+});
 
 test('on a phone, a finger passes, undoes and dismisses, and no key is drawn', async ({ browser, request }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
