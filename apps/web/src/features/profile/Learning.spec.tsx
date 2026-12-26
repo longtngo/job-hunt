@@ -131,6 +131,14 @@ describe('Learning', () => {
     expect(b.className).toMatch(/(^|\s)min-w-9(\s|$)/);
   });
 
+  // 8
+  it('each of the three figures has its title above it', async () => {
+    await show(learning());
+    const card = screen.getByRole('img', { name: /^Agreement by week/ }).parentElement as HTMLElement;
+    expect(card.firstElementChild?.textContent).toBe(L.trendTitle);
+    expect(card.firstElementChild?.className).toContain('text-muted-foreground');
+  });
+
   it('a trend with empty weeks names its first and last real weeks; none at all draws no chart', async () => {
     await show(learning({ agreement: { ...learning().agreement, trend: [null, 0.5, null, 0.6, 0.7, null, null] } }));
     expect(screen.getByRole('img', { name: 'Agreement by week, from 50% to 70%' })).toBeTruthy();

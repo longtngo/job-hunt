@@ -31,6 +31,7 @@ function Spark({ pts, worse }: { pts: (number | null)[]; worse: boolean }) {
   const color = worse ? 'var(--mid)' : 'var(--primary)';
   return (
     <div className="flex-[1_1_200px] rounded-lg border px-3 py-2.5">
+      <div className="text-xs text-muted-foreground">{L.trendTitle}</div>
       <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={L.trendLabel(xy[0].p, xy[xy.length - 1].p)} className="max-w-full">
         <line x1="4" x2={w - 4} y1={h - 6} y2={h - 6} stroke="var(--border)" />
         <polyline fill="none" stroke={color} strokeWidth="2" points={xy.map((q) => `${q.x},${q.y}`).join(' ')} />

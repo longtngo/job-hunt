@@ -261,6 +261,7 @@ export const copy = {
     agreementValue: (within: number, of: number) => `${within} of ${of}`,
     agreement: (within: number, of: number, allWithin: number, allOf: number) =>
       `On ${within} of your last ${of} rated jobs, the AI's scores for what you rated were within 1 point of yours on average (${allWithin} of all ${allOf}).`,
+    trendTitle: 'Agreement by week',
     trend: 'Share of jobs within 1 point of your ratings on average, by week, last 7 weeks',
     trendLabel: (from: number, to: number) => `Agreement by week, from ${Math.round(from * 100)}% to ${Math.round(to * 100)}%`,
     switchError: "Couldn't save. Your change was undone.",
