@@ -122,6 +122,15 @@ describe('Learning', () => {
     expect(screen.getByText('from 9 rated jobs')).toBeTruthy();
   });
 
+  it.each([L.deletePref, L.deleteRule])('%s: the button has no fixed width, so it grows to the word it asks with', async (name) => {
+    await show(learning({ dealbreakers: [rule()] }));
+    const b = screen.getAllByRole('button', { name })[0];
+    press(b);
+    expect(b.textContent).toContain('Confirm?');
+    expect(b.className.split(' ').filter((c) => /^((max-\[839px\]|\[@media\(height<480px\)\]):)?(size|w)-\d/.test(c))).toEqual([]);
+    expect(b.className).toMatch(/(^|\s)min-w-9(\s|$)/);
+  });
+
   it('a trend with empty weeks names its first and last real weeks; none at all draws no chart', async () => {
     await show(learning({ agreement: { ...learning().agreement, trend: [null, 0.5, null, 0.6, 0.7, null, null] } }));
     expect(screen.getByRole('img', { name: 'Agreement by week, from 50% to 70%' })).toBeTruthy();

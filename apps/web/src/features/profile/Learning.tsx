@@ -72,6 +72,8 @@ const withReason = (line: string, e: unknown) => (e instanceof ApiError && e.sta
 const textProps = { className: cn('min-w-0 flex-[1_1_240px]', CONTROL, BOX), required: true, maxLength: PREF_TEXT_MAX };
 const rowBox = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b py-2.5 text-sm';
 const iconBox = 'size-9 max-[839px]:size-11 [@media(height<480px)]:size-11';
+/** As wide as `iconBox`, or as the "Confirm?" it turns into: a fixed width would cut the word. */
+const trashBox = 'h-9 min-w-9 px-2 max-[839px]:h-11 max-[839px]:min-w-11 [@media(height<480px)]:h-11 [@media(height<480px)]:min-w-11';
 
 /** Focuses `ref` when `open` turns false and focus went nowhere (the field or button that had it is gone). */
 function useReturnFocus(open: boolean, ref: React.RefObject<HTMLElement | null>) {
@@ -122,7 +124,7 @@ function PrefRow({ p }: { p: Pref }) {
       <span className="flex flex-none gap-2">
         {/* Ignored while this row's delete is out (as Delete is while a save is): its error shows only with the editor closed. */}
         <Button ref={editBtn} variant="ghost" size="icon" className={iconBox} aria-label={L.editLabel} title={L.editLabel} aria-disabled={deleting} onClick={() => { if (deleting) return; setDraft(p.text); setFailed(null); }}><Pencil className="size-4" aria-hidden /></Button>
-        <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deletePref} title={L.deletePref} variant="ghost" className={iconBox} aria-disabled={patch.isPending} aria-describedby={textId} onConfirm={del} />
+        <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deletePref} title={L.deletePref} variant="ghost" className={trashBox} aria-disabled={patch.isPending} aria-describedby={textId} onConfirm={del} />
       </span>
       {failed === 'delete' && <div className="basis-full"><Alert>{L.deleteError}</Alert></div>}
     </li>
@@ -292,7 +294,7 @@ function RuleRow({ r, min }: { r: LearnedRule; min: number }) {
         </div>
         <span className="flex flex-none items-center gap-2">
           <Toggle id={`rule-switch-${r.id}`} on={r.on} label={L.ruleSwitch} title={title} disabled={locked || patch.isPending} describedBy={failed === 'switch' ? `${textId} ${errId}` : textId} onFlip={flip} />
-          <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deleteRule} title={L.deleteRule} variant="ghost" className={iconBox} aria-disabled={patch.isPending} aria-describedby={failed === 'delete' ? `${textId} ${errId}` : textId} onConfirm={del} />
+          <ConfirmButton label={<Trash2 className="size-4" aria-hidden />} aria-label={L.deleteRule} title={L.deleteRule} variant="ghost" className={trashBox} aria-disabled={patch.isPending} aria-describedby={failed === 'delete' ? `${textId} ${errId}` : textId} onConfirm={del} />
         </span>
       </div>
       {open && <SourceList r={r} id={listId} />}
