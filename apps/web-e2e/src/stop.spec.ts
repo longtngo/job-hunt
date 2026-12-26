@@ -76,3 +76,45 @@ test('a Stop with no answer frees the button after 10 seconds', async ({ page })
   await stopIn(page).click();
   await expect.poll(() => sent.length).toBe(2);
 });
+
+// Phone layout, where the bar stands at the bottom: the card's button wraps to a row of its own, which goes above Stop, not under it.
+for (const [width, height, root] of [[320, 640, 16], [320, 640, 24], [390, 844, 24], [390, 844, 16], [844, 390, 16], [1440, 900, 16]] as const) {
+  test(`at ${width}x${height}, ${root}px: Stop and Hand back stay where they are when the send button appears and goes`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const run = { review: false, control: 'agent' };
+    const review = { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] };
+    const now = () => (run.review ? { ...RUN, state: 'review' } : RUN);
+    await page.route(/\/api\/apply(\/|\?|$)/, (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname.endsWith('/live')) return new Promise<void>((done) => setTimeout(done, 500)).then(() => route.fulfill({ status: 204 })).catch(() => undefined);
+      if (pathname === '/api/apply') return route.fulfill({ json: { now: now(), queue: [], finished: [], paused: false, enabled: true, needsYou: 0 } });
+      if (pathname === '/api/apply/runs/11') return route.fulfill({ json: { ...DETAIL, drafts: [], record: null, stepOf: null, savedResume: null, ...now(), control: run.control, review: run.review ? review : null } });
+      return route.fulfill({ json: [] });
+    });
+    await opened(page);
+    await page.addStyleTag({ content: `html { font-size: ${root}px }` });
+    const send = panel(page).getByRole('button', { name: /^Submit application/ });
+    // Stop, and the place beside it: Hand back's button while you have control, its held place while the agent does.
+    const places = panel(page).locator('[data-actions] > div > *');
+    const boxes = async () => {
+      await page.waitForTimeout(300);
+      return Promise.all([0, 1].map(async (i) => { const r = (await places.nth(i).boundingBox())!; return [Math.round(r.x), Math.round(r.y)]; }));
+    };
+    // Running with the agent, or with you (no send button there: you hand back and the next stop has one).
+    for (const control of ['agent', 'user']) {
+      run.control = control;
+      const yours = panel(page).getByRole('button', { name: /^Hand back/ });
+      await expect(yours).toHaveCount(control === 'user' ? 1 : 0, { timeout: 15_000 });
+      const before = await boxes();
+      run.control = 'agent';
+      run.review = true;
+      await expect(send).toBeVisible({ timeout: 15_000 });
+      expect(await boxes(), `${control}: while`).toEqual(before);
+      run.control = control;
+      run.review = false;
+      await expect(send).toHaveCount(0, { timeout: 15_000 });
+      await expect(yours).toHaveCount(control === 'user' ? 1 : 0);
+      expect(await boxes(), `${control}: after`).toEqual(before);
+    }
+  });
+}

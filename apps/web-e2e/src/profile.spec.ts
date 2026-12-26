@@ -200,3 +200,36 @@ test('44 px of reach on a turned phone: sliders, chip Remove, switches', async (
   await page.goto('/?tab=settings&section=labs');
   await reaches(page.getByRole('switch', { name: 'Apply for me' }));
 });
+
+// A row that is deleted brings the next one up under the pointer: the second press of a double press is not for it (lib/too-soon).
+for (const [name, context] of [['1440', { viewport: { width: 1440, height: 900 } }], ['390', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
+  test(`${name}: a double press on a saved answer's Delete takes one answer`, async ({ browser, request }) => {
+    const all = async () => ((await (await request.get('/api/apply/answers')).json()) as { id: number; question: string }[]);
+    const made: number[] = [];
+    for (let n = 1; n <= 8; n++) made.push(((await (await request.post('/api/apply/answers', { headers: H, data: { question: `Twice ${name} ${n}?`, answer: 'A' } })).json()) as { id: number }).id);
+    const page = await browser.newPage(context);
+    try {
+      await page.goto('/?tab=settings&section=apply');
+      const mine = page.getByRole('button', { name: new RegExp(`^Delete Twice ${name} `) });
+      await expect(mine).toHaveCount(8);
+      let left = 8;
+      for (const gap of [150, 500]) {
+        const first = mine.first();
+        await first.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+        const r = (await first.boundingBox())!;
+        const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+        const press = () => (name === '390' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+        await press();
+        await page.waitForTimeout(gap);
+        await press();
+        await page.waitForTimeout(1000);
+        left -= 1;
+        await expect(mine, `gap ${gap}`).toHaveCount(left);
+        expect((await all()).filter((a) => made.includes(a.id)), `gap ${gap}`).toHaveLength(left);
+      }
+    } finally {
+      await page.context().close();
+      for (const a of await all()) if (made.includes(a.id)) await request.delete(`/api/apply/answers/${a.id}`, { headers: H });
+    }
+  });
+}

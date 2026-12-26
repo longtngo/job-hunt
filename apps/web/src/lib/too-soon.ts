@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from 'react';
+
 /** A finger's press this soon after a question took a button's place was aimed at what stood there before (a double tap). A key press is meant. */
 export const tooSoon = (e: { detail: number }, since: number) => e.detail > 0 && Date.now() - since < 800;
 /** A refused press shows on its button for a moment. Seen, not read: an outline moves nothing, says nothing to a screen reader and is no motion. */
@@ -5,6 +7,19 @@ export const refused = (b: Element) => {
   const outline = { outline: '3px solid var(--mid)', outlineOffset: '2px' };
   b.animate?.([outline, outline], { duration: 350 });
 };
+/**
+ * A row that goes brings the next one up under the pointer: a double press on its delete took two. `rows`: how many there are. Ask it
+ * with the press: true says a row went just before (from when it left the screen, not when the request was sent), and shows the outline.
+ */
+export function useRowGone(rows: number) {
+  const had = useRef(rows), at = useRef(-Infinity);
+  useLayoutEffect(() => { if (rows < had.current) at.current = Date.now(); had.current = rows; }, [rows]);
+  return (e: { detail: number; currentTarget: Element }) => {
+    const early = tooSoon(e, at.current);
+    if (early) refused(e.currentTarget);
+    return early;
+  };
+}
 
 /**
  * What a message's button leaves behind is not pressed by the second tap meant for that button: for `HELD_FOR` ms no press within `NEAR`
@@ -36,7 +51,7 @@ function held(e: MouseEvent) {
 /**
  * A double tap's second press lands on what the first one opened. Each entry of a menu, sheet or submenu, and each suggested question,
  * takes no pointer press for `OPENED_FOR` ms from when it is drawn; one within `SPOT` px of the press that opened it, for `SPOT_FOR` ms.
- * Keys are never held.
+ * The options of a select too. Keys are never held.
  */
 export const OPENED_FOR = 800;
 export const SPOT_FOR = 1500;
@@ -64,7 +79,13 @@ function early(el: Element) {
 let up: Element | null = null;
 
 if (typeof document !== 'undefined') {
-  document.addEventListener('pointerup', (e) => { up = (e.target as Element).closest?.('[data-just-opened]') ?? null; setTimeout(() => { up = null; }); }, true);
+  document.addEventListener('pointerup', (e) => {
+    up = (e.target as Element).closest?.('[data-just-opened]') ?? null;
+    setTimeout(() => { up = null; });
+    // A select picks on the mouse's way up, not on a click: prevented, Radix skips it, and the event still goes on to Radix's own
+    // listeners. No outline: the click that opens a select often ends over an option.
+    if (up?.matches('[role="option"]') && isMouse(e) && early(up)) e.preventDefault();
+  }, true);
   // A menu opens on the way down, a row is swiped from there: the page's own handlers do not hear it.
   document.addEventListener('pointerdown', (e) => { down = e.pointerType; tap = { x: e.clientX, y: e.clientY, t: performance.now() }; if (held(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
   document.addEventListener('click', (e) => {

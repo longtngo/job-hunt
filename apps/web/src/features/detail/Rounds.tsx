@@ -12,6 +12,7 @@ import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { cn, safeJson } from '@/lib/utils';
 import { jobInSentence, shortDate } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
+import { useRowGone } from '@/lib/too-soon';
 
 const MAX_PEOPLE = 10; // the API's cap
 // Each opening of a round form, on any card and in any panel, gets its own number. Its saves toast under it, so an older save that
@@ -56,6 +57,7 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, onSh
   const addRef = useRef<HTMLButtonElement>(null);
   const errId = useId();
   const serverId = useId();
+  const rowGone = useRowGone(rows.length);
   const set = (i: number, k: keyof Row, v: string) => {
     setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
     if (bad?.row === i && bad.field === k) setBad(null);
@@ -110,7 +112,7 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, onSh
             <Input readOnly={pending} aria-label={`Role ${i + 1}`} placeholder="Role" {...invalid(i, 'role')} value={r.role} onChange={(e) => set(i, 'role', e.target.value)} />
             <Input readOnly={pending} aria-label={`LinkedIn URL ${i + 1}`} placeholder="LinkedIn URL" {...invalid(i, 'linkedinUrl')} value={r.linkedinUrl} onChange={(e) => set(i, 'linkedinUrl', e.target.value)} />
           </div>
-          <Button type="button" variant="ghost" size="icon" className="size-9 max-[839px]:size-11" disabled={pending} title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={() => remove(i)}><X /></Button>
+          <Button type="button" variant="ghost" size="icon" className="size-9 max-[839px]:size-11" disabled={pending} title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={(e) => { if (!rowGone(e)) remove(i); }}><X /></Button>
         </div>
       ))}
       {bad && <p id={errId} role="alert" className="text-xs text-lo">{personError(bad, rows[bad.row]?.[bad.field].trim() ?? '')}</p>}

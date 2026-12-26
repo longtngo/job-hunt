@@ -48,3 +48,25 @@ it('typed links are asked about before a reload, and no longer once taken back o
   fireEvent.change(links(), { target: { value: '' } });
   expect(asks()).toBe(false);
 });
+
+it('a double press on "Remove interviewer" takes one row, with its words; a key press is never held', () => {
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  renderWithClient(<Rounds d={detail(3)} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Add a round' }));
+  for (const n of [1, 2, 3, 4]) {
+    if (n > 1) fireEvent.click(screen.getByRole('button', { name: 'Add an interviewer' }));
+    fireEvent.change(screen.getByLabelText(`Name ${n}`), { target: { value: `P${n}` } });
+  }
+  const names = () => screen.getAllByLabelText(/^Name \d/).map((i) => (i as HTMLInputElement).value);
+  const press = (at: number) => fireEvent.click(screen.getByRole('button', { name: 'Remove interviewer 1' }), { detail: at });
+  press(1);
+  press(1);
+  expect(names()).toEqual(['P2', 'P3', 'P4']);
+  now += 801;
+  press(1);
+  expect(names()).toEqual(['P3', 'P4']);
+  press(0);
+  expect(names()).toEqual(['P4']);
+  vi.restoreAllMocks();
+});

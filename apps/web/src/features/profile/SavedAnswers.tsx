@@ -10,6 +10,7 @@ import { useAddAnswer, useApi, useApplyEnabled, useDeleteAnswer, useOnce, usePat
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
+import { useRowGone } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
 import { api, ApiError, inputRefused } from '@/api/client';
 import { useUnsaved, wrongField } from './leave';
@@ -67,6 +68,7 @@ function AnswerForm({ row, onDone }: { row: SavedAnswer | null; onDone: (box: El
 /** Application answers, Saved answers: question, answer, how often it was used and where last; Edit, Delete (with Undo), Add an answer. */
 export function SavedAnswers() {
   const list = useSavedAnswers();
+  const rowGone = useRowGone(list.data?.length ?? 0);
   const applyOn = useApplyEnabled(); // off: no agent or filling is named
   const del = useDeleteAnswer();
   const restore = useApi((id: number) => api('POST', `apply/answers/${id}/restore`), ['apply'], { silent: true });
@@ -111,7 +113,7 @@ export function SavedAnswers() {
       </div>
       <div className="ml-auto flex gap-1">
         <Act data-edit variant="ghost" aria-label={`Edit ${a.question}`} title={`Edit ${a.question}`} onClick={() => open(a.id)}>Edit</Act>
-        <Act variant="ghost" size="icon" className="size-9 max-[839px]:size-11" aria-label={`Delete ${a.question}`} title={`Delete ${a.question}`} busy={pending(`delete-${a.id}`)} onClick={() => remove(a)}><Trash2Icon aria-hidden /></Act>
+        <Act variant="ghost" size="icon" className="size-9 max-[839px]:size-11" aria-label={`Delete ${a.question}`} title={`Delete ${a.question}`} busy={pending(`delete-${a.id}`)} onClick={(e) => { if (!rowGone(e)) void remove(a); }}><Trash2Icon aria-hidden /></Act>
       </div>
     </li>
   );

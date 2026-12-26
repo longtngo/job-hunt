@@ -433,3 +433,69 @@ for (const [size, use] of SIZES) {
     await context.close();
   });
 }
+
+// The round's outcome list is drawn over its own trigger: the second tap of a double tap was a pick (lib/too-soon).
+for (const [name, context, faults] of [
+  ['1440', SIZES[0][1], [['Failed', 18 * 0.75]]],
+  ['phone', SIZES[1][1], [['Pending', -18], ['Passed', 14], ['Passed', 18]]],
+] as const) {
+  test(`${name}: a double tap on a round's outcome changes nothing, and a pick after the wait is taken`, async ({ browser, request }) => {
+    test.setTimeout(120_000);
+    const id = await seed(request, `Outcome ${name}`, 'applied');
+    const round = ((await (await request.post(`/api/jobs/${id}/rounds`, { headers: H, data: { kind: 'Phone', people: [] } })).json()) as { id: number }).id;
+    const set = async (outcome: string) => expect((await request.patch(`/api/rounds/${round}`, { headers: H, data: { outcome } })).ok()).toBe(true);
+    const stored = async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { rounds: { outcome: string | null }[] }).rounds[0].outcome ?? 'Pending';
+    const page = await browser.newPage(context);
+    await page.goto(`/?job=${id}`);
+    await jobBox(page).getByRole('tab', { name: /^Progress/ }).click();
+    const trigger = jobBox(page).getByRole('combobox', { name: 'Outcome of round 1' });
+    const list = page.getByRole('listbox');
+    const press = (x: number, y: number) => (name === 'phone' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+    const open = async (dy: number) => {
+      await trigger.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+      const r = (await trigger.boundingBox())!;
+      const at = [r.x + r.width / 2, r.y + r.height / 2 + dy] as const;
+      await press(...at);
+      return at;
+    };
+    const changed: string[] = [];
+    for (const [start, dy] of faults) {
+      for (const gap of [100, 250, 600, 1200]) {
+        await set(start);
+        await page.reload(); // the API was written behind the page's back
+        await jobBox(page).getByRole('tab', { name: /^Progress/ }).click();
+        await expect(trigger).toHaveText(start);
+        const at = await open(dy);
+        await page.waitForTimeout(gap);
+        await expect(list).toBeVisible(); // the opening press left it open
+        await press(...at);
+        await page.waitForTimeout(700);
+        const now = await stored();
+        if (now !== start) changed.push(`${start} dy ${dy} gap ${gap} -> ${now}`);
+        if (await list.isVisible()) await page.keyboard.press('Escape');
+        await expect(list).toHaveCount(0);
+      }
+    }
+    expect(changed).toEqual([]);
+    // After the wait, under the opening press too: a pick is a pick, by the pointer and by key.
+    await set('Pending');
+    await page.reload();
+    await jobBox(page).getByRole('tab', { name: /^Progress/ }).click();
+    await expect(trigger).toHaveText('Pending');
+    await open(0);
+    await page.waitForTimeout(1600);
+    const option = (await page.getByRole('option', { name: 'Passed' }).boundingBox())!;
+    await press(option.x + option.width / 2, option.y + option.height / 2);
+    await expect.poll(stored).toBe('Passed');
+    await expect(list).toHaveCount(0);
+    await expect(trigger).toHaveText('Passed');
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('option', { name: 'Passed' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('option', { name: 'Failed' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(stored).toBe('Failed');
+    await page.context().close();
+  });
+}

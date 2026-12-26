@@ -4,7 +4,7 @@ import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui';
 import { justOpened } from '@/lib/too-soon';
 
 /** An entry takes no press just after it was drawn (lib/too-soon). */
-function useOpened(ref: React.Ref<HTMLDivElement> | undefined) {
+export function useOpened(ref: React.Ref<HTMLDivElement> | undefined) {
   return React.useCallback((el: HTMLDivElement | null) => {
     justOpened(el);
     if (typeof ref === 'function') return ref(el);

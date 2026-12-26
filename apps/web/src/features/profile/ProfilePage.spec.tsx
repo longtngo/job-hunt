@@ -1570,3 +1570,23 @@ describe('the re-score question and a second press', () => {
     expect(screen.queryByText(/uses your AI plan/)).toBeNull();
   });
 });
+
+describe('a double press on a filter chip\'s ×', () => {
+  it('takes one chip; after the wait the next goes, and a key press is never held', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    serve({ preferences: { ...base.preferences, dealbreakers: ['A', 'B', 'C', 'D'] } });
+    renderWithClient(<ProfilePage />);
+    await screen.findByRole('button', { name: 'Remove A' });
+    const press = (c: string, detail: number) => fireEvent.click(screen.getByRole('button', { name: `Remove ${c}` }), { detail });
+    press('A', 1);
+    press('B', 1);
+    expect(chips()).toEqual(['B×', 'C×', 'D×']);
+    now += 801;
+    press('B', 1);
+    expect(chips()).toEqual(['C×', 'D×']);
+    press('C', 0);
+    expect(chips()).toEqual(['D×']);
+    vi.restoreAllMocks();
+  });
+});

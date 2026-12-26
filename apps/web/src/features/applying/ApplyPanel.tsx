@@ -356,8 +356,9 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
   const actions = (
     <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2', gone === r.id ? '[&:not(:has(button))]:hidden' : !over && '[&:not(:has(button,[data-held]))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
-      {/* One row on the card's column: Stop, Hand back's own place beside it, the card's button at the far end. It wraps only where they do not fit. */}
-      <div className={cn('mx-auto flex w-full max-w-[760px] flex-wrap gap-2 px-4', compact ? 'items-end' : 'items-start')}>
+      {/* One row on the card's column: Stop, Hand back's own place beside it, the card's button at the far end. It wraps only where they do not fit; on a phone the
+          bar stands at the bottom, so the second row goes above (reversed, start is the bottom edge) and Stop stays put. */}
+      <div className={cn('mx-auto flex w-full max-w-[760px] items-start gap-2 px-4', compact ? 'flex-wrap-reverse' : 'flex-wrap')}>
         <Stop r={r} />
         <HandBack r={r} />
         <div ref={setBar} className="flex min-w-0 flex-1 basis-32 flex-wrap justify-end gap-2 empty:hidden" />

@@ -126,8 +126,8 @@ export function useKeepFocus() {
 }
 
 /** A button that waits without losing focus: a press is ignored while `busy` (a disabled button drops focus to the page). */
-export function Act({ busy, onClick, className, ...rest }: Omit<React.ComponentProps<typeof Button>, 'onClick'> & { busy?: boolean; onClick: () => void }) {
-  return <Button type="button" variant="outline" {...rest} aria-disabled={busy || undefined} className={cn(CONTROL, 'aria-disabled:opacity-50', className)} onClick={() => { if (!busy) onClick(); }} />;
+export function Act({ busy, onClick, className, ...rest }: Omit<React.ComponentProps<typeof Button>, 'onClick'> & { busy?: boolean; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
+  return <Button type="button" variant="outline" {...rest} aria-disabled={busy || undefined} className={cn(CONTROL, 'aria-disabled:opacity-50', className)} onClick={(e) => { if (!busy) onClick(e); }} />;
 }
 
 /** A destructive button's tint is lighter in the dark, so its red text reads (4.5:1); not while it asks for the second press. */

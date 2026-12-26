@@ -506,3 +506,30 @@ describe('SavedAnswers', () => {
     expect(screen.queryByRole('alert')).toBeNull(); // a new form starts without the last one's error
   });
 });
+
+describe('a double press on a saved answer\'s Delete', () => {
+  it('takes one row; after the wait the next goes, and a key press is never held', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let rows = [1, 2, 3].map((id): SavedAnswer => ({ id, key: `q${id}`, question: `Question ${id}?`, answer: 'A', uses: 0, lastUsedOn: null, secret: false }));
+    const gone: number[] = [];
+    server.use(http.get('*/api/apply/answers', () => HttpResponse.json(rows)), http.delete('*/api/apply/answers/:id', ({ params }) => {
+      gone.push(Number(params.id)); rows = rows.filter((r) => r.id !== Number(params.id)); return new HttpResponse(null, { status: 204 });
+    }));
+    renderWithClient(<SavedAnswers />);
+    const press = (id: number, detail: number) => fireEvent.click(screen.getByRole('button', { name: `Delete Question ${id}?` }), { detail });
+    const left = (n: number) => waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(n));
+    await screen.findByRole('button', { name: 'Delete Question 1?' });
+    press(1, 1);
+    await left(2);
+    press(2, 1);
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(gone).toEqual([1]);
+    now += 801;
+    press(2, 1);
+    await left(1);
+    press(3, 0);
+    await waitFor(() => expect(gone).toEqual([1, 2, 3]));
+    vi.restoreAllMocks();
+  });
+});

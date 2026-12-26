@@ -1,4 +1,4 @@
-import { HELD_FOR } from './too-soon';
+import { HELD_FOR, justOpened, OPENED_FOR } from './too-soon';
 
 const acted = vi.fn(), stopped = vi.fn(), tabbed = vi.fn(), down = vi.fn();
 let now = 0;
@@ -81,4 +81,21 @@ it('a message button pressed by key holds nothing', () => {
   key('undo');
   pointer('apply', 'touch');
   expect(acted).toHaveBeenCalledOnce();
+});
+
+it('a mouse let go on an option just drawn is prevented with no outline; a menu entry, a finger, and after the wait are not', () => {
+  document.body.innerHTML = '<div id="o" role="option">Failed</div><div id="m" role="menuitem">Delete</div>';
+  const outline = get('o').animate = vi.fn();
+  for (const id of ['o', 'm']) justOpened(get(id));
+  const letGo = (id: string, type: 'touch' | 'mouse') => {
+    const e = new MouseEvent('pointerup', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'pointerType', { value: type });
+    get(id).dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  now += OPENED_FOR - 1;
+  expect([letGo('o', 'mouse'), letGo('o', 'touch'), letGo('m', 'mouse')]).toEqual([true, false, false]);
+  expect(outline).not.toHaveBeenCalled();
+  now += 2;
+  expect(letGo('o', 'mouse')).toBe(false);
 });

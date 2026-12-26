@@ -15,7 +15,7 @@ import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
 import { useMounted } from '@/lib/use-mounted';
-import { tooSoon } from '@/lib/too-soon';
+import { tooSoon, useRowGone } from '@/lib/too-soon';
 import { useUnsaved, wrongField } from './leave';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves, undoOf, guarded } from './SettingRow';
 
@@ -112,6 +112,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
     return has(f.gone, v) ? { more: f.more, gone: f.gone.filter((c) => c.trim().toLowerCase() !== v.toLowerCase()) } : { more: [...f.more, v], gone: f.gone };
   };
   const add = () => { if (flow.busy) return; const next = withChip(f.add); set('more', next.more); set('gone', next.gone); set('add', ''); };
+  const rowGone = useRowGone(chips.length);
   const remove = (c: string) => { if (f.more.includes(c)) set('more', f.more.filter((y) => y !== c)); else set('gone', [...f.gone, c]); };
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
@@ -154,7 +155,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
         <div className="flex flex-wrap gap-2 py-1">
           {chips.map((c) => (
             <span key={c} data-testid="chip" className="inline-flex min-w-0 items-center gap-1 rounded-full border pl-3 text-sm wrap-anywhere">{c}
-              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11 [@media(height<480px)]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={() => { remove(c); addBox.current?.focus(); }}>×</Button>
+              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11 [@media(height<480px)]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={(e) => { if (rowGone(e)) return; remove(c); addBox.current?.focus(); }}>×</Button>
             </span>
           ))}
         </div>
