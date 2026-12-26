@@ -90,7 +90,7 @@ describe('Apply for me settings', () => {
     await open(from);
     change();
     await waitFor(() => expect(said(`Saved: ${label}`)).toBe(true));
-    expect(spoken.getHistory().findLast((x) => x.title === `Saved: ${label}`)!.action).toBeUndefined();
+    expect([...spoken.getHistory()].reverse().find((x) => x.title === `Saved: ${label}`)!.action).toBeUndefined();
   });
 
   it('a change that stops more takes the earlier one\'s Undo with it: Z puts nothing back', async () => {
