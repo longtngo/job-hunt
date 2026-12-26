@@ -21,7 +21,7 @@ test.afterEach(async ({ request }) => { for (const id of made.splice(0)) await r
 
 const row = (page: Page, company: string) => page.locator('article').filter({ hasText: company });
 // One of the Inbox's four lists.
-const list = (page: Page, name: 'To decide' | 'Snoozed') => page.getByRole('group', { name: 'Show' }).getByRole('button', { name: new RegExp(`^${name} \\d+$`) });
+const list = (page: Page, name: 'To decide' | 'Snoozed') => page.getByRole('group', { name: 'Show' }).getByRole('button', { name: new RegExp(`^${name}( \\d+)?$`) });
 // "..." then "Change stage or finish", leaving the option unclicked.
 const openAt = async (page: Page, option: string | RegExp) => {
   await page.getByRole('button', { name: /^More actions/ }).click();
