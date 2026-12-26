@@ -15,12 +15,13 @@ const key = (id: string) => get(id).click();
 beforeEach(() => {
   now += 10 * HELD_FOR;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
-  document.body.innerHTML = '<div data-message-bar><button id="undo">Undo</button><span data-message-action><button id="open">Open job</button></span></div><button id="apply">Apply for me</button><article id="card">Co</article><button id="stop" data-stop="1">Stop</button><button role="tab" id="tab">Board</button>';
+  document.body.innerHTML = '<div data-message-bar><button id="undo">Undo</button><span data-message-action><button id="open">Open job</button></span></div><button id="apply">Apply for me</button><article id="card">Co</article><button id="stop" data-stop="1">Stop</button><button role="tab" id="tab">Board</button><header><button id="add">Add jobs</button></header>';
   get('apply').onclick = acted;
   get('card').onclick = acted;
   get('apply').onpointerdown = down;
   get('stop').onclick = stopped;
   get('tab').onclick = tabbed;
+  get('add').onclick = tabbed;
   at(get('undo'), [100, 500]);
   for (const f of [acted, stopped, tabbed, down]) f.mockClear();
 });
@@ -37,12 +38,13 @@ it('after a finger on a message button, no finger reaches what acts for 2 s: a b
   expect(acted).toHaveBeenCalledOnce();
 });
 
-it('Stop, a tab and the keyboard are never held', () => {
+it('Stop, a tab, the app\'s bars and the keyboard are never held', () => {
   pointer('undo', 'touch');
   pointer('stop', 'touch');
   pointer('tab', 'touch');
+  pointer('add', 'touch');
   key('apply');
-  expect([stopped.mock.calls.length, tabbed.mock.calls.length, acted.mock.calls.length]).toEqual([1, 1, 1]);
+  expect([stopped.mock.calls.length, tabbed.mock.calls.length, acted.mock.calls.length]).toEqual([1, 2, 1]);
 });
 
 it('a mouse is held only within 40 px of the message button it pressed', () => {

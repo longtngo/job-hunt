@@ -141,6 +141,7 @@ test.describe('phone', () => {
       return Math.abs(e.clientWidth - parseFloat(knob.left) - parseFloat(knob.width) - parseFloat(knob.top));
     }), { message: 'the knob ends as far from the edge as it is from the top' }).toBeLessThanOrEqual(3);
     await page.addStyleTag({ content: 'html { font-size: 16px; }' });
+    await page.waitForTimeout(2000); // a finger reaches nothing that acts for 2 s after it pressed the message's Undo
     await page.getByRole('button', { name: 'Change folders' }).tap();
     // Remove reads in the dark: its text against what is painted behind it.
     await page.emulateMedia({ colorScheme: 'dark' });

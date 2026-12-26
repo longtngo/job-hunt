@@ -10,12 +10,12 @@ export const refused = (b: Element) => {
  * What a message's button leaves behind is not pressed by the second tap meant for that button. For `HELD_FOR` ms after a finger's press
  * on any of the message's buttons, and after a job was opened from a message (its action, however pressed), no finger's press is taken on
  * anything that can apply or decide: every button, menu item, list row and card. A mouse is held only within `NEAR` px of the message
- * button it has just pressed. The keyboard (no pointer) and Stop are never held, nor the message's own buttons, tabs or links.
+ * button it has just pressed. The keyboard (no pointer) and Stop are never held, nor the message's own buttons, the app's bars, tabs or links.
  */
 export const HELD_FOR = 2000;
 const NEAR = 40;
 const HELD = 'button, article, [role="button"], [role^="menuitem"], [role="option"]';
-const FREE = '[data-message-bar], [data-stop], [role="tab"]';
+const FREE = '[data-message-bar], [data-stop], [role="tab"], header, nav'; // the app's own bars only go somewhere
 let fingers = -Infinity;
 let mouse: { r: DOMRect; until: number } | undefined;
 /** The kind of the last pointer down, for a click that does not say. Anything but a mouse counts as a finger. */

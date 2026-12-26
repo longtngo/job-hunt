@@ -166,6 +166,7 @@ test.describe('against the real API, on a phone by touch', () => {
 
     await openAdd();
     await expect(dialog.getByLabel('Company')).toHaveValue(company);
+    await page.waitForTimeout(2000); // a finger reaches nothing that acts for 2 s after it pressed the message's Undo
     await dialog.getByRole('button', { name: 'Clear' }).tap();
     await expect(dialog.getByLabel('Company')).toHaveValue('');
     await expect(dialog.getByLabel('Company')).toBeFocused();
@@ -176,6 +177,7 @@ test.describe('against the real API, on a phone by touch', () => {
     await expect(dialog.getByLabel('Company')).toHaveValue(company);
     await expect(dialog.getByLabel('Company')).toBeFocused();
     // The same link saves again: the job was taken away, not put aside.
+    await page.waitForTimeout(2000); // the hold again, after the message's second Undo
     await dialog.getByRole('button', { name: 'Save job' }).tap();
     await expect(row).toHaveCount(1);
     // Taken back while the new job is the open one: it closes, not left as a job that is gone.
