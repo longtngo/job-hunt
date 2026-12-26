@@ -89,7 +89,7 @@ test('a click outside keeps the half typed job; each link says its outcome after
   await expect(dialog.getByLabel('Company')).toHaveValue('Half');
   await dialog.getByRole('tab', { name: 'Paste links' }).click();
   await dialog.getByLabel('Job links').fill([url, old, 'hello'].join('\n'));
-  await dialog.getByRole('button', { name: 'Check 3 links' }).click();
+  await dialog.getByRole('button', { name: 'Check 2 links' }).click();
   await expect(dialog.getByRole('listitem')).toHaveText([/New/, /Archived Nov 3/, /Not a job link/]);
   await dialog.getByRole('button', { name: 'Restore' }).click();
   await expect(page.getByText('Not this time').first()).toBeVisible();

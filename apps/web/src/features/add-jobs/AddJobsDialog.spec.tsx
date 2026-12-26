@@ -363,6 +363,20 @@ describe('AddJobsDialog', () => {
     expect(screen.getByRole('button', { name: 'Check 1 link' })).toBeTruthy();
   });
 
+  it('a line without a link is one row, and the button counts links only', async () => {
+    const { posts } = setup({ ...empty, new: ['https://a.test/1'], invalid: ['Senior engineer at Acme'] });
+    type('  Senior engineer at Acme  \nhttps://a.test/1');
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
+    expect(await screen.findAllByRole('listitem')).toHaveLength(2);
+    expect(posts[0].urls).toEqual(['Senior engineer at Acme', 'https://a.test/1']);
+  });
+
+  it('words alone are no link: nothing to check', () => {
+    setup();
+    type('Senior engineer at Acme');
+    expect(screen.getByRole('button', { name: 'Check 0 links' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
   it('splits on any whitespace: two links on one line are two rows, the first a duplicate', async () => {
     const { posts } = setup({ ...empty, duplicates: [{ url: 'https://b.test/2', id: 7, status: 'applied' }], new: ['https://d.test/4'] });
     type('https://b.test/2 https://d.test/4\thttps://e.test/5');
@@ -405,7 +419,7 @@ describe('AddJobsDialog', () => {
     type(TEXT);
     await check();
     type(TEXT + '\nhttps://d.test/4');
-    expect(screen.getByRole('button', { name: 'Check 7 links' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Check 6 links' })).toBeTruthy();
     expect(screen.queryByRole('listitem')).toBeNull();
   });
 
@@ -440,8 +454,8 @@ describe('AddJobsDialog', () => {
   });
 
   it('nothing new: Add is disabled', async () => {
-    setup({ ...empty, invalid: ['x'] });
-    type('x');
+    setup({ ...empty, invalid: ['https://x'] });
+    type('https://x');
     await screen.findByRole('button', { name: 'Check 1 link' });
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     const add = (await screen.findByRole('button', { name: 'Nothing new to add' })) as HTMLButtonElement;

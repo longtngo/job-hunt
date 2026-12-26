@@ -47,8 +47,11 @@ function leaveJob(id: number) {
 /** A full stop, unless the words end with their own mark. */
 const stop = (s: string) => (/[.?!]$/.test(s) ? s : `${s}.`);
 
-/** Text someone pasted, as the links in it: brackets, quotes and the sentence's own marks around a link are not part of it. A line with no
- * link is read word for word, so what is not a link is still said to be none. */
+/** A word that is a link: with its https://, or one that only lacks it. */
+const LINK = /^https?:\/\/|^www\.[\w-]+\.|^[\w-]+(\.[\w-]+)+\/\S*$/i;
+
+/** Text someone pasted, as the links in it: brackets, quotes and the sentence's own marks around a link are not part of it. Words beside
+ * a link are talk; a line with no link is kept whole, as one row, so it is still said to be none. */
 function linksIn(text: string): string[] {
   const trim = (u: string) => {
     for (;;) {
@@ -57,13 +60,8 @@ function linksIn(text: string): string[] {
     }
   };
   return text.split('\n').flatMap((line) => {
-    const has = /https?:\/\//i.test(line);
-    return line.split(/\s+/).filter(Boolean).flatMap((word) => {
-      const found = word.match(/https?:\/\/[^\s<>"“”]+/gi);
-      if (found) return found.map(trim);
-      // Beside a link, words are talk; one that looks like a link without its https:// is still listed.
-      return !has || /^[\w-]+(\.[\w-]+)+\/\S*$/.test(word) ? [word] : [];
-    });
+    const found = line.split(/\s+/).flatMap((word) => word.match(/https?:\/\/[^\s<>"“”]+/gi)?.map(trim) ?? (LINK.test(word) ? [word] : []));
+    return found.length || !line.trim() ? found : [line.trim()];
   });
 }
 
@@ -121,9 +119,10 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   const manual = useCreateManual();
   const patch = usePatchJob();
   const busy = adding || manual.isPending;
-  // Any whitespace: two links on one line are two links. Sent and listed without tracking parameters, so the API holds less.
+  // Two links on one line are two links. Sent and listed without tracking parameters, so the API holds less.
   const lines = linksIn(text).map(stripTracking);
   const tooMany = lines.length > JOBS_BATCH_MAX; // the API refuses the whole batch above it
+  const links = lines.filter((l) => LINK.test(l)).length; // a line with no link gets its row, but is not one
   const jobs = qc.getQueryData<JobsData>(['jobs']);
 
   // Positive classification of each line from the server's answer; a line the answer does not name gets no row text and no add.
@@ -234,7 +233,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
               <Button variant="outline" className={CONTROL} disabled={adding} onClick={onClose}>{added ? 'Close' : 'Cancel'}</Button>
               {added ? null : result
                 ? <Button className={CONTROL} onClick={add} disabled={!n || create.isPending}>{adding ? 'Adding...' : n ? `Add ${plural(n, 'new job')}` : 'Nothing new to add'}</Button>
-                : <Button className={CONTROL} onClick={check} disabled={!lines.length || tooMany || create.isPending}>Check {plural(lines.length, 'link')}</Button>}
+                : <Button className={CONTROL} onClick={check} disabled={!links || tooMany || create.isPending}>Check {plural(links, 'link')}</Button>}
             </div>
           </TabsContent>
           <TabsContent value="hand" className="grid gap-3">
