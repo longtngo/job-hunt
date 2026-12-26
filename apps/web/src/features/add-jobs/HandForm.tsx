@@ -97,7 +97,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, onClear, h
             </select>
           ))}
           {field('salary', 'Pay', <Input className={box} placeholder="e.g. $177,000 - $284,000" {...ctl('salary')} />, { hint: short && short !== salary ? `On the card: ${short}` : SALARY_HINT })}
-          {field('url', 'Link to the post', <Input className={box} type="url" placeholder="e.g. https://example.com/jobs/123" {...ctl('url')} />, { hint: 'Without a link, the job has no Open post or Re-read the post.' })}
+          {field('url', 'Link to the post', <Input className={box} type="url" placeholder="e.g. https://example.com/jobs/123" {...ctl('url')} />, { hint: 'Without a link, the job has no Open post or Read the post again.' })}
           {field('description', 'Description', <Textarea rows={3} className={cn('max-h-48', BOX)} {...ctl('description')} />, { full: true })}
           {field('notes', 'Notes', <Textarea rows={2} className={cn('max-h-48', BOX)} {...ctl('notes')} />, { full: true })}
           {dup && (
