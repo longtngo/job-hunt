@@ -1,6 +1,6 @@
 import { copy } from './copy';
 import { prompts } from './prompts';
-import { effectiveQueries, hitRoleKey, isPayText, minSalaryOf, pass1, pass2, SearchCall, SearchInput, STICKY, unsafeHost, type SearchHit } from './search';
+import { effectiveQueries, hitRoleKey, isPayText, minSalaryOf, salaryKey, pass1, pass2, SearchCall, SearchInput, STICKY, unsafeHost, type SearchHit } from './search';
 import { REAL_HITS } from './search.fixture';
 import { urlKey } from './url-key';
 
@@ -25,6 +25,30 @@ describe('isPayText', () => {
   it.each(['230 000', '230\u00a0000', '230.000', "120'000", '€80.000'])('%j is taken', (t) => expect(isPayText(t)).toBe(true));
   it.each(['-230000', '230000/month', '$20,000 a month', '90000 per hour', '1.2M', '12,00,000', '€80.000,00'])('%j is refused', (t) => expect(isPayText(t)).toBe(false));
   it.each(['abc', 'competitive', 'ABC', '$5', '90', '$80/hr'])('%j is refused', (t) => expect(isPayText(t)).toBe(false));
+});
+
+describe('salaryKey', () => {
+  it.each(['100k', '100,000', '$100k', 'USD 100,000', 'usd$100000', 'US$ 100 K', ' 100.000 ', "100'000"])('%j is 100000', (t) => expect(salaryKey(t)).toBe('100000'));
+  // Each pair says two different things, so the keys differ.
+  it.each([['100k', '120k'], ['100k', '£100k'], ['100k', 'CA$100k'], ['A$100k', 'CA$100k'], ['A$100k', '$100k'], ['100k', '100k USD'], ['100k base', '100k total'], ['100k', '100k + equity'],
+    ['$100k - $150k', '$100k - $120k'], ['100k-150k', '100k'], ['12,00,000', '12,000'], ['12,00,000', '12,0'], ['1.2M', '1.2k'], ['1.2M', '1.2'], ['100,000.50', '100,000'], ['lots', 'plenty'], ['', '100k']])(
+    '%j is not %j', (a, b) => expect(salaryKey(a)).not.toBe(salaryKey(b)));
+  it.each([['Remote,  100k', 'remote, 100,000'], ['£100k', '£100,000'], ['100k\nbase', '100,000 Base'], ['1.5k a', '1,500 a']])('%j is %j', (a, b) => expect(salaryKey(a)).toBe(salaryKey(b)));
+});
+
+// 8: what was read before this branch, and what is read now. null: no yearly dollar amount.
+describe('minSalaryOf, spelling by spelling', () => {
+  it.each([
+    ['230000', 230000, 230000], ['230,000', 230000, 230000], ['$230k', 230000, 230000], ['230k', 230000, 230000], ['USD 170k+', 170000, 170000],
+    ['230 000', null, 230000], ['230\u00a0000', null, 230000], ['230.000', null, 230000], ["120'000", null, 120000], ['1 234 567', null, 1234567],
+    ['180 000 220 000', null, 180000], ['180 000 - 220 000', null, 180000], ['12 000 000', null, null], ['180 000k', null, null], ['180.500k', 180500, 180500],
+    ['1.2M', null, null], ['12,00,000', null, null], ['1.200', null, null], ['5 100,000', null, null], ['$180k - $200k', 180000, 180000],
+    ['Base - $180k', 180000, 180000], ['min-180k', 180000, 180000], ['base-rate 200000', 200000, 200000], ['200k base, $2k a month stipend', 200000, 200000], ['170000 a year', 170000, 170000],
+    ['-230000', 230000, null], ['- $230k', 230000, null], ['$-230k', 230000, null], ['\u2212230,000', 230000, null], ['$20,000/month', 20000, null],
+    ['20000 / mo', 20000, null], ['150000/hr', 150000, null], ['90000 per hour', 90000, null], ['20,000 - 25,000 a month', 20000, null], ['15k monthly', 15000, null],
+    ['15000 a week', 15000, null], ['20000 weekly', 20000, null], ['12000 daily', 12000, null], ['20000 hourly', 20000, null], ['$20k per day', 20000, null],
+    ['80000 USD a month', 80000, null], ['$180,000 per year', 180000, 180000], ['£90k', null, null],
+  ])('%j: %j before, %j now', (t, _before, now) => expect(minSalaryOf(t)).toBe(now));
 });
 
 describe('pass1', () => {
