@@ -677,7 +677,8 @@ export function App() {
       <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} at={found} onAt={setFound} onPage={setSearchPage} startNew={newSearch} onStarted={() => setNewSearch(false)} /></TabsContent>
       {/* The list of runs (kept with no live jobs left, as Profile is), and the open run beside it or, where there is no room, in its place. */}
       <TabsContent value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
-        {!(run && (expanded || oneColumn)) && <div className={cn('min-h-0 min-w-0 overflow-auto', run ? 'w-[360px] shrink-0 border-r' : 'flex-1')}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={(id) => jobOpener.current(id)} onInbox={() => setTab('inbox')} /></div>}
+        {!(run && (expanded || oneColumn)) && <div className={cn('min-h-0 min-w-0 overflow-auto', run || !oneColumn ? 'w-[360px] shrink-0 border-r' : 'flex-1')}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={(id) => jobOpener.current(id)} onInbox={() => setTab('inbox')} /></div>}
+        {!run && !oneColumn && <p className="flex-1 self-center text-center text-sm text-muted-foreground">Select a run to see what the agent did</p>}
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>

@@ -201,6 +201,23 @@ describe('App shell', () => {
     expect(bar().className).not.toBe('hidden');
     fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull());
+    // Both panes stay: the list keeps its width, and the right one says what goes there.
+    expect(screen.getByText('Select a run to see what the agent did')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Now' }).closest('[role="tabpanel"] > div')!.className).toContain('w-[360px]');
+  });
+
+  it('on a phone, Applying with no run open is the list alone, across the screen', async () => {
+    const l = layout();
+    try {
+      const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
+      serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
+      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
+      renderApp();
+      fireEvent.click(await within(await screen.findByRole('navigation', { name: 'Main' })).findByRole('button', { name: /^Applying/ }));
+      const list = (await screen.findByRole('heading', { name: 'Now' })).closest('[role="tabpanel"] > div')!;
+      expect(list.className).toContain('flex-1');
+      expect(screen.queryByText('Select a run to see what the agent did')).toBeNull();
+    } finally { l.restore(); }
   });
 
 
