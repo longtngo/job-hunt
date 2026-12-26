@@ -97,6 +97,8 @@ for (const [size, use] of SIZES) {
       else { await page.goto(`/?job=${id}`); await expect(jobBox(page)).toBeVisible(WAIT); }
       await leave(page, press);
       await page.keyboard.press('Enter');
+      // (A slow save still has Add jobs up: what is open is read once it has gone.)
+      if (what === 'a company name') await expect(page.getByRole('dialog')).toHaveCount(0, WAIT);
       await page.waitForTimeout(400);
       const before = await read(request, id);
       const writes: string[] = [];
