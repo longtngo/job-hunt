@@ -121,8 +121,8 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   const busy = adding || manual.isPending;
   // Two links on one line are two links. Sent and listed without tracking parameters, so the API holds less.
   const lines = linksIn(text).map(stripTracking);
-  const tooMany = lines.length > JOBS_BATCH_MAX; // the API refuses the whole batch above it
-  const links = lines.filter((l) => LINK.test(l)).length; // a line with no link gets its row, but is not one
+  const links = lines.filter((l) => LINK.test(l)); // only these are sent; a line with no link gets its row here
+  const tooMany = links.length > JOBS_BATCH_MAX; // the API refuses the whole batch above it
   const jobs = qc.getQueryData<JobsData>(['jobs']);
 
   // Positive classification of each line from the server's answer; a line the answer does not name gets no row text and no add.
@@ -130,7 +130,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
     const seen = new Set<string>();
     const openIt = (id: number) => ({ name: 'Open', run: () => onOpen(id) });
     return lines.map((line) => {
-      if (r.invalid.includes(line)) return { line, badge: copy.notAJobLink };
+      if (!LINK.test(line) || r.invalid.includes(line)) return { line, badge: copy.notAJobLink };
       if (seen.has(line) || (r.repeatedInBatch.includes(line) && !r.new.includes(line) && !r.duplicates.some((d) => d.url === line) && !r.archived.some((a) => a.url === line))) return { line, badge: copy.repeatedAbove };
       seen.add(line);
       const made = r.created.find((c) => c.url === line);
@@ -152,16 +152,16 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
     if (v) kept.set(LINKS, v); else kept.delete(LINKS);
   };
   const pick = (t: string) => { setTab(t as Tab); kept.set(TAB, t); };
-  const check = () => create.mutate({ urls: lines, dryRun: true }, { onSuccess: setResult });
+  const check = () => create.mutate({ urls: links, dryRun: true }, { onSuccess: setResult });
   const add = () => {
     if (!result || adding) return;
-    const sent = result.new, was = result;
+    const sent = result.new, was = result, all = lines;
     setAdding(true);
     // Not `mutate`'s own callback: that one is dropped when the box goes.
     create.mutateAsync({ urls: sent }).then((r) => {
       const made = new Set(r.created.map((c) => c.url));
-      // What was not used stays in the box: links refused, and any sent that did not become a job.
-      const left = [...was.invalid, ...r.invalid].join('\n');
+      // What was not used stays in the box: lines with no link, links refused, and any sent that did not become a job.
+      const left = all.filter((l) => !LINK.test(l) || was.invalid.includes(l) || r.invalid.includes(l)).join('\n');
       if (left) kept.set(LINKS, left); else kept.delete(LINKS);
       // Lands after the box has gone: news, which waits while the person is busy.
       if (made.size) toast(`Added ${plural(made.size, 'job')}`, { waits: !open.current });
@@ -208,9 +208,9 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
             <div className="grid gap-1.5">
               <Label htmlFor="add-links">Job links, one on each line</Label>
               <Textarea id="add-links" rows={5} className={cn('max-h-48 break-all', BOX)} aria-describedby="add-links-h" disabled={create.isPending} value={text} onChange={(e) => edit(e.target.value)} />
-              <p id="add-links-h" className="text-muted-foreground">Each new job is read, researched and scored, then shows up in your Inbox.</p>
+              <p id="add-links-h" className="text-muted-foreground">{lines.length && !links.length ? 'No link found in this text.' : 'Each new job is read, researched and scored, then shows up in your Inbox.'}</p>
             </div>
-            {tooMany && <p role="alert" className="text-destructive">{copy.tooManyLinks(lines.length)}</p>}
+            {tooMany && <p role="alert" className="text-destructive">{copy.tooManyLinks(links.length)}</p>}
             {result && (
               <ul aria-label="What each link is" className="grid max-h-60 grid-cols-[minmax(0,1fr)] gap-1.5 overflow-auto">
                 {/* minmax(0,1fr): a grid track is otherwise as wide as the longest link, pushing each badge out of the dialog. */}
@@ -233,7 +233,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
               <Button variant="outline" className={CONTROL} disabled={adding} onClick={onClose}>{added ? 'Close' : 'Cancel'}</Button>
               {added ? null : result
                 ? <Button className={CONTROL} onClick={add} disabled={!n || create.isPending}>{adding ? 'Adding...' : n ? `Add ${plural(n, 'new job')}` : 'Nothing new to add'}</Button>
-                : <Button className={CONTROL} onClick={check} disabled={!links || tooMany || create.isPending}>Check {plural(links, 'link')}</Button>}
+                : <Button className={CONTROL} onClick={check} disabled={!links.length || tooMany || create.isPending}>Check {plural(links.length, 'link')}</Button>}
             </div>
           </TabsContent>
           <TabsContent value="hand" className="grid gap-3">

@@ -249,7 +249,7 @@ describe('AddJobsDialog', () => {
       ['before a full stop or comma', 'see https://a.test/1, then https://a.test/2.', ['https://a.test/1', 'https://a.test/2']],
       ['with brackets of its own', 'https://a.test/role_(remote)', ['https://a.test/role_(remote)']],
       ['beside one with no https', 'https://a.test/1 www.b.test/2', ['https://a.test/1', 'www.b.test/2']],
-      ['on a line of its own words', 'not-a-url\nhttps://a.test/1', ['not-a-url', 'https://a.test/1']],
+      ['on a line of its own words', 'not-a-url\nhttps://a.test/1', ['https://a.test/1']],
     ])('reads a link %s', async (_how, text, urls) => {
       const sent: string[][] = [];
       jobs((b) => { sent.push(b.urls); return empty; });
@@ -284,6 +284,17 @@ describe('AddJobsDialog', () => {
       await waitFor(() => expect(added).toHaveBeenCalled());
       toggle();
       expect(box().value).toBe('nope');
+    });
+
+    it('once added, the lines without a link stay in the box, in place', async () => {
+      jobs((b) => (b.dryRun ? { ...empty, new: ['https://a.test/1'] } : { ...empty, created: [{ url: 'https://a.test/1', id: 1 }] }));
+      const added = vi.fn();
+      renderWithClient(<Host onAdded={added} />);
+      type('first note\nhttps://a.test/1\nsecond note');
+      await add();
+      await waitFor(() => expect(added).toHaveBeenCalled());
+      toggle();
+      expect(box().value).toBe('first note\nsecond note');
     });
 
     it('a link that was not added after all keeps the box open and says why', async () => {
@@ -368,11 +379,28 @@ describe('AddJobsDialog', () => {
     type('  Senior engineer at Acme  \nhttps://a.test/1');
     fireEvent.click(screen.getByRole('button', { name: 'Check 1 link' }));
     expect(await screen.findAllByRole('listitem')).toHaveLength(2);
-    expect(posts[0].urls).toEqual(['Senior engineer at Acme', 'https://a.test/1']);
+    expect(posts[0].urls).toEqual(['https://a.test/1']); // the line with no link is shown, never sent
+    expect(screen.getAllByRole('listitem')[0].textContent).toBe('Senior engineer at AcmeNot a job link');
   });
 
-  it('words alone are no link: nothing to check', () => {
+  it('the limit counts links only: 10 links and 42 lines without one can be checked', async () => {
+    const links = Array.from({ length: 10 }, (_, i) => `https://a.test/${i}`);
+    const { posts } = setup({ ...empty, new: links });
+    type([...links, ...Array.from({ length: 42 }, (_, i) => `note ${i}`)].join('\n'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Check 10 links' }));
+    expect(await screen.findAllByRole('listitem')).toHaveLength(52);
+    expect(posts[0].urls).toEqual(links);
+  });
+
+  it('words alone are no link: nothing to check, and the line under the box says why', () => {
     setup();
+    const under = () => document.getElementById('add-links-h')!.textContent;
+    const usual = under();
+    type('Senior engineer at Acme');
+    expect(under()).toBe('No link found in this text.');
+    type('');
+    expect(under()).toBe(usual);
     type('Senior engineer at Acme');
     expect(screen.getByRole('button', { name: 'Check 0 links' }).getAttribute('aria-disabled')).toBe('true');
   });
@@ -400,7 +428,7 @@ describe('AddJobsDialog', () => {
     const { posts } = setup();
     type(TEXT);
     await check();
-    expect(posts[0]).toEqual({ urls: TEXT.split('\n'), dryRun: true });
+    expect(posts[0]).toEqual({ urls: TEXT.split('\n').filter((l) => l.startsWith('http')), dryRun: true });
     const rows = screen.getAllByRole('listitem');
     expect(rows).toHaveLength(6);
     expect(rows[0].textContent).toContain('New');
