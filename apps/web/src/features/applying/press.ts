@@ -67,6 +67,8 @@ const early = (s: Seen, now: number) => s.late !== null && !been.has(s.late) && 
 /** Where a row went with nothing of its list coming up into its place: a finger's press there takes nothing for `late` ms. */
 let hole: { r: DOMRect; until: number } | undefined;
 export const spent = (r: DOMRect) => { hole = { r, until: performance.now() + TIMES.late }; };
+/** The page is left: what stands there next is not that list's. */
+export const unspent = () => { hole = undefined; };
 const inHole = ({ detail, clientX: x, clientY: y, target }: MouseEvent) => !!hole && detail > 0 && performance.now() < hole.until
   && x >= hole.r.left && x < hole.r.right && y >= hole.r.top && y < hole.r.bottom && !(target as Element).closest?.('[data-message-bar]');
 

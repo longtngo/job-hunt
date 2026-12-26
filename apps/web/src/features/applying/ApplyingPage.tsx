@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { APPLY_SLOT_STATES, applyCopy, localDay, needsYouOf, noUsableApply, type ApplyRunView, type ApplyState, type JobsData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -8,7 +8,7 @@ import { toast } from '@/lib/messages';
 import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext, useStop } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { TOUCH } from './ApplyPanel';
-import { focusFor, spent, useGuard } from './press';
+import { focusFor, spent, unspent, useGuard } from './press';
 import { clock, dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -102,7 +102,8 @@ function Queued({ r, n, onOpenJob, onRemove }: { r: ApplyRunView; n: number; onO
       const kept = onRemove(row);
       return act.mutateAsync({ id: r.id, action: 'remove' }).then(
         async () => {
-          const where = await qc.ensureQueryData({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs') }).then((d) => whereIs(r.jobId, d), () => '');
+          // Read now: the list held may be from before the Remove.
+          const where = await qc.fetchQuery({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs'), staleTime: 0 }).then((d) => whereIs(r.jobId, d), () => '');
           toast(`Removed ${name} from the queue.${where}`, { action: { label: 'Open job', onClick: () => onOpenJob(r.jobId) } });
         },
         (x: unknown) => { kept(); setStarted(x instanceof ApiError && x.status === 409); throw x; },
@@ -150,6 +151,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
   // no row comes up into its place, a second press there takes nothing.
   const going = useRef(new Map<number, { to: number[]; after: number[]; r: DOMRect }>());
   const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => unspent, []);
   useLayoutEffect(() => {
     for (const [id, g] of going.current) {
       if (!data || data.queue.some((q) => q.id === id)) continue;

@@ -442,3 +442,16 @@ test('on a phone, Add jobs shows its message without a scroll', async ({ browser
   await expect(page.getByRole('dialog').getByRole('button', { name: /^Undo/ })).toBeInViewport({ ratio: 1 });
   await context.close();
 });
+
+test('under two notices and no message the page keeps its room: 390x844, text 200%', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '32px'; }));
+  await page.route('**/api/jobs', async (r) => {
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...(await res.json()), noProfile: true, aiPaused: { kind: 'ai_quota', message: 'The plan is used up.' } } });
+  });
+  await page.goto('/?tab=activity');
+  await expect(page.getByRole('button', { name: 'Resume' })).toBeAttached({ timeout: 60_000 });
+  await expect(page.getByRole('button', { name: 'Set up profile' })).toBeAttached();
+  expect(await page.locator('main').evaluate((m) => m.clientHeight)).toBeGreaterThanOrEqual(Math.floor(844 * 0.4));
+});

@@ -9,6 +9,7 @@ import { useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
 import { LeaveDialog, leave } from './leave';
 import { spoken } from '../../test/toasts';
+import { runUndo } from '@/lib/messages';
 
 vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
@@ -78,6 +79,29 @@ describe('Apply for me settings', () => {
     t.action.onClick();
     await waitFor(() => expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'unsure' }]));
     await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
+  });
+
+  it.each([
+    ['Stop so you can check', { applyStop: 'never' }, () => type('Stop so you can check', 'always')],
+    ['Stop so you can check', { applyStop: 'never' }, () => type('Stop so you can check', 'unsure')],
+    ['Stop so you can check', { applyStop: 'unsure' }, () => type('Stop so you can check', 'always')],
+    ['Stop on every page', { applyReviewAt: 'end' }, () => fireEvent.click(screen.getByRole('switch', { name: 'Stop on every page' }))],
+  ] as const)('%s set to stop more (from %j) is said with no Undo', async (label, from, change) => {
+    await open(from);
+    change();
+    await waitFor(() => expect(said(`Saved: ${label}`)).toBe(true));
+    expect(spoken.getHistory().findLast((x) => x.title === `Saved: ${label}`)!.action).toBeUndefined();
+  });
+
+  it('a change that stops more takes the earlier one\'s Undo with it: Z puts nothing back', async () => {
+    const patches = await open();
+    type('Stop so you can check', 'never');
+    await waitFor(() => expect(patches).toHaveLength(1));
+    await waitFor(() => expect(said('Saved: Stop so you can check')).toBe(true));
+    type('Stop so you can check', 'always');
+    await waitFor(() => expect(patches).toHaveLength(2));
+    await act(async () => { runUndo(); await new Promise((r) => setTimeout(r, 100)); });
+    expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'always' }]);
   });
 
   it('switching off Stop on every page sends applyReviewAt end', async () => {

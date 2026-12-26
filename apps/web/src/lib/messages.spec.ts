@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, messageBox, runUndo, saveWords, savedElsewhere, sendBox, toast, type MessageBox, type Undo } from './messages';
+import { dismissMessage, messageBox, runUndo, saveWords, savedElsewhere, sendBox, forgetUndo, toast, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -592,5 +592,32 @@ describe('a refused save of words that newer ones replace', () => {
     expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('later');
     act(() => dismissMessage());
     expect(shown()).toBeNull();
+  });
+});
+
+describe('an Undo that would let the app send again', () => {
+  it('a delete whose Undo stands alone is not reached by the Undo of a later decision', async () => {
+    const restored = vi.fn(async () => undefined), passed = vi.fn(async () => undefined);
+    say(() => toast('Deleted.', { undo: { ...undo('the answer', restored), alone: true } }));
+    say(() => toast('Passed.', { undo: undo('the pass', passed) }));
+    await act(async () => { runUndo(); });
+    await act(async () => { runUndo(); });
+    expect([passed.mock.calls.length, restored.mock.calls.length]).toEqual([1, 0]);
+  });
+
+  it('and is taken at once, while it is the newest', async () => {
+    const restored = vi.fn(async () => undefined);
+    say(() => toast('Deleted.', { undo: { ...undo('the answer', restored), alone: true } }));
+    await act(async () => { runUndo(); });
+    expect(restored).toHaveBeenCalledOnce();
+  });
+
+  it('a setting forgotten has no Undo left, on its message or for Z', async () => {
+    const back = vi.fn(async () => undefined);
+    say(() => toast('Saved.', { undo: { ...undo('the setting', back), control: 'c' } }));
+    say(() => forgetUndo('c'));
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull();
+    await act(async () => { runUndo(); });
+    expect(back).not.toHaveBeenCalled();
   });
 });

@@ -89,9 +89,10 @@ export function SavedAnswers() {
     await del.mutateAsync(a.id);
     // The row is back under its id (drawn a moment after the answer lands); the section's heading only when that was refused.
     let refused = false;
-    toast(`Deleted: ${a.question}`, { id: `answer-${a.id}`, undo: undoOf(`Brought back: ${a.question}`, `Couldn't bring back: ${/[.?!]$/.test(a.question) ? a.question : `${a.question}.`}`,
+    // A saved answer lets the app fill and send by itself: its Undo stands only until the next decision.
+    toast(`Deleted: ${a.question}`, { id: `answer-${a.id}`, undo: { alone: true, ...undoOf(`Brought back: ${a.question}`, `Couldn't bring back: ${/[.?!]$/.test(a.question) ? a.question : `${a.question}.`}`,
       () => { refused = false; return restore.mutateAsync(a.id).catch((e: unknown) => { refused = true; throw e; }); },
-      () => document.querySelector<HTMLElement>(`[data-answer="${a.id}"]`) ?? (refused ? document.querySelector<HTMLElement>('#saved-answers h2') : null)) });
+      () => document.querySelector<HTMLElement>(`[data-answer="${a.id}"]`) ?? (refused ? document.querySelector<HTMLElement>('#saved-answers h2') : null)) } });
   });
   if (list.isError && !list.data) return <p className="text-sm">Could not load your saved answers.</p>;
   if (!list.data) return <p className={NOTE}>Loading…</p>;

@@ -193,7 +193,7 @@ describe('ProfilePage', () => {
   });
 
   it('the choice being saved shows while it is out, and after a refused first of two, Undo goes back to what was saved and says no value', async () => {
-    let saved = 'unsure';
+    let saved = 'always';
     const sent: unknown[] = [];
     let refuse!: () => void;
     const held = new Promise<void>((r) => (refuse = r));
@@ -211,15 +211,15 @@ describe('ProfilePage', () => {
     const Stop = () => { const { data: p } = useProfile(); return p ? <ApplySettings p={p} keep="10" busy={false} onKeep={() => undefined} onKeyDown={() => undefined} /> : null; };
     renderWithClient(<Stop />);
     const stop = (await screen.findByLabelText('Stop so you can check')) as HTMLSelectElement;
+    fireEvent.change(stop, { target: { value: 'unsure' } });
+    await waitFor(() => expect(sent).toEqual(['unsure']));
+    expect(stop.value).toBe('unsure');
     fireEvent.change(stop, { target: { value: 'never' } });
-    await waitFor(() => expect(sent).toEqual(['never']));
-    expect(stop.value).toBe('never');
-    fireEvent.change(stop, { target: { value: 'always' } });
     refuse();
     const undo = await offered('Stop so you can check');
     let said: unknown = 'not yet';
     act(() => { void undo().then((v) => { said = v; }); });
-    await waitFor(() => expect(sent).toEqual(['never', 'always', 'unsure']));
+    await waitFor(() => expect(sent).toEqual(['unsure', 'never', 'always']));
     // The message shows a string its Undo resolves to: the replaced value must not be it.
     await waitFor(() => expect(said).toBeUndefined());
   });
@@ -641,10 +641,10 @@ describe('Scoring: the filter line', () => {
   });
 
   it('Undo puts back what was stored, not what this page showed', async () => {
-    let stored = { enabled: false, below: 5, quiet: false }; // turned off elsewhere; the page still shows it on
+    let stored = { enabled: true, below: 5, quiet: false }; // turned on elsewhere; the page still shows it off
     const sent: unknown[] = [];
     server.use(
-      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { ...stored, enabled: sent.length ? stored.enabled : true } })),
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, autoDismiss: { ...stored, enabled: sent.length ? stored.enabled : false } })),
       http.patch('*/api/profile', async ({ request }) => {
         const b = (await request.json()) as { autoDismiss: Partial<typeof stored> };
         sent.push(b);
@@ -654,11 +654,11 @@ describe('Scoring: the filter line', () => {
       }),
     );
     await open();
-    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(sw().getAttribute('aria-checked')).toBe('false');
     fireEvent.click(sw());
     const undo = await offered('Filter out low scores');
     act(() => { void undo(); });
-    await waitFor(() => expect(sent).toEqual([{ autoDismiss: { enabled: false } }, { autoDismiss: { enabled: false } }]));
+    await waitFor(() => expect(sent).toEqual([{ autoDismiss: { enabled: true } }, { autoDismiss: { enabled: true } }]));
   });
 
   it('Enter in the filter line saves', async () => {

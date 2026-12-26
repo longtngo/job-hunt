@@ -2,7 +2,11 @@ import { useSyncExternalStore } from 'react';
 import { ApiError } from '@/api/client';
 
 /** One decision that can be taken back. `run` sends it, and rejects when it can no longer be done. */
-export interface Undo { /** What it says once it is done. */ said: string; /** How a refusal starts; the reason follows. */ failed: string; run: () => Promise<unknown> }
+export interface Undo {
+  /** What it says once it is done. */ said: string; /** How a refusal starts; the reason follows. */ failed: string; run: () => Promise<unknown>;
+  /** The setting it puts back (`forgetUndo`). */ control?: string;
+  /** Offered only until the next decision: Z pressed for that one never reaches this. */ alone?: boolean;
+}
 /** `run` may resolve with what to say instead of `said`, or with this when it has already said how it ended. */
 export const SAID = Symbol('said');
 /** A one-line box in a message, for words about what it says. */
@@ -244,7 +248,7 @@ function show(m: Message | null) {
  * background work while the person is busy, or while the shown one offers Undo or another button, which keeps its full time. */
 function push(text: string, o: Options, error?: boolean, refused?: boolean) {
   const m: Message = { ...o, text, error, refused, key: ++keys };
-  if (o.undo && !undos.includes(o.undo)) { undos.push(o.undo); if (undos.length > DEPTH) undos.shift(); }
+  if (o.undo && !undos.includes(o.undo)) { undos = undos.filter((u) => !u.alone); undos.push(o.undo); if (undos.length > DEPTH) undos.shift(); }
   if (m.id) queue = queue.filter((q) => q.id !== m.id);
   const same = !!m.id && shown?.id === m.id;
   // The same thing said again replaces its box: words not sent go on in the new one (another day picked), and with none they are dropped
@@ -273,6 +277,16 @@ export const toast = Object.assign((text: string, o: Options = {}) => push(text,
   /** Takes away every message and forgets every Undo (tests). */
   dismiss: () => { queue = []; undos = []; undoing = false; shown = null; show(null); },
 });
+
+/** A setting was changed so that the app stops more: nothing may put it back by a press meant for something else. Its earlier Undos
+ * go, and so does the one of a change still on its way (`undoEpoch`). */
+export function forgetUndo(control: string) {
+  epochs.set(control, undoEpoch(control) + 1);
+  undos = undos.filter((u) => u.control !== control);
+  changed();
+}
+const epochs = new Map<string, number>();
+export const undoEpoch = (control: string) => epochs.get(control) ?? 0;
 
 /** The message's X, or its action was taken. */
 export const dismissMessage = () => next();

@@ -14,7 +14,7 @@ import { plural } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 import { useUnsaved } from './leave';
-import { BOX, CONTROL, SaveBar, SettingRow, toTitle, Toggle, undoable, undoOf } from './SettingRow';
+import { BOX, CONTROL, SaveBar, SettingRow, toTitle, Toggle, guarded, undoOf } from './SettingRow';
 
 const L = copy.learning;
 type Pref = LearningData['prefs'][number];
@@ -177,7 +177,8 @@ function UseSwitch({ on }: { on: boolean }) {
   // Ignored while saving, never disabled, so it keeps focus.
   const flip = () => {
     const was = shown, s = track('use-learned-save', L.switchLost);
-    put.mutateAsync({ useLearned: !was }).then(() => undoable(L.use, 'use-learned', () => put.mutateAsync({ useLearned: was })), s.failed);
+    const said = guarded('use-learned', was);
+    put.mutateAsync({ useLearned: !was }).then(() => said(L.use, () => put.mutateAsync({ useLearned: was })), s.failed);
   };
   return (
     <SettingRow id="use-learned" label={L.use} hint={shown ? L.useOn : L.useOff} error={put.isError ? L.switchError : undefined} width="w-auto">
@@ -289,7 +290,8 @@ function RuleRow({ r, min }: { r: LearnedRule; min: number }) {
   const flip = () => {
     setFailed(null);
     const was = r.on, s = track(`pref-${r.id}`, L.ruleSwitchLost(r.text));
-    patch.mutateAsync({ id: r.id, on: !was }).then(() => undoable(`rule switched ${was ? 'off' : 'on'}`, `rule-switch-${r.id}`, () => patch.mutateAsync({ id: r.id, on: was })), () => { setFailed('switch'); s.failed(); });
+    const said = guarded(`rule-switch-${r.id}`, was);
+    patch.mutateAsync({ id: r.id, on: !was }).then(() => said(`rule switched ${was ? 'off' : 'on'}`, () => patch.mutateAsync({ id: r.id, on: was })), () => { setFailed('switch'); s.failed(); });
   };
   const del = () => { if (patch.isPending) return; setFailed(null); const s = track(`pref-${r.id}`, L.deleteLost(r.text)); patch.mutateAsync({ id: r.id, state: 'deleted' }).catch(() => { setFailed('delete'); s.failed(); }); };
   return (

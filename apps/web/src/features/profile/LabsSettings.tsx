@@ -6,7 +6,7 @@ import { useApply, useProfile, useSetApplyEnabled } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
-import { undoable } from './SettingRow';
+import { guarded } from './SettingRow';
 
 /** What to tell the user about the live run after Stop: nothing when it closed, was stopped or was submitted (the job already shows as Applied); a confirm may have sent; any other state is still closing. */
 const endNotice = (end: string | null, at: string) => {
@@ -58,13 +58,16 @@ export function LabsSettings() {
   const toggle = (enabled: boolean) => {
     if (!enabled && ids.length) return setAsk(true);
     setNotice(null);
-    set.mutate({ enabled }, { onError: reread, onSuccess: () => offerUndo(enabled) });
+    const said = guarded('labs-switch', !enabled);
+    set.mutate({ enabled }, { onError: reread, onSuccess: () => offerUndo(said, enabled) });
   };
   // Turning it back off while a run has started meanwhile is refused (409), and `reread` then asks.
-  const offerUndo = (enabled: boolean) => undoable(`Apply for me ${enabled ? 'on' : 'off'}`, 'labs-switch', () => set.mutateAsync({ enabled: !enabled }).catch((e: Error) => { reread(e); throw e; }));
+  // Turned off, it stops more and has no Undo.
+  const offerUndo = (said: ReturnType<typeof guarded>, enabled: boolean) => said(`Apply for me ${enabled ? 'on' : 'off'}`, () => set.mutateAsync({ enabled: !enabled }).catch((e: Error) => { reread(e); throw e; }));
   const stop = () => {
+    const said = guarded('labs-switch', true);
     set.mutate({ enabled: false, stopRuns: ids }, {
-      onSuccess: (r) => { offerUndo(false); setAsk(false); const text = endNotice(r.liveEnd, liveAt); if (open.current) due.current = text; else setNotice(text); },
+      onSuccess: (r) => { offerUndo(said, false); setAsk(false); const text = endNotice(r.liveEnd, liveAt); if (open.current) due.current = text; else setNotice(text); },
       // Anything but that refusal shows on the card.
       onError: (e) => { if (!reread(e)) setAsk(false); },
     });

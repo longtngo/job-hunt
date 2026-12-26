@@ -716,9 +716,9 @@ export function App() {
             {/* Always mounted: a live region is only announced once it is on the page. */}
             <p role="status" className="sr-only">{q && data ? `${matchCount(hits.length)} found` : ''}</p>
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
-            {/* The notices give way (and scroll) before the message bar lies over the tabs: the row keeps the bar's height (40dvh at most). */}
+            {/* The notices give way (and scroll) before the message bar lies over the tabs: the row keeps 40dvh, the bar's height at most. */}
             <div inert={pageUp} className={expanded || subPage ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
-            <main ref={row} className="flex min-h-0 flex-1 has-[[data-message-bar]]:min-h-[40dvh]">
+            <main ref={row} className="flex min-h-[40dvh] flex-1">
               <div inert={pageUp || (compact && chatShown)} className={cn('flex min-h-0 min-w-0 flex-col', nar && tab === 'applying' && chatShown && 'hidden', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
               {unreadSide && !q ? (

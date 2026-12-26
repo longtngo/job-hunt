@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { toast, type Undo } from '@/lib/messages';
+import { forgetUndo, toast, type Undo, undoEpoch } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
 import { focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
@@ -51,10 +51,24 @@ export const undoOf = (said: string, failed: string, run: () => Promise<unknown>
  * page's title, stands in for a button or a switch. A field or a list to pick from keeps it. */
 const still = (el: HTMLElement | null) => (el?.matches('button, a') ? (el.closest('section, [data-mark]')?.querySelector<HTMLElement>('h2[tabindex]') ?? document.querySelector<HTMLElement>('[data-focus-home]')) : el);
 
+/** A choice was saved. One that makes the app stop more (`saved`) is said with no Undo; call `forgetUndo` at its press. */
+export const saved = (label: string, control: string) => { toast(`Saved: ${label}`, { id: `set-${control}` }); };
+
 /** A choice was saved: says so, with its Undo. `control`: the element's id, where focus returns. */
 export function undoable(label: string, control: string, undo: () => Promise<unknown>) {
   // Resolves to nothing: `undo` answers with the value it replaced, which the message would show as its own words.
-  toast(`Saved: ${label}`, { id: `set-${control}`, undo: undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, () => undo().then(() => undefined), `#${control}`) });
+  toast(`Saved: ${label}`, { id: `set-${control}`, undo: { ...undoOf(`Changed back: ${label}`, `Couldn't change back: ${label}.`, () => undo().then(() => undefined), `#${control}`), control } });
+}
+
+/**
+ * A change of something that lets the app send or decide by itself, taken as it is pressed. Returns how to say it is saved: the change
+ * that makes the app stop more (`stricter`) has no Undo and takes this setting's earlier ones with it; the other keeps its Undo, unless
+ * a stricter one was pressed meanwhile.
+ */
+export function guarded(control: string, stricter: boolean) {
+  if (stricter) forgetUndo(control);
+  const at = undoEpoch(control);
+  return (label: string, undo: () => Promise<unknown>) => (stricter || at !== undoEpoch(control) ? saved(label, control) : undoable(label, control, undo));
 }
 
 /** Enter in a one-line field saves what was typed, as in a form with one field (a browser submits no other without a submit button). */

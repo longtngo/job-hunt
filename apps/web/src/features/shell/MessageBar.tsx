@@ -3,6 +3,8 @@ import { XIcon } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { dismissMessage, holdMessage, justSaved, runUndo, SAVE_HOLDS, saveTaken, sendBox, typeBox, unsent, useCanUndo, useMessage } from '@/lib/messages';
 import { focusLost, focusShown, undoOwnsFocus } from '@/lib/return-focus';
+// A message's buttons hold what comes to stand under them.
+import '@/lib/too-soon';
 import { Kbd } from './Shortcuts';
 
 // Sizes that must not grow with the text are in px: at 200% the three still share a row on a narrow phone.
@@ -124,7 +126,7 @@ export function MessageBar() {
           {unsent(m.box) && <button type="submit" className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
         </form>
       )}
-      {m.action && <span key={m.action.label} className="flex">{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}
+      {m.action && <span key={m.action.label} data-message-action="" className="flex">{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}
       {canUndo && <span key="undo" className="flex">{button(<><span className="underline underline-offset-4">Undo</span><Kbd k="Z" /></>, () => runUndo(m.undo), undefined, true)}</span>}
       <span key="x" className="flex @max-[12rem]:-order-1">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message')}</span>
     </div>

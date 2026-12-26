@@ -7,11 +7,14 @@ import { BOX, CONTROL, Section, SELECT, SettingRow, Toggle } from './SettingRow'
 
 const STOP: [ApplyStop, string][] = [['unsure', 'When unsure, or you answered something (default)'], ['always', 'Always'], ['never', 'Never']];
 
-/** "Apply for me": the two choices act at once with Undo; the minutes wait for the page's Save (`ApplicationDetails` holds them). */
+const RANK: Record<ApplyStop, number> = { never: 0, unsure: 1, always: 2 };
+
+/** "Apply for me": the two choices act at once, with Undo where they loosen; the minutes wait for the page's Save (`ApplicationDetails` holds them). */
 export function ApplySettings({ p, keep, keepError, busy, onKeep, onKeyDown }: { p: ProfileData; keep: string; keepError?: string; busy: boolean; onKeep: (e: React.ChangeEvent<HTMLInputElement>) => void; onKeyDown: (e: React.KeyboardEvent) => void }) {
   const put = usePatchProfile();
-  const stop = useChoice<ApplyStop>('apply-stop', 'Stop so you can check', (applyStop) => put.mutateAsync({ applyStop }).then((was) => was.applyStop!));
-  const pages = useChoice<ApplyReviewAt>('apply-pages', 'Stop on every page', (applyReviewAt) => put.mutateAsync({ applyReviewAt }).then((was) => was.applyReviewAt!));
+  // Stopping more has no Undo: a press meant for another Undo must not loosen it again.
+  const stop = useChoice<ApplyStop>('apply-stop', 'Stop so you can check', (applyStop) => put.mutateAsync({ applyStop }).then((was) => was.applyStop!), (next) => RANK[next] > RANK[stopShown]);
+  const pages = useChoice<ApplyReviewAt>('apply-pages', 'Stop on every page', (applyReviewAt) => put.mutateAsync({ applyReviewAt }).then((was) => was.applyReviewAt!), (next) => next === 'page');
   // While a save is out, the choice being saved; a refused one goes back by itself.
   const stopShown = (put.isPending && put.variables.applyStop) || p.applyStop;
   const pagesShown = (put.isPending && put.variables.applyReviewAt) || p.applyReviewAt;

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import type { ApplyData, ApplyRunDetail, ApplyRunView, Question, ReviewInfo } from '@jh/shared';
@@ -9,6 +9,7 @@ import { Shortcuts } from '@/features/shell/Shortcuts';
 import { ApplyPanel, type PanelMode } from './ApplyPanel';
 import { ApplyingPage } from './ApplyingPage';
 import { TIMES, useGuard } from './press';
+import { HELD_FOR } from '@/lib/too-soon';
 import { toast } from '@/lib/messages';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { ConfirmButton } from '@/components/ui/confirm-button';
@@ -469,6 +470,73 @@ describe('every button that acts goes through the rule', () => {
     fireEvent.click(under, { detail: 1, clientX: 300, clientY: 450 });
     expect(opened).toHaveBeenCalledTimes(3);
   }, 10_000);
+
+  it('a Remove with the job list unreadable names no place, not the one from before', async () => {
+    let broken = false;
+    list([11]);
+    server.use(
+      http.get('*/api/jobs', () => (broken ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ jobs: [{ id: 111, status: 'applied' }], rejected: [], duplicates: [] }))),
+      http.delete('*/api/apply/runs/:id', () => { broken = true; return new HttpResponse(null, { status: 204 }); }),
+    );
+    await settle();
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Co11' }));
+    expect(await screen.findByText('Removed Co11 from the queue.', { selector: '[data-message-bar] span' }, { timeout: 4000 })).toBeTruthy();
+  });
+
+  /** A row is a place on screen; the last queued one is removed, which leaves the hole. */
+  const holed = async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'ARTICLE' ? new DOMRect(0, 400, 390, 100) : new DOMRect(0, 0, 100, 36);
+    });
+    list([11]);
+    await settle();
+    await removeIt(11);
+  };
+  const inPlace = { detail: 1, clientX: 300, clientY: 450 };
+
+  it('the message bar is pressed in the removed row\'s place all the same', async () => {
+    await holed();
+    const x = await screen.findByRole('button', { name: 'Dismiss message' });
+    await wait(400); // the bar takes no press as it appears
+    fireEvent.click(x, inPlace);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Dismiss message' })).toBeNull());
+    await wait(HELD_FOR); // what that press holds is not the next test's
+  });
+
+  it('the removed row\'s place is dead no longer once the page is left', async () => {
+    await holed();
+    cleanup();
+    const pressed = vi.fn();
+    render(<button onClick={pressed}>Next page</button>);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }), inPlace);
+    expect(pressed).toHaveBeenCalledOnce();
+  });
+
+  it('a Remove that was refused is forgotten: the row going later leaves no dead place and takes no focus', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'ARTICLE' ? new DOMRect(0, 400, 390, 100) : new DOMRect(0, 0, 100, 36);
+    });
+    let gone = false;
+    const qc = testQueryClient();
+    serve(detail(), { queue: [] });
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: gone ? [] : [view(11)], finished: [view(1, { state: 'closed', reason: 'crash', endedAt: AT })], paused: false, enabled: true, needsYou: 0 })),
+      http.delete('*/api/apply/runs/:id', () => new HttpResponse(null, { status: 500 })),
+    );
+    render(<QueryClientProvider client={qc}><ApplyingPage onOpenRun={vi.fn()} onOpenJob={vi.fn()} onInbox={vi.fn()} /></QueryClientProvider>);
+    await settle();
+    const b = await screen.findByRole('button', { name: 'Remove Co11' });
+    fireEvent.click(b);
+    await wait(300);
+    gone = true;
+    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Co11' })).toBeNull());
+    const opened = vi.fn();
+    const under = screen.getByText('Co1').closest('button')!;
+    under.addEventListener('click', opened);
+    fireEvent.click(under, inPlace);
+    expect(opened).toHaveBeenCalledOnce();
+  });
 
   it('the first reading is no change: Pause takes a finger once it has stood', async () => {
     const hits = serve(detail(), { queue: [view(11)] });
