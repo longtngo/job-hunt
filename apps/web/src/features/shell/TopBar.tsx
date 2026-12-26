@@ -65,7 +65,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
           {/* The spaces keep the words apart in the tab's spoken name; flex draws none of them. */}
           <TabsTrigger value="inbox" data-nav="inbox" onClick={onNav} className={TAB}>
             {/* The margin is the bubble's room, up to "999+", and stays at 0 so that no tab moves with the count. */}
-            <span className="relative mr-6">Inbox{!!inboxCount && ' '}<CountBubble n={inboxCount} tone="action" />{inboxNew > 0 && ' '}<NewDot n={inboxNew} /></span>
+            <span className="relative mr-9">Inbox{!!inboxCount && ' '}<CountBubble n={inboxCount} tone="action" />{inboxNew > 0 && ' '}<NewDot n={inboxNew} /></span>
           </TabsTrigger>
           {applyingShown && <TabsTrigger value="applying" data-nav="applying" onClick={onNav} className={TAB}>Applying {applying !== null && (
             <Badge className={cn('px-1.5 text-xs font-bold', needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground')} title={needsYou > 0 ? `${needsYou} needs you` : undefined}>

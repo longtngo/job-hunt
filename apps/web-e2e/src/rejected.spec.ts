@@ -303,7 +303,8 @@ test('200% text at 320px: the lists and their rows fit, with no sideways scroll'
     if (path === '/') await expect(page.getByRole('button', { name: '12 links could not be read' })).toBeVisible();
     // The whole page, the top bar too. Transitions are off: a poll would else pass while a button still eases to its new size.
     await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('header *, [role="tabpanel"][data-state="active"] *')]
-      .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1 || (e.matches('button') && e.scrollWidth > e.clientWidth + 1)).map((e) => `${e.tagName} ${e.textContent?.slice(0, 30)}`)), path).toEqual([]);
+      // The section row scrolls sideways by design: what it holds may lie past the edge, the row itself may not.
+      .filter((e) => (e.getBoundingClientRect().right > window.innerWidth + 1 && !e.parentElement?.closest('[role="group"][aria-label="Show"]')) || (e.matches('button') && e.scrollWidth > e.clientWidth + 1)).map((e) => `${e.tagName} ${e.textContent?.slice(0, 30)}`)), path).toEqual([]);
     expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.querySelector('[role="tabpanel"][data-state="active"]')!.scrollWidth])).toEqual([320, 320]);
   }
 });

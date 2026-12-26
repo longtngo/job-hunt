@@ -136,41 +136,47 @@ async function answered(page: Page, jobs: (route: Route) => Promise<unknown>) {
 }
 const main = (page: Page, width: number, height: number) => page.getByRole(width < 840 || height < 480 ? 'navigation' : 'tablist', { name: 'Main' });
 
-// What a bubble or a dot covers that is not its own label: every other label's text and mark, in the nav and on the section buttons.
+// What a bubble or a dot covers: the letters of any label, its own too, and every other button's icon and mark.
+// The section row scrolls sideways, so its marks may lie past the window; up and down it must hold them.
 const clashes = (page: Page) => page.evaluate(() => {
   const owners = [...document.querySelectorAll('[data-nav], [role="group"][aria-label="Show"] button')];
+  const row = document.querySelector('[role="group"][aria-label="Show"]');
   const boxes = owners.map((o) => {
-    const found: DOMRect[] = [...o.querySelectorAll('svg, [data-slot]:not([data-slot="button"])')].map((e) => e.getBoundingClientRect());
+    const words: DOMRect[] = [];
     const walk = document.createTreeWalker(o, NodeFilter.SHOW_TEXT);
     for (let t = walk.nextNode(); t; t = walk.nextNode()) {
-      if (!t.textContent?.trim() || t.parentElement?.closest('.sr-only')) continue;
+      if (!t.textContent?.trim() || t.parentElement?.closest('.sr-only, [data-slot="count-bubble"]')) continue;
       const r = document.createRange();
       r.selectNodeContents(t);
-      found.push(...r.getClientRects());
+      words.push(...r.getClientRects());
     }
-    return found;
+    return { words, other: [...o.querySelectorAll('svg, [data-slot]:not([data-slot="button"])')].map((e) => e.getBoundingClientRect()) };
   });
-  const marks = owners.flatMap((o, i) => [...o.querySelectorAll('[data-slot="count-bubble"], span[title$=" new"]')].map((m) => ({ i, m: m.getBoundingClientRect() })));
+  const marks = owners.flatMap((o, i) => [...o.querySelectorAll('[data-slot="count-bubble"], span[title$=" new"]')].map((e) => ({ i, m: e.getBoundingClientRect() })));
   const bad: string[] = [];
   let gap = Infinity;
   for (const { i, m } of marks) {
     const name = `${owners[i].textContent} [${Math.round(m.x)},${Math.round(m.y)} ${Math.round(m.width)}x${Math.round(m.height)}]`;
-    if (m.left < 0 || m.top < 0 || m.right > window.innerWidth || m.bottom > window.innerHeight) bad.push(`${name} is cut by the window`);
-    boxes.forEach((list, j) => {
-      if (i === j) return;
-      for (const b of list) {
+    if (row?.contains(owners[i])) {
+      const r = row.getBoundingClientRect();
+      if (m.top < r.top || m.bottom > r.bottom) bad.push(`${name} is cut by the section row`);
+    } else if (m.left < 0 || m.top < 0 || m.right > window.innerWidth || m.bottom > window.innerHeight) bad.push(`${name} is cut by the window`);
+    boxes.forEach(({ words, other }, j) => {
+      for (const b of i === j ? words : [...words, ...other]) {
         const x = Math.max(b.left - m.right, m.left - b.right), y = Math.max(b.top - m.bottom, m.top - b.bottom);
         if (x < 0 && y < 0) bad.push(`${name} covers ${owners[j].textContent}`);
-        else if (y < 0) gap = Math.min(gap, x);
+        else if (y < 0 && i !== j) gap = Math.min(gap, x);
       }
     });
   }
-  const row = document.querySelector('[role="group"][aria-label="Show"]');
-  if (row) for (const e of [row, ...row.children]) if (e.scrollWidth > e.clientWidth) bad.push(`${e.textContent} overflows by ${e.scrollWidth - e.clientWidth}`);
-  return { bad, marks: marks.length, gap: Math.round(gap * 10) / 10, row: row ? Math.round(row.getBoundingClientRect().width) : 0 };
+  const buttons = [...(row?.children ?? [])];
+  for (const e of buttons) if (e.scrollWidth > e.clientWidth) bad.push(`${e.textContent} overflows by ${e.scrollWidth - e.clientWidth}`);
+  const tops = new Set(buttons.map((e) => Math.round(e.getBoundingClientRect().top)));
+  if (tops.size > 1) bad.push(`the section row has ${tops.size} lines`);
+  return { bad, marks: marks.length, gap: Math.round(gap * 10) / 10, row: row ? `${row.clientWidth}/${row.scrollWidth}` : '' };
 });
 
-test('no count bubble or new dot covers another label, at any width or with the narrowest list', async ({ page }, info) => {
+test('no count bubble or new dot covers a label, at any width or with the narrowest list', async ({ page }, info) => {
   test.slow(); // four thousand jobs
   const answer = big(1001);
   await answered(page, (route) => route.fulfill({ json: answer }));
@@ -185,10 +191,19 @@ test('no count bubble or new dot covers another label, at any width or with the 
     await expect(page.getByRole('group', { name: 'Show' }).getByText('999+'), at).toHaveCount(4);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const found = await clashes(page);
-    info.annotations.push({ type: at, description: `${found.marks} marks, nearest label ${found.gap}px, section row ${found.row}px` });
+    info.annotations.push({ type: at, description: `${found.marks} marks, nearest label ${found.gap}px, section row ${found.row}` });
     console.log(at, JSON.stringify(found));
     expect(found.bad, at).toEqual([]);
     expect(found.marks, at).toBe(6);
+    // The last section, past the edge of a narrow row, scrolls into view with its whole bubble.
+    const last = page.getByRole('group', { name: 'Show' }).getByRole('button').last();
+    expect(await last.evaluate((b) => {
+      b.scrollIntoView({ block: 'nearest', inline: 'end' });
+      const m = b.querySelector('[data-slot="count-bubble"]') as Element;
+      const r = m.getBoundingClientRect(), row = (b.parentElement as Element).getBoundingClientRect();
+      const on = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); // the list's resize handle lies over its last few px
+      return r.left >= row.left && r.right <= Math.min(row.right, window.innerWidth) && m.contains(on) ? 'seen' : `${r.left},${r.right} in ${row.left},${row.right} under ${on?.outerHTML.slice(0, 120)}`;
+    }), at).toBe('seen');
   }
 });
 
