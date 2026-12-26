@@ -26,14 +26,16 @@ export const heading = 'text-xl font-semibold outline-none [overflow-wrap:anywhe
 const sub = 'text-sm font-semibold outline-none';
 const warn = 'flex gap-2 rounded-lg bg-mid-soft p-3 text-sm';
 
-/** Why a board was not searched directly. Every outcome but ok, known or not, fell back to the AI search. */
+/** Why a board was not searched directly, in words a person can use (the raw reason is in the server's log). Every outcome but ok, known
+ * or not, fell back to the AI search. */
 const why = (e: AdapterEntry) => {
   switch (e.outcome) {
-    case 'lane-busy': return 'failed: busy';
+    case 'lane-busy': return 'not searched: the app was busy';
+    case 'stale': return 'not searched: its list of jobs is out of date';
     case 'window-overflow': return 'not searched: past the limit of the site';
     case 'no-session': return 'not searched: no login';
     case 'budget-exhausted': return 'not searched: its request limit was used up';
-    default: return `failed: ${e.error ?? e.outcome}`;
+    default: return 'could not be searched';
   }
 };
 
