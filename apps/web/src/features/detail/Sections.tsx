@@ -16,7 +16,11 @@ import { useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetS
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
-import { inputRefused } from '@/api/client';
+import { api, ApiError, inputRefused } from '@/api/client';
+import { toast } from '@/lib/messages';
+import { useMounted } from '@/lib/use-mounted';
+import { holdUnload } from '@/features/profile/leave';
+import { CONTROL } from '@/features/profile/SettingRow';
 import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
 
@@ -716,36 +720,93 @@ const NOTES_DEBOUNCE_MS = 600;
 // Saves 600 ms after the last keystroke. An edit still waiting when the box unmounts (the job's view closed) is saved then.
 export function Notes({ id, initial }: { id: number; initial: string }) {
   const waiting = useDrafts<string>(); // what is not saved yet, kept until a save lands: the hand-added job's Undo reads it
-  const key = `notes:${id}`, refused = `refused:${key}`; // `refused`: the server said no to what waits
-  const [text, setText] = useState(() => waiting.get(key) ?? initial);
-  const patch = usePatchJob();
+  // `refused`: the server said no to what waits. `base`: the stored note the waiting words were typed over. `clash`: another note is stored
+  // now, so nothing is sent until the person says which one stays.
+  const key = `notes:${id}`, refused = `refused:${key}`, base = `base:${key}`, clash = `clash:${key}`;
+  const [text, setText] = useState(() => {
+    const mine = waiting.get(key);
+    if (mine === undefined) waiting.set(base, initial);
+    return mine ?? initial;
+  });
+  const patch = usePatchJob({ silent: true }, { id: key }); // its refusal is told below
+  const qc = useQueryClient();
+  const mounted = useMounted();
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [, redraw] = useState(0);
   // Draws this box again as a save of this job's note settles, whichever box sent it.
   useMutationState({ filters: { predicate: (m) => { const v = m.state.variables as { id?: number; notes?: string } | undefined; return v?.id === id && v.notes !== undefined; } }, select: (m) => m.state.status });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef<string | null>(null);
   const out = useRef<string | null>(null); // the words of the save this box has out
+  const stored = (notes: string) => {
+    waiting.set(base, notes);
+    qc.setQueryData<JobDetail>(['job', id], (d) => d && { ...d, notes }); // a box opened before the refetch starts from this
+  };
+  /** The waiting words are stored or given up. */
+  const settled = () => { waiting.delete(key); waiting.delete(refused); holdUnload(key, false); };
+  /** `mine`: over whatever is stored. */
+  const put = (sent: string, mine = false) => {
+    out.current = sent;
+    // mutateAsync: it settles though the box has gone. Words typed since stay marked, and so do refused ones.
+    void patch.mutateAsync({ id, notes: sent, was: { get: () => (mine ? undefined : waiting.get(base)), set: stored } }).then(
+      () => { out.current = null; if (waiting.get(key) === sent) settled(); },
+      (e: Error) => {
+        out.current = null;
+        const changed = e instanceof ApiError && e.status === 409;
+        if (changed) waiting.set(clash, '');
+        if (changed || waiting.get(key) === sent) { waiting.set(refused, sent); holdUnload(key, true); }
+        if (!changed || !mounted.current) toast.error(e.message); // the box itself asks about a changed note
+      },
+    );
+  };
   const save = useRef(() => undefined as void);
   save.current = () => {
     clearTimeout(timer.current);
     // Nothing new typed: refused words go again, unless they are on their way.
     const sent = dirty.current ?? (waiting.has(refused) && waiting.get(key) !== out.current ? waiting.get(key) ?? null : null);
     dirty.current = null;
-    if (sent !== null) out.current = sent;
-    // mutateAsync: it settles though the box has gone. Words typed since stay marked, and so do refused ones.
-    if (sent !== null) void patch.mutateAsync({ id, notes: sent }).then(
-      () => { out.current = null; if (waiting.get(key) === sent) { waiting.delete(key); waiting.delete(refused); } },
-      () => { out.current = null; if (waiting.get(key) === sent) waiting.set(refused, sent); },
-    );
+    if (sent !== null && !waiting.has(clash)) put(sent);
   };
   useEffect(() => () => save.current(), []);
+  const useMine = () => {
+    const mine = waiting.get(key);
+    waiting.delete(clash);
+    clearTimeout(timer.current);
+    dirty.current = null;
+    if (mine !== undefined) put(mine, true);
+    box.current?.focus();
+    redraw((n) => n + 1);
+  };
+  const useTheirs = () => {
+    const mine = waiting.get(key);
+    void api<JobDetail>('GET', `jobs/${id}`).then(({ notes }) => {
+      if (waiting.get(key) !== mine) return; // typed since the press: the question stands
+      clearTimeout(timer.current);
+      dirty.current = null;
+      waiting.delete(clash);
+      settled();
+      stored(notes);
+      setText(notes);
+      box.current?.focus();
+      redraw((n) => n + 1);
+    }, (e: Error) => toast.error(e.message));
+  };
   return (
     <>
       <Textarea
-        aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
+        ref={box} aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
         onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; waiting.set(key, e.target.value); clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
         onBlur={() => { if (waiting.has(refused)) save.current(); }} // another tab of the job keeps this box drawn
       />
-      {waiting.has(refused) && <p role="alert" className="mt-1 text-sm text-mid">Not saved. It is sent again when you type or leave.</p>}
+      {waiting.has(clash) ? (
+        <div className="mt-1 text-sm text-mid">
+          <p role="alert">{copy.notesClash}</p>
+          <div className="mt-1 flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className={CONTROL} onClick={useMine}>Use mine</Button>
+            <Button type="button" variant="outline" className={CONTROL} onClick={useTheirs}>Use the other</Button>
+          </div>
+        </div>
+      ) : waiting.has(refused) && <p role="alert" className="mt-1 text-sm text-mid">Not saved. It is sent again when you type or leave.</p>}
     </>
   );
 }

@@ -35,10 +35,29 @@ describe('LabsSettings', () => {
     renderWithClient(<LabsSettings />);
     expect(await screen.findByText('Features still being tried out. They are off until you turn them on.')).toBeTruthy(); // the page's title is SettingsPage's
     expect(screen.getByRole('heading', { name: /Apply for me/ }).textContent).toContain('Beta');
-    expect(screen.getByText(/stops for you to review before submitting\./)).toBeTruthy();
     expect(screen.getByText('Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.')).toBeTruthy();
     expect((await sw()).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByText('Off')).toBeTruthy();
+  });
+
+  it.each([
+    ['always', /and stops for you to review before submitting\.$/],
+    ['unsure', /and stops for you to review when it is unsure, you answered something, or the employer is new to you\.$/],
+    ['never', /and can submit without your review\. It still stops on the first application to an employer and for questions it cannot answer\.$/],
+  ])('says what it does before submitting under the stop setting %s', async (applyStop, says) => {
+    serve(() => data());
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ applyStop })));
+    renderWithClient(<LabsSettings />);
+    expect(await screen.findByText(says)).toBeTruthy();
+  });
+
+  it('promises no stop before the setting is known', async () => {
+    serve(() => data());
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+    renderWithClient(<LabsSettings />);
+    await sw();
+    expect(screen.getByText(/fills the form from your profile and saved answers\.$/)).toBeTruthy();
+    expect(screen.queryByText(/review/)).toBeNull();
   });
 
   it('shows a skeleton while loading, and says so when the read fails', async () => {

@@ -1309,13 +1309,15 @@ export class JobsService implements OnModuleInit {
     if (j.status === 'initialized' && !stoppedByFlag(j)) this.setStatus(jobId, 'ingested', 'system');
   }
 
-  patch(jobId: number, p: { notes?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }): void {
+  /** `notesWas`: the note the writer started from. Another one stored now is someone else's newer words: refused, unless it is these words. */
+  patch(jobId: number, p: { notes?: string; notesWas?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }): void {
     const j = this.job(jobId);
     // Up next leaves out Done and archived jobs, so a follow-up set there would never remind; clearing one is still allowed.
     if (p.followUpOn != null || p.followUpReason !== undefined) {
       if (p.archived ?? j.archivedAt) throw new BadRequestException('Restore the job first.');
       if (j.status === 'done') throw new BadRequestException('A finished job has no follow-up. Move it out of Finished first.');
     }
+    if (p.notes !== undefined && p.notesWas !== undefined && ![p.notesWas, p.notes].includes(j.notes ?? '')) throw new ConflictException(copy.notesClash);
     const set: Partial<JobRow> = {};
     if (p.notes !== undefined) set.notes = p.notes;
     if (p.followUpOn !== undefined) set.followUpOn = p.followUpOn;

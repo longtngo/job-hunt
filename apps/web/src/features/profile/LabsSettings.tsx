@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Switch } from 'radix-ui';
+import type { ApplyStop } from '@jh/shared';
 import { ApiError } from '@/api/client';
-import { useApply, useSetApplyEnabled } from '@/api/hooks';
+import { useApply, useProfile, useSetApplyEnabled } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -13,9 +14,17 @@ const endNotice = (end: string | null, at: string) => {
   return end === 'confirm' ? `Turned off. The form at ${at} may have been sent: answer Did it go through? in Applying.` : `Turned off. The form at ${at} is still closing.`;
 };
 
+/** How the sentence about Apply for me ends, by the "Stop so you can check" choice. */
+const STOPS: Record<ApplyStop, string> = {
+  always: ', and stops for you to review before submitting.',
+  unsure: ', and stops for you to review when it is unsure, you answered something, or the employer is new to you.',
+  never: ', and can submit without your review. It still stops on the first application to an employer and for questions it cannot answer.',
+};
+
 /** Labs: the "Apply for me (Beta)" switch. Saves on change; turning it off with runs open asks first. */
 export function LabsSettings() {
   const apply = useApply();
+  const stopAt = useProfile().data?.applyStop; // not known yet: no stop is promised
   const set = useSetApplyEnabled();
   const [ask, setAsk] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -77,7 +86,7 @@ export function LabsSettings() {
           </label>
           <span role="status" className="sr-only">{set.isPending && 'Saving'}</span>
         </div>
-        <p className="text-sm">The app opens the job's application page in a browser it controls, fills the form from your profile and saved answers, and stops for you to review before submitting.</p>
+        <p className="text-sm">The app opens the job's application page in a browser it controls, fills the form from your profile and saved answers{(stopAt && STOPS[stopAt]) ?? '.'}</p>
         <p className="text-xs text-muted-foreground">Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.</p>
         {d.enabled && left && <p className="text-sm">Right now: {left}.</p>}
         <div role="status" className="empty:absolute">{notice && <p className="rounded-lg bg-lo-soft px-3.5 py-2.5 text-sm text-lo">{notice}</p>}</div>

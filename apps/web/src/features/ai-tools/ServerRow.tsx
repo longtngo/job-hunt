@@ -138,7 +138,8 @@ export function ServerRow({ s, customAllowed, isNew }: { s: McpServerView; custo
           <p className="text-muted-foreground">Started and answered in {(t.ms / 1000).toFixed(1)} s. Tested {ago(t.at)}.</p>
         </>
       )}
-      {s.enabled && t && !t.ok && !testing && <StartFailed tail={t.tail} refused={t.refused} refusedRoots={refused.length} hint={reports ? 'Check the report folders, then test.' : undefined} />}
+      {/* A refused folder is said once, below, with its name. */}
+      {s.enabled && t && !t.ok && !testing && !(t.refused && refused.length > 0) && <StartFailed tail={t.tail} refused={t.refused} hint={reports ? 'Check the report folders, then test.' : undefined} />}
       {!folders && refused.length > 0 && (
         <div className={`mt-2 ${WARN}`}>
           {refused.length === 1 ? `One folder cannot be read: ${refused[0].name}.` : `${refused.length} folders cannot be read: ${refused.map((r) => r.name).join(', ')}.`}{' '}

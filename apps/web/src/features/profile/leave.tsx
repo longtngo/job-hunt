@@ -15,6 +15,10 @@ const set = (next: (() => void) | null) => { ask = next; changed(); };
 const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
 
 export const unsaved = () => forms.size > 0;
+// Words that wait outside a form (a refused note): they stop nothing inside the app, only the tab's closing and reloading.
+const held = new Set<string>();
+const guard = () => { if (forms.size || held.size) window.addEventListener('beforeunload', warn); else window.removeEventListener('beforeunload', warn); };
+export const holdUnload = (key: string, on: boolean) => { if (on) held.add(key); else held.delete(key); guard(); };
 let wrong: (() => HTMLElement | null | undefined) | null = null;
 /** For a form that cannot save: focus goes to the field that is wrong, at once, or once the leave question has closed. Answers false. */
 export const wrongField = (field: () => HTMLElement | null | undefined) => {
@@ -32,11 +36,11 @@ export function useUnsaved(dirty: boolean, form: Unsaved) {
   useEffect(() => {
     if (!dirty) return;
     forms.add(ref);
-    window.addEventListener('beforeunload', warn);
+    guard();
     changed();
     return () => {
       forms.delete(ref);
-      if (!forms.size) window.removeEventListener('beforeunload', warn);
+      guard();
       changed();
     };
   }, [dirty]);
@@ -63,7 +67,7 @@ export function LeaveDialog() {
     const to = ask;
     // Cleared here, not left to the forms' effects: `to` may be a Back that asks again before React has drawn.
     forms.clear();
-    window.removeEventListener('beforeunload', warn);
+    guard();
     set(null);
     to?.();
   };

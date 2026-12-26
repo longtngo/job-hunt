@@ -41,6 +41,8 @@ describe('HandForm', () => {
     setup();
     const hints = ['Company', 'Job title', 'Link to the post', 'Pay'].map((l) => (screen.getByLabelText(new RegExp(`^${l}`)) as HTMLInputElement).placeholder);
     expect(hints).toEqual(['e.g. Datadog', 'e.g. Senior Software Engineer', 'e.g. https://example.com/jobs/123', 'e.g. $177,000 - $284,000']);
+    // The menu's own words.
+    expect(screen.getByText('Without a link, the job has no Open post or Read the post again.')).toBeTruthy();
   });
 
   it('Company and Job title are announced as required; the optional fields are not', () => {

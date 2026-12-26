@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Patch, Post, Put, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApplyDetails, ApplyReviewAt, ApplyStop, AutoDismiss, DupAuto, HOME_CITY_NAMES, LINKEDIN_MAX, Preferences, TOOL_CALLS_MAX, TOOL_CALLS_MIN, scoreWeights } from '@jh/shared';
+import { ApplyDetails, ApplyReviewAt, ApplyStop, AutoDismiss, DupAuto, HOME_CITY_NAMES, LINKEDIN_MAX, PAY_TEXT_HELP, Preferences, TOOL_CALLS_MAX, TOOL_CALLS_MIN, isPayText, scoreWeights } from '@jh/shared';
 import { z } from 'zod';
 import { parse } from '../parse';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -11,12 +11,14 @@ const CALLS = `Enter a whole number of calls from ${TOOL_CALLS_MIN} to ${TOOL_CA
 const MINUTES = 'Enter a whole number of minutes from 1 to 120.';
 /** `seen`: the count the person pressed on. A page from before it sends none. */
 const RescoreBody = z.strictObject({ seen: z.int().nonnegative().optional() });
-const PutBody = z.strictObject({ preferences: Preferences.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), dupAuto: DupAuto.optional(), scoreWeights: scoreWeights.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional(), useLearned: z.boolean().optional(), learnRuleMin: z.int().min(1).max(10).optional(), apply: ApplyDetails.optional(), applyStop: ApplyStop.optional(), applyReviewAt: ApplyReviewAt.optional(), applyKeepOpenMin: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(120, MINUTES).optional(), toolCalls: z.number(CALLS).int(CALLS).min(TOOL_CALLS_MIN, CALLS).max(TOOL_CALLS_MAX, CALLS).optional() });
+// Checked here, not in the shared schema: a value already stored must still read.
+const Prefs = Preferences.extend({ minSalary: z.string().refine(isPayText, PAY_TEXT_HELP) });
+const PutBody = z.strictObject({ preferences: Prefs.optional(), resumeText: z.string().optional(), linkedinText: z.string().max(LINKEDIN_MAX, 'LinkedIn text can be at most 50,000 characters.').nullable().optional(), autoDismiss: AutoDismiss.optional(), dupAuto: DupAuto.optional(), scoreWeights: scoreWeights.optional(), homeCity: z.enum(HOME_CITY_NAMES as [string, ...string[]]).nullable().optional(), useLearned: z.boolean().optional(), learnRuleMin: z.int().min(1).max(10).optional(), apply: ApplyDetails.optional(), applyStop: ApplyStop.optional(), applyReviewAt: ApplyReviewAt.optional(), applyKeepOpenMin: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(120, MINUTES).optional(), toolCalls: z.number(CALLS).int(CALLS).min(TOOL_CALLS_MIN, CALLS).max(TOOL_CALLS_MAX, CALLS).optional() });
 /** PATCH: only what changed, inside the objects too; the merged result is checked again by the whole schemas (ProfileService.patch). */
 const chips = z.strictObject({ add: z.array(z.string()), remove: z.array(z.string()) });
 // Each application detail on its own, null unsetting it.
 const applyPatch = z.strictObject(Object.fromEntries(Object.entries(ApplyDetails.shape).map(([k, field]) => [k, field.nullable()])));
-const PatchBody = PutBody.extend({ apply: applyPatch.optional(), preferences: z.strictObject({ ...Preferences.shape, dealbreakers: chips }).partial().optional(), autoDismiss: AutoDismiss.partial().optional(), dupAuto: DupAuto.partial().optional(), scoreWeights: scoreWeights.partial().optional() });
+const PatchBody = PutBody.extend({ apply: applyPatch.optional(), preferences: z.strictObject({ ...Prefs.shape, dealbreakers: chips }).partial().optional(), autoDismiss: AutoDismiss.partial().optional(), dupAuto: DupAuto.partial().optional(), scoreWeights: scoreWeights.partial().optional() });
 export const MAX_UPLOAD = 10 * 1024 * 1024;
 
 @Controller()

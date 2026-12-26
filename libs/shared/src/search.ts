@@ -44,14 +44,37 @@ export function unsafeHost(hostname: string): boolean {
   return h === 'localhost' || h.endsWith('.localhost') || !h.includes('.') || /^\d+\.\d+\.\d+\.\d+$/.test(h);
 }
 
-/** The first dollar amount in a pay text, or null when it names another currency or reads below 10000. Dollars are read positively: once
- * a bare `$`, `US$` and `USD` (or `USD$`) are taken out, any currency sign left (A$, ₹) or any three-letter code is another currency. */
+/** Thousands written apart ("230 000", "230.000", "120'000") are one number; lakh commas and a decimal tail are not this. */
+const GROUPED = /(?<![\d.,])\d{1,3}([ \u00a0\u202f.'’])\d{3}(?:\1\d{3})*(?![\d.,'’])/g;
+const ungroup = (text: string) => text.replace(GROUPED, (n) => n.replace(/\D/g, ''));
+/** Not a yearly amount: a minus before the number, or pay by the month or the hour. */
+const NOT_YEARLY = /^\D*[-−](?:\s|\p{Sc}|USD)*\d|(?:\/|\bper\b|\ba\b|\ban\b)\s*(?:month|mo|hour|hr)\b/iu;
+const DOLLARS = /\bUSD\s*\$?|\bUS\$|(?<![A-Za-z])\$/g;
+const OTHER_CURRENCY = /\p{Sc}|\b[A-Z]{3}\b/gu;
+
+/** The first dollar amount in a pay text, or null when it names another currency, is not yearly or reads below 10000. Dollars are read
+ * positively: once a bare `$`, `US$` and `USD` (or `USD$`) are taken out, any currency sign left (A$, ₹) or any three-letter code is
+ * another currency. */
 export function minSalaryOf(text: string | undefined): number | null {
-  if (!text || /\p{Sc}|\b[A-Z]{3}\b/u.test(text.replace(/\bUSD\s*\$?|\bUS\$|(?<![A-Za-z])\$/g, ''))) return null;
-  const m = /(?:\$|USD\s*)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?/.exec(text);
+  if (!text || NOT_YEARLY.test(text) || text.replace(DOLLARS, '').match(OTHER_CURRENCY)) return null;
+  const m = /(?:\$|USD\s*)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?/.exec(ungroup(text));
   if (!m) return null;
   const v = Number(m[1].replace(/,/g, '')) * (m[2] ? 1000 : 1);
   return v >= 10000 ? v : null;
+}
+
+/** A "lowest base salary" the app takes: blank, or a yearly amount in any currency. The score prompt reads the text itself; only the
+ * search's pay filter needs dollars (`minSalaryOf`), and says so on its run when it could not. */
+export const isPayText = (text: string): boolean => !text.trim() || minSalaryOf(text.replace(OTHER_CURRENCY, '')) !== null;
+export const PAY_TEXT_HELP = 'Enter a yearly amount, like 230,000 or $230k, or leave it empty.';
+
+/** What a lowest salary says, to tell a change from the same amount written otherwise: its currency and every number in it, or the
+ * trimmed text where it names no amount. */
+export function salaryKey(text: string): string {
+  const t = text.trim();
+  if (!t || !isPayText(t)) return t;
+  const nums = [...ungroup(t).matchAll(/(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?/g)].map(([, n, k]) => Number(n.replace(/,/g, '')) * (k ? 1000 : 1));
+  return `${t.replace(DOLLARS, '').match(OTHER_CURRENCY)?.join() ?? ''}|${nums.join()}`;
 }
 
 const ONSITE = /on-?site|hybrid|in[- ]office/i;

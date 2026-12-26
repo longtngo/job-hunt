@@ -371,7 +371,12 @@ describe('AiToolsPage', () => {
       expect(screen.getAllByText('/home/u/cents: That folder does not exist.')).toHaveLength(1);
       expect(within(screen.getByRole('group', { name: 'cents' })).getByText('/home/u/cents: That folder does not exist.')).toBeTruthy();
       expect(within(screen.getByRole('group', { name: 'notes' })).getByText(/That folder has moved/)).toBeTruthy();
-      expect(screen.getAllByRole('alert').map((a) => a.textContent).join()).toContain("2 report folders can't be used");
+      // With the folders closed one note says it, with the names: no second one.
+      expect(screen.queryByText(/can't be used/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Change folders' }));
+      expect(screen.getByText('2 folders cannot be read: cents, notes.', { exact: false })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'See why' })).toBeTruthy();
+      expect(screen.queryByText(/can't be used/)).toBeNull();
     });
     it('R2-6: each root sits in its own box (1px border, radius 10, padding 12)', async () => {
       serve([two()]);

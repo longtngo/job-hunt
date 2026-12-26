@@ -17,11 +17,11 @@ export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MC
  * `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there.
  * `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command).
  */
-export function StartFailed({ tail, refused, refusedRoots = 0, id, hint = 'Check the command, then test again.' }: { tail: string; refused?: boolean; refusedRoots?: number; id?: string; hint?: string }) {
+export function StartFailed({ tail, refused, id, hint = 'Check the command, then test again.' }: { tail: string; refused?: boolean; id?: string; hint?: string }) {
   return (
     <div id={id} role="alert" className="my-2 rounded-lg bg-mid-soft px-3 py-2 text-sm text-mid">
-      {refused ? (refusedRoots > 0 ? `${refusedRoots === 1 ? 'A report folder' : `${refusedRoots} report folders`} can't be used.` : "This report folder can't be used.") : <><b>The tool did not start.</b> {hint}</>}
-      {tail && !(refused && refusedRoots > 0) && <pre className="mt-1 overflow-x-auto text-xs wrap-anywhere whitespace-pre-wrap">{tail}</pre>}
+      {refused ? "This report folder can't be used." : <><b>The tool did not start.</b> {hint}</>}
+      {tail && <pre className="mt-1 overflow-x-auto text-xs wrap-anywhere whitespace-pre-wrap">{tail}</pre>}
     </div>
   );
 }

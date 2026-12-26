@@ -44,6 +44,17 @@ describe('SettingsPage', () => {
     expect(screen.queryByText('LinkedIn profile')).toBeNull();
   });
 
+  it.each([[false, 'LinkedIn, Greenhouse'], [true, 'LinkedIn, Greenhouse, Claude']])('the Accounts row names what its page shows: desktop app %s', async (shell, hint) => {
+    let asked = false;
+    server.use(
+      http.get('*/api/health', () => HttpResponse.json({ ok: true, shell })),
+      http.get('*/api/ai/auth', () => { asked = true; return HttpResponse.json({ loggedIn: true }); }),
+    );
+    renderWithClient(<SettingsPage />);
+    await waitFor(() => expect(asked).toBe(shell));
+    await waitFor(() => expect(rowFor('Accounts').querySelectorAll('span span')[1].textContent).toBe(hint));
+  });
+
   it.each([
     ['Scoring', () => screen.findByRole('heading', { name: 'What counts most' })],
     ['What it learned', () => screen.findByText(/Rate or comment on a few jobs/)],

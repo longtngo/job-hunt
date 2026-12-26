@@ -1341,12 +1341,13 @@ describe('SearchesPage boards block, warning chip, legacy note (task 10)', () =>
     expect(lineOf('linkedin.com')).toBe('6 links');
     expect(lineOf('remoteok.com')).toBe('0 links');
     const ai = '. Searched by the AI instead.';
-    expect(lineOf('dice.com')).toBe(`failed: HTTP 500${ai}`);
-    expect(lineOf('weworkremotely.com')).toBe(`failed: stale feed${ai}`);
-    expect(lineOf('builtin.com')).toBe(`failed: busy${ai}`);
+    // The raw reason is the log's: the page says only what a person can use.
+    expect(lineOf('dice.com')).toBe(`could not be searched${ai}`);
+    expect(lineOf('weworkremotely.com')).toBe(`not searched: its list of jobs is out of date${ai}`);
+    expect(lineOf('builtin.com')).toBe(`not searched: the app was busy${ai}`);
     expect(lineOf('boards.greenhouse.io')).toBe(`not searched: past the limit of the site${ai}`);
     expect(lineOf('simplify.jobs')).toBe(`not searched: no login${ai}`);
-    expect(lineOf('lever.co')).toBe(`not searched: its request limit was used up${ai}`);
+    expect(lineOf('lever.co')).toBe(`not searched: it took too long${ai}`);
     expect(lineOf('Other sites')).toBe('3 links, by the AI');
     expect(screen.getByText(/could not be searched directly, so the AI searched them instead\. Check the login in Settings\.$/)).toBeTruthy();
   });
