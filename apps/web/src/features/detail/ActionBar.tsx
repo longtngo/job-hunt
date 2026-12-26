@@ -30,12 +30,16 @@ export function barPlace(d: JobDetail, lists: Lists, today: string): BarPlace {
   }
 }
 
+type Press = { detail: number; currentTarget: Element };
+
 /** Everything the bar and the menu can do; the job's view owns the writes. */
 export interface Acts {
   pass: () => void; applied: () => void; applyForMe: () => void; openRun: () => void;
   move: (to: Status) => void; finish: (ended: Ended) => void;
   snooze: (key: SnoozeKey) => void; specify: (from: 'main' | 'chevron' | 'change') => void;
-  keepOut: () => void; moveIn: () => void; same: () => void; different: () => void;
+  keepOut: () => void; same: () => void;
+  /** With the press: refused on a job that has only just taken the answered one's place. */
+  moveIn: (e: Press) => void; different: (e: Press) => void;
   followDialog: (focus: 'date' | 'reason') => void;
   ask: () => void; archive: () => void; read: () => void; research: () => void; score: () => void;
 }

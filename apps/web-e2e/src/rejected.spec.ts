@@ -403,6 +403,57 @@ for (const [name, context] of [['1440', { viewport: { width: 1440, height: 900 }
   });
 }
 
+// The open job's own buttons: the next job opens under the pointer, with the same button in the same place (lib/too-soon).
+for (const [name, context] of [['1440', { viewport: { width: 1440, height: 900 } }], ['phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]] as const) {
+  test(`${name}: a double press on the open job's Move to Inbox moves one job; a job the person opens, and a key, are not held`, async ({ browser }) => {
+    const page = await browser.newPage(context);
+    const { drop } = await serve(page, [101, 102, 103, 104, 105, 106]);
+    const moved: number[] = [];
+    let slow = 0;
+    await page.route('**/api/jobs/*/move-back', async (route) => {
+      const id = Number(new URL(route.request().url()).pathname.split('/')[3]);
+      moved.push(id);
+      await new Promise((r) => setTimeout(r, slow));
+      drop(id);
+      return route.fulfill({ json: { eventId: id * 1000 } });
+    });
+    await page.goto('/?list=filtered&job=101');
+    const button = jobBox(page).getByRole('button', { name: 'Move to Inbox', exact: true });
+    const open = page.locator('[data-job-view]');
+    const at = async () => {
+      const r = (await button.boundingBox())!;
+      return [r.x + r.width / 2, r.y + r.height / 2] as const;
+    };
+    const press = (to: readonly [number, number]) => (name === 'phone' ? page.touchscreen.tap(...to) : page.mouse.click(...to));
+    // 101 was opened by the person: its first press counts.
+    const to = await at();
+    for (const [n, gap] of [[1, 400], [2, 700]] as const) {
+      await press(to);
+      await page.waitForTimeout(gap);
+      await press(to);
+      await page.waitForTimeout(900);
+      expect(moved, `gap ${gap}`).toHaveLength(n);
+    }
+    // A slow answer: the wait counts from when the next job came, not from the press.
+    slow = 1200;
+    await press(to);
+    await expect(open).not.toHaveAttribute('data-job-view', '103');
+    await page.waitForTimeout(300);
+    expect(await at()).toEqual(to);
+    await press(to);
+    await page.waitForTimeout(1500);
+    expect(moved, 'after a slow answer').toEqual([101, 102, 103]);
+    // A key is never held.
+    slow = 0;
+    await press(to);
+    await expect(open).not.toHaveAttribute('data-job-view', '104');
+    await page.waitForTimeout(400); // past the 350 ms that holds every decision, keys too
+    await button.press('Enter');
+    await expect.poll(() => moved).toEqual([101, 102, 103, 104, 105]);
+    await page.context().close();
+  });
+}
+
 test.describe('on a phone on its side', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
 

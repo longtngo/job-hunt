@@ -57,6 +57,9 @@ test('comments teach a rule that rejects a new job, the card links to it, two mo
     await card(1).getByRole('button', { name: /^Move to Inbox/ }).click();
     expect((await request.post('/api/jobs', { headers: H, data: { urls: [HIT2] } })).ok()).toBe(true);
     await expect(card(2)).toContainText('Rule: ', WAIT);
+    // One read may drop the first row and bring this one: a press right then is taken for a double press (lib/too-soon).
+    await expect(card(1)).toHaveCount(0);
+    await page.waitForTimeout(850);
     await card(2).getByRole('button', { name: /^Move to Inbox/ }).click();
 
     await openSettings(page);

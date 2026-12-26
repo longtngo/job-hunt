@@ -19,6 +19,7 @@ import { jobInSentence, linkLabel, shortDate } from '@/lib/format';
 import { focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
+import { refused as showRefused, tooSoon } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
 import { barPlace, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
 import { ApplicationSent } from './ApplicationSent';
@@ -78,6 +79,8 @@ export interface JobViewProps {
   onNote: (r: NoteRequest) => void;
   /** When the last decision was pressed: the host's, so it holds across the jobs it shows. */
   lastPress: RefObject<number>;
+  /** The job an answer opened in the answered one's place, until its view takes it. */
+  opened: RefObject<number | null>;
 }
 
 // Under the title: the company, the posters it came through (never a name twice), or that the client is not named.
@@ -137,7 +140,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, stays }: JobViewProps) {
+export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const jobBar = useContext(JobBar);
@@ -202,10 +205,17 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     setUndone(null);
   });
 
+  // When this job took the place of one just answered: its button stands where the pressed one did. A job the person opened has no such time.
+  const arrived = useRef(-Infinity);
+  useLayoutEffect(() => {
+    if (opened.current === d.id) arrived.current = Date.now();
+    opened.current = null;
+  }, []);
+
   // Where the host goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked (none under Stay).
   // Archive closes under Stay too.
   const qc = useQueryClient();
-  const after = (archiving = false) => afterMove({ ids: rows ?? [], id: d.id, archiving, still, open: onOpen, close: onClose, back: onReturn });
+  const after = (archiving = false) => afterMove({ ids: rows ?? [], id: d.id, archiving, still, open: (id) => { opened.current = id; onOpen(id); }, close: onClose, back: onReturn });
   const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
   const setStatus = useSetStatus({ silent: true });
@@ -369,6 +379,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     lastPress.current = now;
     f(...a);
   };
+  const notJustArrived = (f: () => void) => (e: { detail: number; currentTarget: Element }) => { if (tooSoon(e, arrived.current)) showRefused(e.currentTarget); else f(); };
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
   const openRun = d.applying;
   const runOpen = !!openRun && (applyOn || openRun.state === 'confirm');
@@ -382,7 +393,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     finish: decide((ended: Ended) => move('done', ended)),
     snooze: decide(snoozeFor),
     specify: (from) => setSpecify({ from }),
-    keepOut: decide(keepOut), moveIn: decide(moveIn), same: decide(sameJob), different: decide(different),
+    keepOut: decide(keepOut), moveIn: notJustArrived(decide(moveIn)), same: decide(sameJob), different: notJustArrived(decide(different)),
     followDialog: setFollowAt,
     ask: () => onChat(d.id),
     archive: () => void archive(),

@@ -68,7 +68,7 @@ function AnswerForm({ row, onDone }: { row: SavedAnswer | null; onDone: (box: El
 /** Application answers, Saved answers: question, answer, how often it was used and where last; Edit, Delete (with Undo), Add an answer. */
 export function SavedAnswers() {
   const list = useSavedAnswers();
-  const rowGone = useRowGone(list.data?.length ?? 0);
+  const rowGone = useRowGone(list.data?.map((a) => a.id) ?? []);
   const applyOn = useApplyEnabled(); // off: no agent or filling is named
   const del = useDeleteAnswer();
   const restore = useApi((id: number) => api('POST', `apply/answers/${id}/restore`), ['apply'], { silent: true });

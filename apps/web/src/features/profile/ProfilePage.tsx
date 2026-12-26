@@ -112,7 +112,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
     return has(f.gone, v) ? { more: f.more, gone: f.gone.filter((c) => c.trim().toLowerCase() !== v.toLowerCase()) } : { more: [...f.more, v], gone: f.gone };
   };
   const add = () => { if (flow.busy) return; const next = withChip(f.add); set('more', next.more); set('gone', next.gone); set('add', ''); };
-  const rowGone = useRowGone(chips.length);
+  const rowGone = useRowGone(chips);
   const remove = (c: string) => { if (f.more.includes(c)) set('more', f.more.filter((y) => y !== c)); else set('gone', [...f.gone, c]); };
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);

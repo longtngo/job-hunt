@@ -121,7 +121,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const rowsOut = useRef(0);
   const [out, setOut] = useState(0);
   // The Filtered list's own count, whichever list is shown: going to a shorter list takes no row, so holds no press.
-  const rowGone = useRowGone(lists.filtered.length);
+  const rowGone = useRowGone(lists.filtered.map((j) => j.id));
   const keepAll = async () => {
     if (allOut.current || rowsOut.current) return;
     allOut.current = true;

@@ -429,6 +429,19 @@ describe('the Filtered list', () => {
     await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/duplicate-answer', { same: false, eventId: 110 }], ['/api/jobs/11/duplicate-answer/undo', { eventId: 110 }]]));
   });
 
+  it('a double press on a row\'s "Different job" answers one job, and leaves "Keep all out" enabled', async () => {
+    data = { ...data, jobs: [...data.jobs, filtered(19)], rejected: [], duplicates: [11, 12, 19].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 90, at: ago(1) })) };
+    server.use(write('post', 'jobs/:id/duplicate-answer', (id) => { data = { ...data, duplicates: data.duplicates!.filter((d) => d.jobId !== id) }; }));
+    await live({ start: 'filtered' });
+    fireEvent.click(button('Different job: Co11'), { detail: 1 });
+    await waitFor(() => expect(ids()).not.toContain(11));
+    await waitFor(() => expect(button('Keep all 2 out').getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(button('Different job: Co12'), { detail: 1 });
+    expect(button('Keep all 2 out').getAttribute('aria-disabled')).toBeNull();
+    await act(() => new Promise<void>((r) => setTimeout(r, 30)));
+    expect(calls.map((c) => c.path)).toEqual(['/api/jobs/11/duplicate-answer']);
+  });
+
   it('a refused answer says the server\'s reason once and keeps the row', async () => {
     fail = /move-back$/;
     await live({ start: 'filtered' });

@@ -106,6 +106,7 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
   const { data, error, refetch } = useJob(id);
   const gone = id != null && notFound(error);
   const lastPress = useRef(-Infinity);
+  const opened = useRef<number | null>(null);
   // Here, not in the job's view: the box is opened from a message that may outlive the job it was about.
   const [note, setNote] = useState<NoteRequest | null>(null);
   // What was typed in the note box and not saved, by move; gone once the job is closed.
@@ -161,7 +162,7 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
   const out = mode === 'page' ? (back ?? 'Back') : closable ? undefined : null;
   const head = { onClose: () => onClose(), back: out };
   const body = id == null ? empty
-    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} stays={stays} />
+    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} opened={opened} stays={stays} />
     : gone ? <Missing id={id} gone {...head} onInbox={onInbox} />
     : error ? (
       <Notice id={id} title="Couldn't load this job" {...head}>

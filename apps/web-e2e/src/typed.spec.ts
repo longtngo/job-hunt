@@ -441,7 +441,7 @@ for (const [name, context, faults] of [
 ] as const) {
   test(`${name}: a double tap on a round's outcome changes nothing, and a pick after the wait is taken`, async ({ browser, request }) => {
     test.setTimeout(120_000);
-    const id = await seed(request, `Outcome ${name}`, 'applied');
+    const id = await seed(request, `Outcome ${name} ${Date.now()}`, 'applied') // its own company: a second run is no copy of the first;
     const round = ((await (await request.post(`/api/jobs/${id}/rounds`, { headers: H, data: { kind: 'Phone', people: [] } })).json()) as { id: number }).id;
     const set = async (outcome: string) => expect((await request.patch(`/api/rounds/${round}`, { headers: H, data: { outcome } })).ok()).toBe(true);
     const stored = async () => ((await (await request.get(`/api/jobs/${id}`)).json()) as { rounds: { outcome: string | null }[] }).rounds[0].outcome ?? 'Pending';
@@ -513,6 +513,27 @@ for (const [name, context, faults] of [
     await expect(page.getByRole('option', { name: 'Failed' })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect.poll(stored).toBe('Failed');
+    await page.context().close();
+  });
+}
+
+for (const [width, height] of [[390, 844], [320, 640], [844, 390]] as const) {
+  test(`${width}x${height}: the options of a round's outcome are 44 px high and the list fits`, async ({ browser, request }) => {
+    const id = await seed(request, `Options ${width} ${Date.now()}`, 'applied');
+    expect((await request.post(`/api/jobs/${id}/rounds`, { headers: H, data: { kind: 'Phone', people: [] } })).ok()).toBe(true);
+    const page = await browser.newPage({ viewport: { width, height }, hasTouch: true, isMobile: true });
+    await page.goto(`/?job=${id}`);
+    await jobBox(page).getByRole('tab', { name: /^Progress/ }).click();
+    await jobBox(page).getByRole('combobox', { name: 'Outcome of round 1' }).click();
+    const options = page.getByRole('option');
+    await expect(options).toHaveCount(3);
+    await expect.poll(async () => Math.min(...(await options.evaluateAll((all) => all.map((o) => (o as HTMLElement).offsetHeight))))).toBeGreaterThanOrEqual(44);
+    // Once the list has grown in.
+    await expect(async () => {
+      const r = (await page.getByRole('listbox').boundingBox())!;
+      expect([r.x >= 0, r.y >= 0, r.x + r.width <= width, r.y + r.height <= height]).toEqual([true, true, true, true]);
+      for (const o of await options.all()) await expect(o).toBeInViewport({ ratio: 1 });
+    }).toPass();
     await page.context().close();
   });
 }

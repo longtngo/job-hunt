@@ -57,7 +57,7 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, onSh
   const addRef = useRef<HTMLButtonElement>(null);
   const errId = useId();
   const serverId = useId();
-  const rowGone = useRowGone(rows.length);
+  const rowGone = useRowGone(rows.map((_, i) => i));
   const set = (i: number, k: keyof Row, v: string) => {
     setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
     if (bad?.row === i && bad.field === k) setBad(null);

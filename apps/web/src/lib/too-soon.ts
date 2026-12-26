@@ -8,12 +8,17 @@ export const refused = (b: Element) => {
   b.animate?.([outline, outline], { duration: 350 });
 };
 /**
- * A row that goes brings the next one up under the pointer: a double press on its delete took two. `rows`: how many there are. Ask it
- * with the press: true says a row went just before (from when it left the screen, not when the request was sent), and shows the outline.
+ * A row that goes brings the next one up under the pointer: a double press on its delete took two. `rows`: which there are, by id (where
+ * a row has none and a removal always drops the count, by index). Ask it with the press: true says a row went just before (from when it
+ * left the screen, not when the request was sent), and shows the outline.
  */
-export function useRowGone(rows: number) {
+export function useRowGone(rows: readonly unknown[]) {
   const had = useRef(rows), at = useRef(-Infinity);
-  useLayoutEffect(() => { if (rows < had.current) at.current = Date.now(); had.current = rows; }, [rows]);
+  useLayoutEffect(() => {
+    const now = new Set(rows);
+    if (had.current.some((r) => !now.has(r))) at.current = Date.now();
+    had.current = rows;
+  });
   return (e: { detail: number; currentTarget: Element }) => {
     const early = tooSoon(e, at.current);
     if (early) refused(e.currentTarget);

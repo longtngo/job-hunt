@@ -1,4 +1,5 @@
-import { HELD_FOR, justOpened, OPENED_FOR } from './too-soon';
+import { renderHook } from '@testing-library/react';
+import { HELD_FOR, justOpened, OPENED_FOR, useRowGone } from './too-soon';
 
 const acted = vi.fn(), stopped = vi.fn(), tabbed = vi.fn(), down = vi.fn();
 let now = 0;
@@ -101,4 +102,13 @@ it('a mouse let go on an option just drawn, within 10 px of where it went down, 
   expect(outline).not.toHaveBeenCalled();
   now += 2;
   expect(letGo('o', 'mouse')).toBe(false);
+});
+
+it('a row gone is noticed also when a new one comes in the same read; a new one alone is not', () => {
+  const press = () => ({ detail: 1, currentTarget: document.createElement('button') });
+  const { result, rerender } = renderHook((rows: number[]) => useRowGone(rows), { initialProps: [1, 2] });
+  rerender([1, 2, 3]);
+  expect(result.current(press())).toBe(false);
+  rerender([2, 3, 4]); // as many as before
+  expect(result.current(press())).toBe(true);
 });
