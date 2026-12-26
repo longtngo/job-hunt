@@ -4,7 +4,7 @@ import { MARKED, applyCopy, possessive, statusLabel, type ApplyDetails, type App
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { useAnswer, useApplyAction, useApplyBasics, useApprove, useAttachFile, useAttaching, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePatchProfile, type ProfilePatch, useSetStatus } from '@/api/hooks';
+import { useAnswer, useApplyAction, useApplyBasics, useApprove, useAttachFile, useAttaching, useConfirmSent, useControl, useDraftAgain, useEnqueue, type Enqueued, useJob, useOnce, useProfile, usePatchProfile, type ProfilePatch, useSetStatus, useStopping } from '@/api/hooks';
 import { clock, plural } from '@/lib/format';
 import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
@@ -114,7 +114,8 @@ function QuestionCard({ r, q, first }: { r: ApplyRunDetail; q: Question; first: 
 function TurnCard({ r }: { r: ApplyRunDetail }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
+  const stopping = useStopping(r.id);
   const t = r.turn;
   // A turn this build does not know (or none) reads as stuck: Take control is always the way on.
   const c = (t && t !== 'question' && applyCopy.turn[t]) || applyCopy.turn.stuck;
@@ -125,7 +126,7 @@ function TurnCard({ r }: { r: ApplyRunDetail }) {
       <div><b>{typeof c.title === 'function' ? c.title(r.company ?? '') : c.title}</b><Note>{c.note}</Note></div>
       <Row>
         <Button className="bg-blue-600 text-white hover:bg-blue-600/80" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>
-        {t === 'sign-in' && <Button variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop, I&apos;ll apply myself</Button>}
+        {t === 'sign-in' && <Button variant="outline" disabled={stopping} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop, I&apos;ll apply myself</Button>}
       </Row>
     </div>
   );
@@ -161,7 +162,8 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
   const approve = useApprove(r.id);
   const ctl = useControl(r.id);
   const act = useApplyAction();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
+  const stopping = useStopping(r.id);
   const c = applyCopy.review;
   const co = r.company ?? '';
   const busy = approve.isPending || ctl.isPending || act.isPending;
@@ -180,7 +182,7 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
         <Row>
           <Button disabled={busy} onClick={() => once('send', () => approve.mutateAsync())}>{button}</Button>
           <Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button>
-          <Button variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>{c.stop}</Button>
+          <Button variant="ghost" className="text-destructive" disabled={stopping} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>{c.stop}</Button>
         </Row>
       </div>
       {/* Review at the end: what earlier pages already sent, read-only, by page (none under per-page review). */}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
@@ -430,8 +430,10 @@ type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | '
 /** POST /apply's answer: the jobs it queued, with their runs, and the ones it refused, with why. */
 export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
 export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);
-export const APPLY_ACTION = ['apply', 'action'];
+const APPLY_ACTION = ['apply', 'action'];
 export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'stop' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply'], undefined, undefined, undefined, APPLY_ACTION);
+/** A stop, close or remove of this run is on its way, from whichever button: a second stop would close the form. */
+export const useStopping = (runId: number) => useIsMutating({ mutationKey: APPLY_ACTION, predicate: (m) => (m.state.variables as { id: number }).id === runId }) > 0;
 export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);

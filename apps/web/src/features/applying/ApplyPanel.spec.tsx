@@ -269,8 +269,12 @@ describe('ApplyPanel', () => {
     await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path}`)).toEqual(['DELETE /api/apply/runs/1?action=close']));
   });
 
-  it("the head's Stop and the card's Stop send one stop between them", async () => {
-    const hits = serve(() => detail({ control: 'user' }));
+  it.each([
+    ['the control card', { control: 'user' }, 'Stop'],
+    ['the review card', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }, "Stop, don't send"],
+    ['the sign-in card', { state: 'waiting', turn: 'sign-in' }, "Stop, I'll apply myself"],
+  ] as const)("the head's Stop and %s's Stop send one stop between them", async (_card, o, name) => {
+    const hits = serve(() => detail(o as unknown as Partial<ApplyRunDetail>));
     let release = () => undefined as void;
     server.use(http.delete('*/api/apply/runs/:id', async ({ request }) => {
       hits.push({ method: 'DELETE', path: new URL(request.url).pathname, body: '' });
@@ -278,8 +282,10 @@ describe('ApplyPanel', () => {
       return new HttpResponse(null, { status: 204 });
     }));
     renderWithClient(<ApplyPanel {...props()} />);
-    await screen.findByRole('button', { name: 'Hand back to the agent' });
-    const [head, card] = screen.getAllByRole('button', { name: 'Stop' });
+    await screen.findByRole('button', { name: /^(Hand back to the agent|Stop, .*)$/ });
+    const all = screen.getAllByRole('button', { name: /^Stop/ });
+    const head = all[0], card = all.at(-1)!;
+    expect(card.textContent).toBe(name);
     fireEvent.click(head);
     await waitFor(() => expect(hits).toHaveLength(1));
     expect(card.getAttribute('aria-disabled')).toBe('true');

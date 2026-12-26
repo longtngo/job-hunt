@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { useIsMutating } from '@tanstack/react-query';
 import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
-import { APPLY_ACTION, useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver, useStopping } from '@/api/hooks';
 import { cn } from '@/lib/utils';
 import { mmss, plural, shortDate } from '@/lib/format';
 import { History, OtherLink } from '@/features/shared/DuplicateNote';
@@ -45,11 +44,11 @@ export const Note = ({ children }: { children: React.ReactNode }) => <div classN
 /** Stopped by your own Stop: there is nothing left to stop, and the server reads another one as "close the form". */
 const stoppedByYou = (r: ApplyRunDetail) => r.state === 'stopped' && r.reason === 'by-you';
 
-/** Stop, in the head and in the control card: one request between them, so a second press meanwhile does nothing. */
+/** Stop, in the head and in the control card. */
 function Stop({ r, variant, size, className }: { r: ApplyRunDetail } & Pick<React.ComponentProps<typeof Button>, 'variant' | 'size' | 'className'>) {
   const act = useApplyAction();
   const { once } = useOnce();
-  const pending = useIsMutating({ mutationKey: APPLY_ACTION, predicate: (m) => (m.state.variables as { id: number }).id === r.id }) > 0;
+  const pending = useStopping(r.id);
   const stop = <Button size={size} variant={variant} className={className} disabled={pending} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
   // Its place stays, empty, once you stopped the run: no other button moves to where the finger is.
   return stoppedByYou(r) ? <span aria-hidden className="invisible inline-flex">{stop}</span> : stop;
@@ -66,7 +65,10 @@ function Controls({ r }: { r: ApplyRunDetail }) {
     <>
       {you
         ? <Button size="sm" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
-        : r.state !== 'submitting' && <Button size="sm" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
+        : r.state === 'submitting'
+          // Nothing to take, but its place stays so Stop does not move.
+          ? <span aria-hidden className="invisible inline-flex"><Button size="sm" variant="outline" tabIndex={-1}>Take control</Button></span>
+          : <Button size="sm" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
       <Stop r={r} size="sm" variant="ghost" className="text-destructive" />
     </>
   );
