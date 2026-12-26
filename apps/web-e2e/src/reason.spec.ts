@@ -1116,3 +1116,44 @@ test('at 390, the failure of the words leaves the day its Undo: it is back once 
   await expect.poll(() => follow(request, a)).toBe(before);
   await context.close();
 });
+
+// The two boxes in this layout: every part of the message is on screen, on top, and not cut.
+const parts = (page: Page) => page.locator('[data-message-bar]').evaluate((bar) => {
+  const cut = (e: Element) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1;
+  const bad: string[] = [];
+  for (const e of [bar.querySelector('.flex-1'), ...bar.querySelectorAll('input, button')] as HTMLElement[]) {
+    const name = e.getAttribute('aria-label') || e.textContent || e.tagName;
+    const r = e.getBoundingClientRect();
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push(`off screen: ${name}`);
+    if (![[r.x + 4, r.y + r.height / 2], [r.right - 4, r.y + r.height / 2], [r.x + r.width / 2, r.y + r.height / 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y)))) bad.push(`covered: ${name}`);
+    if (e.tagName !== 'INPUT' && cut(e)) bad.push(`cut: ${name}`);
+  }
+  if (cut(bar)) bad.push('the bar scrolls');
+  if (document.documentElement.scrollWidth > innerWidth) bad.push('sideways');
+  return bad;
+});
+for (const [width, height] of [[390, 844], [844, 390], [900, 800], [1440, 900]] as const) {
+  test(`${width}x${height}: the pass reason box and the follow-up box cover nothing and are not cut`, async ({ browser, request }, info) => {
+    const phone = width < 900;
+    const a = await seed(request, `Fits pass ${width}`);
+    const b = await due(request, `Fits follow ${width}`);
+    const context = await browser.newContext({ ...(phone ? PHONE : {}), viewport: { width, height } });
+    const page = await context.newPage();
+    await only(page, [a, b]);
+    const press = (l: ReturnType<typeof inWeek>) => (phone ? l.tap() : l.click());
+    for (const [id, act, field] of [[a, passButton(page), box(page)], [b, inWeek(page), words(page)]] as const) {
+      await open(page, id);
+      await press(act);
+      await expect(field).toBeVisible(WAIT);
+      await barReady(page);
+      expect(await parts(page)).toEqual([]);
+      await field.fill('A long reason that goes on past the width of a phone box, to be sure of it');
+      await expect(bar(page).getByRole('button', { name: 'Save' })).toBeVisible();
+      expect(await parts(page)).toEqual([]);
+      await page.screenshot({ path: info.outputPath(`${id === a ? 'pass' : 'follow'}-${width}.png`) });
+      await press(bar(page).getByRole('button', { name: 'Save' }));
+      await saveHeld(page);
+    }
+    await context.close();
+  });
+}

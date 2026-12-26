@@ -99,7 +99,8 @@ export function MessageBar() {
       onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) had.current = false; }}
     >
       {m.error && <span className="sr-only">Error: </span>}
-      <span className="@max-[12rem]:-order-2 max-h-[max(2.25rem,calc(16dvh-2rem))] min-w-0 flex-1 basis-24 overflow-y-auto py-[8px] wrap-anywhere">{m.text}</span>
+      {/* A short screen still shows two lines of it. */}
+      <span className="@max-[12rem]:-order-2 max-h-[max(2.25rem,calc(16dvh-2rem))] [@media(height<480px)]:max-h-[max(56px,2.25rem)] min-w-0 flex-1 basis-24 overflow-y-auto py-[8px] wrap-anywhere">{m.text}</span>
       {m.box && (
         // Its own row where the bar is narrow, after the message's buttons. In px: larger text must not take a row of a short screen.
         <form className="flex min-w-0 flex-[1_1_200px] items-center gap-x-[4px] py-[4px] @max-[576px]:order-last @max-[576px]:basis-full" onSubmit={(e) => {
