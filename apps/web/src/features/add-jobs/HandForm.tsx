@@ -106,7 +106,7 @@ export function HandForm({ draft, onDraft, onOpen, onAdded, onCancel, onClear, h
               <div className="grid min-w-0 gap-2">
                 <p className="wrap-anywhere"><strong>You already have this job:</strong> {jobAndTitle(dup.duplicate)}{dup.duplicate.archived ? ', archived.' : `, in ${placeName(qc.getQueryData<JobsData>(['jobs']), dup.duplicate)}${dup.duplicate.outcome ? ` (${dup.duplicate.outcome})` : ''} since ${shortDate(dup.duplicate.statusChangedAt)}.`}</p>
                 <div className="flex flex-wrap gap-1.5">
-                  <Button data-free="" type="button" variant="outline" className={CONTROL} onClick={() => onOpen(dup.duplicate.id)}>Open it</Button>
+                  <Button type="button" variant="outline" className={CONTROL} onClick={() => onOpen(dup.duplicate.id)}>Open it</Button>
                   {!dup.sameLink && <Button type="button" variant="outline" className={CONTROL} onClick={() => save(true)}>Add anyway</Button>}
                 </div>
               </div>

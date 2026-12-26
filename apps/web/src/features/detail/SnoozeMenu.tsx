@@ -7,7 +7,7 @@ import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { shortWake, snoozeChoices, snoozeLabel, type SnoozeKey, type TimedKey } from './snooze';
 
-export type TriggerProps = { ref?: Ref<HTMLButtonElement>; onClick?: () => void; 'aria-haspopup'?: 'dialog'; 'data-free'?: ''; 'aria-expanded'?: boolean };
+export type TriggerProps = { ref?: Ref<HTMLButtonElement>; onClick?: () => void; 'aria-haspopup'?: 'dialog'; 'aria-expanded'?: boolean };
 
 /** A time as the screen shows it (3d) and as it is spoken (3 days). */
 export const ShortTime = ({ k }: { k: TimedKey }) => <><span aria-hidden="true">{k}</span><span className="sr-only">{snoozeLabel(k)}</span></>;
@@ -47,7 +47,7 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
   const done = (f: () => void) => () => { chose.current = true; setOpen(false); f(); };
   return (
     <>
-      {trigger({ ref: opener, onClick: () => setOpen(true), 'aria-haspopup': 'dialog', 'data-free': '', 'aria-expanded': open })}
+      {trigger({ ref: opener, onClick: () => setOpen(true), 'aria-haspopup': 'dialog', 'aria-expanded': open })}
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="bottom" showCloseButton={false} aria-describedby={undefined} className="max-h-dvh gap-1 overflow-y-auto p-3" onCloseAutoFocus={(e) => { e.preventDefault(); opener.current?.focus(); }}>
           <SheetTitle className="px-2 py-1.5 text-xs font-normal text-muted-foreground">{caption}</SheetTitle>

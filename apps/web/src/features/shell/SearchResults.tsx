@@ -47,7 +47,7 @@ export function SearchResults({ jobs, query, ctx, onOpen, onClear }: SearchResul
                 <li key={j.id} className="border-b">
                   {/* article + data-job-id: the job panel hands focus back to it (lib/return-focus). */}
                   <article data-job-id={j.id} tabIndex={-1} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset">
-                    <button data-free="" type="button" onClick={() => onOpen(j.id)} className="flex w-full items-start gap-3 px-4 py-3 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset">
+                    <button type="button" onClick={() => onOpen(j.id)} className="flex w-full items-start gap-3 px-4 py-3 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset">
                       <ScoreTile score={j.score} error={place === 'unread'} ingest={!!j.progress && j.status === 'initialized'} className="h-6 w-10 flex-none rounded text-sm" />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5"><span className="truncate font-semibold" title={companyLabel(j)}>{companyLabel(j)}</span>{j.isNew && <NewChip />}</span>

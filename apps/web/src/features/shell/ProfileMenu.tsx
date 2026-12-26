@@ -48,10 +48,10 @@ export function ProfileMenu({ name, current, onProfile, onIntegrations }: { name
             <DropdownMenuSeparator />
           </>
         )}
-        <DropdownMenuItem data-free="" onSelect={onProfile} className={tall}><Settings />Profile &amp; settings</DropdownMenuItem>
-        {onIntegrations && <DropdownMenuItem data-free="" onSelect={onIntegrations} className={tall}><Plug />Integrations</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={onProfile} className={tall}><Settings />Profile &amp; settings</DropdownMenuItem>
+        {onIntegrations && <DropdownMenuItem onSelect={onIntegrations} className={tall}><Plug />Integrations</DropdownMenuItem>}
         {/* After the menu has gone: it gives focus back to its button, which the box then returns it to. */}
-        {!compact && <DropdownMenuItem data-free="" onSelect={() => setTimeout(showShortcuts)} className={tall}><Keyboard />Keyboard shortcuts<span className="ml-auto"><Kbd k="?" /></span></DropdownMenuItem>}
+        {!compact && <DropdownMenuItem onSelect={() => setTimeout(showShortcuts)} className={tall}><Keyboard />Keyboard shortcuts<span className="ml-auto"><Kbd k="?" /></span></DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={setTheme} aria-label="Theme" onKeyDown={step} className="flex gap-0.5 rounded-lg bg-muted p-0.5">

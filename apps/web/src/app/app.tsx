@@ -607,9 +607,9 @@ export function App() {
     : place < 0 ? <Button variant="ghost" className={compact ? 'h-11' : 'h-9'} onClick={() => stepTo(rows[Math.min(at.current, rows.length - 1)])}>Next job<ChevronRightIcon /></Button>
     : rows.length > 1 ? (
       <div data-step className={cn('flex shrink-0 items-center whitespace-nowrap', !compact && !aside && '@max-[560px]:hidden')}>
-        <Button data-free="" variant="ghost" className={icon} aria-label="Previous job" title="Previous job" disabled={place === 0} onClick={() => stepTo(rows[place - 1])}><ChevronLeftIcon /></Button>
+        <Button variant="ghost" className={icon} aria-label="Previous job" title="Previous job" disabled={place === 0} onClick={() => stepTo(rows[place - 1])}><ChevronLeftIcon /></Button>
         <span className={cn('px-1 text-muted-foreground tabular-nums', compact ? '@max-[21.25rem]:sr-only' : '@max-[40rem]:sr-only' )}>{place + 1} of {rows.length}</span>
-        <Button data-free="" variant="ghost" className={icon} aria-label="Next job" title="Next job" disabled={place === rows.length - 1} onClick={() => stepTo(rows[place + 1])}><ChevronRightIcon /></Button>
+        <Button variant="ghost" className={icon} aria-label="Next job" title="Next job" disabled={place === rows.length - 1} onClick={() => stepTo(rows[place + 1])}><ChevronRightIcon /></Button>
       </div>
     ) : undefined;
 

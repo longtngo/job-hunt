@@ -200,7 +200,7 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
         <div className={cn(LABEL, 'text-primary')}>{c.label(co)}</div>
         <div>
           <b>{c.bold(review.answered + review.guessed, button)}</b>
-          <Note>{reason && `${reason} `}{c.tail(co)} <Button data-free="" variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></Note>
+          <Note>{reason && `${reason} `}{c.tail(co)} <Button variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></Note>
           {review.unread.length > 0 && <Note>{c.unread(review.unread)}</Note>}
         </div>
         <Row><Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button></Row>
@@ -261,7 +261,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   return (
     <>
       <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
-      <Actions><Button data-free="" key="sent" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button></Actions>
+      <Actions><Button key="sent" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button></Actions>
       <Row>
         <Button variant="outline" onClick={onClose}>Close</Button>
       </Row>
@@ -345,7 +345,7 @@ function FileAskBody({ r, ask, onProfile }: { r: ApplyRunDetail; ask: NonNullabl
         {!stop && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDismissed(true)}>Cancel</Button>}
         <input ref={pick} type="file" hidden tabIndex={-1} aria-label={`File for ${ask.label}`} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) attach.mutate(f); }} />
       </Row>
-      {ask.resume && !r.savedResume && <Note>You have no saved resume. Add one in <Button data-free="" variant="link" className={LINK} onClick={onProfile}>Profile</Button>, or choose a file from your computer.</Note>}
+      {ask.resume && !r.savedResume && <Note>You have no saved resume. Add one in <Button variant="link" className={LINK} onClick={onProfile}>Profile</Button>, or choose a file from your computer.</Note>}
       {!stop && <Note>The file goes into the page for you. The agent stays paused: click Hand back when you want it to carry on.</Note>}
     </div>
   );

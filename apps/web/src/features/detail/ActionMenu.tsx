@@ -49,7 +49,7 @@ export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: 
         onPointerDownOutside={(e) => { if (compact) e.preventDefault(); }}
       >
         {list !== shown && at && 'label' in at && (
-          <DropdownMenuItem data-free="" key="back" ref={take} className={ROW} onSelect={(e) => swap(e, null)}><ChevronLeft />Back</DropdownMenuItem>
+          <DropdownMenuItem key="back" ref={take} className={ROW} onSelect={(e) => swap(e, null)}><ChevronLeft />Back</DropdownMenuItem>
         )}
         {list.map((it, i) => {
           if ('sep' in it) return <DropdownMenuSeparator key={i} />;
@@ -59,7 +59,7 @@ export function ActionMenu({ trigger, label, items, align = 'end' }: { trigger: 
           const first = swapped && list === shown && i === 0 ? take : undefined;
           if (it.href) return <DropdownMenuItem key={key} ref={first} className={ROW} asChild><a href={now.href ?? it.href} target="_blank" rel="noopener noreferrer">{body}</a></DropdownMenuItem>;
           return (
-            <DropdownMenuItem data-free={it.sub || it.key === 'C' ? '' : undefined} key={key} ref={first} className={ROW} disabled={it.disabled} onSelect={it.sub ? (e) => swap(e, it.label) : now.onSelect}>
+            <DropdownMenuItem key={key} ref={first} className={ROW} disabled={it.disabled} onSelect={it.sub ? (e) => swap(e, it.label) : now.onSelect}>
               {body}{it.sub && <ChevronRight className="ml-auto" />}
             </DropdownMenuItem>
           );

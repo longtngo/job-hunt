@@ -276,7 +276,7 @@ export function JobTools(p: BarProps) {
     <>
       {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line: by the setting, not by the job,
           or Next would move from one job to the next. */}
-      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && applyOn && '@max-[700px]:hidden')} data-free="" aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
+      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && applyOn && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
       <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );

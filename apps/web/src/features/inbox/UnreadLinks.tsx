@@ -92,7 +92,7 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
   };
   return (
     <section aria-labelledby="inbox-unread" data-focus-group className="px-4 py-3">
-      {onBack && <Button data-free="" variant="ghost" className={`-ml-2.5 ${H}`} onClick={onBack}><ChevronLeftIcon />Inbox</Button>}
+      {onBack && <Button variant="ghost" className={`-ml-2.5 ${H}`} onClick={onBack}><ChevronLeftIcon />Inbox</Button>}
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="inbox-unread" data-focus-home tabIndex={-1} ref={(h) => { heading.current = h; if (h && !h.dataset.shown) { h.dataset.shown = 'true'; h.focus(); } }} className="min-w-0 flex-1 basis-40 text-xl font-semibold outline-none">Links that could not be read</h2>
         {jobs.length > 1 && <Button variant="outline" className={H} disabled={patch.isPending} onClick={() => { heading.current?.focus(); archive(jobs); }}>Archive all {jobs.length}</Button>}
@@ -112,7 +112,7 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
             {!reading && <div className="flex flex-wrap gap-2">
               {j.error && j.error.kind !== 'site_blocked' && <Button variant="outline" className={H} disabled={run.isPending} aria-label={`Try again: ${label}`} onClick={() => again(j, j.error!.run, label)}>Try again</Button>}
               <Button variant="outline" className={H} aria-expanded={pasting === j.id} aria-label={`Paste text or PDF for ${label}`} onClick={(e) => { opener.current = e.currentTarget; asked.current = j.id; setPasting(pasting === j.id ? null : j.id); }}>Paste text or PDF</Button>
-              <Button data-free="" variant="outline" className={H} aria-label={`Open ${label}`} onClick={() => onOpen(j.id)}>Open</Button>
+              <Button variant="outline" className={H} aria-label={`Open ${label}`} onClick={() => onOpen(j.id)}>Open</Button>
               <Button variant="outline" className={H} aria-label={`Archive ${label}`} onClick={() => {
                 const now = performance.now();
                 if (now - archived.current < 350) return; // the second press of a double lands on the next link's button

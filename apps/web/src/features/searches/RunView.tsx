@@ -200,7 +200,7 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
                           <div className="truncate text-xs text-muted-foreground" title={x.url}>{linkLabel(x.url)}</div>
                           <div className="text-xs break-words text-muted-foreground">{x.text}</div>
                         </div>
-                        {x.jobId != null && <Button data-free="" ref={(el) => { if (el) opens.current.set(x.id, el); else opens.current.delete(x.id); }} variant="outline" className={h} aria-label={`Open ${x.company ?? x.title}`} onClick={() => x.jobId != null && onOpen(x.jobId)}>Open</Button>}
+                        {x.jobId != null && <Button ref={(el) => { if (el) opens.current.set(x.id, el); else opens.current.delete(x.id); }} variant="outline" className={h} aria-label={`Open ${x.company ?? x.title}`} onClick={() => x.jobId != null && onOpen(x.jobId)}>Open</Button>}
                         {x.canAdd && <Button variant="outline" className={h} aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => add.mutateAsync(x.id).then(() => setAdded(x.id)))}>Add anyway</Button>}
                       </div>
                     )} />
@@ -247,7 +247,7 @@ function Added({ hit, job: j, onOpen }: { hit: SearchHitView; job?: JobSummary; 
     </>
   );
   return hit.jobId == null ? <div className="flex items-center gap-3 py-2">{body}</div> : (
-    <button data-free="" type="button" onClick={() => onOpen(hit.jobId as number)} className="flex min-h-11 w-full items-center gap-3 py-2 text-left hover:bg-muted">
+    <button type="button" onClick={() => onOpen(hit.jobId as number)} className="flex min-h-11 w-full items-center gap-3 py-2 text-left hover:bg-muted">
       {body}<ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
     </button>
   );

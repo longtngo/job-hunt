@@ -10,7 +10,7 @@ export function ChatButton({ jobId, company, hasChat, onChat, className }: { job
   const Icon = mark === 'ready' ? MessageCircleCheckIcon : mark === 'wait' ? MessageCircleMoreIcon : MessageCircleIcon;
   const state = mark === 'failed' ? ', answer failed' : mark === 'ready' ? ', answer ready' : mark === 'wait' ? ', writing an answer' : hasChat ? ', has a chat' : '';
   return (
-    <Button data-free="" type="button" variant="ghost" data-key="c" data-chat-mark={mark ?? undefined} className={cn(className, 'relative', (hasChat || mark) && 'text-primary [&_svg]:fill-accent')}
+    <Button type="button" variant="ghost" data-key="c" data-chat-mark={mark ?? undefined} className={cn(className, 'relative', (hasChat || mark) && 'text-primary [&_svg]:fill-accent')}
       aria-label={`Ask about ${company}${state}`} title={mark === 'failed' ? 'Answer failed' : mark === 'ready' ? 'Answer ready' : 'Ask'}
       onClick={(e) => { e.stopPropagation(); onChat(jobId); }}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>

@@ -445,8 +445,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
 
   // Words: the phone's page says where Back goes. Unset: an X. Null: nothing closes it (the pane beside a list).
   const close = backLabel === null ? null
-    : backLabel !== undefined && compact ? <Button data-free="" variant="ghost" className="h-11 max-w-40" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
-    : compact ? <Button data-free="" variant="ghost" className="h-11" aria-label="Close" onClick={() => onClose()}><ChevronLeft />Back</Button>
+    : backLabel !== undefined && compact ? <Button variant="ghost" className="h-11 max-w-40" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
+    : compact ? <Button variant="ghost" className="h-11" aria-label="Close" onClick={() => onClose()}><ChevronLeft />Back</Button>
     : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={() => onClose()}><XIcon /></Button>;
   const toolbar = `Actions for ${jobInSentence(d)}`;
   const line = followLine(d, place, today);

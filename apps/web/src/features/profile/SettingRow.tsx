@@ -142,7 +142,7 @@ export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string
     <div role="region" aria-label="Unsaved changes" className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t bg-card px-4 py-2.5 text-sm">
       <span className="min-w-0 flex-1 basis-32"><b>{name}:</b> not saved yet</span>
       <Button type="button" variant="outline" className={CONTROL} disabled={busy} onClick={onDiscard}>Discard</Button>
-      <Button data-free="" type="button" className={CONTROL} disabled={busy} onClick={onSave}>{busy ? 'Saving...' : 'Save'}</Button>
+      <Button type="button" className={CONTROL} disabled={busy} onClick={onSave}>{busy ? 'Saving...' : 'Save'}</Button>
       {error && <div role="alert" className="basis-full text-destructive">{error}</div>}
     </div>
   );
