@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ClaudeAccount } from '@/features/firstrun/FirstRun';
-import { useApplyEnabled } from '@/api/hooks';
+import { useAiAuth, useApplyEnabled, useHealth } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
@@ -26,7 +26,7 @@ const PAGES: [PageId, string, string][] = [
   ['scoring', 'Scoring', 'Weights and the filter line'],
   ['learned', 'What it learned', 'Rules from your choices'],
   ['apply', 'Application answers', 'What forms ask you for'],
-  ['integrations', 'Accounts', 'LinkedIn, Greenhouse, Claude'],
+  ['integrations', 'Accounts', 'LinkedIn, Greenhouse'],
   ['ai-tools', 'Chat and AI tools', 'What the chat may use'],
   ['app', 'App', 'Theme, shortcuts, next job'],
   ['extension', 'Browser extension', 'Send links from any page'],
@@ -50,6 +50,9 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
   const page: PageId = at === 'list' ? 'profile' : at;
   const open = !compact || at !== 'list';
   const go = (t: SettingsTab) => { setPicked(t); onTab?.(t); };
+  // The Claude account is on the Accounts page in the desktop app only (`ClaudeAccount`): the row names it then.
+  const shell = !!useHealth().data?.shell;
+  const claude = !!useAiAuth(shell).data && shell;
   // The list says when the extension waits on the person.
   const ext = useExtension();
   const extNote = ext.state === 'not-installed' ? 'Not installed yet' : ext.state === 'connect' ? 'Not connected yet' : ext.state === 'connected' && ext.update ? 'Update ready' : undefined;
@@ -87,7 +90,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
           {PAGES.map(([id, name, hint]) => (
             <button key={id} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
               className={cn('flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm wrap-anywhere', !compact && id === page ? 'bg-accent' : 'hover:bg-muted')}>
-              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : hint}</span></span>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : id === 'integrations' && claude ? `${hint}, Claude` : hint}</span></span>
               {compact && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
             </button>
           ))}
