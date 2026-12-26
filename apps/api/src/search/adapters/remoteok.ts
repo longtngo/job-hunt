@@ -6,6 +6,7 @@
 // - Jobs carry `epoch` in SECONDS (10-digit ints matching the `date` field) although the brief said ms:
 //   epochToIso is unit-aware. Recorded in the commit body.
 import { fetchFeedText, htmlToText, msToIsoOrInvalid, windowByPostedAt } from './feed';
+import { titleMatcher } from './query-words';
 import type { AdapterCtx, AdapterHit, AdapterResult, SearchAdapter } from './types';
 
 const URL = 'https://remoteok.com/api';
@@ -29,16 +30,6 @@ function epochToIso(epoch: unknown): string | null {
   if (typeof epoch !== 'number' || !Number.isFinite(epoch) || epoch <= 0) return null;
   return msToIsoOrInvalid(epoch < 1e11 ? epoch * 1000 : epoch); // the overflow guard lives in the helper
 }
-
-// The feed has no query param, so hits are filtered here: a title must share a whole word with the search's queries.
-// Words that name the work mode or place, or are filler, say nothing about the role.
-const STOP = new Set(['remote', 'us', 'usa', 'hybrid', 'onsite', 'and', 'or', 'the', 'of', 'in', 'for', 'a', 'an', 'with']);
-// A hyphenated word also yields its adjacent non-STOP parts joined, so "Front-end" and "Frontend" meet; STOP first, so "remote-US" adds no word.
-const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}+#-]+/u).flatMap((w) => {
-  const parts = w.split('-').filter(Boolean);
-  const role = parts.filter((p) => !STOP.has(p));
-  return [...parts, ...role.slice(1).map((p, i) => role[i] + p)];
-});
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
@@ -81,12 +72,9 @@ export function createRemoteokAdapter(deps: { fetch: typeof fetch | null }): Sea
       for (const h of all) {
         if (h.postedAt !== null && (staleNewest === null || Date.parse(h.postedAt) > staleNewest.getTime())) staleNewest = new Date(h.postedAt);
       }
-      // observed/raw/staleNewest stay over ALL jobs; no usable query word means no filtering, never zero hits.
-      // Without an own query, ctx.queries is a fallback (titles, work mode, locations): only the titles are role words.
-      const src = ctx.ownQuery !== undefined ? ctx.queries : [ctx.titles];
-      const q = new Set(src.flatMap(words).filter((w) => !STOP.has(w)));
-      const windowed = windowByPostedAt(all, ctx.windowStart);
-      const hits = q.size === 0 ? windowed : windowed.filter((h) => words(h.title).some((w) => q.has(w)));
+      // observed/raw/staleNewest stay over ALL jobs. The feed has no query param, so titles are filtered here.
+      const match = titleMatcher(ctx);
+      const hits = windowByPostedAt(all, ctx.windowStart).filter((h) => match(h.title));
       return { hits, observed: jobs.length, raw: jobs.length, validated: true, staleNewest, error: null };
     },
   };

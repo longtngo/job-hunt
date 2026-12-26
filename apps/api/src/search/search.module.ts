@@ -8,6 +8,7 @@ import { createDiceAdapter } from './adapters/dice';
 import { createGreenhouseAdapter } from './adapters/greenhouse';
 import { createLinkedinAdapter } from './adapters/linkedin';
 import { createRemoteokAdapter } from './adapters/remoteok';
+import { createJobicyAdapter } from './adapters/jobicy';
 import { createWwrAdapter } from './adapters/wwr';
 import type { LaneReader } from './adapters/types';
 import { realFetch } from './liveness';
@@ -33,14 +34,14 @@ export function adapterDeps(env: NodeJS.ProcessEnv = process.env, lane: LaneRead
   providers: [
     SearchService,
     { provide: SEARCH_FETCH, useFactory: () => (readConfig().fakeReader ? null : realFetch) },
-    // Adapters: LinkedIn lane (first), RemoteOK JSON + WWR RSS, Dice + Built In query pages, Greenhouse lane. The deps ride
+    // Adapters: LinkedIn lane (first), RemoteOK JSON + WWR RSS, Dice + Built In query pages, Greenhouse lane, Jobicy JSON. The deps ride
     // the gate (fetch AND lane null under fakeReader): one fetch (adapters apply HTTP_CAP_MS themselves), one lane (the
     // runner serialises lane adapters; the shared laneRead applies LANE_CAP_MS), and the wall clock (the runner only
     // budgets against it). LinkedIn is built (2026-12-11): the search's own first query, f_TPR-windowed, read as result
     // cards through the logged-in lane; premises and ceilings in ~/reports/job-hunt/2026-12/2026-12-11/2026-12-11-linkedin-adapter-design.md.
     // simplify is NOT registered (DO NOT BUILD): its result cards render as buttons with no href, so only the auto-selected
     // job is URL-reachable.
-    { provide: ADAPTERS, useFactory: (deps: AdapterDeps) => [createLinkedinAdapter(deps), createRemoteokAdapter(deps), createWwrAdapter(deps), createDiceAdapter(deps), createBuiltinAdapter(deps), createGreenhouseAdapter(deps)], inject: [ADAPTER_DEPS] },
+    { provide: ADAPTERS, useFactory: (deps: AdapterDeps) => [createLinkedinAdapter(deps), createRemoteokAdapter(deps), createWwrAdapter(deps), createDiceAdapter(deps), createBuiltinAdapter(deps), createGreenhouseAdapter(deps), createJobicyAdapter(deps)], inject: [ADAPTER_DEPS] },
     { provide: ADAPTER_DEPS, useFactory: (linkedin: LinkedinBrowser) => adapterDeps(process.env, linkedin), inject: [LinkedinBrowser] },
   ],
 })

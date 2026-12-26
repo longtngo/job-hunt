@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readConfig } from '../config';
 import { adapterDeps, SearchModule } from './search.module';
 import type { AdapterRunCtx, LaneReader } from './adapters/types';
+import { ADAPTER_ORDER } from './adapters/registry';
 import { ADAPTERS } from './search.service';
 
 // config.ts I17: fakeReader against the default home is refused - pass an explicit home, as config.spec does.
@@ -41,6 +42,12 @@ describe('ADAPTER_DEPS factory (offline gate)', () => {
 });
 
 describe('ADAPTERS registration', () => {
+  it('registers exactly one adapter for every domain the runner orders', () => {
+    const providers = Reflect.getMetadata('providers', SearchModule) as { provide: unknown; useFactory?: (d: unknown) => { domain: string }[] }[];
+    const adapters = providers.find((p) => p.provide === ADAPTERS)!.useFactory!({ fetch: null, lane: null, now: () => 0 });
+    expect(adapters.map((a) => a.domain).sort()).toEqual([...ADAPTER_ORDER].sort());
+  });
+
   it('LinkedIn is registered, first, and receives the lane (a sentinel lane is the one actually read)', async () => {
     const providers = Reflect.getMetadata('providers', SearchModule) as { provide: unknown; useFactory?: (d: unknown) => { domain: string; run: (c: AdapterRunCtx) => Promise<unknown> }[] }[];
     const urls: string[] = [];

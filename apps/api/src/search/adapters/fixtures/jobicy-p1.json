@@ -1,0 +1,644 @@
+{
+ "apiVersion": "2.4.1",
+ "documentationUrl": "https://jobi.cy/apidocs",
+ "unifiedEndpoint": "https://jobicy.com/api/jobs",
+ "friendlyNotice": "Thanks for using Jobicy API! Please ensure Jobicy is clearly credited with a direct link to the source, and all application buttons redirect to the original job URL provided in this feed. That’s all! You might be building something amazing, we wish you the best of luck!",
+ "jobCount": 22,
+ "lastUpdate": "2026-12-26T10:26:30+00:00",
+ "nextCursor": "AwAAAABrL82MAAAAAGsuXowAAAAAAAKd9ApyLOcEGTsjcG97tD6EddQtk1VX7qpGwK4j3O3pdtrb-T0Q1svvFzdhE1S8cdILlEHVR2Yfz-10Ucxjb2k4STU",
+ "hasMore": true,
+ "appliedFilters": {
+  "count": 100,
+  "geo": "usa"
+ },
+ "jobs": [
+  {
+   "id": 171813,
+   "url": "https://jobicy.com/jobs/171813-engineering-intern-gen-ai-for-fp-a-platform",
+   "jobSlug": "171813-engineering-intern-gen-ai-for-fp-a-platform",
+   "jobTitle": "Engineering Intern – Gen AI for FP&A Platform",
+   "companySlug": "drivetrain",
+   "companyName": "Drivetrain",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/23045805d316-221.webp",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Internship"
+   ],
+   "jobTypeSlugs": [
+    "internship"
+   ],
+   "jobLevelSlugs": [
+    "entry-level",
+    "junior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Entry-Level, Junior",
+   "jobExcerpt": "Drivetrain is on a mission to empower businesses to make better decisions. Our financial planning &amp; decision-making platform helps companies scale and achieve their targets predictably. Drivetrain is a remote-first company headquartered in the San Francisco Bay Area. Founded in 2021 by a couple of ex-Googlers, Drivetrain is a fast-growing company on a trajectory for&hellip;",
+   "pubDate": "2026-12-26T10:26:30+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171812,
+   "url": "https://jobicy.com/jobs/171812-solutions-engineer-9",
+   "jobSlug": "171812-solutions-engineer-9",
+   "jobTitle": "Solutions Engineer",
+   "companySlug": "infisical",
+   "companyName": "infisical",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/44e19225-221.png",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Infisical is the open source security infrastructure platform that engineers use for secrets management, certificates, and privileged access management. We help developers and organizations securely manage billions of secrets every month including application configuration, database credentials, certificates, and more. We’ve raised ~$60M from Y Combinator, Google, and Elad Gil, and our customers include Hugging Face,&hellip;",
+   "pubDate": "2026-12-26T10:26:28+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171811,
+   "url": "https://jobicy.com/jobs/171811-lead-product-owner-finance-applications",
+   "jobSlug": "171811-lead-product-owner-finance-applications",
+   "jobTitle": "Lead Product Owner, Finance Applications",
+   "companySlug": "harvey",
+   "companyName": "Harvey",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/b9f6ad5b0f8c-221.webp",
+   "jobIndustry": [
+    "Finance & Accounting"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Why Harvey At Harvey, we’re transforming how legal and professional services operate. By combining frontier agentic AI, an enterprise-grade platform, and deep domain expertise, we’re reshaping how critical knowledge work gets done for decades to come. This is a rare chance to help build a generational company at a true inflection point. We have strong&hellip;",
+   "pubDate": "2026-12-26T10:26:13+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 164000,
+   "salaryMax": 225500,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171810,
+   "url": "https://jobicy.com/jobs/171810-financial-analyst-4",
+   "jobSlug": "171810-financial-analyst-4",
+   "jobTitle": "Financial Analyst",
+   "companySlug": "certik",
+   "companyName": "CertiK",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2021/03/Jobicy-210308091023-955845.jpg",
+   "jobIndustry": [
+    "Finance & Accounting"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "About CertiKBorn from groundbreaking research at Columbia and Yale, CertiK has grown to become the largest Web3 security platform, combining proprietary models with comprehensive security solutions and end-to-end toolkits to support the full lifecycle of Web3 development. Founded in 2017 and headquartered in New York City, CertiK provides a wide range of services including smart&hellip;",
+   "pubDate": "2026-12-26T10:26:11+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 70000,
+   "salaryMax": 90000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171808,
+   "url": "https://jobicy.com/jobs/171808-strategic-account-executive-growth",
+   "jobSlug": "171808-strategic-account-executive-growth",
+   "jobTitle": "Strategic Account Executive - Growth",
+   "companySlug": "kasada",
+   "companyName": "Kasada",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/73fa12ce109c-221.webp",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "About Kasada Join us in stopping bad bots, for good! Kasada protects millions of online users everyday. Founded to stop automated bot attacks, we believe the internet should be a safe place for everyone. Bad bots are highly destructive. They take over accounts, steal content, overload systems and infrastructure and cause billions of dollars in&hellip;",
+   "pubDate": "2026-12-26T10:26:08+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 140000,
+   "salaryMax": 165000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171807,
+   "url": "https://jobicy.com/jobs/171807-data-engineering-intern-3",
+   "jobSlug": "171807-data-engineering-intern-3",
+   "jobTitle": "Data Engineering Intern",
+   "companySlug": "wurl",
+   "companyName": "Wurl",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/11/64fbf796b5d3-221.webp",
+   "jobIndustry": [
+    "Data Science & Analytics"
+   ],
+   "jobType": [
+    "Internship"
+   ],
+   "jobTypeSlugs": [
+    "internship"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "Canada,  USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "About Wurl, LLC. At Wurl, our mission is to create innovative technologies and services that help accelerate the shift to streaming. At our core, we are innovators focused on driving the streaming industry forward with technologies that help connect viewers to the right content and ads. Our technology and data-driven solutions help companies reach new&hellip;",
+   "pubDate": "2026-12-26T10:26:06+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171806,
+   "url": "https://jobicy.com/jobs/171806-associate-director-regional-access-central-region",
+   "jobSlug": "171806-associate-director-regional-access-central-region",
+   "jobTitle": "Associate Director, Regional Access - Central Region",
+   "companySlug": "mirum-pharmaceuticals",
+   "companyName": "Mirum Pharmaceuticals",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/fdbc1f987b42-221.webp",
+   "jobIndustry": [
+    "Healthcare & Medical"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "MISSION Mirum Pharmaceuticals is a biopharmaceutical company dedicated to transforming the treatment of rare diseases. We are passionate about advancing scientific discoveries to become important medicines for rare disease patients. We are collaborative, creative, and experienced professionals and we’re looking to augment our team with other individuals who embody our values: care, be real, get&hellip;",
+   "pubDate": "2026-12-26T10:26:04+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171805,
+   "url": "https://jobicy.com/jobs/171805-senior-cloud-security-engineer-3",
+   "jobSlug": "171805-senior-cloud-security-engineer-3",
+   "jobTitle": "Senior Cloud Security Engineer",
+   "companySlug": "wellth",
+   "companyName": "Wellth",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/40d9e3c2ab81-221.webp",
+   "jobIndustry": [
+    "Cybersecurity"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Wellth is a pioneering digital health company. Wellth is a fast-growing, growth-stage digital health company headquartered in Los Angeles. Our mission is to motivate people living with chronic conditions to make healthier choices, every single day. We use behavioral economics, habit science and technology to motivate lasting behavior change in some of the highest need&hellip;",
+   "pubDate": "2026-12-26T10:26:03+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 160000,
+   "salaryMax": 215000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171804,
+   "url": "https://jobicy.com/jobs/171804-backend-engineer-6",
+   "jobSlug": "171804-backend-engineer-6",
+   "jobTitle": "Backend Engineer",
+   "companySlug": "drivetrain",
+   "companyName": "Drivetrain",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/23045805d316-221.webp",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [],
+   "jobGeo": "USA",
+   "jobLevel": "Any",
+   "jobExcerpt": "Drivetrain is on a mission to empower businesses to make better decisions. Our financial planning &amp; decision-making platform helps companies scale and achieve their targets predictably. Drivetrain is a remote-first company headquartered in the San Francisco Bay Area. Founded in 2021 by a couple of ex-Googlers, Drivetrain is a fast-growing company on a trajectory for&hellip;",
+   "pubDate": "2026-12-26T10:26:01+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171803,
+   "url": "https://jobicy.com/jobs/171803-enterprise-account-executive-60",
+   "jobSlug": "171803-enterprise-account-executive-60",
+   "jobTitle": "Enterprise Account Executive",
+   "companySlug": "infisical",
+   "companyName": "infisical",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/44e19225-221.png",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Infisical is the open source security infrastructure platform that engineers use for secrets management, certificates, and privileged access management. We help developers and organizations securely manage billions of secrets every month including application configuration, database credentials, certificates, and more. We’ve raised ~$60M from Y Combinator, Google, and Elad Gil, and our customers include Hugging Face,&hellip;",
+   "pubDate": "2026-12-26T10:25:59+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171787,
+   "url": "https://jobicy.com/jobs/171787-curriculum-developer",
+   "jobSlug": "171787-curriculum-developer",
+   "jobTitle": "Curriculum Developer",
+   "companySlug": "tailscale",
+   "companyName": "Tailscale",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/d3fa2e99-221.png",
+   "jobIndustry": [
+    "Education & E-learning"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [],
+   "jobGeo": "USA",
+   "jobLevel": "Any",
+   "jobExcerpt": "Thank you for considering Tailscale. If this job description resonates with you, please apply. Frequently cited statistics show that people who identify with historically marginalized groups are likely to apply to jobs only if they meet 100% of the qualifications. We encourage you to help us break that statistic! About Tailscale Tailscale is making safe&hellip;",
+   "pubDate": "2026-12-26T08:21:24+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 176000,
+   "salaryMax": 198000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171786,
+   "url": "https://jobicy.com/jobs/171786-ai-agent-engineer-us-remote",
+   "jobSlug": "171786-ai-agent-engineer-us-remote",
+   "jobTitle": "AI Agent Engineer - US Remote",
+   "companySlug": "trm-labs",
+   "companyName": "TRM Labs",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/34aa038c-221.png",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Build a Safer World. TRM Labs provides AI-powered intelligence solutions that help public and private sector agencies investigate and disrupt crime. TRM's platforms enable investigators to trace illicit activity, build cases, and construct operating pictures of threat networks. Leading agencies and businesses worldwide rely on TRM to make the world safer and more secure. The&hellip;",
+   "pubDate": "2026-12-26T08:21:22+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 200000,
+   "salaryMax": 275000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171785,
+   "url": "https://jobicy.com/jobs/171785-senior-product-manager-federal",
+   "jobSlug": "171785-senior-product-manager-federal",
+   "jobTitle": "Senior Product Manager, Federal",
+   "companySlug": "armada",
+   "companyName": "Armada",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/11/38a4e9b22918-221.webp",
+   "jobIndustry": [
+    "Product & Operations"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "About Armada Armada is the Sovereign AI Infrastructure company. AI is the fastest-moving technology in human history, yet it still runs on a centralized infrastructure model built for a different era: a few massive campuses that take years to build and are rented from providers, networks and jurisdictions you don't control. The Armada Sovereign AI&hellip;",
+   "pubDate": "2026-12-26T08:21:20+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 137040,
+   "salaryMax": 171300,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171784,
+   "url": "https://jobicy.com/jobs/171784-billing-engineer-3",
+   "jobSlug": "171784-billing-engineer-3",
+   "jobTitle": "Billing Engineer",
+   "companySlug": "tailscale",
+   "companyName": "Tailscale",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/d3fa2e99-221.png",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Thank you for considering Tailscale. If this job description resonates with you, please apply. Frequently cited statistics show that people who identify with historically marginalized groups are likely to apply to jobs only if they meet 100% of the qualifications. We encourage you to help us break that statistic! About Tailscale Tailscale is making safe&hellip;",
+   "pubDate": "2026-12-26T08:21:03+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 143000,
+   "salaryMax": 179000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171783,
+   "url": "https://jobicy.com/jobs/171783-engineering-manager-product-engineering-2",
+   "jobSlug": "171783-engineering-manager-product-engineering-2",
+   "jobTitle": "Engineering Manager, Product Engineering",
+   "companySlug": "trm-labs",
+   "companyName": "TRM Labs",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/34aa038c-221.png",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Build a Safer World. TRM Labs provides AI-powered intelligence solutions that help public and private sector agencies investigate and disrupt crime. TRM's platforms enable investigators to trace illicit activity, build cases, and construct operating pictures of threat networks. Leading agencies and businesses worldwide rely on TRM to make the world safer and more secure. As&hellip;",
+   "pubDate": "2026-12-26T08:21:01+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 230000,
+   "salaryMax": 260000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171781,
+   "url": "https://jobicy.com/jobs/171781-product-manager-zoneprocure",
+   "jobSlug": "171781-product-manager-zoneprocure",
+   "jobTitle": "Product Manager, ZoneProcure",
+   "companySlug": "zone-co",
+   "companyName": "Zone &#038; Co",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/618aec90-221.png",
+   "jobIndustry": [
+    "Product & Operations"
+   ],
+   "jobType": [
+    "Contract"
+   ],
+   "jobTypeSlugs": [
+    "contract"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Zone &amp; Company Software Consulting LLC (“Zone”) is the ERP-native AI platform for financial operations, purpose-built for organizations running on Oracle NetSuite. We are redefining how finance teams operate by delivering an AI-powered system that automates, connects, and scales financial workflows directly within the ERP. As the AI operating system for finance teams in NetSuite,&hellip;",
+   "pubDate": "2026-12-26T08:20:58+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 140000,
+   "salaryMax": 180000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171780,
+   "url": "https://jobicy.com/jobs/171780-executive-director-ambulatory",
+   "jobSlug": "171780-executive-director-ambulatory",
+   "jobTitle": "Executive Director - Ambulatory",
+   "companySlug": "regard",
+   "companyName": "Regard",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/deb04786ec13-221.webp",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "We're seeking a strategic, driven, and innovative Executive Director for Ambulatory to help build the zero-to-one sales motion for Regard. They will report directly to the VP of Outpatient and work closely with the VP Sales, CEO, and President. As one of the first sales hire in the outpatient division, you will help develop, iterate,&hellip;",
+   "pubDate": "2026-12-26T08:20:56+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 150000,
+   "salaryMax": 170000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171779,
+   "url": "https://jobicy.com/jobs/171779-longevity-physician-md-do",
+   "jobSlug": "171779-longevity-physician-md-do",
+   "jobTitle": "Longevity Physician (MD/DO)",
+   "companySlug": "lifeforce",
+   "companyName": "Lifeforce",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/d537bad3cff4-221.webp",
+   "jobIndustry": [
+    "Healthcare & Medical"
+   ],
+   "jobType": [
+    "Contract"
+   ],
+   "jobTypeSlugs": [
+    "contract"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "JOIN THE WORLD LEADER IN LONGEVITY MEDICINE We are in the early stages of a generational shift in how people approach their health. No longer satisfied with the reactive, fragmented care offered by the traditional healthcare system, millions of people are taking a more proactive approach. They want to understand how their bodies work, take&hellip;",
+   "pubDate": "2026-12-26T08:20:55+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 120,
+   "salaryMax": 120,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "hourly"
+  },
+  {
+   "id": 171777,
+   "url": "https://jobicy.com/jobs/171777-software-engineer-intern",
+   "jobSlug": "171777-software-engineer-intern",
+   "jobTitle": "Software Engineer Intern",
+   "companySlug": "shopback",
+   "companyName": "ShopBack",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/3077f2893d8b-221.webp",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Internship"
+   ],
+   "jobTypeSlugs": [
+    "internship"
+   ],
+   "jobLevelSlugs": [
+    "entry-level",
+    "junior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Entry-Level, Junior",
+   "jobExcerpt": "Our Journey The ShopBack Group is Asia-Pacific's leading shopping and rewards platform, trusted by over 20 million active members across 13 markets, including Germany and the United States. Driven by the vision to make every day more rewarding, ShopBack saves members money and time with more ways to earn and more to do with what&hellip;",
+   "pubDate": "2026-12-26T08:20:53+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00"
+  },
+  {
+   "id": 171776,
+   "url": "https://jobicy.com/jobs/171776-senior-mission-success-engineer-us-federal",
+   "jobSlug": "171776-senior-mission-success-engineer-us-federal",
+   "jobTitle": "Senior Mission Success Engineer, US Federal",
+   "companySlug": "armada",
+   "companyName": "Armada",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/11/38a4e9b22918-221.webp",
+   "jobIndustry": [
+    "Customer Support & Success"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "About Armada Armada is the Sovereign AI Infrastructure company. AI is the fastest-moving technology in human history, yet it still runs on a centralized infrastructure model built for a different era: a few massive campuses that take years to build and are rented from providers, networks and jurisdictions you don't control. The Armada Sovereign AI&hellip;",
+   "pubDate": "2026-12-26T08:20:51+00:00",
+   "expiryDate": "2027-01-25T23:59:59+00:00",
+   "salaryMin": 188000,
+   "salaryMax": 235000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171592,
+   "url": "https://jobicy.com/jobs/171592-account-executive-expansion",
+   "jobSlug": "171592-account-executive-expansion",
+   "jobTitle": "Account Executive - Expansion",
+   "companySlug": "zone-co",
+   "companyName": "Zone &#038; Co",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/618aec90-221.png",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Zone &amp; Company Software Consulting LLC (“Zone”) is the ERP-native AI platform for financial operations, purpose-built for organizations running on Oracle NetSuite. We are redefining how finance teams operate by delivering an AI-powered system that automates, connects, and scales financial workflows directly within the ERP. As the AI operating system for finance teams in NetSuite,&hellip;",
+   "pubDate": "2026-12-25T17:21:04+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 70000,
+   "salaryMax": 80000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171508,
+   "url": "https://jobicy.com/jobs/171508-community-belonging-partner",
+   "jobSlug": "171508-community-belonging-partner",
+   "jobTitle": "Community & Belonging Partner",
+   "companySlug": "gitlab",
+   "companyName": "GitLab",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2020/12/WRILS-201207055737-109952.jpg",
+   "jobIndustry": [
+    "HR & Recruiting"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "LATAM,  Canada,  USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "GitLab is the intelligent orchestration platform for DevSecOps. GitLab enables organizations to increase developer productivity, improve operational efficiency, reduce security and compliance risk, and accelerate digital transformation. More than 50 million registered users and more than 50% of the Fortune 100* trust GitLab to ship better, more secure software faster. The same principles built into&hellip;",
+   "pubDate": "2026-12-25T12:16:12+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  }
+ ],
+ "statusCode": 200,
+ "success": true
+}

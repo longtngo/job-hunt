@@ -54,30 +54,37 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
   return new TextDecoder().decode(bytes);
 }
 
-const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: '\u00a0' }; // m20: the live WWR feed double-escapes NBSPs (&amp;nbsp; x19 across 16 fixture lines, no raw &nbsp;) - single-pass decode leaves literal &nbsp; text, so the entity completes decoding for feeds that emit it raw
+const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: '\u00a0', hellip: '\u2026' }; // m20: the live WWR feed double-escapes NBSPs (&amp;nbsp; x19 across 16 fixture lines, no raw &nbsp;) - single-pass decode leaves literal &nbsp; text, so the entity completes decoding for feeds that emit it raw
 
 /** Decode XML/HTML entities in one pass, so '&amp;lt;' yields the literal text '&lt;' and never '<' (the
- * double-decode bug). ponytail: named entities only - the live feeds emit just &amp;/&lt;/&gt; (WWR double-escapes
- * NBSPs as &amp;nbsp; - 0 raw &nbsp; across the 9 probe-2026-12-07 fixtures; the nbsp entry covers feeds that
- * emit it raw, see the ENTITIES note); numeric references pass through untouched. upgrade path: add numeric refs
- * (or a real parser) if a feed ever starts emitting them.
+ * double-decode bug). Numeric references (&#NNN; / &#xHH;) decode when the code point is in 1..0x10FFFF and not a
+ * surrogate (0xD800-0xDFFF); any other stays literal - String.fromCodePoint throws RangeError out of range, which
+ * would fail the whole board.
+ * ponytail: only the names in ENTITIES; upgrade path: a real entity library if a feed emits more.
  * m19: the map lookup is own-property-only - feed text is untrusted, and
  * a bare `ENTITIES[k]` would resolve prototype keys (&constructor;) to Object.prototype members, which are
  * never nullish, injecting native-code text instead of leaving the entity literal. */
 export function decodeEntities(s: string): string {
-  return s.replace(/&([a-z]+);/gi, (m, name: string) => {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, name: string) => {
     const k = name.toLowerCase();
+    if (k.startsWith('#')) {
+      const cp = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+      return cp >= 1 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : m;
+    }
     return Object.prototype.hasOwnProperty.call(ENTITIES, k) ? ENTITIES[k] : m;
   });
 }
 
-/** Entity-decode, then strip HTML tags, then collapse whitespace: the snippet pipeline for feed descriptions.
+/** Entity-decode, then drop bidi marks (U+200E/U+200F), strip HTML tags, then collapse whitespace: the snippet pipeline for feed descriptions.
  * The tag regex requires a letter after '<' or '</', so decoded comparison text ('C < 6') survives while real
  * tags - including the ones entity decoding just revealed - go. Same size as the naive /<[^>]*>/ strip and
- * correct on both live data and the hostile arm. */
+ * correct on both live data and the hostile arm.
+ * The '>' is optional in the match and an unclosed run is put back: requiring it rescans to the end from every
+ * '<x' (quadratic; seconds on a 200k-char hostile feed). */
 export function htmlToText(html: string): string {
   return decodeEntities(html)
-    .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    .replace(/[\u200e\u200f]/g, '')
+    .replace(/<\/?[a-zA-Z][^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -116,9 +116,8 @@ describe('dice adapter', () => {
       snippet: expect.stringContaining('At Jabil (NYSE: JBL), we are proud to be a trusted partner'),
       postedAt: '2026-12-07T00:00:00.000Z',
     });
-    // Numeric entities pass through decodeEntities untouched (feed.ts names-only ceiling): pin the behaviour,
-    // not an accident - if numeric decoding is ever added, this arm goes red and the ceiling comment moves.
-    expect(r.hits[0].snippet).toContain('world&#x27;s');
+    // Numeric entities are decoded by decodeEntities (feed.ts): the card's &#x27; arrives as an apostrophe.
+    expect(r.hits[0].snippet).toContain("world's");
   });
 
   it('windowing boundary: a card whose mapped date equals windowStart exactly is kept (>=)', async () => {

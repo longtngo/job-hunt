@@ -22,7 +22,7 @@ import { computeWindow } from './window';
 
 /** The liveness GET; null (JOB_HUNT_READER=fake) skips liveness: every survivor passes. */
 export const SEARCH_FETCH = Symbol('SEARCH_FETCH');
-/** The board adapters for this process; search.module registers the five live ones, specs inject fakes via the constructor. */
+/** The board adapters for this process; search.module registers the live ones, specs inject fakes via the constructor. */
 export const ADAPTERS = Symbol('ADAPTERS');
 /** What the adapters are built with: one fetcher, one lane browser (both null under fakeReader offline mode - search.module gates them together: feed adapters then record an offline error and never reach the network, lane adapters record error "no lane" and never drive a real browser), one clock. */
 export const ADAPTER_DEPS = Symbol('ADAPTER_DEPS');

@@ -1,0 +1,612 @@
+{
+ "apiVersion": "2.4.1",
+ "documentationUrl": "https://jobi.cy/apidocs",
+ "unifiedEndpoint": "https://jobicy.com/api/jobs",
+ "friendlyNotice": "Thanks for using Jobicy API! Please ensure Jobicy is clearly credited with a direct link to the source, and all application buttons redirect to the original job URL provided in this feed. That’s all! You might be building something amazing, we wish you the best of luck!",
+ "jobCount": 21,
+ "lastUpdate": "2026-12-25T12:15:43+00:00",
+ "nextCursor": null,
+ "hasMore": false,
+ "appliedFilters": {
+  "count": 100,
+  "geo": "usa",
+  "cursor": "AwAAAABrL82MAAAAAGsuXowAAAAAAAKd9ApyLOcEGTsjcG97tD6EddQtk1VX7qpGwK4j3O3pdtrb-T0Q1svvFzdhE1S8cdILlEHVR2Yfz-10Ucxjb2k4STU"
+ },
+ "jobs": [
+  {
+   "id": 171505,
+   "url": "https://jobicy.com/jobs/171505-technical-support-engineer-ii-channel-data-management-cdm",
+   "jobSlug": "171505-technical-support-engineer-ii-channel-data-management-cdm",
+   "jobTitle": "Technical Support Engineer II – Channel Data Management (CDM)",
+   "companySlug": "vendavo",
+   "companyName": "Vendavo",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/f02e4b8fc4eb-221.webp",
+   "jobIndustry": [
+    "Technical Support"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [],
+   "jobGeo": "USA",
+   "jobLevel": "Any",
+   "jobExcerpt": "Manufacturers rely on Vendavo Channel Data Management (CDM) to turn the sales, inventory and claims data their distributors and partners send every week into numbers they can trust for rebates, incentives and channel decisions. When a file fails, a partner sends bad data, or a report looks wrong, our CDM Support team finds out why&hellip;",
+   "pubDate": "2026-12-25T12:15:43+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171504,
+   "url": "https://jobicy.com/jobs/171504-commercial-account-executive-mid-market-east-2",
+   "jobSlug": "171504-commercial-account-executive-mid-market-east-2",
+   "jobTitle": "Commercial Account Executive - Mid-Market, East",
+   "companySlug": "gitlab",
+   "companyName": "GitLab",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2020/12/WRILS-201207055737-109952.jpg",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "GitLab is the intelligent orchestration platform for DevSecOps. GitLab enables organizations to increase developer productivity, improve operational efficiency, reduce security and compliance risk, and accelerate digital transformation. More than 50 million registered users and more than 50% of the Fortune 100* trust GitLab to ship better, more secure software faster. The same principles built into&hellip;",
+   "pubDate": "2026-12-25T12:15:42+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 68800,
+   "salaryMax": 114600,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171503,
+   "url": "https://jobicy.com/jobs/171503-director-government-partnership-development-2",
+   "jobSlug": "171503-director-government-partnership-development-2",
+   "jobTitle": "Director, Government Partnership Development",
+   "companySlug": "ginkgo-bioworks-inc",
+   "companyName": "Ginkgo Bioworks, Inc.",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2021/09/23d47efae085bba56b799f61213726fb.png",
+   "jobIndustry": [
+    "Business Development"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Our mission is to make biology easier to engineer. Ginkgo is constructing, editing, and redesigning the living world in order to answer the globe’s growing challenges in health, energy, food, materials, and more. Our bioengineers make use of an in-house automated foundry for designing and building new organisms. Ginkgo Bioworks is a publicly-traded biotech company&hellip;",
+   "pubDate": "2026-12-25T12:15:40+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 170100,
+   "salaryMax": 273500,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171502,
+   "url": "https://jobicy.com/jobs/171502-business-development-representative-32",
+   "jobSlug": "171502-business-development-representative-32",
+   "jobTitle": "Business Development Representative",
+   "companySlug": "canonical-ltd",
+   "companyName": "Canonical",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/b4d068a9-221-1.png",
+   "jobIndustry": [
+    "Business Development"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "Anywhere",
+   "jobLevel": "Director",
+   "jobExcerpt": "Canonical is a leading provider of open source software and operating systems to the global enterprise and technology markets. Our platform, Ubuntu, is very widely used in breakthrough enterprise initiatives such as public cloud, data science, AI, engineering innovation, and IoT. Our customers include the world's leading public cloud and silicon providers, and industry leaders&hellip;",
+   "pubDate": "2026-12-25T12:15:38+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171501,
+   "url": "https://jobicy.com/jobs/171501-account-executive-underwriter",
+   "jobSlug": "171501-account-executive-underwriter",
+   "jobTitle": "Account Executive (Underwriter)",
+   "companySlug": "ima-financial-group",
+   "companyName": "IMA Financial Group",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/11/e211f440a288-221.webp",
+   "jobIndustry": [
+    "Finance & Accounting"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "We are seeking individuals in Pennsylvania or West Virginia that want to have a real impact on the future of a successful, growing insurance organization. Our Account Executive’s underwrite all commercial lines for small to mid-size businesses and are responsible for relationships with their agencies and developing a profitable book of business. This position is&hellip;",
+   "pubDate": "2026-12-25T12:15:37+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171500,
+   "url": "https://jobicy.com/jobs/171500-fullstack-engineer-3",
+   "jobSlug": "171500-fullstack-engineer-3",
+   "jobTitle": "Fullstack Engineer",
+   "companySlug": "dispatch",
+   "companyName": "Dispatch",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2022/01/5a628d4cc7426c31799aa35e0fbcf45e.jpeg",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [],
+   "jobGeo": "USA",
+   "jobLevel": "Any",
+   "jobExcerpt": "About Us The financial advisory industry is a $80T market in the US, but has seen little technological innovation compared to the self-service market (Robinhood, Betterment, Wealthfront, SoFi). Client data management is a universally painful and expensive problem for financial advisors. Today, advisors manually collect, update, and utilize client data across the 7-10 software tools&hellip;",
+   "pubDate": "2026-12-25T12:15:35+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171499,
+   "url": "https://jobicy.com/jobs/171499-strategic-account-executive-26",
+   "jobSlug": "171499-strategic-account-executive-26",
+   "jobTitle": "Strategic Account Executive",
+   "companySlug": "vendavo",
+   "companyName": "Vendavo",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/f02e4b8fc4eb-221.webp",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "We’re a growing team, and as we scale, so does our need to focus on expanding our sales team. You’ll be joining a people-focused company, and as a Strategic Account Executive, you will be responsible for your territory across our core vertical markets. You will be responsible for quarterbacking your opportunities throughout the funnel, generating&hellip;",
+   "pubDate": "2026-12-25T12:15:33+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 140000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171498,
+   "url": "https://jobicy.com/jobs/171498-commercial-account-executive-financial-services-us-midwest",
+   "jobSlug": "171498-commercial-account-executive-financial-services-us-midwest",
+   "jobTitle": "Commercial Account Executive, Financial Services - US Midwest",
+   "companySlug": "gitlab",
+   "companyName": "GitLab",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2020/12/WRILS-201207055737-109952.jpg",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "GitLab is the intelligent orchestration platform for DevSecOps. GitLab enables organizations to increase developer productivity, improve operational efficiency, reduce security and compliance risk, and accelerate digital transformation. More than 50 million registered users and more than 50% of the Fortune 100* trust GitLab to ship better, more secure software faster. The same principles built into&hellip;",
+   "pubDate": "2026-12-25T12:15:32+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 68800,
+   "salaryMax": 106200,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171475,
+   "url": "https://jobicy.com/jobs/171475-english-to-belarusian-review-lead-for-ui-marketing-product-content-2",
+   "jobSlug": "171475-english-to-belarusian-review-lead-for-ui-marketing-product-content-2",
+   "jobTitle": "English to Belarusian Review Lead for UI, Marketing & Product Content",
+   "companySlug": "welo-global",
+   "companyName": "Welo Global",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/06/83c40f94-221.webp",
+   "jobIndustry": [
+    "QA & Testing"
+   ],
+   "jobType": [
+    "Contract"
+   ],
+   "jobTypeSlugs": [
+    "contract"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "Argentina,  Australia,  Austria,  Belgium,  Brazil,  Bulgaria,  Canada,  China,  Costa Rica,  Croatia,  Czechia,  Denmark,  Finland,  France,  Germany,  Greece,  Hong Kong,  Hungary,  Ireland,  Israel,  Italy,  Japan,  Lithuania,  Malaysia,  Mexico,  Netherlands,  New Zealand,  Norway,  Philippines,  Poland,  Portugal,  Romania,  Singapore,  South Korea,  Spain,  Sweden,  Switzerland,  Thailand,  Türkiye,  UAE,  UK,  USA,  Vietnam",
+   "jobLevel": "Senior",
+   "jobExcerpt": "About Welo Global Welo Global is a leader in multilingual AI, technology, and content solutions serving over 2,000 clients in 300 languages. The company combines globally scaled multilingual infrastructure, including a network of over 500,000 linguists and domain experts, with advanced NLP, computational linguistics, and best-in-class compliance backed by seven ISO certifications. Welo Global’s five&hellip;",
+   "pubDate": "2026-12-25T10:12:18+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171471,
+   "url": "https://jobicy.com/jobs/171471-client-growth-success-senior-manager-enterprise-accounts-direct",
+   "jobSlug": "171471-client-growth-success-senior-manager-enterprise-accounts-direct",
+   "jobTitle": "Client Growth & Success, Senior Manager- Enterprise Accounts (Direct)",
+   "companySlug": "twin-health",
+   "companyName": "Twin Health",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/e41803d0d789-221.webp",
+   "jobIndustry": [
+    "Customer Support & Success"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Twin Health At Twin Health, we empower people to improve and prevent chronic metabolic diseases, like type 2 diabetes and obesity, with a new standard of care. Twin Health is the only company applying AI Digital Twin technology exclusively toward metabolic health. We start by building a dynamic model of each person’s metabolism — drawing&hellip;",
+   "pubDate": "2026-12-25T09:11:48+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 130000,
+   "salaryMax": 145000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171470,
+   "url": "https://jobicy.com/jobs/171470-director-of-workforce-transformation",
+   "jobSlug": "171470-director-of-workforce-transformation",
+   "jobTitle": "Director of Workforce Transformation",
+   "companySlug": "career-team",
+   "companyName": "Career Team",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/692a40d89573-221.webp",
+   "jobIndustry": [
+    "Project & Program Management"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Career Team is a leading workforce development organization on a mission to transform lives. We blend cutting-edge technology with compassionate, high-touch services to drive real, measurable outcomes in the lives of job seekers across the country. At Career Team, we’re solving today’s unemployment challenges with smart software, world-class trainers, dedicated case managers, dynamic job developers,&hellip;",
+   "pubDate": "2026-12-25T09:11:46+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171469,
+   "url": "https://jobicy.com/jobs/171469-lead-sales-engineer",
+   "jobSlug": "171469-lead-sales-engineer",
+   "jobTitle": "Lead Sales Engineer",
+   "companySlug": "stackadapt",
+   "companyName": "StackAdapt",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2022/01/bf5f2bb689c6f35f6cab5459f3eff869.jpg",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "StackAdapt is the leading technology company that empowers marketers to reach, engage, and convert audiences with precision. With 465 billion automated optimizations per second, the AI-powered StackAdapt Marketing Platform seamlessly connects brand and performance marketing to drive measurable results across the entire customer journey. The most forward-thinking marketers choose StackAdapt to orchestrate high-impact campaigns across&hellip;",
+   "pubDate": "2026-12-25T09:11:31+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 129600,
+   "salaryMax": 178200,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171468,
+   "url": "https://jobicy.com/jobs/171468-certified-medical-assistant-temp",
+   "jobSlug": "171468-certified-medical-assistant-temp",
+   "jobTitle": "Certified Medical Assistant - Temp",
+   "companySlug": "twin-health",
+   "companyName": "Twin Health",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/e41803d0d789-221.webp",
+   "jobIndustry": [
+    "Healthcare & Medical"
+   ],
+   "jobType": [
+    "Contract"
+   ],
+   "jobTypeSlugs": [
+    "contract"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Twin Health At Twin Health, we empower people to improve and prevent chronic metabolic diseases, like type 2 diabetes and obesity, with a new standard of care. Twin Health is the only company applying AI Digital Twin technology exclusively toward metabolic health. We start by building a dynamic model of each person’s metabolism — drawing&hellip;",
+   "pubDate": "2026-12-25T09:11:29+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 21,
+   "salaryMax": 21,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "hourly"
+  },
+  {
+   "id": 171467,
+   "url": "https://jobicy.com/jobs/171467-senior-solutions-engineer-4",
+   "jobSlug": "171467-senior-solutions-engineer-4",
+   "jobTitle": "Senior Solutions Engineer",
+   "companySlug": "sumo-logic",
+   "companyName": "Sumo Logic",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/dd3063fa405d-221.webp",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "As a Senior Solutions Engineer, you will be the primary technical resource for our Account Executive team. You will share your product and technical expertise through presentations, product demonstrations, and technical evaluations (Proof Of Values). As the technical expert, you will work with clients to understand their requirements and pain points, then design the right&hellip;",
+   "pubDate": "2026-12-25T09:11:28+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 136000,
+   "salaryMax": 160000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171466,
+   "url": "https://jobicy.com/jobs/171466-business-analyst-workforce-development-software",
+   "jobSlug": "171466-business-analyst-workforce-development-software",
+   "jobTitle": "Business Analyst - Workforce Development Software",
+   "companySlug": "career-team",
+   "companyName": "Career Team",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/692a40d89573-221.webp",
+   "jobIndustry": [
+    "Data Science & Analytics"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Career Team is a leading workforce development organization on a mission to transform lives. We blend cutting-edge technology with compassionate, high-touch services to drive real, measurable outcomes in the lives of job seekers across the country. At Career Team, we’re solving today’s unemployment challenges with smart software, world-class trainers, dedicated case managers, dynamic job developers,&hellip;",
+   "pubDate": "2026-12-25T09:11:26+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00"
+  },
+  {
+   "id": 171465,
+   "url": "https://jobicy.com/jobs/171465-staff-data-engineer-7",
+   "jobSlug": "171465-staff-data-engineer-7",
+   "jobTitle": "Staff Data Engineer",
+   "companySlug": "betterhelp",
+   "companyName": "BetterHelp",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2025/06/0b48fde8-221.jpeg",
+   "jobIndustry": [
+    "Data Science & Analytics"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Who are we and why should you join us? BetterHelp is on a mission to remove the traditional barriers to therapy and make mental health care more accessible to everyone. Founded in 2013, we are now the world’s largest online therapy service, providing affordable and convenient therapy across the globe. Our network of over 30,000&hellip;",
+   "pubDate": "2026-12-25T09:11:24+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 180000,
+   "salaryMax": 240000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171464,
+   "url": "https://jobicy.com/jobs/171464-contracts-manager-2",
+   "jobSlug": "171464-contracts-manager-2",
+   "jobTitle": "Contracts Manager",
+   "companySlug": "stackadapt",
+   "companyName": "StackAdapt",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2022/01/bf5f2bb689c6f35f6cab5459f3eff869.jpg",
+   "jobIndustry": [
+    "Legal & Compliance"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [],
+   "jobGeo": "Canada,  USA",
+   "jobLevel": "Any",
+   "jobExcerpt": "StackAdapt is the leading technology company that empowers marketers to reach, engage, and convert audiences with precision. With 465 billion automated optimizations per second, the AI-powered StackAdapt Marketing Platform seamlessly connects brand and performance marketing to drive measurable results across the entire customer journey. The most forward-thinking marketers choose StackAdapt to orchestrate high-impact campaigns across&hellip;",
+   "pubDate": "2026-12-25T09:11:23+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 84000,
+   "salaryMax": 115500,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171463,
+   "url": "https://jobicy.com/jobs/171463-bilingual-member-services-representative-english-spanish",
+   "jobSlug": "171463-bilingual-member-services-representative-english-spanish",
+   "jobTitle": "Bilingual Member Services Representative (English/Spanish)",
+   "companySlug": "twin-health",
+   "companyName": "Twin Health",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/e41803d0d789-221.webp",
+   "jobIndustry": [
+    "Customer Support & Success"
+   ],
+   "jobType": [
+    "Contract"
+   ],
+   "jobTypeSlugs": [
+    "contract"
+   ],
+   "jobLevelSlugs": [
+    "senior"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "Twin Health At Twin Health, we empower people to improve and prevent chronic metabolic diseases, like type 2 diabetes and obesity, with a new standard of care. Twin Health is the only company applying AI Digital Twin technology exclusively toward metabolic health. We start by building a dynamic model of each person’s metabolism — drawing&hellip;",
+   "pubDate": "2026-12-25T09:11:21+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 21,
+   "salaryMax": 21,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "hourly"
+  },
+  {
+   "id": 171462,
+   "url": "https://jobicy.com/jobs/171462-regional-sales-director-west",
+   "jobSlug": "171462-regional-sales-director-west",
+   "jobTitle": "Regional Sales Director - West",
+   "companySlug": "sumo-logic",
+   "companyName": "Sumo Logic",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/dd3063fa405d-221.webp",
+   "jobIndustry": [
+    "Sales"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "The Sumo Logic Sales team is seeking an outstanding leader with a track record of building and growing revenues in the enterprise space. This is a key role within the organization, with a charter of growing revenues through mentoring and guiding a seasoned group of enterprise sales professionals within an assigned geography. What you will&hellip;",
+   "pubDate": "2026-12-25T09:11:19+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 178000,
+   "salaryMax": 208400,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171461,
+   "url": "https://jobicy.com/jobs/171461-accounting-supervisor-west-coast",
+   "jobSlug": "171461-accounting-supervisor-west-coast",
+   "jobTitle": "Accounting Supervisor (west coast)",
+   "companySlug": "career-team",
+   "companyName": "Career Team",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/692a40d89573-221.webp",
+   "jobIndustry": [
+    "Finance & Accounting"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [
+    "director"
+   ],
+   "jobGeo": "USA",
+   "jobLevel": "Director",
+   "jobExcerpt": "Career Team is a leading workforce development organization on a mission to transform lives. We blend cutting-edge technology with compassionate, high-touch services to drive real, measurable outcomes in the lives of job seekers across the country. At Career Team, we’re solving today’s unemployment challenges with smart software, world-class trainers, dedicated case managers, dynamic job developers,&hellip;",
+   "pubDate": "2026-12-25T09:11:17+00:00",
+   "expiryDate": "2027-01-24T23:59:59+00:00",
+   "salaryMin": 85000000,
+   "salaryMax": 95000000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  },
+  {
+   "id": 171222,
+   "url": "https://jobicy.com/jobs/171222-software-engineer-20",
+   "jobSlug": "171222-software-engineer-20",
+   "jobTitle": "Software Engineer",
+   "companySlug": "modern-treasury",
+   "companyName": "Modern Treasury",
+   "companyLogo": "https://jobicy.com/data/server-nyc0409/galaxy/mercury/2026/12/4bc744cd4e0c-221.webp",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobType": [
+    "Full-Time"
+   ],
+   "jobTypeSlugs": [
+    "full-time"
+   ],
+   "jobLevelSlugs": [],
+   "jobGeo": "USA",
+   "jobLevel": "Any",
+   "jobExcerpt": "OVERVIEW This position can be based out of San Francisco, New York, or remote (we accept candidates from the following states: AZ, CA, CO, CT, FL, GA, HI, IL, MA, MI, MN, MT, NC, NJ, NV, NY, OH, OK, OR, PA, TN, TX, UT, WA, WI). We're looking for Full-Stack Software Engineers who want to&hellip;",
+   "pubDate": "2026-12-24T16:10:49+00:00",
+   "expiryDate": "2027-01-23T23:59:59+00:00",
+   "salaryMin": 120000,
+   "salaryMax": 240000,
+   "salaryCurrency": "USD",
+   "salaryPeriod": "yearly"
+  }
+ ],
+ "statusCode": 200,
+ "success": true
+}

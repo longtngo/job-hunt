@@ -513,11 +513,12 @@ describe('adapter phase runner', () => {
         'dice.com': 5,            // window-overflow + budget-exhausted: neutral
         'builtin.com': 0,         // ok: reset
         'weworkremotely.com': 6,  // stale: incremented
+        'jobicy.com': 5,          // not selected: untouched
       });
       // lastError follows the same rule: only ok clears it, only error/stale set it.
       const lastError = Object.fromEntries(rows.map((r) => [r.domain, r.lastError]));
       expect(lastError).toEqual({
-        'linkedin.com': 'seed', 'greenhouse.io': 'seed', 'remoteok.com': 'HTTP 500', 'dice.com': 'seed', 'builtin.com': null, 'weworkremotely.com': expect.stringContaining('stale feed:'),
+        'linkedin.com': 'seed', 'greenhouse.io': 'seed', 'remoteok.com': 'HTTP 500', 'dice.com': 'seed', 'builtin.com': null, 'weworkremotely.com': expect.stringContaining('stale feed:'), 'jobicy.com': 'seed',
       });
     });
   });
