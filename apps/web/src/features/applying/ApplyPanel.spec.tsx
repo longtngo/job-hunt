@@ -249,13 +249,44 @@ describe('ApplyPanel', () => {
     expect(screen.getByText('job-boards.greenhouse.io/apply')).toBeTruthy();
   });
 
-  it('submitting: Agent has control, the Submit callout, nothing to take or stop', async () => {
-    serve(() => detail({ state: 'submitting' }));
-    renderWithClient(<ApplyPanel {...props()} />);
-    expect(await screen.findByText("Pressing Submit and waiting for the confirmation page. Don't close the app.", { exact: false })).toBeTruthy();
+  it.each(['side', 'expanded'] as const)('submitting (%s): words true for a Next and for the send; Stop stops, nothing to take', async (mode) => {
+    const hits = serve(() => detail({ state: 'submitting' }));
+    renderWithClient(<ApplyPanel {...props(mode)} />);
+    expect(await screen.findByText("Sending this page and waiting for the site to answer. Don't close the app.", { exact: false })).toBeTruthy();
     expect(screen.getByText('Agent has control')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
+    fireEvent.click(btn('Stop'));
+    await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path}`)).toEqual(['DELETE /api/apply/runs/1?action=stop']));
+  });
+
+  it('a run you stopped while you have control shows no Stop (a second one closes the form); Close is its own button', async () => {
+    const hits = serve(() => detail({ state: 'stopped', reason: 'by-you', control: 'user' }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    expect(await screen.findByText('Stopped. You have control')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!); // the card's; the head's closes the panel
+    await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path}`)).toEqual(['DELETE /api/apply/runs/1?action=close']));
+  });
+
+  it("the head's Stop and the card's Stop send one stop between them", async () => {
+    const hits = serve(() => detail({ control: 'user' }));
+    let release = () => undefined as void;
+    server.use(http.delete('*/api/apply/runs/:id', async ({ request }) => {
+      hits.push({ method: 'DELETE', path: new URL(request.url).pathname, body: '' });
+      await new Promise<void>((r) => { release = r; });
+      return new HttpResponse(null, { status: 204 });
+    }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    await screen.findByRole('button', { name: 'Hand back to the agent' });
+    const [head, card] = screen.getAllByRole('button', { name: 'Stop' });
+    fireEvent.click(head);
+    await waitFor(() => expect(hits).toHaveLength(1));
+    expect(card.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(card);
+    await wait(150);
+    expect(hits).toHaveLength(1);
+    release();
   });
 
   it.each([

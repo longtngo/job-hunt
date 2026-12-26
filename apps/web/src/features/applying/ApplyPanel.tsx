@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { useIsMutating } from '@tanstack/react-query';
 import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
-import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { APPLY_ACTION, useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
 import { cn } from '@/lib/utils';
 import { mmss, plural, shortDate } from '@/lib/format';
 import { History, OtherLink } from '@/features/shared/DuplicateNote';
@@ -41,20 +42,32 @@ export const Row = ({ children }: { children: React.ReactNode }) => <div classNa
 export const Note = ({ children }: { children: React.ReactNode }) => <div className="whitespace-pre-line text-xs text-muted-foreground">{children}</div>;
 
 
-/** Take control and Stop while the agent can be taken over; Hand back and Stop while you have control; nothing otherwise (as v3). */
+/** Stopped by your own Stop: there is nothing left to stop, and the server reads another one as "close the form". */
+const stoppedByYou = (r: ApplyRunDetail) => r.state === 'stopped' && r.reason === 'by-you';
+
+/** Stop, in the head and in the control card: one request between them, so a second press meanwhile does nothing. */
+function Stop({ r, variant, size, className }: { r: ApplyRunDetail } & Pick<React.ComponentProps<typeof Button>, 'variant' | 'size' | 'className'>) {
+  const act = useApplyAction();
+  const { once } = useOnce();
+  const pending = useIsMutating({ mutationKey: APPLY_ACTION, predicate: (m) => (m.state.variables as { id: number }).id === r.id }) > 0;
+  const stop = <Button size={size} variant={variant} className={className} disabled={pending} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
+  // Its place stays, empty, once you stopped the run: no other button moves to where the finger is.
+  return stoppedByYou(r) ? <span aria-hidden className="invisible inline-flex">{stop}</span> : stop;
+}
+
+/** Take control and Stop while the agent can be taken over; Hand back and Stop while you have control; Stop alone while a page is being sent (the server stops there too); nothing otherwise. */
 function Controls({ r }: { r: ApplyRunDetail }) {
   const ctl = useControl(r.id);
-  const act = useApplyAction();
-  const { once, pending } = useOnce();
+  const { once } = useOnce();
   const you = youHave(r);
   const attaching = useAttaching(r.id);
-  if (!you && !(['starting', 'running', 'waiting', 'review'].includes(r.state) || couldnt(r))) return null;
+  if (!you && !(['starting', 'running', 'waiting', 'review', 'submitting'].includes(r.state) || couldnt(r))) return null;
   return (
     <>
       {you
         ? <Button size="sm" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>
-        : <Button size="sm" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
-      <Button size="sm" variant="ghost" className="text-destructive" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+        : r.state !== 'submitting' && <Button size="sm" variant="outline" disabled={ctl.isPending || attaching} onClick={() => once('take', () => ctl.mutateAsync(true))}>Take control</Button>}
+      <Stop r={r} size="sm" variant="ghost" className="text-destructive" />
     </>
   );
 }
@@ -86,17 +99,18 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile }: 
   );
   if (youHave(r)) return (
     <div className="grid gap-2 rounded-[9px] border border-blue-600 bg-blue-50/70 p-3 text-sm dark:border-blue-400 dark:bg-blue-950/40">
-      <div className="text-[11px] font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">You have control</div>
+      <div className="text-[11px] font-bold tracking-[.05em] text-blue-700 uppercase dark:text-blue-300">{stoppedByYou(r) ? 'Stopped. ' : ''}You have control</div>
       <div>Click and type in the page above. The agent is paused and watches; it does not act while you have control.</div>
       <Row>
         <Button disabled={busy} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back to the agent</Button>
-        <Button variant="outline" disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+        <Stop r={r} variant="outline" />
+        {stoppedByYou(r) && <Button variant="ghost" disabled={pending('close')} onClick={() => once('close', () => act.mutateAsync({ id: r.id, action: 'close' }))}>Close</Button>}
       </Row>
       <Note>When you hand back, the agent looks at the page again and continues from where you left it.</Note>
       {line}
     </div>
   );
-  if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Pressing Submit and waiting for the confirmation page. Don&apos;t close the app.</Callout>;
+  if (r.state === 'submitting') return <Callout tone="muted"><Spin /> Sending this page and waiting for the site to answer. Don&apos;t close the app.</Callout>;
   if (couldnt(r)) {
     // An API that sends `ask` (null once the file is in) gives needs-file the file card and a Try again, the primary button once the file is in (no banner then: the stop is answered); an older one gets today's card.
     const file = r.reason === 'needs-file' && r.ask !== undefined;

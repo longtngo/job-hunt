@@ -430,7 +430,8 @@ type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | '
 /** POST /apply's answer: the jobs it queued, with their runs, and the ones it refused, with why. */
 export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
 export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);
-export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'stop' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply']);
+export const APPLY_ACTION = ['apply', 'action'];
+export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'stop' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply'], undefined, undefined, undefined, APPLY_ACTION);
 export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);
