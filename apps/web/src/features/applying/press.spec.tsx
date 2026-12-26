@@ -627,11 +627,12 @@ describe('after Stop', () => {
     const { container } = render(panel());
     await screen.findByRole('button', { name: 'Stop' });
     const shownAway = () => container.querySelector('[data-actions]')!.className.includes('[&:not(:has(button))]:hidden');
+    const hides = () => container.querySelector('[data-actions]')!.className.includes(':hidden'); // drawn, empty as it is, until then
     d = detail({ state: 'closed', reason: 'closed-by-you', endedAt: AT, jobBack: false });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull(), { timeout: 4000 });
-    expect(shownAway()).toBe(false);
+    expect(hides()).toBe(false);
     await wait(1500);
-    expect(shownAway()).toBe(false);
+    expect(hides()).toBe(false);
     await waitFor(() => expect(shownAway()).toBe(true), { timeout: 1500 });
   }, 12_000);
 
