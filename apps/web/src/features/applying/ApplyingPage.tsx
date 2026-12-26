@@ -48,7 +48,7 @@ function Row({ r, n, line, current, onOpen, title, children, late }: { r: ApplyR
   const name = `apply-run-${r.id}`;
   return (
     <article aria-labelledby={name} data-sig={`${r.id}|${r.state}`} data-card={late} className={cn('flex flex-wrap items-center gap-x-2 border-b px-4', current && 'bg-accent')}>
-      <button type="button" title={title} aria-current={current || undefined} className="flex min-h-11 min-w-0 flex-[1_1_14rem] cursor-pointer items-start gap-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset" onClick={onOpen}>
+      <button data-free="" type="button" title={title} aria-current={current || undefined} className="flex min-h-11 min-w-0 flex-[1_1_14rem] cursor-pointer items-start gap-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset" onClick={onOpen}>
         <ScoreTile score={r.score} className="h-7 w-10 shrink-0 rounded-md text-sm" />
         <span className="grid min-w-0 flex-1 gap-0.5">
           <span className="truncate font-semibold" title={r.company ?? undefined}>{n != null && <span className="font-normal text-muted-foreground">{n}. </span>}<span id={name}>{r.company}</span></span>

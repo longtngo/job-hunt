@@ -25,7 +25,7 @@ function NoticeHead({ id, title, onClose, back }: Head) {
         <h2 data-job-title tabIndex={-1} className="text-lg leading-tight font-semibold outline-none">{title}</h2>
         <p className="text-sm text-muted-foreground">Job #{id}</p>
       </div>
-      {back !== null && <Button variant="ghost" size="sm" className="max-[839px]:h-11" onClick={onClose}>{back !== undefined && compact ? <><ChevronLeft />{back}</> : 'Close'}</Button>}
+      {back !== null && <Button data-free="" variant="ghost" size="sm" className="max-[839px]:h-11" onClick={onClose}>{back !== undefined && compact ? <><ChevronLeft />{back}</> : 'Close'}</Button>}
     </div>
   );
 }
@@ -42,12 +42,12 @@ function Missing({ id, gone, onClose, onInbox, back }: Omit<Head, 'id' | 'title'
       {gone && id != null ? <NoticeHead id={id} title="This job isn't here any more" onClose={onClose} back={back} />
         : <>
           {/* Loading can last, or never end: a phone's page needs its way out meanwhile. */}
-          {compact && back != null && <div className="border-b px-2 py-1"><Button variant="ghost" className="h-11" onClick={onClose}><ChevronLeft />{back}</Button></div>}
+          {compact && back != null && <div className="border-b px-2 py-1"><Button data-free="" variant="ghost" className="h-11" onClick={onClose}><ChevronLeft />{back}</Button></div>}
           <h2 className="sr-only">Job detail</h2>
         </>}
       <div className={NOTICE_BODY}>
         <p role="status">{gone ? 'It was deleted, or the link comes from a different copy of the app. Nothing else on this page is affected.' : 'Loading'}</p>
-        {gone && onInbox && <Button onClick={onInbox}>Back to Inbox</Button>}
+        {gone && onInbox && <Button data-free="" onClick={onInbox}>Back to Inbox</Button>}
       </div>
     </>
   );

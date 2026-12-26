@@ -84,11 +84,11 @@ export function Filters({ f, set, today, counts, rangeButton, onDates }: { f: Ac
       <Pick name="Time range" label={rangeLabel(f, today)} triggerRef={rangeButton}>
         <Radios value={f.preset} options={PRESETS} onPick={(preset) => set({ ...f, preset, from: null, to: null })} />
         <DropdownMenuSeparator />
-        <DropdownMenuItem className={ROW} onSelect={onDates}>Pick dates...</DropdownMenuItem>
+        <DropdownMenuItem data-free="" className={ROW} onSelect={onDates}>Pick dates...</DropdownMenuItem>
       </Pick>
       <Pick name="Kinds of event" label={kindLabel(f)}>
-        <DropdownMenuItem className={ROW} onSelect={(e) => keep(e, [...ACTIVITY_KINDS])}>All kinds</DropdownMenuItem>
-        <DropdownMenuItem className={ROW} onSelect={(e) => keep(e, [])}>No kinds</DropdownMenuItem>
+        <DropdownMenuItem data-free="" className={ROW} onSelect={(e) => keep(e, [...ACTIVITY_KINDS])}>All kinds</DropdownMenuItem>
+        <DropdownMenuItem data-free="" className={ROW} onSelect={(e) => keep(e, [])}>No kinds</DropdownMenuItem>
         <DropdownMenuSeparator />
         {KINDS.map(({ kind, label }) => (
           <Tick key={kind} count={counts[kind]} checked={f.kinds.includes(kind)} onChange={() => set({ ...f, kinds: ACTIVITY_KINDS.filter((k) => (k === kind ? !f.kinds.includes(k) : f.kinds.includes(k))) })}>{label}</Tick>

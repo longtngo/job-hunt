@@ -78,7 +78,7 @@ function Gone({ jobId, onClose }: { jobId: number; onClose: () => void }) {
       <h2 ref={title} tabIndex={-1} className="text-lg leading-tight font-semibold text-foreground outline-none">This job isn't here any more</h2>
       <div className="font-mono text-xs">Job #{jobId}</div>
       <p role="status">The chat in this link belonged to a job that was deleted.</p>
-      <Button data-leave-chat className="pointer-coarse:h-11" onClick={onClose}>Close</Button>
+      <Button data-free="" data-leave-chat className="pointer-coarse:h-11" onClick={onClose}>Close</Button>
     </div>
   );
 }
@@ -101,7 +101,7 @@ function Recent({ jobId, onOpen }: { jobId: number; onOpen: (jobId: number) => v
         const j = jobs.find((x) => x.id === id)!;
         const mark = chatMark(chats[id]);
         return (
-          <DropdownMenuItem key={id} className="grid justify-items-start gap-0 pointer-coarse:min-h-11" onSelect={() => onOpen(id)}>
+          <DropdownMenuItem data-free="" key={id} className="grid justify-items-start gap-0 pointer-coarse:min-h-11" onSelect={() => onOpen(id)}>
             <span className="max-w-full truncate">{nameOf(j, id)}</span>
             <span className="max-w-full truncate text-xs text-muted-foreground">{mark ? MARK[mark][0] : j.title}</span>
           </DropdownMenuItem>
@@ -268,7 +268,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
         <Gone jobId={jobId} onClose={onClose} />
       </> : <>
         <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4 [@media(height<480px)]:py-[2px]">
-          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9', '[@media(height<480px)]:h-[44px]')} data-leave-chat aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
+          {page && <Button data-free="" variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9', '[@media(height<480px)]:h-[44px]')} data-leave-chat aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
           <Heading data-chat-title tabIndex={-1} className="min-w-0 flex-1 text-base font-semibold">
             <span className="block truncate" title={about}>Ask about {about}</span>
             <span className="block truncate text-sm font-normal text-muted-foreground [@media(height<360px)]:hidden" title={title}>{title}</span>
@@ -280,7 +280,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
               onKeyDownCapture={(e) => { if (e.key.length === 1 && e.currentTarget.dataset.state !== 'closed') { e.preventDefault(); e.stopPropagation(); } }}
             >
               <Recent jobId={jobId} onOpen={onOpenChat} />
-              <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={onManageSources}>What the chat may use</DropdownMenuItem>
+              <DropdownMenuItem data-free="" className="pointer-coarse:min-h-11" onSelect={onManageSources}>What the chat may use</DropdownMenuItem>
               {rows.length > 0 && <DropdownMenuItem className="pointer-coarse:min-h-11" onSelect={() => setClearing(true)}>Clear this chat...</DropdownMenuItem>}
               {/* Last: the first entry, where an Enter falls, never decides on the job. */}
               {page && compact && job?.status === 'ingested' && !job.archived && (
@@ -293,7 +293,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          {!page && <Button variant="ghost" data-leave-chat className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}
+          {!page && <Button data-free="" variant="ghost" data-leave-chat className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}
         </div>
         <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
         {other && (() => {

@@ -98,7 +98,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
       </div>
       {open && (
         <div ref={pane} className={cn('min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
-          {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" data-settings-back onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
+          {compact && <div className="border-b px-1 py-1"><Button data-free="" variant="ghost" className="h-11" data-settings-back onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
           {/* Outline buttons are white with a border, as in the prototype. */}
           <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
             {/* `learned`: what a job's "See what the scorer learned" looks for. */}

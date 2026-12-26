@@ -28,7 +28,7 @@ export const History = ({ h }: { h: HistoryItem[] }) => h.length > 0 ? <div clas
 export const OtherLink = ({ o, onOpen, text }: { o: JobRef; onOpen: (id: number) => void; text?: string }) => {
   const open = () => onOpen(o.id);
   return (
-    <span role="button" tabIndex={0} className="cursor-pointer font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+    <span data-free="" role="button" tabIndex={0} className="cursor-pointer font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
       onClick={open} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); open(); } }}>
       {text ?? `${jobInSentence(o)} - ${o.title}`}
     </span>

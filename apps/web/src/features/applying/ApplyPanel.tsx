@@ -231,7 +231,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
         <Actions><Button variant="ghost" onClick={onClose}>Close</Button>{startOver()}</Actions>
-        <Note>Change the {plural(r.keepOpenMin, 'minute')} in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
+        <Note>Change the {plural(r.keepOpenMin, 'minute')} in <Button data-free="" variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
       </>
     );
   }
@@ -326,7 +326,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
   const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
-  const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
+  const chat = onChat && <Button data-free="" variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
 
   if (mode === 'expanded') return (
     <section {...held} aria-label="Run screen" data-sig={sig} className={cn('grid min-h-0 min-w-0 flex-1 auto-rows-max grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1 min-[900px]:grid-rows-[auto_minmax(0,1fr)_auto] min-[900px]:overflow-hidden', WRAP, compact && TOUCH)}>
@@ -336,7 +336,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         {/* On a phone the way back is first and at the far end, where Expand was pressed; Stop is not. */}
         <span className={cn('ml-auto flex flex-wrap items-center gap-1.5', compact && '-order-1 w-full justify-end')}>{compact ? null : <><RunStatePill r={r} /><span data-guard className="contents"><Take r={r} /><Stop r={r} /></span></>}
           {chat}
-          <Button ref={back} variant="ghost" data-unguarded="" onClick={() => onMode('side')}>⤡ Show the list</Button>
+          <Button data-free="" ref={back} variant="ghost" data-unguarded="" onClick={() => onMode('side')}>⤡ Show the list</Button>
           {!compact && <span data-guard className="contents"><HandBack r={r} /></span>}
         </span>
         {compact && <span data-guard className="flex w-full flex-wrap items-center gap-1.5"><RunStatePill r={r} /><Stop r={r} /><Take r={r} /><span className="ml-auto flex empty:hidden"><HandBack r={r} /></span></span>}
@@ -374,13 +374,13 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             {compact && <h1 className="sr-only">Applying</h1>}
             {compact && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button variant="ghost" className="-ml-2.5" aria-label="Back to Applying" onClick={onClose}><ChevronLeftIcon />Applying</Button>
+                <Button data-free="" variant="ghost" className="-ml-2.5" aria-label="Back to Applying" onClick={onClose}><ChevronLeftIcon />Applying</Button>
                 <span className="ml-auto flex flex-wrap gap-1.5">{chat}<Button ref={expand} variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button></span>
               </div>
             )}
             <div className="flex items-start gap-3">
               <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                <h2 ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></h2>
+                <h2 ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button data-free="" type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></h2>
                 <p data-run-company className="text-sm">{company}</p>
               </div>
               <ScoreTile score={r.score} className="size-11 shrink-0 rounded-lg text-base" />
@@ -393,7 +393,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
           {queue.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 text-xs [overflow-wrap:anywhere] text-muted-foreground">
               {queue.length} more queued: {queue.map((q) => q.company).join(', ')} ·{' '}
-              <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onApplying}>See the list</Button>
+              <Button data-free="" variant="link" className="h-auto p-0 text-xs underline" onClick={onApplying}>See the list</Button>
             </div>
           )}
           {/* contents: the grid still lays the cards out. A box focused by keyboard is scrolled clear of the bar (Chrome ignores scroll-padding when it focuses a textarea). */}

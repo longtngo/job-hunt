@@ -272,7 +272,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
     body = (
       <div className="min-h-full bg-card">
         <div className="sticky top-0 z-10 flex min-h-13 items-center gap-2 border-b bg-card px-2">
-          <Button variant="ghost" className="size-9" aria-label="Back to applications" title="Back to applications" onClick={() => onStage('applied')}><ChevronLeftIcon /></Button>
+          <Button data-free="" variant="ghost" className="size-9" aria-label="Back to applications" title="Back to applications" onClick={() => onStage('applied')}><ChevronLeftIcon /></Button>
           <h1 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none">Finished <span className="font-normal text-muted-foreground tabular-nums">{lists.finished.length}</span></h1>
         </div>
         {lists.finished.length ? <div data-focus-group>{rows('finished')}</div> : blank('Nothing finished yet', 'Applications that ended are listed here, with how they ended.')}

@@ -412,7 +412,7 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
       {held && (
         <p className="mt-2 text-muted-foreground">
           Held at {eff.score != null && eff.score < 2 ? f1(eff.score) : 2} because the post breaks one of your rules, so changing scores would not bring it back. Use Move to Inbox if the rule is wrong here.
-          {filtered.onRules && <> <Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={filtered.onRules}>See the rules</Button></>}
+          {filtered.onRules && <> <Button data-free="" variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={filtered.onRules}>See the rules</Button></>}
         </p>
       )}
       {editing && filtered && (

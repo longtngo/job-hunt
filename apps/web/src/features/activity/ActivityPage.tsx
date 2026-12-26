@@ -63,7 +63,7 @@ function Line({ r, onOpen, byJob, focus }: { r: Row; onOpen: Open; byJob: boolea
     <li data-row data-key={r.key} className="border-b">
       {r.jobId == null
         ? <div tabIndex={-1} ref={take} className={cls}>{body}</div>
-        : <button type="button" ref={take} className={cn(cls, 'hover:bg-muted')} onClick={() => onOpen(r)}>{body}</button>}
+        : <button data-free="" type="button" ref={take} className={cn(cls, 'hover:bg-muted')} onClick={() => onOpen(r)}>{body}</button>}
     </li>
   );
 }

@@ -298,7 +298,7 @@ export function SearchesPage({ onOpen, at: linked, onAt, onPage, startNew, onSta
       <div ref={root} className={cn('min-h-full bg-card', WHITE)}>
         {page ? (
           <>
-            <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" onClick={() => shut(at.search, view === 'edit' ? '[data-land="edit"]' : view === 'new' ? '[data-land="new"]' : at.run === null ? '[data-run]' : `[data-run="${at.run}"]`)}><ChevronLeftIcon aria-hidden />Searches</Button></div>
+            <div className="border-b px-1 py-1"><Button data-free="" variant="ghost" className="h-11" onClick={() => shut(at.search, view === 'edit' ? '[data-land="edit"]' : view === 'new' ? '[data-land="new"]' : at.run === null ? '[data-run]' : `[data-run="${at.run}"]`)}><ChevronLeftIcon aria-hidden />Searches</Button></div>
             {note}
             {pane}
           </>
