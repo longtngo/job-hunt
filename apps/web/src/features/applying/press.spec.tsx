@@ -612,6 +612,29 @@ describe('after Stop', () => {
     expect(within(container.querySelector<HTMLElement>('[data-actions]')!).getByText('Hand back')).toBeTruthy();
   }, 10_000);
 
+  it('the bar is one row: Stop, Hand back\'s place, then the card\'s button', async () => {
+    serve(detail({ state: 'review', review }));
+    const { container } = render(panel());
+    await screen.findByRole('button', { name: 'Stop' });
+    const row = container.querySelector('[data-actions] > div')!;
+    expect([...row.children].map((c) => (c.matches('[data-stop]') ? 'stop' : c.textContent?.startsWith('Hand back') ? 'hand back' : 'card'))).toEqual(['stop', 'hand back', 'card']);
+  });
+
+  it('a bar with no button goes 2 s after the run ends, not before, and a finger takes nothing where it was', async () => {
+    let d = detail({ state: 'running' });
+    serve(d);
+    server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json(d)));
+    const { container } = render(panel());
+    await screen.findByRole('button', { name: 'Stop' });
+    const shownAway = () => container.querySelector('[data-actions]')!.className.includes('[&:not(:has(button))]:hidden');
+    d = detail({ state: 'closed', reason: 'closed-by-you', endedAt: AT, jobBack: false });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull(), { timeout: 4000 });
+    expect(shownAway()).toBe(false);
+    await wait(1500);
+    expect(shownAway()).toBe(false);
+    await waitFor(() => expect(shownAway()).toBe(true), { timeout: 1500 });
+  }, 12_000);
+
   it.each(['submitting', 'confirm'] as const)('a run that is %s holds Hand back\'s place', async (state) => {
     serve(detail({ state }));
     const { container } = render(panel());

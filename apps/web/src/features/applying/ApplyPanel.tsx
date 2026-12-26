@@ -12,7 +12,7 @@ import { FileAskCard, PanelCards, skippedText } from './PanelCards';
 import { RunLive } from './RunLive';
 import { Spin, StepList } from './StepList';
 import { MessageBar } from '@/features/shell/MessageBar';
-import { useGuard } from './press';
+import { spent, TIMES, useGuard } from './press';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { useCompact } from '@/lib/use-compact';
 import { ChevronLeftIcon } from 'lucide-react';
@@ -252,6 +252,25 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   // Off, the panel is only the "Did it go through?" card: no queue line pointing at the Applying tab.
   const waiting = useApply().data?.queue ?? [];
   const queue = applyOn && !listShown ? waiting.filter((q) => q.id !== runId) : [];
+  // A bar with no button holds places for a finger aimed at what stood there. 2 s after the run ended (at once, if it was first read
+  // ended) it goes, and where it was takes no press for the usual time: what moves up there was not what was aimed at.
+  const over = r && (r.state === 'submitted' || r.state === 'closed');
+  const open = useRef<number>(undefined);
+  const [gone, setGone] = useState<number>();
+  useEffect(() => {
+    if (!r) return;
+    if (!over) { open.current = r.id; setGone(undefined); return; }
+    if (open.current !== r.id) { setGone(r.id); return; }
+    const t = setTimeout(() => {
+      const area = bar?.closest('[data-actions]'), panel = area?.closest('aside');
+      if (area && panel && !area.querySelector('button')) {
+        const a = area.getBoundingClientRect(), p = panel.getBoundingClientRect();
+        spent(new DOMRect(p.x, a.y, p.width, p.bottom - a.y));
+      }
+      setGone(r.id);
+    }, TIMES.late);
+    return () => clearTimeout(t);
+  }, [r?.id, over, bar]);
   // The stopped page's keep-open countdown: from a minute before closeAt, ticking each second.
   const ticking = r?.state === 'stopped' && r.closeAt != null;
   const [now, setNow] = useState(Date.now);
@@ -336,14 +355,12 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
   const actions = (
-    <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2 [&:not(:has(button,[data-held]))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
-      {/* On the card's column, as the prototype has it. Hand back's row is the edge one: under Stop's on a phone, over it elsewhere. */}
-      <div className={cn('mx-auto flex w-full max-w-[760px] gap-2 px-4', compact ? 'flex-col' : 'flex-col-reverse')}>
-        <div className={cn('flex gap-2', compact ? 'items-end' : 'items-start')}>
-          <Stop r={r} />
-          <div ref={setBar} className="ml-auto flex min-w-0 flex-wrap justify-end gap-2" />
-        </div>
-        <div className="flex justify-end empty:hidden"><HandBack r={r} /></div>
+    <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2', gone === r.id ? '[&:not(:has(button))]:hidden' : '[&:not(:has(button,[data-held]))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
+      {/* One row on the card's column: Stop, Hand back's own place beside it, the card's button at the far end. It wraps only where they do not fit. */}
+      <div className={cn('mx-auto flex w-full max-w-[760px] flex-wrap gap-2 px-4', compact ? 'items-end' : 'items-start')}>
+        <Stop r={r} />
+        <HandBack r={r} />
+        <div ref={setBar} className="flex min-w-0 flex-1 basis-32 flex-wrap justify-end gap-2 empty:hidden" />
       </div>
     </div>
   );

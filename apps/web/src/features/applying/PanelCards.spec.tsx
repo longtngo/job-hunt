@@ -514,7 +514,8 @@ describe('PanelCards: submitted', () => {
     mount(<PanelCards run={done()} {...c} />);
     expect(screen.getByText(`Submitted at ${hhmm}.`)).toBeTruthy();
     expect(await screen.findByText(`${CO}'s page said "Thank you for applying!". The job moved to Applied with a follow-up on Dec 5.`, { exact: false })).toBeTruthy();
-    expect(screen.getByText('Undo only moves the card back; the application itself was sent.')).toBeTruthy();
+    const note = screen.getByText('Undo only moves the card back; the application itself was sent.');
+    expect(screen.getByRole('button', { name: 'Undo the move to Applied' }).compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under its button, not above
     fireEvent.click(btn('See what was sent'));
     expect(c.onOpenJob).toHaveBeenCalledWith(101);
     fireEvent.click(btn('Close'));

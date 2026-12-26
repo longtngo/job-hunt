@@ -266,9 +266,13 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
         <Button variant="outline" onClick={onClose}>Close</Button>
       </Row>
       {undo.error && <p role="alert" className="text-xs text-lo">{undo.error.message}</p>}
-      {canUndo && <Note>Undo only moves the card back; the application itself was sent.</Note>}
-      {/* At the far end, under the words: "Yes, it was sent" stood at the near end, and more taps there must undo nothing. */}
-      {canUndo && <div className="flex justify-end"><Button variant="ghost" disabled={undo.isPending} onClick={() => once('undo', async () => { await undo.mutateAsync({ id: r.jobId, status: 'ingested', from: 'applied' }); })}>Undo the move to Applied</Button></div>}
+      {/* At the far end: "Yes, it was sent" stood at the near end, and more taps there must undo nothing. */}
+      {canUndo && (
+        <div className="grid justify-items-end gap-1 text-right">
+          <Button variant="ghost" disabled={undo.isPending} onClick={() => once('undo', async () => { await undo.mutateAsync({ id: r.jobId, status: 'ingested', from: 'applied' }); })}>Undo the move to Applied</Button>
+          <Note>Undo only moves the card back; the application itself was sent.</Note>
+        </div>
+      )}
     </>
   );
 }
