@@ -33,10 +33,46 @@ function held(e: MouseEvent) {
   return x >= r.left - NEAR && x <= r.right + NEAR && y >= r.top - NEAR && y <= r.bottom + NEAR ? t : null;
 }
 
+/**
+ * A double tap's second press lands on what the first one opened. Each entry of a menu, sheet or submenu, and each suggested question,
+ * takes no pointer press for `OPENED_FOR` ms from when it is drawn; one within `SPOT` px of the press that opened it, for `SPOT_FOR` ms.
+ * Keys are never held.
+ */
+export const OPENED_FOR = 800;
+export const SPOT_FOR = 1500;
+const SPOT = 24;
+let tap = { x: 0, y: 0, t: -Infinity };
+const since = new WeakMap<Element, { at: number; spot?: { x: number; y: number } }>();
+/** A `ref` for each such thing. */
+export function justOpened(el: Element | null) {
+  if (!el || since.has(el)) return;
+  const at = performance.now();
+  el.setAttribute('data-just-opened', '');
+  since.set(el, { at, spot: at - tap.t < 3000 ? tap : undefined });
+}
+function early(el: Element) {
+  const o = since.get(el);
+  if (!o) return false;
+  const age = performance.now() - o.at;
+  if (age < OPENED_FOR) return true;
+  if (age >= SPOT_FOR || !o.spot) return false;
+  const r = el.getBoundingClientRect(), { x, y } = o.spot;
+  return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)) <= SPOT;
+}
+/** Where a pointer was just let go: a menu clicks the entry itself then, with no count, when the press began elsewhere. */
+let up: Element | null = null;
+
 if (typeof document !== 'undefined') {
+  document.addEventListener('pointerup', (e) => { up = (e.target as Element).closest?.('[data-just-opened]') ?? null; setTimeout(() => { up = null; }); }, true);
   // A menu opens on the way down, a row is swiped from there: the page's own handlers do not hear it.
-  document.addEventListener('pointerdown', (e) => { down = e.pointerType; if (held(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+  document.addEventListener('pointerdown', (e) => { down = e.pointerType; tap = { x: e.clientX, y: e.clientY, t: performance.now() }; if (held(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
   document.addEventListener('click', (e) => {
+    const entry = (e.target as Element).closest?.('[data-just-opened]');
+    if (entry && (e.detail > 0 || entry === up) && early(entry)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return refused(entry);
+    }
     const own = (e.target as Element).closest?.('[data-message-bar] button');
     if (own) {
       // Read before the bar acts on the press: it may be gone after.

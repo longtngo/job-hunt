@@ -1,4 +1,5 @@
 import { AlarmClockIcon, ChevronDownIcon } from 'lucide-react';
+import { justOpened } from '@/lib/too-soon';
 import { useRef, useState, type ReactNode, type Ref } from 'react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -52,10 +53,10 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
         <SheetContent side="bottom" showCloseButton={false} aria-describedby={undefined} className="max-h-dvh gap-1 overflow-y-auto p-3" onCloseAutoFocus={(e) => { e.preventDefault(); opener.current?.focus(); }}>
           <SheetTitle className="px-2 py-1.5 text-xs font-normal text-muted-foreground">{caption}</SheetTitle>
           {choices.map((c) => (
-            <Button key={c.key} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick(c.key))}><ShortTime k={c.key} /><span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until, now)}</span></Button>
+            <Button key={c.key} ref={justOpened} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick(c.key))}><ShortTime k={c.key} /><span className="ml-auto text-xs text-muted-foreground">{shortWake(c.until, now)}</span></Button>
           ))}
-          <Button variant="ghost" className="min-h-11 justify-start border-t" onClick={done(onSpecify)}>Pick a date and time…</Button>
-          <Button variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick('forever'))}>Until I bring it back</Button>
+          <Button ref={justOpened} variant="ghost" className="min-h-11 justify-start border-t" onClick={done(onSpecify)}>Pick a date and time…</Button>
+          <Button ref={justOpened} variant="ghost" className="min-h-11 justify-start" onClick={done(() => onPick('forever'))}>Until I bring it back</Button>
         </SheetContent>
       </Sheet>
     </>

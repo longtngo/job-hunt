@@ -1,6 +1,16 @@
 import * as React from 'react';
 import { cn } from 'cn';
 import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui';
+import { justOpened } from '@/lib/too-soon';
+
+/** An entry takes no press just after it was drawn (lib/too-soon). */
+function useOpened(ref: React.Ref<HTMLDivElement> | undefined) {
+  return React.useCallback((el: HTMLDivElement | null) => {
+    justOpened(el);
+    if (typeof ref === 'function') return ref(el);
+    if (ref) ref.current = el;
+  }, [ref]);
+}
 
 function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
   return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />;
@@ -33,9 +43,10 @@ function DropdownMenuContent({
   );
 }
 
-function DropdownMenuItem({ className, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Item>) {
+function DropdownMenuItem({ className, ref, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Item>) {
   return (
     <DropdownMenuPrimitive.Item
+      ref={useOpened(ref)}
       data-slot="dropdown-menu-item"
       className={cn(
         ITEM,
@@ -70,9 +81,10 @@ function DropdownMenuRadioGroup({ ...props }: React.ComponentProps<typeof Dropdo
   return <DropdownMenuPrimitive.RadioGroup data-slot="dropdown-menu-radio-group" {...props} />;
 }
 
-function DropdownMenuRadioItem({ className, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
+function DropdownMenuRadioItem({ className, ref, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
   return (
     <DropdownMenuPrimitive.RadioItem
+      ref={useOpened(ref)}
       data-slot="dropdown-menu-radio-item"
       className={cn(
         ITEM,

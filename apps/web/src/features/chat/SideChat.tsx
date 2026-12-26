@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { justOpened } from '@/lib/too-soon';
 import { ArrowUpIcon, ChevronLeftIcon, MoreHorizontal, SquareIcon, TriangleAlert, XIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { CHAT_TEXT_MAX, EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
@@ -317,7 +318,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
               <div className="text-muted-foreground">The AI reads the post, the company research, the score{(chat.data?.sources ?? []).some((s) => s.key === 'reports' && !s.why) ? ', your resume and your reports' : ' and your resume'}, and can search the web.</div>
               <div className="text-muted-foreground">Or paste a question from the application form to get a draft answer.</div>
               <div className="mt-3 grid gap-2">
-                {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} variant="outline" className="h-auto min-h-9 justify-start py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11" disabled={!canSend} onClick={() => { input.current?.focus(); submit(s); }}>{s}</Button>)}
+                {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} ref={justOpened} variant="outline" className="h-auto min-h-9 justify-start py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11" disabled={!canSend} onClick={() => { input.current?.focus(); submit(s); }}>{s}</Button>)}
               </div>
             </div>
           ) : (
