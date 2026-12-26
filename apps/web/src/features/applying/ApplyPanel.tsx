@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
-import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver } from '@/api/hooks';
+import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver, useStopRun } from '@/api/hooks';
 import { cn } from '@/lib/utils';
 import { mmss, plural, shortDate } from '@/lib/format';
 import { History, OtherLink } from '@/features/shared/DuplicateNote';
@@ -73,19 +73,19 @@ const open = (r: ApplyRunDetail) => youHave(r) || ['starting', 'running', 'waiti
 
 /** The one Stop of the run, whatever card is up. */
 function Stop({ r }: { r: ApplyRunDetail }) {
-  const act = useApplyAction();
+  const stop = useStopRun();
   const { once, pending } = useOnce();
   // While a page is on its way too: the server stops there, and then asks whether it went through.
   const stoppable = r.state === 'submitting' || (open(r) && !byYou(r));
   const was = useRef<number>(undefined);
   if (stoppable) was.current = r.id;
-  // Its place stays empty once it has stopped the run, or the run turned to that question under it: no other button moves to where the finger is.
+  // Its place stays empty once it has stopped the run, or the run was sent (or turned to that question) under it: no other button moves to where the finger is.
   if (!stoppable) {
-    if (r.state === 'confirm' && was.current === r.id) return <Gap held>Stop</Gap>;
+    if ((r.state === 'confirm' || r.state === 'submitted') && was.current === r.id) return <Gap held>Stop</Gap>;
     return r.state === 'stopped' || r.state === 'closed' ? <Gap>Stop</Gap> : null;
   }
   const why = r.state === 'review' ? applyCopy.review.stop : r.turn === 'sign-in' ? "Stop, I'll apply myself" : undefined;
-  return <Button variant="outline" data-stop={r.id} className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>;
+  return <Button variant="outline" data-stop={r.id} className="text-destructive" title={why} disabled={pending('stop')} onClick={() => once('stop', () => stop.mutateAsync(r.id))}>Stop</Button>;
 }
 
 /** An empty place the size of a button, so what stands beside it does not move. */
@@ -106,7 +106,7 @@ function HandBack({ r }: { r: ApplyRunDetail }) {
   const ctl = useControl(r.id);
   const { once } = useOnce();
   const attaching = useAttaching(r.id);
-  if (!youHave(r)) return open(r) || ['submitting', 'confirm', 'stopped'].includes(r.state) ? <Gap>Hand back</Gap> : null;
+  if (!youHave(r)) return open(r) || ['submitting', 'confirm', 'submitted', 'stopped'].includes(r.state) ? <Gap>Hand back</Gap> : null;
   return <Button data-typed-past="" aria-label="Hand back to the agent" title="Hand back to the agent" disabled={ctl.isPending || attaching} onClick={() => once('hand-back', () => ctl.mutateAsync(false))}>Hand back</Button>;
 }
 

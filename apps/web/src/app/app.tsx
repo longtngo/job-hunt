@@ -475,6 +475,9 @@ export function App() {
   const openRow = (id: number) => { if (id !== selectedId || q) focusJob.current = id; setShut(false); setSelectedId(id); };
   /** A link to a job from anywhere else: the Inbox list it is in, else the Board. A job in neither (archived) opens beside this page. */
   const openJob = (id: number) => leave(() => openJobNow(id));
+  // For a message that offers a job later (Remove's "Open job"): the lists as they are then, not as they were when it was said.
+  const jobOpener = useRef(openJob);
+  jobOpener.current = openJob;
   const openJobNow = (id: number) => {
     const found = live.some((j) => j.id === id) ? locate(live, id, placeCtx, list) : null;
     setChatOn(false);
@@ -674,7 +677,7 @@ export function App() {
       <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} at={found} onAt={setFound} onPage={setSearchPage} startNew={newSearch} onStarted={() => setNewSearch(false)} /></TabsContent>
       {/* The list of runs (kept with no live jobs left, as Profile is), and the open run beside it or, where there is no room, in its place. */}
       <TabsContent value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
-        {!(run && (expanded || oneColumn)) && <div className={cn('min-h-0 min-w-0 overflow-auto', run ? 'w-[360px] shrink-0 border-r' : 'flex-1')}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={openJob} onInbox={() => setTab('inbox')} /></div>}
+        {!(run && (expanded || oneColumn)) && <div className={cn('min-h-0 min-w-0 overflow-auto', run ? 'w-[360px] shrink-0 border-r' : 'flex-1')}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={(id) => jobOpener.current(id)} onInbox={() => setTab('inbox')} /></div>}
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>

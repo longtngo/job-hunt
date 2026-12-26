@@ -64,6 +64,12 @@ function look(b: Element, now: number): Seen {
 const been = new Set<string>();
 const early = (s: Seen, now: number) => s.late !== null && !been.has(s.late) && now - s.lateAt < TIMES.late;
 
+/** Where a row went with nothing of its list coming up into its place: a finger's press there takes nothing for `late` ms. */
+let hole: { r: DOMRect; until: number } | undefined;
+export const spent = (r: DOMRect) => { hole = { r, until: performance.now() + TIMES.late }; };
+const inHole = ({ detail, clientX: x, clientY: y, target }: MouseEvent) => !!hole && detail > 0 && performance.now() < hole.until
+  && x >= hole.r.left && x < hole.r.right && y >= hole.r.top && y < hole.r.bottom && !(target as Element).closest?.('[data-message-bar]');
+
 type Press = { t: number; el: Element; key: string };
 let last: Press | null = null;
 let before: Press | null = null;
@@ -74,7 +80,11 @@ function press(e: Event) {
   last = { t: performance.now(), el, key: meaning(el) };
 }
 /** A press on the button that waits is not being in its card: it may be the second press meant for the card before. */
+let moving = false;
+/** A focus the app moves itself: the person has not been in that card. */
+export function focusFor(el: HTMLElement) { moving = true; el.focus({ preventScroll: true }); moving = false; }
 function visit(e: Event) {
+  if (moving) return;
   const t = e.target as Element;
   const card = !t.closest?.('button[data-late], span[data-late] button') && t.closest?.('[data-card]')?.getAttribute('data-card');
   if (card) been.add(card);
@@ -110,6 +120,7 @@ if (typeof document !== 'undefined') {
     else if ((e.target as Element).closest?.(GUARDED)) e.preventDefault();
   }, true);
   document.addEventListener('click', (e) => {
+    if (inHole(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
     const b = (e.target as Element).closest?.<HTMLElement>(GUARDED);
     if (!b) return;
     const now = performance.now();

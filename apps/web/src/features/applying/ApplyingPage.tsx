@@ -1,12 +1,14 @@
-import { useRef, useState } from 'react';
-import { APPLY_SLOT_STATES, applyCopy, needsYouOf, noUsableApply, type ApplyRunView, type ApplyState } from '@jh/shared';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { APPLY_SLOT_STATES, applyCopy, localDay, needsYouOf, noUsableApply, type ApplyRunView, type ApplyState, type JobsData } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { ApiError } from '@/api/client';
+import { api, ApiError } from '@/api/client';
+import { PLACE_NAMES, placeOf } from '@/lib/lists';
 import { toast } from '@/lib/messages';
-import { useApply, useApplyAction, useApplyEnabled, useEnqueue, useOnce, usePauseQueue, useRunNext } from '@/api/hooks';
+import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext, useStopRun } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { TOUCH } from './ApplyPanel';
-import { useGuard } from './press';
+import { focusFor, spent, useGuard } from './press';
 import { clock, dateTime, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -74,26 +76,44 @@ function useLater(kind: string, id: number, at: unknown) {
   return seen.current.times ? `${kind}:${id}:${seen.current.times}` : undefined;
 }
 
-/** One queued run; a Remove the server refuses with 409 (the run started meanwhile) shows Stop instead. */
-function Queued({ r, n, onOpenJob }: { r: ApplyRunView; n: number; onOpenJob: (id: number) => void }) {
+/** Where a removed job is now, as a sentence; nothing when the list does not say. */
+const whereIs = (jobId: number, d: JobsData) => {
+  const j = d.jobs.find((x) => x.id === jobId);
+  if (!j || j.archived) return '';
+  const p = placeOf(j, { today: localDay(), rejected: d.rejected, duplicates: d.duplicates });
+  return p === 'decide' ? ' It is still in To decide.' : ` It is in ${PLACE_NAMES[p]}.`;
+};
+
+/** One queued run; a Remove the server refuses with 409 (the run started meanwhile) shows Stop instead.
+ * `onRemove` is told as Remove is pressed, and answers how to take that back. */
+function Queued({ r, n, onOpenJob, onRemove }: { r: ApplyRunView; n: number; onOpenJob: (id: number) => void; onRemove: (row: Element) => () => void }) {
   const act = useApplyAction();
+  const stop = useStopRun();
   const next = useRunNext();
+  const qc = useQueryClient();
   const { once, pending } = useOnce();
   const [started, setStarted] = useState(false);
   const late = useLater('row', r.id, n);
-  const enqueue = useEnqueue();
   const name = r.company ?? 'the job';
-  // Put back, it joins the end of the queue: the server has no way to its old place.
-  const run = () => enqueue.mutateAsync([r.jobId]).then((x) => (x.queued.length ? undefined : `${name} could not be queued again.`));
-  const remove = () => once('remove', () => act.mutateAsync({ id: r.id, action: 'remove' }).then(
-    () => toast(`Removed ${name} from the queue.`, { undo: { said: `${name} is back, at the end of the queue.`, failed: `Couldn't put ${name} back.`, run } }),
-    (e: unknown) => { setStarted(e instanceof ApiError && e.status === 409); throw e; },
-  ));
+  // No Undo: putting it back would queue an application from a message.
+  const remove = (e: React.MouseEvent) => {
+    const row = e.currentTarget.closest('article')!;
+    once('remove', () => {
+      const kept = onRemove(row);
+      return act.mutateAsync({ id: r.id, action: 'remove' }).then(
+        async () => {
+          const where = await qc.ensureQueryData({ queryKey: ['jobs'], queryFn: () => api<JobsData>('GET', 'jobs') }).then((d) => whereIs(r.jobId, d), () => '');
+          toast(`Removed ${name} from the queue.${where}`, { action: { label: 'Open job', onClick: () => onOpenJob(r.jobId) } });
+        },
+        (x: unknown) => { kept(); setStarted(x instanceof ApiError && x.status === 409); throw x; },
+      );
+    });
+  };
   return (
     <Row r={r} n={n} late={late} title="Open the job" onOpen={() => onOpenJob(r.jobId)} line={r.heldBy ? <span>{applyCopy.heldBy(r.heldBy.company)}</span> : <span>Waiting</span>}>
       <Button variant="ghost" className={BTN} disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
-        ? <Button variant="outline" data-stop={r.id} className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => act.mutateAsync({ id: r.id, action: 'stop' }))}>Stop</Button>
+        ? <Button variant="outline" data-stop={r.id} className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => stop.mutateAsync(r.id))}>Stop</Button>
         : <Button variant="ghost" className={BTN} aria-label={`Remove ${name}`} disabled={pending('remove')} onClick={remove}>Remove</Button>}
     </Row>
   );
@@ -126,11 +146,31 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
   const compact = useCompact();
   useGuard();
   const turned = useLater('pause', 0, data?.paused);
+  // The rows Remove was pressed on. As one goes: focus lands on the next row's name, else the one before, else the heading; and where
+  // no row comes up into its place, a second press there takes nothing.
+  const going = useRef(new Map<number, { to: number[]; after: number[]; r: DOMRect }>());
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    for (const [id, g] of going.current) {
+      if (!data || data.queue.some((q) => q.id === id)) continue;
+      going.current.delete(id);
+      if (!data.queue.some((q) => g.after.includes(q.id))) spent(g.r);
+      if (document.activeElement && document.activeElement !== document.body) continue;
+      const names = g.to.map((x) => document.querySelector<HTMLElement>(`article[aria-labelledby="apply-run-${x}"] > button`));
+      const to = names.find(Boolean) ?? heading.current;
+      if (to) focusFor(to);
+    }
+  });
   if (!data) return isError ? <div className="p-4"><p role="alert" className="text-sm text-destructive">Could not load Apply for me. <Button variant="outline" className="ml-1" onClick={() => void refetch()}>Retry</Button></p></div> : null;
   const { now, queue, paused } = data;
   // Off: only the runs waiting at "Did it go through?" (no Now, queue, Pause or Start over); none, no page.
   const finished = on ? data.finished : data.finished.filter((r) => r.state === 'confirm');
   const rowOf = (r: ApplyRunView) => <Finished key={r.id} r={r} current={openId === r.id} onOpenRun={onOpenRun} />;
+  const removing = (i: number) => (row: Element) => {
+    const ids = queue.map((q) => q.id);
+    going.current.set(ids[i], { to: [...ids.slice(i + 1), ...ids.slice(0, i).reverse()], after: ids.slice(i + 1), r: row.getBoundingClientRect() });
+    return () => void going.current.delete(ids[i]);
+  };
   const live = (r: ApplyRunView) => <Row r={r} current={openId === r.id} onOpen={() => onOpenRun(r.id, r.jobId)} line={<><RunStatePill r={r} /> <span>{[r.line, r.startedAt && `started ${clock(r.startedAt)}`].filter(Boolean).join(' · ')}</span></>} />;
   if (!on && !finished.length) return null;
   // What waits for the person comes first, wherever it stands in the queue's life.
@@ -142,7 +182,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
   return (
     <div className={cn('w-full', openId === undefined && 'max-w-[820px]', compact && TOUCH)}>
       <div className="grid gap-2 border-b px-4 py-3">
-        <h1 tabIndex={-1} data-focus-home className={cn('text-xl font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50', compact && 'sr-only')}>Applying</h1>
+        <h1 ref={heading} tabIndex={-1} data-focus-home className={cn('text-xl font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50', compact && 'sr-only')}>Applying</h1>
         {on && (
           <div className="flex flex-wrap items-center gap-2">
             <span className="mr-auto text-sm text-muted-foreground">{idle ? 'Nothing is running.' : 'One at a time, best fit first'}</span>
@@ -176,7 +216,7 @@ export function ApplyingPage({ onOpenRun, onOpenJob, onInbox, openId }: Applying
               {queue.length > 0 && (
                 <>
                   <Head title="Next" note={`${queue.length} queued, best fit first · they left the Inbox; Remove puts one back`} />
-                  {queue.map((r, i) => <Queued key={r.id} r={r} n={i + (now ? 2 : 1)} onOpenJob={onOpenJob} />)}
+                  {queue.map((r, i) => <Queued key={r.id} r={r} n={i + (now ? 2 : 1)} onOpenJob={onOpenJob} onRemove={removing(i)} />)}
                 </>
               )}
             </>
