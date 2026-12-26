@@ -2006,7 +2006,7 @@ describe('plus signs (real Chrome)', () => {
 /** Every plus badge's class, in document order, read through CDP's piercing DOM (closed roots included). The AX tree
  *  cannot tell a busy plus from a fresh one - both are labelled "Send to Job hunt" - so the spinner is read here. */
 async function badgeClasses(page: Page): Promise<string[]> {
-  type N = { attributes?: string[]; children?: N[]; shadowRoots?: N[] };
+  type N = { attributes?: string[]; children?: N[]; shadowRoots?: N[]; contentDocument?: N };
   const cdp = await page.context().newCDPSession(page);
   try {
     const { root } = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })) as { root: N };
@@ -2022,6 +2022,8 @@ async function badgeClasses(page: Page): Promise<string[]> {
         out.push(badge ? (attr(badge, 'class') ?? '?') : '?');
       }
       for (const c of [...(n.children ?? []), ...(n.shadowRoots ?? [])]) walk(c);
+      // A same-process iframe (another port is cross-origin but the same site) hangs off its element.
+      if (n.contentDocument) walk(n.contentDocument);
     };
     walk(root);
     return out;
@@ -2213,6 +2215,90 @@ describe('sent state is shared by every plus on one href (real Chrome)', () => {
       expect(await withPlus(page2)).toEqual(['promo', 'ai', 'title', 'other']);
       await page2.close();
     } finally {
+      await page.close();
+    }
+  });
+});
+
+// The content script runs in every frame, each with its own sent state, so the worker tells every frame of the
+// sender's tab about a send that succeeded.
+describe('a sent link shows as sent in every frame of the tab (real Chrome)', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await launchWithExtension();
+    await seedRules(h.worker);
+  });
+  afterAll(async () => {
+    await h.close();
+  });
+
+  const posts = (): Harness['api']['requests'] => h.api.requests.filter((r) => r.method === 'POST' && r.path === '/api/jobs');
+  const list = (jobs: string[]): string => `<ul>${jobs.map((j) => `<li><a href="${j}">Engineer</a></li>`).join('')}</ul>`;
+
+  /** A page holding `jobs`, and under them a cross-origin iframe holding the same ones. */
+  const openFramed = async (jobs: string[]): Promise<{ url: string; page: Page }> => {
+    const inner = await h.serveFixture(`<!doctype html><html><body>${list(jobs)}</body></html>`);
+    const url = await h.serveFixture(`<!doctype html><html><body>${list(jobs)}<iframe src="${inner}"></iframe></body></html>`);
+    return { url, page: await openAt(url, jobs.length) };
+  };
+  const openAt = async (url: string, each: number): Promise<Page> => {
+    const page = await h.context.newPage();
+    await page.goto(url, { waitUntil: 'load' });
+    await waitForPluses(page, each);
+    const frame = page.frames()[1];
+    if (!frame) throw new Error('no iframe');
+    await waitForPluses(frame, each);
+    return page;
+  };
+  const top = (page: Page, i: number) => page.locator('span[data-jh-plus]').nth(i);
+  const framed = (page: Page, i: number) => page.frameLocator('iframe').locator('span[data-jh-plus]').nth(i);
+
+  it('sending in one frame checks the same link in the other, both ways, and in no other tab', async () => {
+    // The first link carries a tracking parameter: the other frame keys on the live href, not the stripped one sent.
+    const { url, page } = await openFramed([
+      'https://jobs.lever.co/acme/frames-a?utm_source=li',
+      'https://jobs.lever.co/acme/frames-b',
+    ]);
+    const other = await openAt(url, 2);
+    try {
+      const before = posts().length;
+      await top(page, 0).click();
+      await page.waitForTimeout(400);
+      // Badges in document order: the page's two, then the iframe's two.
+      expect(await badgeClasses(page), 'sent in the page').toEqual(['badge ok', 'badge', 'badge ok', 'badge']);
+      await framed(page, 0).click();
+      await page.waitForTimeout(400);
+      expect(posts(), 'the checked plus in the iframe posted again').toHaveLength(before + 1);
+
+      await framed(page, 1).click();
+      await page.waitForTimeout(400);
+      expect(await badgeClasses(page), 'sent in the iframe').toEqual(Array(4).fill('badge ok'));
+      await top(page, 1).click();
+      await page.waitForTimeout(400);
+      expect(posts(), 'the checked plus in the page posted again').toHaveLength(before + 2);
+
+      expect(await badgeClasses(other), 'another tab was marked').toEqual(Array(4).fill('badge'));
+    } finally {
+      await page.close();
+      await other.close();
+    }
+  });
+
+  it('a refused send leaves the other frame as it was, and it can still be sent', async () => {
+    const { page } = await openFramed(['https://jobs.lever.co/acme/frames-refused']);
+    try {
+      const before = posts().length;
+      h.api.postStatus = 403;
+      await top(page, 0).click();
+      await page.waitForTimeout(400);
+      expect(await badgeClasses(page)).toEqual(['badge err', 'badge']);
+      h.api.postStatus = null;
+      await framed(page, 0).click();
+      await page.waitForTimeout(400);
+      expect(posts(), 'the iframe could not send after the refusal').toHaveLength(before + 2);
+      expect(await badgeClasses(page)).toEqual(['badge ok', 'badge ok']);
+    } finally {
+      h.api.postStatus = null;
       await page.close();
     }
   });

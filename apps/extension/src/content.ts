@@ -7,10 +7,11 @@
 import { compileRules, makeMatcher } from '@jh/shared';
 import { installCapture, installDragCapture } from './content/capture';
 import { applyState, setDraggedHref, startCorner } from './content/corner';
-import { handleFor, matchedCount, plusStarts, startPlus, stopPlus } from './content/plus';
+import { handleFor, matchedCount, plusStarts, setState, startPlus, stopPlus } from './content/plus';
 import { startHandshake } from './content/handshake';
 import { isWatching, parseLook, setLook, sheetCount, stopLook } from './content/look';
 import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
+import { isHttpUrl } from './messages';
 
 installCapture(handleFor);
 installDragCapture(setDraggedHref);
@@ -86,13 +87,17 @@ function askState(attempt: number): void {
   });
 }
 
-// The worker broadcasts `hidden` to every frame of the tab when the site is hidden (the corner's own listener is the
-// top frame's and answers other types).
+// The worker broadcasts to every frame of the tab: `hidden` when the site is hidden, `sent` when a link was sent from
+// one of them (the corner's own listener is the top frame's and answers other types).
 chrome.runtime.onMessage.addListener((message: unknown) => {
   const type = (message as { type?: unknown } | null)?.type;
   // The plus switch changed: ask again. `hidden` in the reply keeps a hidden site plus-free; the latch covers a frame
   // that was hidden in this page's life.
   if (type === 'plus') askState(0);
+  if (type === 'sent') {
+    const url = (message as { url?: unknown }).url;
+    if (isHttpUrl(url)) setState(url, 'ok');
+  }
   if (type !== 'hidden') return;
   stopPlus();
   stopLook();

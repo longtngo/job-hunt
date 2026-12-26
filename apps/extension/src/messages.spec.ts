@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { parseMessage } from './messages';
 
 describe('parseMessage', () => {
+  it("keeps a plus send's mark, and only a true one", () => {
+    const url = 'https://boards.greenhouse.io/acme/jobs/1';
+    expect(parseMessage({ type: 'send', url, mark: true })).toStrictEqual({ type: 'send', url, mark: true });
+    expect(parseMessage({ type: 'send', url, mark: 'yes' })).toStrictEqual({ type: 'send', url });
+  });
+
   it('accepts each allowed type', () => {
     expect(parseMessage({ type: 'send', url: 'https://boards.greenhouse.io/acme/jobs/1' })).toEqual({
       type: 'send',

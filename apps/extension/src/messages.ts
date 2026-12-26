@@ -1,7 +1,8 @@
 // The message allowlist between a content script and the service worker (invariant 3). A message that does not
 // parse is null and the worker ignores it; nothing else the page can send reaches the network.
 export type Msg =
-  | { type: 'send'; url: string }
+  // `mark`: a plus sent it, so the link's plus in every frame shows the check. The corner drop leaves it out.
+  | { type: 'send'; url: string; mark?: true }
   | { type: 'state' }
   | { type: 'hello' }
   | { type: 'hide' }
@@ -27,7 +28,7 @@ export function parseMessage(m: unknown): Msg | null {
   const o = m as Record<string, unknown>;
   switch (o.type) {
     case 'send':
-      return isHttpUrl(o.url) ? { type: 'send', url: o.url } : null;
+      return isHttpUrl(o.url) ? { type: 'send', url: o.url, ...(o.mark === true && { mark: true }) } : null;
     case 'state':
       return { type: 'state' };
     case 'hello':

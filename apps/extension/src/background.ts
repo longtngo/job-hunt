@@ -115,6 +115,17 @@ async function doSend(url: string): Promise<SendResult> {
   return result;
 }
 
+// A content script's send. Once the app has a plus's (`mark`), every frame of the tab is told (no frameId), so the
+// same link's plus in another frame shows the check too. The href goes back as it came, unstripped, because that is
+// what a plus is keyed by.
+async function sendFrom({ url, mark }: { url: string; mark?: true }, sender: chrome.runtime.MessageSender): Promise<SendResult> {
+  const result = await doSend(url);
+  if (mark && result.ok && sender.tab?.id !== undefined) {
+    chrome.tabs.sendMessage(sender.tab.id, { type: 'sent', url }).catch(() => undefined);
+  }
+  return result;
+}
+
 async function notify(result: SendResult): Promise<void> {
   try {
     await chrome.notifications.create(`jh-${Date.now()}`, {
@@ -222,7 +233,7 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
     case 'state':
       return stateFor(sender);
     case 'send':
-      return doSend(msg.url);
+      return sendFrom(msg, sender);
     case 'hello':
       return helloFor(sender);
     case 'hide':

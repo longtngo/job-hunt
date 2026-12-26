@@ -686,7 +686,7 @@ function send(p: Plus, href: string): void {
     fail(p, href, TEXTS.updated);
     return;
   }
-  chrome.runtime.sendMessage({ type: 'send', url: href }, (reply) => {
+  chrome.runtime.sendMessage({ type: 'send', url: href, mark: true }, (reply) => {
     const error = chrome.runtime.lastError;
     if (error) {
       // Every channel failure - "message channel closed" included - is a send that cannot be confirmed, and the X
@@ -708,7 +708,7 @@ function send(p: Plus, href: string): void {
 
 /** Sets `href`'s state and re-renders every plus recorded for it: a sibling on the same href, or one re-created
  *  while the send was in flight, shows the same sending / check / X (design: sent state is keyed by URL). */
-function setState(href: string, state: Sent): void {
+export function setState(href: string, state: Sent): void {
   sentState.set(href, state);
   for (const q of pluses.values()) if (q.href === href) render(q);
 }
