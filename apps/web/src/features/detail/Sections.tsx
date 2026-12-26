@@ -723,16 +723,18 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
   useMutationState({ filters: { predicate: (m) => { const v = m.state.variables as { id?: number; notes?: string } | undefined; return v?.id === id && v.notes !== undefined; } }, select: (m) => m.state.status });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef<string | null>(null);
+  const out = useRef<string | null>(null); // the words of the save this box has out
   const save = useRef(() => undefined as void);
   save.current = () => {
     clearTimeout(timer.current);
-    // Nothing new typed: refused words go again.
-    const sent = dirty.current ?? (waiting.has(refused) ? waiting.get(key) ?? null : null);
+    // Nothing new typed: refused words go again, unless they are on their way.
+    const sent = dirty.current ?? (waiting.has(refused) && waiting.get(key) !== out.current ? waiting.get(key) ?? null : null);
     dirty.current = null;
+    if (sent !== null) out.current = sent;
     // mutateAsync: it settles though the box has gone. Words typed since stay marked, and so do refused ones.
     if (sent !== null) void patch.mutateAsync({ id, notes: sent }).then(
-      () => { if (waiting.get(key) === sent) { waiting.delete(key); waiting.delete(refused); } },
-      () => { if (waiting.get(key) === sent) waiting.set(refused, sent); },
+      () => { out.current = null; if (waiting.get(key) === sent) { waiting.delete(key); waiting.delete(refused); } },
+      () => { out.current = null; if (waiting.get(key) === sent) waiting.set(refused, sent); },
     );
   };
   useEffect(() => () => save.current(), []);
@@ -741,6 +743,7 @@ export function Notes({ id, initial }: { id: number; initial: string }) {
       <Textarea
         aria-label="Notes" rows={3} value={text} placeholder="Anything you want to remember about this job"
         onChange={(e) => { setText(e.target.value); dirty.current = e.target.value; waiting.set(key, e.target.value); clearTimeout(timer.current); timer.current = setTimeout(() => save.current(), NOTES_DEBOUNCE_MS); }}
+        onBlur={() => { if (waiting.has(refused)) save.current(); }} // another tab of the job keeps this box drawn
       />
       {waiting.has(refused) && <p role="alert" className="mt-1 text-sm text-mid">Not saved. It is sent again when you type or leave.</p>}
     </>

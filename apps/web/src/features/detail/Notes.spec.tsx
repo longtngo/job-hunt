@@ -79,3 +79,19 @@ it('the next keystroke sends refused words again, and the line goes once they ar
   await api.answer(1, 200);
   expect(screen.queryByText(SAID)).toBeNull();
 });
+
+it('leaving the box sends refused words again, once: the box stays drawn behind another tab of the job', async () => {
+  const api = serve();
+  const { first } = start();
+  type('call Sam');
+  await wait(DEBOUNCE);
+  await api.answer(0, 500);
+  fireEvent.blur(box());
+  await wait();
+  expect(api.sent).toEqual(['call Sam', 'call Sam']);
+  fireEvent.blur(box()); // that one is still out
+  first.unmount();
+  await wait();
+  expect(api.sent).toEqual(['call Sam', 'call Sam']);
+  await api.answer(1, 200);
+});
