@@ -254,7 +254,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)}
                 className="h-auto min-h-9 max-w-full flex-auto px-1 py-1 whitespace-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
                 {/* The margin is the bubble's room, up to "999+", and stays at 0: a button never changes width with its count. */}
-                <span className="relative mr-6">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} tone={TONES[k]} className="[[aria-pressed=true]_&]:ring-accent" /></span>
+                <span className="relative mr-7">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} tone={TONES[k]} className="[[aria-pressed=true]_&]:ring-accent" /></span>
               </Button>
             ))}
           </div>

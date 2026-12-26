@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { detail, job, patientMenus } from './support';
 
 test.beforeEach(({ page }) => patientMenus(page));
@@ -78,14 +78,14 @@ test('at 840 px three and four digit counts cut nothing', async ({ page }) => {
   }
 });
 
-test('on the bottom bar the new count stays inside its own button', async ({ page }) => {
+test('on the bottom bar the count bubble stays inside its own button', async ({ page }) => {
   await crowded(page);
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 700 });
     await page.goto('/');
     const nav = page.getByRole('navigation', { name: 'Main' });
-    const inbox = nav.getByRole('button', { name: /^Inbox 124 new/ });
-    const badge = (await inbox.getByText('99+').locator('..').boundingBox())!;
+    const inbox = nav.getByRole('button', { name: /^Inbox 124 124 new/ });
+    const badge = (await inbox.locator('[data-slot="count-bubble"]').boundingBox())!;
     const own = (await inbox.boundingBox())!;
     expect(badge.x + badge.width, `${width}`).toBeLessThanOrEqual(own.x + own.width);
   }
@@ -107,7 +107,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
   const nav = page.getByRole(width < 840 ? 'navigation' : 'tablist', { name: 'Main' });
   const places = () => nav.locator('[data-nav]').evaluateAll((all) => all.map((e) => `${e.getAttribute('data-nav')} ${Math.round(e.getBoundingClientRect().x)} ${Math.round(e.getBoundingClientRect().width)}`));
   await page.goto('/');
-  await expect(nav).toContainText('3 new');
+  await expect(nav.locator('[data-nav="inbox"]')).toHaveAccessibleName(/^Inbox 3 3 new/);
   await expect(nav.getByRole('img', { name: '(a search is running)' })).toBeAttached();
   const settled = await places();
   expect(settled.map((p) => p.split(' ')[0])).toEqual(['inbox', 'applying', 'board', 'searches', 'activity']);
@@ -116,4 +116,107 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
   await expect(nav.locator('[data-nav="inbox"]')).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined)); // the fallback font's words are narrower
   expect(await places()).toEqual(settled);
+});
+
+// Over a thousand in every section and new jobs among them: every bubble reads "999+", its widest.
+const day = '2020-01-01';
+const big = (n: number) => {
+  const jobs = Array.from({ length: n * 4 }, (_, i) => job(i + 1, `Co${i + 1}`, [
+    { isNew: true }, { status: 'applied', followUpOn: day }, { status: 'snoozed', snoozeUntil: '2099-01-01T00:00:00.000Z' }, { status: 'ingested' },
+  ][i % 4]));
+  return { jobs, noProfile: false, rejected: jobs.filter((_, i) => i % 4 === 3).map((j) => ({ jobId: j.id, at: '2026-11-01T10:00:00.000Z' })), line: 5 };
+};
+async function answered(page: Page, jobs: (route: Route) => Promise<unknown>) {
+  await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/jobs') return jobs(route);
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 1 } });
+    return route.fulfill({ json: {} });
+  });
+}
+const main = (page: Page, width: number, height: number) => page.getByRole(width < 840 || height < 480 ? 'navigation' : 'tablist', { name: 'Main' });
+
+// What a bubble or a dot covers that is not its own label: every other label's text and mark, in the nav and on the section buttons.
+const clashes = (page: Page) => page.evaluate(() => {
+  const owners = [...document.querySelectorAll('[data-nav], [role="group"][aria-label="Show"] button')];
+  const boxes = owners.map((o) => {
+    const found: DOMRect[] = [...o.querySelectorAll('svg, [data-slot]:not([data-slot="button"])')].map((e) => e.getBoundingClientRect());
+    const walk = document.createTreeWalker(o, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      if (!t.textContent?.trim() || t.parentElement?.closest('.sr-only')) continue;
+      const r = document.createRange();
+      r.selectNodeContents(t);
+      found.push(...r.getClientRects());
+    }
+    return found;
+  });
+  const marks = owners.flatMap((o, i) => [...o.querySelectorAll('[data-slot="count-bubble"], span[title$=" new"]')].map((m) => ({ i, m: m.getBoundingClientRect() })));
+  const bad: string[] = [];
+  let gap = Infinity;
+  for (const { i, m } of marks) {
+    const name = `${owners[i].textContent} [${Math.round(m.x)},${Math.round(m.y)} ${Math.round(m.width)}x${Math.round(m.height)}]`;
+    if (m.left < 0 || m.top < 0 || m.right > window.innerWidth || m.bottom > window.innerHeight) bad.push(`${name} is cut by the window`);
+    boxes.forEach((list, j) => {
+      if (i === j) return;
+      for (const b of list) {
+        const x = Math.max(b.left - m.right, m.left - b.right), y = Math.max(b.top - m.bottom, m.top - b.bottom);
+        if (x < 0 && y < 0) bad.push(`${name} covers ${owners[j].textContent}`);
+        else if (y < 0) gap = Math.min(gap, x);
+      }
+    });
+  }
+  const row = document.querySelector('[role="group"][aria-label="Show"]');
+  if (row) for (const e of [row, ...row.children]) if (e.scrollWidth > e.clientWidth) bad.push(`${e.textContent} overflows by ${e.scrollWidth - e.clientWidth}`);
+  return { bad, marks: marks.length, gap: Math.round(gap * 10) / 10, row: row ? Math.round(row.getBoundingClientRect().width) : 0 };
+});
+
+test('no count bubble or new dot covers another label, at any width or with the narrowest list', async ({ page }, info) => {
+  test.slow(); // four thousand jobs
+  const answer = big(1001);
+  await answered(page, (route) => route.fulfill({ json: answer }));
+  // [width, height, the list's width beside a job: 280 is the narrowest it goes (LIST_MIN)]
+  for (const [width, height, list] of [[360, 740], [390, 844], [740, 420], [840, 800], [840, 800, 280], [1280, 800], [1280, 800, 280], [1440, 900]]) {
+    const at = `${width}x${height}${list ? ` list ${list}` : ''}`;
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    await page.evaluate((w) => (w ? localStorage.setItem('jh.widths', JSON.stringify({ list: w })) : localStorage.removeItem('jh.widths')), list ?? 0);
+    await page.reload();
+    await expect(main(page, width, height).locator('[data-nav="inbox"]'), at).toContainText('999+', { timeout: 30_000 });
+    await expect(page.getByRole('group', { name: 'Show' }).getByText('999+'), at).toHaveCount(4);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const found = await clashes(page);
+    info.annotations.push({ type: at, description: `${found.marks} marks, nearest label ${found.gap}px, section row ${found.row}px` });
+    console.log(at, JSON.stringify(found));
+    expect(found.bad, at).toEqual([]);
+    expect(found.marks, at).toBe(6);
+  }
+});
+
+for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px the Inbox count waits as a placeholder, shows none on an error, and moves no tab at 0`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  let jobs: 'wait' | 'fail' | 'none' = 'wait';
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((r) => { release = r; });
+  await answered(page, async (route) => {
+    if (jobs === 'wait') await held;
+    return jobs === 'fail' ? route.fulfill({ status: 500, json: { message: 'no' } }) : route.fulfill({ json: { jobs: [], noProfile: false, rejected: [], line: 5 } });
+  });
+  const nav = main(page, width, height);
+  const bubble = nav.locator('[data-nav="inbox"] [data-slot="count-bubble"]');
+  const places = () => nav.locator('[data-nav]').evaluateAll((all) => all.map((e) => `${e.getAttribute('data-nav')} ${Math.round(e.getBoundingClientRect().x)} ${Math.round(e.getBoundingClientRect().width)}`));
+  await page.goto('/');
+  await expect(bubble).toHaveText('');
+  await expect(nav.locator('[data-nav="applying"]')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  expect((await clashes(page)).bad).toEqual([]);
+  const waiting = await places();
+  jobs = 'none';
+  release?.();
+  await expect(bubble).toHaveCount(0);
+  expect(await places()).toEqual(waiting);
+  jobs = 'fail';
+  const failed = page.waitForResponse((r) => r.url().endsWith('/api/jobs') && r.status() === 500);
+  await page.reload();
+  await failed;
+  await expect(bubble).toHaveCount(0, { timeout: 30_000 });
 });
