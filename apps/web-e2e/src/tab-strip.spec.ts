@@ -112,5 +112,6 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
   wait = 4000;
   await page.reload();
   await expect(nav.locator('[data-nav="inbox"]')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined)); // the fallback font's words are narrower
   expect(await places()).toEqual(settled);
 });
