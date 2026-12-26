@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { detail, job } from './support';
+import { detail, job, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Sizes, names and landmarks only a real browser shows. The API is answered here (as in focus.spec.ts).
 async function serve(page: Page, jobs: ReturnType<typeof job>[], o: { rejected?: object[]; detail?: object } = {}) {

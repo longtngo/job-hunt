@@ -1,7 +1,9 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { noOverflow, jobBox, settingsPage } from './support';
+import { noOverflow, jobBox, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Settings, Labs: "Apply for me (Beta)" is off on a fresh server. One API and one profile row: this file is in the shared-profile
 // project (one worker, after the parallel files) so its on/off flips never reach a spec that needs the switch on.

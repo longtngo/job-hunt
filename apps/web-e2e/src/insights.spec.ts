@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { jobBox } from './support';
+import { jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // One shared server and database: the fake research returns FIXED.research / FIXED.pay for this post's own company.
 const WAIT = { timeout: 60_000 };

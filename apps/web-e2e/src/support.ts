@@ -102,3 +102,22 @@ export async function dropNote(request: APIRequestContext, id: number) {
   const { doneMove } = (await (await request.get(`/api/jobs/${id}`)).json()) as { doneMove?: { eventId: number; note: string | null } };
   if (doneMove?.note) expect((await request.patch(`/api/jobs/${id}/status/note`, { headers: { 'x-job-hunt': '1' }, data: { eventId: doneMove.eventId, note: '' } })).ok()).toBe(true);
 }
+
+const patched = new WeakSet<object>();
+/**
+ * A person reads a menu before picking: a locator's click and tap wait until what has just been opened takes presses (`data-just-opened`,
+ * lib/too-soon). Raw mouse and touchscreen presses are a double press and never wait. Call once per spec file, in `beforeEach`.
+ */
+export function patientMenus(page: Page) {
+  const proto = Object.getPrototypeOf(page.locator('html')) as Record<'click' | 'tap', (this: Locator, o?: object) => Promise<void>>;
+  if (patched.has(proto)) return;
+  patched.add(proto);
+  for (const k of ['click', 'tap'] as const) {
+    const real = proto[k];
+    proto[k] = async function (o) {
+      // A locator that does not resolve is left to the press itself, which says so.
+      await this.evaluate((e) => new Promise<void>((done) => { const t = () => (e.closest('[data-just-opened]') ? setTimeout(t, 50) : done()); t(); }), undefined, { timeout: 5000 }).catch(() => undefined);
+      return real.call(this, o);
+    };
+  }
+}

@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { barReady, dropNote, jobBox } from './support';
+import { barReady, dropNote, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Words typed on after a text box are never shortcuts, and Escape and focus around the chat.
 const H = { 'x-job-hunt': '1' };

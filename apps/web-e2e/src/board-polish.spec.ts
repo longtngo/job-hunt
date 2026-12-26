@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, detail, frames, jobBox, job, noOverflow } from './support';
+import { contrast, detail, frames, jobBox, job, noOverflow, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The API is answered here (see mark-viewed.spec.ts), so the layout is measured on known jobs.
 async function serve(page: Page, jobs: object[], apply: object = {}) {

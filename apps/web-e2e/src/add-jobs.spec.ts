@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Layout needs a real browser: a long link must not push its result badge out of the dialog.
 test('Check results keep every badge inside the dialog for long links', async ({ page }) => {

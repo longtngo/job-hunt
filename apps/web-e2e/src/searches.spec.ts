@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { jobBox } from './support';
+import { jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 const FOUND = ['https://boards.greenhouse.io/acme/jobs/1', 'https://jobs.lever.co/beta/2'];
 const list = (page: Page) => page.getByRole('list', { name: 'Saved searches' });

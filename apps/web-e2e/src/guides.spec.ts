@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { barReady, frames } from './support';
+import { barReady, frames, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The guides in a real browser: setup, the browser extension and adding jobs. The API is answered here, so nothing is written to the
 // shared one, and every save can be held for 1.5 s and refused.

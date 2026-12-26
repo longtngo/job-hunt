@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openSettings, jobBox } from './support';
+import { openSettings, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // One shared server and database, so the flow is a single serial story (and the tests in this file run one after another).
 test.describe.configure({ mode: 'serial' });

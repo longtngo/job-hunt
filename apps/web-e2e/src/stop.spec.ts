@@ -1,4 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Stop, with every Apply for me call answered here: nothing reaches a form, and the answers can be made to fail or never come.
 const RUN = { id: 11, jobId: 111, company: 'Lumen Health', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: 'filling', startedAt: null, endedAt: null, jobBack: false };

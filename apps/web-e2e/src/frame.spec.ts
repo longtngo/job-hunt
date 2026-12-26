@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Any site could frame the app and use a click inside the frame to lend user activation to the top page.
 test('the app refuses to be framed', async ({ request }) => {

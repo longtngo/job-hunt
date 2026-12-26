@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { noOverflow, jobBox } from './support';
+import { noOverflow, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 const day = (back: number) => { const d = new Date(); d.setDate(d.getDate() - back); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const event = (back: number, text: string) => ({ at: `${day(back)}T00:0${back % 10}:00`, kind: 'search', who: 'app', jobId: null, failed: false, applied: false, text, detail: null });

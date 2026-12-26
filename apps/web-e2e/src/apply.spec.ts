@@ -1,7 +1,9 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { openSettings, jobBox, settingsPage } from './support';
+import { openSettings, jobBox, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Apply for me end to end on the e2e API (fake AI, fake reader): the apply browser is offline except for loopback, so every post and form
 // is served here on 127.0.0.1. No path is under /api (the gate blocks a loopback /api path). One server and one database, so the tests

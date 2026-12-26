@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openSettings, settingsPage } from './support';
+import { openSettings, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 const DARK = 'rgb(17, 22, 21)';
 const LIGHT = 'rgb(244, 246, 245)';

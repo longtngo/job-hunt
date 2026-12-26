@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { touch, jobBox } from './support';
+import { touch, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Your own scores in a real browser: the card, the detail's Edit mode, keyboard, focus and the 360 px layout. The API is answered here (as in
 // focus.spec.ts) so the breakdown and your ratings are fixed; the real fake-pipeline path to a Bonus and equity row is in tracker.spec.ts.

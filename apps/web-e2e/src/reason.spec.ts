@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { barReady, dropNote, jobBox } from './support';
+import { barReady, dropNote, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The reason after a job is finished: the message holds its box. Real API and database; each page lists only its own test's jobs,
 // so nothing here passes another spec's job.

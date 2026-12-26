@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { frames, jobBox, stay, barReady } from './support';
+import { frames, jobBox, stay, barReady, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Snoozed against the real API (fake AI), one job per test, found by its own company name: the server is shared with other files.
 const H = { 'x-job-hunt': '1' };
@@ -165,6 +167,7 @@ test('a refetch of the job during a press on an open stage menu item does not mo
   });
   await page.goto(`/?job=${id}`);
   const option = await openAt(page, /^Back to Inbox/);
+  await expect(page.locator('[data-just-opened]')).toHaveCount(0); // a menu just opened takes nothing
   await option.hover();
   // Every height the option is drawn at from here on. A jump lasts a few ms, too short to hit with the release every time.
   const tops = await option.evaluateHandle((el) => {

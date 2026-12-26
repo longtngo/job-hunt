@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { barReady, noOverflow, openSettings, settingsPage } from './support';
+import { barReady, noOverflow, openSettings, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // It writes the shared profile's preferences and Home city, and puts them back.
 test.describe.configure({ mode: 'serial' });

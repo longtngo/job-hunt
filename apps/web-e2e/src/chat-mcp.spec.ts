@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openSettings, settingsPage } from './support';
+import { openSettings, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The Side chat with a ticked Reports server, against the real API: the fake chat model answers the FAKE-TOOLS, FAKE-DOWN and FAKE-TOOL-FAIL markers
 // with the tool calls a real answer would make, and the stub reports-mcp (first on PATH) stands in for the server.

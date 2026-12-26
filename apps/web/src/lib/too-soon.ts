@@ -49,6 +49,7 @@ export function justOpened(el: Element | null) {
   const at = performance.now();
   el.setAttribute('data-just-opened', '');
   since.set(el, { at, spot: at - tap.t < 3000 ? tap : undefined });
+  setTimeout(() => el.removeAttribute('data-just-opened'), SPOT_FOR); // over: the browser specs wait on it
 }
 function early(el: Element) {
   const o = since.get(el);

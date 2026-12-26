@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
-import { openSettings, settingsPage } from './support';
+import { openSettings, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The learning scorer on the real e2e API (fake AI): five jobs are scored by the fake pipeline, rated in the detail panel, and the
 // Profile section is driven. It writes the profile (a dealbreaker, so jobs get scored) and puts it back at the end.

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { frames } from './support';
+import { frames, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Mark all viewed keeps keyboard focus: a browser drops focus to <body> when the focused button turns `disabled`, which jsdom does not model.
 // The API is answered here (see focus.spec.ts), so the POST can fail or be held open.

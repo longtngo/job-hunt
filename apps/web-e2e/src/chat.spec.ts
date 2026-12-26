@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { jobBox, touch } from './support';
+import { jobBox, touch, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The chat beside the job, against the real API with the fake chat model (`Fake reply about <company>: <question>`).
 // Each test adds its own job, named so that no name contains another's. After, its jobs are archived (the tracker counts every job left to score).

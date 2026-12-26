@@ -1,4 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Only a real browser shows these two: Chrome blurs the focused button of a screen that a mouse click caused, and a layout engine
 // decides whether a long stack fits a phone. The API is answered here: a search without `adapters` is what an old bundle's data looks

@@ -1,5 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test';
-import { barReady, noOverflow, openSettings, settingsPage } from './support';
+import { barReady, noOverflow, openSettings, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 test.describe.configure({ mode: 'serial' });
 

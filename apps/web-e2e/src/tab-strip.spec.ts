@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { detail, job } from './support';
+import { detail, job, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The app's shell, on answers given here: 124 new jobs, a search running, a run queued (so Applying shows) and one that needs you.
 async function crowded(page: Page, n = 124) {

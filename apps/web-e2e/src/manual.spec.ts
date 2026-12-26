@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { noOverflow, jobBox } from './support';
+import { noOverflow, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // A job added by hand lands focused and in view: only a real browser shows Radix's close auto-focus and the layout.
 // The API is answered here (see mark-viewed.spec.ts), so the new job can be listed only after the POST.

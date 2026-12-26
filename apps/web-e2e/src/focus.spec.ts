@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { detail, frames, job, jobBox, stay, barReady } from './support';
+import { detail, frames, job, jobBox, stay, barReady, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Where focus lands after a panel, dialog or row control goes away: only a real browser shows it (keypress clicks, removal, Radix).
 // The API is answered here, not by the shared e2e server: the other specs count the jobs on screen.

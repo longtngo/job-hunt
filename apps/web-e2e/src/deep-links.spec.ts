@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { detail, job, jobBox } from './support';
+import { detail, job, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The address names the place: tab, open job. A real browser is the only judge of history (Back, reload).
 // The API is answered here, not by the shared e2e server: job 404 is a job that is not there.

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { detail, job, noOverflow, jobBox } from './support';
+import { detail, job, noOverflow, jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 const other = { id: 85, company: 'CircleCI', companySource: 'post', via: [], url: 'https://x/85', status: 'done', archived: false, title: 'Staff Software Engineer, Delivery Engineering',
   history: [{ kind: 'applied', at: '2026-12-04T12:00:00.000Z' }, { kind: 'done', outcome: 'Rejected', at: '2026-12-06T12:00:00.000Z' }] };

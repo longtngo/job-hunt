@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrast, detail, job, jobBox, stay, barReady } from './support';
+import { contrast, detail, job, jobBox, stay, barReady, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The job's less frequent actions are behind ⋯, and Radix portals the menu outside the panel, so the items are only reachable from
 // the page. Only a real browser shows whether they are at a phone width, and whether the sheet still declares the right side
@@ -391,6 +393,7 @@ test('on a desktop, a press on Stage dragged to an item and let go picks it', as
   const s = await one(page, { status: 'applied' });
   await page.getByRole('button', { name: /^Stage/ }).hover();
   await page.mouse.down();
+  await expect(page.locator('[data-just-opened]')).toHaveCount(0); // read before picked: a menu just opened takes nothing
   await page.getByRole('menuitem', { name: 'Screening' }).hover();
   await page.mouse.up();
   await expect(page.getByRole('button', { name: 'Stage: Screening. Change' })).toBeVisible();

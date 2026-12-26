@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contrast, frames, noOverflow, jobBox, barReady } from './support';
+import { contrast, frames, noOverflow, jobBox, barReady, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The Inbox's lists in a real browser: focus after a row leaves or comes back, targets and widths, and real touch on a phone. The API is
 // answered here (as in your-scores.spec.ts): the fake pipeline cannot make a rejection, a copy or a due follow-up.

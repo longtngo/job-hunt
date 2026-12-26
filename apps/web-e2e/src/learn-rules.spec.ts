@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { openSettings, jobBox, settingsPage } from './support';
+import { openSettings, jobBox, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Learning from comments on the real e2e API (fake AI): five jobs are scored, passed with a FAKE-RULE comment, the learn run writes one rule
 // ("Post title says rule-hit"), a new rule-hit/ post is rejected by it, and the Rejected card, the Learning row and the delete are driven.

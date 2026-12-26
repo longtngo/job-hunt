@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { openSettings, settingsPage } from './support';
+import { openSettings, settingsPage, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The e2e API's LinkedIn browser is real: Log in, Check now, Read my profile and Log out are never pressed here.
 test('Accounts: add LinkedIn without a login, paste a profile, remove it', async ({ page }) => {

@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrast, detail, frames, job, openSettings } from './support';
+import { contrast, detail, frames, job, openSettings, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // Defects found walking the app (2026-11-29). Writes are answered here and held open, so a request's pending state lasts as long as
 // the test needs; reads the test does not answer reach the shared e2e server, which these tests never write to.

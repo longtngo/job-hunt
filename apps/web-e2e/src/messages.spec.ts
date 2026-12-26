@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { jobBox } from './support';
+import { jobBox, patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // The message bar, Undo and the single-letter shortcuts against the real API.
 const H = { 'x-job-hunt': '1' };

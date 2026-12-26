@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workspaceRoot } from '@nx/devkit';
+import { patientMenus } from './support';
+
+test.beforeEach(({ page }) => patientMenus(page));
 
 // I17: fake AI/reader against the default home is refused. Needs `nx build api` (e2e's webServer builds it first).
 test('fake AI without JOB_HUNT_HOME refuses to start', async () => {
