@@ -82,7 +82,7 @@ function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Quest
       {q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
       <Note>{!q.draft ? 'The agent could not draft this one. Write your answer, or Draft again.' : q.lookups > 0 ? 'Drafted from your resume, the job post and your reports. Edit it or write your own.' : 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.'} Essays are not remembered; each job gets its own.</Note>
       {only && <Actions>{useBtn}</Actions>}
-      <Row>{!only && useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
+      <Row>{!only && useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }).then((a) => { if (a?.drafted !== false) sent(); }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
       {again.data?.drafted === false && <p id={keptId} role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>

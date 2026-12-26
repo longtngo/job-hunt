@@ -1239,3 +1239,14 @@ it('words typed in an answer box are asked about before a reload; the draft as t
   fireEvent.change(box, { target: { value: essay.draft } });
   expect(asks()).toBe(false);
 });
+
+it('words a new draft was made from are no longer asked about', async () => {
+  const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  serve();
+  server.use(http.post('*/api/apply/runs/:id/draft', () => HttpResponse.json({ drafted: true })));
+  mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Draft answer' }), { target: { value: 'my own words' } });
+  expect(asks()).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: /^Redraft/ }));
+  await waitFor(() => expect(asks()).toBe(false));
+});
