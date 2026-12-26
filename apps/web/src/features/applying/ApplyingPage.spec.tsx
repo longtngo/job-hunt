@@ -5,6 +5,7 @@ import { Tabs } from '@/components/ui/tabs';
 import { server } from '../../test/setup';
 import { renderWithClient as render0 } from '../../test/fixtures';
 import { TopBar } from '@/features/shell/TopBar';
+import { BottomNav } from '@/features/shell/BottomNav';
 import { ApplyingPage } from './ApplyingPage';
 import { ApplyPanel } from './ApplyPanel';
 
@@ -242,35 +243,65 @@ describe('TopBar', () => {
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 11', 'Board', 'Searches', 'Activity']);
   });
 
-  it('the Inbox says its new jobs in a blue pill after the count; the Applying badge is amber when a run needs you', () => {
-    render(<Tabs value="inbox"><TopBar inboxCount={4} inboxNew={3} applying={2} needsYou={1} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
+  const inboxBar = (inboxCount: number | null, inboxNew = 0, applying: number | null = null, needsYou = 0) =>
+    render(<Tabs value="inbox"><TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={applying} needsYou={needsYou} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
+  const bubble = (e: HTMLElement) => e.querySelector<HTMLElement>('[data-slot="count-bubble"]');
+
+  it('the Inbox has a count bubble and a new dot; the Applying badge is amber when a run needs you', () => {
+    inboxBar(4, 3, 2, 1);
     const [inbox, applying] = screen.getAllByRole('tab');
-    expect(inbox.textContent).toBe('Inbox 4 3 new');
-    expect(within(inbox).getByText('3 new').className).toContain('bg-new-soft');
+    expect(screen.getByRole('tab', { name: 'Inbox 4 3 new' })).toBe(inbox);
+    expect(bubble(inbox)?.textContent).toBe('4');
+    expect(bubble(inbox)?.className).toContain('bg-primary');
+    const dot = within(inbox).getByTitle('3 new');
+    expect(dot.className).toContain('bg-new');
     const ab = applying.querySelector('span') as HTMLElement;
     expect(ab.className).toContain('bg-mid-soft');
     expect(ab.getAttribute('title')).toBe('1 needs you');
   });
 
   it('counts above 999 read "999+" and are spoken in full', () => {
-    render(<Tabs value="inbox"><TopBar inboxCount={1234} inboxNew={1000} applying={2000} needsYou={0} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
-    expect(screen.getByRole('tab', { name: 'Inbox 1234 1000 new' })).toBeTruthy();
+    inboxBar(1234, 0, 2000);
+    expect(screen.getByRole('tab', { name: 'Inbox 1234' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Applying 2000' })).toBeTruthy();
-    for (const shown of ['999+ new', '1000 new']) expect(screen.getByText(shown)).toBeTruthy();
-    expect(screen.getAllByText('999+')).toHaveLength(2);
-    expect(screen.getByText('999+ new').getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getAllByText('999+').map((e) => e.getAttribute('aria-hidden'))).toEqual(['true', 'true']);
   });
 
-  it('with nothing new there is no pill, with nothing to decide no number; a badge needing nothing is grey and has no title', () => {
+  it('0 draws no bubble and no dot; a badge needing nothing is grey and has no title', () => {
     bar(2, 0);
     const [inbox, applying] = screen.getAllByRole('tab');
     expect(inbox.textContent).toBe('Inbox 11');
+    expect(within(inbox).queryByTitle(/new/)).toBeNull();
     const b = applying.querySelector('span') as HTMLElement;
     expect(b.className).toContain('bg-foreground/10');
     expect(b.hasAttribute('title')).toBe(false);
     cleanup();
-    render(<Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} applying={null} needsYou={0} filter="" onFilter={() => undefined} onProfile={() => undefined} /></Tabs>);
-    expect(screen.getAllByRole('tab')[0].textContent).toBe('Inbox');
+    inboxBar(0);
+    const none = screen.getAllByRole('tab')[0];
+    expect(none.textContent).toBe('Inbox');
+    expect(bubble(none)).toBeNull();
+  });
+
+  it('a count not read yet is an unspoken placeholder with no number', () => {
+    inboxBar(null);
+    const inbox = screen.getByRole('tab', { name: 'Inbox' });
+    expect(bubble(inbox)?.getAttribute('aria-hidden')).toBe('true');
+    expect(bubble(inbox)?.textContent).toBe('');
+  });
+
+  it('the bottom bar\'s Inbox has the same bubble and dot', () => {
+    const nav = (inboxCount: number | null, inboxNew: number) =>
+      render(<BottomNav tab="inbox" onTab={() => undefined} applyingShown inboxCount={inboxCount} inboxNew={inboxNew} needsYou={0} searching={false} />);
+    nav(1234, 3);
+    const inbox = screen.getByRole('button', { name: 'Inbox 1234 3 new' });
+    expect(bubble(inbox)?.textContent).toContain('999+');
+    expect(within(inbox).getByTitle('3 new')).toBeTruthy();
+    cleanup();
+    nav(0, 0);
+    expect(bubble(screen.getByRole('button', { name: 'Inbox' }))).toBeNull();
+    cleanup();
+    nav(null, 0);
+    expect(bubble(screen.getByRole('button', { name: 'Inbox' }))?.textContent).toBe('');
   });
 
   it('a grey badge, nothing more, when nothing needs you', () => {

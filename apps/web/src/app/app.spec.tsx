@@ -328,6 +328,23 @@ describe('App shell', () => {
     expect(screen.getByRole('tab', { name: 'Inbox 4 3 new' })).toBeTruthy();
   });
 
+  it('while the jobs are still out the Inbox shows the placeholder bubble', async () => {
+    server.use(http.get('*/api/jobs', () => new Promise<never>(() => undefined)));
+    renderApp();
+    const inbox = await screen.findByRole('tab', { name: 'Inbox' });
+    expect(inbox.querySelector('[data-slot="count-bubble"]')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('a failed jobs load leaves no Inbox bubble and no dot, not even the placeholder', async () => {
+    localStorage.setItem('jh.tabs', JSON.stringify({ inbox: 4, fresh: 2 }));
+    server.use(http.get('*/api/jobs', () => new HttpResponse(null, { status: 500 })));
+    renderApp();
+    await screen.findByRole('button', { name: 'Try again' }, { timeout: 5000 });
+    const inbox = screen.getByRole('tab', { name: 'Inbox' });
+    expect(inbox.querySelector('[data-slot="count-bubble"]')).toBeNull();
+    expect(within(inbox).queryByTitle(/new/)).toBeNull();
+  });
+
   it('with no new jobs the Inbox tab shows only its count', async () => {
     serve({ jobs: [job(1), job(2)] });
     renderApp();
@@ -508,14 +525,14 @@ describe('App shell', () => {
     expect(found()).toHaveLength(14);
   });
 
-  it('the Inbox count is To decide plus Follow up, a due undecided job once: not a failed read, or a snoozed or later-stage job that is not due', async () => {
+  it('the Inbox count is To decide alone: a due follow-up adds nothing, nor does a failed read or a snoozed or later-stage job', async () => {
     serve({
       jobs: [job(1, { followUpOn: localDay() }), job(2, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(3, { status: 'applied', followUpOn: localDay() }), job(4, { status: 'screening', followUpOn: '2026-01-01' }),
         job(5, { status: 'applied', followUpOn: '2999-01-01' }), job(6, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' } }), job(7, { status: 'initialized', duplicateOf: { id: 1 } as never }), job(8, { status: 'snoozed', followUpOn: '2026-01-01' }), job(9, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' }, followUpOn: localDay() })],
     });
     renderApp();
-    // 1, 2, 3, 4, the stopped copy 7, and the failed read 9 with its reminder.
-    expect(await screen.findByRole('tab', { name: 'Inbox 6' })).toBeTruthy();
+    // 1, 2 and the stopped copy 7. 3, 4 and the failed read 9 are due, so Follow up only.
+    expect(await screen.findByRole('tab', { name: 'Inbox 3' })).toBeTruthy();
   });
 
   it.each([
@@ -541,7 +558,7 @@ describe('App shell', () => {
     try {
       serve({ jobs: [job(1, { isNew: true }), job(2)] });
       renderApp();
-      expect(await screen.findByRole('button', { name: 'Inbox 1 new' })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'Inbox 2 1 new' })).toBeTruthy();
     } finally { window.matchMedia = real; }
   });
 
@@ -663,11 +680,11 @@ describe('App shell', () => {
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Applied 0' })));
     });
 
-    it('the bottom bar shows the new jobs as a bare number, "99+" from 100, spoken in full', async () => {
+    it('the bottom bar shows the To decide count and says the new jobs', async () => {
       serve({ jobs: Array.from({ length: 124 }, (_, i) => job(i + 1, { isNew: true })) });
       renderApp();
-      const inbox = await screen.findByRole('button', { name: 'Inbox 124 new' });
-      expect(within(inbox).getByText('99+').getAttribute('aria-hidden')).toBe('true');
+      const inbox = await screen.findByRole('button', { name: 'Inbox 124 124 new' });
+      expect(within(inbox).getByTitle('124 new')).toBeTruthy();
     });
   });
 
@@ -756,11 +773,11 @@ describe('App shell', () => {
       serve({ jobs: [job(1)] });
       renderApp();
       const nav = within(await screen.findByRole('navigation', { name: 'Main' }));
-      expect(await nav.findByRole('button', { name: 'Inbox' })).toBeTruthy();
+      expect(await nav.findByRole('button', { name: 'Inbox 1' })).toBeTruthy();
       expect(screen.queryByRole('tab')).toBeNull();
-      expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Inbox', 'Applying', 'Board', 'Searches', 'Activity']);
+      expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Inbox 1', 'Applying', 'Board', 'Searches', 'Activity']);
       const current = () => nav.getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'page').map((b) => b.textContent);
-      expect(current()).toEqual(['Inbox']);
+      expect(current()).toEqual(['Inbox 1']);
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Inbox');
       expect(screen.getByRole('tabpanel', { name: 'Inbox' })).toBeTruthy();
       fireEvent.click(nav.getByRole('button', { name: 'Board' }));

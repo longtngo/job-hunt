@@ -3,13 +3,14 @@ import { flushSync } from 'react-dom';
 import { Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Badge, Capped, NewCount } from '@/features/shared/MetaLine';
+import { Badge, Capped, CountBubble, NewDot } from '@/features/shared/MetaLine';
 import { ProfileMenu } from '@/features/shell/ProfileMenu';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 
 export interface TopBarProps {
-  inboxCount: number; inboxNew: number;
+  /** Jobs To decide; null while the jobs are still out. */
+  inboxCount: number | null; inboxNew: number;
   /** Runs in the slot and the queue; null while the read is unknown (no count). */
   applying: number | null; needsYou: number;
   filter: string; onFilter: (q: string) => void;
@@ -62,7 +63,10 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
         <h1 key="title" tabIndex={-1} className="mr-1 text-sm font-semibold whitespace-nowrap outline-none max-[1000px]:sr-only">Job hunt</h1>,
         <TabsList key="tabs" variant="line" aria-label="Main" className="h-14! flex-none gap-0 p-0 min-[1100px]:gap-1">
           {/* The spaces keep the words apart in the tab's spoken name; flex draws none of them. */}
-          <TabsTrigger value="inbox" data-nav="inbox" onClick={onNav} className={TAB}>Inbox{inboxCount > 0 && <>{' '}<span className="tabular-nums"><Capped n={inboxCount} /></span></>}{inboxNew > 0 && <>{' '}<NewCount n={inboxNew} /></>}</TabsTrigger>
+          <TabsTrigger value="inbox" data-nav="inbox" onClick={onNav} className={TAB}>
+            {/* The right margin is the bubble's room, so it stays off the next tab. */}
+            <span className={cn('relative', inboxCount !== 0 && 'mr-4')}>Inbox{!!inboxCount && ' '}<CountBubble n={inboxCount} tone="action" />{inboxNew > 0 && ' '}<NewDot n={inboxNew} /></span>
+          </TabsTrigger>
           {applyingShown && <TabsTrigger value="applying" data-nav="applying" onClick={onNav} className={TAB}>Applying {applying !== null && (
             <Badge className={cn('px-1.5 text-xs font-bold', needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground')} title={needsYou > 0 ? `${needsYou} needs you` : undefined}>
               <Capped n={applying} />{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}

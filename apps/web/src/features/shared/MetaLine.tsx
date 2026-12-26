@@ -28,12 +28,17 @@ export const NewChip = () => <Badge className="flex-none bg-new text-[10.5px] fo
 /** A count in the bars: above `max` it reads "<max>+", spoken in full. */
 export const Capped = ({ n, max = 999, tail = '' }: { n: number; max?: number; tail?: string }) =>
   n > max ? <><span aria-hidden>{max}+{tail}</span><span className="sr-only">{n}{tail}</span></> : <>{n}{tail}</>;
-/** The Inbox's count of new jobs. `short` (the bottom bar, where a button is 64 px): the bare number, "99+" from 100, spoken in full. */
-export const NewCount = ({ n, short, className }: { n: number; short?: boolean; className?: string }) => (
-  <Badge className={cn('bg-new-soft text-xs font-semibold whitespace-nowrap text-new', className)}>
-    {short ? <><span aria-hidden>{n > 99 ? '99+' : n}</span><span className="sr-only">{n} new</span></> : <Capped n={n} tail=" new" />}
-  </Badge>
-);
+// Over the top-right corner of the label it sits in, which must be `relative`; the ring is the bar's colour. A caller's className moves it.
+const BUBBLE = 'absolute -top-2 left-[calc(100%-6px)] inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] font-bold tabular-nums ring-2 ring-card';
+const TONES = { action: 'bg-primary text-primary-foreground', due: 'bg-mid text-card', quiet: 'border border-border bg-muted text-muted-foreground' };
+/** A count over a label: 0 draws nothing, null (not read yet) a grey placeholder. */
+export const CountBubble = ({ n, tone, className }: { n: number | null; tone: keyof typeof TONES; className?: string }) =>
+  n === 0 ? null : n === null
+    ? <span data-slot="count-bubble" aria-hidden className={cn(BUBBLE, 'bg-muted', className)} />
+    : <span data-slot="count-bubble" className={cn(BUBBLE, TONES[tone], className)}><Capped n={n} /></span>;
+/** The dot at a label's top-left for jobs not opened yet, spoken "N new". */
+export const NewDot = ({ n, className }: { n: number; className?: string }) =>
+  n > 0 ? <span title={`${n} new`} className={cn('absolute -top-1 -left-2 size-2 rounded-full bg-new ring-2 ring-card', className)}><span className="sr-only">{n} new</span></span> : null;
 /** The stale mark with its x. The x stops its click, so on a card it does not open the job. Pointer and keyboard presses need no stop:
  * the Board's drag sensors ignore presses landing on a button, and the card's Enter check ignores presses from its children. */
 export function StaleBadge({ id }: { id: number }) {

@@ -201,11 +201,10 @@ export function App() {
   const q = filter.trim();
   const hits = q ? live.filter((j) => matches(j, q.toLowerCase())) : [];
   const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates };
-  // The Inbox counts what waits on the user: To decide plus Follow up, a job in both counted once. From the lists themselves.
   const lists = inboxLists(live, placeCtx);
-  const { decide: toDecide, follow } = lists;
-  const inboxCount = new Set([...toDecide, ...follow]).size;
-  const inboxNew = toDecide.filter((j) => j.isNew).length;
+  // The nav's Inbox counts To decide alone: null (a placeholder) while the jobs are out, nothing when their load failed.
+  const inboxCount = data ? lists.decide.length : isError ? 0 : null;
+  const inboxNew = lists.decide.filter((j) => j.isNew).length;
   // The job sits beside what is on screen, or is the phone's page. Beside a list (the Inbox's, Finished) the list has the width and one job
   // is always there; beside the Board (or any other page) the job has the width, shows once opened and can be closed.
   const inbox = tab === 'inbox' && (!data || !!live.length);
@@ -637,7 +636,6 @@ export function App() {
   const tabs = {
     applying: apply ? applyOn || confirms > 0 : last.applying,
     ...(apply ? { count: applyingCount, needsYou } : { count: last.count, needsYou: last.needsYou }),
-    ...(data ? { inbox: inboxCount, fresh: inboxNew } : { inbox: last.inbox, fresh: last.fresh }),
     searching: searches ? searching : last.searching,
   };
   const drawApplying = showApplying || (!apply && tabs.applying);
@@ -710,7 +708,7 @@ export function App() {
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
         <div inert={under} className={expanded || subPage ? 'hidden' : 'contents'}>
-          <TopBar inboxCount={tabs.inbox} inboxNew={tabs.fresh} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} />
+          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={closeSearch} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -748,7 +746,7 @@ export function App() {
                 </div>
               )}
             </main>
-            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={drawApplying} inboxNew={tabs.fresh} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
+            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={drawApplying} inboxCount={inboxCount} inboxNew={inboxNew} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
           </div>
         </div>
         <LeaveDialog />
