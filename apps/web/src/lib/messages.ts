@@ -22,6 +22,8 @@ export interface MessageBox {
   text: string;
   /** Where the person was at the last key. */
   at?: string;
+  /** A failed save's words the person has since saved another way (`savedElsewhere`): sent only by its own Save. */
+  replaced?: boolean;
   /** Sends the words. Resolves with how to say they are saved; a failure it says itself. */
   send: (text: string, of?: Undo) => Promise<(waits: boolean) => void>;
 }
@@ -116,7 +118,7 @@ export function saveWords<T>(key: string, send: () => Promise<T>): Promise<T> {
   let sent: Promise<T> | undefined;
   const go = () => { waiting.delete(go); return (sent ??= send()); };
   const before = leaving ? undefined : lanes.get(key);
-  drop((m) => !!m.drops && m.box?.words === key);
+  drop((m) => !!m.drops && m.box?.words === key && !m.box.replaced);
   if (before) waiting.add(go);
   const out: Promise<T> = (before ? before.then(go, go) : go()).catch((e: Error) => {
     if (lanes.get(key) !== out) outdated.add(e);
@@ -126,6 +128,18 @@ export function saveWords<T>(key: string, send: () => Promise<T>): Promise<T> {
   const end = () => { if (lanes.get(key) === out) lanes.delete(key); };
   void out.then(end, end);
   return out;
+}
+
+/** The words written to `key` were saved another way (the date box). A failed save of them stays, but nothing sends it again by itself:
+ * only its Save does. One that holds those very words goes. */
+export function savedElsewhere(key: string, words: string) {
+  const mine = (m: Message) => !!m.drops && m.box?.words === key;
+  drop((m) => mine(m) && m.box!.text.trim() === words);
+  const kept = (m: Message) => (mine(m) ? { ...m, box: { ...m.box!, replaced: true } } : m);
+  queue = queue.map(kept);
+  if (!shown) return;
+  shown = kept(shown);
+  changed();
 }
 
 /** A message's box. `send` saves; where it is refused, `failed` and the reason are said in a message that holds the words again. */
@@ -140,14 +154,15 @@ export function messageBox({ send, failed, saved = '', ...b }: { words?: string;
 
 export function typeBox(text: string) {
   if (!shown?.box) return;
-  shown = { ...shown, box: { ...shown.box, text, at: window.location.href } };
+  shown = { ...shown, box: { ...shown.box, text, at: window.location.href, replaced: false } };
   changed();
 }
 
-/** Sends the box's words, once: the box goes with them. `asked`: by Enter or Save, so it says when it is done. */
-export function sendBox(asked?: boolean) {
+/** Sends the box's words, once: the box goes with them. `asked`: by Enter or Save, so it says when it is done. `except`: a date box
+ * is opening, and a failed save of what it writes is not sent again: its Save decides. */
+export function sendBox(asked?: boolean, except?: string) {
   const m = shown;
-  if (!m || !unsent(m.box)) return;
+  if (!m || !unsent(m.box) || (!asked && m.box!.replaced) || (!!m.drops && !!except && m.box!.words === except)) return;
   seen = 0;
   // A retry: the failure goes as it is sent, and the words stay on screen until they are saved or refused again.
   const retry = m.drops || (asked && m.error);
@@ -165,7 +180,7 @@ export function sendBox(asked?: boolean) {
   });
 }
 function send(m: Message | null, asked?: boolean) {
-  if (!m || !unsent(m.box)) return;
+  if (!m || !unsent(m.box) || (!asked && m.box!.replaced)) return;
   const box = m.box!, text = box.text.trim(), of = m.undo ?? box.of;
   // Said at once in the place of its own message; after anything newer, in its turn.
   const done = box.send(text, of).then((said) => {
@@ -242,7 +257,11 @@ function push(text: string, o: Options, error?: boolean, refused?: boolean) {
   // Nothing takes the box from under the person in it, and a failed save never takes the place of a box: what is typed there next would
   // go on to the job that failed.
   const wait = !same && (holds || (!!shown?.box && (focusInBox() || !!m.drops)) || (!!m.waits && (busy() || focusInBar() || !!(shown?.waits || shown?.undo || shown?.action))));
-  if (!wait) return show(m);
+  if (!wait) {
+    // A failed save takes the screen at once, but the Undo of the message it takes it from is kept for after.
+    if (m.drops && !same && shown?.undo && !shown.error) queue.unshift({ ...shown, box: undefined });
+    return show(m);
+  }
   // Of the answers waiting, only the newest is still news; failures and background news all get their turn.
   if (!m.error && !m.waits) queue = queue.filter((q) => q.error || q.waits);
   queue.push(m);
@@ -269,7 +288,8 @@ export function runUndo(u: Undo | undefined = undos.at(-1)) {
   const failedSave = (m: Message) => !!m.drops && m.box?.of === u;
   const held = [shown, ...queue].find((m) => m && (m.undo === u || failedSave(m)) && m.box)?.box;
   const stale = shown && failedSave(shown) ? shown.key : undefined;
-  queue = queue.filter((q) => !failedSave(q)).map((q) => (q.undo === u ? { ...q, box: undefined } : q));
+  // A message still waiting to say what is now taken back is not said.
+  queue = queue.filter((q) => !failedSave(q) && !(q.undo === u && !q.error));
   if (shown?.box && (shown.undo === u || failedSave(shown))) shown = { ...shown, box: undefined };
   changed();
   const done = () => { undoing = false; };

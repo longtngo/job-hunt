@@ -1050,3 +1050,69 @@ test.describe('the words saved last for a job win', () => {
     });
   }
 });
+
+// A refused save of words the person then saves another way, and the Undo of the message it takes the place of.
+const refuseFirst = async (page: Page, id: number, ms: number) => {
+  let n = 0;
+  await page.route(`**/api/jobs/${id}`, async (route) => {
+    const r = route.request();
+    const body = r.method() === 'PATCH' ? (r.postDataJSON() as { followUpOn?: string; followUpReason?: string }) : {};
+    if (body.followUpReason === undefined || body.followUpOn !== undefined || n++) return route.fallback();
+    await new Promise((done) => setTimeout(done, ms));
+    return route.fulfill({ status: 500, json: { message: 'No room on the disk.' } });
+  });
+};
+
+for (const change of ['left as it is', 'with another day'] as const) {
+  test(`refused follow-up words, then the date box saved ${change}: a reload sends nothing`, async ({ page, request }) => {
+    const a = await due(request, `Follow replaced ${change}`, 'ring Sam');
+    await only(page, [a]);
+    await open(page, a);
+    await refuseFirst(page, a, 500);
+    await inWeek(page).click();
+    await expect(words(page)).toBeVisible(WAIT);
+    await barReady(page);
+    await words(page).fill('mine');
+    await words(page).press('Enter');
+    await expect(bar(page)).toContainText("Couldn't save the follow-up reason", WAIT);
+    await jobBox(page).locator('[data-act="bell"]').first().click();
+    await page.getByRole('menuitem', { name: 'Change the reason' }).click();
+    const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
+    await expect(dialog.getByLabel('What to follow up on (optional)')).toHaveValue('ring Sam');
+    if (change === 'with another day') await dialog.getByLabel('Date').fill(await day(page, 20));
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(bar(page)).toContainText("Couldn't save the follow-up reason");
+    await page.waitForTimeout(500);
+    const after = writes(page);
+    await page.reload();
+    await pressed(page, a);
+    await page.waitForTimeout(1000);
+    expect(after).toEqual([]);
+    expect(await follow(request, a)).toBe(`${await day(page, change === 'with another day' ? 20 : 7)}|ring Sam`);
+  });
+}
+
+test('at 390, the failure of the words leaves the day its Undo: it is back once the failure is closed', async ({ browser, request }) => {
+  const a = await due(request, 'Follow covered');
+  const context = await browser.newContext(PHONE);
+  const page = await context.newPage();
+  await only(page, [a]);
+  const before = await follow(request, a);
+  await open(page, a);
+  await refuseFirst(page, a, 800);
+  await inWeek(page).tap();
+  await expect(words(page)).toBeVisible(WAIT);
+  await barReady(page);
+  await words(page).tap();
+  await page.keyboard.type('mine');
+  await bar(page).getByRole('button', { name: 'Save' }).tap();
+  await expect(bar(page)).toContainText("Couldn't save the follow-up reason", WAIT);
+  await saveHeld(page);
+  await bar(page).getByRole('button', { name: 'Dismiss message' }).tap();
+  await expect(bar(page)).toContainText('Follow up with Follow covered');
+  await barReady(page);
+  await bar(page).getByRole('button', { name: /^Undo/ }).tap();
+  await expect.poll(() => follow(request, a)).toBe(before);
+  await context.close();
+});

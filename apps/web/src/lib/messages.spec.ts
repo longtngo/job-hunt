@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, messageBox, runUndo, saveWords, sendBox, toast, type MessageBox, type Undo } from './messages';
+import { dismissMessage, messageBox, runUndo, saveWords, savedElsewhere, sendBox, toast, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -416,6 +416,64 @@ describe('a message with a box', () => {
     say(() => window.dispatchEvent(new Event('pagehide')));
     say(() => window.dispatchEvent(new Event('pagehide')));
     expect(sent).toEqual(['b: waiting']);
+  });
+
+  const failed = (words: string) => toast.error("Couldn't save.", { drops: true, box: { ...box('b'), words: 'k', text: words } });
+  const leave = () => say(() => { window.dispatchEvent(new Event('pagehide')); window.dispatchEvent(new Event('pageshow')); });
+
+  it('a failed save whose words were saved another way stays, and only its own Save sends them', async () => {
+    say(() => failed('mine'));
+    say(() => savedElsewhere('k', 'other'));
+    await act(async () => { void saveWords('k', async () => undefined); });
+    expect(shown()).toBe("Couldn't save.");
+    leave();
+    say(() => sendBox());
+    expect(sent).toEqual([]);
+    await enter();
+    expect(sent).toEqual(['b: mine']);
+  });
+
+  it('and one that waits behind another message is not sent on leaving either', () => {
+    say(() => toast.error('Refused.'));
+    say(() => failed('mine'));
+    say(() => savedElsewhere('k', 'other'));
+    leave();
+    expect(sent).toEqual([]);
+  });
+
+  it('typed in again, its words are unsent words once more', () => {
+    say(() => failed('mine'));
+    say(() => savedElsewhere('k', 'other'));
+    type('mine, again');
+    leave();
+    expect(sent).toEqual(['b: mine, again']);
+  });
+
+  it('a failed save that holds the words just saved goes', () => {
+    say(() => failed(' mine '));
+    say(() => savedElsewhere('k', 'mine'));
+    expect(shown()).toBeNull();
+    leave();
+    expect(sent).toEqual([]);
+  });
+
+  it('a failed save does not take the Undo of the message it replaces: that comes back once it is closed', () => {
+    say(() => toast('Follow up on Monday.', { undo: undo('the day') }));
+    say(() => failed('mine'));
+    expect(shown()).toBe("Couldn't save.");
+    say(dismissMessage);
+    expect(shown()).toBe('Follow up on Monday.');
+    expect(screen.getByRole('button', { name: /^Undo/ })).toBeTruthy();
+  });
+
+  it('and one already undone by then does not come back', async () => {
+    const day = undo('the day');
+    say(() => toast('Follow up on Monday.', { undo: day }));
+    say(() => failed('mine'));
+    await act(async () => { runUndo(day); });
+    say(dismissMessage);
+    say(dismissMessage);
+    expect(shown()).toBeNull();
   });
 
   it('after Save the bar takes no press for 800 ms', async () => {

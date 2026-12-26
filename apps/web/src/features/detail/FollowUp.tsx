@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { messageBox, saveTaken, sendBox, toast } from '@/lib/messages';
+import { messageBox, savedElsewhere, saveTaken, sendBox, toast } from '@/lib/messages';
 import { addDays, copy, localDay, MAX_DAY, MIN_DAY, type JobSummary } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -118,12 +118,13 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
   const textId = useId();
   const drop = () => { form.drop(); onClose(); };
   // Words still in a message go first: what is saved here is the later word.
-  useEffect(() => sendBox(), []);
+  useEffect(() => sendBox(false, key), []);
   const saved = useRef(false);
   const send = () => {
     // An empty or half-typed date reads ''. ISO days sort as text.
     if (!on || on < MIN_DAY || on > MAX_DAY) return setMissing(true);
     saveTaken();
+    savedElsewhere(key, reason.trim());
     if (on === (d.followUpOn ?? '') && reason.trim() === stored) return drop();
     // Closed by the answer itself: `useSave` alone misses one that lands before it has seen the save go out.
     form.save(() => onSave(on, reason.trim()), () => { saved.current = true; form.drop(); onClose(); });
