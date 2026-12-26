@@ -2001,6 +2001,12 @@ describe('createManual', () => {
     expect(status(id)).toBeTruthy();
   });
 
+  it('its Undo refuses, in words, once the job has an Apply for me run, a removed one too', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.insert(applyRuns).values({ jobId: id, state: 'closed', createdAt: new Date(f.clock.t) }).run();
+    expect(() => f.svc.undoManual(id)).toThrow('so it stays');
+    expect(status(id)).toBeTruthy();
+  });
   it('its Undo ends with the Undo window', () => {
     const id = made(f.svc.createManual(base));
     f.handle.db.update(jobs).set({ createdAt: new Date(0) }).where(eq(jobs.id, id)).run();
