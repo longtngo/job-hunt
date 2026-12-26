@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { GreenhouseIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -11,6 +11,8 @@ vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/
 const NOW = Date.now();
 const gh = (o: Partial<GreenhouseIntegration> = {}): GreenhouseIntegration => ({ added: true, login: { state: 'ok', at: NOW - 3_600_000 }, task: null, view: 'none', ...o });
 const btn = (name: string) => screen.getByRole('button', { name });
+/** Presses the row's button; Remove asks first, so its question is answered too. */
+const press = (name: string) => { fireEvent.click(btn(name)); if (name === 'Remove') fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' })); };
 const has = (name: string) => screen.queryByRole('button', { name }) != null;
 const HELP = 'Logging out of Greenhouse does not log you out of Google or Apple.';
 const render = (o: Partial<GreenhouseIntegration> = {}, onLogin = vi.fn()) => ({ onLogin, ...renderWithClient(<GreenhouseRow gh={gh(o)} filled onLogin={onLogin} />) });
@@ -73,6 +75,20 @@ describe('GreenhouseRow', () => {
     });
   });
 
+  it('Remove asks first: it signs out and has no Undo; Cancel sends nothing', async () => {
+    const hits = spy('delete', '');
+    render();
+    fireEvent.click(btn('Remove'));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain("Remove Greenhouse?Logs the app's browser out of Greenhouse and takes it off this page. Apply for me then fills Greenhouse forms itself.");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hits).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hits).toEqual([]);
+  });
+
   it('Log in again opens the login', () => {
     const { onLogin } = render();
     fireEvent.click(btn('Log in again'));
@@ -95,12 +111,12 @@ describe('GreenhouseRow', () => {
   ] as const)('%s sends its request; a 500 shows its message inline', async (name, method, path, message) => {
     const ok = spy(method, path);
     const { unmount } = render();
-    fireEvent.click(btn(name));
+    press(name);
     await waitFor(() => expect(ok).toEqual(['sent']));
     unmount();
     spy(method, path, 500, message);
     render();
-    fireEvent.click(btn(name));
+    press(name);
     expect((await screen.findByRole('alert')).textContent).toBe(message);
   });
 
@@ -133,7 +149,7 @@ describe('GreenhouseRow', () => {
     vi.mocked(toast.error).mockClear();
     server.use(http[method](`*/api/integrations/greenhouse${path}`, async () => { await new Promise((r) => setTimeout(r, 50)); return HttpResponse.json({ message: 'boom' }, { status: 500 }); }));
     const { unmount } = render();
-    fireEvent.click(btn(name));
+    press(name);
     unmount();
     await waitFor(() => expect(vi.mocked(toast.error).mock.calls.map((c) => c[0])).toEqual([lost]));
   });

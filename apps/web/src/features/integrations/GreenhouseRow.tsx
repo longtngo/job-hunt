@@ -1,18 +1,20 @@
+import { useState } from 'react';
 import type { GreenhouseIntegration } from '@jh/shared';
-import { useApplyEnabled, useGreenhouseCheck, useGreenhouseLogout, useLostSave, useRemoveGreenhouse } from '@/api/hooks';
+import { useApplyEnabled, useGreenhouseCheck, useGreenhouseLogout, useLostSave } from '@/api/hooks';
 import { Act, Section, WARN } from '@/features/profile/SettingRow';
 import { dateTime, Err, note, ROW } from './LinkedinRow';
+import { RemoveGreenhouseDialog } from './RemoveDialog';
 
 export function GreenhouseRow({ gh, filled, onLogin }: { gh: GreenhouseIntegration; filled: boolean; onLogin: () => void }) {
   const applyOn = useApplyEnabled(); // off: the notes do not mention Apply for me
   const check = useGreenhouseCheck();
   const logout = useGreenhouseLogout();
-  const remove = useRemoveGreenhouse();
+  const [removing, setRemoving] = useState(false);
   const track = useLostSave();
   const { state, at } = gh.login;
   const checking = gh.task?.running === true;
   // Each error shows inline, or as a toast once the row is gone.
-  const run = (m: { mutateAsync: () => Promise<unknown> }, id: string, lost: string) => { check.reset(); logout.reset(); remove.reset(); m.mutateAsync().catch(track(id, lost).failed); };
+  const run = (m: { mutateAsync: () => Promise<unknown> }, id: string, lost: string) => { check.reset(); logout.reset(); m.mutateAsync().catch(track(id, lost).failed); };
   return (
     <Section title="Greenhouse">
       {state === 'ok' && <p className="text-sm"><b className="text-hi">Logged in.</b> <span className="text-muted-foreground">{at != null && `Checked ${dateTime(at)}.`}</span></p>}
@@ -25,10 +27,11 @@ export function GreenhouseRow({ gh, filled, onLogin }: { gh: GreenhouseIntegrati
         {state !== 'none' && <Act busy={check.isPending || checking} onClick={() => run(check, 'greenhouse-check', "Couldn't check the Greenhouse login.")}>{checking ? 'Checking…' : 'Check now'}</Act>}
         {state === 'ok' && <Act onClick={onLogin}>Log in again</Act>}
         {state !== 'none' && <Act variant="ghost" busy={logout.isPending} onClick={() => run(logout, 'greenhouse-logout', "Couldn't log out of Greenhouse. Try again.")}>Log out</Act>}
-        <Act variant="ghost" busy={remove.isPending} onClick={() => run(remove, 'greenhouse-remove', "Couldn't remove Greenhouse. Try again.")}>Remove</Act>
+        <Act variant="ghost" onClick={() => { check.reset(); logout.reset(); setRemoving(true); }}>Remove</Act>
       </div>
       {state !== 'none' && <p className={`mt-2 ${note}`}>Logging out of Greenhouse does not log you out of Google or Apple.</p>}
-      <Err e={check.error ?? logout.error ?? remove.error} />
+      <Err e={check.error ?? logout.error} />
+      {removing && <RemoveGreenhouseDialog onClose={() => setRemoving(false)} />}
     </Section>
   );
 }
