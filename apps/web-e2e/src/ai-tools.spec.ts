@@ -145,7 +145,8 @@ test.describe('phone', () => {
     // Remove reads in the dark: its text against what is painted behind it.
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.evaluate(() => { localStorage.setItem('theme', 'dark'); document.documentElement.classList.add('dark'); });
-    for (const name of ['Remove', 'Remove root reports']) expect(await ratio(page.getByRole('button', { name, exact: true })), name).toBeGreaterThanOrEqual(4.5);
+    // Polled: the colours fade to their new values after the switch.
+    for (const name of ['Remove', 'Remove root reports']) await expect.poll(() => ratio(page.getByRole('button', { name, exact: true })), { message: name }).toBeGreaterThanOrEqual(4.5);
     await page.getByRole('button', { name: 'Remove', exact: true }).tap();
     await page.waitForTimeout(850); // a double tap is not an answer
     await page.getByRole('button', { name: 'Confirm?', exact: true }).tap();
