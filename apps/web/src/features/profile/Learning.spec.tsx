@@ -122,13 +122,15 @@ describe('Learning', () => {
     expect(screen.getByText('from 9 rated jobs')).toBeTruthy();
   });
 
-  it.each([L.deletePref, L.deleteRule])('%s: the button has no fixed width, so it grows to the word it asks with', async (name) => {
+  it.each([L.deletePref, L.deleteRule])('%s: the word lies over the row, whose own room stays the icon\'s', async (name) => {
     await show(learning({ dealbreakers: [rule()] }));
     const b = screen.getAllByRole('button', { name })[0];
+    // The slot keeps the icon button's size, and the button is out of the flow: growing moves no text.
+    expect(b.parentElement!.className).toContain('relative size-9 max-[839px]:size-11');
+    expect(b.className.split(' ')).toContain('absolute');
+    expect(b.className.split(' ')).not.toContain('relative');
     press(b);
     expect(b.textContent).toContain('Confirm?');
-    expect(b.className.split(' ').filter((c) => /^((max-\[839px\]|\[@media\(height<480px\)\]):)?(size|w)-\d/.test(c))).toEqual([]);
-    expect(b.className).toMatch(/(^|\s)min-w-9(\s|$)/);
   });
 
   // 8
