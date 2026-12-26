@@ -51,7 +51,7 @@ it.each([
   ['a setting', '*/api/profile', () => { const m = usePatchProfile(); return () => m.mutateAsync({ applyStop: 'never' }); }],
   ['a move of a job', '*/api/jobs/7/status', () => { const m = useSetStatus(); return () => m.mutateAsync({ id: 7, status: 'done' }); }],
   ['follow-up words', '*/api/jobs/7', () => () => saveWords('follow:7', () => fetch(new URL('/api/jobs/7', window.location.origin), { method: 'PATCH', body: '{}' }).then((r) => { if (!r.ok) throw new Error(DOWN); }))],
-] as const)('%s pressed with no connection behind one still out is not sent when that one ends', async (_n, path, use) => {
+] as [string, string, () => () => Promise<unknown>][])('%s pressed with no connection behind one still out is not sent when that one ends', async (_n, path, use) => {
   const api = serve(path);
   const { result } = hook(use);
   api.hang();
