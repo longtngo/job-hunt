@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { cn } from 'cn';
 import { Button } from './button';
-import { tooSoon } from '@/lib/too-soon';
+import { refused, tooSoon } from '@/lib/too-soon';
 
 type Props = Omit<ComponentProps<typeof Button>, 'onClick' | 'children' | 'aria-label'> &
   ({ label: string; 'aria-label'?: string } | { label: Exclude<ReactNode, string>; 'aria-label': string }) & { confirmLabel?: string; onConfirm: () => void; windowMs?: number; tone?: 'warning' };
@@ -29,7 +29,8 @@ export function ConfirmButton({ label, confirmLabel = 'Confirm?', onConfirm, win
   }, [armedAt, windowMs, reduce, disarm]);
   const press = (e: React.MouseEvent) => {
     if (armedAt !== null && Date.now() < armedAt + windowMs) {
-      if (!tooSoon(e, armedAt)) { disarm(); onConfirm(); }
+      if (tooSoon(e, armedAt)) refused(e.currentTarget);
+      else { disarm(); onConfirm(); }
       return;
     }
     setLive(''); // a stale-deadline re-arm announces again
