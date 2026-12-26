@@ -198,14 +198,31 @@ export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${
 export const useUndoNotDuplicate = () => useApi(({ id, other }: { id: number; other: number }) => api('POST', `jobs/${id}/not-duplicate/undo`, { other }), ['runs'], { silent: true });
 export const useSameCopy = () => useApi((id: number) => api<{ eventId: number }>('POST', `jobs/${id}/same`), [], undefined, undefined, undefined, DECIDES);
 export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean }) => api('POST', `jobs/${id}/apply-again`, { on }), ['runs'], undefined, undefined, queuesOnly);
-/** The note a notes write started from. Read as the request goes, so a write queued behind another starts from what that one stored. */
-type NoteBase = { get: () => string | undefined; set: (stored: string) => void };
+/** What a notes write knows of the stored note. All read as the request goes, so a write queued behind another sees what that one did.
+ * `get`: the note it starts from (undefined: written over whatever is stored). `unanswered`: the last words sent that got no answer, which
+ * may have landed. */
+type NoteBase = { get: () => string | undefined; unanswered: () => string | undefined; lost: (sent: string) => void; set: (stored: string) => void };
 type JobPatch = { id: number; notes?: string; was?: NoteBase; archived?: boolean; followUpOn?: string | null; followUpReason?: string };
 const QUIET_KEYS = new Set(['id', 'notes', 'was', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
 /** `scope`: a job's note, so two saves of it keep their order. The server refuses (409) a note written over one it did not start from. */
-export const usePatchJob = (meta?: { silent: true }, scope?: { id: string }) => useApi(({ id, was, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, { ...b, notesWas: was?.get() }).then((r) => { if (b.notes !== undefined) was?.set(b.notes); return r; }), [], meta, scope, writesEvent, DECIDES);
+export const usePatchJob = (meta?: { silent: true }, scope?: { id: string }) => useApi(async ({ id, was, ...b }: JobPatch) => {
+  const send = (notesWas: string | undefined) => api('PATCH', `jobs/${id}`, { ...b, notesWas });
+  const from = was?.get();
+  const r = await send(from).catch((e: unknown) => {
+    // Refused, though these may be our own words stored: a write that got no answer landed. Once more, from those.
+    const last = was?.unanswered();
+    if (e instanceof ApiError && e.status === 409 && last !== undefined && last !== from) return send(last);
+    throw e;
+  }).catch((e: unknown) => {
+    // No answer (dropped, or the server failed part way): the words may be stored.
+    if (b.notes !== undefined && !(e instanceof ApiError && e.status < 500)) was?.lost(b.notes);
+    throw e;
+  });
+  if (b.notes !== undefined) was?.set(b.notes);
+  return r;
+}, [], meta, scope, writesEvent, DECIDES);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 /** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
 export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });
