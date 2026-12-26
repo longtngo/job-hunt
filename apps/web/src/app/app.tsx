@@ -526,11 +526,13 @@ export function App() {
       const target = closedTo.current === undefined ? was : closedTo.current;
       closedTo.current = undefined;
       afterGone(() => true, () => focusFallback(target === null ? null : String(target)), () => false, () => focusLost(null));
-    } else if (shownId !== null && shownId !== was && mode === 'pane') {
-      // The open job's row is in sight; a list scrolled elsewhere moves no more than that takes.
-      document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${shownId}"]`)?.scrollIntoView({ block: 'nearest' });
     }
   }, [shownId, mode]);
+  // The open job's row is in sight; a list scrolled elsewhere moves no more than that takes. Not while the list is hidden (the chat
+  // in a small window): scrollIntoView on a row of a hidden list scrolls the whole page away. It comes into sight with the list.
+  useEffect(() => {
+    if (shownId !== null && mode === 'pane' && !aside) document.querySelector(`[role="tabpanel"][data-state="active"] article[data-job-id="${shownId}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [shownId, mode, aside]);
   // Where an Undo takes the person: the job in its own list. From another page it is restored and they stay there.
   const returnTo = useRef<(id: number, focus: boolean) => void>(() => undefined);
   returnTo.current = (id, focus) => {
