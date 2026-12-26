@@ -13,7 +13,7 @@
 // - Card dates are relative buckets ("Today", "4d ago") derived from the listing's modifiedDate-or-postedDate
 //   display text. They map to the NEWEST end of each bucket (floor the age) so a genuinely in-window item is
 //   never dropped; the false-positive bound is one bucket width. Unrecognised tokens -> null -> pass-through.
-import { decodeEntities, htmlToText, msToIsoOrInvalid } from './feed';
+import { bodies, decodeEntities, firstBody, htmlToText, msToIsoOrInvalid } from './feed';
 import type { QueryPageBoard } from './query-page';
 import { runQueryPage } from './query-page';
 import type { AdapterHit, SearchAdapter } from './types';
@@ -34,14 +34,21 @@ const DAY_MS = 86_400_000;
 
 // Pinned card-markup rules (each verified 34/34 or 25/25 on the live captures):
 // ponytail: regex over the server-rendered shape - the api dep set has no HTML parser (jsdom is a root
-// devDep only, and the brief forbids new deps). ceiling: attribute reordering beyond [^>]* reach, nested
+// devDep only, and the brief forbids new deps). ceiling: attribute reordering beyond one tag's reach, nested
 // anchors, or a client-rendered results page defeat it. upgrade path: a real parser (linkedom/parse5) if the
 // board moves to client rendering or the regexes start missing cards in production.
-const TITLE_LINK = /data-testid="job-search-job-detail-link"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/;
-const COMPANY_P = /<p[^>]*\stitle="([^"]*)"/;
-const META_P = /<p[^>]*text-foreground-light[^>]*>([\s\S]*?)<\/p>/g; // location + date (+ salary/employment, all after the date)
+// Every pattern here must stay linear on a broken page (2 MB, untrusted): a scan inside a tag never crosses the
+// pattern's own opening text, so unclosed openers cannot each rescan the rest of the page. "<" stays legal in
+// attributes. Closing tags are found by firstBody/bodies, never by a lazy [\s\S]*?.
+// The one loss: a raw "<p" inside a <p> attribute value can now drop that tag. The board encodes "<" as &lt; (the
+// fixtures hold 0 raw "<" in attribute values).
+// The lookahead picks the tag's last href once, without retrying the rest of the tag for each earlier one.
+const TITLE_LINK = /data-testid="job-search-job-detail-link"(?=((?:(?!data-testid="job-search-job-detail-link")[^>])*)href="([^"]*)")\1href="\2"(?:(?!data-testid="job-search-job-detail-link")[^>])*>/g;
+const COMPANY_P = /<p[^<>]*(?:<(?!p)[^<>]*)*\stitle="([^"]*)"/;
+const META_P = /<p(?=[^<>]*?(?:<(?!p)[^<>]*?)*?text-foreground-light)[^<>]*(?:<(?!p)[^<>]*)*>/g; // location + date (+ salary/employment, all after the date)
 const DATE_TOKEN = /\b(Today|Yesterday|(?:30\+|60\+|90\+|\d+)d ago)\b/;
-const SNIPPET_P = /<p class="line-clamp-2 h-10[^"]*"[^>]*>([\s\S]*?)<\/p>/; // only variant/promoted cards carry it
+const SNIPPET_P = /<p class="line-clamp-2 h-10[^"]*"[^<>]*(?:<(?!p)[^<>]*)*>/g; // only variant/promoted cards carry it
+const COMMENT = /<!--[\s\S]*?(-->|$)/g; // an unclosed comment matches once, to the end, and is put back
 
 /** "Today" -> now, "Yesterday" -> now-24h, "Nd ago"/"30+d ago" -> now-N*24h: the newest end of each bucket
  * (the display floors the age). Positive classification: an unrecognised OR overflowing token yields null,
@@ -65,7 +72,7 @@ export function diceDateToIso(token: string, nowMs: number): string | null {
  * null (the paragraph carries no separable location; null postedAt passes windowing). */
 function locationAndDate(card: string, nowMs: number): { location: string | null; postedAt: string | null } {
   const parts: string[] = [];
-  for (const m of card.matchAll(META_P)) parts.push(m[1].replace(/<!--[\s\S]*?-->/g, ''));
+  for (const { body } of bodies(card, META_P, '</p>')) parts.push(body.replace(COMMENT, (m, end: string) => (end ? '' : m)));
   const joined = parts.join(' ');
   const dm = joined.match(DATE_TOKEN);
   if (!dm) return { location: null, postedAt: null };
@@ -77,21 +84,22 @@ function locationAndDate(card: string, nowMs: number): { location: string | null
  * /job-detail/<guid> href and the title is non-empty. A malformed card still counts in `observed`; it just
  * yields no hit (unrecognised shapes fall to the excluded side, never to a hit). */
 function toCard(card: string, nowMs: number): AdapterHit | null {
-  const tl = card.match(TITLE_LINK);
+  const tl = firstBody(card, TITLE_LINK, '</a>');
   if (!tl) return null;
-  const title = htmlToText(tl[2]);
-  if (title === '' || !tl[1].startsWith('/job-detail/')) return null;
+  const title = htmlToText(tl.body);
+  const href = tl.open[2];
+  if (title === '' || !href.startsWith('/job-detail/')) return null;
   const company = card.match(COMPANY_P);
   const { location, postedAt } = locationAndDate(card, nowMs);
-  const sn = card.match(SNIPPET_P);
+  const sn = firstBody(card, SNIPPET_P, '</p>');
   return {
-    url: ORIGIN + tl[1], // relative /job-detail/ href absolutized
+    url: ORIGIN + href, // relative /job-detail/ href absolutized
     title,
     company: company ? decodeEntities(company[1]).trim() || null : null,
     location,
     workMode: null, // the brief pins title/company/location/snippet only
     salary: null,
-    snippet: sn ? htmlToText(sn[1]) : '',
+    snippet: sn ? htmlToText(sn.body) : '',
     postedAt,
   };
 }

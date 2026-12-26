@@ -13,7 +13,7 @@
 //   is one bucket width. Unrecognised tokens -> null -> pass-through.
 // - Genuine-empty marker: 'No job results.' (the zero page's h1; 0 occurrences on results pages). NOTE: the
 //   Alpine 'No Results Found' string occurs on BOTH baseline and zero pages - it is NOT the marker.
-import { htmlToText, msToIsoOrInvalid } from './feed';
+import { firstBody, htmlToText, msToIsoOrInvalid } from './feed';
 import type { QueryPageBoard } from './query-page';
 import { runQueryPage } from './query-page';
 import type { AdapterHit, SearchAdapter } from './types';
@@ -30,16 +30,27 @@ const DAY_MS = 86_400_000;
 
 // Pinned card-markup rules (each verified 25/25 on the live capture):
 // ponytail: regex over the server-rendered shape - the api dep set has no HTML parser (jsdom is a root
-// devDep only, and the brief forbids new deps). ceiling: attribute reordering beyond [^>]* reach or a
+// devDep only, and the brief forbids new deps). ceiling: attribute reordering beyond one tag's reach or a
 // client-rendered results page defeat it. upgrade path: a real parser (linkedom/parse5) if that happens.
-const TITLE_ANCHOR = /<a[^>]*data-id="job-card-title"[^>]*>([\s\S]*?)<\/a>/;
-const COMPANY_SPAN = /data-id="company-title"[^>]*>[\s\S]*?<span>([\s\S]*?)<\/span>/;
-const DATE_SPAN = /fa-clock[\s\S]*?<\/i>([\s\S]*?)<\/span>/;
+// Every pattern here must stay linear on a broken page (2 MB, untrusted): a scan inside a tag never crosses the
+// pattern's own opening text, so unclosed openers cannot each rescan the rest of the page. "<" stays legal in
+// attributes. Closing tags are found by firstBody, never by a lazy [\s\S]*?.
+// The one loss: a raw "<a" inside an <a> attribute value can now drop that tag. The board encodes "<" as &lt; (the
+// fixtures hold 0 raw "<" in attribute values).
+const TITLE_ANCHOR = /<a(?=[^<>]*?(?:<(?!a)[^<>]*?)*?data-id="job-card-title")[^<>]*(?:<(?!a)[^<>]*)*>/g;
+const COMPANY_SPAN = /data-id="company-title"(?:(?!data-id="company-title")[^>])*>/;
 // Strict adjacency: </i></div> then <div><span class="font-barlow text-gray-04... The workstyle/trophy/salary
 // icon blocks use </i></div> <span directly (no wrapping <div>), so the sequence is unique to the location
 // block; a loose scan jumped sections and read "Senior level"/salary strings into location.
-const LOCATION_SPAN = /fa-location-dot[\s\S]*?<\/i><\/div>\s*<div><span class="font-barlow text-gray-04[^"]*"[^>]*>([\s\S]*?)<\/span>/;
-const SNIPPET_DIV = /class="fs-sm fw-regular mb-md text-gray-04">([\s\S]*?)<\/div>/;
+// Searched for after the first fa-location-dot icon.
+const LOCATION_SPAN = /<\/i><\/div>\s*<div><span class="font-barlow text-gray-04[^"]*"[^>]*>/g;
+const SNIPPET_DIV = /class="fs-sm fw-regular mb-md text-gray-04">/g;
+
+/** What follows the first match of `marker` (a non-global regex), or '' when the card has none. */
+function after(s: string, marker: RegExp): string {
+  const m = marker.exec(s);
+  return m ? s.slice(m.index + m[0].length) : '';
+}
 
 /** "N Minutes/Hours/Days Ago" -> now - N*unit, "Yesterday" -> now-24h, each with the optional "Reposted"
  * prefix stripped (the repost date is the displayed date). Positive classification: an unrecognised OR
@@ -62,30 +73,29 @@ export function builtinDateToIso(text: string, nowMs: number): string | null {
  * relative /job/<slug>/<id> link, and the title is non-empty. A malformed card still counts in `observed`;
  * it just yields no hit (unrecognised shapes fall to the excluded side, never to a hit). */
 function toCard(card: string, nowMs: number): AdapterHit | null {
-  const anchor = card.match(TITLE_ANCHOR);
+  const anchor = firstBody(card, TITLE_ANCHOR, '</a>');
   if (!anchor) return null;
-  // The opening tag is everything up to its first ">": href is searched inside it only, so inner markup can
-  // never contribute a href. (Live anchors put href before data-id; [^>]* covers either order.)
-  const tag = anchor[0].slice(0, anchor[0].indexOf('>') + 1);
-  const href = tag.match(/\shref="([^"]*)"/)?.[1];
-  const title = htmlToText(anchor[1]);
+  // href is searched inside the opening tag only, so inner markup can never contribute a href. (Live anchors put
+  // href before data-id; TITLE_ANCHOR covers either order.)
+  const href = anchor.open[0].match(/\shref="([^"]*)"/)?.[1];
+  const title = htmlToText(anchor.body);
   if (title === '' || href === undefined || !href.startsWith('/job/')) return null;
-  const comp = card.match(COMPANY_SPAN);
-  const dt = card.match(DATE_SPAN);
-  const loc = card.match(LOCATION_SPAN);
-  const sn = card.match(SNIPPET_DIV);
+  const comp = firstBody(after(card, COMPANY_SPAN), /<span>/g, '</span>');
+  const dt = firstBody(after(card, /fa-clock/), /<\/i>/g, '</span>');
+  const loc = firstBody(after(card, /fa-location-dot/), LOCATION_SPAN, '</span>');
+  const sn = firstBody(card, SNIPPET_DIV, '</div>');
   return {
     url: ORIGIN + href, // relative /job/ href absolutized
     title,
-    company: comp ? htmlToText(comp[1]) || null : null,
+    company: comp ? htmlToText(comp.body) || null : null,
     // Multi-location cards render the visible text "N Locations"; the per-city tooltip markup is NOT parsed
     // (ponytail: YAGNI - location narrows nothing the brief consumes). ceiling: a city-level location filter
     // would need the tooltip. upgrade path: parse data-bs-title on the location span if that ever matters.
-    location: loc ? htmlToText(loc[1]) || null : null,
+    location: loc ? htmlToText(loc.body) || null : null,
     workMode: null, // the brief pins title/company/location/snippet only
     salary: null, // the fa-sack-dollar block exists but the brief pins no mapping
-    snippet: sn ? htmlToText(sn[1]) : '',
-    postedAt: dt ? builtinDateToIso(dt[1], nowMs) : null,
+    snippet: sn ? htmlToText(sn.body) : '',
+    postedAt: dt ? builtinDateToIso(dt.body, nowMs) : null,
   };
 }
 

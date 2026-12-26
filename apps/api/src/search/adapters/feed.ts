@@ -89,6 +89,23 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
+/** The text between each match of `open` (a /g regex for an opening tag) and the next `close`, in one pass. A
+ * lazy `([\s\S]*?)</x>` scans to the end from EVERY opener when the close is missing, which is quadratic on a
+ * broken page; here the first opener with no close ends the walk, since no later one can have it either. */
+export function* bodies(s: string, open: RegExp, close: string): Generator<{ open: RegExpMatchArray; body: string }, undefined> {
+  let end = 0;
+  for (const m of s.matchAll(open)) {
+    if (m.index < end) continue; // an opener inside the previous body belongs to that body
+    const from = m.index + m[0].length;
+    const to = s.indexOf(close, from);
+    if (to === -1) return;
+    end = to + close.length;
+    yield { open: m, body: s.slice(from, to) };
+  }
+}
+
+export const firstBody = (s: string, open: RegExp, close: string) => bodies(s, open, close).next().value;
+
 /** Client-side windowing (task 7 brief): keep hits with postedAt >= windowStart; postedAt null passes through,
  * never dropped - an undated item may well be inside the window and dropping it would be data loss. */
 export function windowByPostedAt(hits: AdapterHit[], windowStart: Date): AdapterHit[] {

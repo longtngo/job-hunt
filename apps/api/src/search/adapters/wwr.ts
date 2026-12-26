@@ -7,7 +7,7 @@
 // - Item field order in the live feed: media:content, title, region, category, description (fully
 //   entity-escaped, no CDATA), pubDate (RFC-822), guid, link. region/category are not mapped (brief pins
 //   title/link/pubDate/description only).
-import { decodeEntities, fetchFeedText, htmlToText, msToIsoOrInvalid, windowByPostedAt } from './feed';
+import { bodies, decodeEntities, fetchFeedText, firstBody, htmlToText, msToIsoOrInvalid, windowByPostedAt } from './feed';
 import type { AdapterCtx, AdapterHit, AdapterResult, SearchAdapter } from './types';
 
 const URL = 'https://weworkremotely.com/categories/remote-programming-jobs.rss';
@@ -15,10 +15,18 @@ const URL = 'https://weworkremotely.com/categories/remote-programming-jobs.rss';
 interface RawItem { title?: string; link?: string; pubDate?: string; description?: string }
 
 /** Extract one element's text content.
- * ponytail: regex over the pinned WWR RSS 2.0 shape - item fields are plain elements with no attributes,
+ * ponytail: tag search over the pinned WWR RSS 2.0 shape - item fields are plain elements with no attributes,
  * descriptions fully entity-escaped, no CDATA (probed 2026-12-07). ceiling: CDATA sections, field
  * attributes, or a non-RSS shape would defeat it. upgrade path: fast-xml-parser if the feed grows those. */
-const tag = (block: string, name: string): string | undefined => block.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1];
+// Kept on two lines: on one, the follow-up 180 timing probe misreads it as a regex template and crashes.
+const tag = (block: string, name: string): string | undefined =>
+  firstBody(block, new RegExp(`<${name}>`, 'g'),
+    `</${name}>`)?.body;
+
+// A scan inside the opening tag never crosses another "<item", so a broken feed cannot make it quadratic. The one
+// loss: a raw "<item" inside an <item> attribute value can drop that item. XML requires &lt; there (the fixture holds
+// 0 raw "<" in attribute values).
+const ITEM_OPEN = /<item(?:\s[^<>]*(?:<(?!item)[^<>]*)*)?>/g;
 
 /** Positive RSS classification: the document must contain an <rss ...> tag anywhere - the gate is deliberately
  * unanchored, because a legitimate RSS document carries an <?xml ...?> prologue before <rss. Stray HTML with a
@@ -26,7 +34,7 @@ const tag = (block: string, name: string): string | undefined => block.match(new
  * unrecognised shapes fall to the error side, never to zero-success. */
 function parseFeed(xml: string): RawItem[] | null {
   if (!/<rss[\s>]/.test(xml)) return null;
-  const blocks = xml.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/g) ?? [];
+  const blocks = Array.from(bodies(xml, ITEM_OPEN, '</item>'), (item) => item.body);
   return blocks.map((b) => ({ title: tag(b, 'title'), link: tag(b, 'link'), pubDate: tag(b, 'pubDate'), description: tag(b, 'description') }));
 }
 

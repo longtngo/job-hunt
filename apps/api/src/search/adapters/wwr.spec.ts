@@ -237,3 +237,40 @@ describe('wwr adapter', () => {
     }
   });
 });
+
+// The feed is untrusted and capped at 2 MB: a broken one must not block the event loop.
+// Some old regexes only hurt near the 2 MB response cap (V8 scans fast), so those arms use NEAR_CAP; the cubic ones
+// use less than 200k so that they fail in seconds, not minutes.
+const NEAR_CAP = 1_900_000;
+describe('wwr adapter on a broken feed', () => {
+  const flood = (unit: string, size = 200_000) => unit.repeat(Math.ceil(size / unit.length));
+  const run = (xml: string) => createWwrAdapter({ fetch: fetchReturning(`<rss version="2.0">${xml}`) }).run(ctx()) as Promise<AdapterResult>;
+
+  it.each([
+    ['item, open tag', flood('<item ')],
+    ['item, no closing </item>', flood('<item>', 600_000)],
+    ['title, no closing tag', `<item>${flood('<title>', 600_000)}</item>`],
+    ['link, no closing tag', `<item>${flood('<link>', 600_000)}</item>`],
+    ['pubDate, no closing tag', `<item>${flood('<pubDate>', NEAR_CAP)}</item>`],
+    ['description, no closing tag', `<item>${flood('<description>', NEAR_CAP)}</item>`],
+  ])('stays fast: %s', async (_name, xml) => {
+    const start = performance.now();
+    await run(xml);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it('keeps reading items whose attributes hold "<" or that span lines, and ignores an unclosed item at the end', async () => {
+    const r = await run(
+      '<item\n  data-x="a<b"\n  data-y="c"><title>Acme: <b\nx>Engineer</title><link>https://x.test/1</link></item>' +
+      '<items></items><item><item><title>Two</title><link>https://x.test/2</link></item><item><title>Three</title><link>https://x.test/3</link>',
+    );
+    expect(r.observed).toBe(2);
+    expect(r.hits.map((h) => h.url)).toEqual(['https://x.test/1', 'https://x.test/2']);
+  });
+
+  it('takes the first of a duplicated field in an item', async () => {
+    const two = (name: string, a: string, b: string) => `<${name}>${a}</${name}><${name}>${b}</${name}>`;
+    const r = await run(`<item>${two('title', 'First', 'Second')}${two('link', 'https://x.test/1', 'https://x.test/2')}${two('pubDate', 'Wed, 18 Nov 2026 10:00:00 +0000', 'Tue, 17 Nov 2026 10:00:00 +0000')}${two('description', 'one', 'two')}</item>`);
+    expect(r.hits).toEqual([expect.objectContaining({ title: 'First', url: 'https://x.test/1', postedAt: '2026-11-18T10:00:00.000Z', snippet: 'one' })]);
+  });
+});

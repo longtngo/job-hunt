@@ -319,3 +319,53 @@ describe('builtin adapter', () => {
     }
   });
 });
+
+// Board pages are untrusted and capped at 2 MB: a broken one must not block the event loop. Each arm floods one
+// unclosed construct; linear code takes milliseconds, the quadratic regexes took seconds.
+// Some old regexes only hurt near the 2 MB response cap (V8 scans fast), so those arms use NEAR_CAP; the cubic ones
+// use less than 200k so that they fail in seconds, not minutes.
+const NEAR_CAP = 1_900_000;
+describe('builtin adapter on broken pages', () => {
+  const WIDE = new Date('2026-11-30T00:00:00.000Z');
+  const CARD = '<div data-id="job-card"><a href="/job/engineer/1" data-id="job-card-title">Engineer</a>';
+  const flood = (unit: string, size = 200_000) => unit.repeat(Math.ceil(size / unit.length));
+  const run = (html: string) => createBuiltinAdapter({ fetch: fetchReturning(html) }).run(ctx({ windowStart: WIDE })) as Promise<AdapterResult>;
+
+  it.each([
+    ['title anchor, open tag', `<div data-id="job-card">${flood('<a ')}`],
+    ['title anchor, repeated data-id in one open tag', `<div data-id="job-card"><a ${flood('data-id="job-card-title" ', 600_000)}`],
+    ['title anchor, many open tags with the data-id', `<div data-id="job-card">${flood('<a data-id="job-card-title" ')}`],
+    ['title anchor, no closing </a>', `<div data-id="job-card">${flood('<a data-id="job-card-title">', NEAR_CAP)}`],
+    ['company, open tag', CARD + flood('data-id="company-title" ', NEAR_CAP)],
+    ['company, no span', CARD + flood('data-id="company-title">', NEAR_CAP)],
+    ['company, no closing </span>', CARD + flood('data-id="company-title"><span>', 60_000)],
+    ['date, no </i>', CARD + flood('fa-clock ', NEAR_CAP)],
+    ['date, no closing </span>', CARD + flood('fa-clock</i>', 40_000)],
+    ['location, icon only', CARD + flood('fa-location-dot ', 1_000_000)],
+    ['location, open span', CARD + flood('fa-location-dot</i></div><div><span class="font-barlow text-gray-04" ', 150_000)],
+    ['location, no closing </span>', CARD + flood('fa-location-dot</i></div><div><span class="font-barlow text-gray-04">', 150_000)],
+    ['snippet, no closing </div>', CARD + flood('class="fs-sm fw-regular mb-md text-gray-04">', NEAR_CAP)],
+  ])('stays fast: %s', async (_name, html) => {
+    const start = performance.now();
+    await run(html);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it('keeps reading tags whose attributes hold "<" or that span lines, and ignores unclosed tags at the end', async () => {
+    const r = await run(
+      '<div data-id="job-card"><a\n  title="x<y"\n  href="/job/engineer/1"\n  data-id="job-card-title"\n  aria-label="C<D">Engineer</a>' +
+      '<div data-id="company-title"\n title="a<b"><span>Acme</span></div>' +
+      '<i class="fa-clock"></i><span>1 Day\nAgo</span>' +
+      '<i class="fa-location-dot"></i></div>\n<div><span class="font-barlow text-gray-04 x"\n title="a<b">Berlin</span></div>' +
+      '<div class="fs-sm fw-regular mb-md text-gray-04">Snippet</div><a data-id="job-card-title" <span',
+    );
+    expect(r.hits).toEqual([expect.objectContaining({
+      url: 'https://builtin.com/job/engineer/1', title: 'Engineer', company: 'Acme', location: 'Berlin', snippet: 'Snippet', postedAt: '2026-12-06T00:00:00.000Z',
+    })]);
+  });
+
+  it('reads nothing for a field whose marker is absent from the card', async () => {
+    const r = await run(`${CARD}<p>x</i>1 Day Ago</span></i></div><div><span class="font-barlow text-gray-04">Berlin</span><span>Acme</span>`);
+    expect(r.hits[0]).toMatchObject({ company: null, location: null, postedAt: null });
+  });
+});

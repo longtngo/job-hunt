@@ -385,3 +385,57 @@ describe('dice adapter', () => {
     }
   });
 });
+
+// Board pages are untrusted and capped at 2 MB: a broken one must not block the event loop. Each arm floods one
+// unclosed construct; linear code takes milliseconds, the quadratic regexes took seconds.
+// Some old regexes only hurt near the 2 MB response cap (V8 scans fast), so those arms use NEAR_CAP; the cubic ones
+// use less than 200k so that they fail in seconds, not minutes.
+const NEAR_CAP = 1_900_000;
+describe('dice adapter on broken pages', () => {
+  const LINK = 'data-testid="job-search-job-detail-link"';
+  const CARD = `<div data-testid="job-card"><a ${LINK} href="/job-detail/a">Engineer</a>`;
+  const flood = (unit: string, size = 200_000) => unit.repeat(Math.ceil(size / unit.length));
+  const run = (html: string) => runDice(createDiceAdapter({ fetch: fetchReturning(html) }), ctx({ windowStart: WEEK_START }));
+
+  it.each([
+    ['title link, no href', `<div data-testid="job-card">${flood(`${LINK} `, NEAR_CAP)}`],
+    ['title link, repeated href in one open tag', `<div data-testid="job-card">${LINK} ${flood('href="x" ')}`],
+    ['title link, no closing </a>', `<div data-testid="job-card">${flood(`${LINK} href="x">`, NEAR_CAP)}`],
+    ['title link, many open tags with an href', `<div data-testid="job-card">${flood(`${LINK} href="x" `, NEAR_CAP)}`],
+    ['company paragraph', CARD + flood('<p ')],
+    // the old regex was cubic here: 20k already took seconds, 200k never finished
+    ['meta paragraph, open tag', CARD + flood('<p text-foreground-light ', 20_000)],
+    ['meta paragraph, many open tags', CARD + flood('<p text-foreground-light ')],
+    ['meta paragraph, repeated class in one open tag', `${CARD}<p ${flood('text-foreground-light ')}`],
+    ['meta paragraph, no closing </p>', CARD + flood('<p text-foreground-light>', NEAR_CAP)],
+    ['snippet, open tag', CARD + flood('<p class="line-clamp-2 h-10" ')],
+    ['snippet, no closing </p>', CARD + flood('<p class="line-clamp-2 h-10">', NEAR_CAP)],
+    ['unclosed comments in a meta paragraph', `${CARD}<p text-foreground-light>${flood('<!--', 600_000)} Today</p>`],
+  ])('stays fast: %s', async (_name, html) => {
+    const start = performance.now();
+    await run(html);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it('keeps reading tags whose attributes hold "<" or that span lines, and ignores unclosed tags at the end', async () => {
+    const r = await run(
+      `<div data-testid="job-card"><a ${LINK}\n  aria-label="C<D"\n  href="/job-detail/a"\n  title="x<y">Engineer</a>` +
+      '<p data-x="a<b"\n title="Acme <Labs">Acme</p>' +
+      '<p data-x="a<b"\n class="text-foreground-light" data-y="c<d">Remote<!-- --> • <!--\nx -->Today</p>' +
+      '<p class="line-clamp-2 h-10 x"\n data-x="a<b">Snippet</p><p text-foreground-light <p class="line-clamp-2 h-10">',
+    );
+    expect(r.hits).toEqual([expect.objectContaining({
+      url: 'https://www.dice.com/job-detail/a', title: 'Engineer', company: 'Acme <Labs', location: 'Remote', snippet: 'Snippet', postedAt: NOW.toISOString(),
+    })]);
+  });
+
+  it('leaves an unclosed comment in place rather than cutting the rest of the paragraph', async () => {
+    const r = await run(`${CARD}<p text-foreground-light>Austin <!--> • Today</p>`);
+    expect(r.hits[0]).toMatchObject({ location: 'Austin <!-->', postedAt: NOW.toISOString() });
+  });
+
+  it("takes the title link tag's last href", async () => {
+    const r = await run(`<div data-testid="job-card"><a ${LINK} data-href="/job-detail/first" href="/job-detail/last">Engineer</a>`);
+    expect(r.hits.map((h) => h.url)).toEqual(['https://www.dice.com/job-detail/last']);
+  });
+});
