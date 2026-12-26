@@ -147,7 +147,7 @@ test('a refetch after a click on the job moves no focus, so Space snoozes nothin
   expect(s.writes.filter((w) => w.path.endsWith('/status'))).toEqual([]);
 });
 
-for (const how of ['Done', 'Escape']) {
+for (const how of ['Cancel', 'Escape']) {
   test(`the follow-up date box closed by ${how} gives focus back to the bell, and Enter snoozes nothing`, async ({ page }) => {
     const s = await one(page, {});
     const bell = page.getByRole('button', { name: 'Set a follow-up' });
@@ -155,7 +155,7 @@ for (const how of ['Done', 'Escape']) {
     await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
     const box = page.getByRole('dialog', { name: /^Follow up with/ });
     await expect(box).toBeVisible();
-    if (how === 'Done') { await box.getByRole('button', { name: 'Done' }).focus(); await page.keyboard.press('Enter'); } else await page.keyboard.press('Escape');
+    if (how === 'Cancel') { await box.getByRole('button', { name: 'Cancel' }).focus(); await page.keyboard.press('Enter'); } else await page.keyboard.press('Escape');
     await expect(box).toHaveCount(0);
     await expect(bell).toBeFocused();
     await page.keyboard.press('Enter');
@@ -167,13 +167,10 @@ for (const how of ['Done', 'Escape']) {
 for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 844]] as const) test.describe(`on ${size}`, () => {
   const phone = width < 840;
   test.use({ hasTouch: phone });
-  test(`on ${size}, "Add a reason" from the message opens on its text box, and Escape stays in the job`, async ({ page }) => {
+  test(`on ${size}, "Add a reason" in a passed job's header opens on its text box, and Escape stays in the job`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    await one(page, {});
-    const pass = page.getByRole('button', { name: 'Pass', exact: true }), add = page.getByRole('button', { name: 'Add a reason' });
-    await (phone ? pass.tap() : pass.click());
-    await add.waitFor();
-    await barReady(page);
+    await one(page, { status: 'done', outcome: 'Abandoned', ended: 'passed', doneMove: { eventId: 4, note: null } });
+    const add = page.getByRole('button', { name: 'Add a reason' });
     await (phone ? add.tap() : add.click());
     const box = page.getByRole('dialog', { name: /^Reason for/ });
     await expect(box.getByRole('textbox')).toBeFocused();
@@ -181,7 +178,7 @@ for (const [size, width, height] of [['a desktop', 1440, 900], ['a phone', 390, 
     await expect(box.getByRole('textbox')).toHaveValue('too far');
     await page.keyboard.press('Escape');
     await expect(box).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-job-view]'))).toBe(true);
+    await expect(add).toBeFocused();
   });
 });
 

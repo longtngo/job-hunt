@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { api, ApiError } from '@/api/client';
 import { PLACE_NAMES, placeOf } from '@/lib/lists';
 import { toast } from '@/lib/messages';
-import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext, useStopRun } from '@/api/hooks';
+import { useApply, useApplyAction, useApplyEnabled, useOnce, usePauseQueue, useRunNext, useStopRun, useStopping } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { TOUCH } from './ApplyPanel';
 import { focusFor, spent, useGuard } from './press';
@@ -89,6 +89,7 @@ const whereIs = (jobId: number, d: JobsData) => {
 function Queued({ r, n, onOpenJob, onRemove }: { r: ApplyRunView; n: number; onOpenJob: (id: number) => void; onRemove: (row: Element) => () => void }) {
   const act = useApplyAction();
   const stop = useStopRun();
+  const stopping = useStopping(r.id);
   const next = useRunNext();
   const qc = useQueryClient();
   const { once, pending } = useOnce();
@@ -113,7 +114,7 @@ function Queued({ r, n, onOpenJob, onRemove }: { r: ApplyRunView; n: number; onO
     <Row r={r} n={n} late={late} title="Open the job" onOpen={() => onOpenJob(r.jobId)} line={r.heldBy ? <span>{applyCopy.heldBy(r.heldBy.company)}</span> : <span>Waiting</span>}>
       <Button variant="ghost" className={BTN} disabled={next.isPending} onClick={() => once('next', () => next.mutateAsync(r.id))}>Run next</Button>
       {started
-        ? <Button variant="outline" data-stop={r.id} className={BTN} disabled={pending('stop')} onClick={() => once('stop', () => stop.mutateAsync(r.id))}>Stop</Button>
+        ? <Button variant="outline" data-stop={r.id} className={BTN} disabled={stopping} onClick={() => once('stop', () => stop.mutateAsync(r.id))}>Stop</Button>
         : <Button variant="ghost" className={BTN} aria-label={`Remove ${name}`} disabled={pending('remove')} onClick={remove}>Remove</Button>}
     </Row>
   );

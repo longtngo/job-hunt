@@ -27,11 +27,12 @@ function tailOf(raw: string): string | undefined {
 }
 
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).
-export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive?: boolean): Promise<T> {
   const isForm = body instanceof FormData;
   const res = await fetch(new URL(`/api/${path}`, window.location.origin), {
     method,
     signal,
+    keepalive, // outlives the page: words being saved as it is left
     headers: { 'x-job-hunt': '1', ...(body !== undefined && !isForm && { 'content-type': 'application/json' }) },
     ...(body !== undefined && { body: isForm ? body : JSON.stringify(body) }),
   }).catch((e: unknown) => { throw (e as Error)?.name === 'AbortError' ? e : new ApiError(503, DOWN); }); // a refused connection reads as the proxy's 503, so callers treat both outages alike

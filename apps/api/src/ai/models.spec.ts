@@ -24,7 +24,7 @@ describe('settingsFor turn cap follows the tool call limit', () => {
     expect(settingsFor('chat', [{ ...server, calls }], '/c').maxTurns).toBe(turns);
   });
   it('with no servers the base turns stand', () => {
-    expect([settingsFor('applyEssay', [], '/c').maxTurns, settingsFor('research', [], '/c').maxTurns, settingsFor('pay', [], '/c').maxTurns]).toEqual([12, 25, 29]);
+    expect([settingsFor('applyEssay', [], '/c').maxTurns, settingsFor('client', [], '/c').maxTurns, settingsFor('research', [], '/c').maxTurns, settingsFor('pay', [], '/c').maxTurns]).toEqual([12, 25, 25, 29]);
   });
 });
 

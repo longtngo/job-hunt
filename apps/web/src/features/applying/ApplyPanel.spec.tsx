@@ -254,13 +254,24 @@ describe('ApplyPanel', () => {
     expect(screen.getByText('job-boards.greenhouse.io/apply')).toBeTruthy();
   });
 
-  it('submitting: Agent has control, words true for a Next and for the send, Stop but nothing to take', async () => {
-    serve(() => detail({ state: 'submitting' }));
-    renderWithClient(<ApplyPanel {...props()} />);
+  it.each(['side', 'expanded'] as const)('submitting (%s): words true for a Next and for the send; Stop stops, nothing to take', async (mode) => {
+    const hits = serve(() => detail({ state: 'submitting' }));
+    renderWithClient(<ApplyPanel {...props(mode)} />);
     expect(await screen.findByText("Sending this page and waiting for the site to answer. Don't close the app.", { exact: false })).toBeTruthy();
     expect(screen.getByText('Agent has control')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    fireEvent.click(btn('Stop'));
+    await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path}`)).toEqual(['DELETE /api/apply/runs/1?action=stop']));
+  });
+
+  it('a run you stopped while you have control shows no Stop (a second one closes the form); Close is its own button', async () => {
+    const hits = serve(() => detail({ state: 'stopped', reason: 'by-you', control: 'user' }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    expect(await screen.findByRole('button', { name: 'Hand back to the agent' })).toBeTruthy();
+    expect(screen.getByText('Stopped')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
+    fireEvent.click(btn('Close the form'));
+    await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path}`)).toEqual(['DELETE /api/apply/runs/1?action=close']));
   });
 
   it.each([

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { ENDING } from '@/features/detail/JobView';
-import { NoteDialog, type NoteRequest } from '@/features/detail/MoveNote';
+import { useSaveNote } from '@/features/detail/MoveNote';
 import { moveFailedToast, moveToast, snoozeToast } from '@/features/detail/moveToast';
 import { scoresNotSaved } from '@/features/detail/Sections';
 import { SnoozeMenu } from '@/features/detail/SnoozeMenu';
@@ -86,8 +86,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
   // A card dropped on Snooze: the time menu is open there (`at`, its box) and nothing is sent until a time is chosen.
   // `specify`: the Specify dialog has taken over from the menu.
   const [snoozing, setSnoozing] = useState<{ job: JobSummary; keyboard: boolean; at: DOMRect | undefined; specify: boolean; initial?: Date } | null>(null);
-  const [noting, setNoting] = useState<NoteRequest | null>(null);
-  const note = useRef<string | undefined>(undefined);
+  const saveNote = useSaveNote();
   const [follow, setFollow] = useState<{ id: number; focus: 'date' | 'reason' } | null>(null);
   // 5 px before a mouse drag starts, so a click still opens the card; a finger presses and holds, so that a swipe scrolls the column;
   // only Space lifts by keyboard (Enter opens).
@@ -181,10 +180,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
       (r) => {
         after?.go();
         if (isSnooze) return snoozeToast(j, until, r.eventId, undo);
-        moveToast(j, to, r.eventId, undo, ended && {
-          ended,
-          note: (eventId) => setNoting({ id: j.id, eventId, old: '', ended, name: jobInSentence(j) }),
-        }, r.followUpCleared);
+        moveToast(j, to, r.eventId, undo, ended && { ended, save: saveNote }, r.followUpCleared);
       },
       (e: Error) => moveFailedToast(j, e, retry, isSnooze ? 'snooze' : 'move'),
     );
@@ -343,7 +339,6 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
       {snoozing?.specify && <SpecifyDialog company={jobInSentence(snoozing.job)} initial={snoozing.initial} onSnooze={(until) => snoozeAt(until)} onCancel={cancelSnooze} />}
       {ending && <EndedDialog name={jobInSentence(ending.job)} onPick={finish} onCancel={() => { setEnding(null); setTimeout(() => cardNow.current(ending.job.id)?.focus(), 0); }} />}
       {followJob && <FollowDialog job={followJob} focus={follow!.focus} onClose={() => setFollow(null)} />}
-      {noting && <NoteDialog request={noting} draft={note.current} onDraft={(t) => { note.current = t; }} onClose={() => setNoting(null)} />}
     </div>
   );
 }

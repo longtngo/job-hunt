@@ -3,7 +3,7 @@ import { QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/re
 import { useApply, useCreateJobs, useCreateManual, useJob, useSetNote, useSetStatus } from '../../api/hooks';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { toast } from '@/lib/messages';
+import { saveTaken, toast } from '@/lib/messages';
 import { canMove, copy, DEFAULT_WEIGHTS, effectiveScore, ErrorKind, STATUSES, type JobDetail } from '@jh/shared';
 import { ApiError } from '../../api/client';
 import { createQueryClient } from '../../api/query-client';
@@ -11,7 +11,7 @@ import { server } from '../../test/setup';
 import { company, detail, openActions, openTab, parse, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 
-vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), saveTaken: vi.fn(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); }); // lets in-flight query results land inside act
 const BAD = ['java', 'script:alert(1)'].join(''); // built so lint's script-URL rule does not flag the fixture
@@ -2087,96 +2087,78 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(patches().at(-1)).toEqual({ followUpOn: null }));
     });
 
-    it('with a date: the bell and the heading say it; the box has the date and a reason that saves when you leave it; No follow-up takes both', async () => {
+    it('with a date: the bell and the heading say it; one Save writes the date and the reason together; No follow-up takes both', async () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
       expect(screen.getByRole('button', { name: 'Follow up Dec 1. Change' })).toBeTruthy();
       expect(screen.getByText('Follow up on Tue, Dec 1: No reply yet?')).toBeTruthy();
       await item('Change the reason');
-      const reason = (await screen.findByLabelText('Reason')) as HTMLInputElement;
+      const reason = (await screen.findByLabelText('What to follow up on (optional)')) as HTMLInputElement;
       expect([reason.value, reason.maxLength, document.activeElement === reason]).toEqual(['No reply yet?', 120, true]);
-      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
+      const date = row().getByLabelText('Date') as HTMLInputElement;
       expect(date.value).toBe('2026-12-01');
-      fireEvent.change(date, { target: { value: '' } }); // a half-typed date: nothing to save
-      fireEvent.blur(date);
       fireEvent.change(date, { target: { value: '2027-01-15' } });
       fireEvent.blur(date);
-      fireEvent.change(reason, { target: { value: 'Ask about the team' } });
+      fireEvent.change(reason, { target: { value: '  Ask about the team ' } });
       fireEvent.blur(reason);
-      fireEvent.blur(reason); // nothing changed since: no second save
-      fireEvent.click(row().getByRole('button', { name: 'Done' }));
+      await settle(30);
+      expect(patches()).toEqual([]); // nothing before Save
+      vi.mocked(saveTaken).mockClear();
+      fireEvent.click(row().getByRole('button', { name: 'Save' }));
+      expect(saveTaken).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Follow up with/ })).toBeNull());
-      await waitFor(() => expect(document.activeElement).toBe(bell()));
+      // Saved: to the heading, so words typed on press no button.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
       await item('No follow-up');
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15' }, { followUpReason: 'Ask about the team' }, { followUpOn: null }]));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15', followUpReason: 'Ask about the team' }, { followUpOn: null }]));
     });
 
-    it('a typed date saves only when you leave the field or press Enter, never part-way through the year', async () => {
-      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
-      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
-      expect([date.min, date.max]).toEqual(['2000-01-01', '2100-12-31']);
-      for (const v of ['0002-12-15', '0020-12-15', '0202-12-15', '2026-12-15']) { fireEvent.keyDown(date, { key: '2' }); fireEvent.change(date, { target: { value: v } }); }
-      await settle(50);
+    const field = () => ({ date: row().getByLabelText('Date') as HTMLInputElement, reason: row().getByLabelText('What to follow up on (optional)') as HTMLInputElement });
+    const submit = () => fireEvent.submit(field().date.closest('form')!);
+    const shut = () => waitFor(() => expect(screen.queryByRole('dialog', { name: /^Follow up with/ })).toBeNull());
+
+    it('with none set, both fields at once; Save without a date in range says what is missing and sends nothing', async () => {
+      await dated(detail(1, { status: 'applied' }));
+      expect([field().date.value, field().reason.labels![0].textContent, field().date.min, field().date.max]).toEqual(['', 'What to follow up on (optional)', '2000-01-01', '2100-12-31']);
+      fireEvent.change(field().reason, { target: { value: 'Call Priya' } });
+      for (const v of ['', '0202-12-15', '1999-01-01']) {
+        fireEvent.change(field().date, { target: { value: v } });
+        submit();
+        expect(row().getByRole('alert').textContent).toBe('Pick a date.');
+      }
+      await settle(30);
       expect(patches()).toEqual([]);
-      expect(date.value).toBe('2026-12-15'); // the typed value stays while the server value has not changed
-      fireEvent.blur(date);
-      fireEvent.blur(date); // unchanged since: no second save
-      fireEvent.change(date, { target: { value: '2026-12-20' } });
-      fireEvent.keyDown(date, { key: 'Enter' });
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-15' }, { followUpOn: '2026-12-20' }]));
+      fireEvent.change(field().date, { target: { value: '2026-12-15' } });
+      expect(row().queryByRole('alert')).toBeNull();
+      submit();
+      await shut();
+      expect(patches()).toEqual([{ followUpOn: '2026-12-15', followUpReason: 'Call Priya' }]);
     });
 
-    it('a day picked from the calendar saves at once, with no blur; after typing, a pick still does (the pointer ends the typing)', async () => {
-      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
-      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
-      fireEvent.change(date, { target: { value: '2026-12-10' } }); // no key pressed in the field: a pick
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-10' }]));
-      fireEvent.keyDown(date, { key: '2' });
-      fireEvent.change(date, { target: { value: '2026-12-11' } }); // typed: waits
-      await settle(30);
-      expect(patches()).toHaveLength(1);
-      fireEvent.pointerDown(date);
-      fireEvent.change(date, { target: { value: '2026-12-12' } }); // then a pick from the calendar
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-10' }, { followUpOn: '2026-12-12' }]));
+    it('Escape keeps what was typed and saves nothing; Cancel throws it away', async () => {
+      const again = async () => { await settle(360); await item('Pick a date…'); await screen.findByRole('dialog', { name: /^Follow up with/ }); };
+      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'Ask Sam' }));
+      fireEvent.change(field().reason, { target: { value: 'Call Priya' } });
+      fireEvent.keyDown(field().reason, { key: 'Escape' });
+      await shut();
+      await again();
+      expect(field().reason.value).toBe('Call Priya');
+      fireEvent.click(row().getByRole('button', { name: 'Cancel' }));
+      await shut();
+      await again();
+      expect(field().reason.value).toBe('Ask Sam');
+      submit(); // nothing changed: nothing sent
+      await shut();
+      expect(patches()).toEqual([]);
     });
 
-    it('a failed save is sent again on the next Enter; a typed day outside 2000-2100 goes back to the saved one', async () => {
-      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
-      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
-      let down = true, sent = 0;
-      server.use(http.patch('*/api/jobs/1', () => (sent++, down ? new HttpResponse('', { status: 502 }) : HttpResponse.json(detail(1, { status: 'applied', followUpOn: '2026-12-15' })))));
-      fireEvent.keyDown(date, { key: '1' });
-      fireEvent.change(date, { target: { value: '2026-12-15' } });
-      fireEvent.keyDown(date, { key: 'Enter' });
-      await waitFor(() => expect(sent).toBe(1));
-      await settle(30);
-      down = false;
-      serve(detail(1, { status: 'applied', followUpOn: '2026-12-15' }));
-      fireEvent.keyDown(date, { key: 'Enter' });
-      await waitFor(() => expect(sent).toBe(2));
-      await waitFor(() => expect(screen.getByText('Follow up on Tue, Dec 15')).toBeTruthy());
-      fireEvent.keyDown(date, { key: '1' });
-      fireEvent.change(date, { target: { value: '1999-01-01' } });
-      fireEvent.blur(date);
-      expect(date.value).toBe('2026-12-15'); // back to the saved day, nothing sent
-    });
-
-    it('a new saved day shows in the heading, and Enter keeps focus in the field', async () => {
-      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
-      const date = row().getByLabelText('Follow-up date') as HTMLInputElement;
-      date.focus();
-      fireEvent.change(date, { target: { value: '2026-12-20' } });
-      fireEvent.keyDown(date, { key: 'Enter' });
-      serve(detail(1, { status: 'applied', followUpOn: '2026-12-20' }));
-      await waitFor(() => expect(screen.getByText('Follow up on Sun, Dec 20')).toBeTruthy());
-      expect(document.activeElement).toBe(row().getByLabelText('Follow-up date'));
-      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-20' }]));
-    });
-
-    it('an edited reason still saves when the panel closes before you leave the field', async () => {
-      await dated(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
-      fireEvent.change(row().getByLabelText('Reason'), { target: { value: 'Call Priya' } });
-      cleanup();
-      await waitFor(() => expect(patches()).toEqual([{ followUpReason: 'Call Priya' }]));
+    it('a refused save keeps the box and its words', async () => {
+      await dated(detail(1, { status: 'applied' }));
+      server.use(http.patch('*/api/jobs/1', () => new HttpResponse('', { status: 502 })));
+      fireEvent.change(field().date, { target: { value: '2026-12-15' } });
+      fireEvent.change(field().reason, { target: { value: 'Call Priya' } });
+      submit();
+      await settle(50);
+      expect([field().date.value, field().reason.value]).toEqual(['2026-12-15', 'Call Priya']);
     });
 
     it.each([

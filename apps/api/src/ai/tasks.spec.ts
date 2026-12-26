@@ -83,7 +83,7 @@ describe('runTask', () => {
     expect(classify(err)).toBe('ai_timeout');
   });
 
-  it.each([['parse', 300_000], ['screen', 300_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['match', 120_000], ['skillList', 300_000], ['skillMatch', 300_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
+  it.each([['parse', 300_000], ['screen', 300_000], ['client', 600_000], ['research', 600_000], ['score', 300_000], ['round', 600_000], ['learn', 600_000], ['search', 600_000], ['match', 120_000], ['skillList', 300_000], ['skillMatch', 300_000], ['applyMap', 120_000], ['applyEssay', 240_000], ['chat', 180_000]] as const)(
     '%s has a %i ms bound, and its timeout message names that bound',
     (task, ms) => {
       expect(TIMEOUT_MS[task]).toBe(ms);
@@ -175,7 +175,7 @@ describe('models', () => {
           tools: TOOLS[t],
           cwd: join(home, 'ai-cwd'),
           permissionMode: 'bypassPermissions',
-          maxTurns: t === 'research' ? 25 : t === 'pay' ? 29 : 12,
+          maxTurns: t === 'client' || t === 'research' ? 25 : t === 'pay' ? 29 : 12,
           strictMcpConfig: true,
           persistSession: false,
         });
@@ -310,7 +310,7 @@ describe('models', () => {
     const r = await runTask(fakeModels(), 'research', 'p', ResearchCall, live());
     expect(r.output.facts.map((x) => x.key)).toEqual([...TOPICS]);
     expect(r.output.facts.every((x) => x.asOf)).toBe(true);
-    expect(TIMEOUT_MS.client).toBe(300_000);
+    expect(TIMEOUT_MS.client).toBe(600_000);
   });
 });
 

@@ -2,7 +2,7 @@ import { useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import { covered, runUndo, typing } from '@/lib/messages';
+import { covered, justSaved, runUndo, SAVED, typing } from '@/lib/messages';
 import { DECIDES } from '@/api/hooks';
 import { ChatOn } from '@/features/chat/live';
 
@@ -21,7 +21,7 @@ export function Kbd({ k, className }: { k: string; className?: string }) {
   return useShortcutsOn() && !chat ? <kbd aria-hidden="true" className={cn('ml-1 font-sans text-xs font-normal opacity-75 max-[839px]:hidden pointer-coarse:hidden [@media(height<480px)]:hidden', className)}>{k}</kbd> : null;
 }
 
-const LIST = [['J, K', 'Next, previous job'], ['P', 'Pass'], ['S', 'Snooze, then pick how long'], ['A', 'I applied'], ['O', 'Open post'], ['C', 'Ask about the job'], ['Z', 'Undo, one step at a time'], ['/', 'Find a job'], ['?', 'This list']];
+const LIST = [['J, K', 'Next, previous job'], ['P', 'Pass'], ['S', 'Snooze, then pick how long'], ['A', 'I applied'], ['R', 'Write in the message: a reason or a note'], ['O', 'Open post'], ['C', 'Ask about the job'], ['Z', 'Undo, one step at a time'], ['/', 'Find a job'], ['?', 'This list']];
 
 let openList: () => void = () => undefined;
 export const showShortcuts = () => openList();
@@ -118,6 +118,11 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
     const step = view()?.querySelector<HTMLElement>(`[aria-label="${k === 'j' ? 'Next' : 'Previous'} job"]`);
     if (step) return press(step);
     if (!view()) press(document.activeElement?.closest<HTMLElement>('article[data-job-id]') ?? undefined);
+  } else if (k === 'r') {
+    // The box in the message after a job was finished; with none, the key is nothing.
+    const box = all('[data-message-box]').find(seen);
+    if (!box) return;
+    box.focus();
   } else if (k in IN_VIEW) onJob(k);
   else return;
   e.preventDefault();
@@ -137,6 +142,8 @@ export function Shortcuts() {
     let away = false;
     const left = (e: Event) => {
       if (!(e.type === 'keydown' ? ['Escape', 'Tab'].includes((e as KeyboardEvent).key) : e.type === 'pointerup' ? (e as PointerEvent).button < 3 : e.target instanceof Element && e.target.closest('[data-leave-chat]'))) return;
+      // A press the message bar refuses after a Save is nothing at all.
+      if (e.type === 'pointerup' && justSaved() && e.target instanceof Element && e.target.closest('[data-message-bar]')) return;
       typed = 0;
       away = e.type === 'keydown' || !textBox(e.target as Element);
     };
@@ -146,6 +153,8 @@ export function Shortcuts() {
       away = false;
       if (e.type !== 'focusin') typed = Date.now();
     };
+    // A Save that is taken is the end of the typing, by a key or a press alike.
+    const saved = () => { away = false; typed = Date.now(); };
     // A box that goes by itself (a late save, a refetch) with the caret in it: the wait runs from then.
     const gone = (e: Event) => {
       const t = e.target as Element;
@@ -166,7 +175,7 @@ export function Shortcuts() {
       handle(e, qc);
     };
     window.addEventListener('keydown', close);
-    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', whose, true], ['keydown', trigger, true], ['keydown', key, false]] as const;
+    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', whose, true], ['keydown', trigger, true], ['keydown', key, false], [SAVED, saved, false]] as const;
     for (const h of heard) document.addEventListener(...(h as [string, EventListener, boolean]));
     return () => {
       openList = () => undefined;

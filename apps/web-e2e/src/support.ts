@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 /** Two frames: Chromium moves focus off a removed or disabled element at its next rendering update, not when the DOM changes. */
 export const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
@@ -96,3 +96,9 @@ export const stay = (page: Page) => page.addInitScript(() => localStorage.setIte
 
 /** The message bar ignores a pointer for its first 350 ms, so a second click aimed at what stood there does nothing. */
 export const barReady = (page: Page) => page.waitForTimeout(400);
+
+/** Takes back a finished job's reason or note: learning.spec counts every job commented on. */
+export async function dropNote(request: APIRequestContext, id: number) {
+  const { doneMove } = (await (await request.get(`/api/jobs/${id}`)).json()) as { doneMove?: { eventId: number; note: string | null } };
+  if (doneMove?.note) expect((await request.patch(`/api/jobs/${id}/status/note`, { headers: { 'x-job-hunt': '1' }, data: { eventId: doneMove.eventId, note: '' } })).ok()).toBe(true);
+}

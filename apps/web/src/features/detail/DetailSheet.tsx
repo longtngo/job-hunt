@@ -150,8 +150,10 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
     const left = inside.current && document.activeElement === document.body;
     const title = loaded ? box.current.querySelector<HTMLElement>('[data-job-title]') : null;
     // Another job came: its heading. A control that only left this job's view waits on the box, where the reading is not moved.
-    if (title && (asked || (left && titled.current !== id))) { if (focus && asked) focus.current = null; title.focus(); }
-    else if (asked || left) box.current.focus({ preventScroll: true });
+    // Someone typing in the message's box keeps the cursor: a job arriving takes nothing from them.
+    const typingThere = !!document.activeElement?.matches('[data-message-box]');
+    if (title && (asked || (left && titled.current !== id))) { if (focus && asked) focus.current = null; if (!typingThere) title.focus(); }
+    else if ((asked || left) && !typingThere) box.current.focus({ preventScroll: true });
     if (title) titled.current = id;
   });
 

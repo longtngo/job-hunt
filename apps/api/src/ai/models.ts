@@ -36,8 +36,8 @@ export const TOOLS: Record<Task, string[]> = {
 /** The MCP feature whose ticked servers a task may use. The chat path takes its servers from `ChatModelOpts`, never from `mcpFor`. */
 const FEATURE_OF: Partial<Record<Task, McpFeature>> = { applyEssay: 'essay' };
 
-/** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29); every other task gets 12. */
-const BASE_TURNS: Partial<Record<Task, number>> = { research: 25, pay: 29 };
+/** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29); every other task gets 12. The employer search (client) does web search and fetch like research, so it gets research's 25 (turns not measured for client; its calls take about 15 s a turn). */
+const BASE_TURNS: Partial<Record<Task, number>> = { client: 25, research: 25, pay: 29 };
 
 /** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names. */
 export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeCodeSettings {

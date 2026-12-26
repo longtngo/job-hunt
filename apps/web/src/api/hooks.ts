@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
-import { toast } from '@/lib/messages';
+import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, notFound } from './client';
 
@@ -175,7 +175,7 @@ export async function stillSo(id: number, same: (now: JobDetail) => boolean) {
   if (!same(await api<JobDetail>('GET', `jobs/${id}`))) throw new ApiError(409, 'It has changed since.');
 }
 /** The note of the move that left the job Done (`JobDetail.doneMove`); '' removes it, and its Undo is the same call with the old note. */
-export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b), ['learning'], { silent: true }, undefined, undefined, DECIDES);
+export const useSetMoveNote = () => useApi(({ id, ...b }: { id: number; eventId: number; note: string }) => saveWords(`note:${id}`, () => api<JobDetail>('PATCH', `jobs/${id}/status/note`, b, undefined, true)), ['learning'], { silent: true }, undefined, undefined, DECIDES);
 export const useCreateJobs = () => useApi((b: { urls: string[]; dryRun?: boolean }) => api<CreateJobsResult>('POST', 'jobs', b));
 // HandForm shows the error inline. A duplicate answer created nothing: it shows at once, with no list refetch to wait for.
 export function useCreateManual() {
@@ -202,7 +202,10 @@ type JobPatch = { id: number; notes?: string; archived?: boolean; followUpOn?: s
 const QUIET_KEYS = new Set(['id', 'notes', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
-export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => api('PATCH', `jobs/${id}`, b), [], meta, undefined, writesEvent, DECIDES);
+export const usePatchJob = (meta?: { silent: true }) => useApi(({ id, ...b }: JobPatch) => {
+  const send = () => api('PATCH', `jobs/${id}`, b, undefined, b.followUpReason !== undefined);
+  return b.followUpReason === undefined ? send() : saveWords(`follow:${id}`, send);
+}, [], meta, undefined, writesEvent, DECIDES);
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 /** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
 export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });
@@ -439,6 +442,9 @@ type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | '
 export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
 export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);
 export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply']);
+/** A stop of this run is on its way, from whichever button: a second stop would close the form. */
+const STOP = ['apply', 'stop'];
+export const useStopping = (runId: number) => useIsMutating({ mutationKey: STOP, predicate: (m) => m.state.variables === runId }) > 0;
 /** Stop. Refused because the run ended while the press was on its way: its card says how, so no error. */
 export const useStopRun = () => useApi(async (id: number) => {
   try { await api('DELETE', `apply/runs/${id}?action=stop`); }
@@ -447,7 +453,7 @@ export const useStopRun = () => useApi(async (id: number) => {
     const { state } = await api<ApplyRunDetail>('GET', `apply/runs/${id}`);
     if (state !== 'submitted' && state !== 'confirm' && state !== 'closed') throw e;
   }
-}, ['apply']);
+}, ['apply'], undefined, undefined, undefined, STOP);
 export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);

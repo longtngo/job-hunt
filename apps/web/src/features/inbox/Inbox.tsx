@@ -9,7 +9,7 @@ import { ApiError } from '@/api/client';
 import { type Enqueued, useApplyEnabled, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { FollowUpDialog, useFollowUp } from '@/features/detail/FollowUp';
-import { NoteDialog, type NoteRequest } from '@/features/detail/MoveNote';
+import { useSaveNote } from '@/features/detail/MoveNote';
 import { moveFailedToast, moveToast } from '@/features/detail/moveToast';
 import { scoresNotSaved } from '@/features/detail/Sections';
 import { companyNotes } from '@/lib/company';
@@ -93,15 +93,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
 
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
-  const [noting, setNoting] = useState<NoteRequest | null>(null);
-  const draft = useRef<string | undefined>(undefined);
+  const saveNote = useSaveNote();
   const kept = useKeptFocus();
   const rowsNow = () => [...(kept.ref.current?.querySelectorAll<HTMLElement>('article[data-job-id]') ?? [])];
   const passed = useRef(-Infinity);
-  // Pass acts at once; the message carries Undo and the offer of a reason. The job goes back to the same place: the order is the list's own.
+  // Pass acts at once; the message carries Undo and a box for the reason. The job goes back to the same place: the order is the list's own.
   const pass = (j: JobSummary) => {
     const after = decide(j.id);
-    const at = rowsNow().findIndex((r) => r.dataset.jobId === String(j.id));
     void setStatus.mutateAsync({ id: j.id, status: 'done', from: j.status, outcome: 'Abandoned' }).then(
       (r) => { after?.go(); moveToast(j, 'done', r.eventId, (eventId) => {
         const back = undoMove.mutateAsync({ id: j.id, eventId });
@@ -109,13 +107,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
         const arrive = after?.reopen?.();
         if (arrive) void back.then(arrive, () => undefined);
         return back;
-      }, {
-        ended: 'passed',
-        note: (eventId) => {
-          // The job's row is gone: the box hands focus to the row now in its place.
-          setNoting({ id: j.id, eventId, old: '', ended: 'passed', name: jobInSentence(j), back: () => { const all = rowsNow(); return all[Math.min(at, all.length - 1)]; } });
-        },
-      }); },
+      }, { ended: 'passed', save: saveNote }); },
       (e: Error) => moveFailedToast(j, e, () => pass(j)),
     );
   };
@@ -345,7 +337,6 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
         </>
       )}
       {followJob && <FollowDialog job={followJob} focus={follow!.focus} onClose={() => setFollow(null)} />}
-      {noting && <NoteDialog request={noting} draft={draft.current} onDraft={(t) => { draft.current = t; }} onClose={() => setNoting(null)} />}
     </div>
   );
 }

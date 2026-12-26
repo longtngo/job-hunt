@@ -70,11 +70,10 @@ test.describe('focus returns', () => {
     await page.keyboard.press('Enter');
     await expect(page.getByRole('toolbar', { name: 'Actions for Beta' })).toBeVisible();
     await barReady(page);
-    await page.getByRole('button', { name: 'Add a reason' }).focus();
-    await page.keyboard.press('Enter');
-    const box = page.getByRole('dialog', { name: 'Reason for Acme' });
-    await box.getByRole('textbox').fill('Too junior');
-    await box.getByRole('button', { name: 'Save' }).focus();
+    await page.keyboard.press('r');
+    const box = page.getByRole('textbox', { name: 'Reason' });
+    await expect(box).toBeFocused();
+    await page.keyboard.type('Too junior');
     await page.keyboard.press('Enter');
     await expect(box).toHaveCount(0);
     await expectFocus(page, jobBox(page).getByRole('heading', { name: 'Engineer' }));

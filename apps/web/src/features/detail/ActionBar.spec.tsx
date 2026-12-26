@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import { toast } from '@/lib/messages';
+import { toast, type MessageBox } from '@/lib/messages';
 import type { JobDetail } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
@@ -169,48 +169,32 @@ describe('the submenus hold what the old header held', () => {
   });
 });
 
-const cancelOf = () => (vi.mocked(toast).mock.calls[0][1] as unknown as { action: { label: string; onClick: () => void } }).action;
+const boxOf = () => (vi.mocked(toast).mock.calls[0][1] as unknown as { box: MessageBox }).box;
+/** Enter in the message's box: the words are sent, then it is said. */
+const send = async (text: string) => { const said = await act(() => boxOf().send(text)); act(() => said(false)); };
 const stage = async (item: string) => { press(screen.getByRole('button', { name: /^Stage: / })); fireEvent.click(await screen.findByRole('menuitem', { name: item })); };
 
 describe('finishing acts at once, with no dialog', () => {
   // As after "Pass" moved on: the job now on screen has Snooze, and a second Enter must not press it.
-  it('a reason saved from the message leaves focus on the heading, not on Snooze', async () => {
-    await mount(detail(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Pass' }));
-    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
-    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
-    act(() => cancelOf().onClick());
-    const box = await screen.findByRole('dialog', { name: 'Reason for Co1' });
-    fireEvent.change(within(box).getByRole('textbox'), { target: { value: 'too junior' } });
-    fireEvent.click(within(box).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
-  });
-
   it.each([
-    ['Finish: accepted', { outcome: 'Accepted' }, 'Add a note', 'Finished Co1: accepted.'],
-    ['Finish: rejected', { outcome: 'Rejected' }, 'Add a note', 'Finished Co1: rejected.'],
-    ['Finish: no reply', { outcome: 'Abandoned', ending: 'noReply' }, 'Add a note', 'Finished Co1: no reply.'],
-    ['Finish: I withdrew', { outcome: 'Abandoned', ending: 'withdrew' }, 'Add a reason', 'Finished Co1: I withdrew.'],
-  ])('%s writes the status, outcome and ending, and offers "%s"', async (item, body, offer, text) => {
+    ['Finish: accepted', { outcome: 'Accepted' }, 'Add a note (optional)', 'Finished Co1: accepted.'],
+    ['Finish: rejected', { outcome: 'Rejected' }, 'Add a note (optional)', 'Finished Co1: rejected.'],
+    ['Finish: no reply', { outcome: 'Abandoned', ending: 'noReply' }, 'Add a note (optional)', 'Finished Co1: no reply.'],
+    ['Finish: I withdrew', { outcome: 'Abandoned', ending: 'withdrew' }, 'Why? (optional)', 'Finished Co1: I withdrew.'],
+  ])('%s writes the status, outcome and ending, and the message asks "%s"', async (item, body, asks, text) => {
     await mount(detail(1, { status: 'screening' }));
     await stage(item);
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: 'jobs/1/status', body: { status: 'done', from: 'screening', ...body } }]));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
-    expect([vi.mocked(toast).mock.calls[0][0], cancelOf().label]).toEqual([text, offer]);
-    // The note goes to the move just made.
-    act(() => { (document.activeElement as HTMLElement | null)?.blur(); }); // the message's button goes as it is pressed
-    act(() => cancelOf().onClick());
-    // The server holds the note from the Save on, which is what its Undo looks for.
+    expect([vi.mocked(toast).mock.calls[0][0], boxOf().placeholder]).toEqual([text, asks]);
+    // The server holds the note from the save on, which is what its Undo looks for.
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'done', doneMove: { eventId: 41, note: 'the team moved on' } }))));
-    const box = await screen.findByRole('dialog', { name: /(Note|Reason) for Co1/ });
-    fireEvent.change(within(box).getByRole('textbox'), { target: { value: '  the team moved on  ' } });
-    fireEvent.click(within(box).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: 'jobs/1/status/note', body: { eventId: 41, note: 'the team moved on' } }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
+    // The note goes to the move just made.
+    await send('the team moved on');
+    expect(calls.at(-1)).toEqual({ method: 'PATCH', url: 'jobs/1/status/note', body: { eventId: 41, note: 'the team moved on' } });
+    expect(vi.mocked(toast).mock.calls[1][0]).toBe(asks.startsWith('Why') ? 'Reason saved.' : 'Note saved.');
     // Its Undo takes back the note alone, never the finish.
-    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
     act(() => { (vi.mocked(toast).mock.calls[1][1] as unknown as { undo: { run: () => void } }).undo.run(); });
     await waitFor(() => expect(calls.at(-1)).toEqual({ method: 'PATCH', url: 'jobs/1/status/note', body: { eventId: 41, note: '' } }));
     expect(calls.filter((c) => c.url.endsWith('/undo'))).toEqual([]);
@@ -218,21 +202,24 @@ describe('finishing acts at once, with no dialog', () => {
   });
 
   it.each([
-    ['Pass', detail(1), () => fireEvent.click(screen.getByRole('button', { name: 'Pass' })), { status: 'done', from: 'ingested', outcome: 'Abandoned' }, 'Add a reason'],
-    ['No reply, close', detail(1, { status: 'applied', followUpOn: '2000-01-02' }), () => fireEvent.click(screen.getByRole('button', { name: 'No reply, close' })), { status: 'done', from: 'applied', outcome: 'Abandoned', ending: 'noReply' }, 'Add a note'],
-    ['They said no', detail(1, { status: 'applied', followUpOn: '2000-01-02' }), async () => { press(screen.getByRole('button', { name: 'They replied' })); fireEvent.click(await screen.findByRole('menuitem', { name: 'They said no' })); }, { status: 'done', from: 'applied', outcome: 'Rejected' }, 'Add a note'],
-  ])('%s', async (_n, d, go, body, offer) => {
+    ['Pass', detail(1), () => fireEvent.click(screen.getByRole('button', { name: 'Pass' })), { status: 'done', from: 'ingested', outcome: 'Abandoned' }, 'Why? (optional)'],
+    ['No reply, close', detail(1, { status: 'applied', followUpOn: '2000-01-02' }), () => fireEvent.click(screen.getByRole('button', { name: 'No reply, close' })), { status: 'done', from: 'applied', outcome: 'Abandoned', ending: 'noReply' }, 'Add a note (optional)'],
+    ['They said no', detail(1, { status: 'applied', followUpOn: '2000-01-02' }), async () => { press(screen.getByRole('button', { name: 'They replied' })); fireEvent.click(await screen.findByRole('menuitem', { name: 'They said no' })); }, { status: 'done', from: 'applied', outcome: 'Rejected' }, 'Add a note (optional)'],
+  ])('%s', async (_n, d, go, body, asks) => {
     await mount(d);
     await go();
     await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: 'jobs/1/status', body }]));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
-    expect(cancelOf().label).toBe(offer);
+    expect(boxOf().placeholder).toBe(asks);
   });
 
-  it('Progress keeps the same button, shows the note, and never the word the app wrote on a "Same job" move', async () => {
+  it('the header says the reason on every tab, or offers to add one, and never the word the app wrote on a "Same job" move', async () => {
     await mount(detail(1, { status: 'done', outcome: 'Abandoned', ended: 'withdrew', doneMove: { eventId: 8, note: 'another offer' } }));
-    await openTab(/^Progress/);
-    expect(screen.getByText('Your reason: another offer')).toBeTruthy();
+    for (const tab of [/^Why/, /^Job post/, /^Progress/]) {
+      await openTab(tab);
+      expect(screen.getByText('Your reason: another offer').closest('[role="tabpanel"]')).toBeNull();
+    }
+    expect(screen.getAllByRole('button', { name: 'Change the reason' })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Change the reason' }));
     const box = await screen.findByRole('dialog', { name: 'Reason for Co1' });
     expect((within(box).getByRole('textbox') as HTMLTextAreaElement).value).toBe('another offer');
@@ -241,8 +228,7 @@ describe('finishing acts at once, with no dialog', () => {
     expect(calls).toEqual([]);
     cleanup();
     await mount(detail(1, { status: 'done', outcome: 'Abandoned', ended: 'passed', doneMove: { eventId: 8, note: 'duplicate' } }));
-    await openTab(/^Progress/);
-    expect(screen.getByRole('button', { name: 'Add a reason' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add a reason' }).closest('[role="tabpanel"]')).toBeNull();
     expect(screen.queryByText(/duplicate/)).toBeNull();
   });
 
@@ -348,12 +334,12 @@ describe('focus moves only for a control that went away while it had it', () => 
     await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
-  it.each(['Done', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
+  it.each(['Cancel', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
     await serve(detail(1));
     named('Set a follow-up').focus();
     await menuItem(named('Set a follow-up'), 'Pick a date…');
     const box = await screen.findByRole('dialog', { name: /^Follow up with/ });
-    if (how === 'Done') fireEvent.click(within(box).getByRole('button', { name: 'Done' }));
+    if (how === 'Cancel') fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
     else fireEvent.keyDown(box, { key: 'Escape' });
     await focused(() => named('Set a follow-up'));
   });
@@ -371,10 +357,11 @@ describe('focus moves only for a control that went away while it had it', () => 
   it('a follow-up date picked in the dialog says so, with an Undo to the old one', async () => {
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
     await menuItem(named(/^Follow up .*Change$/), 'Pick a date…');
-    fireEvent.change(await screen.findByLabelText('Follow-up date'), { target: { value: '2099-02-03' } });
+    fireEvent.change(await screen.findByLabelText('Date'), { target: { value: '2099-02-03' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(lastToast()?.[0]).toBe('Follow up with Co1 on Tue, Feb 3.'));
     await undoToast();
-    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02' })); // the reason never changed
   });
 
   it('a new date for a snoozed job says so, with an Undo to the old one', async () => {

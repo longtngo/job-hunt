@@ -72,6 +72,7 @@ beforeEach(() => {
     write('patch', 'jobs/:id/status', (id, b) => { before.set(id, data.jobs.find((j) => j.id === id)!); change(id, { status: b.status as JobSummary['status'], outcome: (b.outcome ?? null) as JobSummary['outcome'] }); return { eventId: id * 100 }; }),
     write('post', 'jobs/:id/status/undo', (id) => change(id, before.get(id)!)),
     write('patch', 'jobs/:id', (id, b) => change(id, b as Partial<JobSummary>)),
+    write('patch', 'jobs/:id/status/note'),
     write('post', 'jobs/:id/run'), write('post', 'jobs/:id/source'), write('post', 'jobs/:id/source/file'), write('post', 'jobs/viewed'), write('post', 'jobs/wake-seen'),
     write('post', 'jobs/rejected/ok'), write('post', 'jobs/rejected/ok/undo'),
     write('post', 'jobs/:id/move-back', (id) => ({ eventId: id * 1000 })), write('post', 'jobs/:id/move-back/undo'),
@@ -337,21 +338,27 @@ describe('Pass on a row', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('closing "Add a reason" returns focus to the row now in that place', async () => {
+  it('the message holds a box for the reason, and Enter saves it on the job passed', async () => {
     await live();
     press('Pass on Co2');
-    fireEvent.click(await screen.findByRole('button', { name: 'Add a reason' }));
-    const box = await screen.findByRole('dialog', { name: 'Reason for Co2' });
-    await waitFor(() => expect(ids()).toEqual([3, 6, 1]));
-    fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(document.activeElement).toBe(row(6)));
+    const box = await screen.findByRole('textbox', { name: 'Reason' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.change(box, { target: { value: 'too junior' } });
+    fireEvent.submit(box.closest('form')!);
+    await screen.findByText('Reason saved.');
+    expect(calls.at(-1)).toMatchObject({ path: '/api/jobs/2/status/note', body: { eventId: 200, note: 'too junior' } });
   });
 
-  it('the message offers a reason, typed in a box', async () => {
+  it('passing the next job saves what was typed for the one before', async () => {
     await live();
     press('Pass on Co2');
-    fireEvent.click(await screen.findByRole('button', { name: 'Add a reason' }));
-    expect(await screen.findByRole('dialog', { name: 'Reason for Co2' })).toBeTruthy();
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Reason' }), { target: { value: 'too far' } });
+    await waitFor(() => expect(ids()).toEqual([3, 6, 1]));
+    await gap();
+    press('Pass on Co6');
+    await screen.findByText('Passed on Co6.');
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith('/note'))).toMatchObject([{ path: '/api/jobs/2/status/note', body: { eventId: 200, note: 'too far' } }]));
+    expect((screen.getByRole('textbox', { name: 'Reason' }) as HTMLInputElement).value).toBe('');
   });
 
   it('a refused pass keeps the job and says why', async () => {
@@ -385,7 +392,7 @@ describe('the bell on a Follow up row', () => {
     expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, 7) });
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(ids()).toEqual([5, 4, 6]));
-    expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, -9), followUpReason: 'Ask about the next round' });
+    expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, -9) }); // the reason never changed
     await open(4);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
     await waitFor(() => expect(ids()).toEqual([5, 6]));
@@ -395,10 +402,13 @@ describe('the bell on a Follow up row', () => {
     await live({ start: 'follow' });
     await open(5);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date…' }));
-    const date = await screen.findByLabelText('Follow-up date');
+    const date = await screen.findByLabelText('Date');
     fireEvent.change(date, { target: { value: addDays(today, 30) } });
+    fireEvent.change(screen.getByLabelText('What to follow up on (optional)'), { target: { value: 'Ask Sam' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(ids()).toEqual([4, 6]));
-    expect(screen.getByRole('dialog', { name: 'Follow up with Co5' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls.map((c) => c.body)).toEqual([{ followUpOn: addDays(today, 30), followUpReason: 'Ask Sam' }]);
   });
 });
 
