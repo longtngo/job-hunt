@@ -1415,7 +1415,7 @@ describe('DetailSheet', () => {
       expect(calls).toEqual([]);
       await act(() => vi.advanceTimersByTimeAsync(1));
       vi.useRealTimers();
-      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1', body: { notes: 'ab' } }]));
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1', body: { notes: 'ab', notesWas: 'old' } }]));
     } finally { vi.useRealTimers(); }
   });
 

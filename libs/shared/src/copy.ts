@@ -71,6 +71,8 @@ const signed = (n: number) => `${n < 0 ? '−' : '+'}${Number.isInteger(n) ? Mat
 const move = (criterion: BreakdownKey, net: number) => `${criterion} ${signed(net)}`;
 
 export const copy = {
+  /** The API's refusal of a note written over words it did not start from, and the box's own line. */
+  notesClash: 'This note was changed somewhere else. Yours is not saved.',
   copies: {
     checking: 'Checking for copies',
     lead: 'Looks like the same role as',

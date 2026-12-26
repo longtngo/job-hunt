@@ -129,6 +129,19 @@ describe('routes', () => {
     expect((await call('PATCH', '/jobs/999', { notes: 'n' })).status).toBe(404);
   });
 
+  it('PATCH job: notes with the note they started from are refused once another is stored, unless it is the same words', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
+    const patch = (notes: string, notesWas?: string) => call('PATCH', `/jobs/${id}`, { notes, notesWas });
+    const stored = async () => (await call('GET', `/jobs/${id}`)).body.notes;
+    expect((await patch('a', '')).status).toBe(200); // none stored yet reads as ''
+    expect(await patch('b', '')).toMatchObject({ status: 409, body: { message: 'This note was changed somewhere else. Yours is not saved.' } });
+    expect(await stored()).toBe('a');
+    expect((await patch('a', '')).status).toBe(200); // sent again after its answer was lost
+    expect((await patch('b', 'a')).status).toBe(200);
+    expect((await patch('c')).status).toBe(200); // no note to compare: written
+    expect(await stored()).toBe('c');
+  });
+
   it('PATCH job: follow-up date as YYYY-MM-DD (a real day) or null, reason up to 120 characters', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
     const ok = await call('PATCH', `/jobs/${id}`, { followUpOn: '2024-02-29', followUpReason: 'r'.repeat(120) });

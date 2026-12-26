@@ -9,7 +9,7 @@ import { JobsService } from './jobs.service';
 
 const CreateBody = z.object({ urls: z.array(z.string()).max(JOBS_BATCH_MAX, `at most ${JOBS_BATCH_MAX} links per request`), dryRun: z.boolean().optional() });
 const PatchBody = z.object({
-  notes: z.string().optional(), archived: z.boolean().optional(), followUpOn: IsoDate.nullable().optional(), followUpReason: z.string().max(120).optional(),
+  notes: z.string().optional(), notesWas: z.string().optional(), archived: z.boolean().optional(), followUpOn: IsoDate.nullable().optional(), followUpReason: z.string().max(120).optional(),
 });
 // `today`: the browser's calendar day, for the follow-up a move sets or clears.
 const StatusBody = z.object({ status: Status, outcome: Outcome.optional(), note: z.string().optional(), today: IsoDate.optional(), from: Status.optional(), snoozeUntil: z.string().optional(), snoozeForever: z.literal(true).optional(), ending: Ending.nullable().optional() });

@@ -8,16 +8,20 @@ import { Notes } from './Sections';
 const wait = (ms = 30) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 const DEBOUNCE = 700;
 const SAID = 'Not saved. It is sent again when you type or leave.';
-/** Each PATCH waits for its own `answer(status)`; `sent` is the notes it carried. */
+const CHANGED = 'This note was changed somewhere else. Yours is not saved.';
+/** Each PATCH waits for its own `answer(status)`; `sent` is the notes it carried, `was` the note each started from. */
 const serve = () => {
   const sent: string[] = [];
+  const was: (string | undefined)[] = [];
   const answers: ((status: number) => void)[] = [];
   server.use(http.patch('*/api/jobs/41', async ({ request }) => {
-    sent.push(((await request.json()) as { notes: string }).notes);
+    const body = (await request.json()) as { notes: string; notesWas?: string };
+    sent.push(body.notes);
+    was.push(body.notesWas);
     const status = await new Promise<number>((r) => answers.push(r));
     return HttpResponse.json({}, { status });
   }));
-  return { sent, answer: async (i: number, status: number) => { answers[i](status); await wait(); } };
+  return { sent, was, answer: async (i: number, status: number) => { answers[i](status); await wait(); } };
 };
 const start = () => {
   const qc = testQueryClient();
@@ -94,4 +98,115 @@ it('leaving the box sends refused words again, once: the box stays drawn behind 
   await wait();
   expect(api.sent).toEqual(['call Sam', 'call Sam']);
   await api.answer(1, 200);
+});
+
+const asksBeforeUnload = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+it('the tab asks before it unloads while refused words wait, though the box has gone, and not once they are saved', async () => {
+  const api = serve();
+  const { view, first } = start();
+  type('call Sam');
+  await wait(DEBOUNCE);
+  expect(asksBeforeUnload()).toBe(false);
+  await api.answer(0, 500);
+  expect(asksBeforeUnload()).toBe(true);
+  first.unmount();
+  await wait();
+  await api.answer(1, 500);
+  expect(asksBeforeUnload()).toBe(true);
+  view();
+  type('call Sam today');
+  await wait(DEBOUNCE);
+  await api.answer(2, 200);
+  expect(asksBeforeUnload()).toBe(false);
+});
+
+it('two saves keep their order, and each carries the note the server then has', async () => {
+  const api = serve();
+  start();
+  type('call');
+  await wait(DEBOUNCE);
+  type('call Sam');
+  await wait(DEBOUNCE);
+  expect(api.sent).toEqual(['call']); // the second waits for the first
+  await api.answer(0, 200);
+  expect(api.sent).toEqual(['call', 'call Sam']);
+  expect(api.was).toEqual(['old', 'call']);
+  await api.answer(1, 200);
+});
+
+it('after a save that failed, the next still starts from the note saved last', async () => {
+  const api = serve();
+  start();
+  type('call');
+  await wait(DEBOUNCE);
+  await api.answer(0, 500);
+  type('call Sam');
+  await wait(DEBOUNCE);
+  expect(api.was).toEqual(['old', 'old']);
+  await api.answer(1, 200);
+});
+
+describe('the note was changed somewhere else', () => {
+  const clash = async () => {
+    const api = serve();
+    const s = start();
+    type('call Sam');
+    await wait(DEBOUNCE);
+    await api.answer(0, 409);
+    return { api, ...s };
+  };
+  const press = async (name: string) => { fireEvent.click(screen.getByRole('button', { name })); await wait(); };
+
+  it('says so, keeps the words, and sends nothing by itself: not on typing, leaving or coming back', async () => {
+    const { api, view, first } = await clash();
+    expect(screen.getByRole('alert').textContent).toContain(CHANGED);
+    expect(screen.queryByText(SAID)).toBeNull();
+    type('call Sam today');
+    await wait(DEBOUNCE);
+    fireEvent.blur(box());
+    first.unmount();
+    await wait();
+    view();
+    expect(box().value).toBe('call Sam today');
+    expect(screen.getByRole('alert').textContent).toContain(CHANGED);
+    expect(api.sent).toEqual(['call Sam']);
+    expect(asksBeforeUnload()).toBe(true);
+    await press('Use mine');
+    await api.answer(1, 200);
+  });
+
+  it('Use mine writes my words over it', async () => {
+    const { api } = await clash();
+    await press('Use mine');
+    expect(api.sent).toEqual(['call Sam', 'call Sam']);
+    expect(api.was[1]).toBeUndefined();
+    await api.answer(1, 200);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(box().value).toBe('call Sam');
+    expect(document.activeElement).toBe(box());
+    expect(asksBeforeUnload()).toBe(false);
+  });
+
+  it('Use the other shows the stored note and drops mine', async () => {
+    const { api } = await clash();
+    server.use(http.get('*/api/jobs/41', () => HttpResponse.json({ notes: 'theirs' })));
+    await press('Use the other');
+    expect(box().value).toBe('theirs');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.activeElement).toBe(box());
+    expect(asksBeforeUnload()).toBe(false);
+    type('theirs, and Sam');
+    await wait(DEBOUNCE);
+    expect(api.was[1]).toBe('theirs');
+    await api.answer(1, 200);
+  });
+
+  it('Use the other that cannot be read keeps my words and the question', async () => {
+    await clash();
+    server.use(http.get('*/api/jobs/41', () => HttpResponse.json({}, { status: 500 })));
+    await press('Use the other');
+    expect(box().value).toBe('call Sam');
+    expect(screen.getByRole('alert').textContent).toContain(CHANGED);
+  });
 });
