@@ -264,6 +264,38 @@ describe('ApplyPanel', () => {
     await waitFor(() => expect(hits.map((h) => `${h.method} ${h.path}`)).toEqual(['DELETE /api/apply/runs/1?action=stop']));
   });
 
+  it('a Stop that was taken stays taken while the reads after it fail: a second press would close the form', async () => {
+    let broken = false;
+    const hits = serve(() => detail({ state: 'running' }));
+    server.use(
+      http.get('*/api/apply/runs/:id', () => (broken ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(detail({ state: 'running' })))),
+      http.delete('*/api/apply/runs/:id', ({ request }) => { broken = true; hits.push({ method: 'DELETE', path: new URL(request.url).search, body: '' }); return new HttpResponse(null, { status: 204 }); }),
+    );
+    renderWithClient(<ApplyPanel {...props()} />);
+    const stop = await screen.findByRole('button', { name: 'Stop' });
+    fireEvent.click(stop);
+    await wait(1500);
+    expect(screen.getByRole('button', { name: 'Stop' }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await wait(100);
+    expect(hits.map((h) => h.path)).toEqual(['?action=stop']);
+  });
+
+  it('a Stop without an answer frees the button after 10 seconds', async () => {
+    const hits = serve(() => detail({ state: 'running' }));
+    server.use(http.delete('*/api/apply/runs/:id', async ({ request }) => { hits.push({ method: 'DELETE', path: new URL(request.url).search, body: '' }); await delay('infinite'); return new HttpResponse(null, { status: 204 }); }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    const stop = await screen.findByRole('button', { name: 'Stop' });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(stop);
+    await act(() => vi.advanceTimersByTimeAsync(9_000));
+    expect(stop.getAttribute('aria-disabled')).toBe('true');
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await waitFor(() => expect(stop.getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(stop);
+    await waitFor(() => expect(hits).toHaveLength(2));
+  });
+
   it('a run you stopped while you have control shows no Stop (a second one closes the form); Close is its own button', async () => {
     const hits = serve(() => detail({ state: 'stopped', reason: 'by-you', control: 'user' }));
     renderWithClient(<ApplyPanel {...props()} />);

@@ -445,18 +445,44 @@ type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | '
 export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
 export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);
 export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply']);
-/** A stop of this run is on its way, from whichever button: a second stop would close the form. */
 const STOP = ['apply', 'stop'];
-export const useStopping = (runId: number) => useIsMutating({ mutationKey: STOP, predicate: (m) => m.state.variables === runId }) > 0;
-/** Stop. Refused because the run ended while the press was on its way: its card says how, so no error. */
-export const useStopRun = () => useApi(async (id: number) => {
-  try { await api('DELETE', `apply/runs/${id}?action=stop`); }
-  catch (e) {
-    if (!(e instanceof ApiError && e.status === 409)) throw e;
-    const { state } = await api<ApplyRunDetail>('GET', `apply/runs/${id}`);
-    if (state !== 'submitted' && state !== 'confirm' && state !== 'closed') throw e;
-  }
-}, ['apply'], undefined, undefined, undefined, STOP);
+/** How long a Stop waits for its answer before the buttons are free again. */
+export const STOP_GIVES_UP = 10_000;
+/** When each run's Stop was last answered. */
+const answered = new WeakMap<QueryClient, Map<number, number>>();
+/**
+ * The one Stop of a run, whatever button it is on: a second stop is read by the server as "close the form". `stopping` holds every such
+ * button: while a stop is out, and after one was taken until what the button is drawn from (`readFrom`) has been read again.
+ * `stop` asks again inside the click, so two presses in one tick send one. Refused because the run ended while the press was on its
+ * way: its card says how, so no error. No answer in 10 s: an error, the buttons free, and the run read again.
+ */
+export function useStop(runId: number, readFrom: unknown[]) {
+  const qc = useQueryClient();
+  const out = { mutationKey: STOP, predicate: (m: { state: { variables?: unknown } }) => m.state.variables === runId };
+  const run = useApi(async (id: number) => {
+    const late = new AbortController();
+    const t = setTimeout(() => late.abort(new ApiError(503, DOWN)), STOP_GIVES_UP);
+    try {
+      try { await api('DELETE', `apply/runs/${id}?action=stop`, undefined, late.signal); }
+      catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) throw e;
+        const { state } = await api<ApplyRunDetail>('GET', `apply/runs/${id}`, undefined, late.signal);
+        if (state !== 'submitted' && state !== 'confirm' && state !== 'closed') throw e;
+      }
+    } catch (e) {
+      void qc.invalidateQueries({ queryKey: ['apply'] });
+      throw e;
+    } finally { clearTimeout(t); }
+    if (!answered.has(qc)) answered.set(qc, new Map());
+    answered.get(qc)!.set(id, Date.now());
+  }, ['apply'], undefined, undefined, undefined, STOP);
+  const taken = () => (answered.get(qc)?.get(runId) ?? -1) >= (qc.getQueryState(readFrom)?.dataUpdatedAt ?? 0);
+  const busy = useIsMutating(out) > 0;
+  return {
+    stopping: busy || taken(),
+    stop: () => (qc.isMutating(out) || taken() ? Promise.resolve() : run.mutateAsync(runId)),
+  };
+}
 export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);

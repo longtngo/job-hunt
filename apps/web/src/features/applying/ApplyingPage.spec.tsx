@@ -368,6 +368,29 @@ describe('ApplyingPage: one request per click', () => {
     expect(hits).toEqual(['?action=stop']);
     release();
   });
+
+  it("the row's Stop and the panel's Stop pressed in one tick send one stop", async () => {
+    serve(seeded());
+    spy('delete', '*/api/apply/runs/:id', 409, { message: 'That run has started.' });
+    server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json({ ...run(11, { state: 'running', pos: null }), url: 'https://x/1', host: 'x', control: 'agent', page: 1, steps: [], questions: [], review: null, keepOpenMin: 10, closeAt: null, appliedBefore: null })),
+      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })));
+    renderWithClient(<><ApplyingPage {...props()} /><ApplyPanel runId={11} mode="side" onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} listShown /></>);
+    const lumen = await screen.findByText('Lumen Health', { selector: 'article *' }).then(() => row('Lumen Health'));
+    fireEvent.click(within(lumen).getByRole('button', { name: /^Remove/ }));
+    const rowStop = await within(lumen).findByRole('button', { name: 'Stop' });
+    const panelStop = await within(screen.getByRole('complementary', { name: 'Apply for me' })).findByRole('button', { name: 'Stop' });
+    const hits: string[] = [];
+    let release = () => undefined as void;
+    server.use(http.delete('*/api/apply/runs/:id', async ({ request }) => {
+      hits.push(new URL(request.url).search);
+      await new Promise<void>((r) => { release = r; });
+      return new HttpResponse(null, { status: 204 });
+    }));
+    await act(async () => { panelStop.click(); rowStop.click(); });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(hits).toEqual(['?action=stop']);
+    release();
+  });
 });
 
 describe('ApplyingPage while Apply for me is off', () => {
