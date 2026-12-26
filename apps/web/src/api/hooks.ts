@@ -238,14 +238,20 @@ export const useResearchRound = () => useApi((roundId: number) => api('POST', `r
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 /** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
 export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number;
-  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number };
+  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number;
+  /** An Undo's: the values it expects to replace. Another one stored is a 409 and nothing changes. */
+  expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto'> };
 
 /** The answer replaces the cached profile. It resolves to the stored values this write replaced, for the fields it sent: what an Undo
  * sends back, whatever this page was showing. */
 export function usePatchProfile() {
   const qc = useQueryClient();
   return useApi(async (b: ProfilePatch) => {
-    const { replaced, ...profile } = await api<ProfileData & { replaced: ProfilePatch }>('PATCH', 'profile', b);
+    const { replaced, ...profile } = await api<ProfileData & { replaced: ProfilePatch }>('PATCH', 'profile', b).catch((e: unknown) => {
+      // Changed somewhere else: this page shows an old value.
+      if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['profile'] });
+      throw e;
+    });
     qc.setQueryData(['profile'], profile);
     return replaced;
   }, ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order

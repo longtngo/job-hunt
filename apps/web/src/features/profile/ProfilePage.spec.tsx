@@ -224,6 +224,35 @@ describe('ProfilePage', () => {
     await waitFor(() => expect(said).toBeUndefined());
   });
 
+  it.each([
+    ['Stop so you can check', () => fireEvent.change(screen.getByLabelText('Stop so you can check'), { target: { value: 'never' } }), { applyStop: 'unsure', expect: { applyStop: 'never' } }],
+    ['Stop on every page', () => fireEvent.click(screen.getByRole('switch', { name: 'Stop on every page' })), { applyReviewAt: 'page', expect: { applyReviewAt: 'end' } }],
+  ])('the Undo of %s names what it expects to replace; refused, the page shows what is stored', async (label, change, body) => {
+    let stored = { applyStop: 'unsure', applyReviewAt: 'page' };
+    const sent: object[] = [];
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, ...stored })),
+      http.patch('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { expect?: object };
+        sent.push(b);
+        if (b.expect) { stored = { applyStop: 'always', applyReviewAt: 'page' }; return HttpResponse.json({ message: 'This setting was changed somewhere else. Nothing was undone.' }, { status: 409 }); }
+        const before = stored;
+        stored = { ...stored, ...b };
+        return HttpResponse.json({ ...base, ...stored, replaced: before });
+      }),
+    );
+    const Stop = () => { const { data: p } = useProfile(); return p ? <ApplySettings p={p} keep="10" busy={false} onKeep={() => undefined} onKeyDown={() => undefined} /> : null; };
+    renderWithClient(<Stop />);
+    await screen.findByLabelText('Stop so you can check');
+    change();
+    const undo = await offered(label);
+    let refused = '';
+    await act(() => undo().then(() => undefined, (e: Error) => { refused = e.message; }));
+    expect(sent[1]).toEqual(body);
+    expect(refused).toBe('This setting was changed somewhere else. Nothing was undone.');
+    await waitFor(() => expect((screen.getByLabelText('Stop so you can check') as HTMLSelectElement).value).toBe('always'));
+  });
+
   it.each([['Home city', HOME_CITY_NAMES[0]]])('a refused %s is described by its control', async (label, value) => {
     serve();
     server.use(http.patch('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
@@ -444,7 +473,7 @@ describe('Scoring: the filter line', () => {
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(line().disabled).toBe(false);
     act(() => { void undo(); });
-    await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { enabled: false } }));
+    await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { enabled: false }, expect: { autoDismiss: { enabled: true } } }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Changed back: Filter out low scores'));
     expect(sw().getAttribute('aria-checked')).toBe('false');
   });
@@ -485,7 +514,7 @@ describe('Scoring: the filter line', () => {
     expect(st.puts).toEqual([{ autoDismiss: { quiet: true } }]);
     expect(line().value).toBe('8');
     act(() => { void undo(); });
-    await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { quiet: false } }));
+    await waitFor(() => expect(st.puts[1]).toEqual({ autoDismiss: { quiet: false }, expect: { autoDismiss: { quiet: true } } }));
     expect(line().value).toBe('8');
     expect(screen.getByRole('region', { name: 'Unsaved changes' })).toBeTruthy();
   });
@@ -658,7 +687,7 @@ describe('Scoring: the filter line', () => {
     fireEvent.click(sw());
     const undo = await offered('Filter out low scores');
     act(() => { void undo(); });
-    await waitFor(() => expect(sent).toEqual([{ autoDismiss: { enabled: true } }, { autoDismiss: { enabled: true } }]));
+    await waitFor(() => expect(sent).toEqual([{ autoDismiss: { enabled: true } }, { autoDismiss: { enabled: true }, expect: { autoDismiss: { enabled: true } } }]));
   });
 
   it('Enter in the filter line saves', async () => {

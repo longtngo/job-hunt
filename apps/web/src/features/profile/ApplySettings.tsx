@@ -13,8 +13,8 @@ const RANK: Record<ApplyStop, number> = { never: 0, unsure: 1, always: 2 };
 export function ApplySettings({ p, keep, keepError, busy, onKeep, onKeyDown }: { p: ProfileData; keep: string; keepError?: string; busy: boolean; onKeep: (e: React.ChangeEvent<HTMLInputElement>) => void; onKeyDown: (e: React.KeyboardEvent) => void }) {
   const put = usePatchProfile();
   // Stopping more has no Undo: a press meant for another Undo must not loosen it again.
-  const stop = useChoice<ApplyStop>('apply-stop', 'Stop so you can check', (applyStop) => put.mutateAsync({ applyStop }).then((was) => was.applyStop!), (next) => RANK[next] > RANK[stopShown]);
-  const pages = useChoice<ApplyReviewAt>('apply-pages', 'Stop on every page', (applyReviewAt) => put.mutateAsync({ applyReviewAt }).then((was) => was.applyReviewAt!), (next) => next === 'page');
+  const stop = useChoice<ApplyStop>('apply-stop', 'Stop so you can check', (applyStop, over) => put.mutateAsync({ applyStop, ...(over && { expect: { applyStop: over } }) }).then((was) => was.applyStop!), (next) => RANK[next] > RANK[stopShown]);
+  const pages = useChoice<ApplyReviewAt>('apply-pages', 'Stop on every page', (applyReviewAt, over) => put.mutateAsync({ applyReviewAt, ...(over && { expect: { applyReviewAt: over } }) }).then((was) => was.applyReviewAt!), (next) => next === 'page');
   // While a save is out, the choice being saved; a refused one goes back by itself.
   const stopShown = (put.isPending && put.variables.applyStop) || p.applyStop;
   const pagesShown = (put.isPending && put.variables.applyReviewAt) || p.applyReviewAt;

@@ -23,15 +23,15 @@ const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A saved choice: acts at once, says so with its Undo, and a refused one goes back by itself. `write` sends one value and resolves to
- * the one it replaced. */
-export function useChoice<T>(id: string, label: string, write: (v: T) => Promise<T>, stricter: (next: T) => boolean = () => false) {
+ * the one it replaced. `over`, on an Undo: the value it expects to replace (another one stored is refused). */
+export function useChoice<T>(id: string, label: string, write: (v: T, over?: T) => Promise<T>, stricter: (next: T) => boolean = () => false) {
   const track = useLostSave();
   const [failed, setFailed] = useState(false);
   const change = (next: T) => {
     setFailed(false);
     const s = track(`${id}-save`, `Couldn't save ${label}. Your choice was undone.`);
     const said = guarded(id, stricter(next));
-    write(next).then((was) => said(label, () => write(was)), () => { setFailed(true); s.failed(); });
+    write(next).then((was) => said(label, () => write(was, next)), () => { setFailed(true); s.failed(); });
   };
   return { change, error: failed ? "Couldn't save. Your choice was undone." : undefined };
 }
@@ -254,9 +254,9 @@ function Scoring({ p }: { p: ProfileData }) {
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(); };
   useUnsaved(dirty, { name: 'Scoring', busy: flow.busy, save, discard });
 
-  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled) => choicePut.mutateAsync({ autoDismiss: { enabled } }).then((was) => was.autoDismiss!.enabled!), (on) => !on);
-  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet) => choicePut.mutateAsync({ autoDismiss: { quiet } }).then((was) => was.autoDismiss!.quiet!), (on) => !on);
-  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled) => choicePut.mutateAsync({ dupAuto: { enabled } }).then((was) => was.dupAuto!.enabled!), (on) => !on);
+  const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled, over) => choicePut.mutateAsync({ autoDismiss: { enabled }, ...(over !== undefined && { expect: { autoDismiss: { enabled: over } } }) }).then((was) => was.autoDismiss!.enabled!), (on) => !on);
+  const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet, over) => choicePut.mutateAsync({ autoDismiss: { quiet }, ...(over !== undefined && { expect: { autoDismiss: { quiet: over } } }) }).then((was) => was.autoDismiss!.quiet!), (on) => !on);
+  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled, over) => choicePut.mutateAsync({ dupAuto: { enabled }, ...(over !== undefined && { expect: { dupAuto: { enabled: over } } }) }).then((was) => was.dupAuto!.enabled!), (on) => !on);
   // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
   const shown = { ...saved, ...(choicePut.isPending && choicePut.variables.autoDismiss) };
   const shownDup = { ...dup, ...(choicePut.isPending && choicePut.variables.dupAuto) };

@@ -77,7 +77,7 @@ describe('Apply for me settings', () => {
     expect(patches).toEqual([{ applyStop: 'never' }]);
     const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Saved: Stop so you can check') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
-    await waitFor(() => expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'unsure' }]));
+    await waitFor(() => expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'unsure', expect: { applyStop: 'never' } }]));
     await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
   });
 

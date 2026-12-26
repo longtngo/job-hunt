@@ -364,6 +364,23 @@ describe('PATCH /profile: only what changed', () => {
     expect(r.body.message).toMatch(/^preferences\.workMode: /);
   });
 
+  it.each([
+    ['the stop rule', { applyStop: 'never' }, { applyStop: 'always' }, { applyStop: 'unsure' }],
+    ['every page', { applyReviewAt: 'end' }, { applyReviewAt: 'page' }, { applyReviewAt: 'end' }],
+    ['the low score filter', { autoDismiss: { enabled: false } }, { autoDismiss: { enabled: true } }, { autoDismiss: { enabled: false } }],
+    ['no confirming', { autoDismiss: { quiet: false } }, { autoDismiss: { quiet: true } }, { autoDismiss: { quiet: false } }],
+    ['the copy filter', { dupAuto: { enabled: false } }, { dupAuto: { enabled: true } }, { dupAuto: { enabled: false } }],
+  ])('an Undo of %s names what it expects to replace: changed since, it is refused and nothing is stored', async (_n, mine, theirs, back) => {
+    await seed();
+    await patch(mine);
+    await patch(theirs); // another tab, or the phone
+    const r = await patch({ ...back, expect: mine });
+    expect([r.status, r.body.message]).toEqual([409, 'This setting was changed somewhere else. Nothing was undone.']);
+    expect(await get()).toMatchObject(theirs);
+    expect((await patch({ ...back, expect: theirs })).status).toBe(200);
+    expect(await get()).toMatchObject(back);
+  });
+
   it('application details: two writers keep each other\'s field, null or blank unsets, and Undo gets the replaced values', async () => {
     await json('PUT', '/profile', { apply: { fullName: 'Sample Person', email: 'a@example.com', basicsConfirmed: true } });
     await patch({ apply: { phone: ' 555-0100 ' } });

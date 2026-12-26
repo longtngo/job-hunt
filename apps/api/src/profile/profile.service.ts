@@ -26,6 +26,8 @@ export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'prefe
   apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null };
   preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } };
   autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>;
+  /** What the writer believes is stored: where another value is, the write is refused (409). An Undo sends it. */
+  expect?: { applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto> };
 };
 const json = (text: string): unknown => { try { return JSON.parse(text); } catch { return {}; } };
 /** A stored object read field by field: one that does not parse takes its default. */
@@ -238,10 +240,13 @@ export class ProfileService {
   /** The fields that changed, merged into the stored row in one transaction, so two writers each keep the other's. A refusal stores nothing.
    * A stored value that does not parse takes its default for the merge, so it blocks no neighbour. `replaced` is what was there before, for
    * the fields sent only: sending it back undoes this write (chips: what this one removed is added, and what it added removed). */
-  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, apply, ...rest }: ProfileChange) {
+  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, apply, expect = {}, ...rest }: ProfileChange) {
     return this.db.transaction(() => {
       const p = this.row();
       const before = this.get();
+      // Objects by the fields named only: a neighbour changed meanwhile is nobody's quarrel.
+      const holds = (now: unknown, want: unknown): boolean => (typeof want === 'object' && want ? Object.entries(want).every(([k, v]) => holds((now as Record<string, unknown>)[k], v)) : now === want);
+      if (!holds(before, expect)) throw new ConflictException('This setting was changed somewhere else. Nothing was undone.');
       const replaced: Record<string, unknown> = Object.fromEntries(Object.keys(rest).filter((k) => k in before).map((k) => [k, before[k as keyof typeof before]]));
       const next: Parameters<ProfileService['update']>[0] = { ...rest };
       const was = (stored: object, sent: object) => Object.fromEntries(Object.keys(sent).map((k) => [k, (stored as Record<string, unknown>)[k]]));
