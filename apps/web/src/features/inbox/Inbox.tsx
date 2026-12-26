@@ -12,6 +12,7 @@ import { FollowUpDialog, useFollowUp } from '@/features/detail/FollowUp';
 import { useSaveNote } from '@/features/detail/MoveNote';
 import { moveFailedToast, moveToast } from '@/features/detail/moveToast';
 import { scoresNotSaved } from '@/features/detail/Sections';
+import { CountBubble } from '@/features/shared/MetaLine';
 import { companyNotes } from '@/lib/company';
 import { jobInSentence, linkLabel } from '@/lib/format';
 import type { AfterActs } from '@/features/detail/afterMove';
@@ -49,6 +50,7 @@ export interface InboxProps {
 }
 
 const NAMES: Record<ListId, string> = { decide: 'To decide', follow: 'Follow up', snoozed: 'Snoozed', filtered: 'Filtered', unread: 'Links that could not be read' };
+const TONES = { decide: 'action', follow: 'due', snoozed: 'quiet', filtered: 'quiet' } as const;
 const PAGE = 20;
 // 44 px in the phone layout (`useCompact`'s query, so a phone on its side too).
 const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
@@ -247,11 +249,12 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
       {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
-          <div role="group" aria-label="Show" className="@container sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2">
+          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)}
-                className="h-auto min-h-9 max-w-full flex-auto flex-wrap content-center gap-x-1 px-1 py-1 whitespace-normal @max-[340px]:flex-col @max-[340px]:gap-0 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
-                <span>{NAMES[k]}</span> <span className="tabular-nums">{lists[k].length}</span>
+                className="h-auto min-h-9 max-w-full flex-auto px-1 py-1 whitespace-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
+                {/* The margin is the bubble's room, up to "999+", and stays at 0: a button never changes width with its count. */}
+                <span className="relative mr-6">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} tone={TONES[k]} className="[[aria-pressed=true]_&]:ring-accent" /></span>
               </Button>
             ))}
           </div>

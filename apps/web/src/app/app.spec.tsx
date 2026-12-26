@@ -1178,12 +1178,12 @@ describe('App shell', () => {
     expect(pressed()).toEqual(['Filtered 1']);
     expect(window.location.search).toBe('?list=filtered');
     expect(window.location.hash).toBe(''); // used once: left there, a reload would jump back
-    fireEvent.click(screen.getByRole('button', { name: 'Snoozed 0' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Snoozed' }));
     await waitFor(() => expect(window.location.search).toBe('?list=snoozed'));
     await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 20)); });
     await waitFor(() => expect(pressed()).toEqual(['Filtered 1']));
     await act(async () => { window.history.forward(); await new Promise((r) => setTimeout(r, 20)); });
-    await waitFor(() => expect(pressed()).toEqual(['Snoozed 0']));
+    await waitFor(() => expect(pressed()).toEqual(['Snoozed']));
   });
   it('an old anchor seen on another page, or set while the app is open, is taken out of the address and acts once', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done', company: 'Zed' })], rejected: [entry(2)] });

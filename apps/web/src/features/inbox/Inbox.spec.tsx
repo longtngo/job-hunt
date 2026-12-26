@@ -125,6 +125,26 @@ describe('the four lists', () => {
     expect(ids()).toEqual([13, 14]);
   });
 
+  it('each button has its count in a bubble of its own tone', async () => {
+    await live();
+    const bubble = (name: string) => button(name).querySelector<HTMLElement>('[data-slot="count-bubble"]')!;
+    for (const [name, tone] of [['To decide 6', 'bg-primary'], ['Follow up 3', 'bg-mid'], ['Snoozed 2', 'bg-muted'], ['Filtered 2', 'bg-muted']]) {
+      expect(bubble(name).classList).toContain(tone);
+    }
+  });
+
+  it('a count of 0 draws no bubble', () => {
+    view([job(1)]);
+    const group = screen.getByRole('group', { name: 'Show' });
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['To decide 1', 'Follow up', 'Snoozed', 'Filtered']);
+    expect(group.querySelectorAll('[data-slot="count-bubble"]')).toHaveLength(1);
+  });
+
+  it('a count above 999 reads "999+" and is spoken in full', () => {
+    view(Array.from({ length: 1000 }, (_, i) => job(i + 1, { status: 'applied', followUpOn: today })));
+    expect(within(button('Follow up 1000')).getByText('999+').getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('the same function counts for the top bar: no job is in two lists but a due undecided one', () => {
     const l = inboxLists(data.jobs, { today, rejected: data.rejected });
     expect(Object.values(l).flat().map((j) => j.id).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16]);
@@ -242,12 +262,12 @@ describe('the four lists', () => {
     expect(onAdd).toHaveBeenCalled();
     press('See 1 follow-up');
     expect(ids()).toEqual([4]);
-    press('Snoozed 0');
+    press('Snoozed');
     expect(screen.getByText('Nothing snoozed')).toBeTruthy();
-    press('Filtered 0');
+    press('Filtered');
     expect(screen.getByText('Jobs that score below your line of 5 are listed here, so you can check them.')).toBeTruthy();
     press('See jobs to decide');
-    expect(screen.getByRole('button', { name: 'To decide 0' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'To decide' }).getAttribute('aria-pressed')).toBe('true');
     expect(onBoard).not.toHaveBeenCalled();
   });
 
