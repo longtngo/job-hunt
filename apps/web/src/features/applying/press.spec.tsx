@@ -633,7 +633,17 @@ describe('after Stop', () => {
     expect(hides()).toBe(false);
     await wait(1500);
     expect(hides()).toBe(false);
+    const where = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 400));
     await waitFor(() => expect(shownAway()).toBe(true), { timeout: 1500 });
+    where.mockRestore();
+    // What stands there now takes a key, not a finger or a mouse.
+    const close = within(container.querySelector<HTMLElement>('aside')!).getAllByRole('button', { name: 'Close' })[0];
+    const hit = vi.fn();
+    close.addEventListener('click', hit);
+    fireEvent.click(close, { detail: 1, clientX: 10, clientY: 10 });
+    expect(hit).not.toHaveBeenCalled();
+    fireEvent.click(close);
+    expect(hit).toHaveBeenCalledOnce();
   }, 12_000);
 
   it.each(['submitting', 'confirm'] as const)('a run that is %s holds Hand back\'s place', async (state) => {
