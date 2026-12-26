@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useApplyEnabled, useLostSave, useRemoveGreenhouse, useRemoveLinkedin } from '@/api/hooks';
-import { DANGER } from '@/features/profile/SettingRow';
+import { CONTROL, DANGER } from '@/features/profile/SettingRow';
 
 /** Removing an account signs it out and has no Undo, so it asks first. */
 function Ask({ name, children, remove, id, lost, onClose }: { name: string; children: ReactNode; remove: ReturnType<typeof useRemoveLinkedin>; /** Of the message shown if it fails after the page is gone. */ id: string; lost: string; onClose: () => void }) {
@@ -16,8 +16,8 @@ function Ask({ name, children, remove, id, lost, onClose }: { name: string; chil
         </DialogHeader>
         {remove.isError && <p role="alert" className="text-sm text-destructive">{remove.error.message}</p>}
         <DialogFooter>
-          <Button variant="ghost" disabled={remove.isPending} onClick={onClose}>Cancel</Button>
-          <Button variant="destructive" className={DANGER} disabled={remove.isPending} onClick={() => { const s = track(id, lost); remove.mutateAsync().then(() => s.alive() && onClose(), s.failed); }}>{remove.isPending ? 'Removing…' : 'Remove'}</Button>
+          <Button variant="ghost" className={CONTROL} disabled={remove.isPending} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" className={`${CONTROL} ${DANGER}`} disabled={remove.isPending} onClick={() => { const s = track(id, lost); remove.mutateAsync().then(() => s.alive() && onClose(), s.failed); }}>{remove.isPending ? 'Removing…' : 'Remove'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
