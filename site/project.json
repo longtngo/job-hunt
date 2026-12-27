@@ -1,0 +1,17 @@
+{
+  "name": "site",
+  "$schema": "../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [],
+  "targets": {
+    "test": {
+      "cache": true,
+      "inputs": ["default", "{workspaceRoot}/README.md", "{workspaceRoot}/.github/workflows/site.yml"],
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node --test site/site.spec.mjs",
+        "cwd": "{workspaceRoot}"
+      }
+    }
+  }
+}

@@ -36,6 +36,16 @@ Unit tests use Vitest; end-to-end tests use Playwright on your installed Chrome,
 
 After bumping `ai-sdk-provider-claude-code`, `@anthropic-ai/claude-agent-sdk` or the Claude CLI, run the chat MCP probe: `JH_CLI_PROBE=1 TMPDIR=<scratch> pnpm nx test api -- src/ai/test/chat-mcp.probe.spec.ts --maxWorkers=1`.
 
+## The website
+
+The public page at <https://longtngo.github.io/job-hunt/> is in `site/public`: plain files, no build step. Check it with `node --test site/site.spec.mjs`.
+
+Its pictures show the real app with made-up data. To retake them after the app changes, run `node site/shots/capture.mjs`, then look at every picture before committing. If a picture changed shape, the check fails until its `width` and `height` in `index.html` match the new file, and its description may need new words.
+
+A push to `main` that changes `site/public` publishes the site (`.github/workflows/site.yml`).
+
+To undo a change, revert the commit. To take the site down, turn Pages off in the repository settings.
+
 ## Push and open a pull request
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `test:`, ...).

@@ -1,6 +1,8 @@
 # Job hunt tracker
 
-A local, single-user tracker for job applications. Paste job links and it reads each post, researches the company, scores the fit against your profile, and keeps the jobs on an Inbox and a Kanban board. Everything stays on your machine.
+A local, single-user tracker for job applications. Paste job links and it reads each post, researches the company, scores the fit against your profile, and keeps the jobs on an Inbox and a Kanban board. Your jobs are saved on your own computer. What each step needs goes to Claude, and the app also contacts job sites, the web and, if you use Apply for me, employers' application sites.
+
+**See it with screenshots:** <https://longtngo.github.io/job-hunt/>
 
 ## Install on a Mac
 
@@ -80,7 +82,7 @@ In the Inbox, press Apply for me on a job (or select several): an agent fills an
 
 ## AI tools (MCP)
 
-Settings, AI tools lets essay drafts and the Side chat draw on your own reports. Each server is ticked per feature there; the Side chat can also search the web. Install `reports-mcp` 0.2.1 or later (source: `/home/long/src/personal/reports-mcp`) on the service's PATH, then add it in Settings, AI tools.
+Settings, AI tools lets essay drafts and the Side chat draw on your own reports. Each server is ticked per feature there; the Side chat can also search the web. Install `reports-mcp` (a separate server by the same author, not published yet) 0.2.1 or later on the service's PATH, then add it in Settings, AI tools.
 
 ## Environment
 

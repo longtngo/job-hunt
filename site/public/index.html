@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>job-hunt: find the jobs worth applying to</title>
+  <meta name="description" content="job-hunt reads job posts, looks into the companies and scores each job against your resume. Then it helps you apply.">
+  <link rel="canonical" href="https://longtngo.github.io/job-hunt/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="job-hunt: find the jobs worth applying to">
+  <meta property="og:description" content="job-hunt reads job posts, looks into the companies and scores each job against your resume. Then it helps you apply.">
+  <meta property="og:url" content="https://longtngo.github.io/job-hunt/">
+  <meta property="og:image" content="https://longtngo.github.io/job-hunt/social.png">
+  <meta property="og:image:alt" content="job-hunt: Find the jobs worth applying to, above a list of scored jobs">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#1b2340">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="wrap top">
+    <span class="brand"><img src="icon.svg" alt="" width="36" height="36">job-hunt</span>
+    <nav aria-label="Page">
+      <a href="#get">Install</a>
+      <a href="#facts">Cost and privacy</a>
+      <a class="opt" href="https://github.com/longtngo/job-hunt">GitHub</a>
+    </nav>
+  </header>
+  <main>
+    <div class="hero">
+      <div class="beam" aria-hidden="true">
+        <svg viewBox="0 0 800 800" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="ray" x1="1" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#fff1a8"/>
+              <stop offset=".5" stop-color="#ffc43d"/>
+              <stop offset="1" stop-color="#ff8f2e"/>
+            </linearGradient>
+          </defs>
+          <polygon points="800,0 700,0 250,800 520,800" fill="#ffd257" opacity=".1"/>
+          <polygon points="790,0 725,0 300,800 470,800" fill="url(#ray)"/>
+          <polygon points="775,0 750,0 350,800 415,800" fill="#fffbea"/>
+        </svg>
+      </div>
+      <div class="wrap hero-text">
+        <h1>Find the jobs worth applying to</h1>
+        <p class="lead">job-hunt reads job posts, looks into the companies and scores each job against your resume. Then it helps you apply.</p>
+        <div class="acts">
+          <a class="btn" href="#get">Install job-hunt</a>
+          <span class="need">Free, but needs a paid Claude plan. For Macs with an M1 or newer, and Ubuntu.</span>
+        </div>
+      </div>
+    </div>
+    <div class="wrap first">
+      <button type="button" class="shot wide" disabled>
+        <picture><source media="(prefers-color-scheme: dark)" srcset="img/inbox-dark.webp"><img src="img/inbox-light.webp" alt="Inbox: jobs in order of fit, with the best one open" width="1440" height="702" loading="lazy"></picture>
+        <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+      </button>
+      <div class="shot narrow">
+        <picture><source media="(prefers-color-scheme: dark)" srcset="img/inbox-phone-dark.webp"><img src="img/inbox-phone-light.webp" alt="Inbox: jobs in order of fit, from 9.0 down to 7.5" width="878" height="1420" loading="lazy"></picture>
+      </div>
+    </div>
+    <div class="wrap">
+      <ol class="steps">
+        <li>
+          <div class="words">
+            <span class="n" aria-hidden="true">1</span>
+            <h2>Find jobs, or add your own</h2>
+            <p>Save a search and it looks for you, from twice a day to once a week. Or paste up to 50 links at once.</p>
+          </div>
+          <div class="pics">
+            <button type="button" class="shot wide" disabled>
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/search-dark.webp"><img src="img/search-light.webp" alt="A search run: three jobs added, five links skipped" width="1094" height="618" loading="lazy"></picture>
+              <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+            </button>
+            <div class="shot narrow">
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/search-phone-dark.webp"><img src="img/search-phone-light.webp" alt="A search run: three jobs added, five links skipped" width="878" height="999" loading="lazy"></picture>
+            </div>
+          </div>
+        </li>
+        <li>
+          <div class="words">
+            <span class="n" aria-hidden="true">2</span>
+            <h2>See how well each one fits</h2>
+            <p>Your skills are checked against the post and make up most of the score. Wrong about one? Add it or take it away.</p>
+          </div>
+          <div class="pics">
+            <button type="button" class="shot wide" disabled>
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/skills-dark.webp"><img src="img/skills-light.webp" alt="Skills in the post: you have 10, and Kafka is missing" width="1178" height="476" loading="lazy"></picture>
+              <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+            </button>
+            <div class="shot narrow">
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/skills-phone-dark.webp"><img src="img/skills-phone-light.webp" alt="Skills in the post: you have 10, and Kafka is missing" width="878" height="1310" loading="lazy"></picture>
+            </div>
+          </div>
+        </li>
+        <li>
+          <div class="words">
+            <span class="n" aria-hidden="true">3</span>
+            <h2>Look into the company</h2>
+            <p>It reads up on culture, stability and pay, with links to its sources.</p>
+          </div>
+          <div class="pics">
+            <button type="button" class="shot wide" disabled>
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/company-dark.webp"><img src="img/company-light.webp" alt="Company summary, and the posted pay beside three outside figures" width="1178" height="748" loading="lazy"></picture>
+              <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+            </button>
+            <div class="shot narrow">
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/company-phone-dark.webp"><img src="img/company-phone-light.webp" alt="Company summary, and the posted pay beside three outside figures" width="878" height="1548" loading="lazy"></picture>
+            </div>
+          </div>
+        </li>
+        <li class="slim">
+          <div class="words">
+            <span class="n" aria-hidden="true">4</span>
+            <h2>Ask before you decide</h2>
+            <p>The chat has read the post, the research and your resume.</p>
+          </div>
+          <div class="pics">
+            <button type="button" class="shot wide" disabled>
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/chat-dark.webp"><img src="img/chat-light.webp" alt="Chat about what to lead with when applying" width="708" height="727" loading="lazy"></picture>
+              <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+            </button>
+            <div class="shot narrow">
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/chat-phone-dark.webp"><img src="img/chat-phone-light.webp" alt="Chat about what to lead with and what pay to ask for" width="878" height="1458" loading="lazy"></picture>
+            </div>
+          </div>
+        </li>
+        <li>
+          <div class="words">
+            <span class="n" aria-hidden="true">5</span>
+            <h2>Let it fill in the form <span class="beta">Beta</span></h2>
+            <p>It lists every answer and where it came from. You choose when it stops for your check, and it always stops on your first application to an employer. Off until you turn it on.</p>
+          </div>
+          <div class="pics">
+            <button type="button" class="shot wide" disabled>
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/form-dark.webp"><img src="img/form-light.webp" alt="Every answer in an application and where it came from" width="1129" height="969" loading="lazy"></picture>
+              <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+            </button>
+            <div class="shot narrow">
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/form-phone-dark.webp"><img src="img/form-phone-light.webp" alt="Every answer in an application and where it came from" width="878" height="1202" loading="lazy"></picture>
+            </div>
+          </div>
+        </li>
+        <li>
+          <div class="words">
+            <span class="n" aria-hidden="true">6</span>
+            <h2>Keep track until the offer</h2>
+            <p>Every application sits in its stage. You see which follow-ups are due and when you interview.</p>
+          </div>
+          <div class="pics">
+            <button type="button" class="shot wide" disabled>
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/board-dark.webp"><img src="img/board-light.webp" alt="Applications by stage, with follow-ups that are due and interview dates" width="1515" height="658" loading="lazy"></picture>
+              <svg class="exp" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+            </button>
+            <div class="shot narrow">
+              <picture><source media="(prefers-color-scheme: dark)" srcset="img/board-phone-dark.webp"><img src="img/board-phone-light.webp" alt="Applied jobs: one follow-up overdue, one due today" width="878" height="1166" loading="lazy"></picture>
+            </div>
+          </div>
+        </li>
+      </ol>
+    </div>
+    <section class="get" id="get">
+      <div class="wrap get-in">
+        <div>
+          <h2>Install job-hunt</h2>
+          <p class="nowin" hidden>job-hunt does not run on Windows.</p>
+          <p class="onphone">On a phone or tablet? Open this page on the computer you want it on.</p>
+          <div class="os" role="group" aria-label="Your computer" hidden>
+            <button type="button" data-os="mac">Mac</button>
+            <button type="button" data-os="ubuntu">Ubuntu</button>
+          </div>
+          <div class="for" data-for="mac">
+            <h3>On a Mac</h3>
+            <p>Paste this into Terminal. It installs and opens the app.</p>
+            <div class="cmd"><code>curl -fsSL --proto '=https' https://github.com/longtngo/job-hunt/releases/latest/download/install.sh | sh</code><button type="button" hidden>Copy</button></div>
+            <p class="need">Or download it yourself. Apple has not signed the app, so macOS asks you to allow it.</p>
+            <p class="files">
+              <a href="https://github.com/longtngo/job-hunt/releases/latest">Choose the .dmg file on GitHub</a>
+              <a href="https://github.com/longtngo/job-hunt#install-on-a-mac">See the steps</a>
+            </p>
+          </div>
+          <div class="for" data-for="ubuntu">
+            <h3>On Ubuntu</h3>
+            <p>Paste this into a terminal. It asks for your password. Then open job-hunt from your apps.</p>
+            <div class="cmd"><code>d=$(mktemp -d) &amp;&amp; wget -qO "$d/job-hunt-amd64.deb" https://github.com/longtngo/job-hunt/releases/latest/download/job-hunt-amd64.deb &amp;&amp; sudo apt install "$d/job-hunt-amd64.deb"</code><button type="button" hidden>Copy</button></div>
+            <p class="files">
+              <a href="https://github.com/longtngo/job-hunt/releases/latest/download/job-hunt-amd64.deb">Download the .deb file</a>
+              <a href="https://github.com/longtngo/job-hunt#install-on-ubuntu">See the steps</a>
+            </p>
+          </div>
+          <p class="status" role="status"></p>
+        </div>
+        <section class="facts-box" id="facts">
+          <h2>Cost and privacy</h2>
+          <dl class="facts">
+            <div>
+              <dt>Free and open source</dt>
+              <dd>The app costs nothing. Its AI is Claude, on your own paid plan, Pro or Max. <a href="https://claude.com/pricing">See Claude's prices</a>.</dd>
+            </div>
+            <div>
+              <dt>What leaves your computer</dt>
+              <dd>
+                Your jobs are saved on your own computer. The app sends:
+                <ul>
+                  <li><strong>To Claude:</strong> what each step needs: job posts, your resume, your LinkedIn text if you add it, preferences, ratings, notes, chat messages, application details and answers, and the names and LinkedIn pages of interviewers you add.</li>
+                  <li><strong>To web searches:</strong> company names, job titles and your search words, or the titles and places in your profile.</li>
+                  <li><strong>To job sites:</strong> your search words, or the job titles in your profile. It also opens job posts and checks them again each day. If you log in to LinkedIn or Greenhouse, it reads pages there as you.</li>
+                  <li><strong>To employers:</strong> your answers and resume, if you use Apply for me. Some sites receive them before the final submit.</li>
+                  <li><strong>To GitHub:</strong> a check for updates.</li>
+                </ul>
+              </dd>
+            </div>
+            <div>
+              <dt>Which computers</dt>
+              <dd>A Mac with Apple silicon, M1 or newer, or Ubuntu 22.04 or newer on a 64-bit Intel or AMD PC. Not Windows or Intel Macs. The first start downloads a browser of about 200 MB, which takes about 700 MB on disk.</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </section>
+  </main>
+  <footer class="foot">
+    <div class="wrap">
+      <span>The pictures show the real app with made-up jobs and people.</span>
+      <span><a href="https://github.com/longtngo/job-hunt">Source on GitHub</a>, MIT licence</span>
+    </div>
+  </footer>
+  <dialog class="big">
+    <header><span></span><button type="button">Close</button></header>
+    <div class="pan" tabindex="0" role="group" aria-label="Picture, scrolls"></div>
+  </dialog>
+</body>
+</html>
