@@ -35,7 +35,7 @@ const TONES = { action: 'bg-primary text-primary-foreground', due: 'bg-mid text-
 /** A count over a label: 0 draws nothing, null (not read yet) a grey placeholder. */
 export const CountBubble = ({ n, tone, className }: { n: number | null; tone: keyof typeof TONES; className?: string }) =>
   n === 0 ? null : n === null
-    ? <span data-slot="count-bubble" aria-hidden className={cn(BUBBLE, 'bg-muted', className)} />
+    ? <span data-slot="count-bubble" aria-hidden className={cn(BUBBLE, 'border border-border bg-muted', className)} />
     : <span data-slot="count-bubble" className={cn(BUBBLE, TONES[tone], className)}><Capped n={n} /></span>;
 /** The dot at a label's top-left for jobs not opened yet, spoken "N new". */
 export const NewDot = ({ n, className }: { n: number; className?: string }) =>

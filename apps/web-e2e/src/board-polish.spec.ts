@@ -200,25 +200,24 @@ test.describe('Board on a tablet, by finger', () => {
   });
 });
 
-test('Tabs: the Inbox says its new jobs in blue, legible light and dark; Applying is amber when a run needs you', async ({ page }) => {
+test('Tabs: the Inbox marks new jobs with a blue dot, its count legible light and dark; Applying is amber when a run needs you', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await serve(page, [job(1, 'Acme', { isNew: true }), job(2, 'Beta')], { queue: [{ jobId: 1 }], needsYou: 1 });
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
     await page.goto('/');
     const inbox = page.getByRole('tab', { name: /^Inbox/ });
-    await expect(inbox).toHaveAccessibleName(/^Inbox 2 1 new$/);
-    const pill = inbox.getByText('1 new');
-    const [bg, token] = await pill.evaluate((el) => {
+    await expect(inbox).toHaveAccessibleName(/^Inbox 2 ?1 new$/);
+    const [bg, token] = await inbox.getByTitle('1 new').evaluate((el) => {
       const p = document.createElement('i');
-      p.style.background = 'var(--new-soft)';
+      p.style.background = 'var(--new)';
       document.body.append(p);
       const t = getComputedStyle(p).backgroundColor;
       p.remove();
       return [getComputedStyle(el).backgroundColor, t];
     });
     expect(bg, colorScheme).toBe(token);
-    expect(await contrast(pill), colorScheme).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast(inbox.locator('[data-slot="count-bubble"]')), colorScheme).toBeGreaterThanOrEqual(4.5);
     const applying = page.getByRole('tab', { name: /^Applying/ });
     await expect(applying).toHaveAccessibleName(/^Applying 1 ?, 1 needs you$/);
     expect(await contrast(applying.locator('[class*="bg-mid-soft"]')), colorScheme).toBeGreaterThanOrEqual(4.5);

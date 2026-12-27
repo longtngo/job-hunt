@@ -333,6 +333,7 @@ describe('App shell', () => {
     renderApp();
     const inbox = await screen.findByRole('tab', { name: 'Inbox' });
     expect(inbox.querySelector('[data-slot="count-bubble"]')?.getAttribute('aria-hidden')).toBe('true');
+    expect(inbox.querySelector('[data-slot="count-bubble"]')?.className).toContain('border-border'); // bg-muted alone is invisible in dark
   });
 
   it('a failed jobs load leaves no Inbox bubble and no dot, not even the placeholder', async () => {

@@ -385,12 +385,12 @@ test('at 900x700 a second click where Pass was does not dismiss the message, and
   try {
     await page.goto('/');
     await expect(row(page, `Stack11 ${tag}`)).toBeVisible({ timeout: 60_000 });
-    // The Pass button lowest on screen.
+    // A Pass button scrolled to where the message's box will stand (26 px off the bottom), whatever stands above the list.
     const at = await page.evaluate(() => {
-      const all = [...document.querySelectorAll<HTMLElement>('article[data-job-id] [aria-label^="Pass on "]')].map((e) => e.getBoundingClientRect())
-        .filter((c) => c.bottom <= innerHeight - 4);
-      const c = all.sort((a, b) => b.top - a.top)[0];
-      return { x: c.left + c.width / 2, y: c.top + c.height / 2 };
+      const mid = (e: Element) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+      const b = [...document.querySelectorAll('article[data-job-id] [aria-label^="Pass on "]')].find((e) => mid(e).y >= innerHeight - 26) as Element;
+      (b.closest('[role="tabpanel"]') as Element).scrollBy(0, mid(b).y - (innerHeight - 26));
+      return mid(b);
     });
     await page.mouse.click(at.x, at.y);
     await expect(bar(page)).toContainText('Passed on');

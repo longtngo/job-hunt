@@ -52,6 +52,8 @@ export interface InboxProps {
 const NAMES: Record<ListId, string> = { decide: 'To decide', follow: 'Follow up', snoozed: 'Snoozed', filtered: 'Filtered', unread: 'Links that could not be read' };
 const TONES = { decide: 'action', follow: 'due', snoozed: 'quiet', filtered: 'quiet' } as const;
 const PAGE = 20;
+/** A section button past the edge of the phone's sideways row comes into view. */
+const reveal = (e: Element | null | undefined) => e?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 // 44 px in the phone layout (`useCompact`'s query, so a phone on its side too).
 const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 // At least 44 wide under a finger: "Select" alone is narrower in some fonts.
@@ -98,6 +100,12 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const undoMove = useUndoMove();
   const saveNote = useSaveNote();
   const kept = useKeptFocus();
+  useLayoutEffect(() => {
+    const at = (s: string) => kept.ref.current?.querySelector(`[role="group"] ${s}`);
+    const show = () => reveal(at(':focus') ?? at('[aria-pressed="true"]'));
+    show();
+    void document.fonts?.ready.then(show); // the app's font, once in, is wider than the fallback
+  }, [here]);
   const rowsNow = () => [...(kept.ref.current?.querySelectorAll<HTMLElement>('article[data-job-id]') ?? [])];
   const passed = useRef(-Infinity);
   // Pass acts at once; the message carries Undo and a box for the reason. The job goes back to the same place: the order is the list's own.
@@ -249,9 +257,9 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
       {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
-          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex gap-0.5 overflow-x-auto border-b bg-card p-2 [scrollbar-width:none]">
+          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2 compact:flex-nowrap compact:overflow-x-auto compact:[scrollbar-width:none]">
             {INBOX_LISTS.map((k) => (
-              <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)}
+              <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)} onFocus={(e) => reveal(e.currentTarget)}
                 className="h-auto min-h-9 flex-[1_0_auto] px-1 py-1 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
                 {/* The margin is the bubble's room, up to "999+", and stays at 0: a button never changes width with its count. */}
                 <span className="relative mr-9">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} tone={TONES[k]} className="[[aria-pressed=true]_&]:ring-accent" /></span>
