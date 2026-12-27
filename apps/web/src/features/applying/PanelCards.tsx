@@ -19,7 +19,7 @@ interface PanelCardsProps {
   run: ApplyRunDetail;
   /** See what was sent: the job's Detail. */
   onOpenJob: (id: number) => void;
-  onClose: () => void;
+  onClose?: () => void;
   /** Change when it stops: Settings, Apply for me. */
   onSettings: () => void;
   /** Add a saved resume: Profile. */
@@ -262,9 +262,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
     <>
       <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
       <Actions><Button key="sent" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button></Actions>
-      <Row>
-        <Button variant="outline" onClick={onClose}>Close</Button>
-      </Row>
+      {onClose && <Row><Button variant="outline" onClick={onClose}>Close</Button></Row>}
       {undo.error && <p role="alert" className="text-xs text-lo">{undo.error.message}</p>}
       {/* At the far end: "Yes, it was sent" stood at the near end, and more taps there must undo nothing. */}
       {canUndo && (

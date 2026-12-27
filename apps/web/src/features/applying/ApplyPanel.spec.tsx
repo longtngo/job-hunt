@@ -1,3 +1,4 @@
+import { onTestFinished } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -441,8 +442,26 @@ describe('ApplyPanel', () => {
     await armed('Start over');
     fireEvent.click(btn('Start over'));
     await waitFor(() => expect(hits).toMatchObject([{ method: 'POST', path: '/api/apply/runs/1/start-over' }]));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);
+    fireEvent.click(btn('Close'));
     expect(p.onClose).toHaveBeenCalled();
+  });
+
+  describe.each<[string, Partial<ApplyRunDetail>, string]>([
+    ['submitted', { state: 'submitted', endedAt: AT, record: { host: 'h', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] } }, 'See what was sent'],
+    ['timed-out', { state: 'closed', reason: 'timed-out', endedAt: AT }, 'Start over'],
+  ])('one Close on a %s run', (_, o, card) => {
+    it.each([['side', false], ['expanded', false], ['side', true]] as const)('%s, phone %s', async (mode, phone) => {
+      if (phone) {
+        const media = vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
+        onTestFinished(() => media.mockRestore());
+      }
+      serve(() => detail(o));
+      const p = props(mode);
+      renderWithClient(<ApplyPanel {...p} />);
+      await screen.findByRole('button', { name: card });
+      fireEvent.click(btn('Close')); // getByRole: throws on a second one
+      expect(p.onClose).toHaveBeenCalledOnce();
+    });
   });
 
   it('timed out with nothing typed keeps the discard sentence', async () => {

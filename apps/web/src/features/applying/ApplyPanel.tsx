@@ -111,7 +111,7 @@ function HandBack({ r }: { r: ApplyRunDetail }) {
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
-function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; closingIn: string | null; onClose: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
+function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; closingIn: string | null; onClose?: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
   const keep = useKeepOpen(r.id);
@@ -230,7 +230,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
     return (
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
-        <Actions><Button variant="ghost" onClick={onClose}>Close</Button>{startOver()}</Actions>
+        <Actions>{onClose && <Button variant="ghost" onClick={onClose}>Close</Button>}{startOver()}</Actions>
         <Note>Change the {plural(r.keepOpenMin, 'minute')} in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
       </>
     );
@@ -324,7 +324,10 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const live = <RunLive key={r.id} runId={r.id} jobId={r.jobId} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} />;
   // What the run's buttons act on: a change of it is a new meaning for each of them (press.ts).
   const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
-  const cards = <><StateCard r={r} closingIn={closingIn} onClose={onClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={onClose} onSettings={onSettings} onProfile={onProfile} /></>;
+  // One Close per screen: a card draws its own only where the header has none (the phone's back, the full-screen run).
+  const headerClose = !compact && mode !== 'expanded';
+  const cardClose = headerClose ? undefined : onClose;
+  const cards = <><StateCard r={r} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
   const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
 

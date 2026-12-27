@@ -522,6 +522,13 @@ describe('PanelCards: submitted', () => {
     expect(c.onClose).toHaveBeenCalledOnce();
   });
 
+  it('no onClose (the panel header has Close): no Close of its own', () => {
+    serve();
+    mount(<PanelCards run={done()} {...cbs()} onClose={undefined} />);
+    expect(btn('See what was sent')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
   it("a company ending in s takes only the apostrophe: Northwind Robotics' page said", async () => {
     serve();
     mount(<PanelCards run={done({ company: 'Northwind Robotics' })} {...cbs()} />);
