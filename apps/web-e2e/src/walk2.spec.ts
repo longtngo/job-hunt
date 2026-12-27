@@ -233,7 +233,6 @@ test.describe('Searches', () => {
 
   // Real API: this project runs before any spec writes the profile, so its titles and locations are still empty.
   test('Run now with an empty Searches field and a profile with no titles or locations fails in plain words, with nothing spent', async ({ page, request }) => {
-    test.setTimeout(60_000);
     const H = { 'x-job-hunt': '1' };
     const { preferences: p } = (await (await request.get('/api/profile')).json()) as { preferences: { titles?: string; locations?: string[] } };
     expect([p.titles?.trim() ?? '', p.locations ?? []]).toEqual(['', []]);

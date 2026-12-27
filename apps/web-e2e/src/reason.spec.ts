@@ -205,7 +205,6 @@ test.describe('at 1440', () => {
   });
 
   test('words stay past the time a message has, while they are there', async ({ page, request }) => {
-    test.setTimeout(90_000);
     const a = await seed(request, 'Reason slow reader');
     await only(page, [a]);
     await page.clock.install();
@@ -935,7 +934,6 @@ test.describe('a save that fails, with more decisions after it', () => {
     const ids = [await seed(request, 'Reason fails A'), await seed(request, 'Reason fails B'), await seed(request, 'Reason fails C'), await seed(request, 'Reason fails D')];
     await only(page, ids);
     // Slow enough for the next job to be passed before it is refused.
-    test.setTimeout(60_000);
     await failFirst(page, 7000);
     await page.goto(`/?job=${ids[0]}`);
     await pressed(page, ids[0]);

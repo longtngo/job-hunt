@@ -134,7 +134,6 @@ test('on a touch device the copy button shows without hover under the On hover s
 });
 
 test('long words in tool rows, running rows and error cards stay inside the chat', async ({ page }) => {
-  test.setTimeout(90_000);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: /^Ask about Fennel Labs/ }).first().click();

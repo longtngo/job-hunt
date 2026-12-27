@@ -12,7 +12,6 @@ test.describe.configure({ mode: 'default' });
 
 // Scheduled search end to end on the fake AI (two hits: Acme, Beta) and the fake reader. A new search is not due yet, so Run now.
 test('a run with a cap of 1 adds one job, and Add anyway adds the one over the cap', async ({ page }) => {
-  test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
   await page.getByRole('tab', { name: /^Searches/ }).click();
@@ -159,7 +158,6 @@ test.describe('phone', () => {
   });
 
   test('the list, then a search or run as a page, with Back and the browser Back', async ({ page }) => {
-    test.setTimeout(90_000);
     // Another search first: the one saved below must be shown selected over it.
     expect((await page.request.post('/api/searches', { headers: { 'x-job-hunt': '1' }, data: { name: 'Older', queries: 'x', sites: '', everyHours: null, cap: 5 } })).ok()).toBe(true);
     await page.goto('/?tab=searches');
@@ -205,7 +203,6 @@ test.describe('phone', () => {
 
 // Wide, a run is picked in place: Back and the Add jobs box's Escape are the address's business, not the page's.
 test('wide: Back leaves Searches at the first press and Forward returns to the older run; Escape in Add jobs keeps it', async ({ page }) => {
-  test.setTimeout(90_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const H = { 'x-job-hunt': '1' };
   const made = await (await page.request.post('/api/searches', { headers: H, data: { name: 'Two runs', queries: 'x', sites: '', everyHours: null, cap: 1 } })).json();

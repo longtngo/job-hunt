@@ -287,6 +287,7 @@ describe('ActivityPage: totals, chart, list and day totals count the same events
     expect(chart()).toBeNull();
   });
 
+  // All time from MIN_DAY draws about 10,000 bars: 0.4 s alone, 7.6 s on a busy machine, past the 5 s default.
   it('a year-2 row with All time starts the chart at MIN_DAY', async () => {
     events = [ev({ at: '0002-11-20T10:00:00' }), ev({ at: `${day(0)}T10:00:00` })];
     show();
@@ -294,7 +295,7 @@ describe('ActivityPage: totals, chart, list and day totals count the same events
     range('All time');
     expect(chart()!.children.length).toBeLessThan(11_000);
     expect(chart()!.getAttribute('aria-label')).toBe(`Events per day, ${MIN_DAY} to ${day(0)}, busiest day: 1`);
-  });
+  }, 30_000);
 });
 
 describe('ActivityPage dates of your own', () => {

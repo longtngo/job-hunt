@@ -1,5 +1,6 @@
 // Fuzz worker for the job-link rules (invariant 5): builds 1,000 near-miss hrefs of 2,048 chars from one
-// rule's own characters, matches them all, and posts the elapsed milliseconds.
+// rule's own characters, matches them all, and posts the milliseconds of CPU time this thread spent on it.
+// CPU time, not wall time: on a busy machine the thread waits for a core, and that wait is not the match's cost.
 //
 // It runs in a worker_threads Worker because a synchronous URLPattern match cannot be interrupted: the spec
 // terminates this worker on a hard timeout instead of cancelling it. It mirrors makeMatcher's host gate
@@ -19,7 +20,23 @@ const body = (chars, offset, length) => {
   return s;
 };
 
-parentPort.on('message', ({ id, pattern, sample }) => {
+/** CPU milliseconds this thread has spent since `since`. */
+const cpuMsSince = (since) => {
+  const used = process.threadCpuUsage(since);
+  return (used.user + used.system) / 1000;
+};
+
+parentPort.on('message', ({ id, pattern, sample, burnUs }) => {
+  // The meter's own check: spin until this thread has used `burnUs` microseconds of CPU, read in raw units, then sleep
+  // 200 ms without using any, and report through the same conversion the rules use. A zeroed or mis-scaled reading
+  // fails, and so does a wall clock, which would count the sleep.
+  if (burnUs !== undefined) {
+    const started = process.threadCpuUsage();
+    for (let used = process.threadCpuUsage(started); used.user + used.system < burnUs; used = process.threadCpuUsage(started));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    parentPort.postMessage({ id, cpuMs: cpuMsSince(started), hits: 0 });
+    return;
+  }
   const host = new URL(sample).hostname;
   const pathChars = literalChars(pattern.pathname);
   if (pathChars.length === 0) pathChars.push('/');
@@ -32,11 +49,11 @@ parentPort.on('message', ({ id, pattern, sample }) => {
   }
   const full = new URLPattern(pattern);
   const gate = pattern.hostname === undefined ? null : new URLPattern({ protocol: pattern.protocol, hostname: pattern.hostname });
-  const started = performance.now();
+  const started = process.threadCpuUsage();
   let hits = 0;
   for (const href of hrefs) {
     if (gate && !gate.test(`https://${host}/`)) continue;
     if (full.test(href)) hits++;
   }
-  parentPort.postMessage({ id, elapsed: performance.now() - started, hits });
+  parentPort.postMessage({ id, cpuMs: cpuMsSince(started), hits });
 });

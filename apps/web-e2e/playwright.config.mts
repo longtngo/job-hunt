@@ -19,6 +19,10 @@ export default defineConfig({
   // The entry must be an array: Playwright destructures each entry as [name, arg], so a bare
   // string would be read as its first character.
   reporter: [...preset.reporter, ['./reporters/did-not-run.ts']],
+  // Per-test limit. A loaded machine stretched a 1.2 s test past the 30 s default while the page loaded. Expect matchers
+  // and expect.poll keep their own waits (5 s by default); clicks, page loads, waitFor and toPass have no limit of their
+  // own, so they now get up to 90 s.
+  timeout: 90_000,
   use: {
     baseURL: `http://localhost:${WEB_PORT}`,
     trace: 'on-first-retry',

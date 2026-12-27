@@ -90,7 +90,6 @@ const BOXES: [string, 'applied' | undefined, (page: Page, press: Press) => Promi
 for (const [size, use] of SIZES) {
   for (const [what, status, leave] of BOXES) {
     test(`${size}: words typed on after ${what} and Enter decide nothing`, async ({ browser, request }) => {
-      test.setTimeout(60_000);
       const id = await seed(request, `Walnut ${size} ${what}`, status);
       // After a Pass the next job opens: it must stay as it is too.
       const context = await browser.newContext(use);

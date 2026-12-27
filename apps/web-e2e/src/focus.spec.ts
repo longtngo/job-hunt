@@ -423,10 +423,10 @@ test.describe('focus returns', () => {
 
   // Keyboard moves still out on the Board. The server here answers each PATCH through `patch` (its status code) and each list GET after `getDelay` ms.
   type Board = { jobs: ReturnType<typeof job>[]; getDelay: number; patch: (id: number, status: string) => Promise<number> };
-  // Returns what has completed: `refreshed[id]` = list GETs sent after job `id`'s PATCH was answered, and fully served.
+  // Returns what has completed: `answered[id]` = job `id`'s PATCHes answered; `refreshed[id]` = list GETs sent after the last of them, and fully served.
   async function serveBoard(page: Page, s: Board) {
     const refreshed: Record<number, number> = {};
-    const answered = new Set<number>();
+    const answered: Record<number, number> = {};
     await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
@@ -434,10 +434,10 @@ test.describe('focus returns', () => {
       if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
       if (path === '/api/jobs' && req.method() === 'GET') {
         const snap = JSON.parse(JSON.stringify(s.jobs)); // the server's state when the request arrived
-        const after = [...answered];
+        const after = Object.entries(answered);
         await new Promise((r) => setTimeout(r, s.getDelay));
         await route.fulfill({ json: { jobs: snap, noProfile: false, rejected: [], line: 5 } }).catch(() => undefined);
-        for (const id of after) refreshed[id] = (refreshed[id] ?? 0) + 1;
+        for (const [id, n] of after) if (answered[Number(id)] === n) refreshed[Number(id)] = (refreshed[Number(id)] ?? 0) + 1;
         return;
       }
       const m = /^\/api\/jobs\/(\d+)\/status$/.exec(path);
@@ -447,14 +447,15 @@ test.describe('focus returns', () => {
         const code = await s.patch(id, status);
         if (code === 200) s.jobs = s.jobs.map((j) => (j.id === id ? { ...j, status } : j));
         await route.fulfill(code === 200 ? { json: {} } : { status: 400, json: { message: 'Cannot move there' } });
-        answered.add(id);
+        answered[id] = (answered[id] ?? 0) + 1;
+        refreshed[id] = 0;
         return;
       }
       return route.fulfill({ json: {} });
     });
-    return refreshed;
+    return { refreshed, answered };
   }
-  /** Job `id`'s PATCH has been answered and a list read that began after it has been served, then two frames for the page to paint it. */
+  /** Job `id`'s last PATCH has been answered and a list read that began after it has been served, then two frames for the page to paint it. */
   async function settled(page: Page, refreshed: Record<number, number>, id: number) {
     await expect.poll(() => refreshed[id] ?? 0).toBeGreaterThan(0);
     await frames(page);
@@ -481,7 +482,7 @@ test.describe('focus returns', () => {
   test('a card moved by keyboard keeps its column and focus while another move lands', async ({ page }) => {
     let second: () => void = () => undefined;
     const secondIn = new Promise<void>((r) => { second = r; });
-    const refreshed = await serveBoard(page, {
+    const { refreshed } = await serveBoard(page, {
       jobs: [job(1, 'Acme', { status: 'applied' }), job(2, 'Beta', { status: 'applied' })],
       getDelay: 0,
       patch: async (id) => {
@@ -506,26 +507,29 @@ test.describe('focus returns', () => {
   });
 
   test('a card moved twice and refused twice goes straight back with focus', async ({ page }) => {
-    let second: () => void = () => undefined;
-    const secondIn = new Promise<void>((r) => { second = r; });
+    let made: () => void = () => undefined;
+    const secondMade = new Promise<void>((r) => { made = r; });
     const s: Board = {
       jobs: [job(1, 'Acme', { status: 'applied' })],
       getDelay: 0,
       patch: async (_id, status) => {
-        if (status === 'screening') { await Promise.race([secondIn, new Promise((r) => setTimeout(r, 1500))]); return 400; } // moves of one job run one at a time: refused after 1.5 s
-        second();
+        // Moves of one job run one at a time: the first is refused only once the second has been made, however slow the machine.
+        if (status === 'screening') { await secondMade; return 400; }
         s.getDelay = 600; // refreshes now come back slowly
         await new Promise((r) => setTimeout(r, 150));
         return 400;
       },
     };
-    await serveBoard(page, s);
+    const { refreshed, answered } = await serveBoard(page, s);
     await page.goto('/');
     await page.getByRole('tab', { name: 'Board' }).click();
     await watchCols(page, 1);
     await keyMove(page, 'applied', 1, 'Screening');
     await keyMove(page, 'screening', 1, 'Interviewing');
-    await page.waitForTimeout(3500); // both refused, one after the other; the refresh has come back
+    await expect(cardIn(page, 'interviewing', 1)).toBeVisible();
+    made();
+    await expect.poll(() => answered[1] ?? 0).toBe(2); // both refused, one after the other
+    await settled(page, refreshed, 1); // and a refresh sent after the second has come back
     expect(await colSeq(page)).toBe('applied>screening>interviewing>applied');
     await expect(cardIn(page, 'applied', 1)).toBeFocused();
   });

@@ -512,7 +512,6 @@ for (const [name, width, height, text, n] of [['844x390', 844, 390, 100, 6], ['8
 // A sentence still being typed when Back takes the chat away: however long it is, none of it is a shortcut.
 for (const [size, use] of SIZES) {
   test(`${size}: a sentence typed on after Back decides nothing; the shortcuts return after 1.5 s of silence, or at a press`, async ({ browser, request }) => {
-    test.setTimeout(90_000);
     const company = `Umber ${size}`;
     const id = await seed(request, company);
     const context = await browser.newContext(use);

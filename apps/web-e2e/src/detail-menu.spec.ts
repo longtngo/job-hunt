@@ -54,7 +54,6 @@ test('at 1440px beside the list the job bar with "Apply for me" is one row', asy
 
 // Next is pressed again and again where it stands: nothing at the bar's right end may move with the job's own buttons.
 for (const apply of [true, false]) test(`Next stays under the pointer from job to job, Apply for me ${apply ? 'on' : 'off'}`, async ({ page }) => {
-  test.setTimeout(90_000);
   // A follow-up date on every other job; a stopped application (its bar has "Open run", no "Apply for me") on two; a job with no link on one.
   const jobs = [1, 2, 3, 4, 5, 6, 7].map((i) => job(i, `Co${i}`, {
     ...(i % 2 === 0 && { followUpOn: '2027-01-28', followUpReason: 'Ask the recruiter about the panel' }),

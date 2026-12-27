@@ -153,11 +153,13 @@ describe('activity logic', () => {
   it('fast', () => {
     const events = Array.from({ length: 20_000 }, (_, i) => ev({ at: `2026-11-${String(1 + (i % 28)).padStart(2, '0')}T10:00:00`, kind: ACTIVITY_KINDS[i % 8], text: `t${i}`, jobId: i % 50 }));
     const jobs = Array.from({ length: 50 }, (_, i) => ({ id: i, company: `C${i}`, title: 'T' }));
-    const t0 = performance.now();
+    // CPU time of this thread, not wall time: on a busy machine the thread waits for a core, and that wait is not the code's cost.
+    const t0 = process.threadCpuUsage();
     const rs = withNames(withDays(events), jobs as JobSummary[]);
     const f = F({ q: 'c1' });
     const m = matcher(f, T, none);
     for (let i = 0; i < 15; i++) rs.filter(m);
-    expect(performance.now() - t0).toBeLessThan(200);
+    const used = process.threadCpuUsage(t0);
+    expect((used.user + used.system) / 1000).toBeLessThan(200);
   });
 });
