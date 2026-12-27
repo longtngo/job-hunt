@@ -1,5 +1,5 @@
 import {
-  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall,
+  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
   capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
@@ -102,7 +102,10 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       const res = await runTask(models, 'parse', prompts.parse(text), ParseCall, signal);
       const { isJobPosting, ...output } = res.output;
       if (!isJobPosting && j.sourceText === null) throw new ReaderError('removed', {}, true);
-      return { ...res, output };
+      // Beside ParseOutput, not in it: a later prompt parses the output with that schema, so the line never reaches one.
+      const aiLine = postLine(text);
+      if (aiLine) log.log({ event: 'post-line', jobId: run.jobId, kind: aiLine.kind });
+      return { ...res, output: { ...output, aiLine } };
     },
 
     // The copy judge: same-company jobs under another title, applied first then newest, one call at a time, stopping at the first

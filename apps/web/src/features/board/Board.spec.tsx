@@ -375,12 +375,15 @@ describe('Board', () => {
       }));
       await keyDrop(1, 'screening');
       await waitFor(() => expect(toast.error).toHaveBeenCalled());
-      await waitFor(() => expect(within(col('Negotiation')).getByText('Co1')).toBeTruthy());
+      // The refusal puts focus back on the card a frame later. Move it off: a mouse drop of the card that has focus takes focus with it.
+      await waitFor(() => expect(document.activeElement).toBe(within(col('Negotiation')).getByText('Co1').closest('article')));
+      const other = within(col('Applied')).getByText('Co2').closest('article')!;
+      other.focus();
       reject = false;
       await drop(1, 'screening');
       await waitFor(() => expect(within(col('Screening')).getByText('Co1')).toBeTruthy());
       await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-      expect(document.activeElement).not.toBe(within(col('Screening')).getByText('Co1').closest('article'));
+      expect(document.activeElement).toBe(other);
     });
     it('a rejected keyboard drop does not clear another card\'s pending keyboard drop: that card still gets focus', async () => {
       await view([job(1, { status: 'negotiation' }), job(2, { status: 'negotiation' }), job(3, { status: 'applied' })]);

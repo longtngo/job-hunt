@@ -1,4 +1,4 @@
-import { APPLY_STATES, ApplyDetails, ApplyMapOutput, MARKED, applyCopy, awayApplying, needsYouOf, noUsableApply, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
+import { APPLY_STATES, ApplyDetails, ApplyMapOutput, MARKED, markOf, applyCopy, awayApplying, needsYouOf, noUsableApply, protectedApplying, possessive, type ApplyState, type ApplyReason } from './apply';
 import type { Status } from './schemas';
 
 describe('apply', () => {
@@ -21,7 +21,7 @@ describe('apply', () => {
   });
 
   it('MARKED', () => {
-    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', drafted: 'check', typed: 'you answered', guess: 'check', loose: 'check' });
+    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', drafted: 'check', typed: 'you answered', guess: 'check', loose: 'check', aimed: 'aimed at AI', 'left-blank': 'left blank' });
   });
 
   it('ApplyDetails rejects a value outside its options and keeps a partial', () => {
@@ -30,6 +30,12 @@ describe('apply', () => {
     expect(ApplyDetails.parse({ city: ' Oslo ' })).toEqual({ city: 'Oslo' });
   });
 
+  it('one rule says which rows are marked: every source with a word, blanks included, and any it does not know', () => {
+    expect(['profile', 'saved', 'asked', 'guess', 'aimed', 'left-blank', 'new-kind', 'constructor'].map((s) => markOf(s as never))).toEqual([null, null, 'you answered', 'check', 'aimed at AI', 'left blank', 'check', 'check']);
+  });
+  it('the required-blank line', () => {
+    expect(applyCopy.review.requiredBlank).toBe('You left a required question blank. The form may refuse it.');
+  });
   it('review counts read singular at 1', () => {
     const c = applyCopy.review;
     expect(c.table(1)).toBe('What will be sent (1 field)');

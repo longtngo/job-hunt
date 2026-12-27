@@ -42,6 +42,8 @@ const PARSE: ParseOutput = {
   technologies: [], description: 'd', benefits: [], companyClaims: ['500 people'], postedBy: [], employer: null,
 };
 
+const PARSE_POSTING = { ...PARSE, postedBy: [{ name: 'Board', kind: 'aggregator' as const }], isJobPosting: true };
+
 /** Models whose task outputs are scripted (an Error throws); every prompt is recorded per task. */
 function scripted(outputs: Partial<Record<Task, unknown>> = {}) {
 const prompts: Record<Task, string[]> = { parse: [], screen: [], client: [], research: [], pay: [], score: [], round: [], learn: [], search: [], match: [], skillList: [], skillMatch: [], applyMap: [], applyEssay: [], chat: [] };
@@ -170,14 +172,56 @@ describe('read', () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: false } });
     const j = addJob('https://a.com/j/1', 'No longer accepting applications. The role: build things.');
     const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
-    expect(res.output).toEqual(PARSE);
+    expect(res.output).toEqual({ ...PARSE, aiLine: null });
   });
 
   it('a job posting is stored without the isJobPosting flag', async () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: true } });
     const j = addJob('https://a.com/j/1', 'A real post');
     const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models }).read(addRun(j.id, 'read'), { signal: live() });
-    expect(res.output).toEqual(PARSE);
+    expect(res.output).toEqual({ ...PARSE, aiLine: null });
+  });
+
+  const LINE = 'Please mention the word PANGOLIN when applying.';
+  const AI_LINE = { kind: 'word', quote: LINE };
+
+  it('a post\'s line aimed at applicants is stored beside the parse, from the page and from pasted text; only counts are logged', async () => {
+    const logged = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const page = `${'Build things. '.repeat(30)}${LINE}`;
+    const { models } = scripted({ parse: { ...PARSE, isJobPosting: true } });
+    const h = handlers({ handle, now: Date.now, reader: new FakeReader({ 'https://a.com/j/1': page }), models });
+    for (const j of [addJob(), addJob('https://a.com/j/2', page)]) {
+      const res = await h.read(addRun(j.id, 'read'), { signal: live() });
+      expect(res.output).toEqual({ ...PARSE, aiLine: AI_LINE });
+    }
+    expect(logged.mock.calls.filter(([m]) => typeof m === 'object' && m && 'event' in m && m.event === 'post-line')).toEqual([[{ event: 'post-line', jobId: 1, kind: 'word' }], [{ event: 'post-line', jobId: 2, kind: 'word' }]]);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain('PANGOLIN');
+    logged.mockRestore();
+  });
+
+  it('a read that finds no line says so with null', async () => {
+    const { models } = scripted({ parse: { ...PARSE, isJobPosting: true } });
+    const h = handlers({ handle, now: Date.now, reader: new FakeReader({ 'https://a.com/j/1': 'Build things. '.repeat(30) }), models });
+    const res = await h.read(addRun(addJob().id, 'read'), { signal: live() });
+    expect(res.output).toEqual({ ...PARSE, aiLine: null });
+  });
+
+  it('the stored line never enters a later prompt', async () => {
+    const { models, prompts } = scripted({ parse: PARSE_POSTING, screen: { obviousMisfit: false, reason: 'ok' }, client: { client: 'Initech', poster: null, direct: false, confidence: 'high', how: 'h', evidence: [] }, score: { score: 8, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] } });
+    const h = handlers({ handle, now: Date.now, reader: new FakeReader(), models });
+    const j = addJob('https://a.com/j/1', LINE);
+    const read = await h.read(addRun(j.id, 'read'), { signal: live() });
+    expect(read.output).toHaveProperty('aiLine');
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify(read.output) });
+    const profile = PROFILE({ dealbreakers: [] });
+    await h.screen(addRun(j.id, 'screen'), { signal: live(), profile });
+    await h.research(addRun(j.id, 'research'), { signal: live() });
+    addRun(j.id, 'research', { state: 'done', outputJson: JSON.stringify({ facts: [] }) });
+    await h.score(addRun(j.id, 'score'), { signal: live(), profile });
+    for (const task of ['screen', 'client', 'research', 'score'] as const) {
+      expect(prompts[task].length, task).toBeGreaterThan(0);
+      expect(prompts[task].join(), task).not.toContain('PANGOLIN');
+    }
   });
 
   it('a reader error propagates and no AI call is made', async () => {

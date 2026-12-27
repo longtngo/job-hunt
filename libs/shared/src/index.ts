@@ -16,3 +16,4 @@ export * from './activity';
 export * from './apply';
 export * from './chat';
 export * from './mcp';
+export * from './ai-text';

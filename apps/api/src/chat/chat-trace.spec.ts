@@ -26,6 +26,8 @@ describe('classify', () => {
   const earlier = [{ source: 'reports', reason: { code: 'timeout', n: 30 } }] as ToolCall[];
   it('follows the rule order', () => {
     expect(classify('mcp__reports__read', 'PreToolUse:mcp__reports__read hook error: JH-BREAKER reports: this server did not answer earlier in this answer; do not call it again.', { ...ctx, earlier })).toEqual({ status: 'failed', reason: { code: 'breaker', trip: { code: 'timeout', n: 30 } } });
+    expect(classify('WebSearch', 'PreToolUse:WebSearch hook error: JH-PRIVATE: this search held private text.', ctx)).toEqual({ status: 'denied', reason: { code: 'private' }, arg: '(blocked: private text)' });
+    expect(classify('WebSearch', 'x PreToolUse:WebSearch hook error: JH-PRIVATE', ctx)).toEqual({ status: 'failed', reason: { code: 'error' } });
     expect(classify('mcp__reports__list', "Permission to use mcp__reports__list has been denied because Claude Code is running in don't ask mode. x", ctx)).toEqual({ status: 'denied', reason: { code: 'permission' } });
     expect(classify('mcp__reports__read', 'Tool budget of 8 calls spent: answer now from what you have.', ctx)).toEqual({ status: 'denied', reason: { code: 'budget', n: 8 } });
     for (const [e, code] of [['not found', 'not-found'], ['offset must be ≥ 1 and limit 1-400', 'bad-range'], ['query must be 2-200 characters on one line', 'refused'], ['bad cursor', 'refused']] as const)

@@ -20,7 +20,7 @@ export type MapLog = (event: Record<string, unknown>) => void;
 function logCall(log: MapLog | undefined, call: 'main' | 'voluntary', fields: Field[], out: MapOut | null, error: string | null, plans: FillPlan[]): void {
   if (!log || !fields.length) return;
   const kept = new Set(plans.filter((p) => p.source === 'guess').map((p) => p.fieldId));
-  log({ event: 'applyMap', call, ok: out !== null, ...(error ? { error } : {}), sent: count(fields), kept: count(fields.filter((f) => kept.has(f.id))), rejected: count(fields.filter((f) => !kept.has(f.id))) });
+  log({ event: 'applyMap', call, ok: out !== null, ...(error ? { error } : {}), sent: count(fields), kept: count(fields.filter((f) => kept.has(f.id))), rejected: count(fields.filter((f) => !kept.has(f.id))), flagged: plans.filter((p) => p.aimed || p.ask?.aim).length });
 }
 
 export async function mapLeftover(

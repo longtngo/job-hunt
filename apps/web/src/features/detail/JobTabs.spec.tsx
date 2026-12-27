@@ -420,3 +420,40 @@ describe('small things on the job view', () => {
     expect(within(row).getByText('check').className).toContain('text-mid');
   });
 });
+
+describe("the post's line aimed at applicants or AI", () => {
+  const LINE = 'Please mention the word PANGOLIN when applying.';
+  const chip = (name: string) => screen.queryByRole('button', { name });
+
+  it.each([
+    ['word', 'Post asks for a word', "Mention it yourself. The agent won't add it.", 'bg-muted'],
+    ['ai', 'Post has a line for AI', 'Only AI is asked. Leave it out.', 'bg-mid-soft'],
+  ] as const)('%s: the chip opens the Job post tab and focuses the block, in the same colour', async (kind, name, words, tone) => {
+    await open(detail(5, { postLine: { kind, quote: LINE } }));
+    expect(screen.queryByRole('group', { name: /job post says/ })).toBeNull(); // not drawn before the tab's first visit
+    const b = chip(name)!;
+    expect(b.className).toContain(tone);
+    expect(b.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true');
+    fireEvent.click(b);
+    expect(screen.getByRole('tab', { name: 'Job post' }).getAttribute('aria-selected')).toBe('true');
+    const group = screen.getByRole('group', { name: `The job post says: “${LINE}” ${words}` });
+    expect(document.activeElement).toBe(group);
+    expect(group.className).toContain(tone);
+    // Above Technologies, and still there after a look at another tab (the tab's memory).
+    expect(group.compareDocumentPosition(within(panel()).getByText('Technologies'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await openTab('Company');
+    expect(screen.getByRole('tab', { name: 'Company' }).getAttribute('aria-selected')).toBe('true');
+    expect(group.isConnected).toBe(true); // a visited tab is kept
+    await openTab('Job post');
+    expect(within(panel()).getByText(words)).toBeTruthy();
+    fireEvent.click(chip(name)!);
+    expect(document.activeElement).toBe(within(panel()).getByRole('group', { name: /job post says/ }));
+  });
+
+  it('no line, no chip and no block', async () => {
+    await open(detail(5, { postLine: null }));
+    expect(chip('Post asks for a word') ?? chip('Post has a line for AI')).toBeNull();
+    await openTab('Job post');
+    expect(screen.queryByText('The job post says:')).toBeNull();
+  });
+});

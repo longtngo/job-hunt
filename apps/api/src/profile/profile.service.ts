@@ -47,6 +47,15 @@ const SCORES = `SELECT j.id AS jobId, j.stale_ok AS staleOk, r.id AS realId, r.p
     AND output_json IS NOT NULL AND output_json <> 'null' AND json_valid(output_json))
   WHERE j.archived_at IS NULL AND j.status <> 'snoozed'`;
 
+/** The stored application details. A parse error quotes what it read, so it is replaced: the text is private and errors reach logs and rows. */
+export function storedApply(json: string): ApplyDetails {
+  try {
+    return JSON.parse(json) as ApplyDetails;
+  } catch {
+    throw new Error('The stored application details cannot be read.');
+  }
+}
+
 @Injectable()
 export class ProfileService {
   private readonly log = new Logger('profile');
@@ -111,7 +120,7 @@ export class ProfileService {
       homeCity: listedHomeCity(p.homeCity),
       useLearned: p.useLearned,
       name: p.linkedinName ?? null,
-      apply: JSON.parse(p.applyJson) as ApplyDetails,
+      apply: storedApply(p.applyJson),
       applyStop: p.applyStop as ApplyStop,
       applyReviewAt: ApplyReviewAt.catch('page').parse(p.applyReviewAt),
       applyKeepOpenMin: p.applyKeepOpenMin,
@@ -138,6 +147,12 @@ export class ProfileService {
     const p = this.row();
     const preferences = Preferences.partial().parse(JSON.parse(p.prefsJson));
     return { resumeText: p.resumeText, linkedinText: p.linkedinText, toolCalls: p.toolCalls, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences };
+  }
+
+  /** Your email and phone, for the side chat's search guard; never in a prompt from here. */
+  contact(): { email?: string; phone?: string } {
+    const { email, phone } = storedApply(this.row().applyJson);
+    return { email, phone };
   }
 
   linkedinText(): { text: string | null } {

@@ -6,7 +6,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch, type Status } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, skillMatches, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, skillMatches, statusEvents } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
 import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
@@ -25,6 +25,61 @@ const events = (id: number) => allEvents(id).filter((e) => e.fromStatus !== null
 const status = (id: number) => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get() as typeof jobs.$inferSelect;
 const mk = (url = 'https://a.com/j/1') => f.svc.create([url], false).created[0].id;
 const FIXTURE_PDF = join(__dirname, '../test/fixtures/job.pdf');
+
+describe('postLine: a post\'s line aimed at applicants or AI', () => {
+  const LINE = 'Please mention the word PANGOLIN when applying.';
+  const SNIPPET = 'Great team. Please mention the word TAPIR when applying.';
+  const PARSE = { companyName: 'Initech', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
+  const hit = (urlKey: string, snippet: string) => {
+    const at = new Date();
+    const s = f.handle.db.insert(searches).values({ name: `S${Math.random()}`, queries: 'q', sites: '', cap: 10, createdAt: at, updatedAt: at }).returning().get();
+    const r = f.handle.db.insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'done', startedAt: at }).returning().get();
+    f.handle.db.insert(searchHits).values({ runId: r.id, url: 'https://a.com/j/1', urlKey, title: 't', snippet, verdict: 'added' }).run();
+  };
+  const read = (jobId: number, output: object) => seedRun(f, { jobId, kind: 'read', state: 'done', output });
+  const keyOf = (id: number) => status(id).urlKey;
+
+  it('is the stored line of the newest done read, and never part of the parse', () => {
+    const id = mk();
+    read(id, { ...PARSE, aiLine: { kind: 'word', quote: 'old' } });
+    read(id, { ...PARSE, aiLine: { kind: 'ai', quote: LINE } });
+    seedRun(f, { jobId: id, kind: 'read', state: 'failed' });
+    hit(keyOf(id), SNIPPET);
+    const d = f.svc.detail(id);
+    expect(d.postLine).toEqual({ kind: 'ai', quote: LINE });
+    expect(d.parse).not.toHaveProperty('aiLine');
+  });
+
+  it('falls back to the newest search hit\'s snippet with the same url_key, not another job\'s', () => {
+    const [id, other] = [mk(), mk('https://a.com/j/2')];
+    read(id, PARSE);
+    hit(keyOf(id), 'Please mention the word OKAPI when applying.');
+    hit(keyOf(id), SNIPPET);
+    hit('elsewhere', 'Please mention the word GNU when applying.');
+    expect(f.svc.detail(id).postLine).toEqual({ kind: 'word', quote: 'Please mention the word TAPIR when applying.' });
+    expect(f.svc.detail(other).postLine).toBeNull();
+  });
+
+  it.each([['a string', 'PANGOLIN'], ['no quote', { kind: 'ai' }], ['an unknown kind', { kind: 'x', quote: LINE }], ['a number quote', { kind: 'ai', quote: 7 }]])('a stored line that is %s reads as none', (_name, aiLine) => {
+    const id = mk();
+    read(id, { ...PARSE, aiLine });
+    expect(f.svc.detail(id).postLine).toBeNull();
+    hit(keyOf(id), SNIPPET);
+    expect(f.svc.detail(id).postLine?.quote).toContain('TAPIR');
+  });
+
+  it('a newest read that found no line is believed over an older read and a snippet', () => {
+    const id = mk();
+    read(id, { ...PARSE, aiLine: { kind: 'word', quote: LINE } });
+    read(id, { ...PARSE, aiLine: null });
+    hit(keyOf(id), SNIPPET);
+    expect(f.svc.detail(id).postLine).toBeNull();
+  });
+
+  it('is null with no read and no hit', () => {
+    expect(f.svc.detail(mk()).postLine).toBeNull();
+  });
+});
 
 /** All six criteria rated `n`: the job's score is then `n`. */
 const all = (n: number) => ({ skills: n, level: n, location: n, pay: n, bonus_equity: n, culture: n });

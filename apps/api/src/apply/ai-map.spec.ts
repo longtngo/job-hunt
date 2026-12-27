@@ -163,8 +163,8 @@ describe('mapLeftover', () => {
     const c = ctx([sv('total compensation (USD)', '190000')]);
     await run([pay, sp, nick, g], c, mapModels((_t, k) => (k === 'main' ? { fields: [{ id: 'pay', value: null, basis: 'saved', essay: false, saved: 0 }] } : { fields: [sel('g', 'Man')] })), { log: (l) => lines.push(l) });
     expect(lines).toEqual([
-      { event: 'applyMap', call: 'main', ok: true, sent: { pay: 1, other: 1, plain: 1 }, kept: { pay: 1 }, rejected: { other: 1, plain: 1 } },
-      { event: 'applyMap', call: 'voluntary', ok: true, sent: { voluntary: 1 }, kept: { voluntary: 1 }, rejected: {} },
+      { event: 'applyMap', call: 'main', ok: true, sent: { pay: 1, other: 1, plain: 1 }, kept: { pay: 1 }, rejected: { other: 1, plain: 1 }, flagged: 0 },
+      { event: 'applyMap', call: 'voluntary', ok: true, sent: { voluntary: 1 }, kept: { voluntary: 1 }, rejected: {}, flagged: 0 },
     ]);
     // a call with no fields is not made and not logged
     const only: Record<string, unknown>[] = [];
@@ -175,8 +175,8 @@ describe('mapLeftover', () => {
     const bad: Record<string, unknown>[] = [];
     await run([nick, g], ctx(), mapModels((_t, k) => (k === 'main' ? null : { fields: [sel('g', 'Man')] })), { log: (l) => bad.push(l) });
     expect(bad).toEqual([
-      { event: 'applyMap', call: 'main', ok: false, error: 'Error', sent: { plain: 1 }, kept: {}, rejected: { plain: 1 } },
-      { event: 'applyMap', call: 'voluntary', ok: true, sent: { voluntary: 1 }, kept: { voluntary: 1 }, rejected: {} },
+      { event: 'applyMap', call: 'main', ok: false, error: 'Error', sent: { plain: 1 }, kept: {}, rejected: { plain: 1 }, flagged: 0 },
+      { event: 'applyMap', call: 'voluntary', ok: true, sent: { voluntary: 1 }, kept: { voluntary: 1 }, rejected: {}, flagged: 0 },
     ]);
     expect(JSON.stringify(bad)).not.toContain('call failed');
   });
@@ -185,5 +185,17 @@ describe('mapLeftover', () => {
     const p = await run([nick, g], { ...ctx(), details: { fullName: 'Alex Example' } }, mapModels((_t, k) => (k === 'main' ? { fields: [sel('nick', 'Bob', 'profile'), sel('g', 'Man', 'profile')] } : none)));
     expect(p.find((x) => x.fieldId === 'g')).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
     expect(p.find((x) => x.fieldId === 'g')?.source).toBeUndefined();
+  });
+});
+
+describe('mapLeftover: a field the model flags', () => {
+  it('its value is dropped and the log counts it, with no text', async () => {
+    const events: Record<string, unknown>[] = [];
+    const a = f('Lieblingswort', { id: 'a' });
+    const b = f('Nickname', { id: 'b' });
+    const plans = await run([a, b], ctx(), mapModels(() => ({ fields: [{ ...sel('a', 'BANANE', 'guess'), aimedAtAi: true } as Out['fields'][number], sel('b', 'Al', 'guess')] })), { log: (e) => events.push(e) });
+    expect(plans.map((p) => [p.action, p.aimed, p.value])).toEqual([['skip', true, undefined], ['fill', undefined, 'Al']]);
+    expect(events).toMatchObject([{ call: 'main', flagged: 1 }]);
+    expect(JSON.stringify(events)).not.toContain('Lieblingswort');
   });
 });

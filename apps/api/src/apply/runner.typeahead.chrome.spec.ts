@@ -5,8 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import type { FillPlan } from './resolve';
 import { ASHBY_CSS } from './test/ashby-live';
-import { NE, OK_PAGE, on } from './test/forms';
+import { NE, OK_PAGE, on, until } from './test/forms';
 import { type ApplyRunner, pick } from './runner';
+import { savedKey } from './saved-answers';
 import { type FakeHost, posts, withRunner } from './test/host';
 import { typeahead } from './test/typeahead';
 
@@ -391,6 +392,17 @@ const mapsCountry = (): Models => {
 };
 
 describe('the runner fills a typeahead', () => {
+  it('a secret value that is no option is never written into a step', withRunner(
+    { '/p': country({ options: ['Canada'], label: 'Social Security Number', ownLabel: true }), '/done': { html: OK_PAGE } },
+    { stop: 'always', saved: [{ id: 1, key: savedKey('Social Security Number'), question: 'Social Security Number', answer: '078-05-1120', uses: 0, lastUsedOn: null, secret: true }] },
+    async ({ f, h, runner }) => {
+      void runner.run(f.url('/p'));
+      await until(() => h.state?.turn === 'not-ready', 'not-ready');
+      expect(texts(h)).toContain('Social Security Number: no option for "(hidden)" (options: Canada)');
+      expect(JSON.stringify(h.steps)).not.toContain('078-05-1120');
+    },
+  ), T);
+
   it.each([
     [['Canada'], 'Canada', 'Country', false],
     [null, 'none', 'Country', false],

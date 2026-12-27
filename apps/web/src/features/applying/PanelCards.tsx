@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { MARKED, applyCopy, possessive, statusLabel, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
+import { markOf, applyCopy, possessive, statusLabel, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -11,6 +11,7 @@ import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
 import { hold, useDrafts } from '@/lib/drafts';
 import { Actions, Callout, Note, Row, TOUCH } from './ApplyPanel';
+import { Clamp, Quoted, useQuoteIds } from '@/features/shared/Quoted';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useCompact } from '@/lib/use-compact';
 import { Spin } from './StepList';
@@ -35,12 +36,19 @@ const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-sm md:text-sm
 const SOURCE: Record<FieldSource, string> = {
   profile: 'your profile', 'resume-file': 'your resume', saved: 'saved answer', asked: 'you, this run', essay: 'drafted essay',
   'essay-edited': 'your edited draft', drafted: 'drafted by the agent', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
+  aimed: 'the agent left it', 'left-blank': 'you left it blank',
 };
 
 function Leave({ busy, onSkip, bare }: { busy: boolean; onSkip: () => void; bare?: boolean }) {
   const b = <Button variant="link" className={LINK} disabled={busy} onClick={onSkip}>leave it blank and stop before Submit</Button>;
   return bare ? b : <div className="text-xs text-muted-foreground">Or {b}</div>;
 }
+
+/** What a question aimed at an AI, or about your AI use, means for you. */
+const AIM = {
+  trap: ["Aimed at AI. The agent won't answer it.", 'Doing what it says may mark you as AI.'],
+  'ai-use': ['Asks about AI use. Only you answer.', ''],
+} as const;
 
 const Lookups = ({ lookups, folders }: { lookups: number; folders: string[] }) => (
   <Note>Draft · used {plural(lookups, 'report lookup')}{folders.length > 0 && ` (${folders.join(', ')})`}. Check it before you use it.</Note>
@@ -61,7 +69,10 @@ function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Quest
   const setV = (text: string) => { hold(drafts, key, text, !!text.trim() && text !== (q.draft ?? '')); setOwn(text); };
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
-  const essay = q.kind === 'essay';
+  // Text aimed at an AI in a multi-line box is the plain question card with that box: nothing was drafted and nothing redrafts.
+  const essay = q.kind === 'essay' && !q.aim;
+  const ids = useQuoteIds();
+  const described = q.aim ? [ids.quote, ids.notice, ...(q.required ? [ids.why] : [])].join(' ') : undefined;
   // Essays, secret fields, voluntary questions and another person's section (rememberable false) are never remembered: no box, and the answer carries no remember.
   const keep = !essay && q.rememberable;
   const blank = !v.trim();
@@ -90,17 +101,28 @@ function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Quest
   return (
     <div className={ASK} data-late={late} data-card={late}>
       <div className={cn(LABEL, 'text-mid')}>{label}</div>
-      <div><b className="[overflow-wrap:anywhere]">{q.label}</b>{q.context && <Note>{q.context}</Note>}</div>
+      {q.aim ? (
+        <>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-1">
+            <Quoted from="The form asks:" text={q.label} of="form question" ids={ids} />
+            <div id={ids.notice} className="text-sm font-semibold text-mid">{AIM[q.aim][0]}{AIM[q.aim][1] && <span className="block font-normal">{AIM[q.aim][1]}</span>}</div>
+          </div>
+          {q.required && <div id={ids.why} className="text-xs text-muted-foreground">The form requires an answer.</div>}
+          {q.context && <Note>{q.context}</Note>}
+        </>
+      ) : <div><b className="[overflow-wrap:anywhere]">{q.label}</b>{q.context && <Note>{q.context}</Note>}</div>}
       <Row>
         {q.kind === 'choice'
           ? (
-            <select aria-label="Your answer" className={cn('w-full max-w-full min-w-0 flex-[1_1_160px] rounded-lg border border-input', FIELD)} value={v} onChange={(e) => setV(e.target.value)}>
+            <select aria-label="Your answer" aria-describedby={described} className={cn('w-full max-w-full min-w-0 flex-[1_1_160px] rounded-lg border border-input', FIELD)} value={v} onChange={(e) => setV(e.target.value)}>
               {/* The site's own placeholder when it has one, never both. */}
               <option value="">{q.placeholder ?? 'Choose one'}</option>
               {q.options.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
           )
-          : <Input aria-label="Your answer" className={cn('min-w-0 flex-[1_1_160px]', FIELD)} value={v} onChange={(e) => setV(e.target.value)} />}
+          : q.kind === 'essay'
+            ? <Textarea aria-label="Your answer" aria-describedby={described} className={cn(FIELD, 'min-h-[70px] flex-[1_1_100%] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
+            : <Input aria-label="Your answer" aria-describedby={described} className={cn('min-w-0 flex-[1_1_160px]', FIELD)} value={v} onChange={(e) => setV(e.target.value)} />}
         {only ? <Actions>{useBtn}</Actions> : useBtn}
       </Row>
       {keep && (
@@ -138,15 +160,17 @@ export function Fields({ fields, plain }: { fields: SentField[]; plain?: boolean
     <table className="w-full border-collapse text-xs">
       <tbody>
         {fields.map((f, i) => {
-          // A source this build does not know is marked check (the safe side).
-          const m = f.source in MARKED ? MARKED[f.source] : 'check';
+          const m = markOf(f.source);
+          // A field left for its AI text or your AI use: its label is the form's words, quoted, and it may hold nothing.
+          const left = f.source === 'aimed' || f.source === 'left-blank';
+          const pill = m && <span className="rounded-full bg-mid-soft px-[7px] py-px text-xs font-semibold whitespace-nowrap text-mid">{m}</span>;
           return (
             <tr key={i} data-marked={m ?? undefined} className={cn(m && !plain && 'bg-[color-mix(in_srgb,var(--mid-soft)_60%,transparent)]')}>
               <td className="w-[38%] border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere] text-muted-foreground">
-                {f.label}{m && <> <span className="rounded-full bg-mid-soft px-[7px] py-px text-xs font-semibold whitespace-nowrap text-mid">{m}</span></>}
+                {left ? <span className="grid grid-cols-[minmax(0,1fr)]"><Clamp as="span" text={f.label} of="form question" /><span>{pill}</span></span> : <>{f.label}{pill && <> {pill}</>}</>}
               </td>
               <td className={cn('border-t px-1.5 py-[5px] align-top whitespace-pre-wrap [overflow-wrap:anywhere]', m === 'you answered' && 'font-semibold')}>
-                {f.value}<span className="block text-xs font-normal text-muted-foreground">{SOURCE[f.source] ?? f.source}</span>
+                {left && !f.value ? '(left blank)' : f.value}<span className="block text-xs font-normal text-muted-foreground">{f.you && !f.value ? SOURCE['left-blank'] : f.source === 'aimed' && f.value ? 'on the form' : (SOURCE[f.source] ?? f.source)}</span>
               </td>
             </tr>
           );
@@ -192,17 +216,41 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
   const co = r.company ?? '';
   const busy = approve.isPending || ctl.isPending;
   const button = review.final ? c.submit : c.send;
-  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? ''), unread: c.reasons.unread }[review.reason];
+  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? ''), unread: c.reasons.unread, aimed: c.reasons.aimed }[review.reason];
   const pages = [...new Set(review.sentBefore.map((f) => f.page))];
+  const traps = [...review.sentBefore, ...review.fields].filter((f) => f.source === 'aimed');
+  const line = r.postLine;
+  const reminders = traps.length > 0 || !!line;
+  // With more to read above it, what sending means comes last, next to the buttons.
+  const after = reminders || !!review.requiredBlank;
+  const tail = <>{c.tail(co)} <Button variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></>;
   return (
     <>
       <div className="grid gap-2 rounded-[9px] border border-primary bg-card p-3 text-sm">
         <div className={cn(LABEL, 'text-primary')}>{c.label(co)}</div>
         <div>
-          <b>{c.bold(review.answered + review.guessed, button)}</b>
-          <Note>{reason && `${reason} `}{c.tail(co)} <Button variant="link" className={LINK} onClick={onSettings}>{c.link}</Button></Note>
+          <b>{c.bold(review.fields.filter((f) => markOf(f.source)).length, button)}</b>
+          <Note>{reason && `${reason} `}{!after && tail}</Note>
+          {review.requiredBlank && <Note>{c.requiredBlank}</Note>}
           {review.unread.length > 0 && <Note>{c.unread(review.unread)}</Note>}
         </div>
+        {reminders && (
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+            {traps.map((f, i) => (
+              <div key={`${f.page}:${i}:${f.label}`} className="grid grid-cols-[minmax(0,1fr)] gap-1">
+                <Quoted from="The form asks:" text={f.label} of="form question" />
+                <div className="text-sm font-semibold text-mid">Aimed at AI. {f.value ? 'This is on the form.' : f.you ? 'You left it blank.' : 'The agent left it blank.'}</div>
+              </div>
+            ))}
+            {line && (
+              <div className="grid grid-cols-[minmax(0,1fr)] gap-1">
+                <Quoted from="The job post says:" text={line.quote} of="job post line" rule={line.kind === 'ai' ? 'border-mid' : 'border-border'} />
+                <div className={cn('text-sm font-semibold', line.kind === 'ai' && 'text-mid')}>{line.kind === 'ai' ? 'Only AI is asked. The agent left it out.' : 'Not added. Take control to mention it.'}</div>
+              </div>
+            )}
+          </div>
+        )}
+        {after && <Note>{tail}</Note>}
         <Row><Button variant="outline" disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>{c.take}</Button></Row>
         {/* The server names the page it is waiting on: what is sent is what was asked about, or nothing. */}
         <Actions><Send label={button} company={co} page={review.key ?? `${r.id}:${JSON.stringify(review)}`} busy={busy} onSend={(page) => once('send', () => approve.mutateAsync(review.key ? page : undefined))} /></Actions>

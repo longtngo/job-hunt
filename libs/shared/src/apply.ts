@@ -1,3 +1,4 @@
+import type { PostLine } from './ai-text';
 import { z } from 'zod';
 import { plural, statusLabel } from './copy';
 import type { JobRef, Status } from './schemas';
@@ -39,19 +40,22 @@ export const ApplyDetails = z
   .partial();
 export type ApplyDetails = z.infer<typeof ApplyDetails>;
 
-/** `drafted`: an essay the agent wrote into the form itself, unseen by you (reviewed as a check). `loose` is kept only for older run records: nothing produces it now. */
-export type FieldSource = 'profile' | 'resume-file' | 'saved' | 'asked' | 'essay' | 'essay-edited' | 'drafted' | 'guess' | 'loose' | 'typed';
-export const MARKED: Record<FieldSource, 'you answered' | 'check' | null> = {
+/** `aimed`: a field aimed at an AI that the agent left alone; `left-blank`: a question about your AI use that you left blank. `drafted`: an essay the agent wrote into the form itself, unseen by you (reviewed as a check). `loose` is kept only for older run records: nothing produces it now. */
+export type FieldSource = 'profile' | 'resume-file' | 'saved' | 'asked' | 'essay' | 'essay-edited' | 'drafted' | 'guess' | 'loose' | 'typed' | 'aimed' | 'left-blank';
+export const MARKED: Record<FieldSource, 'you answered' | 'check' | 'aimed at AI' | 'left blank' | null> = {
   profile: null, 'resume-file': null, saved: null,
   asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', typed: 'you answered',
   drafted: 'check', guess: 'check', loose: 'check',
+  aimed: 'aimed at AI', 'left-blank': 'left blank',
 };
-/** `savedId`: the saved answer the value came from, when known (older records have none). */
-export type SentField = { page: number; label: string; value: string; source: FieldSource; savedId?: number };
+/** A source's mark, null when it is none; a source this build does not know is marked check (the safe side). */
+export const markOf = (s: FieldSource) => (Object.prototype.hasOwnProperty.call(MARKED, s) ? MARKED[s] : 'check');
+/** `savedId`: the saved answer the value came from, when known (older records have none). `you`: the user chose to leave it blank. */
+export type SentField = { page: number; label: string; value: string; source: FieldSource; savedId?: number; you?: true };
 export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
 /** `rememberable`: false for a secret or voluntary question, or one in another person's section, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
-export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null; /** MCP report lookups the draft used (0 when none or not drafted). */ lookups: number; /** Report folders the draft read, in the Reports row's include list. */ folders: string[] };
-export type ReviewInfo = { /** The server's name for this page as shown: sent back with the OK, which is refused when another page waits. */ key?: string; page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread'; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
+export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null; /** MCP report lookups the draft used (0 when none or not drafted). */ lookups: number; /** Report folders the draft read, in the Reports row's include list. */ folders: string[]; /** The question is text aimed at an AI, or asks about your AI use: never answered by the app, never remembered. */ aim?: 'trap' | 'ai-use' };
+export type ReviewInfo = { /** The server's name for this page as shown: sent back with the OK, which is refused when another page waits. */ key?: string; page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread' | 'aimed'; /** A field left blank for AI text or your AI use is required. */ requiredBlank?: true; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
 export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null; /** An Ashby autosave or upload: listed, never a send. */ draft?: true }[] };
 /** A file the run is asking for: the page's chooser the user opened (`page`) or the field a needs-file stop names (`stop`); `resume` is the resume slot. */
 export interface FileAsk { key: string; label: string; resume: boolean; from: 'page' | 'stop'; /** Rises each time the run raises an ask (a new chooser click), so a card can tell a new ask from the one it was dismissed on. */ seq: number }
@@ -77,6 +81,8 @@ export interface ApplyRunDetail extends ApplyRunView {
   /** This run's essay drafts by question, kept from each Take control so you can copy them while you type (latest per question). */
   drafts: { label: string; text: string }[];
   record: ApplyRecord | null; host: string | null; stepOf: { n: number; m: number } | null; page: number;
+  /** The post's line aimed at applicants or AI, for the review reminder. */
+  postLine?: PostLine | null;
   /** The job already applied to that stopped this run (applied-before, copy-applied); null otherwise. */
   appliedBefore: JobRef | null;
   /** The file field the run is asking the user to fill (a chooser they opened, or a needs-file stop); live run only. */
@@ -95,8 +101,10 @@ export type AnswerInput = z.infer<typeof AnswerInput>;
 export type SavedAnswerInput = z.infer<typeof SavedAnswerInput>;
 /** `lastUsedOn`: the company of the last use. `secret`: the question looks secret (the API's isSecret), so it fills only a question worded the same and never goes to the AI. */
 export type SavedAnswer = { id: number; key: string; question: string; answer: string; uses: number; lastUsedOn: string | null; secret: boolean };
-export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean(), saved: z.number().nullable().optional() })) });
-export const ApplyEssayOutput = z.object({ text: z.string() });
+/** The model's second opinion that a field's own text addresses an AI. A flag it spells wrong is no flag, never a failed answer. */
+const aimedAtAi = z.boolean().optional().catch(undefined);
+export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean(), saved: z.number().nullable().optional(), aimedAtAi })) });
+export const ApplyEssayOutput = z.object({ text: z.string(), aimedAtAi });
 
 /** The run's reason says the post has no usable Apply (no-apply, unreachable, needs-file): stopped for it, the run waits on you; closed with it, it stays "Couldn't apply". */
 export const noUsableApply = (r: { reason: string | null }): boolean => r.reason === 'no-apply' || r.reason === 'unreachable' || r.reason === 'needs-file';
@@ -123,7 +131,9 @@ export const applyCopy = {
       first: (company: string, host: string) => `It stopped because this is your first application to ${company} on ${host}.`,
       skipped: 'It stopped because you left a question blank.',
       unread: "It stopped because part of this page couldn't be read.",
+      aimed: 'It stopped for text aimed at AI.',
     },
+    requiredBlank: 'You left a required question blank. The form may refuse it.',
     unread: (labels: string[]) => `Part of this page wasn't read: ${labels.join(', ')}${/[.?!:]$/.test(labels.join(', ')) ? '' : '.'} Check it before sending.`,
     tail: (company: string) => `Sending it to ${company} cannot be undone.`,
     send: 'Send this page',

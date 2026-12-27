@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { STATUSES,
-  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile,
+  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
   type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
   type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
@@ -1926,6 +1926,7 @@ export class JobsService implements OnModuleInit {
       ...summary,
       ...(sentRecord && { applyRecord: { runId: sent!.id, at: (sent!.endedAt ?? sent!.createdAt).toISOString(), record: applyRecordOf(sentRecord) } }),
       parse,
+      postLine: this.postLineOf(id),
       companyResearch: this.companySection(j, pipeline, summary.company),
       companyJobs: this.companyJobs(j, idx),
       postRange: postedBand(parse?.salary ?? null, p.homeCity),
@@ -1948,6 +1949,17 @@ export class JobsService implements OnModuleInit {
       scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
       learning: this.learning(j, pipeline, scoreRun, score, mine, weights),
     };
+  }
+
+  /** The post's line aimed at applicants or AI: the newest read's stored one, else that of the newest search snippet for this link.
+   * A detail view's lookup, never a list row's. */
+  postLineOf(jobId: number): PostLine | null {
+    const read = this.db.select({ outputJson: runs.outputJson }).from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(desc(runs.id)).get();
+    const stored = StoredPostLine.safeParse(out(read));
+    // A read that found none says null and is believed; a read from before this, or an unreadable key, falls back to the snippet.
+    if (stored.success) return stored.data.aiLine;
+    const hit = this.db.select({ snippet: searchHits.snippet }).from(searchHits).where(eq(searchHits.urlKey, this.job(jobId).urlKey)).orderBy(desc(searchHits.id)).get();
+    return hit ? postLine(hit.snippet) : null;
   }
 
   /** The line under the score (design section 4); null with no real score, since a job never scored has nothing to say how it moved.

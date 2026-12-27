@@ -39,6 +39,13 @@ describe('label order', () => {
     }), T);
 });
 
+describe('a label past 300 characters', () => {
+  it('is cut there and ends with "…"; one of exactly 300 is left whole', () =>
+    on(form(`<label for=a>${'a'.repeat(301)}</label><input id=a name=a><label for=b>${'b'.repeat(300)}</label><input id=b name=b>`), async (page) => {
+      expect((await readPage(page, cold)).fields.map((f) => f.label)).toEqual([`${'a'.repeat(299)}…`, 'b'.repeat(300)]);
+    }), T);
+});
+
 describe('nearby text', () => {
   it('a field with its own label never takes the neighbour\'s text: a Nickname after Password is not secret', () =>
     on(form('<label for=pw>Password</label><input id=pw name=pw><input name=nick aria-label=Nickname>'), async (page) => {

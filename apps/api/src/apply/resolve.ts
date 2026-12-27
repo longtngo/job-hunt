@@ -3,18 +3,23 @@
 // takes a word-for-word saved answer, else the AI (saved-only); profile rules; a voluntary field with a topic is set from the profile on an
 // exact option, else left to the AI when its detail is known and it lists options, else asked; saved answers; pay with a saved answer
 // that is no option is asked, with none goes to the AI; undrafted essays are asked. The rest goes to the AI, whose values land on options
-// only, and whatever it does not know is asked (required) or skipped.
-import type { ApplyDetails, ApplyMapOutput, FieldSource, prompts, Question, SavedAnswer } from '@jh/shared';
+// only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
+// your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
+import { type ApplyDetails, type ApplyMapOutput, asksAiUse, type FieldSource, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { longNumber, PHONE, savedKey } from './saved-answers';
 
-export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question };
+export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question; /** Left alone, aimed at an AI: listed with what the page holds. */ aimed?: true };
 export type ResolveCtx = {
   details: ApplyDetails;
   resumePath: string | null;
   saved: SavedAnswer[];
   answers: Record<string, { value: string; source: 'asked' | 'essay' | 'essay-edited' | 'drafted' } | { skip: true }>;
+  /** The user has had Take control in this run. */
+  controlled?: boolean;
+  /** `aimText` of each field the model flagged as aimed at an AI. */
+  flagged?: ReadonlySet<string>;
 };
 
 const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox', 'buttons']);
@@ -83,10 +88,13 @@ const RESUME = /resume|\bcv\b|curriculum/i;
 const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference|photo|\bid\b/i;
 /** A file field for the resume: its own label says resume, CV or curriculum; else its section or nearby text does and its label names no other document. */
 const isResume = (f: Field): boolean => RESUME.test(f.label) || (RESUME.test(`${f.section} ${f.attrs}`) && !OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`));
-/** The one file field of the page that gets the resume: the first whose own label names it, else the first that can take it. */
+/** The one file field of the page that gets the resume: the first whose label names it and asks nothing about AI, then one asking about AI
+ * that is not another document, then the first whose label names it, else the first that can take it. */
 export const resumeSlot = (fields: Field[], resumePath: string | null): string | undefined => {
-  const slots = resumePath ? fields.filter((f) => f.kind === 'file' && !f.userValue && isResume(f)) : [];
-  return (slots.find((f) => RESUME.test(f.label)) ?? slots[0])?.id;
+  const slots = resumePath ? fields.filter((f) => f.kind === 'file' && !f.userValue && isResume(f) && aimOf(f) !== 'trap') : [];
+  const named = (f: Field) => RESUME.test(f.label);
+  const best = slots.find((f) => named(f) && !aimOf(f)) ?? slots.find((f) => aimOf(f) && !OTHER_DOC.test(f.label));
+  return (best ?? slots.find(named) ?? slots[0])?.id;
 };
 /** A label without its trailing required mark ("*", "✱", "(required)"): what a review or record shows. */
 export const unmarked = (label: string): string => label.replace(REQUIRED_MARK, '');
@@ -178,35 +186,62 @@ function put(f: Field, want: string | undefined, source: FieldSource, savedId?: 
   return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source, ...id } : null;
 }
 
-export const ask = (f: Field, reason: Question['reason'], context: string | null = null): FillPlan => ({
+/** The texts the detector reads, and the model's flag is kept under: the label and the options. */
+export const aimText = (f: Pick<Field, 'label' | 'options'>): string => [f.label, ...f.options].join('\n');
+export type Aim = NonNullable<Question['aim']>;
+export const aimOf = (f: Pick<Field, 'label' | 'options'>, flagged?: ReadonlySet<string>): Aim | null => {
+  const t = aimText(f);
+  return trapIn(t) ? 'trap' : asksAiUse(t) ? 'ai-use' : flagged?.has(t) ? 'trap' : null;
+};
+/** What the page would send for a field, as read: the chosen options minus the placeholder, else the form value. */
+export const sends = (f: Field): string => f.chosen?.filter((c) => c !== '' && c !== f.placeholder).join(', ') ?? f.formValue;
+/** A filled value that is the user's. Never on a field aimed at an AI: the page fills those itself, and nobody tracks who typed. */
+export const theirs = (f: Field, flagged?: ReadonlySet<string>): boolean => f.userValue && (f.kind === 'file' || !aimOf(f, flagged));
+
+export const ask = (f: Field, reason: Question['reason'], context: string | null = null, aim?: Aim): FillPlan => ({
   fieldId: f.id,
   action: 'ask',
   ask: {
     fieldId: f.id,
     label: f.label,
-    kind: reason === 'essay' ? 'essay' : listed(f) ? 'choice' : 'text',
+    // A textarea aimed at an AI gets the multi-line box, with no draft.
+    kind: reason === 'essay' || (aim && f.kind === 'textarea') ? 'essay' : listed(f) ? 'choice' : 'text',
     // The select's own placeholder is shown as its empty choice, never offered as an answer.
     options: f.options.filter((_, i) => f.placeholder === null || i !== f.options.indexOf(f.placeholder)),
     required: f.required,
     reason,
     context: context ?? (OTHERS.test(f.section) ? f.section : null),
     draft: null,
-    rememberable: reason !== 'voluntary' && !isVoluntary(texts(f)) && !isSecret(f) && !OTHERS.test(f.section), // an other person's answer would later read as the user's own
+    rememberable: !aim && reason !== 'voluntary' && !isVoluntary(texts(f)) && !isSecret(f) && !OTHERS.test(f.section), // an other person's answer would later read as the user's own
     placeholder: f.placeholder,
     lookups: 0,
     folders: [],
+    ...(aim && { aim }),
   },
 });
 const skip = (f: Field): FillPlan => ({ fieldId: f.id, action: 'skip' });
+const leftAimed = (f: Field, aim: Aim): FillPlan => ({ ...skip(f), aimed: true, source: aim === 'trap' ? 'aimed' : 'left-blank' });
+/** A field aimed at an AI with no answer from the user: an optional trap is left alone, anything else is asked. */
+const aimed = (f: Field, aim: Aim): FillPlan => (aim === 'trap' && !f.required ? leftAimed(f, aim) : ask(f, 'required', null, aim));
 /** An answer that is no option of the field: asked again for the reason it was asked; an optional field is left blank. */
 const reask = (f: Field): FillPlan =>
   isVoluntary(texts(f)) ? ask(f, 'voluntary') : isSalary(f.label) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
 
 function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
-  if (f.userValue) return { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
+  if (theirs(f, c.flagged)) return { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
+  // A file field that addresses an AI is left empty and listed; a required one then stops the run as any file we cannot attach.
+  if (f.kind === 'file' && aimOf(f) === 'trap') return leftAimed(f, 'trap');
   if (f.kind === 'file')
     return c.resumePath && f.id === resumeId ? { fieldId: f.id, action: 'upload', value: c.resumePath, source: 'resume-file' } : skip(f);
   const a = c.answers[f.id];
+  const aim = aimOf(f, c.flagged);
+  if (aim) {
+    // A value that is not the user's card answer stays and is listed: a trap always, an AI-use question once they have had control.
+    const mine = a && !('skip' in a);
+    if (sends(f) && (c.controlled ? !mine || f.userValue : !mine && aim === 'trap')) return leftAimed(f, aim);
+    if (!a) return aimed(f, aim);
+    return 'skip' in a ? leftAimed(f, aim) : (put(f, a.value, a.source) ?? ask(f, 'required', null, aim));
+  }
   if (a) return 'skip' in a ? skip(f) : (put(f, a.value, a.source) ?? reask(f));
   const cls = classOf(f);
   // Someone else's details by section, or a secret label naming someone else: asked (required) or skipped; never saved answers or the AI.
@@ -280,6 +315,7 @@ export function applyAi(fields: Field[], ai: MapOut | null, sent: readonly Saved
       return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source: 'guess' } : unknown;
     }
     if (cls !== 'plain') return unknown; // secret, section-other, bare voluntary: never an AI value
+    if (a?.aimedAtAi) return aimed(f, 'trap'); // the model's second opinion: its value is dropped
     return (a && a.value !== null && a.basis !== 'unknown' && put(f, a.value, 'guess')) || unknown;
   });
 }
@@ -287,7 +323,7 @@ export function applyAi(fields: Field[], ai: MapOut | null, sent: readonly Saved
 /** The two applyMap inputs apart from job and resume. Main: pay, other-person and plain fields, the profile and the saved answers sent (no voluntary, secret or long-number one). Voluntary: the topic fields with a known detail, each with its own detail, and nothing else (I15). A field in neither is asked or skipped. */
 export function mapInputs(leftover: Field[], details: ApplyDetails, saved: SavedAnswer[]): { main: MapIn; mainFields: Field[]; vol: MapIn | null; volFields: Field[]; sent: SavedAnswer[] } {
   const fieldIn = (f: Field) => ({ id: f.id, label: f.label, type: f.kind, required: f.required, ...(f.options.length ? { options: f.options } : {}) });
-  const sent = saved.filter((s) => !isVoluntary(s.question) && !isSecret({ name: null, attrs: '', label: s.question }) && !longNumber(s.answer));
+  const sent = saved.filter((s) => !isVoluntary(s.question) && !aimOf({ label: s.question, options: [] }) && !isSecret({ name: null, attrs: '', label: s.question }) && !longNumber(s.answer));
   // Allow-lists: any other class (secret, section-other, bare voluntary) stays out of both calls.
   const mainFields = leftover.filter((f) => {
     const c = classOf(f);

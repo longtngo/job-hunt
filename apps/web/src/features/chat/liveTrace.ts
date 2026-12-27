@@ -36,7 +36,7 @@ export function reasonOf(c: ToolCall): string | null {
     case 'breaker': return reasonOf({ ...c, reason: r.trip ?? { code: 'error' } });
     case 'not-found': return 'Not in your reports.';
     case 'bad-range': return 'That part of the file does not exist.';
-    case 'refused': case 'permission': return null;
+    case 'refused': case 'permission': case 'private': return null;
     case 'web-error': return 'The web search returned an error.';
     case 'budget': return r.n == null ? (web ?? `${server} returned an error.`) : `${r.n} lookups is the most for one answer. Ask a narrower question to look further.`;
     case 'stopped': return 'Stopped.';

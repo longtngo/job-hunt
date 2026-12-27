@@ -179,3 +179,9 @@ describe('applyEvent', () => {
     expect(l.down).toEqual([{ key: 's3', name: 'GitHub' }]);
   });
 });
+
+it('a blocked search needs no reason line: its argument says why', () => {
+  const c = { id: 'w', source: 'web', sourceName: 'Web search', tool: 'search', arg: '(blocked: private text)', status: 'denied' as const, ms: 1, reason: { code: 'private' as const } };
+  expect(reasonOf(c)).toBeNull();
+  expect(`${verbOf(c)} ${c.arg}`).toBe("Didn't search the web for (blocked: private text)");
+});

@@ -21,7 +21,7 @@ import { DB } from '../db/tokens';
 import { applyRecordOf, CLOCK, inInbox, JobsService } from '../jobs/jobs.service';
 import { appliedOf } from '../jobs/applied';
 import { AI_MODELS } from '../pipeline/pipeline.module';
-import { ProfileService } from '../profile/profile.service';
+import { ProfileService, storedApply } from '../profile/profile.service';
 import { Changes, startScreencast } from '../reader/live-view';
 import type { LinkedinBrowser } from '../reader/linkedin-browser';
 import { prefixedInclude, reportsConfig } from '../ai-tools/reports-config';
@@ -232,7 +232,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: SkipWhy }[] } {
     if (!this.prof().applyEnabled) throw new ConflictException(OFF);
-    if ((JSON.parse(this.prof().applyJson) as ApplyDetails).basicsConfirmed !== true) throw new ConflictException('Confirm your application details first.');
+    if (storedApply(this.prof().applyJson).basicsConfirmed !== true) throw new ConflictException('Confirm your application details first.');
     const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
     const skipped: { id: number; why: SkipWhy }[] = [];
     const take: JobSummary[] = [];
@@ -515,6 +515,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     const json = l?.json ?? (storedRun(r.fieldsJson) ?? null);
     return {
       ...this.view(r, this.summaries([r.jobId])),
+      postLine: this.jobs.postLineOf(r.jobId),
       undoableForMs: r.state === 'submitted' ? this.jobs.sendUndoMs(r.jobId) : 0,
       steps: l?.steps ?? this.steps(r),
       questions: snap?.questions ?? [],
@@ -732,7 +733,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       },
       profile: () => {
         const p = this.prof();
-        return { details: JSON.parse(p.applyJson) as ApplyDetails, resumePath: this.resumePath(p.resumeFile), resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt, toolCalls: p.toolCalls }; // needsReview reads anything but 'end' as page
+        return { details: storedApply(p.applyJson), resumePath: this.resumePath(p.resumeFile), resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt, toolCalls: p.toolCalls }; // needsReview reads anything but 'end' as page
       },
       saved: () => this.saved.list(),
       include: () => {

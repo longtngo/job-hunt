@@ -60,6 +60,7 @@ export const readOutput = (r?: Pick<typeof runs.$inferSelect, 'outputJson'> | nu
   if (!o) return null;
   const { value, fixed } = repair(ParseOutput.shape, o, false);
   if (fixed.length) warnOnce(r?.outputJson ?? '', `read output fields ${fixed.join(', ')}`);
+  delete value['aiLine']; // the read's post line is not part of the parse (jobs.service postLineOf reads it)
   return value as ParseOutput;
 };
 

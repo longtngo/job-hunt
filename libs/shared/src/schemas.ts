@@ -1,3 +1,4 @@
+import type { PostLine } from './ai-text';
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
 import { DAY, MAX_DAY, MIN_DAY, addDays } from './dates';
@@ -431,6 +432,9 @@ export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; out
  * post ("the Ladders → Dice post"), and its title. */
 export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string; history: HistoryItem[] };
 
+/** The read run's output keeps the line beside the parse, under `aiLine`; it never enters a prompt. */
+export const StoredPostLine = z.object({ aiLine: z.object({ kind: z.enum(['word', 'ai']), quote: z.string() }).nullable() });
+
 /** The job's company section (design section 4, View and DTO); the `JobDetail.companyResearch` field. Null means no research yet. */
 export interface CompanyView {
   client: Client | null;
@@ -474,6 +478,8 @@ export interface CompanyInfo {
 
 export interface JobDetail extends JobSummary {
   parse: ParseOutput | null;
+  /** The post's line aimed at applicants or AI (ai-text.ts): what the newest read stored, else what the search snippet says. */
+  postLine?: PostLine | null;
   /** Named companyResearch because JobSummary.company is already the company's name. */
   companyResearch: CompanyView | null;
   /** Every other job at the same company (roleCompanyKey), newest first; `same` marks the flagged, blocking or same-role one.

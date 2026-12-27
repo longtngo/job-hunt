@@ -5,6 +5,7 @@ import { asc, eq } from 'drizzle-orm';
 import type { ServerResponse } from 'node:http';
 import { classify as classifyError } from '../ai/classify';
 import type { Models, Server } from '../ai/models';
+import { searchGuard } from '../ai/search-guard';
 import { AiTimeout, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { chatMessages } from '../db/schema';
@@ -160,8 +161,15 @@ export class ChatService {
       const system = prompts.chat(chatJobOf(detail), profile, { tools: servers.length > 0, reports: servers.some((s) => s.key === 'reports'), calls: profile.toolCalls });
       promptChars = system.length + history.reduce((n, m) => n + m.content.length, 0);
       this.log.log(`chat-start ${JSON.stringify({ jobId, promptChars, historyRows })}`);
+      const contact = this.profiles.contact();
       const model = this.models.chat({
         servers,
+        guard: searchGuard({
+          ...contact,
+          texts: [profile.resumeText, profile.linkedinText, profile.preferences.note, ...profile.preferences.dealbreakers, detail.notes].map((t) => t ?? ''),
+          // The role and the employer are searched together, in either order.
+          publicTexts: [detail.title, detail.company, detail.parse?.description, `${detail.title ?? ''} ${detail.company ?? ''}`, `${detail.company ?? ''} ${detail.title ?? ''}`].map((t) => t ?? ''),
+        }),
         onMcpStatus: (list) => {
           statusMs ??= Date.now() - t0;
           mcp = servers.map((s) => ({ key: s.key, status: list.find((x) => x.name === s.key)?.status ?? 'missing' }));
@@ -219,7 +227,8 @@ export class ChatService {
       // A call with no terminal part (the run was cut short) ends with the cause of the cut.
       const code = ac.signal.aborted ? 'stopped' : timeout.aborted ? 'answer-timeout' : 'stream-error';
       const all = [...calls.values()];
-      for (const c of all) if (c.status === 'running') end(c, { status: 'failed', reason: { code } });
+      // A search cut short may be one the guard was about to deny: its query is not kept.
+      for (const c of all) if (c.status === 'running') end(c, { status: 'failed', reason: { code }, ...(c.source === 'web' && { arg: '' }) });
       const kind = outcome === 'error' ? classifyError(err) : null;
       const message = err instanceof Error ? err.message : String(err ?? '');
       try {

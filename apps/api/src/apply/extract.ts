@@ -32,6 +32,8 @@ export type Field = {
   value: string;
   /** The option texts a select (not a multiple one), radio group or checkbox group has selected or ticked as read, defaults included (`value` reads a default as empty), and the values a react-select box shows. Absent for any other kind. */
   chosen?: string[];
+  /** A checkbox group of 2+ inputs sharing one name: every ticked input's value attribute, as sent. */
+  formValues?: string[];
   /** The id this question had before the page relabelled its node (only on the read that restamps it). */
   was?: string;
   stamped: boolean /* had data-jh-f before this read */;
@@ -793,7 +795,8 @@ function scan(
       const ctr = /\s*\(?\b(\d+)\s*\/\s*(\d+)(?:\s*characters)?\)?\s*(?=[*✱]?\s*$)/i.exec(u.label);
       const max = (el as HTMLInputElement).maxLength;
       const counted = ctr !== null && (u.kind === 'text' || u.kind === 'textarea') && (max < 0 || max === Number(ctr[2]));
-      const label = norm(counted ? u.label.replace(ctr[0], ' ') : u.label).slice(0, 300);
+      const whole = norm(counted ? u.label.replace(ctr[0], ' ') : u.label);
+      const label = whole.length > 300 ? `${whole.slice(0, 299)}…` : whole;
       // The same question with a required mark added or dropped is the same node's field.
       const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(MARK, ''));
       const value = strip(valueOf(u));
@@ -833,6 +836,7 @@ function scan(
           : {}),
         value,
         stamped,
+        ...(u.kind === 'checkbox' && u.els.length > 1 && { formValues: (u.els as HTMLInputElement[]).filter((e) => e.checked).map((e) => e.value) }),
         ...(chosen ? { chosen } : {}),
         ...(was ? { was } : {}),
         // What the agent wrote for the question this node had before its relabel is nobody's value.

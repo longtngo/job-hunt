@@ -25,8 +25,10 @@ export function callOf(id: string, toolName: string, input: unknown, servers: Se
 }
 
 /** Why a tool call did not answer. Reads the error to pick a code and returns only the code: the text is never kept (it can hold server stderr or a path). */
-export function classify(toolName: string, error: string, ctx: { keys: string[]; down: string[]; earlier: ToolCall[] }): { status: 'failed' | 'denied'; reason: Reason } {
+export function classify(toolName: string, error: string, ctx: { keys: string[]; down: string[]; earlier: ToolCall[] }): { status: 'failed' | 'denied'; reason: Reason; arg?: string } {
   const key = keyOf(toolName, ctx.keys);
+  // The search guard's denial: the row's argument was the query, so it is replaced.
+  if (/^PreToolUse:\S+ hook error: JH-PRIVATE/.test(error)) return { status: 'denied', reason: { code: 'private' }, arg: '(blocked: private text)' };
   if (/^PreToolUse:\S+ hook error: JH-BREAKER /.test(error)) {
     const t = ctx.earlier.find((c) => c.source === key && (c.reason?.code === 'timeout' || c.reason?.code === 'closed'))?.reason;
     return { status: 'failed', reason: { code: 'breaker', ...(t && { trip: { code: t.code as 'timeout' | 'closed', n: t.n } }) } };

@@ -6,12 +6,13 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
 import { breaker } from './breaker';
+import type { searchGuard } from './search-guard';
 import { SHELL } from '../shell/shell-mode';
 
 export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch';
 export type Server = ReturnType<typeof enabledFor>[number];
-/** The side chat's per-answer inputs: its ticked servers, and a callback for the CLI's MCP connection status. */
-type ChatModelOpts = { servers: Server[]; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
+/** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
+type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
 export type Models = Record<Exclude<Task, 'chat'>, () => LanguageModel> & { chat: (o?: ChatModelOpts) => LanguageModel };
 
 export const TOOLS: Record<Task, string[]> = {
@@ -75,7 +76,12 @@ export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () 
     const feature = FEATURE_OF[task];
     return provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
-  const chat = (o?: ChatModelOpts) => provider(SONNET, { ...settingsFor('chat', o?.servers ?? [], cwd), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
+  const chat = (o?: ChatModelOpts) => {
+    const s = settingsFor('chat', o?.servers ?? [], cwd);
+    // The guard sits beside the servers' breaker, which stays.
+    const hooks = o?.guard ? { ...s.hooks, PreToolUse: [...(s.hooks?.PreToolUse ?? []), o.guard] } : s.hooks;
+    return provider(SONNET, { ...s, ...(hooks && { hooks }), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
+  };
   return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 

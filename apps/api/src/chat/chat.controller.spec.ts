@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeChatCalls, fakeModels } from '../ai/models';
 import { configureApp } from '../app/configure';
-import { chatMessages, mcpServers, profile } from '../db/schema';
+import { chatMessages, jobs, mcpServers, profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from '../jobs/enqueuer';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
@@ -118,6 +118,86 @@ const startSlow = async (id = a) => {
 const NDJSON = 'application/x-ndjson';
 const events = (body: string) => body.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string; text: string });
 const joined = (body: string) => events(body).filter((e) => e.type === 'text').map((e) => e.text).join('');
+
+describe('the web search guard', () => {
+  const ask = async (guard: { hooks: ((...a: never[]) => Promise<unknown>)[] }, query: string) =>
+    JSON.stringify(await guard.hooks[0](...([{ tool_name: 'WebSearch', tool_input: { query } }, 'id', {}] as never[])));
+
+  it('is built from this profile\'s contact details, resume, LinkedIn text and note, and this job\'s notes; the job\'s own words stay searchable', async () => {
+    f.handle.db.update(profile).set({
+      resumeText: 'one two three four five six seven eight', linkedinText: 'nine ten eleven twelve thirteen fourteen fifteen sixteen', prefsJson: JSON.stringify({ note: 'red orange yellow green blue indigo violet pink', dealbreakers: ['no on call weeks for me at all'] }),
+      applyJson: JSON.stringify({ email: 'jane@mail.example', phone: '415 555 0142' }),
+    }).where(eq(profile.id, 1)).run();
+    const company = 'Gamma Delta Epsilon Zeta Eta Theta Iota Kappa';
+    const title = 'principal payments platform software engineer for card settlement';
+    const description = 'you will own the nightly ledger reconciliation pipeline';
+    const id = post(company);
+    seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: company, positionTitle: title, location: null, workMode: null, salary: null, technologies: [], description, benefits: [], companyClaims: [] } });
+    f.handle.db.update(jobs).set({ notes: `alpha bravo charlie delta echo foxtrot golf hotel and ${company}, ${title}, or ${title}, ${company}, ${description}` }).where(eq(jobs.id, id)).run();
+    await app.close();
+    const models = fakeModels();
+    const chat = vi.spyOn(models, 'chat');
+    await boot(60_000, models);
+    await send('hi', id);
+    const guard = chat.mock.calls[0][0]!.guard!;
+    for (const q of ['jane@mail.example', '4155550142', 'one two three four five six seven eight', 'nine ten eleven twelve thirteen fourteen fifteen sixteen', 'red orange yellow green blue indigo violet pink', 'alpha bravo charlie delta echo foxtrot golf hotel', 'no on call weeks for me at all'])
+      expect(await ask(guard as never, q), q).toContain('deny');
+    // Eight words or more each, all in the notes too: only the job's own words let them through.
+    for (const q of [`${company} reviews`, `${title} pay`, 'Eta Theta Iota Kappa principal payments platform software', 'engineer for card settlement Gamma Delta Epsilon Zeta', description])
+      expect(await ask(guard as never, q), q).toBe('{}');
+  });
+
+  it('the trace and the stream show a denied search as blocked, never its text', async () => {
+    const error = 'PreToolUse:WebSearch hook error: JH-PRIVATE: this search held private text.';
+    const m = fakeModels();
+    const models = { ...m, chat: () => ({ ...(m.chat() as object), doStream: async () => ({ stream: new ReadableStream({ start: (c) => {
+      for (const p of [
+        { type: 'stream-start', warnings: [] },
+        { type: 'tool-call', toolCallId: 'w', toolName: 'WebSearch', input: JSON.stringify({ query: 'SECRET-WORDS' }), providerExecuted: true, dynamic: true },
+        { type: 'tool-result', toolCallId: 'w', toolName: 'WebSearch', result: error, isError: true, dynamic: true },
+        { type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'ok' }, { type: 'text-end', id: 't' },
+        { type: 'finish', usage: { inputTokens: { total: 0 }, outputTokens: { total: 0 } }, finishReason: { unified: 'stop', raw: 'stop' } },
+      ]) c.enqueue(p);
+      c.close();
+    } }) }) }) } as unknown as ReturnType<typeof fakeModels>;
+    await app.close();
+    await boot(60_000, models);
+    const { body } = await send('hi', a, NDJSON);
+    const last = events(body).filter((e) => e.type === 'call').at(-1) as unknown as { call: object };
+    const want = { status: 'denied', reason: { code: 'private' }, arg: '(blocked: private text)' };
+    expect(last.call).toMatchObject(want);
+    expect(JSON.parse(rows()[1].traceJson!).calls[0]).toMatchObject(want);
+    expect(rows()[1].traceJson).not.toContain('SECRET-WORDS');
+  });
+
+  it.each(['closes', 'errors'])('a stream that %s before a search is answered or denied keeps no query of it; an answered one keeps its own', async (how) => {
+    const m = fakeModels();
+    const call = (id: string, query: string) => ({ type: 'tool-call', toolCallId: id, toolName: 'WebSearch', input: JSON.stringify({ query }), providerExecuted: true, dynamic: true });
+    const models = { ...m, chat: () => ({ ...(m.chat() as object), doStream: async () => ({ stream: new ReadableStream({ start: (c) => {
+      for (const p of [{ type: 'stream-start', warnings: [] }, call('a', 'PUBLIC-QUERY'), { type: 'tool-result', toolCallId: 'a', toolName: 'WebSearch', result: 'ok', dynamic: true }, call('w', 'SECRET-WORDS'), call('x', 'SECRET-TOO')]) c.enqueue(p);
+      if (how === 'closes') c.close();
+      else setTimeout(() => c.error(new Error('gone')), 20);
+    } }) }) }) } as unknown as ReturnType<typeof fakeModels>;
+    await app.close();
+    await boot(60_000, models);
+    const { body } = await send('hi', a, NDJSON);
+    const sent = events(body).filter((e) => e.type === 'call').map((e) => (e as unknown as { call: { id: string; status: string; arg: string } }).call);
+    const stored = (JSON.parse(rows()[1].traceJson!) as { calls: { id: string; status: string; arg: string }[] }).calls;
+    for (const list of [stored, ['a', 'w', 'x'].map((id) => sent.filter((c) => c.id === id).at(-1)!)])
+      expect(list.map((c) => [c.id, c.status, c.arg])).toEqual([['a', 'done', 'PUBLIC-QUERY'], ['w', 'failed', ''], ['x', 'failed', '']]);
+    expect(rows()[1].traceJson).not.toContain('SECRET');
+  });
+
+  it('a corrupt stored application record puts none of its content in the log or the chat row', async () => {
+    const logs = (['log', 'warn', 'error'] as const).map((k) => vi.spyOn(Logger.prototype, k).mockImplementation(() => undefined));
+    f.handle.db.update(profile).set({ applyJson: 'SECRET@mail.example' }).where(eq(profile.id, 1)).run();
+    await send('hi', a);
+    expect(rows()[1].outcome).toBe('error');
+    expect(JSON.stringify([rows(), logs.map((l) => l.mock.calls)])).not.toContain('SECRET');
+    logs.forEach((l) => l.mockRestore());
+  });
+
+});
 
 describe('send', () => {
   it('C19: plain text unless the exact token', async () => {

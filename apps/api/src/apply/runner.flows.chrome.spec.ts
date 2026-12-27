@@ -306,7 +306,7 @@ const FINAL = ['Submit application', 'Send', 'Apply', 'Finish', 'Complete', 'Sub
   'Continue and send', 'Next: apply', 'Proceed to finish', 'Continue to complete', 'Continue to review', 'Next, done'];
 
 describe('needsReview and looksFinal', () => {
-  const p = { stop: 'never' as ApplyStop, reviewAt: 'page' as const, forward: ['Submit application'], carried: null, sources: [] as never[], skipped: false, firstForEmployer: false, unread: [] as string[] };
+  const p = { stop: 'never' as ApplyStop, reviewAt: 'page' as const, forward: ['Submit application'], carried: null, sources: [] as never[], skipped: false, firstForEmployer: false, aimed: false, unread: [] as string[] };
   /** The page scope's reason (what `end` carries on a page that does not look final). */
   const r = (x: Partial<Omit<Parameters<typeof needsReview>[0], 'forward'>> & { forward?: string }) => needsReview({ ...p, ...x, forward: [x.forward ?? 'Submit application'] }).review;
   it('page scope: each policy and reason, whatever the control says; nothing carried', () => {
@@ -323,6 +323,19 @@ describe('needsReview and looksFinal', () => {
       expect(needsReview({ ...p, forward: [forward], stop: 'unsure', sources: ['guess'] }).carried).toBeNull();
       expect(needsReview({ ...p, forward: [forward], stop: 'never', carried: 'first' })).toEqual({ review: null, carried: null }); // page ignores a carry
     }
+  });
+  it('a field left for its AI text stops under every policy and both scopes, behind the earlier reasons', () => {
+    for (const stop of ['always', 'unsure', 'never'] as const) {
+      const want = stop === 'always' ? 'always' : 'aimed';
+      for (const reviewAt of ['page', 'end'] as const) expect(needsReview({ ...p, stop, reviewAt, aimed: true })).toEqual({ review: want, carried: null });
+      expect(needsReview({ ...p, stop, reviewAt: 'end', forward: ['Next'], aimed: true })).toEqual({ review: null, carried: stop === 'always' ? null : 'aimed' });
+      expect(needsReview({ ...p, stop, reviewAt: 'end', carried: stop === 'always' ? null : 'aimed' }).review).toBe(stop === 'always' ? 'always' : 'aimed');
+    }
+    expect(r({ stop: 'never', aimed: true, skipped: true })).toBe('skipped');
+    expect(r({ stop: 'never', aimed: true, firstForEmployer: true })).toBe('first');
+    expect(r({ stop: 'unsure', aimed: true, sources: ['guess'] })).toBe('aimed');
+    // neither source is an answer of yours or a guess
+    expect(r({ stop: 'unsure', sources: ['aimed', 'left-blank'] as never })).toBeNull();
   });
   it('an unknown stored scope is page', () => {
     expect(needsReview({ ...p, reviewAt: 'bogus' as never, forward: ['Next'], stop: 'unsure', sources: ['guess'] })).toEqual({ review: 'answered', carried: null });

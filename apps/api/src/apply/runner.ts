@@ -39,7 +39,7 @@ import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
 import { mapLeftover } from './ai-map';
-import { ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, unmarked } from './resolve';
+import { type Aim, aimOf, aimText, ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, sends, theirs, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
@@ -138,22 +138,23 @@ const movesOn = (names: string[]): boolean => names.length > 0 && names.every(no
 
 /**
  * Whether this release stops for the user's OK, and the reason `end` carries to the page that looks final.
- * Per page: `always` (and any value it does not know, the safe side) always does; a blank question and the first
- * application to an employer stop under `unsure` and `never`; under `unsure`, a value the user answered or typed, or
+ * Per page: `always` (and any value it does not know, the safe side) always does; a blank question, the first
+ * application to an employer and a field left for its AI text (`aimed`) stop under `unsure` and `never`; under `unsure`, a value the user answered or typed, or
  * the agent guessed (MARKED), stops too. Under `end` (any other scope is `page`), a release whose control is notFinal
  * (every name of it) goes without review and carries the first such reason; any other is reviewed for its own reason, else the carried one.
  * The first application to an employer is reviewed on every page under any scope. A page with a required control the
  * agent could not read (`unread`) is reviewed whatever the policy and scope.
  */
-export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean; unread: string[] }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
+export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean; aimed: boolean; unread: string[] }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
   if (p.unread.length) return { review: p.stop !== 'unsure' && p.stop !== 'never' ? 'always' : 'unread', carried: null };
   const own = ((): ReviewInfo['reason'] | null => {
     if (p.stop !== 'unsure' && p.stop !== 'never') return 'always';
     if (p.skipped) return 'skipped';
     if (p.firstForEmployer) return 'first';
+    if (p.aimed) return 'aimed';
     // A value picked by overlap (a typed react-select lookup) is the agent's guess at your answer: stopped for under any policy.
     if (p.sources.includes('loose')) return 'answered';
-    return p.stop === 'unsure' && p.sources.some((s) => MARKED[s] !== null) ? 'answered' : null;
+    return p.stop === 'unsure' && p.sources.some((s) => MARKED[s] === 'you answered' || MARKED[s] === 'check') ? 'answered' : null;
   })();
   if (p.reviewAt !== 'end') return { review: own, carried: null };
   if (!movesOn(p.forward)) return { review: own ?? p.carried, carried: null };
@@ -169,6 +170,10 @@ type Choice = { name: string; text: string; value: string; was: boolean };
 const choicesOf = (f: Field): Choice[] => (f.optionNames ?? []).map((name, i) => ({ name, text: f.options[i], value: f.optionValues?.[i] ?? 'on', was: f.optionTicked?.[i] ?? false }));
 /** What the page shows a field holds: an option field's text, defaults included. */
 const shows = (f: Field): string => f.chosen?.join(', ') ?? f.value;
+/** The sources of a field left for its AI text. */
+const isLeftAimed = (s: FieldSource): boolean => s === 'aimed' || s === 'left-blank';
+/** Kinds whose named field a form always sends, empty or not. */
+const TEXT_KINDS = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea']);
 const PLAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox']);
 /** A plan that puts a value into the page (the rest keep, skip or ask). */
 const ACTS = new Set<FillPlan['action']>(['fill', 'select', 'check', 'upload']);
@@ -194,6 +199,8 @@ const fileIdent = (f: Field, fields: Field[]): string => {
 const HIDDEN = '(hidden)';
 /** A held question's context: the page's value follows. */
 const HELD_TEXT = 'The page shows: ';
+/** The start of the note on a draft over its field's maxlength. */
+const OVER_MAX = 'The form takes at most';
 /** Close reasons that end a run unsent (design "Run ends without a send"). */
 const UNSENT = new Set<ApplyReason>(['closed-by-you', 'timed-out', 'job-moved', 'removed', 'not-sent', 'copy-applied', 'copy-pending']);
 
@@ -499,6 +506,8 @@ export class ApplyRunner {
   /** The document (per-document token) this run identified the application form on: a re-read of it is still the form. */
   private formDoc: string | null = null;
   private answers: Answers = {};
+  /** `aimText` of each field the model flagged as aimed at an AI. */
+  private readonly flagged = new Set<string>();
   /** `end` scope: the first reason a released page would have stopped for, until the page that looks final. */
   // ponytail: one reason carried (the first), as ReviewInfo names one. Upgrade path: a list, if the card names each page's.
   private carried: ReviewInfo['reason'] | null = null;
@@ -514,8 +523,9 @@ export class ApplyRunner {
   private sent: SentField[] = [];
   /** The run's record as last written: Stop then close writes it once. */
   private recorded = '';
-  /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it. */
-  private pageFields: { sent: SentField; label: string; name: string | null; opts?: Choice[] }[] = [];
+  /** What the current page sends as the agent prepared it: in `sent` once released, or once the user's hand-back submitted it.
+   * `secret`: its value is never shown or recorded; `text`: a form always sends its name. */
+  private pageFields: { sent: SentField; label: string; name: string | null; secret: boolean; aim?: Aim | null; text?: boolean; opts?: Choice[] }[] = [];
   /** The read `pageFields` was made on, and where that page's entries start in `sent`: a later write of the same page replaces them. */
   private listedOn: PageRead | null = null;
   private sentFrom = 0;
@@ -702,7 +712,7 @@ export class ApplyRunner {
     if (a.skip) this.answers[q.fieldId] = { skip: true };
     else if (a.value === undefined) throw new BadRequestException('value: Write an answer or skip the question.');
     else {
-      this.answers[q.fieldId] = { value: a.value, source: q.kind !== 'essay' ? 'asked' : a.value === q.draft ? 'essay' : 'essay-edited' };
+      this.answers[q.fieldId] = { value: a.value, source: q.kind !== 'essay' || q.aim ? 'asked' : a.value === q.draft ? 'essay' : 'essay-edited' };
       if (a.remember && q.rememberable) remember(q.label, a.value, q.kind === 'essay'); // a secret or voluntary answer is never saved
     }
     this.questions = this.questions.filter((x) => x !== q);
@@ -712,10 +722,11 @@ export class ApplyRunner {
 
   /**
    * A new draft; `mine` (your edit in the box, when it differs from the draft) is rewritten instead of starting over.
-   * Whether a new draft was written: not when it failed or came back empty, or the question was answered meanwhile; the earlier draft is kept.
+   * Whether the question's card changed: not when the draft failed or came back empty, or the question was answered meanwhile; the earlier
+   * draft is kept. A draft the model flags turns the question into a trap: no draft, never remembered.
    */
   async draftAgain(fieldId: string, mine?: string): Promise<boolean> {
-    const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay');
+    const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay' && !x.aim);
     if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not an essay question.');
     if (this.drafting.has(fieldId)) throw new ConflictException('A new draft is already being written.');
     const edit = mine?.trim() && mine !== q.draft ? mine : null;
@@ -727,7 +738,15 @@ export class ApplyRunner {
         throw e;
       });
       if (signal.aborted) throw new ConflictException('The run stopped.');
-      if (!this.questions.includes(q) || !d.text?.trim()) return false;
+      if (!this.questions.includes(q)) return false;
+      if (d.aimed) {
+        this.flagged.add(aimText(q));
+        this.drafts.delete(q.label);
+        Object.assign(q, { aim: 'trap', rememberable: false, draft: null, lookups: 0, folders: [], context: q.context?.startsWith(OVER_MAX) ? null : q.context });
+        this.o.host.changed();
+        return true;
+      }
+      if (!d.text?.trim()) return false;
       // A redraft from your edit adds to the lookups already made; a fresh one starts over.
       const more = edit !== null;
       Object.assign(q, { draft: d.text, lookups: (more ? q.lookups : 0) + d.lookups, folders: more ? [...new Set([...q.folders, ...d.folders])] : d.folders });
@@ -1055,7 +1074,7 @@ export class ApplyRunner {
      * included) and a Yes/No pair's pressed option. The page the user approved (or the agent filled) is this snapshot; any
      * difference in one taken later, a field gone or new included, means what is sent is not what was approved.
      */
-    const snap = (read: PageRead) => JSON.stringify(read.fields.map((f) => [keyOf(f, read.fields), f.options, f.chosen ?? null, f.kind === 'buttons' ? f.value : null]));
+    const snap = (read: PageRead) => JSON.stringify(read.fields.map((f) => [keyOf(f, read.fields), f.options, f.chosen ?? (aimOf(f, this.flagged) ? f.formValue : null), f.kind === 'buttons' ? f.value : null]));
     /** A field planned from an AI answer whose options are no longer the ones that answer was made for (a parent select swapped the list): answered again, never sent. */
     const staleAi = (read: PageRead, plans: FillPlan[]) => read.fields.some((f) => plans.some((p) => p === this.aiPlans[f.id]) && this.aiOpts[f.id] !== optsOf(f));
     /**
@@ -1156,7 +1175,7 @@ export class ApplyRunner {
       }
       for (const f of fresh.fields) {
         const i = plans.findIndex((p) => p.fieldId === f.id);
-        if (f.userValue && i >= 0) plans[i] = { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
+        if (i >= 0 && theirs(f, this.flagged)) plans[i] = { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
       }
       const filled = await this.fill(page, fresh.fields, plans);
       if (filled === 'stop') return this.notReadyStop(fresh, plans);
@@ -1185,7 +1204,7 @@ export class ApplyRunner {
         host.step({ kind: 'you', text: "The agent can't find the button that goes on" });
         return this.set('waiting', { turn: 'stuck' });
       }
-      this.list(fresh, plans, after.chips);
+      this.list(fresh, plans, after.chips, after.fields);
       const fields = this.pageFields.map((x) => x.sent);
       const { stop, reviewAt } = this.policy;
       const { review: reason, carried } = needsReview({
@@ -1196,6 +1215,7 @@ export class ApplyRunner {
         sources: fields.map((f) => f.source),
         skipped: fresh.fields.some((f) => 'skip' in (this.answers[f.id] ?? {})),
         firstForEmployer: host.firstForEmployer(new URL(after.url).host),
+        aimed: fields.some((f) => f.source === 'aimed'),
         unread: after.unread,
       });
       if (reason) {
@@ -1210,6 +1230,7 @@ export class ApplyRunner {
           guessed: fields.filter((f) => MARKED[f.source] === 'check').length,
           fields,
           sentBefore: reviewAt === 'end' ? this.sent.slice(0, this.sentFrom) : [],
+          ...(plans.some((p) => p.aimed && after.fields.some((f) => f.id === p.fieldId && f.required && !sends(f))) && { requiredBlank: true as const }),
         };
         host.step({ kind: 'you', text: `Waiting for your OK before ${shown}` });
         // The invariant holds for as long as review is shown: a pair that stops showing its planned option ends the review
@@ -1498,7 +1519,7 @@ export class ApplyRunner {
   /** Rules, then the AI for what is left; every question asked and answered. Null when aborted. */
   private async resolve(fields: Field[], prof: ReturnType<RunHost['profile']>, job: RunJob): Promise<FillPlan[] | null> {
     const { host } = this.o;
-    const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers });
+    const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers, controlled: this.tookControl > 0, flagged: this.flagged });
     // What each field's note says the page shows, recorded where the note is made (the context string is never parsed back).
     const noted: Record<string, string> = {};
     // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) is never
@@ -1517,8 +1538,9 @@ export class ApplyRunner {
       // agent wrote it with. `heldShown` is set only from the questions shown, at the wait (an aborted wait clears it), so a
       // skip given to any other question never keeps it.
       const a = this.answers[f.id];
-      if (a && 'skip' in a && this.heldShown[f.id] === shows) return { fieldId: f.id, action: 'keep', value: shows, source: this.wroteWith[f.id] ?? 'guess', ...(this.wroteSaved[f.id] !== undefined && this.written[f.id] === shows && { savedId: this.wroteSaved[f.id] }) };
-      return note(ask(f, 'required'));
+      // A field since turned aimed at an AI is listed as that, whatever filled it.
+      if (a && 'skip' in a && this.heldShown[f.id] === shows) return { fieldId: f.id, action: 'keep', value: shows, source: p.aimed ? 'aimed' : (this.wroteWith[f.id] ?? 'guess'), ...(!p.aimed && this.wroteSaved[f.id] !== undefined && this.written[f.id] === shows && { savedId: this.wroteSaved[f.id] }) };
+      return note(ask(f, 'required', null, p.aimed ? (p.source === 'aimed' ? 'trap' : 'ai-use') : undefined));
     };
     const ruled = resolveRules(fields, ctx());
     const { leftover } = ruled;
@@ -1531,9 +1553,12 @@ export class ApplyRunner {
     if (unmapped.length) {
       const mapped = await mapLeftover(unmapped, ctx(), { models: this.o.models, job: jobRef(job), resume: prof.resumeText, signal: this.ac.signal, log: (event) => this.log.log(event) });
       for (const p of mapped) this.aiPlans[p.fieldId] = p;
+      for (const f of unmapped) if (mapped.some((p) => p.fieldId === f.id && (p.aimed || p.ask?.aim))) this.flagged.add(aimText(f));
       for (const f of unmapped) this.aiOpts[f.id] = optsOf(f);
     }
     plans.push(...leftover.map((f) => heldAsk(f, this.aiPlans[f.id])));
+    const aims = fields.map((f) => aimOf(f));
+    if (aims.some(Boolean)) this.log.log({ event: 'aimed', traps: aims.filter((a) => a === 'trap').length, aiUse: aims.filter((a) => a === 'ai-use').length });
     const byId = new Map(fields.map((f, i) => [f.id, i]));
     plans.sort((a, b) => (byId.get(a.fieldId) ?? 0) - (byId.get(b.fieldId) ?? 0));
     const reresolve = () => {
@@ -1546,7 +1571,7 @@ export class ApplyRunner {
     // MCP server attached that fits is written into the form as `drafted`, reviewed as a check. A draft made with any
     // server attached is never filled by the agent (Ashby would autosave it, and `never` would submit it): it is asked,
     // with the draft in its box, and typed into the form only once you use it. An essay whose draft failed is asked, empty.
-    const essays = plans.filter((p) => p.action === 'ask' && p.ask?.kind === 'essay').map((p) => p.ask as Question);
+    const essays = plans.filter((p) => p.action === 'ask' && p.ask?.kind === 'essay' && !p.ask.aim).map((p) => p.ask as Question);
     const maxOf = (q: Question) => fields[byId.get(q.fieldId) ?? -1]?.maxLength;
     /** An essay not filled: past its field's maxlength (asked with its draft and the limit, never cut by the page), or drafted with an MCP server attached. */
     const over = new Map<string, { draft?: string; context?: string; lookups: number; folders: string[] }>();
@@ -1555,13 +1580,15 @@ export class ApplyRunner {
       await Promise.all(
         essays.map(async (q) => {
           const max = maxOf(q);
-          const { text: d, lookups, folders, serversAttached } = await this.draft(q.label, prof.resumeText, job, null, max);
+          const { text: d, lookups, folders, serversAttached, aimed } = await this.draft(q.label, prof.resumeText, job, null, max);
+          // The model says the question itself speaks to an AI: its draft is gone, and the rules give the field the trap outcome.
+          if (aimed) return void this.flagged.add(aimText(fields[byId.get(q.fieldId) ?? 0]));
           // A draft over the field's maxlength would be cut by the page; one made with any MCP server attached (Reports or a custom one, unredacted) must be checked first:
           // both are asked with the draft in its box (and its report lookups) instead of filled.
           const fits = !max || Array.from(d ?? '').length <= max;
           if (d?.trim() && fits && lookups === 0 && !serversAttached) this.answers[q.fieldId] = { value: d, source: 'drafted' };
           else if (d?.trim() && fits) over.set(q.fieldId, { draft: d, lookups, folders });
-          else if (d?.trim()) over.set(q.fieldId, { draft: d, context: `The form takes at most ${max} characters; this draft has ${Array.from(d).length}. Shorten it.`, lookups, folders });
+          else if (d?.trim()) over.set(q.fieldId, { draft: d, context: `${OVER_MAX} ${max} characters; this draft has ${Array.from(d).length}. Shorten it.`, lookups, folders });
           else if (lookups > 0) over.set(q.fieldId, { lookups, folders }); // blank or failed after lookups: asked with an empty box, the lookups still shown
         }),
       );
@@ -1593,7 +1620,7 @@ export class ApplyRunner {
   }
 
   /** One essay draft (`mine`: your edit, rewritten; `max`: the field's maxlength, told to the model): the text (null on an error or timeout), the report lookups it made, the folders it read, and whether any MCP server was attached to the call (the ask-or-fill gate: a server's instructions reach the model with no tool call). Logs counts only. */
-  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null, max?: number): Promise<{ text: string | null; lookups: number; folders: string[]; serversAttached: boolean }> {
+  private async draft(question: string, resume: string | null, job: RunJob, mine: string | null = null, max?: number): Promise<{ text: string | null; lookups: number; folders: string[]; serversAttached: boolean; aimed: boolean }> {
     const prompt = prompts.applyEssay({ question, job: { ...jobRef(job), description: job.description }, resume, mine, max, calls: this.o.host.profile().toolCalls });
     const t0 = Date.now();
     let error: string | null = null;
@@ -1603,9 +1630,10 @@ export class ApplyRunner {
     });
     const mcp = (out?.toolCalls ?? []).filter((c) => c.name.startsWith('mcp__reports__'));
     const folders = foldersOf(mcp.flatMap((c) => [...(c.path ? [c.path] : []), ...(c.resultPaths ?? [])]), this.o.host.include());
-    this.log.log({ event: 'draft', lookups: mcp.length, ms: Date.now() - t0, costUsd: out?.costUsd ?? null, error });
+    const aimed = out?.output.aimedAtAi === true;
+    this.log.log({ event: 'draft', lookups: mcp.length, ms: Date.now() - t0, costUsd: out?.costUsd ?? null, error, flagged: aimed ? 1 : 0 });
     this.ac.signal.throwIfAborted();
-    return { text: out?.output.text ?? null, lookups: mcp.length, folders, serversAttached: out?.mcpAttached ?? false };
+    return { text: aimed ? null : (out?.output.text ?? null), lookups: mcp.length, folders, serversAttached: out?.mcpAttached ?? false, aimed };
   }
 
   /** A file field the run cannot go past: one whose upload the page refused, one the user attached that reads empty after their input (`touched`), or a required one the agent has no file for. */
@@ -1732,12 +1760,14 @@ export class ApplyRunner {
         const { got, seen, why } = rs ? await rsPick(loc, f.id, value, o, this.listed[f.id]?.length !== 0, { mine: this.written[key], wrote }) : await pick(loc, value, o);
         if (got === null) {
           const label = unmarked(f.label);
+          // A secret is never written into a step either.
+          const said = (v: string | undefined) => (isSecret(f) ? HIDDEN : v);
           const text =
             why === 'unsettled'
-              ? `${label}: the options kept changing for "${value}"`
+              ? `${label}: the options kept changing for "${said(value)}"`
               : why === 'not-taken'
-                ? `${label}: picked "${matchOption(seen, value)?.option}" but the page did not take it`
-                : `${label}: no option for "${value}" (options: ${seen.join(', ') || 'none'})`;
+                ? `${label}: picked "${said(matchOption(seen, value)?.option)}" but the page did not take it`
+                : `${label}: no option for "${said(value)}" (options: ${seen.join(', ') || 'none'})`;
           this.o.host.step({ kind: 'bad', text });
           return null;
         }
@@ -1846,12 +1876,13 @@ export class ApplyRunner {
       const k = f && keyOf(f, fields);
       if (!k || (this.notReady[k] ?? 0) >= 2) return [];
       if (p.action === 'keep') return [p];
+      if (p.aimed) return [p]; // listed with what the page holds now (`now.fields` below)
       const wrote = this.written[k];
       if (wrote === undefined || !ACTS.has(p.action) || emptied(f.id)) return [];
       if (wrote === p.value) return [p];
       return [{ ...withoutSaved(p), value: wrote, source: this.wroteWith[k] ?? 'guess', ...(this.wroteSaved[k] !== undefined && { savedId: this.wroteSaved[k] }) }];
     });
-    this.list(read, listed, now.chips);
+    this.list(read, listed, now.chips, now.fields);
     this.set('waiting', { turn: 'not-ready' });
   }
 
@@ -1870,12 +1901,12 @@ export class ApplyRunner {
   }
 
   /** Makes `pageFields` from the plans, and from each input-less chip: a group the page turned into one has no field to read, and the chip's file is what it will send (unless the agent's own upload is listed already). */
-  private list(read: PageRead, plans: FillPlan[], chips: PageRead['chips']): void {
+  private list(read: PageRead, plans: FillPlan[], chips: PageRead['chips'], latest = read.fields): void {
     if (!this.samePage(read)) this.sentFrom = this.sent.length;
     this.listedOn = read;
-    const pairs = this.sentPairs(read.fields, plans);
+    const pairs = this.sentPairs(read.fields, plans, latest);
     const mine = (c: { name: string }) => pairs.some((x) => x.sent.source === 'resume-file' && x.sent.value === c.name);
-    this.pageFields = [...pairs, ...chips.filter((c) => !mine(c)).map((c) => ({ sent: { page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }, label: unmarked(c.label), name: null }))];
+    this.pageFields = [...pairs, ...chips.filter((c) => !mine(c)).map((c) => ({ sent: { page: this.pageNo, label: unmarked(c.label), value: c.name, source: this.chipSource(c.label) }, label: unmarked(c.label), name: null, secret: false }))];
   }
 
   /**
@@ -1894,7 +1925,10 @@ export class ApplyRunner {
       const action = (source?: FieldSource) => (source === 'resume-file' ? 'upload' : 'keep');
       if (wrote !== undefined && !f.userValue) return [{ fieldId: f.id, action: action(this.wroteWith[k]), value: wrote, source: this.wroteWith[k] ?? 'guess', ...(this.wroteSaved[k] !== undefined && { savedId: this.wroteSaved[k] }) }];
       if (old && (shows(f) === old.value || carried(old.value))) return [{ fieldId: f.id, action: action(old.source), value: old.value, source: old.source, ...(old.savedId !== undefined && { savedId: old.savedId }) }];
-      return f.userValue ? [{ fieldId: f.id, action: 'keep', value: f.value, source: 'typed' }] : [];
+      if (!f.userValue) return [];
+      // Read at Take control: what an aimed field holds there is the page's, never the user's.
+      if (!theirs(f, this.flagged)) return [{ fieldId: f.id, action: 'skip', aimed: true, source: 'aimed' }];
+      return [{ fieldId: f.id, action: 'keep', value: f.value, source: 'typed' }];
     });
     this.list(read, plans, read.chips);
   }
@@ -1911,14 +1945,26 @@ export class ApplyRunner {
     this.sentFrom = this.sent.length;
   }
 
-  /** What this page sends: every field the agent set or kept, with its source (and its form name). */
-  private sentPairs(fields: Field[], plans: FillPlan[]): ApplyRunner['pageFields'] {
+  /** What this page sends: every field the agent set or kept, and each left for its AI text with what `latest` holds there, with its source (and its form name). */
+  private sentPairs(fields: Field[], plans: FillPlan[], latest: Field[]): ApplyRunner['pageFields'] {
     return plans.flatMap((p) => {
       const f = fields.find((x) => x.id === p.fieldId);
-      if (!(ACTS.has(p.action) || p.action === 'keep') || p.value === undefined || !p.source || !f) return [];
-      const value = isSecret(f) ? HIDDEN : p.action === 'upload' ? basename(p.value) : p.value; // a secret is filled, never shown or recorded
+      if (!f || !p.source) return [];
+      const planned = p.aimed ? undefined : ACTS.has(p.action) || p.action === 'keep' ? p.value : undefined;
+      if (!p.aimed && planned === undefined) return [];
+      const aim = f.kind === 'file' ? null : aimOf(f, this.flagged);
+      const now = sends(latest.find((x) => x.id === f.id || x.was === f.id) ?? f);
+      // The page may have changed our answer on a field aimed at an AI: what it would send is listed, never what we meant to.
+      const changed = !!aim && !p.aimed && now !== planned;
+      const goes = p.aimed || changed ? now : (planned as string);
+      const secret = isSecret(f);
+      const value = goes && secret ? HIDDEN : p.action === 'upload' ? basename(goes) : goes; // a secret is filled, never shown or recorded
       const label = unmarked(f.label);
-      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source: p.source, ...(p.savedId !== undefined && { savedId: p.savedId }) }, label, name: f.name, ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
+      // An AI-use question left alone whose page default goes out anyway is not blank.
+      const source = changed || (p.aimed && value) ? 'aimed' : p.source;
+      const answer = this.answers[f.id];
+      const you = !value && aim && answer && 'skip' in answer;
+      return [{ sent: { page: this.pageNo, label: p.action === 'upload' ? 'Resume' : label, value, source, ...(!changed && p.savedId !== undefined && { savedId: p.savedId }), ...(you && { you: true as const }) }, label, name: f.name, secret, aim, text: TEXT_KINDS.has(f.kind), ...(f.optionNames ? { opts: choicesOf(f) } : {}) }];
     });
   }
 
@@ -1960,12 +2006,14 @@ export class ApplyRunner {
     // link to the next page).
     if (!own && forms.length && names.size + values.size && forms.every((e) => e !== null) && ![...values].some(carried)) this.leave();
     const body = own ?? forms.at(-1) ?? null;
-    const went = new Map<string, string>();
     const all = new Map<string, string[]>();
-    for (const [k, v] of body ?? []) if (typeof v === 'string') {
-      went.set(k, v);
-      all.set(k, [...(all.get(k) ?? []), v]);
-    }
+    for (const [k, v] of body ?? []) if (typeof v === 'string') all.set(k, [...(all.get(k) ?? []), v]);
+    // A tick group shares its name, so every value counts; under any other name the last wins (a hidden "0" before its box).
+    const last = (vs: string[], f: Field | undefined): string => (f?.formValues ? vs.filter(Boolean).join(', ') : (vs.at(-1) as string));
+    const asRead = (v: string, f: Field): boolean => v === (f.formValues ? f.formValues.join(', ') : f.formValue);
+    // A blank is claimed only from a body holding every named text field listed: any other may be another request that shares a name.
+    const texted = this.pageFields.flatMap((x) => (x.text && x.name !== null ? [x.name] : []));
+    const whole = !!own && texted.length > 0 && texted.every((n) => own.some(([k]) => k === n));
     // A checkbox group's inputs are named by their option: the record holds the options its own inputs sent, and nothing
     // when a form body went with none of them. Only a urlencoded or multipart body is read: Ashby's own JSON submit records the plan.
     // An option name another group also uses ("Other") counts only when this group's own value has that option; a box the
@@ -1978,21 +2026,36 @@ export class ApplyRunner {
         .filter((c) => (all.get(c.name) ?? []).some((v) => v === 'on' || v === c.value) && (has(own, c.text) || ((uses.get(c.name) ?? 0) < 2 && !c.was)))
         .map((c) => c.text)
         .join(', ');
-    const out = this.pageFields.flatMap(({ sent, name, opts }) => {
-      if (opts) {
-        if (!own || sent.value === HIDDEN) return sent;
-        const value = ticked(opts, sent.value);
-        if (reloaded && !value && !opts.some((c) => c.was)) return []; // empty on the new load, and sent empty
-        return value === sent.value ? sent : typedOf(sent, value);
-      }
-      const v = name === null ? undefined : went.get(name);
-      if (v === undefined || sent.value === HIDDEN || v === sent.value) return sent;
-      const f = p?.before?.fields.find((x) => x.name === name);
-      if (v === '' && f?.formValue === '') return []; // empty at control and sent empty: not emptied by the user
-      return f && v === f.formValue && shows(f) === sent.value ? sent : typedOf(sent, v); // an option goes as its value attribute
+    const out = this.pageFields.flatMap(({ sent, name, opts, secret, aim }) => {
+      /** Whatever route set it, a secret's value is never recorded. */
+      const shown = (value: string) => (secret && value ? HIDDEN : value);
+      /** What went in place of what was listed: the user's, except on a field aimed at an AI, never `typed`. */
+      const changed = (value: string): SentField => {
+        const t = typedOf(sent, shown(value));
+        return aim ? { ...t, source: value || aim === 'trap' ? 'aimed' : 'left-blank' } : t;
+      };
+      const as = ((): SentField[] => {
+        if (opts) {
+          if (!own || sent.value === HIDDEN) return [sent];
+          const value = ticked(opts, sent.value);
+          if (reloaded && !value && !opts.some((c) => c.was) && !isLeftAimed(sent.source)) return []; // empty on the new load, and sent empty
+          return [value === sent.value ? sent : changed(value)];
+        }
+        const f = p?.before?.fields.find((x) => x.name === name);
+        const vs = name === null ? undefined : all.get(name);
+        // A field left for its AI text that the body lacks went empty (a box the user unticked).
+        if (!vs) return [name !== null && isLeftAimed(sent.source) ? { ...sent, value: '' } : sent];
+        const v = last(vs, f);
+        if (sent.value === HIDDEN || v === sent.value) return [sent];
+        // An aimed field sent as it stood at control was not changed by the user: the page's own, with what went.
+        if (f && isLeftAimed(sent.source) && asRead(v, f)) return [{ ...sent, value: shown(sends(f)), source: sends(f) ? 'aimed' : sent.source }];
+        if (v === '' && f?.formValue === '') return []; // empty at control and sent empty: not emptied by the user
+        return [f && asRead(v, f) && shows(f) === sent.value ? sent : changed(v)]; // an option goes as its value attribute
+      })();
+      return isLeftAimed(sent.source) && !whole ? as.filter((x) => x.value !== '') : as;
     });
     const seen = new Set<string>();
-    for (const [k, v] of went) {
+    for (const [k, vs] of all) {
       if (names.has(k)) continue;
       // A read field is shown and enabled (extract); `kind` excludes password, hidden and file inputs.
       const f = (p?.before ?? read).fields.find((x) => x.name === k || x.optionNames?.includes(k));
@@ -2000,12 +2063,17 @@ export class ApplyRunner {
         if (seen.has(f.id)) continue;
         seen.add(f.id);
         const value = ticked(choicesOf(f), f.value);
-        if (value && PLAIN.has(f.kind) && !isSecret(f)) out.push({ page: this.pageNo, label: unmarked(f.label), value, source: 'typed' });
+        if (value && PLAIN.has(f.kind) && !isSecret(f)) out.push({ page: this.pageNo, label: unmarked(f.label), value, source: aimOf(f, this.flagged) ? 'aimed' : 'typed' });
         continue;
       }
-      if (f && PLAIN.has(f.kind) && !isSecret(f) && v !== f.formValue) out.push({ page: this.pageNo, label: unmarked(f.label), value: v, source: 'typed' });
+      if (!f || !PLAIN.has(f.kind) || isSecret(f)) continue;
+      const value = last(vs, f);
+      const aim = aimOf(f, this.flagged);
+      // A field aimed at an AI is listed with whatever went, changed or not.
+      if (aim ? value : !asRead(value, f)) out.push({ page: this.pageNo, label: unmarked(f.label), value, source: aim ? 'aimed' : 'typed' });
     }
-    return out;
+    // No body read as this page's form: what a field left for its AI text went with is unknown, so it is never claimed.
+    return own ? out : out.filter((x) => !isLeftAimed(x.source));
   }
 
   /** The release (design §4.6-4.7): I18 re-check, release cap, I16 commit, the forward click in a release window, then the outcome. */

@@ -1,7 +1,8 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { SAID, toast } from '@/lib/messages';
-import { ChevronLeft, InfoIcon, XIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight, InfoIcon, XIcon } from 'lucide-react';
+import { flushSync } from 'react-dom';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -10,6 +11,7 @@ import { api } from '@/api/client';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
+import { Quoted, useQuoteIds } from '@/features/shared/Quoted';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { ComparePosts, DuplicateNote, useDifferent } from '@/features/shared/DuplicateNote';
@@ -141,6 +143,24 @@ const sameSecond = (iso: string | null | undefined, at: Date | null) => Math.flo
 function Block({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
+}
+
+/** The post's line aimed at applicants (muted) or only at an AI (amber), as its chip under the title is coloured. */
+const POST_LINE = {
+  word: { chip: 'Post asks for a word', notice: "Mention it yourself. The agent won't add it.", tone: 'bg-muted text-muted-foreground', rule: 'border-border', words: 'text-foreground' },
+  ai: { chip: 'Post has a line for AI', notice: 'Only AI is asked. Leave it out.', tone: 'bg-mid-soft text-mid', rule: 'border-mid', words: 'text-mid' },
+} as const;
+
+/** The line in the Job post tab, where the chip sends focus. */
+function PostLineBlock({ line }: { line: NonNullable<JobDetail['postLine']> }) {
+  const ids = useQuoteIds();
+  const c = POST_LINE[line.kind];
+  return (
+    <div data-post-line tabIndex={-1} role="group" aria-labelledby={`${ids.caption} ${ids.quote} ${ids.notice}`} className={cn('mb-3 grid grid-cols-[minmax(0,1fr)] gap-1 rounded-md px-3 py-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50', line.kind === 'ai' ? 'bg-mid-soft' : 'bg-muted')}>
+      <Quoted from="The job post says:" text={line.quote} of="job post line" ids={ids} rule={c.rule} />
+      <div id={ids.notice} className={cn('text-sm font-semibold', c.words)}>{c.notice}</div>
+    </div>
+  );
 }
 
 export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
@@ -419,6 +439,13 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   // A tab is drawn on its first visit and then kept: what was typed in it survives a look at another.
   const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>(['why']));
   const pick = (k: string) => { setTab(k as TabKey); setSeen((s) => new Set(s).add(k as TabKey)); };
+  // The tab is drawn before the line in it can take focus.
+  const openPostLine = () => {
+    flushSync(() => pick('post'));
+    const line = root.current?.querySelector<HTMLElement>('[data-post-line]');
+    line?.scrollIntoView?.({ block: 'center' });
+    line?.focus({ preventScroll: true });
+  };
   const history = d.company ? (d.companyJobs?.length ?? 0) : 0;
   const researchFailed = d.error?.run === 'research';
   const rounds = d.rounds.length;
@@ -435,7 +462,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         </div>
       ),
     },
-    { k: 'post', label: 'Job post', body: <Description d={d} /> },
+    { k: 'post', label: 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} /></> },
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
       label: <>Company{researchFailed && <><span aria-hidden className="size-2 rounded-full bg-mid" /><span className="sr-only">, research failed</span></>}</>,
@@ -517,6 +544,12 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
               <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>
               {nextRound && <span className="font-semibold">{nextRound.kind}{nextRound.scheduledAt && `: ${shortDate(nextRound.scheduledAt)}`}</span>}
               {d.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
+              {d.postLine && (
+                // 44 px for a finger without a taller chip.
+                <button type="button" onClick={openPostLine} className={cn("inline-flex cursor-pointer items-center gap-1 rounded-full px-[9px] py-0.5 text-xs font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 compact:relative compact:min-h-0! compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3 compact:after:content-['']", POST_LINE[d.postLine.kind].tone)}>
+                  {POST_LINE[d.postLine.kind].chip}<ChevronRight aria-hidden className="size-3" />
+                </button>
+              )}
             </p>
             {line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>}
             <MoveNoteLine d={d} onNote={onNote} />

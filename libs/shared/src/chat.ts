@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export type ChatRole = 'user' | 'assistant';
 export type ChatOutcome = 'done' | 'stopped' | 'error';
-export type ReasonCode = 'timeout' | 'closed' | 'error' | 'breaker' | 'not-found' | 'bad-range' | 'refused' | 'web-error' | 'budget' | 'permission' | 'stopped' | 'answer-timeout' | 'stream-error';
+export type ReasonCode = 'timeout' | 'closed' | 'error' | 'breaker' | 'not-found' | 'bad-range' | 'refused' | 'web-error' | 'budget' | 'permission' | 'private' | 'stopped' | 'answer-timeout' | 'stream-error';
 export type ToolCall = {
   id: string; source: string; sourceName: string; tool: string; arg: string;
   status: 'running' | 'done' | 'failed' | 'denied'; ms: number | null;

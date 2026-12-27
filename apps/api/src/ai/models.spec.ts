@@ -89,6 +89,15 @@ describe('the chat and essay MCP arms', () => {
     settings(m).onMcpStatusChange({ servers });
     expect(onMcpStatus).toHaveBeenCalledWith(servers);
   });
+  it('the search guard joins the chat hooks, with servers (breaker kept) and without; no other task has it', () => {
+    const models = aiModels(home);
+    const guard = { matcher: '^WebSearch$', hooks: [async () => ({})] };
+    expect(settings(models.chat({ servers: [], guard })).hooks).toEqual({ PreToolUse: [guard] });
+    const s = settings(models.chat({ servers: [server], guard }));
+    expect(s.hooks.PreToolUse.map((h: { matcher: string }) => h.matcher)).toEqual(['^mcp__', '^WebSearch$']);
+    expect(s.hooks.PostToolUseFailure).toHaveLength(1);
+    for (const task of ['client', 'research', 'pay', 'round', 'search'] as const) expect(settings(models[task]())).not.toHaveProperty('hooks');
+  });
   it('the breaker is new per model', () => {
     const models = aiModels(home);
     expect(settings(models.chat({ servers: [server] })).hooks).not.toBe(settings(models.chat({ servers: [server] })).hooks);
