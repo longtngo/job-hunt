@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -70,6 +70,10 @@ export const useActivity = () =>
 
 export const useJob = (id: number | null) =>
   useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
+
+/** What is known about a company. One not there is not asked for again, as a job (useJob). */
+export const useCompany = (key: string) =>
+  useQuery({ queryKey: ['company', key], enabled: (q) => !notFound(q.state.error), queryFn: () => api<CompanyInfo>('GET', `companies/${encodeURIComponent(key)}`), refetchInterval: (q) => (q.state.data?.refreshing ? 2000 : 30_000), refetchOnWindowFocus: true });
 
 export const useRuns = (id: number, kind: RunKind) =>
   useQuery({
@@ -191,7 +195,7 @@ export function useCreateManual() {
 type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
 export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta, undefined, () => false); // a viewed mark writes no event
 export const useMarkWakeSeen = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/wake-seen', b), [], meta, undefined, () => false); // dismissing the badge writes no event
-export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs'], meta, undefined, queuesOnly);
+export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs', 'company'], meta, undefined, queuesOnly);
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
 export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
 export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly, DECIDES);

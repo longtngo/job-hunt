@@ -5,8 +5,8 @@ export const HOST = '[role="dialog"], [data-job-host]';
 /** Focus left on nothing: the body, or the box around the job itself, where it is put when the focused control goes away. */
 export const focusLost = (near: Element | null) => { const a = document.activeElement; return !a || a === document.body || a === near?.closest(HOST); };
 
-// The search results stand in for the page (and come before it in the document), so they are the panel while they show.
-const panel = () => document.querySelector('[data-search-results], [role="tabpanel"][data-state="active"]');
+/** What stands for the page: the search results, else a company's list, else the page itself. */
+export const panel = () => document.querySelector('[data-search-results]') ?? document.querySelector('[data-company-list]') ?? document.querySelector('[role="tabpanel"][data-state="active"]');
 
 /** A card's place in a `[data-focus-group]` list (the Rejected section): its neighbours' job ids, next ones first, and the group. */
 type Near = { ids: string[]; group: Element };
@@ -42,9 +42,9 @@ export function focusRest() {
   }
 }
 
-/** The heading of what is shown: the job, the unread page, else the page's resting place. */
+/** The heading of what is shown: the job, a company's research, the unread page, else the page's resting place. */
 export function focusShown() {
-  for (const h of document.querySelectorAll<HTMLElement>('[data-job-host]:not([hidden]) [data-job-title], [aria-label="Links that could not be read"] h2')) {
+  for (const h of document.querySelectorAll<HTMLElement>('[data-job-host]:not([hidden]) [data-job-title], [data-company-about], [aria-label="Links that could not be read"] h2')) {
     h.focus({ preventScroll: true });
     if (document.activeElement === h) return;
   }

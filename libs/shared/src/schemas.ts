@@ -419,6 +419,8 @@ export interface JobSummary {
   archived: boolean;
   /** The job's side chat has at least one message. */
   hasChat: boolean;
+  /** When it was first moved to Applied, else when the agent first submitted the application (ISO); absent otherwise. */
+  appliedOn?: string;
 }
 
 /** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
@@ -457,6 +459,17 @@ export interface CompanyView {
   /** A research run with intent refresh is live. */
   refreshing: boolean;
   refreshError?: { message: string; at: string };
+}
+
+/** What is known about one company, whichever of its jobs it was found for. */
+export interface CompanyInfo {
+  research: CompanyView['research'];
+  /** The job a refresh (or a first research) runs on; null when no job's refresh would search the shown research again. */
+  researchJobId: number | null;
+  /** A research run of any of its jobs is queued or running. */
+  refreshing: boolean;
+  /** The company's last research run failed, and nothing newer is shown. */
+  researchError?: { message: string; at: string };
 }
 
 export interface JobDetail extends JobSummary {

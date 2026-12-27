@@ -1,5 +1,7 @@
 import { copy, type JobSummary } from '@jh/shared';
+import { Building, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import type { CompanyHit } from '@/lib/company-page';
 import { byScore } from '@/features/inbox/groups';
 import { NewChip } from '@/features/shared/MetaLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
@@ -10,7 +12,7 @@ import { useCompact } from '@/lib/use-compact';
 
 export const matchCount = (n: number) => `${n} ${n === 1 ? 'match' : 'matches'}`;
 
-export interface SearchResultsProps { /** The jobs that match, from every place. */ jobs: JobSummary[]; /** As typed, trimmed. */ query: string; ctx: PlaceContext; onOpen: (id: number) => void; onClear: () => void }
+export interface SearchResultsProps { /** The jobs that match, from every place. */ jobs: JobSummary[]; /** As typed, trimmed. */ query: string; ctx: PlaceContext; /** The companies whose name it is, all of them. */ companies?: CompanyHit[]; onCompany?: (key: string) => void; onOpen: (id: number) => void; onClear: () => void }
 
 /** Pay and place, where the post gave them. */
 const Facts = ({ job: j }: { job: JobSummary }) => {
@@ -20,7 +22,7 @@ const Facts = ({ job: j }: { job: JobSummary }) => {
 };
 
 /** What a search shows in place of the page: every match once, grouped by where the job is. */
-export function SearchResults({ jobs, query, ctx, onOpen, onClear }: SearchResultsProps) {
+export function SearchResults({ jobs, query, ctx, companies = [], onCompany, onOpen, onClear }: SearchResultsProps) {
   const compact = useCompact();
   if (!jobs.length) return (
     <div className="flex min-h-full flex-col items-center justify-center gap-2 p-8 text-center">
@@ -37,6 +39,18 @@ export function SearchResults({ jobs, query, ctx, onOpen, onClear }: SearchResul
       <h2 data-focus-home tabIndex={-1} className="border-b px-4 py-3 text-base font-semibold outline-none">
         {matchCount(jobs.length)} <span className="ml-1 text-sm font-normal text-muted-foreground">in all your jobs</span>
       </h2>
+      {companies.length > 0 && (
+        <section aria-labelledby="search-companies">
+          <h3 id="search-companies" className="border-b px-4 pt-3 pb-1 text-sm font-semibold">{companies.length > 3 ? `Companies, first 3 of ${companies.length}` : <>{companies.length === 1 ? 'Company' : 'Companies'} <span className="text-muted-foreground tabular-nums">{companies.length}</span></>}</h3>
+          {companies.slice(0, 3).map((c) => (
+            <button key={c.key} type="button" data-company-hit={c.key} onClick={() => onCompany?.(c.key)} className="flex w-full items-center gap-3 border-b px-4 py-3 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset">
+              <span aria-hidden className="grid w-10 flex-none place-items-center text-muted-foreground"><Building className="size-4" /></span>
+              <span className="min-w-0 flex-1"><span className="block truncate font-semibold" title={c.name}>{c.name}</span><span className="block truncate text-muted-foreground" title={c.counts}>{c.counts}</span></span>
+              <ChevronRight aria-hidden className="size-4 flex-none text-muted-foreground" />
+            </button>
+          ))}
+        </section>
+      )}
       {PLACES.map((place) => {
         const group = sorted.filter((j) => places.get(j.id) === place);
         return group.length > 0 && (

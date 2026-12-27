@@ -74,8 +74,8 @@ function whyFiltered(j: JobSummary, line: number, e?: RejectedEntry, d?: Duplica
   return { short: `Below your score line of ${e.below}`, full: `${reason}${moved}` };
 }
 
-const pay = (j: JobSummary) => (j.salaryShort && j.salaryShort !== copy.notListed ? j.salaryShort : 'Pay not listed');
-const place = (j: JobSummary) => [...new Set([j.workMode, j.location === copy.notListed ? null : j.location].filter(Boolean))].join(', ') || copy.locationNotListed;
+export const pay = (j: JobSummary) => (j.salaryShort && j.salaryShort !== copy.notListed ? j.salaryShort : 'Pay not listed');
+export const place = (j: JobSummary) => [...new Set([j.workMode, j.location === copy.notListed ? null : j.location].filter(Boolean))].join(', ') || copy.locationNotListed;
 
 /** The third line: the one thing to know about the job now, else its pay and place. `aside`: shown at its end. */
 function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfile, applyOn }: JobRowProps): { body: ReactNode; full: string; aside?: ReactNode } {

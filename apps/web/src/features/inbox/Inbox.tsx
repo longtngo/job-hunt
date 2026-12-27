@@ -37,6 +37,8 @@ export interface InboxProps {
   onPassedOpen?: (id: number) => AfterActs;
   /** The links that could not be read show in the job's place, not here. */
   unreadAside?: boolean;
+  /** Something stands over the Inbox, which stays drawn and hidden: a search's results or a company. */
+  covered?: boolean;
   /** Opens the job's side chat (the row's chat button). */
   onChat?: (jobId: number) => void;
   /** Jobs rejected automatically, only those whose job is in `jobs`. */
@@ -67,7 +69,7 @@ export function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 
   return <FollowUpDialog d={job} focus={focus} onSave={follow.save} onClose={onClose} />;
 }
 
-export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onPassedOpen, unreadAside = false }: InboxProps) {
+export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onPassedOpen, unreadAside = false, covered = false }: InboxProps) {
   const today = localDay();
   const applyOn = useApplyEnabled(); // off: no Select, bulk start or basics card
   const qc = useQueryClient();
@@ -105,7 +107,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     const show = () => reveal(at(':focus') ?? at('[aria-pressed="true"]'));
     show();
     void document.fonts?.ready.then(show); // the app's font, once in, is wider than the fallback
-  }, [here]);
+  }, [here, covered]); // hidden, nothing scrolls: again once it shows
   const rowsNow = () => [...(kept.ref.current?.querySelectorAll<HTMLElement>('article[data-job-id]') ?? [])];
   const passed = useRef(-Infinity);
   // Pass acts at once; the message carries Undo and a box for the reason. The job goes back to the same place: the order is the list's own.

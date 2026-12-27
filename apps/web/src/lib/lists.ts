@@ -16,6 +16,9 @@ export interface PlaceContext { today: string; rejected: readonly Pick<RejectedE
  * stays in To decide, so a list asks this, not `placeOf`. */
 export const inFollowUp = (j: JobSummary, today: string) => upNext([j], today).length > 0 && j.status !== 'snoozed' && !awayApplying(j);
 
+/** What orders the due follow-ups first, by date: every other job after them. */
+export const dueKey = (j: JobSummary, today: string) => (inFollowUp(j, today) ? j.followUpOn! : '9999');
+
 /** The one place a job is in. */
 export function placeOf(j: JobSummary, { today, rejected, duplicates = [] }: PlaceContext): JobPlace {
   // What the user said last, Finished or Snoozed, wins over a run left open: the job must be where they put it.
@@ -75,8 +78,7 @@ export function stageOf(j: JobSummary, ctx: PlaceContext): Stage | null {
 export function boardLists(jobs: readonly JobSummary[], ctx: PlaceContext) {
   const lists: Record<Stage, JobSummary[]> = { applied: [], screening: [], interviewing: [], offered: [], negotiation: [], finished: [] };
   for (const j of jobs) { const s = stageOf(j, ctx); if (s) lists[s].push(j); }
-  const due = (j: JobSummary) => (inFollowUp(j, ctx.today) ? j.followUpOn! : '9999');
-  for (const s of BOARD_STAGES) lists[s].sort((a, b) => due(a).localeCompare(due(b)) || byFit(a, b));
+  for (const s of BOARD_STAGES) lists[s].sort((a, b) => dueKey(a, ctx.today).localeCompare(dueKey(b, ctx.today)) || byFit(a, b));
   lists.finished.sort((a, b) => Date.parse(b.statusChangedAt) - Date.parse(a.statusChangedAt));
   return lists;
 }

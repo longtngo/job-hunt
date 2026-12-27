@@ -1,6 +1,6 @@
 import {
-  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall, ResearchOutput,
-  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, researchExpiresAt, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
+  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, Preferences, prompts, rejectName, ResearchCall,
+  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -11,7 +11,7 @@ import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
 import { matchExamples } from '../jobs/duplicates';
-import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDone as newestDoneRun, pickClient, push, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
+import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDone as newestDoneRun, pickClient, push, refreshSearches, researchOf, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
@@ -46,12 +46,6 @@ export function needsLinkedinLane(run: Pick<RunRow, 'kind'>, job: Pick<JobRow, '
 const NO_NAME = 'The post does not name a company that can be researched.';
 /** The score's error for a research output it cannot use: not JSON, or JSON of the wrong shape. */
 const UNREADABLE = 'Research data unreadable. Re-run research.';
-
-/** A stored research output, or null when it is missing, not JSON or not research-shaped. */
-const researchOf = (r?: RunRow): ResearchOutput | null => {
-  const o = ResearchOutput.safeParse(out(r));
-  return o.success ? o.data : null;
-};
 
 /** Every key null: the research ran and found nothing to say (null itself marks research from before insights). */
 const NO_SUMMARIES = Summaries.parse({});
@@ -200,15 +194,8 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       if (rejectName(bareName(client.name), posters, client.how === 'user')) return { output: { client: null, why: s?.output.how ?? NO_NAME }, model: s?.model };
       const k = companyKey(client.name);
       const rec = companyRecord(handle, k);
-      // A refresh forces only the company it was asked for: one whose search lands elsewhere reuses that company's fresh record.
-      // A kept client is keyed as named ("Acme (Europe)") or, if kept from before the cut, as its bare name: either one forces.
-      // With no research since the read (a re-read the quick check skipped), the Company section shows the job's newest research: a
-      // refresh that lands on that company, by its key or its client's name or bare name, forces it too (I8).
-      const shown = prev ?? researchOf(newestDoneRun(jobRuns(run.jobId), 'research'));
-      const forced = run.intent === 'refresh'
-        && ((!!shown?.client && [shown.client.name, bareName(shown.client.name)].some((n) => companyKey(n) === k)) || (!prev && shown?.companyKey === k));
       // The company step: a fresh record is reused, else one research call. A failure here fails the run and no pay call starts (I12).
-      const reuse = !forced && !!rec?.finishedAt && now() < researchExpiresAt(rec.finishedAt.getTime());
+      const reuse = !refreshSearches(k, prev, researchOf(newestDoneRun(jobRuns(run.jobId), 'research')), rec, now(), run.intent === 'refresh');
       const f = reuse ? undefined : await runTask(models, 'research', prompts.research(client.name, post), ResearchCall, signal);
       // This job's outside pay for its title, after the company step (one model call at a time per run). Any failure but an abort or a
       // Claude pause leaves the run done with the reason in `payError`.

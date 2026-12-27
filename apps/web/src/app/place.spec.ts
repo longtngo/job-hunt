@@ -116,3 +116,29 @@ describe('where a followed link opens a job', () => {
     for (const q of ['?stage=finished', '?tab=board&stage=ingested', '?tab=board&stage=constructor', '?tab=board&stage=applied']) expect(parsePlace(q).stage).toBeUndefined();
   });
 });
+
+describe('a company in the address', () => {
+  const P = (o: Partial<Place> = {}): Place => ({ tab: 'inbox', section: null, job: null, chat: null, run: null, ...o });
+  it.each(['nvidia', 'société générale', '株式会社 日立製作所', 'büro 24', '100% & co = x?#', '+a+', '-dash $1|[x]*', 'two\nlines', 'x'.repeat(200)])('comes back as it was written: %s', (company) => {
+    for (const p of [P({ company }), P({ company, about: true }), P({ company, job: 5 }), P({ company, job: 5, chat: 5 }), P({ company, tab: 'board', stage: 'finished', job: 5 }), P({ company, tab: 'searches', search: 2, srun: 3 }), P({ company, tab: 'activity' }), P({ company, list: 'follow' })]) {
+      expect(parsePlace(formatPlace(p))).toEqual(p);
+      expect(formatPlace(p)).not.toContain(' ');
+    }
+  });
+  it.each([
+    ['?company=', ''], ['?company=%20%20', ''], ['?company=%20acme%20', '?company=acme'], ['?tab=settings&section=profile&company=acme', '?tab=settings&section=profile'], ['?tab=applying&company=acme', '?tab=applying'], ['?run=3&company=acme', '?tab=applying&run=3'],
+    ['?about=1', ''], ['?company=acme&about=1&job=4', '?company=acme&job=4'], ['?company=acme&about=2', '?company=acme'], ['?company=acme&chat=4', '?company=acme&job=4&chat=4'], ['?company=a&company=b', '?company=a'],
+  ])('cleans %j to %j', (from, to) => expect(formatPlace(parsePlace(from))).toBe(to));
+  it('neither half keeps what cannot show', () => {
+    expect(formatPlace(P({ company: 'a', about: true, job: 4 }))).toBe('?company=a&job=4');
+    expect(formatPlace(P({ tab: 'profile', section: 'app', company: 'a' }))).toBe('?tab=settings&section=app');
+    expect(parsePlace('?company=a&about=1&job=4')).toEqual(P({ company: 'a', job: 4 }));
+    expect(formatPlace(P({ about: true }))).toBe('');
+    expect(parsePlace('?about=1')).toEqual(P());
+    for (const q of ['?tab=settings&company=a', '?tab=applying&company=a', '?run=2&company=a', '?company=%20', '?about=1']) expect(parsePlace(q)).not.toHaveProperty('company');
+  });
+  it('a company coming, going or changing is a new place; another job of it is not', () => {
+    const a = P({ company: 'a', job: 1 });
+    expect([replaces(a, P({ company: 'a', job: 2 })), replaces(a, P({ company: 'b', job: 1 })), replaces(a, P({ job: 1 })), replaces(P({ company: 'a' }), P({ company: 'a', about: true })), replaces(a, P({ company: 'a', about: true }))]).toEqual([true, false, false, false, false]);
+  });
+});

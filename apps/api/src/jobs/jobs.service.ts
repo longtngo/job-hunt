@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { STATUSES,
-  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile,
-  type Client, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, type ParseOutput,
-  type PipelineKind, type ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
+  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile,
+  type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
+  type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
   endedBy, type Ending,
 } from '@jh/shared';
@@ -89,6 +89,29 @@ export function pickClient(job: { clientOverride: string | null }, post: ParseOu
   if (kept?.how !== 'search') return null;
   return { ...kept, name: bareName(kept.name), ...(kept.why !== undefined && { why: clip(kept.why) }), ...(kept.evidence && { evidence: bareUrls(kept.evidence) }) };
 }
+/** A stored research output read strictly, or null when it is missing, not JSON or not research-shaped. */
+export const researchOf = (r?: RunRow): ResearchOutput | null => {
+  const o = ResearchOutput.safeParse(out(r));
+  return o.success ? o.data : null;
+};
+/** Whether a research run that settled on key `k` makes the company search, rather than reuse `k`'s record `rec` (the handler's rule and the
+ * company page's). A refresh forces only the company it was asked for: one whose search lands elsewhere reuses that company's fresh record.
+ * A kept client is keyed as named ("Acme (Europe)") or, if kept from before the cut, as its bare name: either one forces.
+ * With no research since the read (`prev`; a re-read the quick check skipped), the Company section shows the job's `newest` research: a
+ * refresh that lands on that company, by its key or its client's name or bare name, forces it too (I8). */
+export function refreshSearches(k: string, prev: ResearchOutput | null, newest: ResearchOutput | null, rec: Pick<RunRow, 'finishedAt'> | undefined, now: number, refresh: boolean): boolean {
+  const shown = prev ?? newest;
+  const forced = refresh
+    && ((!!shown?.client && [shown.client.name, bareName(shown.client.name)].some((n) => companyKey(n) === k)) || (!prev && shown?.companyKey === k));
+  return forced || !rec?.finishedAt || now >= researchExpiresAt(rec.finishedAt.getTime());
+}
+/** The key a refresh of `job` would settle on with no client search, as the research handler picks and checks it; null when it would search
+ * for the client first, find no name to research, or fail on a post the handler's strict parse refuses. */
+export function refreshKey(job: { clientOverride: string | null }, post: ParseOutput | null, prev: ResearchOutput | null): string | null {
+  const client = post && pickClient(job, post, prev);
+  if (!client || rejectName(bareName(client.name), (post.postedBy ?? []).map((p) => p.name), client.how === 'user')) return null;
+  return companyKey(client.name);
+}
 /** The company record for key `k`: the done research run, on any job, whose output has that key and a facts array, newest started first
  * (a refresh that started later wins over an older run that lands after it, I8). A malformed or null output never matches.
  * ponytail: scans every done research row's JSON (no index); one user's tracker holds hundreds. Upgrade path: an expression index on
@@ -105,12 +128,15 @@ export const companyRecord = (handle: DbHandle, k: string): RunRow | undefined =
     .get();
 /** The run whose research the job shows (design §2): the company record for the key of the job's newest done research, or that run
  * itself when its output is the old shape ({facts}). None when that output found no client, is null or is malformed. `rs`: the job's runs. */
-export const shownResearch = (handle: DbHandle, rs: RunRow[]): RunRow | undefined => {
+export const shownResearch = (handle: DbHandle, rs: RunRow[], record = (k: string) => companyRecord(handle, k)): RunRow | undefined => {
   const r = newestDone(rs, 'research');
   const o = researchOutput(r);
   if (isOldResearch(o)) return r;
-  return o?.client && o.companyKey ? companyRecord(handle, o.companyKey) : undefined;
+  return o?.client && o.companyKey ? record(o.companyKey) : undefined;
 };
+/** One of the jobs `ids` has research queued or running. */
+const researching = (ids: number[], idx: CopyIndex): boolean =>
+  ids.some((id) => idx.runs.get(id)?.some((r) => r.kind === 'research' && (r.state === 'queued' || r.state === 'running')));
 /** Research run `r` (shown for job `jobId`, whose runs are `rs`) is that job's own, done since its newest read: the score gives its facts
  * vsPost (I5, I10) and the Company section shows it as the job's own. */
 export const isOwnResearch = (r: RunRow, jobId: number, rs: RunRow[]): boolean => {
@@ -456,10 +482,12 @@ export class JobsService implements OnModuleInit {
   private chattedJobs(jobId?: number): Set<number> {
     return new Set(this.db.selectDistinct({ jobId: chatMessages.jobId }).from(chatMessages).where(jobId === undefined ? undefined : eq(chatMessages.jobId, jobId)).all().map((r) => r.jobId));
   }
-  /** The jobs the agent submitted an application for (one query). */
-  private sentJobs(jobId?: number): Set<number> {
+  /** The jobs the agent submitted an application for, each with the day of its first send (one query). */
+  private sentJobs(jobId?: number): Map<number, Date> {
     const sent = eq(applyRuns.state, 'submitted');
-    return new Set(this.db.select({ jobId: applyRuns.jobId }).from(applyRuns).where(jobId === undefined ? sent : and(sent, eq(applyRuns.jobId, jobId))).all().map((r) => r.jobId));
+    const rs = this.db.select({ jobId: applyRuns.jobId, endedAt: applyRuns.endedAt, createdAt: applyRuns.createdAt })
+      .from(applyRuns).where(jobId === undefined ? sent : and(sent, eq(applyRuns.jobId, jobId))).orderBy(desc(applyRuns.id)).all();
+    return new Map(rs.map((r) => [r.jobId, r.endedAt ?? r.createdAt])); // newest first, so a job's first send is the one kept
   }
 
   /** `fn` runs after every write that can add a lesson (a rating, a signal, their undos) has committed, never inside the request. */
@@ -1596,6 +1624,54 @@ export class JobsService implements OnModuleInit {
     });
   }
 
+  /** What the company page shows beside the jobs (which the list already has): the company's research, and the job a refresh of it runs on. */
+  company(key: string): CompanyInfo {
+    const idx = this.copyIndex();
+    const ids = idx.byCompany.get(key);
+    if (!ids) throw new NotFoundException('No jobs at this company.');
+    const runsOf = (id: number) => idx.runs.get(id) ?? [];
+    const records = new Map<string, RunRow | undefined>(); // looked up once, not once per job: each look reads every research run
+    const record = (k: string) => (records.has(k) ? records : records.set(k, companyRecord(this.handle, k))).get(k);
+    const rec = ids.flatMap((id) => {
+      const rs = runsOf(id);
+      const s = shownResearch(this.handle, rs, record);
+      const so = researchOutput(s);
+      if (!s) return [];
+      if (isOldResearch(so)) return isOwnResearch(s, id, rs) ? [s] : [];
+      const own = researchOutput(newestDone(rs, 'research'))?.client; // the job's own research names the company, not the record it shares
+      return own && companyKey(bareName(own.name)) === key ? [s] : [];
+    }).sort((a, b) => (b.startedAt?.getTime() ?? 0) - (a.startedAt?.getTime() ?? 0) || b.id - a.id)[0];
+    const ro = researchOutput(rec);
+
+    const row = (id: number) => idx.jobs.get(id)!;
+    const runnable = ids.filter((id) => row(id).archivedAt === null); // run() refuses an archived job
+    // Decided and open, then the Inbox, then finished: the refresh scores its job again, and a new score can file an Inbox job.
+    const rank = (id: number) => (row(id).status === 'done' ? 2 : isSystemStatus(row(id).status as Status) ? 1 : 0);
+    const inOrder = [...runnable].sort((a, b) => rank(a) - rank(b) || row(b).statusChangedAt.getTime() - row(a).statusChangedAt.getTime() || b - a);
+    /** A refresh of `id` settles on the shown record's key and searches it again. */
+    const searches = (id: number) => {
+      const rs = runsOf(id);
+      const post = ParseOutput.safeParse(out(newestDone(rs, 'read')));
+      const prev = researchOf(sinceRead(rs, 'research'));
+      const k = refreshKey(row(id), post.success ? post.data : null, prev);
+      if (k === null || (isOldResearch(ro) ? id !== rec.jobId : k !== ro?.companyKey)) return false;
+      return refreshSearches(k, prev, researchOf(newestDone(rs, 'research')), record(k), this.now(), true);
+    };
+    // The company's last research run, when it failed and the research shown is not newer.
+    const newest = runnable.flatMap((id) => sinceRead(runsOf(id), 'research', true) ?? []).sort((a, b) => b.id - a.id)[0];
+    const last = newest?.state === 'failed' && !(rec && rec.id > newest.id) ? newest : null;
+    const researchJobId = (rec ? inOrder.find(searches) : last?.jobId ?? inOrder[0]) ?? null;
+    return {
+      research: rec?.finishedAt && ro?.facts ? {
+        name: ro.client?.name ?? key, researchedAt: rec.finishedAt.toISOString(), ...this.expiry(rec.finishedAt),
+        forJob: null, own: false, old: isOldResearch(ro), summaries: ro.summaries ?? null, facts: ro.facts,
+      } : null,
+      researchJobId,
+      refreshing: researching(ids, idx),
+      ...(last && { researchError: { message: runMessage(last), at: (last.finishedAt ?? last.createdAt).toISOString() } }),
+    };
+  }
+
   /** The applied job that blocks Apply for me on `jobId` unless Apply anyway; `pending` while its only signal is a confirm run. */
   applyBlock(jobId: number): { other: number; pending: boolean } | null {
     const idx = this.copyIndex();
@@ -1709,14 +1785,17 @@ export class JobsService implements OnModuleInit {
 
   /** I13: an automatic refresh runs only on an open job with nothing but a score or round live, whose newest research run is done since
    * the newest read, and whose shown research has expired by the server clock (researchExpiresAt; the view's `stale` is the same test).
-   * Never on a stopped copy (stoppedByFlag): the refresh would carry it on to the score with the note gone. */
+   * Never on a stopped copy (stoppedByFlag): the refresh would carry it on to the score with the note gone. Nor while another job of the
+   * company is researched: stepping through its jobs would start one research each. */
   private staleGuard(j: JobRow, rs: RunRow[]): boolean {
     if (!onBoard(j) || stoppedByFlag(j)) return false;
     // A live research is the newest research run, so the second check refuses it.
     if (rs.some((r) => (r.kind === 'read' || r.kind === 'screen') && (r.state === 'queued' || r.state === 'running'))) return false;
     if (sinceRead(rs, 'research', true)?.state !== 'done') return false;
     const shown = shownResearch(this.handle, rs);
-    return !!shown?.finishedAt && this.expiry(shown.finishedAt).stale;
+    if (!shown?.finishedAt || !this.expiry(shown.finishedAt).stale) return false;
+    const idx = this.copyIndex();
+    return !researching(idx.byCompany.get(idx.company.get(j.id) ?? '') ?? [], idx);
   }
 
   runs(jobId: number, kind: RunKind): RunDto[] {
@@ -2014,6 +2093,10 @@ export class JobsService implements OnModuleInit {
       matchedBy: j.duplicateOf === null ? null : judged?.copyOf === j.duplicateOf && !sameTitle ? 'ai' : 'title',
       followUpOn: j.followUpOn, followUpReason: j.followUpReason, hasChat: chatted.has(j.id),
     };
+    // The move to Applied, or the agent's confirmed send (its move may be undone). Not idx.applied: that also counts a later stage, a send
+    // nobody confirmed, and the day a finished job ended.
+    const appliedOn = idx.events.get(j.id)?.find((e) => e.toStatus === 'applied')?.at ?? sent.get(j.id);
+    if (appliedOn) summary.appliedOn = appliedOn.toISOString();
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
     const run = applying.get(j.id);
     if (run) summary.applying = run;

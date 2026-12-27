@@ -9,7 +9,7 @@ import { stillSo, usePatchJob } from '@/api/hooks';
 import { useDraft, useSave } from '@/lib/drafts';
 import { dayLabel } from '@/lib/follow-up';
 import { jobAndTitle, jobInSentence } from '@/lib/format';
-import { afterGone, focusAfterUndo, focusShown } from '@/lib/return-focus';
+import { afterGone, focusAfterUndo, focusShown, panel } from '@/lib/return-focus';
 import type { Item } from './ActionMenu';
 import { jobControl, jobPanel } from './job-control';
 
@@ -56,7 +56,7 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
           });
         // Focus goes to this job's own heading or row. With another job on screen and no row of this one, it stays where it is.
         const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
-        const at = () => document.querySelector<HTMLElement>(`[role="tabpanel"][data-state="active"] article[data-job-id="${d.id}"]`);
+        const at = () => panel()?.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`) ?? null;
         focusAfterUndo(() => (own() ? jobControl() : null) ?? at(), back, jobPanel);
         return back;
       };

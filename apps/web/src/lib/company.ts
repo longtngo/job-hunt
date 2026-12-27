@@ -1,4 +1,5 @@
 import { endedWord, statusLabel, type Ended, type JobSummary, type Outcome } from '@jh/shared';
+import { inFollowUp } from './lists';
 
 /** What the other jobs at a company are counted by: where each is now, and how a finished one ended. */
 export interface CompanyJobState {
@@ -18,12 +19,23 @@ const stateOf = ({ status, archived, done }: CompanyJobState) => {
   return endedWord(ended).toLowerCase();
 };
 
+/** "1 applied, 2 rejected": the states counted, in the order each first comes. */
+const stateCounts = (states: readonly string[]) => {
+  const counts = new Map<string, number>();
+  for (const s of states) counts.set(s, (counts.get(s) ?? 0) + 1);
+  return [...counts].map(([k, n]) => `${n} ${k}`).join(', ');
+};
+
 /** "2 other jobs: 1 applied, 1 in your Inbox", each job once under its state: the History tab and the row's (i) both say this. */
 export function companyCounts(others: readonly CompanyJobState[]): string {
-  const counts = new Map<string, number>();
-  for (const s of others.map(stateOf)) counts.set(s, (counts.get(s) ?? 0) + 1);
-  return `${others.length === 1 ? '1 other job' : `${others.length} other jobs`}: ${[...counts].map(([k, n]) => `${n} ${k}`).join(', ')}`;
+  return `${others.length === 1 ? '1 other job' : `${others.length} other jobs`}: ${stateCounts(others.map(stateOf))}`;
 }
+const summaryState = (j: JobSummary): CompanyJobState => ({ status: j.status, archived: j.archived, done: { ended: j.ended, outcome: j.outcome, sameCopy: j.sameCopy } });
+/** "1 follow-up due, 1 applied, 9 filtered": a company's jobs, each once. */
+export const jobCounts = (jobs: readonly JobSummary[], today: string) => {
+  const due = jobs.filter((j) => inFollowUp(j, today));
+  return stateCounts([...due.map(() => 'follow-up due'), ...jobs.filter((j) => !due.includes(j)).map((j) => stateOf(summaryState(j)))]);
+};
 
 /** For each job with another at its company that you did something with (not only waiting in the Inbox): what its (i) says. */
 export function companyNotes(jobs: readonly JobSummary[]): Map<number, string> {
@@ -32,11 +44,10 @@ export function companyNotes(jobs: readonly JobSummary[]): Map<number, string> {
     const k = j.companyKey;
     if (k) (groups.get(k) ?? groups.set(k, []).get(k)!).push(j);
   }
-  const state = (j: JobSummary): CompanyJobState => ({ status: j.status, archived: j.archived, done: { ended: j.ended, outcome: j.outcome, sameCopy: j.sameCopy } });
   const notes = new Map<number, string>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const states = group.map(state);
+    const states = group.map(summaryState);
     // ponytail: n squared within one company; a company has a handful of jobs.
     group.forEach((j, i) => {
       const others = states.filter((_, k) => k !== i);

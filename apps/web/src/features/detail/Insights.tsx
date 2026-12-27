@@ -90,19 +90,19 @@ export const InsightsSkeleton = () => (
 
 /** The overview, the pay comparison and the topics. New research: each topic's summary, "Nothing found" when it has none. Research from
  * before Company insights (no summaries): one banner, "Not researched yet" for what it never asked, the first old fact as a summary. */
-export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<CompanyView['research']>; onRerun: () => void }) {
+export function Insights({ d, r, onRerun }: { /** The job whose pay is compared; none on a company's page. */ d?: JobDetail; r: NonNullable<CompanyView['research']>; onRerun?: () => void }) {
   const [open, setOpen] = useState<ReadonlySet<InsightKey>>(new Set());
   const [details, setDetails] = useState(false);
   const s = r.summaries;
-  const topics = INSIGHTS.filter((i) => i.key !== 'pay');
+  const topics = [...INSIGHTS.filter((i) => i.key !== 'pay'), ...(d ? [] : INSIGHTS.filter((i) => i.key === 'pay'))];
   const allOpen = open.size === topics.length;
   const toggle = (k: InsightKey) => setOpen((o) => { const n = new Set(o); if (!n.delete(k)) n.add(k); return n; });
   const found = (t: Topic) => r.facts.find((f) => f.key === t);
   const nothing = <Italic>Nothing found</Italic>;
   // Older research: what it never asked is not researched, the rest reads as its first fact.
-  const summary = (key: Exclude<InsightKey, 'pay'>, list: readonly Topic[]) => {
-    if (s) return s[key] || nothing;
-    if (list.every((t) => NEW_TOPICS.has(t))) return <Italic>Not researched yet</Italic>;
+  const summary = (key: InsightKey, list: readonly Topic[]) => {
+    if (s && key !== 'pay') return s[key] || nothing;
+    if (!s && list.every((t) => NEW_TOPICS.has(t))) return <Italic>Not researched yet</Italic>;
     const v = list.map(found).find((f) => f?.value)?.value;
     return v ? <span className="line-clamp-2 wrap-anywhere">{v}</span> : nothing;
   };
@@ -113,13 +113,13 @@ export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<Compa
   };
   const rows = (list: readonly Topic[]) => list.map(row);
   const conflicts = (list: readonly Topic[]) => (r.own ? list.filter((t) => found(t)?.value != null && found(t)?.vsPost === 'conflicting').length : 0);
-  const based = capitalize([...topics.filter((i) => i.key !== 'other' && s?.[i.key as Exclude<InsightKey, 'pay'>]).map((i) => i.title.toLowerCase()), 'employee sentiment'].join(', '));
+  const based = capitalize([...topics.filter((i) => i.key !== 'other' && i.key !== 'pay' && s?.[i.key as Exclude<InsightKey, 'pay'>]).map((i) => i.title.toLowerCase()), 'employee sentiment'].join(', '));
   return (
     <>
       {!s && (
         <div className="flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
-          <span className="min-w-0 flex-1">Researched before Company insights: what it's like, company and products, career growth, work-life balance, leadership, values, {d.companyResearch?.pay ? '' : 'outside pay, '}equity and bonus were not researched.</span>
-          <Button variant="outline" className="h-9 bg-background text-foreground max-[839px]:h-11" onClick={onRerun}>Re-run research</Button>
+          <span className="min-w-0 flex-1">Researched before Company insights: what it's like, company and products, career growth, work-life balance, leadership, values, {!d || d.companyResearch?.pay ? '' : 'outside pay, '}equity and bonus were not researched.</span>
+          {onRerun && <Button variant="outline" className="h-9 bg-background text-foreground max-[839px]:h-11" onClick={onRerun}>Re-run research</Button>}
         </div>
       )}
       <div>
@@ -132,7 +132,7 @@ export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<Compa
         )}
         {s && details && rows(OVERVIEW.topics)}
       </div>
-      <PayDetail d={d} facts={{ equity: found('equity') ?? null, bonus: found('bonus') ?? null, benefits: row('benefits') }} pre={!s} own={r.own} onRerun={onRerun} />
+      {d && <PayDetail d={d} facts={{ equity: found('equity') ?? null, bonus: found('bonus') ?? null, benefits: row('benefits') }} pre={!s} own={r.own} onRerun={onRerun ?? (() => undefined)} />}
       <section aria-label={OVERVIEW.title}>
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="flex-1 text-sm font-semibold">{OVERVIEW.title}</h3>
@@ -147,7 +147,7 @@ export function Insights({ d, r, onRerun }: { d: JobDetail; r: NonNullable<Compa
                 <span className="min-w-0 flex-1">
                   <b className="block">{i.title}</b>
                   {n > 0 && <span className="block text-mid">{n === 1 ? '1 conflict with the post' : `${n} conflicts with the post`}</span>}
-                  <span className={cn('wrap-anywhere', open.has(i.key) ? 'block' : 'line-clamp-2')}>{summary(i.key as Exclude<InsightKey, 'pay'>, i.topics)}</span>
+                  <span className={cn('wrap-anywhere', open.has(i.key) ? 'block' : 'line-clamp-2')}>{summary(i.key, i.topics)}</span>
                 </span>
               </button>
               {open.has(i.key) && <div className="pb-2 pl-6">{rows(i.topics)}</div>}

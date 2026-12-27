@@ -22,6 +22,7 @@ import { useUserActive } from '@/lib/use-user-active';
 import { refused as showRefused, tooSoon } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
 import { barPlace, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
+import { CompanyName, type CompanyLink } from '@/features/company/CompanyName';
 import { ApplicationSent } from './ApplicationSent';
 import { CompanyHistory } from './CompanyHistory';
 import { FailedSource } from './FailedSource';
@@ -66,6 +67,8 @@ export interface JobViewProps {
   onLink?: (id: number) => void;
   /** The words of the control that closes the job; none where nothing closes it (the pane beside the list). Unset: an X. */
   back?: string | null;
+  /** To its company's page, where the company has one. */
+  companyLink?: CompanyLink;
   /** Previous and next in the list the job is in. */
   step?: ReactNode;
   /** The job is on screen but the user has not asked for it (the first one, on arrival): nothing is marked or asked for. */
@@ -84,14 +87,14 @@ export interface JobViewProps {
 }
 
 // Under the title: the company, the posters it came through (never a name twice), or that the client is not named.
-function Subtitle({ d }: { d: JobDetail }) {
+function Subtitle({ d, link }: { d: JobDetail; link?: CompanyLink }) {
   const chain = d.via.join(' → ');
   if (d.progress?.phase === 'finding') return <>{chain} → Finding client…</>;
   // The company shown is a poster, or research found none: the client is not named, and the posters are how the job came.
   if (unnamed(d)) return <><span>{copy.clientNotNamed}</span>{!!chain && <span className="text-muted-foreground"> via {chain}</span>}</>;
   const via = d.via.filter((v) => v !== d.company).join(' → ');
-  if (d.company && via) return <>{d.company}<span className="text-muted-foreground"> via {via}</span></>;
-  return d.company;
+  const name = d.company && <CompanyName name={d.company} link={link} />;
+  return name && via ? <>{name}<span className="text-muted-foreground"> via {via}</span></> : name;
 }
 const unnamed = (d: JobDetail) => d.companySource === 'notNamed' || d.companySource === 'poster';
 // The user can name the client where none is named, or research failed on a post that came through a poster (or whose chain is unknown, an old parse).
@@ -140,7 +143,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-labelledby={id} className="pt-6 first:pt-0"><h3 id={id} className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
+export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const jobBar = useContext(JobBar);
@@ -456,7 +459,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
 
   // Words: the phone's page says where Back goes. Unset: an X. Null: nothing closes it (the pane beside a list).
   const close = backLabel === null ? null
-    : backLabel !== undefined && compact ? <Button variant="ghost" className="h-11 max-w-40" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
+    : backLabel !== undefined && compact ? <Button variant="ghost" className="h-11 min-w-0 max-w-max grow-[99] basis-24" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
     : compact ? <Button variant="ghost" className="h-11" aria-label="Close" onClick={() => onClose()}><ChevronLeft />Back</Button>
     : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={() => onClose()}><XIcon /></Button>;
   const toolbar = `Actions for ${jobInSentence(d)}`;
@@ -488,7 +491,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
             <h2 tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</h2>
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
             <div className="mt-1 flex flex-wrap items-center gap-x-3">
-              <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} />}</p>
+              <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} link={companyLink} />}</p>
               {!readFailed && <KnowClient id={d.id} draft="why" label="I know the company" link hidden={!canName(d)} />}
             </div>
           </div>

@@ -7,8 +7,9 @@ export type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'pr
 // Where the user is in the app, as the URL's query string spells it. `section` is the Settings sub-tab, only set when tab is 'profile'.
 // `list` is the Inbox list, only set on the Inbox and when it is not To decide. `stage` is the Board's: Finished, or the list a phone
 // shows, only set on the Board and when it is not Applied. `search` is the saved search shown and `srun` its run, only on Searches
-// (`run` is an apply run's).
-export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number };
+// (`run` is an apply run's). `company` is the key of the company page over the tab, which stays named under it: where Back goes. `about`:
+// its research, where a job would stand.
+export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number; company?: string; about?: true };
 
 const LISTS = new Map<string, NonNullable<Place['list']>>([['follow', 'follow'], ['snoozed', 'snoozed'], ['filtered', 'filtered'], ['unread', 'unread']]);
 // The Inbox's sections of before the four lists, as an address may still name one.
@@ -25,6 +26,8 @@ const STAGES = new Map<string, NonNullable<Place['stage']>>((['screening', 'inte
 const TAB_OF = new Map<string, Tab>([['board', 'board'], ['applying', 'applying'], ['searches', 'searches'], ['activity', 'activity'], ['settings', 'profile']]);
 // A Record, so a new SettingsTab member fails to compile here until it is listed.
 const SECTIONS = Object.keys({ list: 1, profile: 1, scoring: 1, learned: 1, apply: 1, integrations: 1, 'ai-tools': 1, app: 1, extension: 1, labs: 1 } satisfies Record<SettingsTab, 1>) as SettingsTab[];
+// The pages a company can stand over. Settings and an apply run have their own place.
+const WITH_COMPANY = new Set<Tab>(['inbox', 'board', 'searches', 'activity']);
 // Up to 15 digits, no leading zero: stays below Number.MAX_SAFE_INTEGER, and anything else is not an id we wrote.
 const ID = /^[1-9]\d{0,14}$/;
 
@@ -44,7 +47,10 @@ export function parsePlace(search: string, hash = ''): Place {
   const stage = tab === 'board' ? STAGES.get(q.get('stage') ?? '') : undefined;
   const saved = tab === 'searches' ? id(q.get('search')) : null;
   const srun = tab === 'searches' ? id(q.get('srun')) : null;
-  return { tab, section, job: id(q.get('job')) ?? (tab === 'applying' ? null : chat), chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }) };
+  const job = id(q.get('job')) ?? (tab === 'applying' ? null : chat);
+  const company = WITH_COMPANY.has(tab) ? (q.get('company') ?? '').trim() : '';
+  const about = !!company && job === null && q.get('about') === '1';
+  return { tab, section, job, chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }), ...(company && { company }), ...(about && { about }) };
 }
 
 export function formatPlace(p: Place): string {
@@ -55,6 +61,9 @@ export function formatPlace(p: Place): string {
   if (p.tab === 'board' && p.stage) q.push(`stage=${p.stage}`);
   if (p.tab === 'searches' && p.search !== undefined) q.push(`search=${p.search}`);
   if (p.tab === 'searches' && p.srun !== undefined) q.push(`srun=${p.srun}`);
+  const company = WITH_COMPANY.has(p.tab) && p.company;
+  if (company) q.push(`company=${encodeURIComponent(company)}`);
+  if (company && p.about && p.job === null) q.push('about=1');
   if (p.job !== null) q.push(`job=${p.job}`);
   if (p.tab === 'applying' && p.run !== null) q.push(`run=${p.run}`);
   if (p.chat !== null) q.push(`chat=${p.chat}`);
