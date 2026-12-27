@@ -31,6 +31,8 @@ interface ApplyPanelProps {
   onApplying?: () => void;
   /** Opens the chat about the run's job beside the run. */
   onChat?: (jobId: number) => void;
+  /** Puts a draft card's block into that chat's box, and opens it. */
+  onAddToChat?: (jobId: number, block: string) => void;
   /** The list of runs is on screen beside the panel: no line about the others. */
   listShown?: boolean;
   /** Start over made a new run: it is what to show. */

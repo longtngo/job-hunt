@@ -126,7 +126,7 @@ it('closing the chat does not stop the answer: the part written is there on retu
   await openRowChat(1);
   await ask('why');
   await say(1, 'Part ');
-  fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
   expect(screen.queryByRole('region', { name: 'Chat' })).toBeNull();
   await say(1, 'two.');
   fireEvent.click(rowChat(1));
@@ -175,7 +175,7 @@ it('a question half typed stays with its job', async () => {
   openJob(1);
   await heading(1);
   expect(box().value).toBe('for one');
-  fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
   openJob(2);
   fireEvent.click(rowChat(2));
   await heading(2);
@@ -228,7 +228,7 @@ const answered = async () => { start(); await openRowChat(1); await ask('why'); 
 
 it.each([
   ['the chat title', () => chatRegion().querySelector<HTMLElement>('[data-chat-title]')!],
-  ['Close chat', () => within(chatRegion()).getByRole('button', { name: 'Close chat' })],
+  ['Hide chat', () => within(chatRegion()).getByRole('button', { name: 'Hide chat' })],
   ['Chat options', () => within(chatRegion()).getByRole('button', { name: 'Chat options' })],
   ['the messages', () => within(chatRegion()).getByRole('region', { name: 'Messages' })],
   ['Copy', () => within(chatRegion()).getAllByRole('button', { name: 'Copy message' })[0]],
@@ -260,7 +260,7 @@ it('with a chat on screen a letter goes into the question wherever focus is, als
     expect(box().value).toBe('p');
   }
   expect(writes).toEqual([]);
-  fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
   act(() => screen.getByRole('region', { name: 'Open job' }).focus());
   type('p'); // the X ends the swallowing at once, and the letters that decide work from the job's section too
   await waitFor(() => expect(writes.length).toBeGreaterThan(0));
@@ -296,7 +296,7 @@ it('a chat opened from another row and closed adds no entry, and Back does not o
   await openRowChat(3);
   await pause(30);
   const len = window.history.length;
-  fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
   await pause(30);
   expect(window.history.length).toBe(len);
   expect(window.location.search).toBe('?job=3');

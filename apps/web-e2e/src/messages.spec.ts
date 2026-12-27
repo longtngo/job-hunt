@@ -202,7 +202,7 @@ test('the shortcuts act on the job on screen, and not while typing, in a menu, w
     await page.keyboard.press('c');
     await expect(page.getByRole('textbox', { name: /Ask|question|Message/i }).first()).toBeVisible();
     // With the chat open no letter is a shortcut: it is closed first.
-    await page.getByRole('button', { name: 'Close chat' }).click();
+    await page.getByRole('button', { name: 'Hide chat' }).click();
     await page.keyboard.press('/');
     await expect(page.getByLabel('Find a job')).toBeFocused();
     await expect(page.getByLabel('Find a job')).toHaveValue('');

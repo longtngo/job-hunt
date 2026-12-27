@@ -8,6 +8,7 @@ import { company, detail, testQueryClient } from '../../test/fixtures';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
+import { addToChat, ASK_PH, chatBlock } from './live';
 import { setChatMeta } from './chatMeta';
 
 /** The app's board keeps the jobs query mounted, so sendChat's last step (refetching jobs) takes a network round trip after the chat rows land. */
@@ -66,13 +67,12 @@ function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]
 }
 
 /** Reply copies in the DOM at each commit (a Profiler fires in the commit, after layout, so `act` batching cannot hide one). */
-function mount(jobId = 101, onClose: () => void = () => undefined) {
+function mount(jobId = 101, onClose: () => void = () => undefined, qc = testQueryClient(false)) {
   const counts: Record<string, number[]> = {};
   const probes: string[] = [];
   // What is read out once to a screen reader is not a copy on screen.
   const onScreen = () => { const all = document.body.cloneNode(true) as HTMLElement; all.querySelector('[data-said]')?.remove(); return all.textContent!; };
   const onRender = () => { for (const p of probes) (counts[p] ??= []).push(onScreen().split(p).length - 1); };
-  const qc = testQueryClient(false);
   const view = render(
     <QueryClientProvider client={qc}><MessageBar /><JobsObserver /><Profiler id="p" onRender={onRender}><SideChat jobId={jobId} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></Profiler></QueryClientProvider>,
   );
@@ -712,5 +712,86 @@ describe('SideChat', () => {
     mount();
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.getByText(/gone/)).toBeTruthy();
+  });
+});
+
+describe('SideChat, Add to chat', () => {
+  const draft = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
+  const block = chatBlock('Why do you want to work here?', draft);
+  const add = (qc: ReturnType<typeof testQueryClient>, b = block) => act(async () => { addToChat(qc, 101, b); await new Promise((r) => setTimeout(r, 10)); });
+  const selected = () => box().value.slice(box().selectionStart, box().selectionEnd);
+
+  it('the block is three lines, the draft trimmed or "(none yet)"', () => {
+    expect(chatBlock('Q?', '  A.\n')).toBe('Question: Q?\nDraft: A.\nInstruction: <how do you want to change this?>');
+    expect(chatBlock('Q?', '  ')).toBe('Question: Q?\nDraft: (none yet)\nInstruction: <how do you want to change this?>');
+  });
+
+  it('lands whole in the empty box on screen, with the instruction selected, nothing sent', async () => {
+    const { hits } = serve();
+    const { qc } = mount();
+    await add(qc);
+    expect(box().value).toBe(block);
+    expect(selected()).toBe(ASK_PH);
+    expect(box().selectionStart).toBe(block.lastIndexOf(ASK_PH));
+    expect(document.activeElement).toBe(box());
+    expect(box().scrollTop).toBe(0);
+    expect(box().className).toContain('max-h-[440px]');
+    expect(box().className).not.toContain('max-h-[min(11.5rem,30dvh)]');
+    expect(hits).toEqual([]);
+    typeIn('');
+    expect(box().className).toContain('max-h-[min(11.5rem,30dvh)]');
+    expect(box().className).not.toContain('max-h-[440px]');
+  });
+
+  it('keeps what is typed above the block; a second add replaces the first block', async () => {
+    serve();
+    const { qc } = mount();
+    typeIn('Also: keep it under 150 words.\n\n');
+    await add(qc);
+    expect(box().value).toBe(`Also: keep it under 150 words.\n\n${block}`);
+    const second = chatBlock('Why do you want to work here?', 'Shorter.');
+    await add(qc, second);
+    expect(box().value).toBe(`Also: keep it under 150 words.\n\n${second}`);
+    expect(box().value.match(/^Question:/gm)).toHaveLength(1);
+    expect(selected()).toBe(ASK_PH);
+    // The same block again, after an edit: put back as it was.
+    typeIn(box().value.replace(ASK_PH, 'warmer'));
+    await add(qc, second);
+    expect(box().value).toBe(`Also: keep it under 150 words.\n\n${second}`);
+  });
+
+  it('a block for another question goes below, also one whose words only start the same', async () => {
+    serve();
+    const { qc } = mount();
+    const long = chatBlock('Why us? And why now?', 'a');
+    const short = chatBlock('Why us?', 'b');
+    await add(qc, long);
+    await add(qc, short);
+    expect(box().value).toBe(`${long}\n\n${short}`);
+    expect(box().selectionStart).toBe(box().value.lastIndexOf(ASK_PH));
+  });
+
+  it('added before the chat is on screen: there when it mounts, and taken once', async () => {
+    serve();
+    const qc = testQueryClient(false);
+    addToChat(qc, 101, block);
+    const first = mount(101, undefined, qc);
+    expect(box().value).toBe(block);
+    expect(selected()).toBe(ASK_PH);
+    typeIn(block.replace(ASK_PH, 'warmer'));
+    first.unmount();
+    mount(101, undefined, qc);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(box().value).toBe(block.replace(ASK_PH, 'warmer'));
+    expect(box().className).toContain('max-h-[440px]'); // still in, after the chat was away
+  });
+
+  it('the close button hides the chat', () => {
+    serve();
+    const onClose = vi.fn();
+    mount(101, onClose);
+    expect(screen.queryByRole('button', { name: 'Close chat' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

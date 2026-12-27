@@ -769,7 +769,7 @@ describe('App shell', () => {
       opener.focus();
       fireEvent.click(opener);
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message' })));
-      fireEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
       await waitFor(() => expect(document.activeElement).toBe(opener));
     });
 
@@ -789,7 +789,7 @@ describe('App shell', () => {
       serve({ jobs: [job(1)] });
       window.history.replaceState(null, '', '/?chat=1');
       renderApp();
-      const close = await screen.findByRole('button', { name: 'Close chat' });
+      const close = await screen.findByRole('button', { name: 'Hide chat' });
       close.focus();
       fireEvent.click(close);
       await waitFor(() => expect(document.activeElement?.hasAttribute('data-job-title')).toBe(true));

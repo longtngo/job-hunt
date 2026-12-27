@@ -25,7 +25,7 @@ import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { matches } from '@/lib/match';
 import { afterGone, focusFallback, focusLost, focusRest, focusShown, panel, undoOwnsFocus } from '@/lib/return-focus';
 import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
-import { ChatOn, touchChat } from '@/features/chat/live';
+import { addToChat, ChatOn, touchChat } from '@/features/chat/live';
 import { SideChat } from '@/features/chat/SideChat';
 import { resumeChats } from '@/features/chat/live';
 import { useRunToasts } from './useRunToasts';
@@ -679,6 +679,12 @@ export function App() {
     opener.current = pressed();
     showChat(id);
   };
+  // A draft card's Add to chat: never a toggle, and hiding the chat goes back to the run's Ask chat.
+  const onAddToChat = (id: number, block: string) => {
+    addToChat(qc, id, block);
+    opener.current = document.querySelector<HTMLElement>('[data-run-chat]');
+    showChat(id);
+  };
   // A run has its page.
   const openRun = (runId: number) => {
     const by = pressed();
@@ -717,7 +723,7 @@ export function App() {
   const followRun = (id: number) => { runTitle.current = true; setRun((now) => ({ id, mode: now?.mode ?? 'side' })); };
   // A phone's run page draws the message itself, above its own buttons.
   const runPage = compact && !q && tab === 'applying' && !!run && !chatShown;
-  const applyProps = { onRun: followRun, focus: runTitle, messages: runPage, listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat };
+  const applyProps = { onRun: followRun, focus: runTitle, messages: runPage, listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat, onAddToChat };
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
   // The badge, the same on the desktop's tab and the phone's: what needs the person, else what is queued or going, else none.
   const applyingCount = !apply ? null : needsYou || (applyOn ? (apply.now ? 1 : 0) + apply.queue.length : 0) || null;

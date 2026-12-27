@@ -68,7 +68,7 @@ test('a Board card opens the chat beside its job; the chat and the filled button
   await page.reload();
   await expect(chatBtn(page, 'Acme')).toHaveClass(/fill-accent/, WAIT); // filled: the job has a chat
   await expect(reply).toHaveCount(1, WAIT);
-  await chat(page).getByRole('button', { name: 'Close chat' }).click();
+  await chat(page).getByRole('button', { name: 'Hide chat' }).click();
   await expect(chat(page)).toHaveCount(0);
   await expect(page).toHaveURL(`/?tab=board&job=${id}`);
 });
@@ -93,7 +93,7 @@ test('the chat follows the open job, C opens it, Escape closes it and focus goes
   await row(page, a).focus();
   await page.keyboard.press('c');
   await expect(box(page)).toBeFocused();
-  await chat(page).getByRole('button', { name: 'Close chat' }).click();
+  await chat(page).getByRole('button', { name: 'Hide chat' }).click();
   await expect(chat(page)).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
 });
@@ -451,7 +451,7 @@ for (const [size, use] of SIZES) {
       await expect(chat(page)).toHaveCount(0);
     };
     await open();
-    await press(chat(page).getByRole('button', { name: size === '1440' ? 'Close chat' : 'Back to the job' }));
+    await press(chat(page).getByRole('button', { name: size === '1440' ? 'Hide chat' : 'Back to the job' }));
     await works();
     await open();
     await box(page).press('Escape');
@@ -563,7 +563,7 @@ test('closing the chat opened with C from the Pass button leaves focus on the he
     await expect(box(page)).toBeFocused(WAIT);
     if (close === 'Escape') await page.keyboard.press('Escape');
     else if (close === 'Back') await page.goBack();
-    else await chat(page).getByRole('button', { name: 'Close chat' }).click();
+    else await chat(page).getByRole('button', { name: 'Hide chat' }).click();
     await expect(chat(page)).toHaveCount(0);
     await expect(jobBox(page).locator('[data-job-title]'), close).toBeFocused();
     await page.keyboard.press('Enter');

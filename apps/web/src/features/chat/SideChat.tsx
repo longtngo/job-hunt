@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { justOpened } from '@/lib/too-soon';
-import { ArrowUpIcon, ChevronLeftIcon, MoreHorizontal, SquareIcon, TriangleAlert, XIcon } from 'lucide-react';
+import { ArrowUpIcon, ChevronLeftIcon, ChevronsRightIcon, MoreHorizontal, SquareIcon, TriangleAlert } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { CHAT_TEXT_MAX, EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
 import { notFound } from '@/api/client';
@@ -21,7 +21,7 @@ import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
 import { noteOf } from './liveTrace';
-import { askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeBack, useChats, type Chats } from './live';
+import { ASK_PH, askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeAdd, takeBack, useChats, type Chats } from './live';
 import { Rich } from './Rich';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
@@ -159,6 +159,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const live = useChats((all) => all[jobId]?.live ?? null);
   const ready = useChats((all) => !!all[jobId]?.ready);
   const unsent = useChats((all) => all[jobId]?.draft ?? '');
+  const add = useChats((all) => all[jobId]?.add ?? '');
   const other = useChats(otherOf(jobId));
   const reading = !!live?.reading;
   const chat = useChat(jobId, { streaming: reading });
@@ -203,6 +204,22 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
     setText(typed ? `${q}\n${typed}` : q);
     setPutBack(!!typed);
   }, [unsent, drafts, key, setText, qc, jobId]);
+  // Add to chat: the block goes under what is typed, in place of one for the same question, and the instruction is ready to be typed over.
+  useEffect(() => {
+    const block = add && takeAdd(qc, jobId);
+    const el = input.current;
+    if (!block || !el) return;
+    const typed = drafts.get(key) ?? '';
+    const at = `\n${typed}\n`.indexOf(`\n${block.slice(0, block.indexOf('\n'))}\n`); // its Question line, whole
+    const kept = (at < 0 ? typed : typed.slice(0, at)).trimEnd();
+    const next = kept ? `${kept}\n\n${block}` : block;
+    el.value = next; // now, not at the next draw: the selection needs the words there
+    setText(next);
+    el.focus();
+    const ph = next.lastIndexOf(ASK_PH);
+    el.setSelectionRange(ph, ph + ASK_PH.length);
+    el.scrollTop = 0;
+  }, [add, drafts, key, setText, qc, jobId]);
 
   // I15: the live reply is derived, never cleared by an effect. It shows while a reply is coming and its saved row has not arrived: the saved
   // reply is the newest row, it is the assistant's, and it is not the row that was newest at send. (The refetch lands a commit before the read ends.)
@@ -294,7 +311,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          {!page && <Button variant="ghost" data-leave-chat className={icon} aria-label="Close chat" title="Close chat" onClick={onClose}><XIcon /></Button>}
+          {!page && <Button variant="ghost" data-leave-chat className={icon} aria-label="Hide chat" title="Hide chat" onClick={onClose}><ChevronsRightIcon /></Button>}
         </div>
         <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
         {other && (() => {
@@ -350,7 +367,9 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3 [@media(height<480px)]:py-[4px]">
             <Textarea
               ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
-              className="max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]"
+              // A block from a draft card is in: more room, so that all of it shows.
+              className={cn('max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]',
+                /^Question: /m.test(text) && text.includes('\nDraft: ') && 'max-h-[440px]')}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
             />
             {answering

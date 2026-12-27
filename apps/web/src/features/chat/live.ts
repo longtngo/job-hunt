@@ -9,12 +9,13 @@ import { applyEvent, type LiveTrace } from './liveTrace';
 /** A reply that is coming: `from` is the newest row's key when it was sent, `q` the question not yet saved (null on a retry), `reading` false
  * once the read of it has ended. */
 export type Live = LiveTrace & { from: string; q: string | null; startedAt: number; reading: boolean };
-/** What a job's chat holds while the app is open, whether or not it is on screen: the reply coming, one not yet seen, a question half typed. */
-export interface ChatState { live: Live | null; ready: false | 'done' | 'failed'; draft: string }
+/** What a job's chat holds while the app is open, whether or not it is on screen: the reply coming, one not yet seen, a question half typed, a block waiting
+ * to go into the box. */
+export interface ChatState { live: Live | null; ready: false | 'done' | 'failed'; draft: string; add: string }
 export type Chats = Partial<Record<number, ChatState>>;
 
 const KEY = ['chat-live'];
-const NONE: ChatState = { live: null, ready: false, draft: '' };
+const NONE: ChatState = { live: null, ready: false, draft: '', add: '' };
 export const rowKey = (m?: ChatMessage) => (m ? `${m.id}:${m.at}` : '');
 
 export function putChat(qc: QueryClient, jobId: number, change: (s: ChatState) => Partial<ChatState>) {
@@ -61,6 +62,17 @@ export function takeBack(qc: QueryClient, jobId: number): string {
   putChat(qc, jobId, () => ({ draft: '' }));
   keep(BACK, jobId);
   return q;
+}
+
+/** Add to chat: what a draft card asks the chat to hold, and the part of it that is the person's to write. */
+export const ASK_PH = '<how do you want to change this?>';
+export const chatBlock = (question: string, draft: string) => `Question: ${question}\nDraft: ${draft.trim() || '(none yet)'}\nInstruction: ${ASK_PH}`;
+export const addToChat = (qc: QueryClient, jobId: number, block: string) => putChat(qc, jobId, () => ({ add: block }));
+/** The chat's box takes it, once. */
+export function takeAdd(qc: QueryClient, jobId: number): string {
+  const add = qc.getQueryData<Chats>(KEY)?.[jobId]?.add ?? '';
+  if (add) putChat(qc, jobId, () => ({ add: '' }));
+  return add;
 }
 
 const liveOf = (qc: QueryClient, jobId: number) => qc.getQueryData<Chats>(KEY)?.[jobId]?.live;

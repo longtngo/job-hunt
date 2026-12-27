@@ -184,7 +184,7 @@ describe('deep links: tab, section, job and chat in the URL', () => {
     fireEvent.click(await within(await dialog()).findByRole('button', { name: /^Ask about / }));
     await waitFor(() => expect(window.location.search).toBe('?job=1&chat=1'));
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => popTo('/?job=1'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Close chat' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Hide chat' }));
     await waitFor(() => expect(window.location.search).toBe('?job=1'));
     expect(back).toHaveBeenCalledTimes(1);
     expect(chatOf('Co1')).toBeNull();
