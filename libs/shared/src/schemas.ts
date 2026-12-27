@@ -5,6 +5,8 @@ import { DAY, MAX_DAY, MIN_DAY, addDays } from './dates';
 import type { ApplyDetails, ApplyRecord, ApplyReviewAt, ApplyState, ApplyStop } from './apply';
 import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
+import type { SEARCH_EVERY } from './search';
+import type { ClosedEntry, ClosedReason } from './post-check';
 
 export const STATUSES = ['initialized', 'ingested', 'applied', 'screening', 'interviewing', 'offered', 'negotiation', 'snoozed', 'done'] as const;
 export const Status = z.enum(STATUSES);
@@ -431,7 +433,8 @@ export interface JobSummary {
 /** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
 export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string; /** This move to Done was the AI's, as a copy of another job. */ byAi?: true;
   /** A move to Done: how it ended, as `JobSummary.ended`; absent for one the app made. */ ended?: Ended;
-  /** A move to Done: the user's "Same" answer on a waiting copy. */ sameCopy?: true };
+  /** A move to Done: the user's "Same" answer on a waiting copy. */ sameCopy?: true;
+  /** A move to Done the still-open check made: the post had closed. */ closed?: true };
 /** Another job as a sentence names it: its company with the source and posters the web needs to name a job with no client found by its
  * post ("the Ladders → Dice post"), and its title. */
 export type JobRef = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'status' | 'archived'> & { title: string; history: HistoryItem[] };
@@ -513,7 +516,11 @@ export interface JobDetail extends JobSummary {
   rounds: Round[];
   /** What the agent sent when it applied for you; absent when it never submitted. */
   applyRecord?: { runId: number; at: string; record: ApplyRecord };
-  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string }[];
+  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string; /** The still-open check closed the job here. */ closed?: true }[];
+  /** What the last still-open check of the post found; only while the job is in To decide. */
+  postCheck?: { result: 'open' | 'signed_out' | 'blocked'; at: string };
+  /** A job back in To decide that the check once closed: why and when. */
+  closedBefore?: { reason: ClosedReason; at: string };
   /** The user's move that left this job Done, while it is still the newest move: what PATCH jobs/:id/status/note changes. */
   doneMove?: { eventId: number; note: string | null };
   /** Same as JobsData.noProfile: no resume, LinkedIn text or preferences yet. */
@@ -588,6 +595,10 @@ export interface JobsData {
   rejected: RejectedEntry[];
   /** Copies the AI moved to Done, still waiting for the user's OK. */
   duplicates?: DuplicateEntry[];
+  /** Jobs whose post closed, still waiting for the user's answer, newest first. The API always sends it (empty when none); absent from an older one. */
+  closed?: ClosedEntry[];
+  /** LinkedIn jobs in To decide the check could not read while signed out. */
+  linkedinUnchecked?: number;
   /** The user's auto-dismiss line. */
   line: number;
   /** The server's clock (ISO) when it built the list; an older API has none. */
@@ -696,6 +707,8 @@ export interface ProfileData {
   applyKeepOpenMin: number;
   /** Most tool calls the AI may make per answer (Settings, 1-TOOL_CALLS_MAX). */
   toolCalls: number;
+  /** How often To decide's posts are checked for having closed, in hours (SEARCH_EVERY); null = off. */
+  closedEveryHours?: (typeof SEARCH_EVERY)[number] | null;
 }
 /** The limit on AI tool calls per answer: its default and its top (Settings, `toolCalls`). */
 export const TOOL_CALLS_MIN = 1;

@@ -157,6 +157,13 @@ describe('routes', () => {
     expect([r.status, r.body.message]).toEqual([400, 'Set a follow-up date first']);
   });
 
+  it('PATCH job: `from` is ingested or absent', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://a.com/from'] })).body.created[0].id;
+    expect((await call('PATCH', `/jobs/${id}`, { followUpOn: '2030-01-01', from: 'ingested' })).body).toMatchObject({ followUpOn: '2030-01-01' });
+    const bad = await call('PATCH', `/jobs/${id}`, { followUpOn: '2031-01-01', from: 'done' });
+    expect([bad.status, (await call('GET', `/jobs/${id}`)).body.followUpOn]).toEqual([400, '2030-01-01']);
+  });
+
   it('PATCH status: today (the browser\'s date) sets the Applied default; a bad today is 400 and moves nothing', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
     expect((await call('PATCH', `/jobs/${id}/status`, { status: 'applied', today: '2026-02-30' })).status).toBe(400);

@@ -79,7 +79,7 @@ function useLater(kind: string, id: number, at: unknown) {
 const whereIs = (jobId: number, d: JobsData) => {
   const j = d.jobs.find((x) => x.id === jobId);
   if (!j || j.archived) return '';
-  const p = placeOf(j, { today: localDay(), rejected: d.rejected, duplicates: d.duplicates });
+  const p = placeOf(j, { today: localDay(), rejected: d.rejected, duplicates: d.duplicates, closed: d.closed });
   return p === 'decide' ? ' It is still in To decide.' : ` It is in ${PLACE_NAMES[p]}.`;
 };
 

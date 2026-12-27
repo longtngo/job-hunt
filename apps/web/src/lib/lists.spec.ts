@@ -1,6 +1,6 @@
 import { STATUSES, type JobSummary } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
-import { inFollowUp, PLACE_NAMES, PLACES, placeOf, type JobPlace, boardLists } from './lists';
+import { filteredKinds, inFollowUp, inboxLists, PLACE_NAMES, PLACES, placeOf, type JobPlace, boardLists } from './lists';
 
 const TODAY = '2026-12-22';
 const job = (o: Partial<JobSummary> = {}) => ({ id: 1, status: 'ingested', archived: false, followUpOn: null, stopped: false, ...o }) as JobSummary;
@@ -56,5 +56,27 @@ describe('placeOf', () => {
   });
   it('names the places in one ordered list', () => {
     expect(PLACES.map((p) => PLACE_NAMES[p])).toEqual(['To decide', 'Follow up', 'Applying', 'Applied', 'Screening', 'Interviewing', 'Offered', 'Negotiation', 'Snoozed', 'Filtered', 'Could not be read', 'Finished']);
+  });
+});
+
+describe('closed posts', () => {
+  const jobs = [1, 2, 3, 4, 5, 6].map((id) => job({ id, status: 'done' }));
+  const e = (jobId: number, day: number) => ({ jobId, at: `2026-12-${day}T10:00:00.000Z` });
+  const rejected = [e(1, 20), e(2, 21)], duplicates = [e(3, 14), e(4, 15)], closed = [e(5, 10), e(6, 11)];
+  const filtered = (ctx: object) => inboxLists(jobs, { today: TODAY, rejected, duplicates, ...ctx }).filtered.map((j) => j.id);
+
+  it('a closed job is filtered, not finished, on the Board too', () => {
+    const ctx = { today: TODAY, rejected: [], closed: [{ jobId: 1 }] };
+    expect(placeOf(job({ status: 'done' }), ctx)).toBe('filtered');
+    expect(boardLists([job({ status: 'done', statusChangedAt: '2026-12-01T00:00:00Z' })], ctx).finished).toEqual([]);
+  });
+  it('Filtered lists closed, then copies, then low scores, each newest first', () => {
+    expect(filtered({ closed })).toEqual([6, 5, 4, 3, 2, 1]);
+  });
+  it('each job in Filtered has its one reason', () => {
+    expect([...filteredKinds({ rejected, duplicates, closed })]).toEqual([[1, 'score'], [2, 'score'], [3, 'copy'], [4, 'copy'], [5, 'closed'], [6, 'closed']]);
+  });
+  it('with no `closed` (an older API) the order is newest first, whatever the reason', () => {
+    expect(filtered({ rejected: [...rejected, ...closed] })).toEqual([2, 1, 4, 3, 6, 5]);
   });
 });

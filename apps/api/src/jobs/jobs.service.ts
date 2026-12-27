@@ -5,13 +5,15 @@ import { STATUSES,
   type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
   endedBy, type Ending,
+  isLinkedinUrl, type ClosedEntry, type ClosedReason, type JobCheck,
 } from '@jh/shared';
 import { z } from 'zod';
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
+import { closedJobIds, isListed, parseCheck, parseReason, unansweredClosing } from './closed';
 import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
@@ -29,8 +31,8 @@ export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
 type JobRow = typeof jobs.$inferSelect;
 type StatusEventRow = typeof statusEvents.$inferSelect;
-/** A move to Done the user made: the app's own two (an auto-dismiss, a moved copy) say so on the event. */
-const isUsersDone = (e: StatusEventRow) => e.toStatus === 'done' && e.dismissScore === null && e.dupRun === null;
+/** A move to Done the user made: the app's own three (an auto-dismiss, a moved copy, a closed post) say so on the event. */
+const isUsersDone = (e: StatusEventRow) => e.toStatus === 'done' && e.dismissScore === null && e.dupRun === null && e.closedJson === null;
 /** The user's "Same" on a waiting copy (`sameCopy`): the note is the app's word for it, not a reason of theirs. */
 const isSameCopy = (e: StatusEventRow) => isUsersDone(e) && e.fromStatus === 'initialized' && e.note === 'duplicate';
 /** `JobDetail.doneMove`: none on a "Same" answer, which takes no reason. */
@@ -48,6 +50,7 @@ const UNDO_WINDOW = 10 * 60_000;
 const SHORT_UNDO = 60_000;
 /** The 400 for any hand move of a copy the AI moved to Done back to To decide. */
 const MOVED_COPY_REFUSAL = 'A moved copy is answered with Same job or Different job, not moved back.';
+const NOT_LISTED = 'That job is no longer in Filtered.';
 const SNOOZE_MAX = 366 * 86_400_000;
 const SnoozeIso = z.iso.datetime({ offset: true }); // an explicit offset; also rejects date-only and rolled-over days (2027-02-30)
 /** Round outcomes that close a round; a null or Pending round is still upcoming. */
@@ -222,7 +225,8 @@ export const researchSkip = (rs: RunRow[]): { reason: string } | null => {
 const newestReads = (db: DbHandle['db']): { out: string | null; job: JobRow }[] => {
   const reads = db.select({ out: runs.outputJson, job: jobs }).from(runs).innerJoin(jobs, eq(jobs.id, runs.jobId))
     .where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all();
-  return [...new Map(reads.map((r) => [r.job.id, r])).values()]; // later rows overwrite: each job's newest done read
+  const closed = closedJobIds(db); // a closed post is nobody's original
+  return [...new Map(reads.map((r) => [r.job.id, r])).values()].filter((r) => !closed.has(r.job.id)); // later rows overwrite: each job's newest done read
 };
 /** The jobs the exact check and the copy judge never offer for `me`: itself, a job flagged a copy of it, and a pair dismissed either way round. */
 export const copySkip = (me: JobRow) => {
@@ -346,7 +350,7 @@ export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied 
     ...done.map((e) => {
       // The newest move of a Done job carries the job's current outcome: an outcome edit writes no event.
       const outcome = ((e === done.at(-1) && o.status === 'done' ? o.outcome : e.outcome) ?? undefined) as Outcome | undefined;
-      return { kind: 'done' as const, outcome, at: e.at.toISOString(), ...(e.dupRun != null && { byAi: true as const }), ...endedOf(outcome ?? null, e) };
+      return { kind: 'done' as const, outcome, at: e.at.toISOString(), ...(e.dupRun != null && { byAi: true as const }), ...(e.closedJson !== null && { closed: true as const }), ...endedOf(outcome ?? null, e) };
     }),
     ...(o.archivedAt ? [{ kind: 'archived' as const, at: o.archivedAt.toISOString() }] : []),
     ...(o.status === 'ingested' && !o.archivedAt ? [{ kind: 'inbox' as const, at: o.statusChangedAt.toISOString() }] : []),
@@ -717,7 +721,7 @@ export class JobsService implements OnModuleInit {
    * `rules` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
   private signal(
     jobId: number,
-    kind: SignalKind | 'returned',
+    kind: SignalKind | 'returned' | 'closed_ok',
     statusEventId: number | null,
     by: 'user' | 'agent' = 'user',
     rules: Rules,
@@ -729,21 +733,26 @@ export class JobsService implements OnModuleInit {
     }).run();
   }
 
-  /** I3: the job is listed in Rejected automatically with this event (`rejectedEntries`' rule), else 409; an unknown job is 404. `batch`:
-   * the confirmed events and every job's newest event, read once by a caller that checks many items. */
-  private requireListed(jobId: number, eventId: number, batch?: { okd: Set<number | null>; newest: Map<number, StatusEventRow> }): void {
+  /** I3: the job is listed in Filtered with this event, as below the line (`rejectedEntries`' rule) or as closed (`unansweredClosing`),
+   * else 409; an unknown job is 404. Says which. `batch`: the confirmed events and every job's newest event, read once by a caller that
+   * checks many items. */
+  private requireListed(jobId: number, eventId: number, batch?: { okd: Set<number | null>; newest: Map<number, StatusEventRow> }): 'closed' | 'rejected' {
     const j = this.job(jobId);
     const okd = batch?.okd ?? this.okEvents();
     const e = batch ? (batch.newest.get(jobId) ?? null) : this.newestEvent(jobId);
-    const listed = e ? this.rejectedEntries([j], new Map([[jobId, e]]), okd) : [];
-    if (listed[0]?.eventId !== eventId) throw new ConflictException('That job is no longer in Filtered.');
+    const closed = unansweredClosing(j, e, okd);
+    const listed = closed ? e!.id : e && this.rejectedEntries([j], new Map([[jobId, e]]), okd)[0]?.eventId;
+    if (listed !== eventId) throw new ConflictException(NOT_LISTED);
+    return closed ? 'closed' : 'rejected';
   }
 
   private okEvents(): Set<number | null> {
-    return new Set(this.db.select({ id: ratingEvents.statusEventId }).from(ratingEvents).where(eq(ratingEvents.kind, 'ok')).all().map((r) => r.id));
+    // Two `=`, not `in`: a read scoped by kind, as the list's one-read-of-the-ratings test counts it.
+    return new Set(this.db.select({ id: ratingEvents.statusEventId }).from(ratingEvents).where(or(eq(ratingEvents.kind, 'ok'), eq(ratingEvents.kind, 'closed_ok'))).all().map((r) => r.id));
   }
 
-  /** OK (all): one `ok` signal per listed item on its dismissal event, all or nothing (I3). */
+  /** OK (all): one `ok` signal per listed item on its dismissal event (`closed_ok` for a closed post, which teaches nothing), all or
+   * nothing (I3). */
   okRejected(items: { jobId: number; eventId: number; same?: true }[]): { cleared: number } {
     const r = this.db.transaction(() => {
       // One read of each for the batch; an OK writes no status event, so `newest` stays true while the loop runs.
@@ -753,13 +762,13 @@ export class JobsService implements OnModuleInit {
         const dup = batch.newest.get(jobId)?.dupRun != null ? listedDup(this.db, jobId) : null; // the batch's one event read says which items are moves
         if (dup) {
           // A moved copy: its answer row only, never a rating signal (I11). A repeated item finds its answer and falls to requireListed's 409.
-          if (dup.eventId !== eventId) throw new ConflictException('That job is no longer in Filtered.');
+          if (dup.eventId !== eventId) throw new ConflictException(NOT_LISTED);
           writeDupAnswer(this.db, jobId, dup.runId, same ?? null, new Date(this.now()));
           continue;
         }
-        this.requireListed(jobId, eventId, batch);
+        const listed = this.requireListed(jobId, eventId, batch);
         if (same) throw new BadRequestException('Only a moved copy can be answered the same job.'); // a client mistake is refused, not ignored
-        this.signal(jobId, 'ok', eventId, 'user', rules);
+        this.signal(jobId, listed === 'closed' ? 'closed_ok' : 'ok', eventId, 'user', rules);
         batch.okd.add(eventId); // as the row just written: a repeated item is refused too
       }
       return { cleared: items.length };
@@ -783,7 +792,7 @@ export class JobsService implements OnModuleInit {
           continue;
         }
         const ok = this.db.select().from(ratingEvents)
-          .where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'ok'), eq(ratingEvents.statusEventId, eventId))).get();
+          .where(and(eq(ratingEvents.jobId, jobId), inArray(ratingEvents.kind, ['ok', 'closed_ok']), eq(ratingEvents.statusEventId, eventId))).get();
         if (!ok || this.now() - ok.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
         if (this.newestEvent(jobId)?.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused);
         this.db.delete(ratingEvents).where(eq(ratingEvents.id, ok.id)).run();
@@ -805,7 +814,7 @@ export class JobsService implements OnModuleInit {
   dupAnswer(jobId: number, same: boolean, eventId: number): void {
     this.db.transaction(() => {
       const m = movedCopy(this.db, jobId);
-      if (!m || eventId !== m.eventId) throw new ConflictException('That job is no longer in Filtered.');
+      if (!m || eventId !== m.eventId) throw new ConflictException(NOT_LISTED);
       // an archived copy: notDuplicate / applyAgain refuse it below, and the transaction takes the answer back
       writeDupAnswer(this.db, jobId, m.runId, same, new Date(this.now()));
       this.setStatus(jobId, 'initialized', 'system');
@@ -838,7 +847,8 @@ export class JobsService implements OnModuleInit {
   }
 
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
-   * else 409 and nothing is saved. The writer of a done -> ingested event besides a user's own move (setStatus; isMovedBack reads both). No outcome (R7). */
+   * else 409 and nothing is saved. A closed post takes no scores, is never checked again, and its move back teaches nothing. The writer of a
+   * done -> ingested event besides a user's own move (setStatus; isMovedBack reads both). No outcome (R7). */
   moveBack(jobId: number, eventId: number, scores?: YourScoresPatch, housekeeping = false): number {
     this.job(jobId);
     const sent = this.db.select({ dupRun: statusEvents.dupRun, at: statusEvents.at }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
@@ -849,17 +859,18 @@ export class JobsService implements OnModuleInit {
     const p = this.profileRow();
     const rules = this.rules(p);
     const moved = this.db.transaction(() => {
-      this.requireListed(jobId, eventId);
+      const listed = this.requireListed(jobId, eventId);
+      if (listed === 'closed' && scores) throw new BadRequestException('A closed post is moved back without scores.');
       if (scores) {
         const { score } = this.writeScores(jobId, scores, rules);
         const below = p.autoDismissBelow;
         if (!clearsLine(score, below)) throw new ConflictException(`Your scores keep it below your line of ${below}.`);
       }
       const at = new Date(this.now());
-      this.db.update(jobs).set({ status: 'ingested', outcome: null, statusChangedAt: at }).where(eq(jobs.id, jobId)).run();
+      this.db.update(jobs).set({ status: 'ingested', outcome: null, statusChangedAt: at, ...(listed === 'closed' && { checkAt: null, checkJson: null }) }).where(eq(jobs.id, jobId)).run();
       const ev = this.db.insert(statusEvents).values({ jobId, fromStatus: 'done', toStatus: 'ingested', at, followUpSet: false })
         .returning({ id: statusEvents.id }).get();
-      this.movedBack(jobId, ev.id, sent!.at, rules, housekeeping);
+      this.movedBack(jobId, ev.id, sent!.at, rules, housekeeping || listed === 'closed');
       return ev.id;
     });
     this.lessonsChanged();
@@ -874,7 +885,7 @@ export class JobsService implements OnModuleInit {
       const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
       const signal = last && this.db.select().from(ratingEvents)
         .where(and(inArray(ratingEvents.kind, ['moved_back', 'returned']), eq(ratingEvents.statusEventId, last.id))).get();
-      if (!isMovedBack(j, last ?? null) || !signal || !prior || prior.dismissScore === null || j.archivedAt || (eventId !== undefined && last.id !== eventId)) throw new BadRequestException('Nothing to undo.');
+      if (!isMovedBack(j, last ?? null) || !signal || !prior || (prior.dismissScore === null && prior.closedJson === null) || j.archivedAt || (eventId !== undefined && last.id !== eventId)) throw new BadRequestException('Nothing to undo.');
       if (this.now() - last.at.getTime() > (eventId === undefined ? SHORT_UNDO : UNDO_WINDOW)) throw new BadRequestException('Too late to undo that.');
       this.refuseIfMaySent(jobId, last.at);
       this.db.delete(ratingEvents).where(eq(ratingEvents.statusEventId, last.id)).run(); // foreign keys need it gone first
@@ -1157,7 +1168,9 @@ export class JobsService implements OnModuleInit {
       else byJob.set(r.jobId, [r]);
     }
     const index = new Map<string, string>();
+    const closed = closedJobIds(this.db);
     for (const j of this.db.select().from(jobs).orderBy(asc(jobs.id)).all()) {
+      if (closed.has(j.id)) continue;
       const rs = byJob.get(j.id) ?? [];
       try {
         const p = out<ParseOutput>(newestDone(rs, 'read'));
@@ -1183,7 +1196,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets or a later stage clears; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true } = {}): { eventId: number | null; followUpCleared?: true } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason } = {}): { eventId: number | null; followUpCleared?: true } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
@@ -1193,8 +1206,11 @@ export class JobsService implements OnModuleInit {
     let eventId: number | null = null; // null when nothing was written
     let cleared = false;
     const signalled = this.db.transaction((tx): boolean => {
-      const j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
+      let j = tx.select().from(jobs).where(eq(jobs.id, jobId)).get();
       if (!j) throw new NotFoundException(`Job ${jobId} not found`);
+      // The check closed the job after the user's view of To decide was drawn: a move from there is taken as if the closing had not
+      // landed (a refusal below rolls that back too).
+      if (by === 'user' && opts.from === 'ingested' && canMove('ingested', to)) j = this.reopen(j);
       // `from` is the status the user saw when they chose the move: a stale view writes nothing (before the same-status case, so a stale outcome edit is caught too).
       if (opts.from !== undefined && opts.from !== j.status) throw new ConflictException('This job has moved since you opened it.');
       // Invariant 10: a move into snoozed (user or system) needs a wake time in (now, now + 366 days], or no wake date (snoozeForever).
@@ -1239,7 +1255,9 @@ export class JobsService implements OnModuleInit {
       if (by === 'user' && j.status === 'done' && to === 'ingested' && movedCopy(this.db, jobId)) throw new BadRequestException(MOVED_COPY_REFUSAL);
       // A Done job the user moves back while it is listed under Rejected automatically is a "not right" too (the same moved_back signal as moveBack).
       const newestBefore = by === 'user' && j.status === 'done' && to === 'ingested' ? this.newestEvent(jobId) : null;
-      const wasListed = !!newestBefore && this.rejectedEntries([j], new Map([[jobId, newestBefore]]), this.okEvents(), true).length > 0; // quiet ones too: moving one back by hand is still the user's signal
+      const okd = newestBefore ? this.okEvents() : new Set<number | null>();
+      const wasClosed = unansweredClosing(j, newestBefore, okd);
+      const wasListed = wasClosed || (!!newestBefore && this.rejectedEntries([j], new Map([[jobId, newestBefore]]), okd, true).length > 0); // quiet ones too: moving one back by hand is still the user's signal
       // Where a snoozed job came from (its snooze event, newest while it is snoozed) decides which signal its next move writes.
       const origin = j.status === 'snoozed' ? (this.newestEvent(jobId)?.fromStatus ?? null) : j.status;
       const at = new Date(this.now());
@@ -1250,12 +1268,14 @@ export class JobsService implements OnModuleInit {
       cleared = by === 'user' && !opts.keepFollowUp && (j.status === 'applied' || j.status === 'screening' || j.status === 'interviewing') && to !== 'snoozed' && to !== 'done'
         && STATUSES.indexOf(to) > STATUSES.indexOf(j.status) && j.followUpOn !== null && j.followUpOn <= (opts.today ?? localDay(at));
       const followUp = followUpSet ? { followUpOn: addDays(opts.today ?? localDay(at), 7), followUpReason: copy.followUpDefault }
-        : to === 'done' || cleared ? { followUpOn: null, followUpReason: null } : {};
-      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, snoozeForever: forever, ...followUp }).where(eq(jobs.id, jobId)).run();
+        : (to === 'done' && !opts.closed) || cleared ? { followUpOn: null, followUpReason: null } : {}; // a closed post keeps the job's follow-up
+      // Moved back after a closing: the last check no longer speaks for the job.
+      const forget = newestBefore && newestBefore.closedJson !== null ? { checkAt: null, checkJson: null } : {};
+      tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, snoozeForever: forever, ...followUp, ...forget }).where(eq(jobs.id, jobId)).run();
       left = j.status === 'ingested';
       const ev = tx.insert(statusEvents)
         .values({
-          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.note?.trim() || null, ending: opts.ending ?? null, at, followUpSet,
+          jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.closed ? copy.closedPost.note(opts.closed) : opts.note?.trim() || null, closedJson: opts.closed ? JSON.stringify(opts.closed) : null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
           undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined, cleared: cleared || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
@@ -1271,12 +1291,85 @@ export class JobsService implements OnModuleInit {
       if (by === 'user' && origin === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       // Resolved here, not at the top: a move that writes no signal (a system one, an outcome edit) resolves nothing.
       if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.rules());
-      if (wasListed) this.movedBack(jobId, ev.id, newestBefore!.at, this.rules(), false);
+      if (wasListed) this.movedBack(jobId, ev.id, newestBefore!.at, this.rules(), wasClosed);
       return kind !== null || wasListed || (by === 'user' && to === 'done' && opts.outcome === 'Abandoned' && !!opts.note?.trim());
     });
     if (signalled) this.lessonsChanged();
     if (left) this.leftInbox(jobId);
     return cleared ? { eventId, followUpCleared: true } : { eventId };
+  }
+
+  /** A job with an unanswered closing is put back in To decide as if the check had never landed: the closing event and its rating rows go,
+   * and so does the check. Any other job is returned as it is. Inside the caller's transaction. */
+  private reopen(j: JobRow): JobRow {
+    const e = this.newestEvent(j.id);
+    if (!unansweredClosing(j, e, this.okEvents())) return j;
+    this.db.delete(ratingEvents).where(eq(ratingEvents.statusEventId, e!.id)).run(); // foreign keys need them gone first
+    this.db.delete(statusEvents).where(eq(statusEvents.id, e!.id)).run();
+    const back = { status: 'ingested', outcome: null, statusChangedAt: this.newestEvent(j.id)?.at ?? j.createdAt, checkAt: null, checkJson: null };
+    this.db.update(jobs).set(back).where(eq(jobs.id, j.id)).run();
+    return { ...j, ...back };
+  }
+
+  /** The still-open check's jobs (`id`: that one): in To decide, unarchived, with an http(s) link, no pasted text, no open apply run and no
+   * closing ever (one moved back is never checked again). */
+  private eligible(id?: number) {
+    return and(
+      id === undefined ? undefined : eq(jobs.id, id), eq(jobs.status, 'ingested'), isNull(jobs.archivedAt), isNull(jobs.sourceText),
+      or(like(jobs.url, 'http://%'), like(jobs.url, 'https://%')),
+      notInArray(jobs.id, this.db.select({ id: statusEvents.jobId }).from(statusEvents).where(isNotNull(statusEvents.closedJson))),
+      notInArray(jobs.id, this.db.select({ id: applyRuns.jobId }).from(applyRuns).where(inArray(applyRuns.state, [...APPLY_OPEN_STATES]))),
+    );
+  }
+
+  /** Every eligible job with what the check needs of it, the longest unread first: `base` is its last check, else its newest done read,
+   * else when it was added. Two statements, however many jobs. */
+  checkable(): { id: number; url: string; title: string | null; base: number; check: JobCheck | null; readAt: number | null }[] {
+    const found = this.db.select().from(jobs).where(this.eligible()).all();
+    const reads = new Map(this.db.select({ jobId: runs.jobId, outputJson: runs.outputJson, finishedAt: runs.finishedAt }).from(runs).innerJoin(jobs, eq(jobs.id, runs.jobId))
+      .where(and(this.eligible(), eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all().map((r) => [r.jobId, r])); // later rows win
+    return found.map((j) => {
+      const read = reads.get(j.id);
+      const readAt = read?.finishedAt?.getTime() ?? null;
+      return { id: j.id, url: j.url, title: readOutput(read)?.positionTitle ?? null, base: j.checkAt?.getTime() ?? readAt ?? j.createdAt.getTime(), check: parseCheck(j.checkJson), readAt };
+    }).sort((a, b) => a.base - b.base || a.id - b.id);
+  }
+
+  /** Stores what a read of `url` found, only while the check is on, the job still eligible and its link the one that was read; with `closed`
+   * the job also moves to Done. All in one transaction. */
+  saveCheck(id: number, url: string, check: JobCheck, closed?: ClosedReason): 'saved' | 'closed' | 'skipped' {
+    return this.db.transaction(() => {
+      if (this.profileRow().closedEveryHours === null) return 'skipped';
+      const j = this.db.select({ url: jobs.url }).from(jobs).where(this.eligible(id)).get();
+      if (j?.url !== url) return 'skipped';
+      this.db.update(jobs).set({ checkAt: new Date(this.now()), checkJson: JSON.stringify(check) }).where(eq(jobs.id, id)).run();
+      if (!closed) return 'saved';
+      this.setStatus(id, 'done', 'system', { from: 'ingested', outcome: 'Abandoned', closed });
+      return 'closed';
+    }, { behavior: 'immediate' });
+  }
+
+  /** The closings up to `upTo` were shown. Only forward, and never past now: a closing still to come is not seen. */
+  markClosedSeen(upTo: string): void {
+    const t = Date.parse(upTo);
+    if (Number.isNaN(t)) throw new BadRequestException('Not a valid time.');
+    const at = new Date(Math.min(t, this.now()));
+    this.db.update(profile).set({ closedSeenAt: at }).where(and(eq(profile.id, 1), or(isNull(profile.closedSeenAt), lt(profile.closedSeenAt, at)))).run();
+  }
+
+  /** Why a closing closed. A stored value that cannot be read still lists the job, as gone (a warning). */
+  private reasonOf(e: StatusEventRow): ClosedReason {
+    const reason = parseReason(e.closedJson);
+    if (!reason) this.log.warn({ event: 'closed-reason', jobId: e.jobId, eventId: e.id });
+    return reason ?? { code: 'gone' };
+  }
+
+  /** The unanswered closings, newest first; `unseen` after `seenAt`. */
+  private closedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>, okd: Set<number | null>, seenAt: Date | null): ClosedEntry[] {
+    return rows.flatMap((j) => {
+      const e = newest.get(j.id);
+      return unansweredClosing(j, e, okd) ? [{ jobId: j.id, eventId: e!.id, at: e!.at.toISOString(), reason: this.reasonOf(e!), unseen: !seenAt || e!.at > seenAt }] : [];
+    }).sort((a, b) => b.eventId - a.eventId);
   }
 
   /** Another outcome, or another ending, for a job already Done; true when what the learner counts changed. `ending` undefined keeps the
@@ -1393,24 +1486,28 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** `notesWas`: the note the writer started from. Another one stored now is someone else's newer words: refused, unless it is these words. */
-  patch(jobId: number, p: { notes?: string; notesWas?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string }): void {
-    const j = this.job(jobId);
-    // Up next leaves out Done and archived jobs, so a follow-up set there would never remind; clearing one is still allowed.
-    if (p.followUpOn != null || p.followUpReason !== undefined) {
-      if (p.archived ?? j.archivedAt) throw new BadRequestException('Restore the job first.');
-      if (j.status === 'done') throw new BadRequestException('A finished job has no follow-up. Move it out of Finished first.');
-    }
-    if (p.notes !== undefined && p.notesWas !== undefined && ![p.notesWas, p.notes].includes(j.notes ?? '')) throw new ConflictException(copy.notesClash);
-    const set: Partial<JobRow> = {};
-    if (p.notes !== undefined) set.notes = p.notes;
-    if (p.followUpOn !== undefined) set.followUpOn = p.followUpOn;
-    // A reason belongs to a date: clearing the date drops it, and there is none to give without one.
-    const on = p.followUpOn === undefined ? j.followUpOn : p.followUpOn;
-    if (p.followUpReason !== undefined && on === null) throw new BadRequestException('Set a follow-up date first');
-    if (p.followUpReason !== undefined || on === null) set.followUpReason = p.followUpReason || null;
-    if (p.archived !== undefined) set.archivedAt = p.archived ? (j.archivedAt ?? new Date(this.now())) : null;
-    this.db.transaction(() => {
+  /** `notesWas`: the note the writer started from. Another one stored now is someone else's newer words: refused, unless it is these words.
+   * `from: 'ingested'`: the follow-up was set from a page that shows the job in To decide. */
+  patch(jobId: number, p: { notes?: string; notesWas?: string; archived?: boolean; followUpOn?: string | null; followUpReason?: string; from?: 'ingested' }): void {
+    const wasArchived = this.db.transaction(() => {
+      let j = this.job(jobId);
+      // Up next leaves out Done and archived jobs, so a follow-up set there would never remind; clearing one is still allowed.
+      if (p.followUpOn != null || p.followUpReason !== undefined) {
+        if (p.archived ?? j.archivedAt) throw new BadRequestException('Restore the job first.');
+        // Set from a page that still shows the job in To decide, like a move from there: a closing nobody has answered is taken as if it
+        // had not landed (a refusal below rolls that back too). From anywhere else the job stays finished.
+        if (p.from === 'ingested') j = this.reopen(j);
+        if (j.status === 'done') throw new BadRequestException('A finished job has no follow-up. Move it out of Finished first.');
+      }
+      if (p.notes !== undefined && p.notesWas !== undefined && ![p.notesWas, p.notes].includes(j.notes ?? '')) throw new ConflictException(copy.notesClash);
+      const set: Partial<JobRow> = {};
+      if (p.notes !== undefined) set.notes = p.notes;
+      if (p.followUpOn !== undefined) set.followUpOn = p.followUpOn;
+      // A reason belongs to a date: clearing the date drops it, and there is none to give without one.
+      const on = p.followUpOn === undefined ? j.followUpOn : p.followUpOn;
+      if (p.followUpReason !== undefined && on === null) throw new BadRequestException('Set a follow-up date first');
+      if (p.followUpReason !== undefined || on === null) set.followUpReason = p.followUpReason || null;
+      if (p.archived !== undefined) set.archivedAt = p.archived ? (j.archivedAt ?? new Date(this.now())) : null;
       if (Object.keys(set).length) this.db.update(jobs).set(set).where(eq(jobs.id, jobId)).run();
       // A follow-up the user changed is theirs: undoing "I applied" no longer takes it back with the move. Put back as the move set it (the
       // edit's own Undo), it is the move's again.
@@ -1421,8 +1518,9 @@ export class JobsService implements OnModuleInit {
       } else if (p.archived === false && j.archivedAt) {
         this.enqueuer.resumeJob(jobId);
       }
+      return j.archivedAt;
     });
-    if (p.archived && !j.archivedAt) this.leftInbox(jobId);
+    if (p.archived && !wasArchived) this.leftInbox(jobId);
   }
 
   private markFollowUp(jobId: number): void {
@@ -1782,7 +1880,8 @@ export class JobsService implements OnModuleInit {
     this.db.transaction(() => {
       // Read here, not above: an Archive can land while the PDF is read.
       if (this.job(jobId).archivedAt) throw new BadRequestException('Restore the job first');
-      this.db.update(jobs).set({ sourceText: text }).where(eq(jobs.id, jobId)).run();
+      // With pasted text the job is never checked again, so what the last check said goes too.
+      this.db.update(jobs).set({ sourceText: text, checkAt: null, checkJson: null }).where(eq(jobs.id, jobId)).run();
       this.enqueuer.enqueue(jobId, 'read');
     });
   }
@@ -1876,7 +1975,11 @@ export class JobsService implements OnModuleInit {
       const moves = this.movesOf(all, newest);
       const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
     const duplicates = this.duplicateEntries(moves, newest);
-    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest)), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow, now: new Date().toISOString() };
+    const okd = this.okEvents();
+    const closed = this.closedEntries(all, newest, okd, p.closedSeenAt);
+    // To decide's LinkedIn jobs the check could not read, until the sign-in is good again.
+    const linkedinUnchecked = p.linkedinLogin === 'ok' ? 0 : all.filter((j) => inInbox(j) && isLinkedinUrl(j.url) && parseCheck(j.checkJson)?.result === 'signed_out').length;
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest, okd)), ...(duplicates.length && { duplicates }), closed, ...(linkedinUnchecked && { linkedinUnchecked }), line: p.autoDismissBelow, now: new Date().toISOString() };
   }
 
   /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
@@ -1912,12 +2015,12 @@ export class JobsService implements OnModuleInit {
   }
 
   /** I1: a job is listed iff it is Done, not archived, its newest status event is a below-the-line dismissal, its outcome is still that
-   * event's, and no OK confirmed that event. Best score first, ties newest dismissal first (R3). Every other case (moved since, a user's
+   * event's, and no OK confirmed that event (`isListed`). Best score first, ties newest dismissal first (R3). Every other case (moved since, a user's
    * Pass, re-dismissed: its new event; an outcome the user set since, which writes no event: they decided it) is not listed. */
   private rejectedEntries(rows: JobRow[], newest: Map<number, StatusEventRow>, okd = this.okEvents(), withQuiet = false): RejectedEntry[] {
     return rows.flatMap((j) => {
       const e = newest.get(j.id);
-      if (j.status !== 'done' || j.archivedAt !== null || e?.toStatus !== 'done' || j.outcome !== e.outcome || e.dismissScore === null || e.dismissBelow === null || okd.has(e.id) || (e.dismissQuiet && !withQuiet)) return [];
+      if (!isListed(j, e, okd) || e.dismissScore === null || e.dismissBelow === null || (e.dismissQuiet && !withQuiet)) return [];
       return [{ jobId: j.id, eventId: e.id, score: e.dismissScore, below: e.dismissBelow, refresh: e.refreshScore !== null, at: e.at.toISOString() }];
     }).sort((a, b) => b.score - a.score || b.eventId - a.eventId);
   }
@@ -1978,8 +2081,14 @@ export class JobsService implements OnModuleInit {
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(desc(applyRuns.id)).limit(1).get();
     const sentRecord = storedRun(sent?.fieldsJson);
+    // What the still-open check says: its last read while the job waits in To decide, and the closing it was moved back from.
+    const check = parseCheck(j.checkJson);
+    const shown = check?.result === 'open' || check?.result === 'signed_out' || check?.result === 'blocked' ? check.result : null;
+    const before = j.status === 'ingested' ? events.filter((e) => e.closedJson !== null).at(-1) : undefined;
     return {
       ...summary,
+      ...(j.status === 'ingested' && j.checkAt && shown && { postCheck: { result: shown, at: j.checkAt.toISOString() } }),
+      ...(before && { closedBefore: { reason: this.reasonOf(before), at: before.at.toISOString() } }),
       ...(sentRecord && { applyRecord: { runId: sent!.id, at: (sent!.endedAt ?? sent!.createdAt).toISOString(), record: applyRecordOf(sentRecord) } }),
       parse,
       postLine: this.postLineOf(id),
@@ -1999,7 +2108,7 @@ export class JobsService implements OnModuleInit {
       rounds: roundRows.map(toRound),
       timeline: events.map((e) => ({
         fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
-        note: e.note, at: e.at.toISOString(),
+        note: e.note, at: e.at.toISOString(), ...(e.closedJson !== null && { closed: true as const }),
       })),
       ...doneMove(events.at(-1)),
       noProfile,

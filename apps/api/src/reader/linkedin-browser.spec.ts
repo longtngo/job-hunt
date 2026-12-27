@@ -643,6 +643,7 @@ describe('LinkedinBrowser.read outcome callback (fake clock)', () => {
     const e = await fails(drive(mk(fakeChrome({ status: 429, body: 'slow down' })).read(JOB, live())));
     expect(e).not.toBeInstanceOf(ReaderError);
     expect((e as Error).message).toBe('HTTP 429 from www.linkedin.com');
+    expect((e as PlainReadError).status).toBe(429); // the still-open check rests LinkedIn on it
     const raw = await fails(drive(mk(fakeChrome({ gotoError: 'net::ERR_FAILED at https://www.linkedin.com/x?token=SECRET-QUERY' })).read(JOB, live())));
     expect((raw as Error).message).toBe("Couldn't open that link: the page could not be loaded.");
     const odd = await fails(drive(mk(fakeChrome({ gotoError: 'something odd at https://www.linkedin.com/x?token=SECRET-QUERY' })).read(JOB, live())));

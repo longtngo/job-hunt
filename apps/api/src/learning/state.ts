@@ -125,7 +125,7 @@ export const ratingRows = (handle: DbHandle, jobId?: number): RatingRow[] =>
 export type CommentJob = { jobId: number; eventId: number; note: string; at: number; markId: number };
 
 /** The jobs the user moved to Done with a note, newest event first: the job's newest status event is a user's Done move with a non-blank note and the job's CURRENT
- * outcome Abandoned (an outcome edit on Done moves no event, so the job row is the truth), not ended with No reply, not an auto-dismiss or a moved copy. A user's plain
+ * outcome Abandoned (an outcome edit on Done moves no event, so the job row is the truth), not ended with No reply, not an auto-dismiss, a moved copy or a closed post. A user's plain
  * move carries `undoJson`; a legacy pass (before undo_json) is told by its user `pass` signal row, and a note added later by its `comment` row. `at` is when the note
  * was written. The blank test is JS trim: SQLite's trim leaves a newline or tab. */
 export const commentJobs = (handle: DbHandle): CommentJob[] =>
@@ -136,7 +136,7 @@ export const commentJobs = (handle: DbHandle): CommentJob[] =>
       // "Same copy" closes a waiting copy with this word for a note: not the user's comment. A note they write on it later is one.
       sql`not (${statusEvents.fromStatus} is 'initialized' and ${statusEvents.note} is 'duplicate')`,
       sql`${statusEvents.id} = (select max(s.id) from status_events s where s.job_id = ${statusEvents.jobId})`,
-      eq(statusEvents.toStatus, 'done'), sql`exists (select 1 from jobs j where j.id = ${statusEvents.jobId} and j.outcome = 'Abandoned')`, isNotNull(statusEvents.note), isNull(statusEvents.dismissScore), isNull(statusEvents.dupRun),
+      eq(statusEvents.toStatus, 'done'), sql`exists (select 1 from jobs j where j.id = ${statusEvents.jobId} and j.outcome = 'Abandoned')`, isNotNull(statusEvents.note), isNull(statusEvents.dismissScore), isNull(statusEvents.dupRun), isNull(statusEvents.closedJson),
       or(isNull(statusEvents.ending), eq(statusEvents.ending, 'withdrew')),
       or(isNotNull(statusEvents.undoJson), sql`exists (select 1 from rating_events r where r.status_event_id = ${statusEvents.id} and r.kind in ('pass', 'comment') and r.by = 'user')`),
     )).orderBy(desc(statusEvents.id)).all()

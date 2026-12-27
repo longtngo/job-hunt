@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { api } from '@/api/client';
-import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
+import { MissingBasics, SKIP, skippedText } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { Quoted, useQuoteIds } from '@/features/shared/Quoted';
@@ -17,7 +17,7 @@ import { ScoreTile } from '@/features/shared/ScoreTile';
 import { ComparePosts, DuplicateNote, useDifferent } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
-import { jobInSentence, linkLabel, shortDate } from '@/lib/format';
+import { clock, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
 import { focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
@@ -44,6 +44,8 @@ import { Company, companySummary, Description, handNoAi, KnowClient, Loading, No
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the view renders or opens.
 const staleAsked = new Set<number>();
+// Jobs whose Keep out is being sent: by job, so leaving it and coming back does not send a second.
+const keeping = new Set<number>();
 export const ENDING: Record<Ended, { outcome: 'Abandoned' | 'Accepted' | 'Rejected'; ending?: 'noReply' | 'withdrew' }> = {
   passed: { outcome: 'Abandoned' }, noReply: { outcome: 'Abandoned', ending: 'noReply' }, withdrew: { outcome: 'Abandoned', ending: 'withdrew' }, accepted: { outcome: 'Accepted' }, rejected: { outcome: 'Rejected' },
 };
@@ -54,6 +56,10 @@ export interface JobViewProps {
   d: JobDetail;
   /** The jobs the app moved for you and still lists (GET /api/jobs): they take Keep out or Same job. */
   lists?: Lists;
+  /** It was waiting in To decide when it came up, and `lists.closed` has it now: it keeps To decide's buttons until the person moves on. */
+  closedUnder?: boolean;
+  /** The list has it among the jobs to decide, and it was opened as one. */
+  toDecide?: boolean;
   /** Closes the job. After a move that closes it, given the job that was next in the list: its row takes focus. */
   onClose: (next?: unknown) => void;
   /** The list or column the job is in, in its order. */
@@ -103,12 +109,29 @@ const unnamed = (d: JobDetail) => d.companySource === 'notNamed' || d.companySou
 // The user can name the client where none is named, or research failed on a post that came through a poster (or whose chain is unknown, an old parse).
 const canName = (d: JobDetail) => d.progress?.phase !== 'finding' && (unnamed(d) || (d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy)));
 
+/** The calm (i) box: each line on its own. */
+const InfoBox = ({ children, ...mark }: { children: ReactNode; 'data-closed-note'?: true; 'data-moved-back-note'?: true }) => (
+  <div {...mark} className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2">
+    <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
+    <p className="min-w-0 wrap-anywhere">{children}</p>
+  </div>
+);
+/** What the last check of a waiting job said; a result this page does not know says nothing. */
+function checkLine({ postCheck: c, url }: JobDetail): { text: string; warn?: true } | null {
+  if (c?.result === 'open') return { text: copy.closedPost.open(dayOrToday(c.at)) };
+  if (c?.result === 'signed_out') return { text: copy.closedPost.signedOut, warn: true };
+  if (c?.result === 'blocked') return { text: copy.closedPost.blocked(siteName(url)) };
+  return null;
+}
+
 const ago = (iso: string) => { const n = Math.max(0, daysSince(iso)); return n === 0 ? 'today' : n === 1 ? '1 day ago' : `${n} days ago`; };
 
 /** Where the job is and since when, in a few words. */
 function where(d: JobDetail, place: BarPlace, lists: Lists, today: string): string {
   if (d.status === 'snoozed') return d.snoozeUntil ? `Snoozed until ${fullWake(new Date(d.snoozeUntil))}` : 'Snoozed, no wake date';
   if (d.status === 'done') {
+    const closed = lists.closed?.find((x) => x.jobId === d.id);
+    if (closed) return copy.rejected.movedOn(dayOrToday(closed.at));
     if (d.sameCopy) return `Same job as another ${shortDate(d.statusChangedAt)}`;
     if (d.ended && !d.moved) return `${endedWord(d.ended)} ${shortDate(d.statusChangedAt)}`;
     if (d.moved) return 'Looks like a job you already have';
@@ -117,8 +140,8 @@ function where(d: JobDetail, place: BarPlace, lists: Lists, today: string): stri
   }
   if (d.stopped && d.duplicateOf) return d.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have';
   if (d.status === 'ingested' || d.status === 'initialized') {
-    if (d.wokeAt) return `Back from snooze ${daysSince(d.wokeAt) > 0 ? shortDate(d.wokeAt) : 'today'}`;
-    return d.movedBack ? copy.rejected.movedBack(daysSince(d.statusChangedAt) > 0 ? shortDate(d.statusChangedAt) : 'today') : `Added ${ago(d.statusChangedAt)}`;
+    if (d.wokeAt) return `Back from snooze ${dayOrToday(d.wokeAt)}`;
+    return d.movedBack ? copy.rejected.movedBack(dayOrToday(d.statusChangedAt)) : `Added ${ago(d.statusChangedAt)}`;
   }
   const due = place === 'follow' && d.followUpOn && dueLabel(d.followUpOn, today);
   return `${statusLabel(d.status)} ${ago(d.statusChangedAt)}${due ? `. Follow-up ${due.toLowerCase()}` : ''}`;
@@ -164,7 +187,20 @@ function PostLineBlock({ line }: { line: NonNullable<JobDetail['postLine']> }) {
   );
 }
 
-export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
+export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
+  const closed = lists.closed?.find((e) => e.jobId === read.id);
+  const under = !!closedUnder && !!closed;
+  // Read before the list was, after a closing or a move made elsewhere: it says done, and no list yet says why. It is drawn as it
+  // waited, and the list is read at once to settle it.
+  const ahead = !!toDecide && read.status === 'done' && !closed && !lists.rejected.some((e) => e.jobId === read.id) && !lists.duplicates?.some((e) => e.jobId === read.id);
+  const qc = useQueryClient();
+  useEffect(() => { if (ahead) void qc.invalidateQueries({ queryKey: ['jobs'] }); }, [ahead, qc]);
+  // Read again after the closing, it is drawn as it waited: every button moves it from To decide, which the server accepts.
+  const waited = useRef(read);
+  if (read.status === 'ingested') waited.current = read;
+  // What the facts line of a waiting job is made of.
+  const { statusChangedAt, movedBack, wokeAt } = waited.current;
+  const d: JobDetail = ahead || (under && read.status === 'done') ? { ...read, status: 'ingested', statusChangedAt, movedBack, wokeAt } : read;
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const jobBar = useContext(JobBar);
@@ -238,7 +274,6 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
 
   // Where the host goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked (none under Stay).
   // Archive closes under Stay too.
-  const qc = useQueryClient();
   const after = (archiving = false) => afterMove({ ids: rows ?? [], id: d.id, archiving, still, open: (id) => { opened.current = id; onOpen(id); }, close: onClose, back: onReturn });
   const archive = useArchive(d, onClose, () => after(true));
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
@@ -263,7 +298,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
     // A job that only changed columns on the Board stays open, whatever the setting says.
     const { go, reopen } = stays?.(to) ? { go: () => undefined, reopen: undefined } : after();
     void setStatus.mutateAsync({ id: d.id, status: to, from: d.status, ...(finish && ENDING[finish]) }).then(
-      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, save: saveNote }, r.followUpCleared); go(); },
+      (r) => { moveToast(d, to, r.eventId, (id) => undo(id, reopen), finish && { ended: finish, save: saveNote }, r.followUpCleared, under && to === 'applied' ? `${jobInSentence(d, true)} marked applied.` : undefined); go(); },
       (e: Error) => moveFailedToast(d, e, () => move(to, finish)),
     );
   };
@@ -287,7 +322,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
       return back;
     };
     void setStatus.mutateAsync({ id: d.id, status: 'snoozed', from: d.status, ...snoozeBody(until) }).then(
-      (r) => { snoozeToast(d, until, r.eventId, (id) => undo(id, reopen), again ? change : undefined); go(); },
+      (r) => { snoozeToast(d, until, r.eventId, (id) => undo(id, reopen), again ? change : undefined, under && until ? `${jobInSentence(d, true)} snoozed until ${fullWake(until)}.` : undefined); go(); },
       (e: Error) => moveFailedToast(d, e, retry, 'snooze'),
     );
   };
@@ -327,12 +362,15 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
       () => undefined, // the MutationCache toasts a refusal
     );
   };
+  // What Filtered lists it by, where the two buttons answer it: its closing first, as the server does.
+  const aside = closed ?? rejected;
   const keepOut = () => {
-    if (!rejected) return;
-    const items = [{ jobId: d.id, eventId: rejected.eventId }];
-    answered(() => ok.mutateAsync({ items }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
+    if (!aside || keeping.has(d.id)) return;
+    keeping.add(d.id);
+    const items = [{ jobId: d.id, eventId: aside.eventId }];
+    answered(() => ok.mutateAsync({ items }).finally(() => keeping.delete(d.id)), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
   };
-  const moveIn = () => { if (rejected) answered(() => back.mutateAsync({ eventId: rejected.eventId }), copy.rejected.backToast(sentence), (sent) => undoBack.mutateAsync({ id: d.id, eventId: sent.eventId })); };
+  const moveIn = () => { if (aside) answered(() => back.mutateAsync({ eventId: aside.eventId }), copy.rejected.backToast(sentence), (sent) => undoBack.mutateAsync({ id: d.id, eventId: sent.eventId })); };
   // Save and move to Inbox: the scores are saved by now, so a move that fails says that they stay. Undo puts back the job, then the ratings.
   const moveInSilently = useMoveBack(d.id, { silent: true });
   const putScores = useSetScores(d.id, { silent: true });
@@ -379,11 +417,30 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const enqueue = useEnqueue();
   const { once, pending } = useOnce();
   const [basics, setBasics] = useState(false);
+  // Silent: after a closed post was moved back, a refused start is said together with that move.
+  const startMoved = useEnqueue({ silent: true });
   const canApply = applyOn && d.status === 'ingested' && !!d.url && !d.applying && !d.agentApplied && !d.copyBlock;
   const refused = (skipped: { why: string }[]) => {
     for (const s of skipped) toast(s.why === 'already-submitted' ? `You already applied to ${d.company ?? 'this company'} through the agent.` : `Couldn't start ${jobInSentence(d)}: ${SKIP[s.why] ?? 'the queue did not take it'}.`);
   };
+  // A closed job cannot be queued: it goes back to To decide first. Refused, nothing was saved and the MutationCache says why.
+  const moveBackAndApply = (eventId: number) => once('apply', async () => {
+    await back.mutateAsync({ eventId });
+    if (qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed !== true) {
+      toast(copy.rejected.backToast(sentence));
+      return setBasics(true);
+    }
+    const stayed = `${sentence} is back in To decide, but did not start`;
+    try {
+      const res = await startMoved.mutateAsync([d.id]);
+      if (res.queued[0]) onOpenRun(res.queued[0].runId, d.id);
+      else toast.error(`${stayed}: ${skippedText(res.skipped)}.`);
+    } catch (e) {
+      toast.error(`${stayed}. ${(e as Error).message}`);
+    }
+  });
   const applyForMe = () => {
+    if (under) return moveBackAndApply(closed.eventId);
     if (qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed !== true) return setBasics(true);
     once('apply', async () => {
       const res = await enqueue.mutateAsync([d.id]);
@@ -407,9 +464,10 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
   const openRun = d.applying;
   const runOpen = !!openRun && (applyOn || openRun.state === 'confirm');
-  const place = barPlace(d, lists, today);
+  const place = barPlace(d, under ? { ...lists, closed: undefined } : lists, today);
+  const check = place === 'decide' && !under && qc.getQueryData<ProfileData>(['profile'])?.closedEveryHours !== null ? checkLine(d) : null;
   const act: Acts = {
-    pass: decide(() => move('done', 'passed')),
+    pass: decide(under ? keepOut : () => move('done', 'passed')),
     applied: decide(() => move('applied')),
     applyForMe: decide(applyForMe),
     openRun: () => { if (openRun) onOpenRun(openRun.runId, d.id); },
@@ -463,7 +521,7 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence} moved={!!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
-          {hasWhy ? <Why d={d} onLearned={onLearned} onSkills={hasSkills ? () => { pick('skills'); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="skills"]')?.focus()); } : undefined} onSkillsSettings={settings?.('#my-skills h2')} filtered={place === 'filtered' && rejected && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
+          {hasWhy ? <Why d={d} onLearned={onLearned} onSkills={hasSkills ? () => { pick('skills'); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="skills"]')?.focus()); } : undefined} onSkillsSettings={settings?.('#my-skills h2')} filtered={place === 'filtered' && rejected && !closed && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
         </div>
       ),
     },
@@ -550,10 +608,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         </div>
         {!working && (
           <>
-            <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <p data-facts className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="font-semibold">{d.salaryShort == null || d.salaryShort === copy.notListed ? 'Pay not listed' : d.salaryShort}</span>
               <span>{[...new Set([d.workMode, d.location === copy.notListed ? null : d.location].filter(Boolean))].join(', ') || copy.locationNotListed}</span>
               <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>
+              {check && <span data-post-check className={check.warn ? 'text-mid' : 'text-muted-foreground'}>{check.text}</span>}
               {nextRound && <span className="font-semibold">{nextRound.kind}{nextRound.scheduledAt && `: ${shortDate(nextRound.scheduledAt)}`}</span>}
               {d.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
               {d.postLine && (
@@ -574,14 +633,24 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
             <>
               {d.error?.run === 'read' ? <FailedSource job={d} onArchive={archive} inline /> : (d.error || d.progress) && <div role="status"><Progress job={d} onFix={() => undefined} boxed />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
               {basics && <div data-basics className="mt-3"><MissingBasics jobIds={[d.id]} onCancel={() => setBasics(false)} onStarted={(res) => { setBasics(false); onOpenRun(res.queued[0].runId, d.id); refused(res.skipped); }} /></div>}
-              {place === 'filtered' && rejected && (
-                <div className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2">
-                  <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
-                  <p className="min-w-0 wrap-anywhere">
+              {closed && (
+                <InfoBox data-closed-note>
+                  <b className="block">{copy.closedPost.closed}</b>
+                  <span className="block">{copy.closedPost.said(siteName(d.url), closed.reason)}</span>
+                  <span className="block">{copy.closedPost.checked(daysSince(closed.at) > 0 ? shortDate(closed.at) : `today at ${clock(closed.at)}`)}</span>
+                </InfoBox>
+              )}
+              {d.closedBefore && !closed && (
+                <InfoBox data-moved-back-note>
+                  <span className="block">{copy.closedPost.saidClosed(siteName(d.url), shortDate(d.closedBefore.at))}</span>
+                  <span className="block">{copy.closedPost.movedBack}</span>
+                </InfoBox>
+              )}
+              {place === 'filtered' && rejected && !closed && (
+                <InfoBox>
                     {copy.rejected.reason(rejected.score, rejected.below, rejected.refresh, false)}{rejected.rule ? ` ${copy.rejected.ruleLead} ${rejected.rule.text}${rejected.rule.id !== null ? `. ${copy.rejected.ruleBacked(rejected.rule.support, rejected.rule.movedBack, rejected.rule.min)}` : ''}` : rejected.dealbreaker ? ` ${copy.rejected.userDealbreaker(rejected.dealbreaker)}` : ''}
                     {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
-                  </p>
-                </div>
+                </InfoBox>
               )}
               <DuplicateNote job={d} onOpen={onLink} detail barred />
               <SimilarNote job={d} onOpen={onLink} info />

@@ -18,7 +18,8 @@ import { useMounted } from '@/lib/use-mounted';
 import { tooSoon, useRowGone } from '@/lib/too-soon';
 import { AutoRead } from './AutoRead';
 import { useUnsaved, wrongField } from './leave';
-import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, SkillsLost, toTitle, Toggle, undoable, enterSaves, undoOf, guarded, useKeepFocus } from './SettingRow';
+import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, SkillsLost, toTitle, Toggle, undoable, enterSaves, undoOf, guarded, useKeepFocus, LINE_DEBOUNCE_MS } from './SettingRow';
+import { StillOpen } from './StillOpen';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -55,7 +56,6 @@ function Resume({ p, bar }: { p: ProfileData; bar: boolean }) {
 }
 
 const WORK_MODES: [Preferences['workMode'], string][] = [['remote-or-hybrid', 'Remote or hybrid'], ['remote-only', 'Remote only'], ['any', 'Any']];
-const LINE_DEBOUNCE_MS = 300;
 
 // The select is never disabled (a disabled select drops keyboard focus), so the choice is a draft that saves once, after the last change.
 function HomeCity({ saved }: { saved: string | null }) {
@@ -225,7 +225,7 @@ function Answers({ answers }: { answers: DupAnswer[] }) {
 /** Weights, the filter line and copies. Switches act at once with what is saved; the sliders and numbers wait for Save. A weight is not
  * an AI input, so no score goes stale: it is worked out again when read. `share`: the skills part of the score in percent; null with
  * the skill match off, when Skills is a weight like the others; undefined when it could not be loaded (`retry` asks again). */
-function Scoring({ p, share, retry: reload }: { p: ProfileData; share: number | null | undefined; retry: () => void }) {
+function Scoring({ p, share, retry: reload, onSignIn }: { p: ProfileData; share: number | null | undefined; retry: () => void; onSignIn: () => void }) {
   // Try again goes once the share is in: focus moves on rather than dropping to the page.
   const keep = useKeepFocus();
   const put = usePatchProfile();
@@ -329,6 +329,8 @@ function Scoring({ p, share, retry: reload }: { p: ProfileData; share: number | 
         </div>
       </Section>
       <Section id="auto-dismiss" title="Filter out jobs for me">
+        {/* An API without the setting has no row. */}
+        {p.closedEveryHours !== undefined && <StillOpen saved={p.closedEveryHours} onSignIn={onSignIn} />}
         <SettingRow id="ad-on" label="Filter out low scores" hint="They move to Filtered in your Inbox, with the reason." error={line.error} width="w-auto">
           <Toggle id="ad-on" on={shown.enabled} label="Filter out low scores" describedBy={line.error ? 'ad-on-h ad-on-m' : 'ad-on-h'} disabled={held} onFlip={() => flip(line, shown.enabled)} />
         </SettingRow>
@@ -345,7 +347,7 @@ function Scoring({ p, share, retry: reload }: { p: ProfileData; share: number | 
           <Input id="dup-min" type="number" min={50} max={100} readOnly={flow.busy} disabled={!shownDup.enabled} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={badMin || undefined} aria-describedby={badMin ? 'dup-min-h dup-min-m' : 'dup-min-h'} value={f.min} onChange={num('min')} />
         </SettingRow>
         <p className="mt-2.5 text-sm text-muted-foreground">
-          {!saved.enabled ? 'Off. Nothing is filtered out.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
+          {!saved.enabled ? 'Off. No job is filtered out for its score.' : n > 0 ? 'Applies to jobs scored from now on, and to re-scores.' : `Applies to jobs scored from now on. No Inbox job scores below ${saved.below} right now.`}
         </p>
         {sweep.isError && !dirty ? (
           <div className={callout}>
@@ -443,12 +445,12 @@ export function ProfilePage() {
   ));
 }
 
-export function ScoringPage() {
+export function ScoringPage({ onSignIn = () => undefined }: { onSignIn?: () => void }) {
   const skills = useSkills();
   return useProfilePage((p) => {
     const s = skills.data?.settings;
     // Which of the two the Skills slider is has to be known first. Only before the first answer: a Try again keeps the form.
     if (!s && !skills.errorUpdateCount) return <div className="py-4"><Skeleton className="h-40 w-full" /></div>;
-    return <Scoring p={p} share={s && (s.mode === 'on' ? s.share : null)} retry={() => void skills.refetch()} />;
+    return <Scoring p={p} share={s && (s.mode === 'on' ? s.share : null)} retry={() => void skills.refetch()} onSignIn={onSignIn} />;
   });
 }

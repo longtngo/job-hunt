@@ -12,11 +12,11 @@ export const targetLabel = (s: string) => (s === 'ingested' ? 'To decide' : stat
 /** The message after a move from the status menu or Resume. `j` is the job as it was before the move. A resume to where it was reads "back to";
  * a finished job sent to To decide says its outcome was cleared. `eventId` null: the move wrote nothing, so there is nothing to Undo.
  * `followUpCleared`: the move answered a follow-up that was due, which the server then cleared.
- * `finish`: the user ended the job, said by how; the message holds a box for the reason or note, saved by `save`. */
-export function moveToast(j: JobSummary, to: Status, eventId: number | null, undo: (eventId: number) => Promise<unknown>, finish?: { ended: Ended; save: SaveNote }, followUpCleared?: boolean) {
+ * `finish`: the user ended the job, said by how; the message holds a box for the reason or note, saved by `save`. `said`: other words for it. */
+export function moveToast(j: JobSummary, to: Status, eventId: number | null, undo: (eventId: number) => Promise<unknown>, finish?: { ended: Ended; save: SaveNote }, followUpCleared?: boolean, said?: string) {
   const name = jobInSentence(j);
-  const text =
-    finish ? (finish.ended === 'passed' ? `Passed on ${name}.` : `Finished ${name}: ${finish.ended === 'withdrew' ? 'I withdrew' : endedWord(finish.ended).toLowerCase()}.`)
+  const text = said ? said
+    : finish ? (finish.ended === 'passed' ? `Passed on ${name}.` : `Finished ${name}: ${finish.ended === 'withdrew' ? 'I withdrew' : endedWord(finish.ended).toLowerCase()}.`)
     : j.status === 'done' && to === 'ingested' ? `Moved ${name} to ${targetLabel(to)}. The outcome${outcomeWord(j) && ` (${outcomeWord(j)})`} was cleared.`
     : j.status === 'snoozed' && to === (j.snoozedFrom ?? 'ingested') ? `Moved ${name} back to ${targetLabel(to)}.`
     : `Moved ${name} to ${targetLabel(to)}.`;
@@ -44,9 +44,9 @@ function noteBox(r: NoteRequest, save: SaveNote) {
 
 /** The message after a snooze (a time from the menu, Specify or Change date). A new date on a snoozed job writes no event (eventId null): its
  * Undo is `change`, which puts the old date back. */
-export function snoozeToast(j: JobSummary, until: Date | null, eventId: number | null, undo: (eventId: number) => Promise<unknown>, change?: () => Promise<unknown>) {
+export function snoozeToast(j: JobSummary, until: Date | null, eventId: number | null, undo: (eventId: number) => Promise<unknown>, change?: () => Promise<unknown>, said?: string) {
   const back = change ?? (typeof eventId === 'number' ? () => undo(eventId) : undefined);
-  toast(`Snoozed ${jobInSentence(j)}${until ? ` until ${fullWake(until)}` : ', no wake date'}.`,
+  toast(said ?? `Snoozed ${jobInSentence(j)}${until ? ` until ${fullWake(until)}` : ', no wake date'}.`,
     back ? { undo: { said: change ? `The snooze of ${jobInSentence(j)} is as it was.` : backIn(j), failed: `Couldn't undo the snooze of ${jobInSentence(j)}.`, run: back } } : {});
 }
 

@@ -68,6 +68,22 @@ describe('routes', () => {
     expect((await json('PUT', '/profile', { resumeText: 'cv' })).body.version).toBe(2);
   });
 
+  it('closedEveryHours reads 24, PUT and PATCH save 12-168 or null (off) without a version bump, and a stale expect is 409', async () => {
+    const read = async () => (await json('GET', '/profile')).body;
+    expect((await read()).closedEveryHours).toBe(24);
+    const p = await json('PATCH', '/profile', { closedEveryHours: 72 });
+    expect(p.body).toMatchObject({ closedEveryHours: 72, version: 1, replaced: { closedEveryHours: 24 } });
+    const undo = await json('PATCH', '/profile', { closedEveryHours: 12, expect: { closedEveryHours: 24 } });
+    expect(undo.status).toBe(409);
+    expect(await read()).toMatchObject({ closedEveryHours: 72, version: 1 });
+    expect((await json('PATCH', '/profile', { closedEveryHours: null })).body).toMatchObject({ closedEveryHours: null, replaced: { closedEveryHours: 72 } });
+    expect((await json('PATCH', '/profile', { closedEveryHours: 168, expect: { closedEveryHours: null } })).body.closedEveryHours).toBe(168);
+    expect((await json('PUT', '/profile', { closedEveryHours: 12 })).body).toMatchObject({ closedEveryHours: 12, version: 1 });
+    for (const method of ['PUT', 'PATCH']) expect((await json(method, '/profile', { closedEveryHours: 5 })).status).toBe(400);
+    expect((await json('PUT', '/profile', { closedEveryHours: null })).body.closedEveryHours).toBeNull();
+    expect((await json('PUT', '/profile', {})).body.closedEveryHours).toBeNull(); // not sent: left as it is
+  });
+
   it('PUT rejects below 11 with 400; a valid autoDismiss is saved', async () => {
     expect((await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 6 } })).status).toBe(400); // quiet is required
     expect((await json('PUT', '/profile', { autoDismiss: { enabled: true, below: 11, quiet: false } })).status).toBe(400);

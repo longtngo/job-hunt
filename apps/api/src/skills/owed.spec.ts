@@ -694,3 +694,35 @@ describe('when a score asks for a match', () => {
     expect([matchCalls(a).length, matchCalls(b).length, filtered(a)]).toEqual([1, 1, [0.8]]);
   });
 });
+
+describe('a post that closes while the decision is owed', () => {
+  const close = (id: number) => svc.setStatus(id, 'done', 'system', { from: 'ingested', outcome: 'Abandoned', note: 'Post closed: page not found (404).', closed: { code: 'gone', status: 404 } });
+  const events = (id: number) => db().select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
+  const closedIds = () => svc.list().closed?.map((c) => c.jobId);
+
+  it('a late score, match and re-score leave it closed: not moved, filtered or relabelled, and moved back it is not filtered', async () => {
+    const [a] = await owedJobs(1);
+    expect(listed(a)).toMatchObject({ matching: true, score: null });
+    close(a);
+    const before = events(a);
+    const stays = () => {
+      expect([status(a), events(a), closedIds(), svc.list().rejected, filtered(a)]).toEqual(['done', before, [a], [], []]);
+      expect(db().select().from(ratingEvents).all()).toEqual([]);
+    };
+    await reply(); // the held first score: 0.8, under the line
+    expect([row(a).owed, listed(a).score]).toEqual([0, 0.8]);
+    stays();
+    step = (_id, kind) => (kind === 'score' ? scored(2) : undefined);
+    pipe.enqueue(a, 'score');
+    await flush();
+    expect(listed(a).score).toBe(0.4);
+    stays();
+    expect(svc.dismissBelowLine(6)).toEqual({ moved: 0 });
+    stays();
+
+    svc.moveBack(a, before.at(-1)!.id);
+    await flush();
+    expect([status(a), filtered(a), closedIds()]).toEqual(['ingested', [], []]);
+    expect(belowLine(listed(a), { enabled: true, below: 6 })).toBe(false);
+  });
+});

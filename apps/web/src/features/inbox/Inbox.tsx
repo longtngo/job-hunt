@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { toast } from '@/lib/messages';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
-import { copy, localDay, type DuplicateEntry, type DupAuto, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
+import { ChevronDownIcon, ChevronRightIcon, XIcon } from 'lucide-react';
+import { copy, localDay, type ClosedEntry, type DuplicateEntry, type DupAuto, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
-import { type Enqueued, useApplyEnabled, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
+import { type Enqueued, useApplyEnabled, useClosedSeen, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
 import { MissingBasics, SKIP } from '@/features/applying/PanelCards';
 import { FollowUpDialog, useFollowUp } from '@/features/detail/FollowUp';
 import { useSaveNote } from '@/features/detail/MoveNote';
@@ -16,10 +16,10 @@ import { CountBubble } from '@/features/shared/MetaLine';
 import { companyNotes } from '@/lib/company';
 import { jobInSentence, linkLabel } from '@/lib/format';
 import type { AfterActs } from '@/features/detail/afterMove';
-import { beingRead, INBOX_LISTS, inboxLists, type ListId } from '@/lib/lists';
+import { beingRead, FILTERED_KINDS, filteredKinds, INBOX_LISTS, inboxLists, type FilteredKind, type ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
-import { useRowGone } from '@/lib/too-soon';
-import { JobRow, type RowActs } from './JobRow';
+import { useJustChanged, useOwnRedraw, useRowGone } from '@/lib/too-soon';
+import { ICON, JobRow, type RowActs } from './JobRow';
 import { UnreadLinks } from './UnreadLinks';
 import { useKeptFocus } from './use-kept-focus';
 
@@ -45,6 +45,16 @@ export interface InboxProps {
   rejected: RejectedEntry[];
   /** Copies the AI moved to Done, only those whose job is in `jobs`; missing on an older API. */
   duplicates?: DuplicateEntry[];
+  /** Posts that closed, only those whose job is in `jobs`; missing on an older API, and while there are none. */
+  closed?: ClosedEntry[];
+  /** LinkedIn jobs the check could not read while signed out. */
+  linkedinUnchecked?: number;
+  /** Hours between post checks, null for Off; missing on an older API. */
+  closedEvery?: ProfileData['closedEveryHours'];
+  /** Low scores are filtered out. */
+  lowOn?: boolean;
+  /** Opens where the person signs in to LinkedIn. */
+  onSignIn?: () => void;
   /** The user's copies setting. */
   dup?: DupAuto;
   /** The user's auto-dismiss line. */
@@ -60,6 +70,8 @@ const reveal = (e: Element | null | undefined) => e?.scrollIntoView({ inline: 'n
 const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
 // At least 44 wide under a finger: "Select" alone is narrower in some fonts.
 const LINK = `px-0 underline underline-offset-4 pointer-coarse:min-w-11 max-[839px]:min-w-11 [@media(height<480px)]:min-w-11 ${H}`;
+/** A link inside the notice's sentence: a line high, so a wrapped notice stays one row of the bar; the press area reaches past it. */
+const IN_LINE = `${LINK} relative h-auto max-[839px]:h-auto [@media(height<480px)]:h-auto after:absolute after:inset-x-0 after:-top-4 after:-bottom-2`;
 /** Two presses this close are one: the second lands on what took the first one's place. */
 const PRESS_GAP = 350;
 
@@ -69,24 +81,64 @@ export function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 
   return <FollowUpDialog d={job} focus={focus} onSave={follow.save} onClose={onClose} />;
 }
 
-export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], dup, line, onPassedOpen, unreadAside = false, covered = false }: InboxProps) {
+export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], closed, linkedinUnchecked = 0, closedEvery, lowOn = true, onSignIn = () => undefined, dup, line, onPassedOpen, unreadAside = false, covered = false }: InboxProps) {
   const today = localDay();
   const applyOn = useApplyEnabled(); // off: no Select, bulk start or basics card
   const qc = useQueryClient();
-  const lists = useMemo(() => inboxLists(jobs, { today, rejected, duplicates }), [jobs, today, rejected, duplicates]);
+  const lists = useMemo(() => inboxLists(jobs, { today, rejected, duplicates, closed }), [jobs, today, rejected, duplicates, closed]);
   const been = useMemo(() => companyNotes(all), [all]);
   const entries = useMemo(() => new Map(rejected.map((e) => [e.jobId, e])), [rejected]);
   const copies = useMemo(() => new Map(duplicates.map((d) => [d.jobId, d])), [duplicates]);
+  const closedBy = useMemo(() => new Map((closed ?? []).map((c) => [c.jobId, c])), [closed]);
+  const kinds = useMemo(() => filteredKinds({ rejected, duplicates, closed }), [rejected, duplicates, closed]);
   // The list drawn here: with the unread page in the job's place, To decide stays beside it.
   const here: ListId = list === 'unread' && unreadAside ? 'decide' : list;
   // Jobs being read from a link fold into one line; one typed by hand has its name and stays a row.
   const reading = here === 'decide' ? lists.decide.filter(beingRead) : [];
   const [open, setOpen] = useState(false);
-  const [shown, setShown] = useState(PAGE);
+  // How many rows are drawn: of the list, or of each group by itself.
+  const [shown, setShown] = useState<Partial<Record<FilteredKind | 'all', number>>>({});
   const items = lists[here];
+  // Filtered in groups: two reasons or more, and a server that knows of closed posts (an older one gets the list as it was).
+  const present = here === 'filtered' ? FILTERED_KINDS.filter((k) => items.some((j) => kinds.get(j.id) === k)) : [];
+  const grouped = closed !== undefined && present.length > 1;
+  const [folded, setFolded] = useState<ReadonlySet<FilteredKind>>(new Set());
   // As many pages as the open job needs: next can step past the rows asked for.
-  const drawn = Math.max(shown, Math.ceil((items.findIndex((j) => j.id === selectedId) + 1) / PAGE) * PAGE);
-  const rows = here === 'decide' ? items.filter((j) => !reading.includes(j)) : here === 'filtered' ? items.slice(0, drawn) : items;
+  const drawn = (of: JobSummary[], k: FilteredKind | 'all') => Math.max(shown[k] ?? PAGE, Math.ceil((of.findIndex((j) => j.id === selectedId) + 1) / PAGE) * PAGE);
+  const rows = here === 'decide' ? items.filter((j) => !reading.includes(j)) : items;
+  // The open job's group shows when it becomes the open one. Folding it after that is the person's choice, and stands.
+  const openKind = here === 'filtered' && selectedId !== null ? kinds.get(selectedId) : undefined;
+  useLayoutEffect(() => {
+    if (openKind) setFolded((f) => new Set([...f].filter((k) => k !== openKind)));
+  }, [selectedId, openKind]);
+
+  // Closings: unseen until Filtered is opened or the line is dismissed. `seenUpTo` hides them before the server's answer is in. `marked`
+  // keeps their New while Filtered stays open (by event, so an Undo brings it back). `unsent`: those whose send failed; they keep New for
+  // the session, and the send is made again when Filtered is next entered.
+  const [seenUpTo, setSeenUpTo] = useState('');
+  const [marked, setMarked] = useState<ReadonlySet<number>>(new Set());
+  const unseen = (closed ?? []).filter((c) => c.unseen && c.at > seenUpTo);
+  const [unsent, setUnsent] = useState<ReadonlySet<number>>(new Set());
+  const newIn = new Set([...marked, ...unseen.map((c) => c.eventId)]);
+  const seen = useClosedSeen();
+  const markSeen = (ids: number[]) => {
+    const upTo = (closed ?? []).reduce((a, c) => (c.at > a ? c.at : a), '');
+    setSeenUpTo(upTo);
+    seen.mutate({ upTo }, { onSuccess: () => setUnsent(new Set()), onError: () => setUnsent(new Set(ids)) });
+  };
+  const listBefore = useRef<ListId>(undefined);
+  useLayoutEffect(() => {
+    if (covered) return; // hidden under a search or a company's page: nothing here has been shown
+    const entering = listBefore.current !== here;
+    listBefore.current = here;
+    if (here !== 'filtered') return setMarked((m) => (m.size ? new Set() : m));
+    const ids = [...(entering ? unsent : []), ...unseen.map((c) => c.eventId)];
+    if (!ids.length) return;
+    setMarked((m) => new Set([...m, ...ids]));
+    // A closing that arrives while the list is open leaves the folds as they are.
+    if (entering) setFolded((f) => new Set([...f].filter((k) => k !== 'closed')));
+    markSeen(ids);
+  }, [here, covered, unseen.map((c) => c.eventId).join()]);
 
   const canApply = (j: JobSummary) => applyOn && j.status === 'ingested' && !!j.url && !j.applying && !j.agentApplied && !j.copyBlock;
   const [selecting, setSelecting] = useState(false);
@@ -96,7 +148,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   // The ticked jobs still in To decide, in the list's order: the queue runs them in this order.
   const chosen = lists.decide.filter((j) => ticked.has(j.id) && canApply(j)).map((j) => j.id);
   // Another list: its own page of rows, and no Select.
-  useLayoutEffect(() => { setShown(PAGE); endSelect(); }, [list]);
+  useLayoutEffect(() => { setShown({}); endSelect(); }, [list]);
 
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
@@ -134,10 +186,10 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const [out, setOut] = useState(0);
   // The Filtered list's own count, whichever list is shown: going to a shorter list takes no row, so holds no press.
   const rowGone = useRowGone(lists.filtered.map((j) => j.id));
-  const keepAll = async () => {
+  const keepAll = async (all: JobSummary[]) => {
     if (allOut.current || rowsOut.current) return;
     allOut.current = true;
-    let sent = lists.filtered.flatMap((j) => { const e = entries.get(j.id) ?? copies.get(j.id); return e ? [{ jobId: j.id, eventId: e.eventId }] : []; }); // no `same`: not counted
+    let sent = all.flatMap((j) => { const e = closedBy.get(j.id) ?? entries.get(j.id) ?? copies.get(j.id); return e ? [{ jobId: j.id, eventId: e.eventId }] : []; }); // no `same`: not counted
     try {
       try {
         await ok.mutateAsync({ items: sent });
@@ -146,14 +198,16 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
         // All or nothing: one job answered elsewhere refuses them all. Read the list again and send what is left, once.
         await qc.refetchQueries({ queryKey: ['jobs'] });
         const now = qc.getQueryData<JobsData>(['jobs']);
-        const left = new Set([...(now?.rejected ?? []), ...(now?.duplicates ?? [])].map((x) => `${x.jobId}:${x.eventId}`));
+        const left = new Set([...(now?.rejected ?? []), ...(now?.duplicates ?? []), ...(now?.closed ?? [])].map((x) => `${x.jobId}:${x.eventId}`));
         sent = sent.filter((x) => left.has(`${x.jobId}:${x.eventId}`));
         if (!sent.length) throw e;
         await ok.mutateAsync({ items: sent });
       }
       const items = sent;
+      const of = new Set(all.map((j) => kinds.get(j.id)));
       toast(copy.rejected.okAllToast(items.length), { undo: { said: copy.rejected.undoBackAll(items.length), failed: "Couldn't undo Keep all out.", run: () => {
         const back = undoOk.mutateAsync({ items });
+        setFolded((f) => new Set([...f].filter((k) => !of.has(k)))); // the rows come back in sight, and take focus
         focusAfterUndo(`article[data-job-id="${items[0].jobId}"]`, back);
         return back;
       } } });
@@ -170,7 +224,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const markAll = () => {
     if (marking.current) return;
     marking.current = true;
-    mark.mutateAsync({ ids: newIds }).catch(() => undefined).finally(() => { marking.current = false; });
+    mark.mutateAsync({ ids: newIds }).then(barRedrawn).catch(() => undefined).finally(() => { marking.current = false; });
   };
 
   const [follow, setFollow] = useState<{ id: number; focus: 'date' | 'reason' } | null>(null);
@@ -207,13 +261,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   };
   const queue = async (ids: number[]) => {
     const res = await enqueue.mutateAsync(ids);
-    if (res.queued.length) flushSync(endSelect);
+    if (res.queued.length) { flushSync(endSelect); barRedrawn(); }
     report(res);
   };
   // ponytail: reads the profile the App keeps cached, no fetch of its own; with none cached yet the basics card shows (it loads the profile).
   // upgrade path: useProfile() here once every spec that renders the Inbox serves GET /profile.
   const start = () => {
-    if (qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed !== true) return setBasics(chosen);
+    if (qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed !== true) { barRedrawn(); return setBasics(chosen); }
     once('bulk', () => queue(chosen));
   };
   // The card opens under the line, and grows when its details load: keep it in view as it sizes.
@@ -228,7 +282,28 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const startable = lists.decide.some(canApply);
   // Once shown, the line keeps its place while the list stays: a row passed must not move the next one out from under the pointer.
   const lineShown = useRef(false);
-  lineShown.current ||= !!(lists.unread.length || newIds.length || startable);
+  const unchecked = closedEvery === null ? 0 : linkedinUnchecked;
+  lineShown.current ||= !!(lists.unread.length || newIds.length || startable || unseen.length || unchecked);
+  // A group's header and Keep all take no press just after the list changed.
+  const listMoved = useJustChanged(`${here} ${lists.filtered.map((j) => j.id).join()}`);
+  // No row, and no button of the bar, takes a press just after the person's own press in the bar or on "Show more" redrew it: the bar's
+  // buttons take each other's places, and the rows move.
+  const [barRedrawn, justRedrawn] = useOwnRedraw();
+  const hold = (selector: string) => (e: MouseEvent) => {
+    const at = (e.target as Element).closest(selector);
+    if (!at || !justRedrawn({ detail: e.detail, currentTarget: (e.target as Element).closest('button, label') ?? at })) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  // "See them": the first closed job takes focus once its list is drawn.
+  const toClosed = useRef(false);
+  useLayoutEffect(() => {
+    if (!toClosed.current || here !== 'filtered') return;
+    const first = kept.ref.current?.querySelector<HTMLElement>(`article[data-job-id="${lists.filtered[0]?.id}"]`);
+    if (!first) return; // its group is still shut: the draw that unfolds it comes next
+    toClosed.current = false;
+    first.focus();
+  });
   const unreadLink = useRef(false);
   // Back from the unread page in the job's place: its link takes focus, as from the page here.
   const was = useRef(list);
@@ -247,13 +322,77 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     decide: ['Every job has a decision', 'New jobs from your searches and links show up here, best fit first.'],
     follow: ['No follow-ups due', 'Jobs you applied to come back here when it is time to check on them.'],
     snoozed: ['Nothing snoozed', 'Snooze a job to see it again on a date you choose.'],
-    filtered: ['Nothing filtered out', `Jobs that score below your line of ${line} are listed here, so you can check them.${off}`],
+    filtered: ['Nothing filtered out', closedEvery === undefined ? `Jobs that score below your line of ${line} are listed here, so you can check them.${off}`
+      : copy.closedPost.empty([lowOn && 'low scores', (dup?.enabled ?? true) && 'copies', closedEvery !== null && 'closed posts'].filter((x): x is string => !!x))],
   };
   const nCopies = items.filter((j) => copies.has(j.id)).length;
   const researched = lists.decide.filter((j) => j.status === 'ingested' && !j.researchSkipped && (!j.byHand || j.why != null)).length;
   const foot = here === 'decide' ? `${researched} researched, best fit first.`
     : here === 'snoozed' ? `Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then ${applyOn ? 'Apply for me, ' : ''}the re-score sweep and auto-dismiss skip them.`
-      : here === 'filtered' ? 'Your answers here teach the AI.' : '';
+      : here === 'filtered' && items.some((j) => kinds.get(j.id) !== 'closed') ? 'Your answers here teach the AI.' : '';
+
+  const row = (j: JobSummary) => (
+    <JobRow key={j.id} job={j} list={here} acts={acts} today={today} been={been.get(j.id)} line={line} noProfile={noProfile} applyOn={applyOn}
+      entry={here === 'filtered' ? entries.get(j.id) : undefined} duplicate={here === 'filtered' ? copies.get(j.id) : undefined}
+      closed={here === 'filtered' ? closedBy.get(j.id) : undefined} onlyClosed={here === 'filtered' && closed !== undefined && present.join() === 'closed'}
+      fresh={here === 'filtered' && closedBy.has(j.id) && newIn.has(closedBy.get(j.id)!.eventId)}
+      selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && canApply(j) ? ticked.has(j.id) : undefined} />
+  );
+  const keepButton = (all: JobSummary[], about?: string) => all.length > 1 && (
+    <Button variant="link" className={LINK} aria-describedby={about} disabled={ok.isPending || out > 0} onClick={(e) => { if (!listMoved(e)) void keepAll(all); }}>Keep all {all.length} out</Button>
+  );
+  const groupNames: Record<FilteredKind, string> = { closed: copy.closedPost.group, copy: copy.closedPost.copies, score: copy.closedPost.below(line) };
+  // A list's rows as far as they are drawn, then the way to more of them.
+  const paged = (of: JobSummary[], k: FilteredKind | 'all', about?: string): ReactNode[] => {
+    if (here !== 'filtered') return of.map(row);
+    const n = drawn(of, k);
+    return [...of.slice(0, n).map(row), of.length > n && (
+      <div key={`more-${k}`} className="border-b p-3 text-center"><Button variant="outline" className={H} aria-describedby={about} onClick={() => {
+        // The first of the new rows, not the button's next place.
+        flushSync(() => setShown((s) => ({ ...s, [k]: n + PAGE })));
+        barRedrawn();
+        kept.ref.current?.querySelector<HTMLElement>(`article[data-job-id="${of[n].id}"]`)?.focus();
+      }}>{copy.rejected.more(Math.min(PAGE, of.length - n))}</Button></div>
+    )];
+  };
+  // Headers and rows side by side, so a group that goes does not draw the other rows anew.
+  const body: ReactNode[] = !grouped ? paged(rows, 'all') : present.flatMap((k) => {
+    const of = items.filter((j) => kinds.get(j.id) === k);
+    return [
+      <div key={k} data-group-head className="flex min-h-11 flex-wrap items-center gap-x-3 border-b bg-background px-2">
+        <h3 className="min-w-0 flex-1">
+          <Button id={`group-${k}`} variant="ghost" className={`w-full justify-start px-2 font-semibold aria-expanded:not-hover:bg-transparent ${H}`} aria-expanded={!folded.has(k)}
+            onClick={(e) => { if (!listMoved(e)) setFolded((f) => { const next = new Set(f); if (!next.delete(k)) next.add(k); return next; }); }}>
+            {folded.has(k) ? <ChevronRightIcon /> : <ChevronDownIcon />}{groupNames[k]} <span className="font-medium text-muted-foreground tabular-nums">{of.length}</span>
+          </Button>
+        </h3>
+        <span className="pr-2">{keepButton(of, `group-${k}`)}</span>
+      </div>,
+      ...(folded.has(k) ? [] : paged(of, k, `group-${k}`)),
+    ];
+  });
+  // The line above To decide, and its parts. Select's bar takes the notice's place.
+  const notice = selecting ? null : unseen.length > 0 ? [
+    <span key="closed" className="min-w-0 flex-1 text-muted-foreground">{copy.closedPost.line(unseen.length)}{' '}
+      <Button variant="link" className={IN_LINE} onClick={() => { barRedrawn(); toClosed.current = true; onList('filtered'); }}>{copy.closedPost.see(unseen.length)}</Button>
+    </span>,
+    <Button key="x" variant="ghost" className={ICON} aria-label={copy.closedPost.dismiss} title={copy.closedPost.dismiss} onClick={() => { barRedrawn(); markSeen(unseen.map((c) => c.eventId)); }}><XIcon /></Button>,
+  ] : unchecked > 0 ? (
+    <span key="signin" className="min-w-0 flex-1 text-mid">{copy.closedPost.unchecked(unchecked)}{' '}
+      <Button variant="link" className={IN_LINE} onClick={onSignIn}>{copy.closedPost.signIn}</Button>
+    </span>
+  ) : null;
+  const unreadButton = lists.unread.length > 0 && (
+    <Button key="unread" variant="link" className={`${LINK} h-auto min-h-9 min-w-0 shrink text-left whitespace-normal max-[839px]:h-auto max-[839px]:min-h-11 [@media(height<480px)]:h-auto [@media(height<480px)]:min-h-11`} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
+      {lists.unread.length === 1 ? '1 link could not be read' : `${lists.unread.length} links could not be read`}
+    </Button>
+  );
+  const select = !selecting && startable && <Button key="select" variant="link" className={LINK} onClick={() => { barRedrawn(); setSelecting(true); }}>Select</Button>;
+  const seenButton = !selecting && newIds.length > 0 && <Button key="seen" variant="link" className={`${LINK} min-w-0 shrink text-right whitespace-normal`} disabled={mark.isPending} onClick={markAll}>Mark {newIds.length} new as seen</Button>;
+
+  const only = closed !== undefined ? present[0] : undefined;
+  const summary = only === 'closed' ? copy.closedPost.count(items.length) : only === 'copy' ? (nCopies === 1 ? '1 copy' : `${nCopies} copies`)
+    : only === 'score' ? `${items.length} below your line of ${line}` : `${nCopies ? `${nCopies === 1 ? '1 copy' : `${nCopies} copies`}, ` : ''}${items.length - nCopies} below your line of ${line}`;
 
   return (
     <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
@@ -268,26 +407,28 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
               </Button>
             ))}
           </div>
-          <section aria-labelledby="inbox-list" data-focus-group>
+          <section aria-labelledby="inbox-list" data-focus-group onClickCapture={hold('article[data-job-id]')}>
             <h2 id="inbox-list" data-focus-home={items.length > 0 || undefined} tabIndex={-1} className="sr-only">{NAMES[here]}</h2>
             {here === 'decide' && lineShown.current && (
-              <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
-                {lists.unread.length > 0 && (
-                  <Button variant="link" className={`${LINK} h-auto min-h-9 min-w-0 shrink text-left whitespace-normal max-[839px]:h-auto max-[839px]:min-h-11 [@media(height<480px)]:h-auto [@media(height<480px)]:min-h-11`} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
-                    {lists.unread.length === 1 ? '1 link could not be read' : `${lists.unread.length} links could not be read`}
-                  </Button>
-                )}
-                <span className="flex-1" />
-                {selecting ? (
+              <div onClickCapture={hold('button')} className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
+                {notice ? (
+                  // The notice and, at the end of its row, its X and Select; what else there is goes on a second row.
                   <>
-                    {/* It goes with the rows it starts: focus goes to the first row left, not up to the heading. */}
-                    <Button key="start" data-to-row className={H} disabled={!chosen.length || pending('bulk')} onClick={start}>Start {chosen.length}</Button>
-                    <Button key="cancel" variant="ghost" className={H} onClick={endSelect}>Cancel</Button>
+                    {notice}
+                    {select}
+                    {(unreadButton || seenButton) && <div key="second" className="relative flex min-w-0 basis-full items-center justify-between gap-x-3">{unreadButton || <span />}{seenButton}</div>}
                   </>
                 ) : (
                   <>
-                    {startable && <Button key="select" variant="link" className={LINK} onClick={() => setSelecting(true)}>Select</Button>}
-                    {newIds.length > 0 && <Button key="seen" variant="link" className={LINK} disabled={mark.isPending} onClick={markAll}>Mark {newIds.length} new as seen</Button>}
+                    {unreadButton}
+                    <span className="flex-1" />
+                    {selecting ? (
+                      <>
+                        {/* It goes with the rows it starts: focus goes to the first row left, not up to the heading. */}
+                        <Button key="start" data-to-row className={H} disabled={!chosen.length || pending('bulk')} onClick={start}>Start {chosen.length}</Button>
+                        <Button key="cancel" variant="ghost" className={H} onClick={() => { barRedrawn(); endSelect(); }}>Cancel</Button>
+                      </>
+                    ) : <>{select}{seenButton}</>}
                   </>
                 )}
               </div>
@@ -295,7 +436,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
             {selecting && basics && (
               <div data-basics className="border-b p-2">
                 {/* It posts every id at once and calls onStarted when any was queued; with none it keeps open and says why. */}
-                <MissingBasics jobIds={basics} onCancel={() => setBasics(null)} onStarted={(res) => { flushSync(endSelect); report(res); }} />
+                <MissingBasics jobIds={basics} onCancel={() => { barRedrawn(); setBasics(null); }} onStarted={(res) => { flushSync(endSelect); barRedrawn(); report(res); }} />
               </div>
             )}
             {reading.length > 0 && (
@@ -316,25 +457,14 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
                 })}
               </div>
             )}
-            {here === 'filtered' && items.length > 0 && (
+            {here === 'filtered' && items.length > 0 && !grouped && (
               <div className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
-                <span className="text-muted-foreground">{nCopies > 0 && `${nCopies === 1 ? '1 copy' : `${nCopies} copies`}, `}{items.length - nCopies} below your line of {line}</span>
+                <span className="text-muted-foreground">{summary}</span>
                 <span className="flex-1" />
-                {items.length > 1 && <Button variant="link" className={LINK} disabled={ok.isPending || out > 0} onClick={() => void keepAll()}>Keep all {items.length} out</Button>}
+                {keepButton(items)}
               </div>
             )}
-            {rows.map((j) => (
-              <JobRow key={j.id} job={j} list={here} acts={acts} today={today} been={been.get(j.id)} line={line} noProfile={noProfile} applyOn={applyOn}
-                entry={here === 'filtered' ? entries.get(j.id) : undefined} duplicate={here === 'filtered' ? copies.get(j.id) : undefined}
-                selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && canApply(j) ? ticked.has(j.id) : undefined} />
-            ))}
-            {items.length > rows.length && here === 'filtered' && (
-              <div className="p-3 text-center"><Button variant="outline" className={H} onClick={() => {
-                // The first of the new rows, not the button's next place.
-                flushSync(() => setShown(drawn + PAGE));
-                rowsNow()[drawn]?.focus();
-              }}>{copy.rejected.more(Math.min(PAGE, items.length - drawn))}</Button></div>
-            )}
+            {body}
             {items.length === 0 ? (
               <div className="mx-auto max-w-md px-6 py-12 text-center">
                 <h3 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none">{empty[here][0]}</h3>

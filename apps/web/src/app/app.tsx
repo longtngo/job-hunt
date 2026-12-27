@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { localDay, needsYouOf } from '@jh/shared';
+import { copy, localDay, needsYouOf } from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
 import { toast } from '@/lib/messages';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
@@ -179,7 +179,9 @@ export function App() {
   // Settings opens on Profile each time you come to it, as when it was remounted per visit.
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(linked.section ?? 'profile');
   const [addSource, setAddSource] = useState(false);
-  useEffect(() => { if (tab !== 'profile') setSettingsTab('profile'); }, [tab]);
+  // The Inbox's "Sign in" opened this visit to Settings.
+  const [bySignIn, setBySignIn] = useState(false);
+  useEffect(() => { if (tab !== 'profile') { setSettingsTab('profile'); setBySignIn(false); } }, [tab]);
   // A pending "Add a source…" dies with the visit: leaving AI tools (or Settings) before it opened must not reopen the form later.
   useEffect(() => { if (tab !== 'profile' || settingsTab !== 'ai-tools') setAddSource(false); }, [tab, settingsTab]);
   // See what the scorer learned: the Profile's learning section, once the panel has gone (its focus trap would take focus back, and
@@ -212,9 +214,10 @@ export function App() {
   // Kept while the list is: the Inbox's own memos and rows hang on them.
   const rejected = useMemo(() => (data?.rejected ?? []).filter((e) => live.some((j) => j.id === e.jobId)), [data, live]);
   const duplicates = useMemo(() => (data?.duplicates ?? []).filter((e) => live.some((j) => j.id === e.jobId)), [data, live]);
+  const closed = useMemo(() => data?.closed?.filter((e) => live.some((j) => j.id === e.jobId)), [data, live]);
   const q = filter.trim();
   const hits = q ? live.filter((j) => matches(j, q.toLowerCase())) : [];
-  const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates };
+  const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates, closed: data?.closed };
   const lists = inboxLists(live, placeCtx);
   // The nav's Inbox counts To decide alone: null (a placeholder) while the jobs are out, nothing when their load failed.
   const inboxCount = data ? lists.decide.length : isError ? 0 : null;
@@ -245,9 +248,11 @@ export function App() {
   // The jobs "After you decide", previous and next step through: the shown list's rows (one being read is a line, not a row), or the
   // open job's column on the Board.
   const page = useMemo(() => (company === null ? null : companyPage(live, company, placeCtx)), [company, live, placeCtx.today]);
-  const rows = company !== null ? (page?.ids ?? []) : tab !== 'board' ? rowIds(lists, list) : (finished ? board.finished : column ? board[column] : []).map((j) => j.id);
-  // "After you decide" on an open job of a company goes through its open ones: never to one already decided.
-  const deciding = page?.open.some((j) => j.id === selectedId) ? page.open.map((j) => j.id) : rows;
+  const listed = company !== null ? (page?.ids ?? []) : tab !== 'board' ? rowIds(lists, list) : (finished ? board.finished : column ? board[column] : []).map((j) => j.id);
+  // The job on show that was one to decide when it came up: a check that closes its post takes it from the list, never from the person.
+  const toDecide = useRef<{ id: number; on: string } | null>(null);
+  const on = `${tab} ${list} ${company}`;
+  const closedUnder = (id: number) => toDecide.current?.id === id && toDecide.current.on === on && !!data?.closed?.some((e) => e.jobId === id);
   const shownList = finished ? 'finished' : list;
   // On arrival the first job shows beside the list, without a word to the address or the job, until the user acts in it. It holds
   // while its job is in the list, so a poll that brings a better one does not swap what is being read.
@@ -259,14 +264,36 @@ export function App() {
   if (mode === 'pane' && listPage && data && !q && selectedId === null && company === null && !shut && !aside && shownList !== 'unread') {
     const kept = first.current?.list === shownList ? first.current : null;
     // Once the person is over it (pointer, scroll, focus), it stays though it left the list: what they would press is what they see.
-    const held = !!kept?.held && live.some((j) => j.id === kept.id);
-    auto = kept && (held || rows.includes(kept.id)) ? kept.id : (rows[Math.min(kept ? at.current : 0, rows.length - 1)] ?? null);
+    const held = !!kept && (!!kept.held || closedUnder(kept.id)) && live.some((j) => j.id === kept.id);
+    auto = kept && (held || listed.includes(kept.id)) ? kept.id : (listed[Math.min(kept ? at.current : 0, listed.length - 1)] ?? null);
     first.current = auto === null ? null : { id: auto, list: shownList, held: kept?.id === auto && kept.held };
   }
   const hold = () => { if (auto !== null && first.current) first.current.held = true; };
   const shownId = selectedId ?? auto;
+  const closedOpen = shownId !== null && closedUnder(shownId) ? shownId : null;
+  const waits = shownId !== null && lists.decide.some((j) => j.id === shownId);
+  if (closedOpen === null) toDecide.current = waits ? { id: shownId, on } : null;
+  // A closing that a search's count has replaced on the status line is not said again when the line comes back.
+  const closing = closedOpen === null ? null : data!.closed!.find((e) => e.jobId === closedOpen)!.eventId;
+  const counting = !!q && !!data;
+  const spoken = useRef<{ event: number | null; over: number | null }>({ event: null, over: null });
+  if (counting) spoken.current.over = spoken.current.event;
+  else if (closing !== null) spoken.current.event = closing;
+  // It keeps its place among the rows until then, so previous, next and "After you decide" go on from where it was. A company's page
+  // still lists it, among the filtered, so it is taken out of there first.
+  const keptAt = (ids: number[], i: number) => {
+    if (closedOpen === null) return ids;
+    const rest = ids.filter((id) => id !== closedOpen);
+    return [...rest.slice(0, i), closedOpen, ...rest.slice(i)];
+  };
+  const rows = keptAt(listed, at.current);
   const place = shownId === null ? -1 : rows.indexOf(shownId);
   if (place >= 0) at.current = place;
+  // "After you decide" on an open job of a company goes through its open ones: never to one already decided.
+  const opens = page?.open.map((j) => j.id) ?? [];
+  const openAt = useRef(0);
+  if (shownId !== null && opens.includes(shownId)) openAt.current = opens.indexOf(shownId);
+  const deciding = opens.includes(selectedId!) || (company !== null && closedOpen !== null) ? keptAt(opens, openAt.current) : rows;
   const unreadSide = company === null && inbox && list === 'unread' && shownId === null;
   // A company's research, beside its list with no job open, or a phone's page.
   const aboutSide = !!page && shownId === null && (!compact || about);
@@ -632,7 +659,7 @@ export function App() {
     const jobs = (now?.jobs ?? []).filter((j) => !j.archived);
     const job = jobs.find((j) => j.id === id);
     if (job) {
-      const ctx = { today: localDay(), rejected: now?.rejected ?? [], duplicates: now?.duplicates };
+      const ctx = { today: localDay(), rejected: now?.rejected ?? [], duplicates: now?.duplicates, closed: now?.closed };
       // On the Board a job it shows stays there: a due one is in Follow up too, and that is not where the person was.
       const on = tab === 'board' && stageOf(job, ctx);
       const found = on ? { tab: 'board' as const, stage: on } : locate(jobs, id, ctx, list);
@@ -775,7 +802,7 @@ export function App() {
       <div hidden={!!q || company !== null} className={q || company !== null ? undefined : 'contents'}>
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen noProfile={data.noProfile} onAdd={() => setAdding(true)} onSearch={() => { setNewSearch(true); go('searches'); }} />) : (
         <>
-          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} covered={!!q || company !== null} /></TabsContent>
+          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} closed={closed} linkedinUnchecked={data.linkedinUnchecked} closedEvery={profile?.closedEveryHours} lowOn={profile?.autoDismiss?.enabled} onSignIn={() => goSettings('integrations', () => setBySignIn(true))} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} covered={!!q || company !== null} /></TabsContent>
           <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board lists={board} all={data.jobs} stage={stage} onStage={(s) => { if (s !== stage) { setSelectedId(null); setShut(false); } setStage(s); }} selectedId={shownId} onOpen={openRow} onChat={openChat} onDecide={(id) => (id === selectedId ? passedOpen(id) : undefined)} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
@@ -792,7 +819,7 @@ export function App() {
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
-      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
+      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} bySignIn={bySignIn} /></TabsContent>
       </div>
     </>
   );
@@ -825,7 +852,7 @@ export function App() {
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
             {/* Always mounted: a live region is only announced once it is on the page. */}
-            <p role="status" className="sr-only">{q && data ? `${matchCount(hits.length)} found` : ''}</p>
+            <p role="status" className="sr-only">{counting ? `${matchCount(hits.length)} found` : closing !== null && closing !== spoken.current.over ? copy.closedPost.announce : ''}</p>
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
             {/* The notices give way (and scroll) before the message bar lies over the tabs: the row keeps 40dvh, the bar's height at most. */}
             <div inert={pageUp} className={expanded || subPage ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
@@ -846,7 +873,7 @@ export function App() {
                 </section>
               )}
               <JobBar.Provider value={jobBar}>
-              <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={company === null && tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} onClose={closeJob} onOpen={stepTo} rows={deciding} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
+              <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={company === null && tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} closedUnder={closedOpen !== null} toDecide={waits} onClose={closeJob} onOpen={stepTo} rows={deciding} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
                 back={company !== null ? (page?.name ?? 'Back') : came?.jh?.from ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} companyLink={companyLink} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || aboutSide || chatCovers || chatGone || (!listPage && shownId === null)}
                 empty={mode === 'pane' && rows.length > 0 && (
                   <div className="m-auto max-w-md px-6 text-center">

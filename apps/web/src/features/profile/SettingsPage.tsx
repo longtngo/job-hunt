@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
@@ -6,10 +6,12 @@ import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ClaudeAccount } from '@/features/firstrun/FirstRun';
 import { useAiAuth, useApplyEnabled, useHealth } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
+import { byPress, justOpened, useOwnRedraw } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
 import { AppSettings } from './ChatSettings';
 import { ExtensionSettings } from './ExtensionSettings';
+import { focusLost } from '@/lib/return-focus';
 import { LabsSettings } from './LabsSettings';
 import { Learning } from './Learning';
 import { MySkills } from './MySkills';
@@ -45,13 +47,23 @@ function Answers() {
 }
 
 /** `tab`: the App's choice, which the address names; without it the page keeps its own. */
-export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, onResume }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void; /** To the resume, on its own page. */ onResume?: () => void }) {
+export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, onResume, bySignIn }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void; /** To the resume, on its own page. */ onResume?: () => void; bySignIn?: boolean }) {
   const compact = useCompact();
   const [picked, setPicked] = useState<SettingsTab>(tab ?? 'list');
   const at = tab ?? picked;
   const page: PageId = at === 'list' ? 'profile' : at;
   const open = !compact || at !== 'list';
   const go = (t: SettingsTab) => { setPicked(t); onTab?.(t); };
+  // A double press on a "Sign in" lands on what it opened: the list from the Inbox's, the page from the Scoring row's. Opened any other
+  // way, the list takes a press at once.
+  const [held] = useState(() => !!bySignIn && byPress());
+  const [signedIn, justSignedIn] = useOwnRedraw();
+  const hold = (e: MouseEvent) => {
+    const b = (e.target as Element).closest('button, a, label');
+    if (!b || !justSignedIn({ detail: e.detail, currentTarget: b })) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
   // The Claude account is on the Accounts page in the desktop app only (`ClaudeAccount`): the row names it then.
   const shell = !!useHealth().data?.shell;
   const claude = !!useAiAuth(shell).data && shell;
@@ -67,7 +79,11 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
   useEffect(() => {
     const before = was.current;
     was.current = { open, page };
-    if (before.page !== page) pane.current?.scrollTo?.(0, 0);
+    if (before.page !== page) {
+      pane.current?.scrollTo?.(0, 0);
+      // A button inside the page opened another one: its focus went with it.
+      if (focusLost(null)) pane.current?.querySelector<HTMLElement>('h2')?.focus();
+    }
     if (!compact || before.open === open) return;
     // Focus already in what now shows (the screen turned) stays where it is.
     if ((open ? pane.current : list.current)?.contains(document.activeElement)) return;
@@ -90,7 +106,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
         <h2 tabIndex={-1} data-focus-home={(compact && !open) || undefined} className={cn(compact ? 'sr-only' : 'border-b px-4 py-4 text-xl font-semibold outline-none')}>Settings</h2>
         <nav aria-label="Settings pages">
           {PAGES.map(([id, name, hint]) => (
-            <button key={id} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
+            <button key={id} ref={held ? justOpened : undefined} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
               className={cn('flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm wrap-anywhere', !compact && id === page ? 'bg-accent' : 'hover:bg-muted')}>
               <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : id === 'integrations' && claude ? `${hint}, Claude` : hint}</span></span>
               {compact && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
@@ -99,7 +115,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
         </nav>
       </div>
       {open && (
-        <div ref={pane} className={cn('min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
+        <div ref={pane} onClickCapture={hold} className={cn('min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
           {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" data-settings-back onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
           {/* Outline buttons are white with a border, as in the prototype. */}
           <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
@@ -110,7 +126,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
             </div>}
             {page === 'skills' && <MySkills onResume={onResume ?? (() => go('profile'))} />}
             {page === 'profile' && <ProfilePage />}
-            {page === 'scoring' && <ScoringPage />}
+            {page === 'scoring' && <ScoringPage onSignIn={() => { signedIn(); pick('integrations'); }} />}
             {page === 'apply' && <Answers />}
             {page === 'integrations' && <><IntegrationsPage /><div className={WRAP}><ClaudeAccount /></div></>}
             {page === 'ai-tools' && <AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} />}

@@ -43,6 +43,10 @@ export const jobs = sqliteTable('jobs', {
   snoozeForever: integer('snooze_forever', { mode: 'boolean' }).notNull().default(false),
   /** When the user dismissed the Woke badge (opened the job or clicked its x); a wake at or before it no longer shows. */
   wakeSeenAt: ts('wake_seen_at'),
+  /** When the still-open check last read the post; null: never, or moved back since. */
+  checkAt: ts('check_at'),
+  /** What that read said (JobCheck), as JSON. */
+  checkJson: text('check_json'),
 });
 
 export const statusEvents = sqliteTable('status_events', {
@@ -73,6 +77,8 @@ export const statusEvents = sqliteTable('status_events', {
   dupRun: integer('dup_run').references(() => runs.id),
   /** How the user finished a move to Done with outcome Abandoned; null for a pass, and on every older row. */
   ending: text('ending').$type<'noReply' | 'withdrew'>(),
+  /** Set only when the still-open check closed the job: why (ClosedReason), as JSON. */
+  closedJson: text('closed_json'),
 }, (t) => [index('status_events_job_id_id_idx').on(t.jobId, t.id)]); // a job's newest event (the moved-copy reads)
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */
@@ -190,6 +196,12 @@ export const profile = sqliteTable('profile', {
   dupAutoOn: integer('dup_auto_on', { mode: 'boolean' }).notNull().default(DUP_AUTO_DEFAULT.enabled),
   dupAutoMin: integer('dup_auto_min').notNull().default(DUP_AUTO_DEFAULT.min),
   learnRuleMin: integer('learn_rule_min').notNull().default(2),
+  /** How often the posts in To decide are checked for having closed, in hours; null = off. */
+  closedEveryHours: integer('closed_every_hours').default(24),
+  /** Closings up to here were seen. */
+  closedSeenAt: ts('closed_seen_at'),
+  /** The last round of the check (LastCheck), as JSON. */
+  lastCheckJson: text('last_check_json'),
 });
 
 /** Append-only answers to a moved or flagged copy: the newest row per (job, run) is the answer. same: 1 same job, 0 not the same, null = OK all (never counted). */

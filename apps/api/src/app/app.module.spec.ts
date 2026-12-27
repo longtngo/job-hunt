@@ -9,6 +9,7 @@ import { DB } from '../db/tokens';
 import { JobsService } from '../jobs/jobs.service';
 import { SnoozeWaker } from '../jobs/snooze-waker';
 import { PIPELINE_LINKEDIN_GATE, PipelineService } from '../pipeline/pipeline.service';
+import { PostCheckService } from '../post-check/post-check.service';
 import { SearchService } from '../search/search.service';
 import { SkillsService } from '../skills/skills.service';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
@@ -155,4 +156,30 @@ it('bootstrap starts the search timer', async () => {
   expect(start).toHaveBeenCalledTimes(1);
   await app.close();
   start.mockRestore();
+});
+
+it('fake config: the still-open check works offline: a ?closes post reads fine, then closes its job', async () => {
+  process.env.JOB_HUNT_AI = 'fake';
+  process.env.JOB_HUNT_READER = 'fake';
+  const app = await boot();
+  const jobs = app.get(JobsService);
+  const id = jobs.create(['https://a.com/j/1?closes'], false).created[0].id;
+  await vi.waitFor(() => expect(jobs.detail(id).status).toBe('ingested'), { timeout: 5000, interval: 50 });
+  await app.get(PostCheckService).checkNow().round;
+  expect(jobs.list().closed!.map((c) => c.jobId)).toEqual([id]);
+  await app.close();
+});
+
+it('bootstrap starts the check timer; shutdown stops the check before the database closes', async () => {
+  const start = vi.spyOn(PostCheckService.prototype, 'start');
+  const app = await boot();
+  expect(start).toHaveBeenCalledTimes(1);
+  start.mockRestore();
+  const handle = app.get<DbHandle>(DB);
+  const check = app.get(PostCheckService);
+  let openAtStop: boolean | undefined;
+  const destroy = check.onModuleDestroy.bind(check);
+  vi.spyOn(check, 'onModuleDestroy').mockImplementation(() => { openAtStop = handle.sqlite.open; return destroy(); });
+  await app.close();
+  expect(openAtStop).toBe(true);
 });

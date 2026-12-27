@@ -35,8 +35,9 @@ export function focusFallback(jobId?: string | null, near?: Near) {
  * covers the page), else the page's heading. */
 export function focusRest() {
   focusFallback();
+  // Then the empty Inbox or Board's heading: a screen of its own, outside the tabs, so no `panel()`.
   // Last, the page itself: Finished, Settings and Activity have no heading that takes it.
-  for (const sel of ['[data-chat-title]', 'header h1', '[role="tabpanel"][data-state="active"]']) {
+  for (const sel of ['[data-chat-title]', '[data-focus-home]', 'header h1', '[role="tabpanel"][data-state="active"]']) {
     if (!focusLost(null)) return;
     document.querySelector<HTMLElement>(sel)?.focus();
   }

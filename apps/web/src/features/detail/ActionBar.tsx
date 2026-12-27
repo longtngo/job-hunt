@@ -1,7 +1,7 @@
 import { ChatOn } from '@/features/chat/live';
 import { useLayoutEffect, useRef, type ReactNode, useContext } from 'react';
 import { AlarmClockIcon, BanIcon, BellIcon, ChevronDownIcon, ExternalLinkIcon, MessageCircleIcon, MoreHorizontal } from 'lucide-react';
-import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
+import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, type ClosedEntry, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { dayLabel } from '@/lib/follow-up';
 import { jobInSentence } from '@/lib/format';
@@ -13,7 +13,7 @@ import { followItems, type useFollowUp } from './FollowUp';
 import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { snoozeChoices, type SnoozeKey, type TimedKey } from './snooze';
 
-export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[]; /** Your score line. */ line?: number }
+export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[]; closed?: readonly ClosedEntry[]; /** Your score line. */ line?: number }
 /** Which set of buttons the bar draws. `none`: a job still being read or that could not be read, whose own box holds its ways out; the bar has only the post. */
 export type BarPlace = 'none' | 'copy' | 'decide' | 'applying' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished';
 

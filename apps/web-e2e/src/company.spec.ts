@@ -500,6 +500,8 @@ test('focus goes to the research on a phone: pressed there, and when the list it
   await list(page).getByRole('button', { name: /^About/ }).click();
   await expect(about).toBeFocused();
   await wide(page);
+  // The list is inert until the page hears of the new width, and focus() on it then does nothing.
+  await expect(covered(page)).toHaveCount(0);
   await list(page).getByRole('button', { name: /^About/ }).focus();
   await expect(list(page).getByRole('button', { name: /^About/ })).toBeFocused();
   await page.setViewportSize({ width: 390, height: 844 });

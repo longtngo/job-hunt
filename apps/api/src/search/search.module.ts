@@ -30,7 +30,7 @@ export function adapterDeps(env: NodeJS.ProcessEnv = process.env, lane: LaneRead
 @Module({
   imports: [PipelineModule, JobsModule],
   controllers: [SearchController],
-  exports: [SearchService],
+  exports: [SearchService, SEARCH_FETCH], // the still-open check reads the same gate
   providers: [
     SearchService,
     { provide: SEARCH_FETCH, useFactory: () => (readConfig().fakeReader ? null : realFetch) },

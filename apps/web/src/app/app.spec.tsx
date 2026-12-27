@@ -1254,6 +1254,379 @@ describe('App shell', () => {
     expect(window.location.hash).toBe('');
   });
 
+  describe('a closed post', () => {
+    const closed = (jobId: number, unseen = false) => ({ jobId, eventId: 100 + jobId, at: '2026-11-20T10:00:00.000Z', reason: { code: 'gone', status: 404 }, unseen });
+    const jobs = [job(1), job(2, { status: 'done', company: 'Zed' })];
+
+    it('counts as Filtered everywhere: the address of a link, the counts and the search', async () => {
+      serve({ jobs, closed: [closed(2)] });
+      window.history.replaceState(null, '', '/?job=2');
+      renderApp();
+      await waitFor(() => expect(window.location.search).toBe('?list=filtered&job=2'));
+      expect(screen.getByRole('button', { name: 'Filtered 1' })).toBeTruthy();
+      fireEvent.change(await findBox(), { target: { value: 'zed' } });
+      expect(results().getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Filtered 1']);
+    });
+
+    it('Undo of a Move to Inbox made on its row returns to it in Filtered', async () => {
+      let back = false;
+      localStorage.clear(); // "After you decide" is the next job: an earlier test may have chosen Stay
+      server.use(
+        http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, jobs: back ? [jobs[0], job(2, { company: 'Zed' })] : jobs, ...(!back && { closed: [closed(2)] }) })),
+        http.post('*/api/jobs/2/move-back', () => { back = true; return HttpResponse.json({ eventId: 9 }); }),
+        http.post('*/api/jobs/2/move-back/undo', () => { back = false; return HttpResponse.json({}); }),
+      );
+      window.history.replaceState(null, '', '/?list=filtered&job=2');
+      renderApp();
+      fireEvent.click(await screen.findByRole('button', { name: 'Move to Inbox: Zed' }));
+      await screen.findByRole('heading', { name: 'Nothing filtered out' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+      expect((await screen.findByRole('button', { name: 'Filtered 1' })).getAttribute('aria-pressed')).toBe('true');
+      await act(() => new Promise<void>((r) => setTimeout(r, 200)));
+      expect(window.location.search).toBe('?list=filtered&job=2');
+    });
+
+    it('the line counts listed jobs only, and Sign in opens Accounts', async () => {
+      serve({ jobs: [...jobs, job(3, { status: 'done', archived: true })], closed: [closed(2, true), closed(3, true)], linkedinUnchecked: 2 });
+      server.use(http.post('*/api/post-check/seen', () => HttpResponse.json({})));
+      integrations();
+      renderApp();
+      expect(await screen.findByText('1 post closed.')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+      expect(screen.queryByText(/posts? closed\./)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in to LinkedIn' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Accounts/ }).getAttribute('aria-current')).toBe('page'));
+    });
+
+    it.each([
+      ['the Inbox\'s "Sign in"', () => screen.getByRole('button', { name: 'Sign in to LinkedIn' }), 'integrations'],
+      ['the profile menu', async () => { fireEvent.keyDown(profileButton(), { key: 'Enter' }); return screen.findByRole('menuitem', { name: /Profile & settings/ }); }, 'scoring'],
+      ['the profile menu (after an earlier "Sign in" visit)', async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in to LinkedIn' }));
+        await screen.findByRole('navigation', { name: 'Settings pages' });
+        fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
+        await screen.findByRole('button', { name: 'Sign in to LinkedIn' });
+        fireEvent.keyDown(profileButton(), { key: 'Enter' });
+        return screen.findByRole('menuitem', { name: /Profile & settings/ });
+      }, 'scoring'],
+    ])('a second press on the Settings list right after %s opened it', async (_n, find, after) => {
+      serve({ jobs, closed: [], linkedinUnchecked: 2 });
+      integrations();
+      renderApp();
+      await screen.findByRole('button', { name: 'Sign in to LinkedIn' });
+      const opener = await find();
+      fireEvent.pointerDown(opener, { clientX: 500, clientY: 500 });
+      fireEvent.click(opener);
+      const list = await screen.findByRole('navigation', { name: 'Settings pages' });
+      fireEvent.click(within(list).getByRole('button', { name: /^Scoring/ }), { detail: 1 });
+      // Held: still where "Sign in" went. Any other way in, the press is taken.
+      await waitFor(() => expect(list.querySelector('[aria-current="page"]')!.getAttribute('data-page')).toBe(after));
+    });
+
+    it.each([
+      [24, 'Copies and closed posts appear here.'],
+      [null, 'Copies appear here.'],
+      [undefined, 'Jobs that score below your line of 5 are listed here, so you can check them.'],
+    ])('the empty Filtered list reads the profile: check every %s hours', async (closedEveryHours, words) => {
+      serve({ jobs: [job(1)] });
+      server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, closedEveryHours })));
+      renderApp();
+      fireEvent.click(await screen.findByRole('button', { name: 'Filtered' }));
+      expect(await screen.findByText(words)).toBeTruthy();
+    });
+  });
+
+  describe('a post that closes under the open job', () => {
+    const closed = (jobId: number) => ({ jobId, eventId: 100 + jobId, at: new Date().toISOString(), reason: { code: 'gone', status: 404 }, unseen: true });
+    const ids = [1, 2, 3];
+    /** The jobs as the server has them: `gone` closed by a check, `kept` answered. */
+    let gone: number[], kept: number[], reads: number[];
+    beforeEach(() => {
+      gone = []; kept = []; reads = []; localStorage.clear();
+      const state = (id: number) => (gone.includes(id) || kept.includes(id) ? { status: 'done' as const, outcome: 'Abandoned' as const } : {});
+      server.use(
+        http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, jobs: ids.map((id) => job(id, { score: 9 - id, ...state(id) })), closed: gone.map(closed) })),
+        http.get('*/api/jobs/:id', ({ params }) => { reads.push(Number(params.id)); return HttpResponse.json(detail(Number(params.id), state(Number(params.id)))); }),
+        http.post('*/api/post-check/seen', () => HttpResponse.json({})),
+        http.post('*/api/jobs/rejected/ok', () => { kept = [...gone]; gone = []; return HttpResponse.json({}); }),
+        http.post('*/api/jobs/rejected/ok/undo', () => { gone = [...kept]; kept = []; return HttpResponse.json({}); }),
+      );
+    });
+    const check = async (...of: number[]) => { gone = of; await act(() => qc.invalidateQueries({ queryKey: ['jobs'] })); };
+    const bar = (id: number) => screen.getByRole('toolbar', { name: `Actions for Co${id}` });
+    const buttons = (id: number) => [...bar(id).querySelectorAll('[data-bar-row] button')].map((b) => b.textContent!.replace(/[A-Z]$/, ''));
+    const spoken = () => screen.getAllByRole('status').find((e) => e.textContent === copy.closedPost.announce);
+    const open = async (path: string, id: number) => {
+      window.history.replaceState(null, '', path);
+      renderApp();
+      await screen.findByRole('toolbar', { name: `Actions for Co${id}` });
+    };
+    const rows = () => [...document.querySelectorAll('article[data-job-id]')].map((r) => Number(r.getAttribute('data-job-id')));
+
+    it('the list, the job and its buttons stay; the note and one spoken line say it', async () => {
+      await open('/?job=2', 2);
+      const before = buttons(2);
+      expect(spoken()).toBeUndefined();
+      const times = () => reads.filter((id) => id === 2).length;
+      const before2 = times();
+      await check(2);
+      await waitFor(() => expect(rows()).toEqual([1, 3]));
+      expect(screen.getByRole('button', { name: 'To decide 2' }).getAttribute('aria-pressed')).toBe('true');
+      expect(window.location.search).toBe('?job=2');
+      expect(buttons(2)).toEqual(before);
+      expect(document.querySelector('[data-closed-note]')!.textContent).toContain('Post closed.');
+      expect(screen.getByText('2 of 3')).toBeTruthy();
+      const line = spoken()!.firstChild;
+      expect(line).toBeTruthy();
+      // The job is read again, for its timeline.
+      await waitFor(() => expect(times()).toBeGreaterThan(before2));
+      await check(2);
+      expect(spoken()!.firstChild).toBe(line);
+    });
+
+    it('the first job, shown unasked, stays too', async () => {
+      await open('/', 1);
+      await check(1);
+      await waitFor(() => expect(rows()).toEqual([2, 3]));
+      expect(buttons(1)).toContain('Pass');
+      expect(spoken()).toBeTruthy();
+    });
+
+    it('once the person has gone to another job, it is only in Filtered, with Filtered\'s buttons', async () => {
+      await open('/?job=2', 2);
+      await check(2);
+      fireEvent.click(await screen.findByRole('button', { name: 'Next job' }));
+      await screen.findByRole('toolbar', { name: 'Actions for Co3' });
+      expect(spoken()).toBeUndefined();
+      expect(screen.getByText('2 of 2')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Filtered 1' }));
+      await waitFor(() => expect(buttons(2)).toEqual(['Keep out', 'Move to Inbox']));
+      // And back: To decide no longer has it.
+      fireEvent.click(screen.getByRole('button', { name: 'To decide 2' }));
+      await screen.findByRole('toolbar', { name: 'Actions for Co1' });
+      expect(screen.queryByRole('toolbar', { name: 'Actions for Co2' })).toBeNull();
+    });
+
+    it('a list change ends it, even with the same job shown', async () => {
+      await open('/?job=2', 2);
+      await check(2);
+      await waitFor(() => expect(spoken()).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: 'Filtered 1' }));
+      await waitFor(() => expect(buttons(2)).toEqual(['Keep out', 'Move to Inbox']));
+      expect(spoken()).toBeUndefined();
+    });
+
+    it('a job closed before it was opened has Filtered\'s buttons, though it was open earlier', async () => {
+      await open('/?job=2', 2);
+      fireEvent.click(screen.getByRole('button', { name: 'Previous job' }));
+      await screen.findByRole('toolbar', { name: 'Actions for Co1' });
+      await check(2);
+      fireEvent.click(await screen.findByRole('button', { name: 'Filtered 1' }));
+      await waitFor(() => expect(buttons(2)).toEqual(['Keep out', 'Move to Inbox']));
+    });
+
+    it('Back onto a job that has closed meanwhile shows Filtered\'s buttons, though the one left was waiting', async () => {
+      await open('/?job=3', 3);
+      await check(2);
+      await waitFor(() => expect(rows()).toEqual([1, 3]));
+      act(() => { window.history.pushState(null, '', '/?job=2'); window.dispatchEvent(new PopStateEvent('popstate')); });
+      await waitFor(() => expect(buttons(2)).toEqual(['Keep out', 'Move to Inbox']));
+      expect(spoken()).toBeUndefined();
+    });
+
+    it('the job stepped to is kept as the first one was', async () => {
+      await open('/?job=2', 2);
+      fireEvent.click(screen.getByRole('button', { name: 'Previous job' }));
+      await screen.findByRole('toolbar', { name: 'Actions for Co1' });
+      await check(1);
+      await waitFor(() => expect(rows()).toEqual([2, 3]));
+      expect(buttons(1)).toContain('Pass');
+    });
+
+    it('Pass goes on to the job that was next; Undo returns it to Filtered', async () => {
+      await open('/?job=2', 2);
+      await check(2);
+      await waitFor(() => expect(spoken()).toBeTruthy());
+      fireEvent.click(within(bar(2)).getByRole('button', { name: 'Pass' }));
+      await screen.findByRole('toolbar', { name: 'Actions for Co3' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(window.location.search).toBe('?list=filtered&job=2'));
+      await waitFor(() => expect(buttons(2)).toEqual(['Keep out', 'Move to Inbox']));
+    });
+
+    describe('the job answers before the list', () => {
+      let go: () => void, held: Promise<void> | null, fails: boolean;
+      beforeEach(() => {
+        held = null; fails = false;
+        const state = (id: number) => (gone.includes(id) || kept.includes(id) ? { status: 'done' as const, outcome: 'Abandoned' as const } : {});
+        server.use(http.get('*/api/jobs', async () => {
+          await held;
+          if (fails) return HttpResponse.json({ message: 'No.' }, { status: 500 });
+          return HttpResponse.json({ noProfile: false, rejected: [], line: 5, jobs: ids.map((id) => job(id, { score: 9 - id, ...state(id) })), closed: gone.map(closed) });
+        }));
+      });
+      const hold = () => { held = new Promise<void>((r) => { go = r; }); };
+      /** Only the open job is read; what it says is drawn. */
+      const readJob = async () => {
+        const times = reads.length;
+        await act(() => qc.invalidateQueries({ queryKey: ['job', 2] }));
+        expect(reads.length).toBeGreaterThan(times);
+        await act(() => new Promise<void>((r) => setTimeout(r, 30)));
+      };
+      const facts = () => document.querySelector('[data-facts]')!.textContent;
+
+      it('a closing: the buttons stay, the list is read at once, and it brings the note', async () => {
+        await open('/?job=2', 2);
+        const before = buttons(2);
+        hold(); gone = [2];
+        await readJob();
+        expect(buttons(2)).toEqual(before);
+        expect(facts()).not.toContain('Filtered');
+        await act(async () => { go(); });
+        // Nothing else asked for the list: the job's answer did.
+        await waitFor(() => expect(document.querySelector('[data-closed-note]')).toBeTruthy());
+        expect(buttons(2)).toEqual(before);
+        expect(rows()).toEqual([1, 3]);
+      });
+
+      it('passed in another tab: it settles as soon as the list is in', async () => {
+        await open('/?job=2', 2);
+        hold(); kept = [2];
+        await readJob();
+        expect(buttons(2)).toContain('Pass');
+        await act(async () => { go(); });
+        await waitFor(() => expect(buttons(2)).not.toContain('Pass'));
+        expect(rows()).toEqual([1, 3]);
+      });
+
+      it('the list cannot be read: the buttons stay', async () => {
+        await open('/?job=2', 2);
+        const before = buttons(2);
+        fails = true; gone = [2];
+        await readJob();
+        await waitFor(() => expect(qc.getQueryState(['jobs'])!.status).toBe('error'), { timeout: 3000 });
+        expect(buttons(2)).toEqual(before);
+      });
+    });
+
+    it('a closing said before a search is not said again when the search goes', async () => {
+      await open('/?job=2', 2);
+      await check(2);
+      await waitFor(() => expect(spoken()).toBeTruthy());
+      const box = screen.getByLabelText('Find a job');
+      fireEvent.change(box, { target: { value: 'Co' } });
+      expect(spoken()).toBeUndefined();
+      fireEvent.change(box, { target: { value: '' } });
+      await screen.findByRole('toolbar', { name: 'Actions for Co2' });
+      expect(document.querySelector('[data-closed-note]')).toBeTruthy();
+      expect(spoken()).toBeUndefined();
+    });
+
+    it('a closing that comes during a search is said once the search goes', async () => {
+      await open('/?job=2', 2);
+      const box = screen.getByLabelText('Find a job');
+      fireEvent.change(box, { target: { value: 'Co' } });
+      await check(2);
+      await act(() => new Promise<void>((r) => setTimeout(r, 30))); // the closing is drawn under the search
+      expect(spoken()).toBeUndefined();
+      fireEvent.change(box, { target: { value: '' } });
+      await waitFor(() => expect(spoken()).toBeTruthy());
+    });
+
+    it('"Set a follow-up" after the closing puts the job back in To decide, and its Undo clears the day', async () => {
+      const patched: unknown[] = [];
+      let day: string | null = null;
+      server.use(
+        http.patch('*/api/jobs/:id', async ({ request }) => {
+          const body = (await request.json()) as { followUpOn: string | null };
+          patched.push(body); day = body.followUpOn; gone = []; // the server takes the closing back
+          return HttpResponse.json({});
+        }),
+        http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id), { ...(gone.includes(Number(params.id)) && { status: 'done', outcome: 'Abandoned' }), followUpOn: day }))),
+      );
+      await open('/?job=2', 2);
+      await check(2);
+      await waitFor(() => expect(document.querySelector('[data-closed-note]')).toBeTruthy());
+      const set = within(bar(2)).getByRole('button', { name: 'Set a follow-up' });
+      fireEvent.pointerDown(set, { button: 0, ctrlKey: false });
+      fireEvent.click(set);
+      fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
+      await waitFor(() => expect(rows()).toEqual([1, 2, 3]));
+      await waitFor(() => expect(document.querySelector('[data-closed-note]')).toBeNull());
+      expect(buttons(2)).toContain('Pass');
+      expect(screen.getByRole('button', { name: 'To decide 3' })).toBeTruthy();
+      expect(spoken()).toBeUndefined();
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(patched).toEqual([{ followUpOn: expect.any(String), from: 'ingested' }, { followUpOn: null, from: 'ingested' }]));
+      expect(buttons(2)).toContain('Pass');
+    });
+
+    /** The server's rule: a day on a job it has closed is taken only from a page that shows it in To decide, which takes the closing back. */
+    const followServer = (was: string | null) => {
+      const stored = { day: was };
+      server.use(
+        http.patch('*/api/jobs/:id', async ({ request }) => {
+          const body = (await request.json()) as { followUpOn: string | null; from?: string };
+          if (gone.includes(2) && body.followUpOn && body.from !== 'ingested') return HttpResponse.json({ message: 'A finished job has no follow-up.' }, { status: 400 });
+          if (body.from === 'ingested') gone = [];
+          stored.day = body.followUpOn;
+          return HttpResponse.json({});
+        }),
+        http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id), { ...(gone.includes(Number(params.id)) && { status: 'done', outcome: 'Abandoned' }), followUpOn: stored.day }))),
+      );
+      return stored;
+    };
+    const inAWeek = async () => {
+      const set = within(bar(2)).getByRole('button', { name: /^(Set a follow-up$|Follow up )/ });
+      fireEvent.pointerDown(set, { button: 0, ctrlKey: false });
+      fireEvent.click(set);
+      fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
+    };
+
+    it('a follow-up set before the page knows the post closed is taken, and the job stays in To decide', async () => {
+      const stored = followServer(null);
+      await open('/?job=2', 2);
+      gone = [2];
+      await inAWeek();
+      await waitFor(() => expect(stored.day).toBeTruthy());
+      expect(gone).toEqual([]);
+      expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+      expect(rows()).toEqual([1, 2, 3]);
+      expect(buttons(2)).toContain('Pass');
+      expect(screen.queryByText(/A finished job has no follow-up/)).toBeNull();
+    });
+
+    it('Undo of a date changed on a closed job puts the old one back, though the post was closed again in between', async () => {
+      const stored = followServer('2099-05-05');
+      await open('/?job=2', 2);
+      await check(2);
+      await waitFor(() => expect(document.querySelector('[data-closed-note]')).toBeTruthy());
+      await inAWeek();
+      await waitFor(() => expect(rows()).toEqual([1, 2, 3]));
+      const undo = await screen.findByRole('button', { name: 'Undo' });
+      await check(2);
+      fireEvent.click(undo);
+      await waitFor(() => expect(stored.day).toBe('2099-05-05'));
+      expect(gone).toEqual([]);
+    });
+
+    it.each([
+      ['Keep out', 'jobs/rejected/ok'],
+      ['Move to Inbox', 'jobs/2/move-back'],
+    ])('%s refused because another tab kept the job out: the list is read again', async (name, path) => {
+      server.use(http.post(`*/api/${path}`, () => { kept = [2]; gone = []; return HttpResponse.json({ message: 'This job moved.' }, { status: 409 }); }));
+      // Seen already: a "seen" sent on entry would read the list again by itself.
+      server.use(http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, closed: gone.map((id) => ({ ...closed(id), at: '2026-12-01T00:00:00.000Z', unseen: false })),
+        jobs: ids.map((id) => job(id, { score: 9 - id, ...((gone.includes(id) || kept.includes(id)) && { status: 'done', outcome: 'Abandoned' }) })) })));
+      gone = [2];
+      await open('/?list=filtered&job=2', 2);
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Filtered/ }).textContent).toBe('Filtered 1'));
+      fireEvent.click(await within(await screen.findByRole('toolbar', { name: 'Actions for Co2' })).findByRole('button', { name }));
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Filtered/ }).textContent).toBe('Filtered'));
+      await waitFor(() => expect(buttons(2)).not.toContain('Keep out'));
+    });
+  });
+
   it('I10: jobs rejected automatically are Done, never counted in the Inbox tab', async () => {
     serve({ jobs: [job(1), job(2, { status: 'done' }), job(3, { status: 'done' })], rejected: [entry(2), entry(3)] });
     renderApp();

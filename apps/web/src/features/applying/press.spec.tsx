@@ -407,7 +407,7 @@ describe('every button that acts goes through the rule', () => {
     const open = vi.fn();
     server.use(
       http.get('*/api/apply', () => HttpResponse.json({ now: null, queue, finished: [view(1, { state: 'closed', reason: 'crash', endedAt: AT })], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/jobs', () => HttpResponse.json({ jobs: ids.map((id) => ({ id: 100 + id, ...job })), rejected: [], duplicates: [] })),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: ids.map((id) => ({ id: 100 + id, ...job })), rejected: [], duplicates: [], ...('closedPost' in job && { closed: ids.map((id) => ({ jobId: 100 + id, eventId: id, at: AT, reason: { code: 'gone' }, unseen: false })) }) })),
       http.delete('*/api/apply/runs/:id', ({ params }) => { hits.push(`DELETE ${params.id}`); queue = queue.filter((r) => r.id !== +(params.id as string)); return new HttpResponse(null, { status: 204 }); }),
       http.post('*/api/apply', () => { hits.push('queue'); return HttpResponse.json({ queued: [], skipped: [] }); }),
     );
@@ -427,6 +427,7 @@ describe('every button that acts goes through the rule', () => {
     [{ status: 'ingested' }, ' It is still in To decide.'],
     [{ status: 'applied' }, ' It is in Applied.'],
     [{ status: 'ingested', archived: true }, ''],
+    [{ status: 'done', closedPost: true }, ' It is in Filtered.'],
   ])('Remove says where the job %j is, offers Open job and no Undo, and Z queues nothing', async (job, where) => {
     const { hits, open } = list([11], job);
     await settle();

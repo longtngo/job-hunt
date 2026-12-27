@@ -14,7 +14,7 @@ import type { Item } from './ActionMenu';
 import { jobControl, jobPanel } from './job-control';
 
 /** What the follow-up controls need of a job: the job's view has its detail, an Inbox row its summary. */
-type FollowJob = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'followUpOn' | 'followUpReason'>;
+type FollowJob = Pick<JobSummary, 'id' | 'company' | 'companySource' | 'via' | 'url' | 'title' | 'followUpOn' | 'followUpReason' | 'status'>;
 const QUICK = [['3 days', 3], ['1 week', 7], ['2 weeks', 14]] as const;
 
 /** Words from a message still being saved, by job: another day picked meanwhile goes by them. `done`: what is stored once it ends. */
@@ -27,8 +27,11 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 /** A day picked (a menu, a bar button or the date box): saved at once, with a message that undoes it (the day and the reason as they were).
  * A quick day's message holds a box for what to follow up on. Clearing the day drops the reason (the API). mutateAsync: Undo and the box
  * run after the job's view has moved on. Errors toast from the MutationCache.
- * `fromRow`: asked from the job's row, so its Undo goes back there and not to the job on screen. */
+ * `fromRow`: asked from the job's row, so its Undo goes back there and not to the job on screen.
+ * A job drawn as waiting in To decide may have been filtered by the server since: a day or its words set, or undone, say `from` there,
+ * so it is taken back first. */
 export function useFollowUp(d: FollowJob, fromRow = false) {
+  const from = d.status === 'ingested' ? 'ingested' as const : undefined;
   const patch = usePatchJob();
   const silent = usePatchJob({ silent: true }); // a refused Undo or a refused box is said by its own message
   const name = jobInSentence(d);
@@ -39,7 +42,7 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
     // Words that are already stored, or will be once the save out ends, are not sent: they are no later save, and a refused one's words
     // stay to be sent again.
     const words = typed === ((held ? held.reason : d.followUpReason) ?? '') ? undefined : typed;
-    return patch.mutateAsync({ id: d.id, followUpOn, ...(words !== undefined && { followUpReason: words }) }).then(() => {
+    return patch.mutateAsync({ id: d.id, followUpOn, ...(words !== undefined && { followUpReason: words }), ...(from && { from }) }).then(() => {
       // A row that stays but is no longer due loses its bell, and with it focus: to the row.
       if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
       const out = writing.get(d.id) ?? held;
@@ -52,7 +55,7 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
           .then(() => stillSo(d.id, (now) => now.followUpOn === set.followUpOn && now.followUpReason === set.followUpReason))
           .then(async () => {
             const old = d.followUpOn ? ((out ? await out.done : d.followUpReason) ?? '') : undefined;
-            await silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(old !== undefined && old !== (set.followUpReason ?? '') && { followUpReason: old }) });
+            await silent.mutateAsync({ id: d.id, followUpOn: d.followUpOn, ...(old !== undefined && old !== (set.followUpReason ?? '') && { followUpReason: old }), ...(from && { from }) });
           });
         // Focus goes to this job's own heading or row. With another job on screen and no row of this one, it stays where it is.
         const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
@@ -63,7 +66,7 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
       // The words the app itself put there ("I applied") are none of the person's.
       const had = stored && stored !== copy.followUpDefault ? stored : '';
       const write = (reason: string) => {
-        const sent = silent.mutateAsync({ id: d.id, followUpReason: reason });
+        const sent = silent.mutateAsync({ id: d.id, followUpReason: reason, ...(from && { from }) });
         // Refused: what is stored then, which an earlier save still out at the press may have changed.
         const mine = { reason: reason || null, done: sent.then(() => reason || null, () => set.followUpReason) };
         writing.set(d.id, mine);

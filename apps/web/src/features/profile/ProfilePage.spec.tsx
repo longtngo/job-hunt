@@ -456,13 +456,13 @@ describe('Scoring: the filter line', () => {
   const below = [job(1, { score: 3 }), job(2, { score: 4.9, status: 'initialized' }), job(3, { score: 4.96 }), job(4, { score: 2, status: 'applied' }), job(5, { score: 1, archived: true }), job(6, { score: null, unscored: true })];
   const failing = () => HttpResponse.json({ message: 'disk full' }, { status: 500 });
 
-  it('off by default: number disabled, "Off. Nothing is filtered out."', async () => {
+  it('off by default: number disabled, "Off. No job is filtered out for its score."', async () => {
     serve();
     await open();
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(line().disabled).toBe(true);
     expect(line().value).toBe('5');
-    expect(screen.getByText('Off. Nothing is filtered out.')).toBeTruthy();
+    expect(screen.getByText('Off. No job is filtered out for its score.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
   });
 

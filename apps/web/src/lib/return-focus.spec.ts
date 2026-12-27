@@ -1,5 +1,5 @@
 import { fireEvent, renderHook } from '@testing-library/react';
-import { focusAfterUndo, undoOwnsFocus, useReturnFocus } from './return-focus';
+import { focusAfterUndo, focusRest, undoOwnsFocus, useReturnFocus } from './return-focus';
 
 // The page around a message's Undo: Filter (what had focus before), the message with its Undo, the restored card in the tab panel.
 let filter: HTMLInputElement, toaster: HTMLElement, undo: HTMLButtonElement, card: HTMLElement, other: HTMLButtonElement;
@@ -27,6 +27,12 @@ it('a card that never shows leaves focus on the page\'s resting place, not on no
   (document.activeElement as HTMLElement).blur();
   await wait(2300); // the card is waited for first
   expect(document.activeElement).toBe(home);
+});
+
+it('with no tab panel (the empty Inbox), the resting place is that screen\'s heading, not the page header', () => {
+  document.body.innerHTML = '<header><h1 tabindex="-1">Inbox</h1></header><h2 tabindex="-1" data-focus-home>No jobs yet</h2>';
+  focusRest();
+  expect(document.activeElement).toBe(document.querySelector('h2'));
 });
 
 it('a card drawn again after it was focused (the list redraws late) is focused where it ends up', async () => {

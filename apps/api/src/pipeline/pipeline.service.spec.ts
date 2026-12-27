@@ -723,6 +723,25 @@ describe('I16 pauses', () => {
   });
 });
 
+describe('linkedinReadQueued', () => {
+  const linkedin = 'https://www.linkedin.com/jobs/view/1';
+  const job = (url: string) => handle.db.insert(jobs).values({ url, urlKey: url, status: 'initialized', createdAt: new Date(), statusChangedAt: new Date() }).returning({ id: jobs.id }).get().id;
+  const queued = (jobId: number, kind = 'read', state = 'queued') => handle.db.insert(runs).values({ jobId, kind, state, createdAt: new Date() }).run();
+
+  it('is true for a queued LinkedIn read only, and not while Claude is paused', () => {
+    const s = system(fakes());
+    expect(s.pipe.linkedinReadQueued()).toBe(false);
+    queued(job('https://a.com/1'));
+    queued(job(linkedin), 'read', 'running');
+    queued(job(`${linkedin}2`), 'score');
+    expect(s.pipe.linkedinReadQueued()).toBe(false);
+    queued(job(`${linkedin}3`));
+    expect(s.pipe.linkedinReadQueued()).toBe(true);
+    s.pipe.pauseAi('ai_auth', 'x');
+    expect(s.pipe.linkedinReadQueued()).toBe(false);
+  });
+});
+
 describe('LinkedIn gate', () => {
   const li = (svc: JobsService, n: number) =>
     svc.create(Array.from({ length: n }, (_, i) => `https://www.linkedin.com/jobs/view/${100 + i}/`), false).created.map((c) => c.id);
@@ -3305,6 +3324,29 @@ describe('the match step', () => {
       expect(newest(t.B)?.dupRun ?? null).toBeNull();
     };
 
+    /** The still-open check closes A while B's review is out. */
+    const closeA = (t: T) => expect(t.s.svc.saveCheck(t.A, flagOf(t.A)!.url, { result: 'closed' }, { code: 'gone', status: 404 })).toBe('closed');
+    /** B shares A's title: its read flags it at once, and the held match is the flag's review. */
+    const exact = (t: T) => (t.roles[t.B] = { companyName: 'ACME inc', positionTitle: '  senior   engineer!' });
+
+    it('an original that closed while the judge ran is nobody\'s original: no flag, no move, the chain goes on', async () => {
+      const t = await judged(same(99), { mid: closeA });
+      stays(t);
+      expect(flagOf(t.B)?.duplicateOf).toBeNull();
+      expect(kinds(t.B)).toEqual(['read:done', 'match:done', 'screen:done', 'research:done', 'score:done']);
+      expect(statusOf(t.B)).toBe('ingested');
+    });
+
+    it.each([
+      ['closed', 'initialized', closeA],
+      ['still open', 'done', undefined],
+    ])('an exact-flagged copy whose original is %s when its review says same is then %s', async (_name, status, mid) => {
+      const t = await judged(same(99), { prep: exact, mid });
+      expect([statusOf(t.B), flagOf(t.B)?.duplicateOf]).toEqual([status, t.A]);
+      expect(kinds(t.B)).toEqual(['read:done', 'match:done']);
+      expect(newest(t.B)?.dupRun == null).toBe(status !== 'done');
+    });
+
     it('I10: Same job, apply anyway on a moved copy starts its screen; the answer\'s Undo ends that run superseded and aborts its call', async () => {
       let B = 0;
       const t = await judged(same(90), { plan: (r) => (r.jobId === B && r.kind === 'screen' ? 'hold' : 'ok') });
@@ -3431,6 +3473,23 @@ describe('the match step', () => {
     });
   });
 
+});
+
+describe('restoring a job whose post closed', () => {
+  it('queues no pipeline run for it, and still does for another job; a round still resumes', () => {
+    const s = system(fakes(() => 'hold'));
+    const [A, B] = mkJobs(s.svc, 2);
+    db().insert(statusEvents).values({ jobId: A, fromStatus: 'ingested', toStatus: 'done', outcome: 'Abandoned', at: new Date(), closedJson: '{"code":"gone"}' }).run();
+    const round = db().insert(rounds).values({ jobId: A, n: 1, kind: 'tech' }).returning().get().id;
+    s.pipe.enqueue(A, 'round', round);
+    for (const id of [A, B]) {
+      s.svc.patch(id, { archived: true });
+      s.svc.patch(id, { archived: false });
+    }
+    expect(runsOf(A, 'read').map((r) => r.state)).toEqual(['superseded']);
+    expect(runsOf(B, 'read').map((r) => r.state)).toEqual(['superseded', 'queued']);
+    expect(runsOf(A, 'round').map((r) => r.state)).toEqual(['superseded', 'queued']);
+  });
 });
 
 describe('a score run completing on a rated job', () => {

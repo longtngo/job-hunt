@@ -7,6 +7,13 @@ export const refused = (b: Element) => {
   const outline = { outline: '3px solid var(--mid)', outlineOffset: '2px' };
   b.animate?.([outline, outline], { duration: 350 });
 };
+type Press = { detail: number; currentTarget: Element };
+/** `tooSoon`, and a refused press shows. */
+const justBefore = (e: Press, since: number) => {
+  const soon = tooSoon(e, since);
+  if (soon) refused(e.currentTarget);
+  return soon;
+};
 /**
  * A row that goes brings the next one up under the pointer: a double press on its delete took two. `rows`: which there are, by id (where
  * a row has none and a removal always drops the count, by index). Ask it with the press: true says a row went just before (from when it
@@ -19,11 +26,22 @@ export function useRowGone(rows: readonly unknown[]) {
     if (had.current.some((r) => !now.has(r))) at.current = Date.now();
     had.current = rows;
   });
-  return (e: { detail: number; currentTarget: Element }) => {
-    const early = tooSoon(e, at.current);
-    if (early) refused(e.currentTarget);
-    return early;
-  };
+  return (e: Press) => justBefore(e, at.current);
+}
+
+/** For a button that may have just appeared or moved under the pointer, with what `key` says of it: ask with the press, true says it
+ * changed just before, and shows the outline. */
+export function useJustChanged(key: unknown) {
+  const at = useRef(-Infinity);
+  useLayoutEffect(() => { at.current = Date.now(); }, [key]);
+  return (e: Press) => justBefore(e, at.current);
+}
+
+/** For what the person's own press redraws: call `redrawn` once it has; ask with a press, true says that was just before. What changes
+ * by itself holds nothing. */
+export function useOwnRedraw() {
+  const at = useRef(-Infinity);
+  return [() => { at.current = Date.now(); }, (e: Press) => justBefore(e, at.current)] as const;
 }
 
 /**
@@ -63,12 +81,14 @@ export const SPOT_FOR = 1500;
 const SPOT = 24;
 let tap = { x: 0, y: 0, t: -Infinity };
 const since = new WeakMap<Element, { at: number; spot?: { x: number; y: number } }>();
+/** A pointer opened what is being drawn now (not a key, not a page load). */
+export const byPress = () => performance.now() - tap.t < 3000;
 /** A `ref` for each such thing. */
 export function justOpened(el: Element | null) {
   if (!el || since.has(el)) return;
   const at = performance.now();
   el.setAttribute('data-just-opened', '');
-  since.set(el, { at, spot: at - tap.t < 3000 ? tap : undefined });
+  since.set(el, { at, spot: byPress() ? tap : undefined });
   setTimeout(() => el.removeAttribute('data-just-opened'), SPOT_FOR); // over: the browser specs wait on it
 }
 function early(el: Element) {

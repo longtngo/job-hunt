@@ -436,3 +436,11 @@ describe('the notes on a job', () => {
     expect(card(1).queryByText(/Apply for me is off|same role|another .* role|Check again/)).toBeNull();
   });
 });
+
+it('a move the check made reads as the post closing, never "You set it aside", unless you then said how it ended', () => {
+  const closedMove = (o: object = {}) => ({ kind: 'done' as const, outcome: 'Abandoned' as const, at: '2026-12-16T12:00:00.000Z', closed: true as const, ...o });
+  expect(historyLine([closedMove()])).toBe('Its post closed on Dec 16');
+  expect(paren([closedMove()])).toBe(' (its post closed Dec 16)');
+  expect(historyLine([closedMove({ outcome: 'Rejected', ended: 'rejected' })])).toBe('Rejected on Dec 16');
+  expect(historyLine([closedMove({ ended: 'withdrew' })])).toBe('You set it aside on Dec 16');
+});

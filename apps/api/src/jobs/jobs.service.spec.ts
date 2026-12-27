@@ -4998,7 +4998,7 @@ describe('score weights (invariant 9)', () => {
 describe('historyOf (JobRef.history)', () => {
   const at = (n: number) => new Date(Date.UTC(2026, 0, n));
   const job = (o: object) => ({ status: 'ingested', outcome: null, archivedAt: null, statusChangedAt: at(20), ...o }) as Parameters<typeof historyOf>[0];
-  const ev = (toStatus: string, outcome: string | null, n: number) => ({ toStatus, outcome, at: at(n) }) as Parameters<typeof historyOf>[1][number];
+  const ev = (toStatus: string, outcome: string | null, n: number) => ({ toStatus, outcome, at: at(n), closedJson: null }) as Parameters<typeof historyOf>[1][number];
   const shape = (h: ReturnType<typeof historyOf>) => h.map((x) => [x.kind, x.outcome, x.at.slice(8, 10)]);
 
   it('lists applied, each move to Done, the archive and the Inbox entry oldest first, whatever order they were found in', () => {

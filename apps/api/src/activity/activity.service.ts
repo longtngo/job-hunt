@@ -51,7 +51,7 @@ export class ActivityService {
     }
     const rows = db.select({
       jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, system: isNull(statusEvents.undoJson), at: statusEvents.at,
-      id: statusEvents.id, dupRun: statusEvents.dupRun,
+      id: statusEvents.id, dupRun: statusEvents.dupRun, closed: isNotNull(statusEvents.closedJson),
       dismissScore: statusEvents.dismissScore, dismissBelow: statusEvents.dismissBelow, refreshScore: statusEvents.refreshScore, byHand: jobs.byHand,
     }).from(statusEvents).innerJoin(jobs, eq(jobs.id, statusEvents.jobId)).orderBy(desc(statusEvents.at), desc(statusEvents.id)).all();
     // The run of the move right before each done -> initialized event of a job: that event is an answer's, not the user's own.
@@ -81,6 +81,8 @@ export class ActivityService {
         continue; // the system finishing a read
       } else if (r.to === 'done' && r.dupRun !== null) { // the AI moved a copy: never the user-choice wording below
         out.push(ev({ ...base, kind: 'status', who: 'app', text: movedText(matchOutput(moves.get(r.dupRun)), label) }));
+      } else if (r.to === 'done' && r.closed) {
+        out.push(ev({ ...base, detail: null, kind: 'dismiss', who: 'app', text: r.note! })); // the closing's note is the sentence
       } else if (r.to === 'done' && r.dismissScore !== null && r.dismissBelow !== null) {
         const text = (r.refreshScore !== null ? autoDismissAfterRefreshNote : autoDismissNote)(r.dismissScore, r.dismissBelow);
         out.push(ev({ ...base, detail: r.note === text ? null : base.detail, kind: 'dismiss', who: 'app', text })); // the sweep stores the sentence as the note: shown once

@@ -557,6 +557,7 @@ test.describe('focus returns', () => {
     await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Gamma')]);
     await page.goto('/');
     await page.getByRole('button', { name: 'Select' }).click();
+    await page.waitForTimeout(800); // no row takes a press just after Select (lib/too-soon)
     for (const n of ['Acme', 'Beta']) await row(page, n).getByRole('checkbox', { name: `Select ${n}` }).check();
     await page.getByRole('button', { name: 'Start 2' }).focus();
     await page.keyboard.press('Enter');

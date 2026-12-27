@@ -1,4 +1,4 @@
-import { copy, plural, type JobSummary } from '@jh/shared';
+import { copy, daysSince, plural, siteName, type JobSummary } from '@jh/shared';
 
 export { plural } from '@jh/shared';
 
@@ -25,6 +25,9 @@ export const mmss = (ms: number) => {
 };
 
 export const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/** A day gone by in a few words: its date, or `today`. */
+export const dayOrToday = (iso: string) => (daysSince(iso) > 0 ? shortDate(iso) : 'today');
 
 export const dateTime = (iso: string) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -65,14 +68,4 @@ export function formatMessageTime(iso: string, now = Date.now()): string {
   return `${date} ${time}`;
 }
 
-const SITES: Record<string, string> = {
-  'linkedin.com': 'LinkedIn', 'indeed.com': 'Indeed', 'glassdoor.com': 'Glassdoor', 'dice.com': 'Dice', 'wellfound.com': 'Wellfound',
-  'ziprecruiter.com': 'ZipRecruiter', 'theladders.com': 'Ladders', 'greenhouse.io': 'Greenhouse', 'ashbyhq.com': 'Ashby', 'builtin.com': 'Built In',
-};
-/** The job site's name for the chain and the post comparison: a known site (its host or any subdomain) by brand, else the host without `www.`. */
-export function siteName(url: string): string {
-  let host: string;
-  try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
-  const known = Object.keys(SITES).find((k) => host === k || host.endsWith(`.${k}`));
-  return known ? SITES[known] : host;
-}
+export { siteName };

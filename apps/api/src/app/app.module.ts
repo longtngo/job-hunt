@@ -8,6 +8,7 @@ import { IntegrationsModule } from '../integrations/integrations.module';
 import { JobsModule } from '../jobs/jobs.module';
 import { LearningModule } from '../learning/learning.module';
 import { PipelineModule } from '../pipeline/pipeline.module';
+import { PostCheckModule } from '../post-check/post-check.module';
 import { ProfileModule } from '../profile/profile.module';
 import { RoundsModule } from '../rounds/rounds.module';
 import { SearchModule } from '../search/search.module';
@@ -17,7 +18,7 @@ import { SkillsModule } from '../skills/skills.module';
 import { HealthController } from './health.controller';
 
 @Module({
-  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule] : [])],
+  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule] : [])],
   controllers: [HealthController],
 })
 export class AppModule {}

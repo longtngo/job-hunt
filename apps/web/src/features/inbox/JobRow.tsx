@@ -2,7 +2,7 @@ import { memo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { toast } from '@/lib/messages';
 import { BanIcon, BellIcon, CopyMinusIcon, InboxIcon, InfoIcon } from 'lucide-react';
-import { copy, daysSince, endedWord, statusLabel, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { copy, daysSince, endedWord, statusLabel, type ClosedEntry, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
 import { ChatButton } from '@/features/chat/ChatButton';
@@ -13,7 +13,7 @@ import { Badge, NewChip, WokeBadge } from '@/features/shared/MetaLine';
 import { paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
-import { companyLabel, jobInSentence, linkLabel, shortDate } from '@/lib/format';
+import { companyLabel, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
 import { inFollowUp, type ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
@@ -45,9 +45,14 @@ export interface JobRowProps {
   today: string;
   /** What the (i) says, when you did something with another job at the company. */
   been?: string;
-  /** Filtered: why it is there, one of the two. */
+  /** Filtered: why it is there, one of the three. */
   entry?: RejectedEntry;
   duplicate?: DuplicateEntry;
+  closed?: ClosedEntry;
+  /** Filtered holds nothing but closed posts. */
+  onlyClosed?: boolean;
+  /** Its closing is new to the person. */
+  fresh?: boolean;
   /** Your score line now. */
   line: number;
   selected: boolean;
@@ -60,7 +65,8 @@ export interface JobRowProps {
 }
 
 /** Why the app put the job aside, short for its row and whole for the hover. */
-function whyFiltered(j: JobSummary, line: number, e?: RejectedEntry, d?: DuplicateEntry): { short: string; full: string } {
+function whyFiltered({ job: j, line, entry: e, duplicate: d, closed: c, onlyClosed }: JobRowProps): { short: string; full: string } {
+  if (c) return { short: (onlyClosed ? copy.closedPost.alone : copy.closedPost.row)(c.reason), full: `${copy.closedPost.said(siteName(j.url), c.reason)} ${copy.rejected.movedOn(dayOrToday(c.at))}.` };
   const moved = e || d ? ` ${copy.rejected.movedOn(shortDate((e ?? d)!.at))}.` : '';
   if (d) {
     const o = j.duplicateOf;
@@ -78,7 +84,8 @@ export const pay = (j: JobSummary) => (j.salaryShort && j.salaryShort !== copy.n
 export const place = (j: JobSummary) => [...new Set([j.workMode, j.location === copy.notListed ? null : j.location].filter(Boolean))].join(', ') || copy.locationNotListed;
 
 /** The third line: the one thing to know about the job now, else its pay and place. `aside`: shown at its end. */
-function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfile, applyOn }: JobRowProps): { body: ReactNode; full: string; aside?: ReactNode } {
+function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNode } {
+  const { job: j, list, today, entry, duplicate, closed, notSaved, noProfile, applyOn } = p;
   const plain = (full: string, tone?: string) => ({ body: <span className={tone}>{full}</span>, full });
   if (notSaved) return plain('Scores not saved', 'text-mid');
   // How it ended and when. A job with no ending of yours is one the app put aside.
@@ -112,8 +119,8 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
     return n >= 3 ? <span className="shrink-0 tabular-nums"><span aria-hidden>{n}d</span><span className="sr-only">{`, ${word} ${n} days ago`}</span></span> : undefined;
   };
   if (list === 'filtered') {
-    const why = whyFiltered(j, line, entry, duplicate);
-    return { body: why.short, full: why.full, aside: aged((entry ?? duplicate)?.at ?? j.statusChangedAt, 'filtered') };
+    const why = whyFiltered(p);
+    return { body: why.short, full: why.full, aside: aged((closed ?? entry ?? duplicate)?.at ?? j.statusChangedAt, 'filtered') };
   }
   if (j.stopped) return { ...plain(j.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have'), aside: aged(j.statusChangedAt, 'added') };
   if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
@@ -132,13 +139,13 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
 }
 
 /** The row's or Board card's one mark, the first that applies. */
-export function mark({ job: j, list }: Pick<JobRowProps, 'job' | 'list'>): ReactNode {
+export function mark({ job: j, list, fresh }: Pick<JobRowProps, 'job' | 'list' | 'fresh'>): ReactNode {
   const word = (text: string, tone = 'text-muted-foreground', title?: string) => <span className={cn('shrink-0 text-xs font-semibold', tone)} title={title}>{text}</span>;
   // Back from snooze says more than New does (the row stays pale blue while it is unopened).
   if (j.wokeAt) return <WokeBadge id={j.id} />;
   // New and "Moved back" belong to To decide: "Mark <n> new as seen" is there.
-  if ((list === 'decide' || list === 'stage') && j.isNew) return <NewChip />;
-  if (list === 'decide' && j.movedBack && j.status === 'ingested') return word(copy.rejected.movedBack(daysSince(j.statusChangedAt) > 0 ? shortDate(j.statusChangedAt) : 'today'));
+  if (fresh || ((list === 'decide' || list === 'stage') && j.isNew)) return <NewChip />;
+  if (list === 'decide' && j.movedBack && j.status === 'ingested') return word(copy.rejected.movedBack(dayOrToday(j.statusChangedAt)));
   if (j.stale) return word('Old score', 'text-mid', 'Scored against an older profile');
   if (j.dealbreakerHit && list !== 'filtered') return <Badge className="flex-none bg-lo-soft text-lo">Dealbreaker</Badge>;
   if (j.researchSkipped) return word('Not researched', undefined, copy.researchSkipped(j.researchSkipped.reason));
@@ -165,7 +172,7 @@ function FollowBell({ job: j, acts }: { job: JobSummary; acts: RowActs }) {
 }
 
 /** Move to Inbox, or Different job for a copy the AI moved: each at once, with its Undo. */
-function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSummary; entry?: RejectedEntry; duplicate?: DuplicateEntry; acts: RowActs }) {
+function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSummary; entry?: Pick<RejectedEntry, 'eventId'>; duplicate?: DuplicateEntry; acts: RowActs }) {
   const back = useMoveBack(j.id);
   const undoBack = useUndoMoveBack();
   const answer = useDupAnswer(j.id);
@@ -210,7 +217,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       onClick={() => acts.open(j.id)}
       // preventDefault: the panel opens and focuses inside this keydown, and the Enter's keypress would click what it lands on.
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
-      className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', list === 'decide' && j.isNew && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
+      className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', ((list === 'decide' && j.isNew) || p.fresh) && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
     >
       {ticked !== undefined && (
         // The label is the hit area; a press on it does not open the job.
@@ -238,7 +245,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
         {list === 'decide' && (j.status === 'ingested' || (j.status === 'initialized' && j.error && !j.progress)) && !j.stopped ? (
           <Button variant="ghost" className={ICON} data-act="pass" data-key="p" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
         ) : list === 'follow' || (list === 'stage' && inFollowUp(j, p.today)) ? <FollowBell job={j} acts={acts} />
-          : list === 'filtered' && (p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.entry} duplicate={p.duplicate} acts={acts} />
+          : list === 'filtered' && (p.closed || p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.closed ?? p.entry} duplicate={p.duplicate} acts={acts} />
             : <span />}
         <ChatButton className={ICON} jobId={j.id} company={name} hasChat={j.hasChat} onChat={acts.chat} />
       </div>

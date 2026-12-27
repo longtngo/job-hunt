@@ -6,6 +6,7 @@ import { applyRuns, jobs, profile, rounds, runs, statusEvents } from '../db/sche
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
+import { closedJobIds } from '../jobs/closed';
 import { carriedCopy, carryIntent, carrySteps, exactCopyOf, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sameBoardOtherPosting, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
 import type { LinkedinLane } from '../reader/linkedin-lane';
@@ -161,9 +162,9 @@ export class PipelineService implements Enqueuer {
    * The exception is a research the quick check skipped: its newest run was superseded by a re-read, so it is no cut step. */
   resumeJob(jobId: number): void {
     this.ended(jobId);
-    // A moved copy (its newest event carries dup_run) resumes no pipeline kind; a round still does.
-    const newest = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
-    if (newest?.dupRun == null) this.resumePipeline(jobId);
+    // A moved copy (its newest event carries dup_run) or a closed post (closed_json) resumes no pipeline kind; a round still does.
+    const newest = this.db.select({ dupRun: statusEvents.dupRun, closedJson: statusEvents.closedJson }).from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
+    if (newest?.dupRun == null && newest?.closedJson == null) this.resumePipeline(jobId);
     const roundRuns = this.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'round'))).orderBy(desc(runs.id)).all();
     for (const rid of new Set(roundRuns.map((r) => r.roundId))) {
       if (rid !== null && roundRuns.find((r) => r.roundId === rid)?.state === 'superseded') this.enqueue(jobId, 'round', rid);
@@ -263,6 +264,12 @@ export class PipelineService implements Enqueuer {
   /** A run is queued and Claude is not paused: it is being claimed, or waits out a LinkedIn pacing gap (the shell stays awake for it). */
   hasQueued(): boolean {
     return !this.aiPaused && !!this.db.select({ id: runs.id }).from(runs).where(eq(runs.state, 'queued')).get();
+  }
+
+  /** A queued run waits for the LinkedIn lane and Claude is not paused, so it will be claimed: the still-open check yields to it. */
+  linkedinReadQueued(): boolean {
+    return !this.aiPaused && this.db.select().from(runs).where(eq(runs.state, 'queued')).all()
+      .some((r) => this.laneOf(r, this.roundOf(r)?.peopleJson ?? null) === 'linkedin');
   }
 
   /** Why a queued run is not being claimed, in the card's words (Ruling R2); undefined when nothing user-visible blocks it. */
@@ -435,7 +442,8 @@ export class PipelineService implements Enqueuer {
         // The flag is written only on a job with none, never against a job already flagged as a copy of this one (the
         // first to finish wins); the job stops only when this transaction wrote it.
         const o = res.output as MatchOutput;
-        const other = o.copyOf === null ? undefined : tx.select().from(jobs).where(eq(jobs.id, o.copyOf)).get();
+        // A post that closed since the judge was asked is nobody's original: no flag, no move.
+        const other = o.copyOf === null || closedJobIds(this.db).has(o.copyOf) ? undefined : tx.select().from(jobs).where(eq(jobs.id, o.copyOf)).get();
         const wrote = me.applyAgainAt === null && !!other && other.id !== run.jobId && other.duplicateOf !== run.jobId
           && tx.update(jobs).set({ duplicateOf: other.id }).where(and(eq(jobs.id, run.jobId), isNull(jobs.duplicateOf))).run().changes > 0;
         // A job already stopped by its flag stays stopped. A match Not the same job queued (intent resume) carries the chain on from its

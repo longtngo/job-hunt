@@ -1,5 +1,6 @@
 import type { SearchReason } from './search';
 import { JOBS_BATCH_MAX, LEARN_MIN, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type Ended, type Ending, type ErrorKind, type Outcome, type PipelineKind } from './schemas';
+import type { ClosedReason } from './post-check';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
 export interface ErrorCtx { host?: string; chars?: number; status?: number; prerequisite?: string; notRun?: boolean; message?: string; minutes?: number }
@@ -139,6 +140,44 @@ export const copy = {
     roundDelete: (n: number, job: string) => `Couldn't delete round ${n} on ${job}. It is still there.`,
     source: (job: string) => `Couldn't read the post you gave for ${job}. Nothing was changed.`,
   },
+  /** The still-open check. */
+  closedPost: {
+    /** The note on the move that closed a job. */
+    note: (r: ClosedReason) => `Post closed: ${r.code === 'gone' ? `page not found${r.status ? ` (${r.status})` : ''}` : r.said}.`,
+    running: 'A check is already running.',
+    turnOnFirst: 'Turn the check on first.',
+    /** Check now started on no job: all were read too lately, or their site rests. */
+    nothingAgain: 'Nothing to check again yet.',
+    /** A closed job's row: why, short; `alone` when closed posts are all Filtered holds. */
+    row: (r: ClosedReason) => (r.code === 'gone' ? `Page not found${r.status ? ` (${r.status})` : ''}` : { not_accepting: 'Not accepting applications', removed: 'Job was removed', unavailable: 'No longer available' }[r.code]),
+    alone: (r: ClosedReason) => `Closed: ${copy.closedPost.row(r).replace(/^./, (c) => c.toLowerCase())}`,
+    /** The whole reason, as its site puts it. */
+    said: (site: string, r: ClosedReason) => (r.code === 'gone' ? `${site}: page not found${r.status ? ` (${r.status})` : ''}.` : `${site}: "${r.said}".`),
+    /** The line above To decide. */
+    line: (n: number) => `${n === 1 ? '1 post' : `${n} posts`} closed.`,
+    see: (n: number) => (n === 1 ? 'See it' : 'See them'),
+    dismiss: 'Dismiss notice',
+    unchecked: (n: number) => `${n === 1 ? '1 job' : `${n} jobs`} not checked.`,
+    signIn: 'Sign in to LinkedIn',
+    /** Filtered's groups, and its one line when closed posts are all it holds. */
+    group: 'Post closed',
+    /** The job page: the note on a closed job, the facts line of a waiting one, the note on one moved back, the timeline's other jobs. */
+    closed: 'Post closed.',
+    checked: (on: string) => `Checked ${on}.`,
+    open: (on: string) => `Post open, checked ${on}`,
+    signedOut: 'Not checked: LinkedIn is signed out',
+    blocked: (site: string) => `Not checked: ${site} blocked it`,
+    saidClosed: (site: string, on: string) => `${site} said it closed on ${on}.`,
+    movedBack: 'You moved it back. Not checked again.',
+    history: (on: string) => `Its post closed on ${on}`,
+    /** Spoken once when the open job's post closes. */
+    announce: 'Check done. This post closed.',
+    copies: 'Copies',
+    below: (line: number) => `Below your line of ${line}`,
+    count: (n: number) => (n === 1 ? '1 closed post' : `${n} closed posts`),
+    /** The empty Filtered list: only the filters that are on. */
+    empty: (on: string[]) => (on.length ? `${[on.slice(0, -1).join(', '), on.at(-1)].filter(Boolean).join(' and ').replace(/^./, (c) => c.toUpperCase())} appear here.` : 'Nothing is filtered out automatically.'),
+  },
   /** The Inbox's Filtered list and the answers on its jobs. */
   rejected: {
     undoRefused: "Can't undo: this job has moved on",
@@ -155,7 +194,7 @@ export const copy = {
     capped: '. Score capped at 2.',
     ruleBacked: (n: number, k: number, min: number) => `Backed by ${n} ${n === 1 ? 'comment' : 'comments'}. Moved back ${k} of ${min}.`,
     userDealbreaker: (t: string) => `Your dealbreaker: ${t}. Score capped at 2.`,
-    okToast: (company: string) => `${company} cleared from Filtered. It stays in Finished.`,
+    okToast: (company: string) => `${company} kept out. It stays in Finished.`,
     okAllToast: (n: number) => (n === 1 ? `Kept 1 job out. It stays in Finished.` : `Kept ${n} jobs out. They stay in Finished.`),
     backToast: (company: string) => `${company} moved back to To decide.`,
     more: (k: number) => `Show ${k} more`,

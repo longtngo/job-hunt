@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { copy, endedWord, type HistoryItem, type JobDetail } from '@jh/shared';
-import { OtherLink } from '@/features/shared/DuplicateNote';
+import { OtherLink, postClosed } from '@/features/shared/DuplicateNote';
 import { companyCounts, type CompanyJobState } from '@/lib/company';
 import { companyLabel, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -17,7 +17,7 @@ const howEnded = (x: Done) => x.ended ?? (x.outcome === 'Rejected' ? 'rejected' 
 const EVENT = (x: HistoryItem): string => {
   switch (x.kind) {
     case 'applied': return `Applied ${shortDate(x.at)}`;
-    case 'done': return `${x.sameCopy ? 'Same job as another' : x.byAi ? copy.copies.movedHistory : endedWord(howEnded(x as Done))} ${shortDate(x.at)}`;
+    case 'done': return `${postClosed(x) ? copy.closedPost.group : x.sameCopy ? 'Same job as another' : x.byAi ? copy.copies.movedHistory : endedWord(howEnded(x as Done))} ${shortDate(x.at)}`;
     case 'archived': return `Archived ${shortDate(x.at)}`;
     case 'inbox': return 'In your Inbox';
   }

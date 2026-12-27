@@ -745,7 +745,8 @@ export function Timeline({ d }: { d: JobDetail }) {
           <time className="shrink-0 text-muted-foreground">{shortDate(e.at)}</time>
           {/* "duplicate" is the app's word on the move of a copy (yours with "Same job", or the AI's), never shown. */}
           <span className="min-w-0 flex-1 wrap-anywhere">
-            {e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
+            {e.closed ? (e.note ?? copy.closedPost.group)
+              : e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
               : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome === 'Abandoned' ? (e === d.timeline.filter((x) => x.toStatus === 'done').at(-1) ? outcomeWord({ ...d, outcome: e.outcome }) || 'Set aside' : 'Passed') : e.outcome})`}{e.note && `: ${e.note}`}</>}
           </span>
         </li>

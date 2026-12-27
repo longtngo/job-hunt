@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
-import { addDays, copy, DAY, daysSince, localDay, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { addDays, copy, DAY, daysSince, localDay, type ClosedEntry, type ClosedReason, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs } from '@/api/hooks';
 import { CompanyHistory } from '@/features/detail/CompanyHistory';
@@ -77,6 +77,7 @@ beforeEach(() => {
     write('post', 'jobs/rejected/ok'), write('post', 'jobs/rejected/ok/undo'),
     write('post', 'jobs/:id/move-back', (id) => ({ eventId: id * 1000 })), write('post', 'jobs/:id/move-back/undo'),
     write('post', 'jobs/:id/duplicate-answer'), write('post', 'jobs/:id/duplicate-answer/undo'),
+    write('post', 'post-check/seen', (_id, b) => { data = { ...data, closed: data.closed?.map((c) => (c.at <= (b.upTo as string) ? { ...c, unseen: false } : c)) }; return {}; }),
     write('post', 'apply', () => ({ queued: [{ jobId: 2, runId: 7 }], skipped: [{ id: 6, why: 'open' }] })),
   );
 });
@@ -88,7 +89,7 @@ function Live({ start = 'decide', ...p }: P & { start?: ListId }) {
   const [list, setList] = useState<ListId>(start);
   if (!q.data) return null;
   const jobs = q.data.jobs.filter((j) => !j.archived);
-  return <Inbox jobs={jobs} all={q.data.jobs} list={list} onList={setList} rejected={q.data.rejected} duplicates={q.data.duplicates} line={q.data.line} noProfile={q.data.noProfile} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />;
+  return <Inbox jobs={jobs} all={q.data.jobs} list={list} onList={setList} rejected={q.data.rejected} duplicates={q.data.duplicates} closed={q.data.closed} linkedinUnchecked={q.data.linkedinUnchecked} line={q.data.line} noProfile={q.data.noProfile} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />;
 }
 const live = async (p: P & { start?: ListId } = {}, qc = testQueryClient()) => {
   const r = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Live {...p} /></div><MessageBar /></QueryClientProvider>);
@@ -418,6 +419,21 @@ describe('the bell on a Follow up row', () => {
     await waitFor(() => expect(ids()).toEqual([5, 6]));
   });
 
+  // Job 6 is undecided and due: its row is drawn as waiting, though a check may have closed it since the list was read.
+  it('on a job still in To decide, the bell, its Undo and the date box say so', async () => {
+    await live({ start: 'follow' });
+    await open(6);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls.map((c) => c.body)).toEqual([{ followUpOn: addDays(today, 7), from: 'ingested' }, { followUpOn: today, from: 'ingested' }]));
+    await waitFor(() => expect(ids()).toContain(6));
+    await open(6);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date…' }));
+    fireEvent.change(await screen.findByLabelText('Date'), { target: { value: addDays(today, 30) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: addDays(today, 30), from: 'ingested' }));
+  });
+
   it('a date and a reason are typed in a box that stays when the row leaves', async () => {
     await live({ start: 'follow' });
     await open(5);
@@ -619,6 +635,7 @@ describe('after the first round', () => {
 
   it.each([
     ['filtered at once', { status: 'done', outcome: 'Abandoned' }, true, 'Acme is in Filtered.'],
+    ['closed at once', { status: 'done', outcome: 'Abandoned' }, 'closed', 'Acme is in Filtered.'],
     ['a possible copy', { status: 'initialized', stopped: true }, false, 'Acme is in To decide, as a possible copy.'],
     ['still scoring', { status: 'ingested', progress: { step: 4, label: 'Scoring' } }, false, null],
     ['archived while still being read', { status: 'initialized', progress: { step: 1, label: 'Reading' }, archived: true }, false, null],
@@ -628,7 +645,7 @@ describe('after the first round', () => {
     const onEnd = vi.fn();
     render(<MessageBar />);
     act(() => sayWhenRead(qc, 13, 'x.test/13', noop, onEnd));
-    act(() => { qc.setQueryData(['jobs'], { ...data, rejected: filteredOut ? [entry(13)] : [], jobs: [job(13, { company: 'Acme', ...o })] }); });
+    act(() => { qc.setQueryData(['jobs'], { ...data, rejected: filteredOut === true ? [entry(13)] : [], closed: filteredOut === 'closed' ? [gone(13, 1)] : undefined, jobs: [job(13, { company: 'Acme', ...o })] }); });
     if (said) expect(await screen.findByText(said)).toBeTruthy();
     else {
       await act(() => new Promise<void>((r) => setTimeout(r, 30)));
@@ -835,4 +852,725 @@ it('a poll that changes one job draws that row alone, of 200', async () => {
   await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
   await screen.findByText('Staff Engineer');
   expect(drawn.n).toBe(1);
+});
+
+/** A closed job, and its entry. `n` orders them: a higher one is newer. */
+const gone = (jobId: number, n: number, reason: ClosedReason = { code: 'gone', status: 404 }, o: Partial<ClosedEntry> = {}): ClosedEntry =>
+  ({ jobId, eventId: jobId * 10, at: new Date(Date.parse(ago(1)) + n * 1000).toISOString(), reason, unseen: false, ...o });
+const said = (code: 'not_accepting' | 'removed' | 'unavailable', words: string): ClosedReason => ({ code, said: words });
+const LINKEDIN = said('not_accepting', 'No longer accepting applications');
+const at = (id: number, url: string) => filtered(id, { url, score: 8 });
+/** Three closed posts, two copies, two low scores; 1 and 2 wait in To decide. */
+const WITH_CLOSED = (o: { unseen?: boolean } = {}): JobsData => ({
+  noProfile: false, line: 5,
+  jobs: [job(1, { score: 6 }), job(2, { score: 9 }), at(21, 'https://www.linkedin.com/jobs/view/21'), at(22, 'https://boards.greenhouse.io/a/jobs/22'), at(23, 'https://jobs.lever.co/a/23'),
+    filtered(31), filtered(32), filtered(11), filtered(12)],
+  rejected: [entry(11, { at: ago(5) }), entry(12, { at: ago(4) })],
+  duplicates: [31, 32].map((id) => ({ jobId: id, eventId: id * 10, dupOf: 1, confidence: 90, at: ago(id === 32 ? 2 : 3) })),
+  closed: [gone(21, 3, LINKEDIN, { unseen: !!o.unseen }), gone(22, 2, undefined, { unseen: !!o.unseen }), gone(23, 1, said('removed', 'Sorry, this job was removed'), { at: ago(3) })],
+});
+const heads = () => [...document.querySelectorAll<HTMLElement>('[data-group-head] button[aria-expanded]')].map((b) => `${b.textContent}${b.getAttribute('aria-expanded') === 'true' ? '' : ' (shut)'}`);
+const head = (name: RegExp) => within(document.querySelector<HTMLElement>('section')!).getByRole('button', { name });
+const seenPosts = () => calls.filter((c) => c.path === '/api/post-check/seen').map((c) => c.body);
+const isNew = (id: number) => !!within(row(id)).queryByText('New');
+
+/** An earlier test's press on a message holds pointer presses near it for a while (lib/too-soon): these tests are past that. */
+const unheld = () => { vi.spyOn(performance, 'now').mockReturnValue(1e9); };
+
+describe('closed posts in Filtered', () => {
+  beforeEach(() => { data = WITH_CLOSED(); unheld(); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('folding groups, in order, each with its count; a fold hides its rows alone', async () => {
+    await live({ start: 'filtered' });
+    expect(heads()).toEqual(['Post closed 3', 'Copies 2', 'Below your line of 5 2']);
+    expect(ids().slice(0, 3)).toEqual([21, 22, 23]);
+    expect(ids().slice(3, 5).sort()).toEqual([31, 32]);
+    expect(ids().slice(5)).toEqual([12, 11]);
+    expect(screen.queryByText(/below your line of 5$/)).toBeNull(); // no count line above the groups
+    fireEvent.click(head(/^Copies/));
+    expect(heads()).toEqual(['Post closed 3', 'Copies 2 (shut)', 'Below your line of 5 2']);
+    expect(ids()).toEqual([21, 22, 23, 12, 11]);
+    fireEvent.click(head(/^Copies/));
+    expect(ids()).toHaveLength(7);
+  });
+
+  it('the headers are 44 px in the phone layout', async () => {
+    await live({ start: 'filtered' });
+    expect(head(/^Post closed/).className).toContain('max-[839px]:h-11');
+    expect(head(/^Post closed/).className).toContain('[@media(height<480px)]:h-11');
+  });
+
+  it('a pointer press on a header just after the list changed is not taken; a key press, and a later one, are', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await live({ start: 'filtered' });
+      fireEvent.click(head(/^Copies/), { detail: 1 });
+      expect(heads()[1]).toBe('Copies 2');
+      now += 801;
+      fireEvent.click(head(/^Copies/), { detail: 1 });
+      expect(heads()[1]).toBe('Copies 2 (shut)');
+      press('To decide 2');
+      press('Filtered 7');
+      fireEvent.click(head(/^Post closed/), { detail: 1 });
+      expect(heads()[0]).toBe('Post closed 3');
+      fireEvent.click(head(/^Post closed/)); // a key press
+      expect(heads()[0]).toBe('Post closed 3 (shut)');
+    } finally { clock.mockRestore(); }
+  });
+
+  it('each row says why it closed, with the whole words on hover', async () => {
+    await live({ start: 'filtered' });
+    expect([21, 22, 23].map(line)).toEqual(['Not accepting applications', 'Page not found (404)', 'Job was removed']);
+    const hover = (id: number) => row(id).querySelector('[data-line]')!.getAttribute('title');
+    const [first, , third] = data.closed!.map((c) => (daysSince(c.at) > 0 ? new Date(c.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'today'));
+    expect(hover(21)).toBe(`LinkedIn: "No longer accepting applications". Filtered ${first}.`);
+    expect(hover(22)).toMatch(/^Greenhouse: page not found \(404\)\. Filtered /);
+    expect(hover(23)).toBe(`Lever: "Sorry, this job was removed". Filtered ${third}.`);
+    expect(row(23).textContent).toContain('3d, filtered 3 days ago');
+    expect(within(row(21)).getByRole('button', { name: 'Move to Inbox: Co21' })).toBeTruthy();
+  });
+
+  it('a post closed today says "today" on hover', async () => {
+    data = { ...data, closed: [gone(21, 1, LINKEDIN, { at: new Date().toISOString() }), data.closed![1], data.closed![2]] };
+    await live({ start: 'filtered' });
+    expect(row(21).querySelector('[data-line]')!.getAttribute('title')).toBe('LinkedIn: "No longer accepting applications". Filtered today.');
+  });
+
+  it('a site with no rule of its own, and a status-less page', async () => {
+    data = { ...data, closed: [gone(21, 3, said('unavailable', 'Sorry this job is no longer available')), gone(22, 2, { code: 'gone' }), gone(23, 1, { code: 'gone', status: 410 })] };
+    await live({ start: 'filtered' });
+    expect([21, 22, 23].map(line)).toEqual(['No longer available', 'Page not found', 'Page not found (410)']);
+  });
+
+  it('Move to Inbox on a closed row sends its event, and Undo takes it back', async () => {
+    await live({ start: 'filtered' });
+    press('Move to Inbox: Co21');
+    await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/21/move-back')?.body).toEqual({ eventId: 210 }));
+  });
+
+  it('one kind only: the live header with "3 closed posts", no groups, and "Closed: " on each row', async () => {
+    data = { ...data, rejected: [], duplicates: [] };
+    await live({ start: 'filtered' });
+    expect(screen.getByText('3 closed posts')).toBeTruthy();
+    expect(heads()).toEqual([]);
+    expect([21, 22, 23].map(line)).toEqual(['Closed: not accepting applications', 'Closed: page not found (404)', 'Closed: job was removed']);
+    press('Keep all 3 out');
+    await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/rejected/ok')?.body).toEqual({ items: [21, 22, 23].map((id) => ({ jobId: id, eventId: id * 10 })) }));
+  });
+
+  it.each([
+    ['1 closed post', { rejected: [], duplicates: [], closed: [gone(21, 1)] }],
+    ['2 copies', { rejected: [], closed: [] as ClosedEntry[] }],
+    ['1 copy', { rejected: [], duplicates: [{ jobId: 31, eventId: 310, dupOf: 1, confidence: 90, at: ago(2) }], closed: [] as ClosedEntry[] }],
+    ['2 below your line of 5', { duplicates: [], closed: [] as ClosedEntry[] }],
+  ])('one kind only reads "%s"', async (words, o) => {
+    data = { ...data, ...o };
+    await live({ start: 'filtered' });
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(heads()).toEqual([]);
+  });
+
+  it('each group keeps only its own out, with one Undo; a group of one has no such button', async () => {
+    data = { ...data, rejected: [entry(11)] };
+    await live({ start: 'filtered' });
+    expect(screen.getAllByRole('button', { name: /^Keep all/ }).map((b) => b.textContent)).toEqual(['Keep all 3 out', 'Keep all 2 out']);
+    expect(button('Keep all 2 out').getAttribute('aria-describedby')).toBe(head(/^Copies/).id);
+    press('Keep all 2 out');
+    await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/rejected/ok')?.body).toEqual({ items: [32, 31].map((id) => ({ jobId: id, eventId: id * 10 })) }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/rejected/ok/undo')?.body).toEqual({ items: [32, 31].map((id) => ({ jobId: id, eventId: id * 10 })) }));
+  });
+
+  it('Keep all on closed posts answered elsewhere sends the closed ones left', async () => {
+    let first = true;
+    server.use(http.post('*/api/jobs/rejected/ok', async ({ request }) => {
+      calls.push({ method: 'POST', path: '/api/jobs/rejected/ok', body: await request.json() });
+      if (!first) return HttpResponse.json({});
+      first = false;
+      data = { ...data, closed: data.closed!.slice(1) };
+      return HttpResponse.json({ message: 'That job is no longer in Filtered.' }, { status: 409 });
+    }));
+    await live({ start: 'filtered' });
+    press('Keep all 3 out');
+    await screen.findByText('Kept 2 jobs out. They stay in Finished.');
+    expect(calls.filter((c) => c.path === '/api/jobs/rejected/ok').at(-1)!.body).toEqual({ items: [{ jobId: 22, eventId: 220 }, { jobId: 23, eventId: 230 }] });
+  });
+
+  it('a second press on another group\'s Keep all, as the rows leave, is not taken', async () => {
+    const posts = () => calls.filter((c) => c.path === '/api/jobs/rejected/ok').length;
+    server.use(http.post('*/api/jobs/rejected/ok', () => {
+      calls.push({ method: 'POST', path: '/api/jobs/rejected/ok', body: null });
+      data = { ...data, closed: [], jobs: data.jobs.filter((j) => ![21, 22, 23].includes(j.id)) };
+      return HttpResponse.json({});
+    }));
+    await live({ start: 'filtered' });
+    press('Keep all 3 out');
+    await waitFor(() => expect(row(21)).toBeNull());
+    const next = () => screen.getAllByRole('button', { name: 'Keep all 2 out' })[0]; // the copies', moved up
+    await waitFor(() => expect(next().hasAttribute('disabled')).toBe(false));
+    fireEvent.click(next(), { detail: 1 });
+    await gap();
+    expect(posts()).toBe(1);
+  });
+
+  const many = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
+  /** `c` closed posts from 100, and `d` low scores from 200. */
+  const big = (c: number, d = 2): JobsData => {
+    const closedIds = many(100, c), lowIds = many(200, d);
+    return { ...data, jobs: [...closedIds, ...lowIds].map((id) => filtered(id)), duplicates: [], closed: closedIds.map((id) => gone(id, 300 - id)),
+      rejected: lowIds.map((id) => entry(id, { at: new Date(Date.parse(ago(2)) - id * 1000).toISOString() })) };
+  };
+  const moreButtons = () => screen.queryAllByRole('button', { name: /^Show \d+ more/ });
+
+  it('a row takes no pointer press just after "Show N more"; a key press, and a later one, are', async () => {
+    let now = 1_000_000;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const clock = { later: () => { now += 801; }, done: () => spy.mockRestore() };
+    try {
+      const opened = vi.fn();
+      data = big(25);
+      await live({ start: 'filtered', onOpen: opened });
+      clock.later();
+      fireEvent.click(moreButtons()[0], { detail: 1 });
+      fireEvent.click(row(120), { detail: 1 }); // the second of a double press
+      expect(opened).not.toHaveBeenCalled();
+      fireEvent.click(row(120), { detail: 0 });
+      clock.later();
+      fireEvent.click(row(120), { detail: 1 });
+      expect(opened.mock.calls).toEqual([[120], [120]]);
+    } finally { clock.done(); }
+  });
+
+  it('each group pages by itself: its first 20, then its own "Show N more" at its end; focus goes to the first new row', async () => {
+    data = big(25, 23);
+    await live({ start: 'filtered' });
+    expect(heads()).toEqual(['Post closed 25', 'Below your line of 5 23']);
+    expect(ids()).toEqual([...many(100, 20), ...many(200, 20)]);
+    expect(moreButtons().map((b) => [b.textContent, b.getAttribute('aria-describedby')])).toEqual([['Show 5 more', 'group-closed'], ['Show 3 more', 'group-score']]);
+    // At the group's end: after its 20th row, before the next header.
+    const [closedMore] = moreButtons();
+    expect(row(119).compareDocumentPosition(closedMore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(head(/^Below/).compareDocumentPosition(closedMore) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    fireEvent.click(moreButtons()[1]);
+    expect(ids()).toEqual([...many(100, 20), ...many(200, 23)]);
+    expect(document.activeElement).toBe(row(220));
+    fireEvent.click(moreButtons()[0]);
+    expect(ids()).toEqual([...many(100, 25), ...many(200, 23)]);
+    expect(document.activeElement).toBe(row(120));
+  });
+
+  it('Keep all takes a whole group, shown or not', async () => {
+    data = big(25);
+    await live({ start: 'filtered' });
+    press('Keep all 25 out');
+    await waitFor(() => expect((calls.find((c) => c.path === '/api/jobs/rejected/ok')!.body as { items: unknown[] }).items).toHaveLength(25));
+  });
+
+  it('a group is drawn as far as the open job in it', async () => {
+    data = big(45);
+    await live({ start: 'filtered', selectedId: 141 });
+    expect(ids()).toEqual([...many(100, 45), 200, 201]);
+  });
+
+  function Open({ first }: { first: number }) {
+    const [open, setOpen] = useState(first);
+    return <><button type="button" onClick={() => setOpen(31)}>open 31</button><button type="button" onClick={() => setOpen(32)}>open 32</button><button type="button" onClick={() => setOpen(11)}>open 11</button><Live start="filtered" selectedId={open} /></>;
+  }
+  const openAt = async (first: number) => {
+    render(<QueryClientProvider client={testQueryClient()}><Open first={first} /></QueryClientProvider>);
+    await waitFor(() => expect(row(first)).toBeTruthy());
+  };
+
+  it('a folded group unfolds when the open job comes to be in it; folding the group of the open job keeps it folded', async () => {
+    await openAt(21);
+    fireEvent.click(head(/^Copies/));
+    expect(heads()[1]).toBe('Copies 2 (shut)');
+    press('open 31');
+    expect(heads()[1]).toBe('Copies 2');
+    expect(row(31)).toBeTruthy();
+    fireEvent.click(head(/^Copies/));
+    expect(heads()[1]).toBe('Copies 2 (shut)'); // the open job's own group: the person's fold stands
+    press('open 11');
+    expect(heads()[1]).toBe('Copies 2 (shut)');
+    press('open 32'); // the open job changed: its group shows
+    expect(heads()[1]).toBe('Copies 2');
+    fireEvent.click(head(/^Copies/));
+    press('open 31'); // another job of the same group
+    expect(heads()[1]).toBe('Copies 2');
+  });
+
+  it('Undo of Keep all unfolds the group and puts focus on its first row', async () => {
+    const before = data;
+    server.use(http.post('*/api/jobs/rejected/ok', () => { data = { ...data, duplicates: [], jobs: data.jobs.filter((j) => j.id !== 31 && j.id !== 32) }; return HttpResponse.json({}); }),
+      http.post('*/api/jobs/rejected/ok/undo', () => { data = before; return HttpResponse.json({}); }));
+    await live({ start: 'filtered' });
+    fireEvent.click(head(/^Copies/));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Keep all 2 out' })[0]); // the copies'
+    await waitFor(() => expect(heads()).toHaveLength(2));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(row(32)).toBeTruthy());
+    await gap();
+    await waitFor(() => expect(document.activeElement).toBe(row(32)));
+    expect(heads()[1]).toBe('Copies 2');
+  });
+
+  it('an open header has no fill of its own; hover still fills it', async () => {
+    await live({ start: 'filtered' });
+    expect(head(/^Copies/).className).toContain('aria-expanded:not-hover:bg-transparent');
+    expect(head(/^Copies/).className).toContain('hover:bg-muted');
+  });
+
+  it('a new closing that arrives while Filtered is open leaves Post closed folded, and shows New once unfolded', async () => {
+    const { qc } = await live({ start: 'filtered' });
+    fireEvent.click(head(/^Post closed/));
+    data = { ...data, jobs: [...data.jobs, at(24, 'https://x.test/24')], closed: [gone(24, 9, LINKEDIN, { unseen: true }), ...data.closed!] };
+    await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
+    await waitFor(() => expect(heads()[0]).toBe('Post closed 4 (shut)'));
+    await waitFor(() => expect(seenPosts()).toHaveLength(1));
+    fireEvent.click(head(/^Post closed/));
+    expect(isNew(24)).toBe(true);
+  });
+
+  it('"Your answers here teach the AI." only with copies or low scores listed', async () => {
+    await live({ start: 'filtered' });
+    expect(screen.getByText('Your answers here teach the AI.')).toBeTruthy();
+  });
+  it('no such line under closed posts alone', async () => {
+    data = { ...data, rejected: [], duplicates: [] };
+    await live({ start: 'filtered' });
+    expect(screen.queryByText('Your answers here teach the AI.')).toBeNull();
+  });
+
+  it.each([
+    [{ closedEvery: 24 }, 'Low scores, copies and closed posts appear here.'],
+    [{ closedEvery: null }, 'Low scores and copies appear here.'],
+    [{ closedEvery: 24, dup: { enabled: false, sure: 90 } }, 'Low scores and closed posts appear here.'],
+    [{ closedEvery: 24, lowOn: false }, 'Copies and closed posts appear here.'],
+    [{ closedEvery: null, lowOn: false }, 'Copies appear here.'],
+    [{ closedEvery: null, lowOn: false, dup: { enabled: false, sure: 90 } }, 'Nothing is filtered out automatically.'],
+    [{}, 'Jobs that score below your line of 5 are listed here, so you can check them.'],
+  ])('empty Filtered names only the filters that are on: %j', async (p, words) => {
+    data = { ...data, jobs: [job(1)], rejected: [], duplicates: [], closed: undefined };
+    await live({ start: 'filtered', ...(p as P) });
+    expect(screen.getByText(words)).toBeTruthy();
+  });
+
+  it('an older API: no groups, no line, the header as today', async () => {
+    data = { ...data, closed: undefined, jobs: data.jobs.filter((j) => ![21, 22, 23].includes(j.id)) };
+    await live({ start: 'filtered' });
+    expect(heads()).toEqual([]);
+    expect(screen.getByText('2 copies, 2 below your line of 5')).toBeTruthy();
+    press('To decide 2');
+    expect(screen.queryByText(/closed|not checked/)).toBeNull();
+  });
+});
+
+describe('the closed line above To decide', () => {
+  beforeEach(() => { data = WITH_CLOSED({ unseen: true }); unheld(); });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const newest = () => data.closed![0].at;
+
+  it('says how many are unseen, and the X marks them seen up to the newest', async () => {
+    const want = data.closed![0].at;
+    await live();
+    expect(screen.getByText('2 posts closed.')).toBeTruthy();
+    expect(button('Dismiss notice').getAttribute('title')).toBe('Dismiss notice');
+    press('Dismiss notice');
+    expect(screen.queryByText('2 posts closed.')).toBeNull();
+    await waitFor(() => expect(seenPosts()).toEqual([{ upTo: want }]));
+    press('Filtered 7');
+    expect(isNew(21)).toBe(false);
+  });
+
+  it('one post reads "See it"; none unseen draws no line', async () => {
+    data = { ...data, closed: [gone(21, 1, LINKEDIN, { unseen: true })] };
+    await live();
+    expect(screen.getByText('1 post closed.')).toBeTruthy();
+    expect(button('See it')).toBeTruthy();
+  });
+
+  it('a new closing brings a new line', async () => {
+    const { qc } = await live();
+    press('Dismiss notice');
+    await waitFor(() => expect(seenPosts()).toHaveLength(1));
+    data = { ...data, closed: [gone(31, 50, LINKEDIN, { unseen: true }), ...data.closed!] };
+    await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
+    await screen.findByText('1 post closed.');
+  });
+
+  it('See them goes to Filtered, focuses the first closed job, posts once, and New stays until the list is left', async () => {
+    const want = newest();
+    const { qc } = await live();
+    press('See them');
+    expect(button('Filtered 7').getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(row(21));
+    expect([21, 22, 23].map(isNew)).toEqual([true, true, false]);
+    expect(row(21).className).toContain('bg-new-soft');
+    expect(row(23).className).not.toContain('bg-new-soft');
+    await waitFor(() => expect(seenPosts()).toEqual([{ upTo: want }]));
+    await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
+    expect(data.closed!.some((c) => c.unseen)).toBe(false);
+    expect([21, 22].map(isNew)).toEqual([true, true]);
+    press('To decide 2');
+    expect(screen.queryByText(/closed\.$/)).toBeNull();
+    press('Filtered 7');
+    expect([21, 22].map(isNew)).toEqual([false, false]);
+    expect(seenPosts()).toHaveLength(1);
+  });
+
+  it('See them unfolds a group the person had shut', async () => {
+    data = WITH_CLOSED();
+    const { qc } = await live({ start: 'filtered' });
+    fireEvent.click(head(/^Post closed/));
+    press('To decide 2');
+    data = WITH_CLOSED({ unseen: true });
+    await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
+    fireEvent.click(await screen.findByRole('button', { name: 'See them' }));
+    expect(heads()[0]).toBe('Post closed 3');
+    expect(document.activeElement).toBe(row(21));
+  });
+
+  it('the Filtered tab does what See them does', async () => {
+    const want = newest();
+    await live();
+    press('Filtered 7');
+    expect([21, 22].map(isNew)).toEqual([true, true]);
+    await waitFor(() => expect(seenPosts()).toEqual([{ upTo: want }]));
+  });
+
+  it('New comes back after Undo', async () => {
+    await live();
+    press('See them');
+    data = { ...data, closed: data.closed!.map((c) => ({ ...c, unseen: false })) };
+    const before = data;
+    server.use(http.post('*/api/jobs/rejected/ok', () => { data = { ...data, closed: [], jobs: data.jobs }; return HttpResponse.json({}); }),
+      http.post('*/api/jobs/rejected/ok/undo', () => { data = before; return HttpResponse.json({}); }));
+    press('Keep all 3 out');
+    await waitFor(() => expect(row(21)).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(row(21)).toBeTruthy());
+    expect([21, 22, 23].map(isNew)).toEqual([true, true, false]);
+  });
+
+  it('an older API that has no such route (404) is silent', async () => {
+    server.use(http.post('*/api/post-check/seen', () => { calls.push({ method: 'POST', path: '/api/post-check/seen', body: null }); return HttpResponse.json({ message: 'Cannot POST' }, { status: 404 }); }));
+    const error = vi.spyOn(toast, 'error');
+    await live();
+    press('Dismiss notice');
+    await waitFor(() => expect(seenPosts()).toHaveLength(1));
+    await gap();
+    expect(error).not.toHaveBeenCalled();
+    expect(screen.queryByText('Cannot POST')).toBeNull();
+    error.mockRestore();
+  });
+
+  it('signed out: the closed line wins; once dismissed, the LinkedIn line, with no X, opens Accounts', async () => {
+    data = { ...data, linkedinUnchecked: 9 };
+    const onSignIn = vi.fn();
+    await live({ onSignIn, closedEvery: 24 });
+    expect(screen.queryByText('9 jobs not checked.')).toBeNull();
+    press('Dismiss notice');
+    expect(screen.getByText('9 jobs not checked.').className).toContain('text-mid');
+    expect(screen.queryByRole('button', { name: 'Dismiss notice' })).toBeNull();
+    press('Sign in to LinkedIn');
+    expect(onSignIn).toHaveBeenCalled();
+  });
+
+  it('one job reads "1 job not checked.", and with the check off there is no such line', async () => {
+    data = { ...WITH_CLOSED(), linkedinUnchecked: 1 };
+    const r = await live({ closedEvery: 24 });
+    expect(screen.getByText('1 job not checked.')).toBeTruthy();
+    r.unmount();
+    await live({ closedEvery: null });
+    expect(screen.queryByText(/not checked/)).toBeNull();
+  });
+
+  it('the closed line comes before the unread links, which keep their place; Select gives it way', async () => {
+    data = { ...data, jobs: [...data.jobs, failed(13)] };
+    await live();
+    const bar = button('1 link could not be read').parentElement!.parentElement!;
+    expect(bar.textContent!.indexOf('2 posts closed.')).toBeGreaterThanOrEqual(0);
+    expect(bar.textContent!.indexOf('2 posts closed.')).toBeLessThan(bar.textContent!.indexOf('1 link could not be read'));
+    press('Select');
+    expect(screen.queryByText('2 posts closed.')).toBeNull();
+    expect(button('1 link could not be read')).toBeTruthy();
+    press('Cancel');
+    expect(screen.getByText('2 posts closed.')).toBeTruthy();
+  });
+
+  it('the line alone, with no other reason for it, still shows', async () => {
+    data = { ...data, jobs: data.jobs.filter((j) => j.id !== 1 && j.id !== 2) };
+    await live();
+    expect(screen.getByText('2 posts closed.')).toBeTruthy();
+  });
+
+  const clockAt = () => {
+    let now = 1_000_000;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    return { later: () => { now += 801; }, done: () => spy.mockRestore() };
+  };
+  const passes = () => calls.filter((c) => c.method === 'PATCH');
+  it('the bar: the notice, then X and Select at the end of the first row; the unread link and the mark-as-seen on a second', async () => {
+    data = { ...data, jobs: [...data.jobs, failed(13), job(3, { isNew: true })] };
+    await live();
+    const bar = button('Dismiss notice').parentElement!;
+    const x = button('Dismiss notice'), select = button('Select');
+    expect(x.nextElementSibling).toBe(select);
+    expect(x.previousElementSibling!.textContent).toContain('2 posts closed.');
+    const second = select.nextElementSibling!;
+    expect(second.className).toContain('basis-full');
+    expect([...second.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['1 link could not be read', 'Mark 1 new as seen']);
+    expect(bar.children).toHaveLength(4);
+  });
+
+  it('with nothing for a second row there is none', async () => {
+    await live();
+    expect(button('Select').nextElementSibling).toBeNull();
+  });
+
+  it('a row takes no pointer press just after Select or Cancel; a later one is taken', async () => {
+    const clock = clockAt();
+    try {
+      const opened = vi.fn();
+      await live({ onOpen: opened });
+      fireEvent.click(button('Select'), { detail: 1 });
+      fireEvent.click(button('Pass on Co2'), { detail: 1 }); // the second of a double press
+      fireEvent.click(row(2), { detail: 1 });
+      await gap(); // the send is not at once
+      expect(passes()).toHaveLength(0);
+      expect(opened).not.toHaveBeenCalled();
+      clock.later();
+      press('Cancel');
+      fireEvent.click(button('Pass on Co2'), { detail: 1 });
+      await gap();
+      expect(passes()).toHaveLength(0);
+      clock.later();
+      fireEvent.click(button('Pass on Co2'), { detail: 1 });
+      await waitFor(() => expect(passes()).toHaveLength(1));
+    } finally { clock.done(); }
+  });
+
+  it('a fresh list holds no press: the X takes its first one', async () => {
+    const clock = clockAt();
+    try {
+      await live();
+      fireEvent.click(button('Dismiss notice'), { detail: 1 });
+      expect(screen.queryByText('2 posts closed.')).toBeNull();
+    } finally { clock.done(); }
+  });
+
+  it('the rows that "Reading" unfolds take a press at once', async () => {
+    const clock = clockAt(), opened = vi.fn();
+    data = { ...data, jobs: [...data.jobs, reading(15)] };
+    try {
+      await live({ onOpen: opened });
+      fireEvent.click(button('Reading 1 new job'), { detail: 1 });
+      fireEvent.click(document.querySelector('article[data-job-id="15"]')!, { detail: 1 });
+      expect(opened).toHaveBeenCalledWith(15);
+    } finally { clock.done(); }
+  });
+
+  it.each([
+    ['"Mark as seen" has gone', () => { change(2, { isNew: false }); press(/new as seen/); }, () => !screen.queryByRole('button', { name: /new as seen/ })],
+    ['the X', () => press('Dismiss notice'), () => !screen.queryByText('2 posts closed.')],
+    ['Cancel', () => { press('Select'); press('Cancel'); }, () => !!screen.queryByRole('button', { name: 'Select' })],
+  ])('just after the person\'s own %s no row takes a pointer press; a later one does', async (_n, act2, done) => {
+    change(2, { isNew: true });
+    const clock = clockAt(), opened = vi.fn();
+    try {
+      await live({ onOpen: opened });
+      act2();
+      await waitFor(() => expect(done()).toBe(true));
+      await gap();
+      fireEvent.click(row(2), { detail: 1 });
+      expect(opened).not.toHaveBeenCalled();
+      clock.later();
+      fireEvent.click(row(2), { detail: 1 });
+      expect(opened).toHaveBeenCalledTimes(1);
+    } finally { clock.done(); }
+  });
+
+  it.each([
+    ['Select', true, () => undefined, () => press('Select'), () => screen.queryAllByRole('checkbox').length > 0],
+    ['Start', true, () => { press('Select'); fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' })); }, () => press('Start 1'), () => !screen.queryByRole('checkbox')],
+    ['Start that asks for the basics', false, () => { press('Select'); fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' })); }, () => press('Start 1'), () => !!document.querySelector('[data-basics]')],
+    ['the basics card\'s Cancel', false, () => { press('Select'); fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' })); press('Start 1'); }, () => fireEvent.click(within(document.querySelector<HTMLElement>('[data-basics]')!).getByRole('button', { name: 'Cancel' })), () => !document.querySelector('[data-basics]')],
+  ])('just after %s no row takes a pointer press', async (_n, confirmed, first, act2, done) => {
+    const clock = clockAt(), opened = vi.fn(), qc = testQueryClient();
+    if (confirmed) qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
+    try {
+      await live({ onOpen: opened }, qc);
+      first();
+      if (document.querySelector('[data-basics]')) await waitFor(() => expect(within(document.querySelector<HTMLElement>('[data-basics]')!).getByRole('button', { name: 'Cancel' })).toBeTruthy());
+      clock.later();
+      act2();
+      await waitFor(() => expect(done()).toBe(true));
+      await gap();
+      fireEvent.click(row(2), { detail: 1 });
+      expect(opened).not.toHaveBeenCalled();
+      clock.later();
+      fireEvent.click(row(2), { detail: 1 });
+      expect(opened).toHaveBeenCalledWith(2);
+    } finally { clock.done(); }
+  });
+
+  it('just after the basics card has started the jobs no row takes a pointer press', async () => {
+    server.use(http.get('*/api/profile', () => HttpResponse.json({ apply: {} })), http.patch('*/api/profile', () => HttpResponse.json({ apply: { basicsConfirmed: true }, replaced: {} })));
+    const clock = clockAt(), opened = vi.fn();
+    try {
+      await live({ onOpen: opened });
+      press('Select');
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' }));
+      press('Start 1');
+      const save = await screen.findByRole('button', { name: 'Save and start' });
+      clock.later();
+      fireEvent.click(save);
+      await waitFor(() => expect(document.querySelector('[data-basics]')).toBeNull());
+      fireEvent.click(row(2), { detail: 1 });
+      expect(opened).not.toHaveBeenCalled();
+      clock.later();
+      fireEvent.click(row(2), { detail: 1 });
+      expect(opened).toHaveBeenCalledWith(2);
+    } finally { clock.done(); }
+  });
+
+  it('just after "See them" no row of Filtered takes a pointer press', async () => {
+    const clock = clockAt(), opened = vi.fn();
+    try {
+      await live({ onOpen: opened });
+      press('See them');
+      fireEvent.click(row(11), { detail: 1 });
+      expect(opened).not.toHaveBeenCalled();
+      clock.later();
+      fireEvent.click(row(11), { detail: 1 });
+      expect(opened).toHaveBeenCalledWith(11);
+    } finally { clock.done(); }
+  });
+
+  it.each([
+    ['"Mark as seen" goes', 'Select', () => change(2, { isNew: true }), () => change(2, { isNew: false }), () => !screen.queryByRole('button', { name: /new as seen/ })],
+    ['the unread link comes', 'Mark 1 new as seen', () => { change(2, { isNew: true }); data = { ...data, jobs: data.jobs.filter((j) => j.id !== 13 && j.id !== 14) }; }, () => { data = { ...data, jobs: [...data.jobs, failed(13)] }; }, () => !!screen.queryByRole('button', { name: /could not be read/ })],
+    ['Select comes', 'Mark 1 new as seen', () => { data = { ...data, jobs: [job(2, { isNew: true, url: undefined })] }; }, () => change(2, { url: 'https://x.test/2' }), () => !!screen.queryByRole('button', { name: 'Select' })],
+  ])('when %s by itself, the bar\'s buttons take a press at once', async (_n, name, at, then, drawn) => {
+    at();
+    const clock = clockAt();
+    try {
+      const { qc } = await live();
+      clock.later();
+      then();
+      await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
+      await waitFor(() => expect(drawn()).toBe(true));
+      fireEvent.click(button(name), { detail: 1 });
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' }) ?? calls.find((c) => c.path.endsWith('jobs/viewed'))).toBeTruthy());
+    } finally { clock.done(); }
+  });
+
+  it.each([
+    ['Cancel', ['Select', 'Cancel'], ['Select', 'Mark 1 new as seen', '1 link could not be read', 'See them', 'Dismiss notice']],
+    ['the X', ['Dismiss notice'], ['Select', 'Mark 1 new as seen', '1 link could not be read']],
+  ])('just after %s the bar\'s buttons take no pointer press, then they do', async (_n, first, then) => {
+    data = { ...data, jobs: [...data.jobs, failed(13), job(3, { isNew: true })] };
+    const clock = clockAt(), onList = vi.fn();
+    try {
+      await live({ onList });
+      for (const name of first) { clock.later(); fireEvent.click(button(name), { detail: 1 }); }
+      for (const name of then) fireEvent.click(button(name), { detail: 1 });
+      await gap();
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+      expect(onList).not.toHaveBeenCalled();
+      expect(calls.filter((c) => c.path.endsWith('jobs/viewed'))).toHaveLength(0);
+      expect(button('Select')).toBeTruthy();
+      clock.later();
+      fireEvent.click(button('1 link could not be read'), { detail: 1 });
+      expect(onList).toHaveBeenCalledWith('unread');
+      fireEvent.click(button('Select'), { detail: 1 });
+      expect(button('Cancel')).toBeTruthy();
+    } finally { clock.done(); }
+  });
+
+  it('a row\'s press is taken as soon as the list is first drawn', async () => {
+    const clock = clockAt();
+    try {
+      await live();
+      fireEvent.click(button('Pass on Co2'), { detail: 1 });
+      await waitFor(() => expect(passes()).toHaveLength(1));
+    } finally { clock.done(); }
+  });
+
+  it('a key press on a row is taken right after Select', async () => {
+    await live();
+    press('Select');
+    press('Pass on Co2');
+    await waitFor(() => expect(passes()).toHaveLength(1));
+  });
+
+  it('the second press of a double press on Select does not press Cancel', async () => {
+    const clock = clockAt();
+    try {
+      await live();
+      fireEvent.click(button('Select'), { detail: 1 });
+      fireEvent.click(button('Cancel'), { detail: 2 });
+      expect(button('Cancel')).toBeTruthy();
+      clock.later();
+      fireEvent.click(button('Cancel'), { detail: 1 });
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    } finally { clock.done(); }
+  });
+
+  it('Keep all takes no pointer press just after See them', async () => {
+    const clock = clockAt();
+    try {
+      await live();
+      press('See them');
+      fireEvent.click(button('Keep all 3 out'), { detail: 1 });
+      await gap();
+      expect(calls.filter((c) => c.path === '/api/jobs/rejected/ok')).toHaveLength(0);
+      clock.later();
+      fireEvent.click(button('Keep all 3 out'), { detail: 1 });
+      await waitFor(() => expect(calls.filter((c) => c.path === '/api/jobs/rejected/ok')).toHaveLength(1));
+    } finally { clock.done(); }
+  });
+
+  it('a failed "seen" keeps New for the session and is sent again on the next entry', async () => {
+    let down = true;
+    server.use(http.post('*/api/post-check/seen', async ({ request }) => {
+      calls.push({ method: 'POST', path: '/api/post-check/seen', body: await request.json() });
+      return down ? HttpResponse.json({ message: 'no' }, { status: 500 }) : HttpResponse.json({});
+    }));
+    const want = newest();
+    await live();
+    press('See them');
+    await waitFor(() => expect(seenPosts()).toHaveLength(1));
+    await gap();
+    press('To decide 2');
+    expect(screen.queryByText('2 posts closed.')).toBeNull();
+    down = false;
+    press('Filtered 7');
+    expect([21, 22].map(isNew)).toEqual([true, true]);
+    await waitFor(() => expect(seenPosts()).toEqual([{ upTo: want }, { upTo: want }]));
+    await gap();
+    press('To decide 2');
+    press('Filtered 7');
+    expect([21, 22].map(isNew)).toEqual([false, false]);
+    await gap();
+    expect(seenPosts()).toHaveLength(2);
+  });
+
+  it('a failed X is sent again when Filtered is next entered, and its posts show New', async () => {
+    let down = true;
+    server.use(http.post('*/api/post-check/seen', async ({ request }) => {
+      calls.push({ method: 'POST', path: '/api/post-check/seen', body: await request.json() });
+      return down ? HttpResponse.json({ message: 'no' }, { status: 500 }) : HttpResponse.json({});
+    }));
+    await live();
+    press('Dismiss notice');
+    await waitFor(() => expect(seenPosts()).toHaveLength(1));
+    await gap();
+    down = false;
+    press('Filtered 7');
+    expect([21, 22].map(isNew)).toEqual([true, true]);
+    await waitFor(() => expect(seenPosts()).toHaveLength(2));
+  });
 });

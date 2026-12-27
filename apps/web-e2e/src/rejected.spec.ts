@@ -176,10 +176,9 @@ for (const rate of [1, 8]) {
     test.slow(rate > 1, 'the 8x Inbox re-render takes seconds');
     await serve(page);
     await page.goto(toFiltered);
-    if (rate > 1) {
-      await expect(card(page, 101)).toBeVisible();
-      await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
-    }
+    await expect(card(page, 101)).toBeVisible();
+    if (rate > 1) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate });
+    await page.waitForTimeout(800); // Keep all takes no press just after the list came in (lib/too-soon)
     await page.getByRole('button', { name: 'Keep all 3 out' }).click();
     await expect(card(page, 101)).toHaveCount(0, slow(rate));
     const filter = page.getByLabel('Find a job');
@@ -200,6 +199,8 @@ for (const rate of [1, 8]) {
 test('typing in the search box while an Undo is on its way keeps focus and every letter in it', async ({ page }) => {
   await serve(page, ids, { undoMs: 1500 });
   await page.goto(toFiltered);
+  await expect(card(page, 101)).toBeVisible();
+  await page.waitForTimeout(800); // Keep all takes no press just after the list came in (lib/too-soon)
   await page.getByRole('button', { name: 'Keep all 3 out' }).click();
   await expect(card(page, 101)).toHaveCount(0);
   const filter = page.getByLabel('Find a job');
@@ -418,6 +419,10 @@ for (const [name, context] of [['1440', { viewport: { width: 1440, height: 900 }
       drop(id);
       return route.fulfill({ json: { eventId: id * 1000 } });
     });
+    // The hold counts from when the next job came, by the page's Date: it stands still until `later`, so no load moves a press across it.
+    let now = Date.now();
+    const later = () => page.clock.setFixedTime((now += 1000));
+    await later();
     await page.goto('/?list=filtered&job=101');
     const button = jobBox(page).getByRole('button', { name: 'Move to Inbox', exact: true });
     const open = page.locator('[data-job-view]');
@@ -425,32 +430,40 @@ for (const [name, context] of [['1440', { viewport: { width: 1440, height: 900 }
       const r = (await button.boundingBox())!;
       return [r.x + r.width / 2, r.y + r.height / 2] as const;
     };
-    const press = (to: readonly [number, number]) => (name === 'phone' ? page.touchscreen.tap(...to) : page.mouse.click(...to));
-    // 101 was opened by the person: its first press counts.
+    await expect(button).toBeEnabled();
     const to = await at();
-    for (const [n, gap] of [[1, 400], [2, 700]] as const) {
-      await press(to);
-      await page.waitForTimeout(gap);
-      await press(to);
-      await page.waitForTimeout(900);
-      expect(moved, `gap ${gap}`).toHaveLength(n);
+    const press = () => (name === 'phone' ? page.touchscreen.tap(...to) : page.mouse.click(...to));
+    // Job `id` is in place with its button where the pressed one was, and the 350 ms that holds every decision is past.
+    const came = async (id: number) => {
+      await expect(open).toHaveAttribute('data-job-view', String(id));
+      await expect(button).toBeEnabled();
+      await expect.poll(at).toEqual(to);
+      await page.waitForTimeout(400);
+    };
+    const notTaken = async (id: number) => {
+      const before = [...moved];
+      await press();
+      await page.waitForTimeout(500);
+      expect(moved, `on job ${id}`).toEqual(before);
+    };
+    // 101 was opened by the person: its first press counts.
+    await press();
+    for (const id of [102, 103]) {
+      await came(id);
+      await notTaken(id);
+      await later();
+      // The last answer is slow, and time passes while it is out: the wait counts from when the next job came, not from the press.
+      if (id === 103) slow = 1200;
+      await press();
+      await expect.poll(() => moved.at(-1)).toBe(id);
     }
-    // A slow answer: the wait counts from when the next job came, not from the press.
-    slow = 1200;
-    await press(to);
-    await expect(open).not.toHaveAttribute('data-job-view', '103');
-    await page.waitForTimeout(300);
-    expect(await at()).toEqual(to);
-    await press(to);
-    await page.waitForTimeout(1500);
-    expect(moved, 'after a slow answer').toEqual([101, 102, 103]);
+    await later();
+    await came(104);
+    await notTaken(104);
     // A key is never held.
     slow = 0;
-    await press(to);
-    await expect(open).not.toHaveAttribute('data-job-view', '104');
-    await page.waitForTimeout(400); // past the 350 ms that holds every decision, keys too
     await button.press('Enter');
-    await expect.poll(() => moved).toEqual([101, 102, 103, 104, 105]);
+    await expect.poll(() => moved).toEqual([101, 102, 103, 104]);
     await page.context().close();
   });
 }

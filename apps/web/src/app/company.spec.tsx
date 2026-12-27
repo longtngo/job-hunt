@@ -1283,3 +1283,62 @@ describe('what moves with the company, and what stays', () => {
     expect((await screen.findByText('7 jobs')).closest('.invisible')).toBeTruthy();
   });
 });
+
+describe('a job whose post closed', () => {
+  const closing = (id: number, unseen = false) => ({ jobId: id, eventId: 100 + id, at: '2026-11-20T10:00:00.000Z', reason: { code: 'gone' as const, status: 404 }, unseen });
+  const shut = { status: 'done', outcome: 'Abandoned', appMoved: true, statusChangedAt: '2026-11-20T10:00:00.000Z' } as const;
+  let closed: ReturnType<typeof closing>[], kept: unknown[], seenUpTo: unknown[];
+  beforeEach(() => {
+    closed = []; kept = []; seenUpTo = [];
+    server.use(
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs, noProfile: false, rejected: [], closed, line: 5 })),
+      http.post('*/api/jobs/rejected/ok', async ({ request }) => { kept.push(await request.json()); closed = []; return HttpResponse.json({}); }),
+      http.post('*/api/post-check/seen', async ({ request }) => { seenUpTo.push(await request.json()); return HttpResponse.json({}); }),
+    );
+  });
+  const close = (id: number) => { jobs = jobs.map((j) => (j.id === id ? { ...j, ...shut } : j)); closed = [closing(id)]; };
+  const buttons = (name: string) => within(pane()).queryByRole('button', { name });
+
+  it('stands among the filtered, in those words, and opens with that bar', async () => {
+    close(12);
+    start('?company=nvidia');
+    fireEvent.click(await within(await list()).findByRole('button', { name: /Filtered by the app 3/ }));
+    expect(row(12).textContent).toContain('Filtered Nov 20');
+    expect(row(12).textContent).not.toMatch(/Rejected|Passed/);
+    await open(12);
+    await within(pane()).findByText('Post closed.');
+    expect(buttons('Keep out')).toBeTruthy();
+    expect(buttons('Move to Inbox')).toBeTruthy();
+    expect(buttons('Pass')).toBeNull();
+  });
+
+  it('closing while the page is open moves its row, not the job, its buttons or its number; Pass goes on to an open one', async () => {
+    const qc = testQueryClient();
+    at('?company=nvidia&job=12');
+    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+    await shows(12);
+    expect(step()).toBe('3 of 7');
+    close(12);
+    await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+    await within(pane()).findByText('Post closed.');
+    await waitFor(() => expect(row(12)?.textContent).toContain('Filtered'));
+    expect(row(12).querySelector('[aria-current="true"]')).toBeTruthy();
+    expect(step()).toBe('3 of 7');
+    expect(buttons('Pass')).toBeTruthy();
+    expect(buttons('Move to Inbox')).toBeNull();
+    await act_('Pass'); // a Keep out: the post is closed
+    await shows(11); // 13 to 16 are decided already
+    expect(kept).toEqual([{ items: [{ jobId: 12, eventId: 112 }] }]);
+  });
+
+  it('a Filtered list under the page has shown nothing: it is marked seen on the way out', async () => {
+    jobs = jobs.map((j) => (j.id === 2 ? { ...j, ...shut } : j));
+    closed = [closing(2, true)];
+    start('?list=filtered&company=nvidia');
+    await list();
+    await wait();
+    expect(seenUpTo).toEqual([]);
+    await out('Filtered');
+    await waitFor(() => expect(seenUpTo).toEqual([{ upTo: closing(2).at }]));
+  });
+});

@@ -62,6 +62,15 @@ it('a quick day asks what to follow up on; Undo then puts back the day and the r
   expect([now().followUpOn, now().followUpReason]).toEqual(['2099-01-02', 'No reply yet?']);
 });
 
+it('the words typed in the message, their Undo and the day\'s Undo say from where, as the day did', async () => {
+  const { sent, opts } = await boxed({ followUpOn: '2099-01-02' });
+  await act(async () => { await opts.box!.send('Call Priya'); });
+  const words = vi.mocked(toast).mock.calls.length;
+  await act(async () => { await opts.undo!.run(); });
+  expect(words).toBe(1);
+  expect(sent.map((b) => (b as { from?: string }).from)).toEqual(['ingested', 'ingested', 'ingested']);
+});
+
 it('a quick day on a job with a reason of the person\'s starts the box with it', async () => {
   const { opts } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
   expect([opts.box!.text, opts.box!.saved]).toEqual(['Ask Sam', 'Ask Sam']);

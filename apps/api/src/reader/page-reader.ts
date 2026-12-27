@@ -18,7 +18,11 @@ export class ReaderError extends Error {
 }
 
 /** A plain failure (normal retry) whose message carries only a host or an HTTP status, never a URL: safe to store (I13). */
-export class PlainReadError extends Error {}
+export class PlainReadError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 /** Why a navigation failed, in plain words, by Chrome's net error code or Playwright's timeout; null when the error is not one of those.
  * The raw text carries the URL (with its query) and Chrome's code, so only these words are ever stored or shown (I13). */
@@ -62,7 +66,7 @@ export const errCode = (e: unknown): string => {
   return errName(e);
 };
 
-const hostOf = (url: string) => {
+export const hostOf = (url: string) => {
   try {
     return new URL(url).hostname;
   } catch {
@@ -119,7 +123,7 @@ export async function extract(page: ReadablePage, status: number | undefined, ho
   if (status === 404 || status === 410) throw new ReaderError('removed', { status });
   if (signInUrl || (await page.$('input[type=password]'))) throw new ReaderError(login, { host });
   if (status === 401 || status === 403) throw new ReaderError('site_blocked', { status });
-  if (status !== undefined && status >= 400) throw new PlainReadError(`HTTP ${status} from ${host}`);
+  if (status !== undefined && status >= 400) throw new PlainReadError(`HTTP ${status} from ${host}`, status);
   const text = (await page.innerText('body')).trim();
   if (text.length < MIN_CHARS) throw new ReaderError('too_little_text', { chars: text.length });
   return { text };
@@ -306,8 +310,10 @@ const FAKE_POST = [
 ].join('\n');
 
 /** JOB_HUNT_READER=fake and tests: fixture text by URL, else the stock post titled after the link (so two links are two roles);
- * `?login`, `?removed`, `?tiny` throw their kinds. */
+ * `?login`, `?removed`, `?tiny` throw their kinds; `?closes` reads once and is removed from then on. */
 export class FakeReader implements PageReader {
+  private readonly closing = new Set<string>();
+
   constructor(private readonly pages: Record<string, string> = {}) {}
 
   async read(url: string, signal: AbortSignal): Promise<{ text: string }> {
@@ -318,6 +324,10 @@ export class FakeReader implements PageReader {
     if (u.searchParams.has('tiny')) throw new ReaderError('too_little_text', { chars: 120 });
     if (u.searchParams.has('blocked')) throw new ReaderError('site_blocked', { status: 403 });
     if (u.searchParams.has('linkedin-login')) throw new ReaderError('linkedin_login');
+    if (u.searchParams.has('closes')) {
+      if (this.closing.has(url)) throw new ReaderError('removed', { status: 404 });
+      this.closing.add(url);
+    }
     return { text: this.pages[url] ?? `${FAKE_POST}\nTitle: Engineer, ${u.host}${u.pathname}` };
   }
 }

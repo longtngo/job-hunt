@@ -8,9 +8,12 @@ import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplica
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
+/** A move to Done the still-open check made, with nothing said since of how it ended: the post's doing, never worded as yours. */
+export const postClosed = (h: HistoryItem) => h.kind === 'done' && !!h.closed && !h.ended;
+
 const ITEM: Record<HistoryItem['kind'], (h: HistoryItem) => string> = {
   applied: (h) => `You applied on ${shortDate(h.at)}`,
-  done: (h) => (h.byAi ? `${copy.copies.movedHistory} on ${shortDate(h.at)}` : h.outcome === 'Abandoned' ? `You set it aside on ${shortDate(h.at)}` : `${h.outcome ?? 'Done'} on ${shortDate(h.at)}`),
+  done: (h) => (postClosed(h) ? copy.closedPost.history(shortDate(h.at)) : h.byAi ? `${copy.copies.movedHistory} on ${shortDate(h.at)}` : h.outcome === 'Abandoned' ? `You set it aside on ${shortDate(h.at)}` : `${h.outcome ?? 'Done'} on ${shortDate(h.at)}`),
   archived: (h) => `Archived on ${shortDate(h.at)}`,
   inbox: () => 'In your Inbox',
 };
@@ -66,6 +69,7 @@ const earlier = (h: HistoryItem[]): string => {
   if (x.kind === 'applied') return `you applied ${d}`;
   if (x.kind === 'inbox') return 'in your Inbox';
   if (x.kind === 'archived') return `archived ${d}`;
+  if (postClosed(x)) return `its post closed ${d}`;
   return x.outcome === 'Rejected' ? `rejected you ${d}` : x.outcome === 'Abandoned' ? `you set it aside ${d}` : `${(x.outcome ?? 'done').toLowerCase()} ${d}`;
 };
 /** `earlier` in parentheses after the other job's name, with its leading space; nothing when there is no state. */

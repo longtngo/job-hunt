@@ -6,6 +6,8 @@ import { cn } from '@/lib/utils';
 
 /** Heights and text size of a settings control: taller, and 16 px text, in the phone layout. */
 export const CONTROL = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+/** A choice in a list saves once, this long after the last change. */
+export const LINE_DEBOUNCE_MS = 300;
 export const BOX = 'text-sm max-[839px]:text-base md:text-sm max-[839px]:md:text-base';
 export const SELECT = cn('max-w-full min-w-0 rounded-lg border border-input bg-card px-2 aria-disabled:opacity-50', CONTROL, BOX);
 
@@ -19,15 +21,17 @@ export const Section = ({ id, title, hint, children }: { id?: string; title?: st
 );
 
 /** One setting on one line: name and hint on the left, control on the right. Too narrow, the control takes the next line. */
-export function SettingRow({ id, label, hint, error, width = 'w-70 max-[839px]:w-44', children }: { id: string; label: React.ReactNode; hint?: React.ReactNode; error?: React.ReactNode; width?: string; children: React.ReactNode }) {
+export function SettingRow({ id, label, hint, error, below, width = 'w-70 max-[839px]:w-44', text, children }: { id: string; label: React.ReactNode; hint?: React.ReactNode; error?: React.ReactNode; below?: React.ReactNode; width?: string; text?: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b py-2.5 text-sm">
-      <div className="min-w-0 flex-1 basis-40 wrap-anywhere max-[839px]:basis-32">
+      <div className={cn('min-w-0 flex-1 basis-40 wrap-anywhere max-[839px]:basis-32', text)}>
         <label id={`${id}-l`} htmlFor={id}>{label}</label>
         {hint && <p id={`${id}-h`} className="text-muted-foreground">{hint}</p>}
         {error && <p id={`${id}-m`} role="alert" className="text-destructive">{error}</p>}
       </div>
       <div className={cn('flex max-w-full justify-end', width)}>{children}</div>
+      {/* Under the whole row, full width: what a row says beyond its hint. */}
+      {below && <div className="basis-full empty:hidden">{below}</div>}
     </div>
   );
 }

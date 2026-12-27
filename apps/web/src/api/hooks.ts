@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -121,6 +121,8 @@ export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[]
     meta,
     scope, // one scope id runs its mutations one at a time, in the order they were made
     onSuccess: (_r, v) => Promise.all([...REFRESHED.filter((k) => k !== 'activity' || writesActivity(v)), ...extra].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
+    // A decision refused as already made (another tab): the list is read again, or every next press is refused the same way.
+    onError: (e) => { if (mutationKey === DECIDES && e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['jobs'] }); },
   });
 }
 
@@ -194,6 +196,8 @@ export function useCreateManual() {
 // `intent` and `client` go with a research run, one at a time (the server answers 400 to both). `silent`: the caller shows the error itself.
 type RunBody = { id: number; kind: RunKind; fromLink?: boolean } & ({ intent?: 'refresh' | 'stale'; client?: never } | { client: string; intent?: never });
 export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/viewed', b), [], meta, undefined, () => false); // a viewed mark writes no event
+/** The closings up to `upTo` were shown. Silent: an older API has no such route. */
+export const useClosedSeen = () => useApi((b: { upTo: string }) => api('POST', 'post-check/seen', b), [], { silent: true }, undefined, () => false);
 export const useMarkWakeSeen = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/wake-seen', b), [], meta, undefined, () => false); // dismissing the badge writes no event
 export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs', 'company'], meta, undefined, queuesOnly);
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
@@ -207,7 +211,7 @@ export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean
  * `get`: the note it starts from (undefined: written over whatever is stored). `unanswered`: the last words sent that got no answer, which
  * may have landed. */
 type NoteBase = { get: () => string | undefined; unanswered: () => string | undefined; lost: (sent: string) => void; set: (stored: string) => void };
-type JobPatch = { id: number; notes?: string; was?: NoteBase; archived?: boolean; followUpOn?: string | null; followUpReason?: string };
+type JobPatch = { id: number; notes?: string; was?: NoteBase; archived?: boolean; followUpOn?: string | null; followUpReason?: string; from?: 'ingested' };
 const QUIET_KEYS = new Set(['id', 'notes', 'was', 'followUpOn', 'followUpReason']);
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
@@ -241,10 +245,10 @@ export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs'], undefined, undefined, queuesOnly);
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 /** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
-export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number;
+export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; closedEveryHours?: ProfileData['closedEveryHours'];
   apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; skillShare?: number;
   /** An Undo's: the values it expects to replace. Another one stored is a 409 and nothing changes. */
-  expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto'> };
+  expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto' | 'closedEveryHours'> };
 
 /** The answer replaces the cached profile. It resolves to the stored values this write replaced, for the fields it sent: what an Undo
  * sends back, whatever this page was showing. */
@@ -261,8 +265,36 @@ export function usePatchProfile() {
     const share = b.skillShare;
     if (share !== undefined) qc.setQueryData<SkillsData>(['skills'], (d) => d && { ...d, settings: { ...d.settings, share } });
     return replaced;
-  }, ['profile', 'integrations', 'learning', 'ai-tools', 'skills'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
+  }, ['profile', 'integrations', 'learning', 'ai-tools', 'post-check', 'skills'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
 }
+/**
+ * The still-open check's state, asked every 2 s while a round runs. `started` says how many jobs a round seen starting will read.
+ * A round seen ending, or one that came and went between two reads (the last check's time moved), refetches the jobs, then `finished`.
+ */
+export function usePostCheck(on: { started: (of: number) => void; finished: (last: LastCheck) => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['post-check'], queryFn: () => api<PostCheckData>('GET', 'post-check'), refetchInterval: (q) => (q.state.data?.running ? 2000 : 60_000) });
+  // `at`: the last check's time when no round was running; unknown until one such answer. A round writes it as it goes.
+  const seen = useRef<{ running: boolean; at?: string | null }>(undefined);
+  useEffect(() => {
+    const d = q.data;
+    if (!d) return;
+    const was = seen.current;
+    if (d.running) {
+      if (was && !was.running && d.running.of) on.started(d.running.of);
+      seen.current = { running: true, at: was?.at };
+      return;
+    }
+    seen.current = { running: false, at: d.last?.at ?? null };
+    if (was && d.last && d.last.at !== was.at) {
+      void qc.invalidateQueries({ queryKey: ['jobs'] });
+      on.finished(d.last);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new answer is the only news; `on` is that render's
+  }, [q.data]);
+  return q;
+}
+export const useRunPostCheck = () => useApi(() => api<{ started?: number } | undefined>('POST', 'post-check/run'), ['post-check'], { silent: true });
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so two score writes (a save, a note, a move back) never land out of order (I9).
@@ -475,7 +507,7 @@ export const useSavedAnswers = () => useQuery({ queryKey: ['apply', 'answers'], 
 type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
 /** POST /apply's answer: the jobs it queued, with their runs, and the ones it refused, with why. */
 export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
-export const useEnqueue = () => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply']);
+export const useEnqueue = (meta?: { silent: true }) => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply'], meta);
 export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply']);
 const STOP = ['apply', 'stop'];
 /** How long a Stop waits for its answer before the buttons are free again. */

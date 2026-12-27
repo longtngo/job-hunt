@@ -6,6 +6,6 @@ import { PLACE_NAMES, placeOf } from '@/lib/lists';
  * named by its status. */
 export function placeName(data: JobsData | undefined, job: JobSummary | { id: number; status: Status }): string {
   const full = 'title' in job ? job : data?.jobs.find((j) => j.id === job.id);
-  if (full) return PLACE_NAMES[placeOf(full, { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates })];
+  if (full) return PLACE_NAMES[placeOf(full, { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates, closed: data?.closed })];
   return job.status === 'done' ? PLACE_NAMES.finished : columnLabel(job.status);
 }

@@ -132,6 +132,7 @@ describe('PlaywrightReader headless (real system Chrome, local fixture server)',
     const e = await fails(reader.read(srv.url(path), live()));
     expect(e).not.toBeInstanceOf(ReaderError);
     expect(String(e)).toContain(`HTTP ${code}`);
+    expect(e).toMatchObject({ status: code });
   });
 
   it('a page whose network never goes idle still reads after the idle cap', async () => {
@@ -791,6 +792,14 @@ describe('FakeReader', () => {
     ['https://b.com/y?blocked', { kind: 'site_blocked' }],
   ])('%s throws its kind', async (url, want) => {
     expect(await fails(r.read(url, live()))).toMatchObject(want);
+  });
+  it('?closes reads once, then is removed on every later read, each link by itself', async () => {
+    expect((await r.read('https://b.com/y?closes', live())).text).toContain('Engineer');
+    expect(await fails(r.read('https://b.com/y?closes', live()))).toMatchObject({ kind: 'removed', ctx: { status: 404 } });
+    expect(await fails(r.read('https://b.com/y?closes', live()))).toMatchObject({ kind: 'removed' });
+    expect((await r.read('https://b.com/z?closes', live())).text).toContain('Engineer');
+    await r.read('https://b.com/y', live()); // without the flag, always fine
+    expect((await r.read('https://b.com/y', live())).text).toContain('Engineer');
   });
   it('an aborted signal rejects with its reason', async () => {
     const ctl = new AbortController();
