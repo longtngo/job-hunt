@@ -23,6 +23,7 @@ async function serve(page: Page, jobs = make(), status = 200) {
     if (path.startsWith('/api/companies/')) asked.push(decodeURIComponent(path.slice('/api/companies/'.length)));
     if (path.startsWith('/api/companies/')) return route.fulfill({ status, json: status === 200 ? { research, researchJobId: 101, refreshing: false } : { message: 'x' } });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
+    if (path === '/api/skills') return route.fulfill({ json: { skills: [], settings: { window: 5, share: 80, mode: 'on', autoResume: true, autoLinkedin: true }, list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: false, linkedin: false } }, matches: { none: 0, queued: 0, running: 0, done: 0, failed: 0 }, lastError: null, paused: false } });
     if (path === '/api/integrations') return route.fulfill({ json: { linkedin: { added: true, login: { state: 'in', at: null }, profile: null, task: null, view: 'none' } } });
     if (path === '/api/activity') return route.fulfill({ json: { events: [] } });
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true }, preferences: {} } });

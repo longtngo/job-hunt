@@ -1,22 +1,25 @@
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
-  effectiveSkills, errorMessage, postText, prompts, prove, SkillListCall, SkillMatchCall, skillScore, type ListSkill, type SkillEdits, type SkillsMode,
+  effectiveSkills, errorMessage, indexSkills, postText, prompts, prove, SkillListCall, SkillMatchCall, skillScore, type ListSkill, type SkillEdits, type SkillsMode,
 } from '@jh/shared';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, notExists, notInArray, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { AiTimeout, runTask, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
-import { jobs, profile, runs, skillList, skillMatches } from '../db/schema';
+import { jobs, runs, skillList, skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
-import { CLOCK } from '../jobs/jobs.service';
+import { CLOCK, JobsService, stoppedByFlag } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { putList, resumeKeyOf, skillSettings } from './state';
+import { ProfileService } from '../profile/profile.service';
+import {
+  type About, aboutOf, changedSources, failedNow, hashOf, LIST_FAILED, listWanted, matchingOn, newestRead, putList, queueRow, readSettings, resumeKeyOf,
+  retryList, skillSettings,
+} from './state';
 
-type About = { resumeText: string | null; linkedinText: string | null };
 /** One unit of work: true when the next one must wait for `retryMs`. */
 type Unit = () => Promise<boolean>;
 
@@ -25,11 +28,11 @@ const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const failure = (e: unknown) => {
   const kind = classify(e);
   const ctx = e instanceof AiTimeout ? { message: e.message, minutes: e.ms / 60_000 } : { message: text(e) };
-  return { waits: AI_PAUSE.includes(kind), error: errorMessage(kind, ctx) };
+  return { kind, waits: AI_PAUSE.includes(kind), error: errorMessage(kind, ctx) };
 };
 
-/** Matches each scored job's skills beside the pipeline: one call at a time, the queue is the `skill_matches` rows. Its errors never
- * fail or pause a pipeline run. */
+/** Matches each job's skills beside the pipeline: one call at a time, the queue is the `skill_matches` rows. Its errors never
+ * fail or pause a pipeline run. It also makes the filter decisions that waited for a match (`sweepOwed`). */
 @Injectable()
 export class SkillsService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('skills');
@@ -38,6 +41,7 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   /** After an account error, no call starts before this time, whatever triggers come. */
   private notBefore = 0;
+  private holdWhy = '';
   retryMs = 600_000;
   timeoutMs = TIMEOUT_MS.skillMatch;
 
@@ -46,6 +50,8 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
     @Inject(PipelineService) private readonly pipeline: PipelineService,
     @Inject(AI_MODELS) private readonly models: Models,
     @Inject(CLOCK) private readonly now: () => number,
+    @Inject(ProfileService) private readonly profiles: ProfileService,
+    @Inject(JobsService) private readonly jobs: JobsService,
   ) {}
 
   private get db() {
@@ -53,10 +59,21 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    this.pipeline.onScoreDone((jobId) => void this.ensure(jobId));
+    this.pipeline.onRunEnded(() => this.kick());
+    this.pipeline.onAiResumed(() => {
+      this.notBefore = 0; // the user forcing a try
+      this.kick();
+    });
+    this.jobs.onIngested(() => this.kick());
+    this.profiles.onTextChanged(() => this.wake());
+    // A list stored before the hashes: they are known only if it was made from the texts as they are.
+    const s = readSettings(this.handle);
+    const about = aboutOf(this.handle);
+    if (s.state === 'done' && s.resumeKey === resumeKeyOf(about) && s.resumeHash === null && s.linkedinHash === null) {
+      this.db.update(skillList).set({ resumeHash: hashOf(about.resumeText), linkedinHash: hashOf(about.linkedinText) }).run();
+    }
     // A call the process died in costs no attempt.
     this.db.update(skillMatches).set({ state: 'queued', attempts: sql`${skillMatches.attempts} - 1` }).where(eq(skillMatches.state, 'running')).run();
-    this.db.update(skillList).set({ state: 'none' }).where(eq(skillList.state, 'running')).run();
     this.kick();
   }
 
@@ -65,64 +82,58 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
     this.ac.abort(new Error('Skills worker stopped'));
   }
 
-  /** The score hook's rule, run inside the score's transaction: writes a row or nothing, never throws. True when it queued. */
-  ensure(jobId: number): boolean {
-    try {
-      const key = resumeKeyOf(this.about());
-      const read = this.newestRead(jobId);
-      if (skillSettings(this.handle).mode === 'off' || key === null || !read) return false;
-      this.trigger();
-      const row = this.row(jobId);
-      if (row?.state === 'queued' || row?.state === 'running') return false;
-      if (row?.state === 'done' && row.readRunId === read.id && row.resumeKey === key) return false;
-      // A Done job is matched only while it still has its page: re-scoring everything must not queue years of old jobs.
-      const status = this.db.select({ s: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get()?.s;
-      if (status === 'done' && !(row?.pageReadId === read.id && row.pageText !== null)) return false;
-      this.enqueue(jobId);
-      return true;
-    } catch (e) {
-      this.log.warn({ event: 'skill-match-failed', jobId, error: text(e) });
-      return false;
-    }
-  }
-
   /** Match this job now, or again. */
   queue(jobId: number): void {
-    this.trigger();
-    const state = this.row(jobId)?.state;
-    if (state !== 'queued' && state !== 'running') this.enqueue(jobId);
+    const state = this.db.select({ s: skillMatches.state }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get()?.s;
+    if (state !== 'queued' && state !== 'running') queueRow(this.handle, jobId, this.now());
+    this.wake();
   }
 
   setMode(mode: SkillsMode): void {
     this.notBefore = 0; // switching the mode is the user forcing a try
     putList(this.handle, { mode });
     if (mode === 'off') this.db.update(skillMatches).set({ pageText: null }).run();
-    else this.trigger();
+    else retryList(this.handle);
+    this.wake(); // off too: what waited for a match is decided without it
   }
 
-  /** A new request: a failed list is tried again, and the loop starts once the caller's transaction is over. */
-  private trigger(): void {
-    this.db.update(skillList).set({ state: 'none' }).where(eq(skillList.state, 'failed')).run();
+  /** After an account error no call starts until the hold is over. */
+  held(): boolean {
+    return this.notBefore > this.now();
+  }
+
+  /** The account error the calls are held for; null when they are not. */
+  holdError(): string | null {
+    return this.held() ? this.holdWhy : null;
+  }
+
+  /** A call is in flight, or a queued match can start: what the shell holds the machine awake for. */
+  working(): boolean {
+    if (this.busy) return true;
+    if (this.held() || this.pipeline.state().aiPaused || !matchingOn(readSettings(this.handle), aboutOf(this.handle))) return false;
+    return !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.state, 'queued')).get();
+  }
+
+  /** A list left `running` with no call in flight (a restart, or its end could not be written). A call for texts that are no longer
+   * the present ones, or for a changed source, is left to the hashes and switches; any other is still to be made. */
+  private recoverList(): void {
+    const s = readSettings(this.handle);
+    if (s.state !== 'running') return;
+    const about = aboutOf(this.handle);
+    const moved = s.list && (changedSources(s, about).length > 0 || s.triedKey !== resumeKeyOf(about));
+    putList(this.handle, { state: moved ? 'done' : 'none' });
+  }
+
+  /** Read again: a new list call, whatever the texts and switches say. */
+  readAgain(): void {
+    this.notBefore = 0; // the user forcing a try
+    putList(this.handle, { state: 'none' });
+    this.wake();
+  }
+
+  /** The loop starts once the caller's transaction is over. */
+  wake(): void {
     queueMicrotask(() => this.kick());
-  }
-
-  private enqueue(jobId: number): void {
-    const set = { state: 'queued' as const, attempts: 0, error: null, queuedAt: new Date(this.now()) };
-    this.db.insert(skillMatches).values({ jobId, ...set }).onConflictDoUpdate({ target: skillMatches.jobId, set }).run();
-    this.log.log({ event: 'skill-match-queued', jobId });
-  }
-
-  private row(jobId: number) {
-    return this.db.select().from(skillMatches).where(eq(skillMatches.jobId, jobId)).get();
-  }
-
-  newestRead(jobId: number) {
-    return this.db.select({ id: runs.id, outputJson: runs.outputJson }).from(runs)
-      .where(and(eq(runs.jobId, jobId), eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(desc(runs.id)).limit(1).get();
-  }
-
-  about(): About {
-    return this.db.select({ resumeText: profile.resumeText, linkedinText: profile.linkedinText }).from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
   }
 
   private later(ms = this.retryMs): void {
@@ -131,17 +142,65 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
     this.timer.unref();
   }
 
-  /** Starts the next unit of work unless one runs; each finished unit kicks again, so nothing queued meanwhile is missed. */
+  /** Rows whose call is over without its end written, and rows no call will come for. Only while no call is in flight. */
+  private recover(): void {
+    this.recoverList();
+    // The call of a `running` row was paid for and counts, so a row that can never be written stops at two.
+    this.db.update(skillMatches).set({
+      queuedAt: sql`CASE WHEN ${skillMatches.attempts} >= 2 THEN ${sql.param(new Date(this.now()), skillMatches.queuedAt)} ELSE ${skillMatches.queuedAt} END`,
+      state: sql`CASE WHEN ${skillMatches.attempts} >= 2 THEN 'failed' ELSE 'queued' END`,
+      error: sql`CASE WHEN ${skillMatches.attempts} >= 2 THEN 'The result could not be saved.' ELSE ${skillMatches.error} END`,
+    }).where(eq(skillMatches.state, 'running')).run();
+    const s = readSettings(this.handle);
+    const about = aboutOf(this.handle);
+    // No list at all: the queued jobs cannot be matched. Not while other texts wait for their own call.
+    if (!s.list && failedNow(s, about)) {
+      this.db.update(skillMatches).set({ state: 'failed', error: LIST_FAILED }).where(eq(skillMatches.state, 'queued')).run();
+    }
+    // An account error of a call that is no longer to be made.
+    if (s.state === 'done' && s.error !== null && !listWanted(s, about)) putList(this.handle, { error: null });
+  }
+
+  /** The one place that makes the filter decisions that waited for a match. One that throws stays owed, and the next kick tries it
+   * again, at the latest after `retryMs`. */
+  private sweepOwed(): void {
+    const live = this.db.select({ id: runs.id }).from(runs).where(and(
+      eq(runs.jobId, skillMatches.jobId), inArray(runs.kind, ['read', 'match', 'screen', 'research', 'score']), inArray(runs.state, ['queued', 'running']),
+    ));
+    const waits = matchingOn(readSettings(this.handle), aboutOf(this.handle));
+    const owed = this.db.select({ job: jobs }).from(skillMatches).innerJoin(jobs, eq(jobs.id, skillMatches.jobId)).where(and(
+      eq(skillMatches.owed, 1), isNull(jobs.archivedAt), notExists(live), waits ? notInArray(skillMatches.state, ['queued', 'running']) : undefined,
+    )).all();
+    for (const { job } of owed) {
+      if (stoppedByFlag(job)) continue; // its judge or the user decides first
+      try {
+        const eff = this.db.transaction(() => {
+          this.db.update(skillMatches).set({ owed: 0 }).where(eq(skillMatches.jobId, job.id)).run();
+          return this.jobs.decide(job.id);
+        });
+        this.log.log({ event: 'skill-owed-decided', jobId: job.id, score: eff.score, by: eff.by });
+      } catch (e) {
+        this.log.error({ event: 'skill-owed-failed', jobId: job.id, error: text(e) });
+        this.later(); // nothing else may be going on to kick
+      }
+    }
+  }
+
+  /** Makes the decisions that no longer wait, then starts the next unit of work unless one runs; each finished unit kicks again, so
+   * nothing queued meanwhile is missed. */
   private kick(): void {
-    if (this.busy || this.ac.signal.aborted) return;
+    if (this.ac.signal.aborted) return;
     const failed = (e: unknown) => {
       this.log.error({ event: 'skill-worker-failed', error: text(e) });
       this.later();
     };
-    this.notBefore = Math.min(this.notBefore, this.now() + this.retryMs); // a clock stepped back must not stretch the hold, or the timer
-    const held = this.notBefore - this.now();
-    if (held > 0) return this.later(held);
     try {
+      if (!this.busy) this.recover();
+      this.sweepOwed();
+      if (this.busy) return;
+      this.notBefore = Math.min(this.notBefore, this.now() + this.retryMs); // a clock stepped back must not stretch the hold, or the timer
+      const held = this.notBefore - this.now();
+      if (held > 0) return this.later(held);
       const unit = this.next();
       if (!unit) return;
       this.busy = true;
@@ -163,20 +222,14 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
 
   private next(): Unit | undefined {
     const s = skillSettings(this.handle);
-    if (s.mode !== 'shadow') return undefined;
-    // No call is in flight here, so a `running` row is one whose settle write failed. Its call was paid for and counts, so a row
-    // that can never be written stops at two.
-    this.db.update(skillMatches).set({
-      state: sql`CASE WHEN ${skillMatches.attempts} >= 2 THEN 'failed' ELSE 'queued' END`,
-      error: sql`CASE WHEN ${skillMatches.attempts} >= 2 THEN 'The result could not be saved.' ELSE ${skillMatches.error} END`,
-    }).where(eq(skillMatches.state, 'running')).run();
+    if (s.mode !== 'on') return undefined;
+    const about = aboutOf(this.handle);
+    const key = resumeKeyOf(about);
     const job = this.db.select({ jobId: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.state, 'queued'))
       .orderBy(asc(skillMatches.queuedAt), asc(skillMatches.jobId)).limit(1).get();
-    const about = this.about();
-    const key = resumeKeyOf(about);
-    const list = key !== null && s.resumeKey === key && s.state === 'done' ? s.list : null;
-    const failed = key !== null && s.resumeKey === key && s.state === 'failed'; // waits for a trigger, or another resume
-    const wanted = key !== null && !list && !failed;
+    // The stored list stays in use while another is wanted, unless that one can be made now.
+    const list = key !== null ? s.list : null;
+    const wanted = listWanted(s, about);
     // Looks again by itself only while something waits: a resume added later, or a pause that ends, needs no trigger.
     const wait = () => {
       if (job) this.later();
@@ -186,16 +239,21 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       if (wanted) this.later();
       return wait();
     }
-    if (wanted) return () => this.makeList(about, key);
-    if (!list || key === null) return wait();
-    return job && (() => this.match(job.jobId, about, key, list, s.edits, s.window));
+    if (wanted) return () => this.makeList(about, key!); // wanted only with a text
+    if (!list) return wait();
+    return job && (() => this.match(job.jobId, about, s.resumeKey, list, s.edits, s.window));
   }
 
-  /** `failure`, and an account error also holds every further call back for `retryMs`. */
-  private failed(e: unknown) {
+  /** `failure`, and an account error also holds every further call back for `retryMs`. `epoch`: the pipeline's `authEpoch` when the
+   * call began. `outdated`: it failed with a login a sign-in has since replaced, so nothing is held or said, as the pipeline does. */
+  private failed(e: unknown, epoch: number) {
     const f = failure(e);
-    if (f.waits) this.notBefore = this.now() + this.retryMs;
-    return f;
+    const outdated = f.kind === 'ai_auth' && epoch < this.pipeline.authEpoch;
+    if (f.waits && !outdated) {
+      this.notBefore = this.now() + this.retryMs;
+      this.holdWhy = f.error;
+    }
+    return { ...f, outdated };
   }
 
   /** runTask's abort is the provider's to honour; the race bounds a call that ignores it. */
@@ -215,50 +273,79 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async makeList(about: About, key: string): Promise<boolean> {
-    putList(this.handle, { resumeKey: key, state: 'running', error: null });
+    const s = readSettings(this.handle);
+    const asked = s.state === 'none'; // Read again, or never made
+    // Why, for the log: source names only, never their texts.
+    const why = { reason: !s.list ? 'no list' : asked ? 'asked' : 'changed', changed: s.list ? changedSources(s, about) : [] };
+    putList(this.handle, { triedKey: key, state: 'running', error: null });
+    // Read again pressed during the call leaves the state `none`: the call's end must not write over it.
+    const running = eq(skillList.state, 'running');
+    // Still to be made only if it was asked for or there is no list; otherwise the hashes and switches decide again.
+    const interrupted = () => {
+      this.db.update(skillList).set({ state: asked || !readSettings(this.handle).list ? 'none' : 'done' }).where(running).run();
+    };
     for (let attempt = 1; ; attempt++) {
       const started = this.now();
+      const epoch = this.pipeline.authEpoch;
+      this.log.log({ event: 'skill-list-started', ...why });
       try {
         const res = await this.call('skillList', prompts.skillList(about, new Date(started).getFullYear()), SkillListCall);
         if (this.ac.signal.aborted) return false;
-        putList(this.handle, { listJson: JSON.stringify(res.output.skills), state: 'done' });
+        this.db.transaction(() => {
+          // What the call was given, not the texts as they are now.
+          putList(this.handle, {
+            listJson: JSON.stringify(res.output.skills), resumeKey: key, resumeHash: hashOf(about.resumeText),
+            linkedinHash: hashOf(about.linkedinText), madeAt: new Date(this.now()), error: null,
+          });
+          this.db.update(skillList).set({ state: 'done' }).where(running).run();
+          // Not owed, and the error stays, so their score stays on screen until the match is in.
+          this.db.update(skillMatches).set({ state: 'queued', attempts: 0, queuedAt: new Date(this.now()) })
+            .where(and(eq(skillMatches.state, 'failed'), eq(skillMatches.error, LIST_FAILED))).run();
+        });
         this.log.log({ event: 'skill-list-done', skills: res.output.skills.length, ms: this.now() - started, costUsd: res.costUsd });
         return false;
       } catch (e) {
         if (this.ac.signal.aborted) return false;
-        const { waits, error } = this.failed(e);
+        const { waits, error, outdated } = this.failed(e, epoch);
         this.log.warn({ event: 'skill-list-failed', attempt, error });
+        if (outdated) {
+          interrupted();
+          return false; // made again at once
+        }
         if (waits) {
-          putList(this.handle, { state: 'none', error });
+          putList(this.handle, { error });
+          interrupted();
           return true;
         }
         if (attempt === 2) {
-          putList(this.handle, { state: 'failed', error });
+          this.db.update(skillList).set({ state: 'failed', error }).where(running).run();
           return false;
         }
         // The second try is a new call: only if one would still be made for this resume.
-        if (skillSettings(this.handle).mode !== 'shadow' || this.pipeline.state().aiPaused || resumeKeyOf(this.about()) !== key) {
-          putList(this.handle, { state: 'none' });
+        if (skillSettings(this.handle).mode !== 'on' || this.pipeline.state().aiPaused || resumeKeyOf(aboutOf(this.handle)) !== key) {
+          interrupted();
           return false;
         }
       }
     }
   }
 
-  private async match(jobId: number, about: About, key: string, list: ListSkill[], edits: SkillEdits, window: number): Promise<boolean> {
+  private async match(jobId: number, about: About, listKey: string | null, list: ListSkill[], edits: SkillEdits, window: number): Promise<boolean> {
     const claimed = this.db.update(skillMatches).set({ state: 'running', attempts: sql`${skillMatches.attempts} + 1` })
       .where(and(eq(skillMatches.jobId, jobId), eq(skillMatches.state, 'queued'))).returning().get()!; // next() just read it queued
     const mine = and(eq(skillMatches.jobId, jobId), eq(skillMatches.state, 'running'), eq(skillMatches.attempts, claimed.attempts));
-    const read = this.newestRead(jobId);
-    const stale = () => this.newestRead(jobId)?.id !== read?.id || resumeKeyOf(this.about()) !== key;
-    const requeue = { state: 'queued' as const, attempts: 0, error: null };
+    const read = newestRead(this.handle, jobId);
+    const stale = () => newestRead(this.handle, jobId)?.id !== read?.id || listWanted(readSettings(this.handle), aboutOf(this.handle));
+    const requeue = { state: 'queued' as const, attempts: 0 }; // the row's error stays: it keeps the score on screen
     const started = this.now();
+    const epoch = this.pipeline.authEpoch;
     try {
       const post = readOutput(read);
       if (!read || !post) throw new Error(`No finished read for job ${jobId}`);
       const page = claimed.pageReadId === read.id ? claimed.pageText : null;
       const skills = effectiveSkills(list, edits, { window, year: new Date(started).getFullYear() });
-      const names = skills.filter((s) => s.state !== 'no').map((s) => s.name); // 'no' is only ever the user's own "never"
+      // Turned-off skills too: the reply then names the one that shows a match, and the rules count it as nothing.
+      const names = skills.map((s) => s.name);
       const res = await this.call('skillMatch', prompts.skillMatch(page ?? postText(post), about, names), SkillMatchCall);
       if (this.ac.signal.aborted) return false;
       if (stale()) {
@@ -268,24 +355,27 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       const reply = prove(res.output, [about.resumeText ?? '', about.linkedinText ?? ''].join('\n'));
       const ms = this.now() - started;
       const { changes } = this.db.update(skillMatches).set({
-        state: 'done', error: null, readRunId: read.id, resumeKey: key, source: page === null ? 'summary' : 'page',
+        state: 'done', error: null, readRunId: read.id, resumeKey: listKey, source: page === null ? 'summary' : 'page',
         replyJson: JSON.stringify(reply), model: res.model, costUsd: res.costUsd, ms, matchedAt: new Date(this.now()),
       }).where(mine).run();
       if (!changes) return false;
       // Only the text this match was made from: a running re-read may have saved a newer one.
       this.db.update(skillMatches).set({ pageText: null }).where(and(eq(skillMatches.jobId, jobId), eq(skillMatches.pageReadId, read.id))).run();
-      const result = skillScore(reply, skills);
+      const result = skillScore(reply, indexSkills(skills));
       this.log.log({ event: 'skill-match-done', jobId, ms, costUsd: res.costUsd, number: result.score, limit: result.limit?.by ?? null });
       return false;
     } catch (e) {
       if (this.ac.signal.aborted) return false;
-      const { waits, error } = this.failed(e);
+      const { waits, error, outdated } = this.failed(e, epoch);
       this.log.warn({ event: 'skill-match-failed', jobId, attempt: claimed.attempts, error });
       const set = stale() ? requeue
+        : outdated ? { state: 'queued' as const, attempts: claimed.attempts - 1 }
         : waits ? { state: 'queued' as const, attempts: claimed.attempts - 1, error }
-        : { state: claimed.attempts >= 2 ? 'failed' as const : 'queued' as const, error };
+        // No error between two tries: it would show AI's score for a moment.
+        : claimed.attempts >= 2 ? { state: 'failed' as const, error, queuedAt: new Date(this.now()) }
+        : { state: 'queued' as const };
       this.db.update(skillMatches).set(set).where(mine).run();
-      return waits;
+      return waits && !outdated;
     }
   }
 }

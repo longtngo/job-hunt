@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
 import { server } from '../../test/setup';
-import { job, noLearning, renderWithClient } from '../../test/fixtures';
+import { job, noLearning, renderWithClient, skillsData } from '../../test/fixtures';
 import { readAfterMove } from '../detail/afterMove';
 import { SettingsPage } from './SettingsPage';
 
@@ -21,6 +21,7 @@ beforeEach(() => {
   vi.mocked(toast).mockClear();
   server.use(
     http.get('*/api/apply', () => applyData(true)),
+    http.get('*/api/skills', () => HttpResponse.json(skillsData())),
     http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
     http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
@@ -29,14 +30,14 @@ beforeEach(() => {
   );
 });
 
-const PAGES = ['Resume and preferences', 'Scoring', 'What it learned', 'Application answers', 'Accounts', 'Chat and AI tools', 'App', 'Browser extension', 'Labs'];
+const PAGES = ['Resume and preferences', 'My skills', 'Scoring', 'What it learned', 'Application answers', 'Accounts', 'Chat and AI tools', 'App', 'Browser extension', 'Labs'];
 const nav = () => screen.getByRole('navigation', { name: 'Settings pages' });
 const rows = () => within(nav()).getAllByRole('button');
 const rowFor = (name: string) => rows().find((b) => b.querySelector('span span')!.textContent === name)!;
 const current = () => rows().filter((b) => b.getAttribute('aria-current') === 'page').map((b) => b.querySelector('span span')!.textContent);
 
 describe('SettingsPage', () => {
-  it('lists the nine pages beside the first one, which is marked current', async () => {
+  it('lists the ten pages beside the first one, which is marked current', async () => {
     renderWithClient(<SettingsPage />);
     expect(rows().map((b) => b.querySelector('span span')!.textContent)).toEqual(PAGES);
     expect(current()).toEqual(['Resume and preferences']);
@@ -67,6 +68,16 @@ describe('SettingsPage', () => {
     expect(await shown()).toBeTruthy();
     expect(current()).toEqual([name]);
     expect(screen.queryByLabelText('Resume file')).toBeNull();
+  });
+
+  it('My skills stands second, under its own heading row, and Add your resume goes to the resume', async () => {
+    server.use(http.get('*/api/skills', () => HttpResponse.json({ skills: [], settings: { window: 5, share: 80 }, list: { state: 'none', error: null, madeAt: null, changed: [], sources: { resume: false, linkedin: false } }, paused: false })));
+    renderWithClient(<SettingsPage />);
+    expect(rowFor('My skills').querySelectorAll('span span')[1].textContent).toBe('What counts in the match');
+    fireEvent.click(rowFor('My skills'));
+    expect(screen.getAllByRole('heading', { name: 'My skills' })).toHaveLength(1);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your resume' }));
+    expect(current()).toEqual(['Resume and preferences']);
   });
 
   it("the App's choice opens its page, and a press reports the other", async () => {

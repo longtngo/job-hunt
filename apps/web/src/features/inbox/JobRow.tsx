@@ -118,7 +118,7 @@ function third({ job: j, list, today, entry, duplicate, line, notSaved, noProfil
   if (j.stopped) return { ...plain(j.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have'), aside: aged(j.statusChangedAt, 'added') };
   if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
   const next = j.nextRound && (j.nextRound.scheduledAt ? `Interview ${shortDate(j.nextRound.scheduledAt)}` : `Next: ${j.nextRound.kind}`);
-  const unscored = j.score == null ? (noProfile ? 'No score yet: set up your profile' : 'Not scored') : null;
+  const unscored = j.score == null && !j.matching ? (noProfile ? 'No score yet: set up your profile' : 'Not scored') : null;
   const facts = [unscored, pay(j), place(j)].filter(Boolean) as string[];
   // One run of text, so what is cut off stays inside the line; wide spaces set the facts apart.
   const gap = '\u2002\u00a0';
@@ -153,7 +153,7 @@ function Chip({ job: j, duplicate, noProfile }: JobRowProps) {
   const box = 'h-6 w-10 rounded text-sm';
   if (j.stopped && j.matchFailed) return <span data-testid="score" className={cn(box, 'grid place-items-center bg-mid-soft font-semibold text-mid')}><span aria-hidden>?</span><span className="sr-only">Copy check failed</span></span>;
   if (sure !== undefined) return <span data-testid="score" className={cn(box, 'grid place-items-center bg-mid-soft font-semibold text-mid tabular-nums')}>{sure}%<span className="sr-only"> sure it is a job you have</span></span>;
-  return <ScoreTile className={box} score={j.score} stale={j.stale} noProfile={noProfile && j.score == null} ingest={!!j.progress && !j.error && j.status === 'initialized'} error={!!j.error && !j.progress && j.status === 'initialized'} />;
+  return <ScoreTile className={box} score={j.score} stale={j.stale} noProfile={noProfile && j.score == null} ingest={j.matching || (!!j.progress && !j.error && j.status === 'initialized')} error={!!j.error && !j.progress && j.status === 'initialized'} />;
 }
 
 function FollowBell({ job: j, acts }: { job: JobSummary; acts: RowActs }) {

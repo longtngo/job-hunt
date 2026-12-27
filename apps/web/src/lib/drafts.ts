@@ -20,14 +20,14 @@ export function useDrafts<T>() {
 }
 
 /** The fields of a form the person has changed, and only those: the rest follow what the server says now. */
-export function useDraft<T extends object>(key: string, saved: T) {
+export function useDraft<T extends object>(key: string, saved: T, /** Whether these changes hold words of the person's (`hold`). */ typed: (mine: Partial<T>) => boolean = () => true) {
   const drafts = useDrafts<Partial<T>>();
   const [left] = useState(() => drafts.get(key));
   const [mine, setMine] = useState<Partial<T>>(left ?? {});
   const set = <K extends keyof T>(k: K, v: T[K]) => setMine((m) => {
     const next = { ...m, [k]: v };
     if (JSON.stringify(v) === JSON.stringify(saved[k])) delete next[k];
-    if (Object.keys(next).length) hold(drafts, key, next); else drafts.delete(key);
+    if (Object.keys(next).length) hold(drafts, key, next, typed(next)); else drafts.delete(key);
     return next;
   });
   // For a form that stays on screen after it is saved or discarded.

@@ -3,7 +3,7 @@ import { job } from '../test/fixtures';
 import { formatPlace, locate, parsePlace, replaces, type Place } from './place';
 
 describe('place', () => {
-  it.each(['', '?tab=board', '?tab=settings&section=profile', '?tab=settings&section=ai-tools&job=3', '?tab=settings&section=labs', '?job=12', '?tab=applying&run=3', '?tab=board&job=7&chat=7', '?job=999999999999999'])('round-trips %j', (s) => {
+  it.each(['', '?tab=board', '?tab=settings&section=profile', '?tab=settings&section=ai-tools&job=3', '?tab=settings&section=labs', '?tab=settings&section=skills', '?job=12', '?tab=applying&run=3', '?tab=board&job=7&chat=7', '?job=999999999999999'])('round-trips %j', (s) => {
     expect(formatPlace(parsePlace(s))).toBe(s);
   });
 

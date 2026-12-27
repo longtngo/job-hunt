@@ -12,7 +12,7 @@ const L = copy.learning;
 const f1 = (n: number) => n.toFixed(1);
 const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 p-0 text-left text-sm underline" onClick={p.onClick}>{p.children}</Button>;
 
-/** The line above the breakdown saying whether and how your ratings moved the score. A moved score is one line that opens to the reasons. */
+/** The line under the AI's text saying whether and how your ratings moved the score. A moved score is one line that opens to the reasons. */
 export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
   const adjust = useSetAdjust();
   const run = useRun({ silent: true });

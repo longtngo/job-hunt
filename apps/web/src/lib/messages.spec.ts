@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { ApiError } from '@/api/client';
 import { Announcer, MessageBar } from '@/features/shell/MessageBar';
-import { dismissMessage, messageBox, runUndo, saveWords, savedElsewhere, sendBox, forgetUndo, toast, type MessageBox, type Undo } from './messages';
+import { dismissMessage, messageBox, runUndo, saveWords, savedElsewhere, sendBox, forgetUndo, toast, unsay, type MessageBox, type Undo } from './messages';
 
 const shown = () => document.querySelector('[data-message-bar] .flex-1')?.textContent ?? null;
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -620,4 +620,17 @@ describe('an Undo that would let the app send again', () => {
     await act(async () => { runUndo(); });
     expect(back).not.toHaveBeenCalled();
   });
+});
+
+it('a message taken away by its id goes, shown or waiting, and the others stay', async () => {
+  say(() => toast.error('Refused', { id: 'a' }));
+  say(() => toast('Saved', { id: 'b' }));
+  say(() => unsay('b')); // still waiting behind the failure
+  say(() => toast('Other', { id: 'c' }));
+  say(() => unsay('a'));
+  expect(shown()).toBe('Other');
+  say(() => unsay('nothing'));
+  expect(shown()).toBe('Other');
+  say(() => unsay('c'));
+  expect(shown()).toBeNull();
 });

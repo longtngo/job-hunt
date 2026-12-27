@@ -51,6 +51,14 @@ export const undoOf = (said: string, failed: string, run: () => Promise<unknown>
  * page's title, stands in for a button or a switch. A field or a list to pick from keeps it. */
 const still = (el: HTMLElement | null) => (el?.matches('button, a') ? (el.closest('section, [data-mark]')?.querySelector<HTMLElement>('h2[tabindex]') ?? document.querySelector<HTMLElement>('[data-focus-home]')) : el);
 
+/** The skills could not be read: said so, with its Try again. */
+export const SkillsLost = ({ retry }: { retry: () => void }) => (
+  <div role="alert" className="flex flex-wrap items-center gap-3 py-1.5 text-sm">
+    <p>Couldn&apos;t load your skills.</p>
+    <Button type="button" variant="outline" className={CONTROL} onClick={retry}>Try again</Button>
+  </div>
+);
+
 /** A choice was saved. One that makes the app stop more (`saved`) is said with no Undo; call `forgetUndo` at its press. */
 export const saved = (label: string, control: string) => { toast(`Saved: ${label}`, { id: `set-${control}` }); };
 

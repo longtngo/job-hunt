@@ -21,6 +21,7 @@ import {
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { ReaderError } from '../reader/page-reader';
+import { putList } from '../skills/state';
 import { AiTimeout } from '../ai/tasks';
 import { APPLY_OPEN_STATES, copy } from '@jh/shared';
 import { vi } from 'vitest';
@@ -1980,6 +1981,7 @@ describe('same role on two sites', () => {
 
   it('an original auto-dismissed to Done keeps its copy flagged and unscored', async () => {
     db().update(profile).set({ autoDismissOn: true, autoDismissBelow: 10, resumeText: 'cv' }).run();
+    putList(handle, { mode: 'off' }); // no skills worker runs here: with it on, the decision would wait for a match
     const { s, A, B } = twoSites();
     s.start();
     await flush();

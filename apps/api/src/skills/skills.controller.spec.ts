@@ -1,5 +1,6 @@
-import { type ListSkill, type StoredMatch } from '@jh/shared';
-import type { INestApplication } from '@nestjs/common';
+import { copy, type ListSkill, type StoredMatch } from '@jh/shared';
+import { type INestApplication, Logger } from '@nestjs/common';
+import { APICallError } from 'ai';
 import { Test } from '@nestjs/testing';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,8 +12,10 @@ import { CLOCK } from '../jobs/jobs.service';
 import { makeFixture, scoreOut, seedRun, type Fixture } from '../jobs/test-helpers';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
+import { PROFILE_HOME } from '../profile/profile.service';
 import { SkillsModule } from './skills.module';
-import { putList, resumeKeyOf } from './state';
+import { SkillsService } from './skills.service';
+import { hashOf, LIST_FAILED, putList, resumeKeyOf } from './state';
 
 // The clock reads 2023: "this year" comes from it, not from the machine.
 const YEAR = 2023;
@@ -32,6 +35,8 @@ let f: Fixture;
 let app: INestApplication;
 let base: string;
 let modelCalls = 0;
+let listError: Error | undefined;
+let matchError: Error | undefined;
 /** What the list call answers instead of the fake's fixed list, once a test sets it. */
 let listReply: unknown;
 beforeEach(async () => {
@@ -41,14 +46,19 @@ beforeEach(async () => {
   vi.stubEnv('JOB_HUNT_READER', 'fake');
   modelCalls = 0;
   listReply = undefined;
+  listError = undefined;
+  matchError = undefined;
   const models = Object.fromEntries(Object.entries(fakeModels()).map(([task, make]) => [task, () => {
     modelCalls++;
     const model = (make as unknown as () => { doGenerate(o: unknown): Promise<object> })();
+    const error = task === 'skillList' ? listError : task === 'skillMatch' ? matchError : undefined;
+    if (error) return { ...model, doGenerate: async () => Promise.reject(error) };
     if (task !== 'skillList' || listReply === undefined) return model;
     return { ...model, doGenerate: async (o: unknown) => ({ ...(await model.doGenerate(o)), content: [{ type: 'text', text: JSON.stringify(listReply) }] }) };
   }])) as unknown as Models;
   const mod = await Test.createTestingModule({ imports: [DbModule, SkillsModule] })
     .overrideProvider(DB).useValue(f.handle)
+    .overrideProvider(PROFILE_HOME).useValue(f.home)
     .overrideProvider(CLOCK).useValue(() => f.clock.t)
     .overrideProvider(AI_MODELS).useValue(models)
     .compile();
@@ -88,7 +98,7 @@ const saved = async (body: unknown) => {
 const named = (data: { skills: { name: string }[] }, name: string) => data.skills.find((s) => s.name === name);
 /** The settings row written directly: nothing kicks the worker. */
 const seedList = (o: Partial<typeof skillList.$inferInsert> = {}) =>
-  putList(f.handle, { mode: 'shadow', resumeKey: KEY, state: 'done', listJson: JSON.stringify(LIST), ...o });
+  putList(f.handle, { mode: 'on', resumeKey: KEY, resumeHash: hashOf(RESUME), state: 'done', listJson: JSON.stringify(LIST), ...o });
 let n = 0;
 function job(o: { read?: boolean; score?: number | null; breakdown?: Record<string, number> } = {}): number {
   const { id } = f.svc.create([`https://a.com/s/${++n}`], false).created[0];
@@ -96,7 +106,10 @@ function job(o: { read?: boolean; score?: number | null; breakdown?: Record<stri
   if (o.score !== null && o.score !== undefined) seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(o.score, o.breakdown) });
   return id;
 }
-const seedRead = (jobId: number) => seedRun(f, { jobId, kind: 'read', state: 'done', output: { companyName: 'Initech', positionTitle: 'Widget Engineer', workMode: 'Remote', technologies: [], description: 'words' } });
+const seedRead = (jobId: number, technologies: string[] = []) => seedRun(f, { jobId, kind: 'read', state: 'done', output: { companyName: 'Initech', positionTitle: 'Widget Engineer', workMode: 'Remote', technologies, description: 'words' } });
+/** The score the job shows. */
+const shown = async (jobId: number) => (await get(`/jobs/${jobId}`)).score;
+const pauseAi = () => vi.spyOn(app.get(PipelineService), 'state').mockReturnValue({ aiPaused: { kind: 'ai_quota', message: 'm' }, inFlightAi: 0 });
 const readIds = (jobId: number) => f.handle.sqlite.prepare("select id from runs where job_id = ? and kind = 'read' and state = 'done' order by id desc").pluck().all(jobId) as number[];
 /** A match row; `done` with REPLY against the newest read unless told otherwise. */
 function seedMatch(jobId: number, o: Partial<typeof skillMatches.$inferInsert> = {}) {
@@ -115,7 +128,8 @@ const dump = () => {
 describe('GET /skills', () => {
   it('gives the defaults on a fresh database', async () => {
     expect(await get('/skills')).toEqual({
-      skills: [], settings: { window: 5, share: 80, mode: 'off' }, list: { state: 'none', error: null, current: false },
+      skills: [], settings: { window: 5, share: 80, mode: 'on', autoResume: true, autoLinkedin: true },
+      list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: true, linkedin: false } },
       matches: { none: 0, queued: 0, running: 0, done: 0, failed: 0 }, lastError: null, paused: false,
     });
   });
@@ -130,7 +144,7 @@ describe('GET /skills', () => {
     const d = await get('/skills');
     expect(named(d, 'C#')).toMatchObject({ state: 'now', why: 'recent', added: false, edit: null });
     expect(named(d, 'Cobol')).toMatchObject({ state: 'old', why: 'old', lastYear: 2010 });
-    expect(d.list).toEqual({ state: 'done', error: 'list words', current: true });
+    expect(d.list).toEqual({ state: 'done', error: null, current: true, madeAt: null, changed: [], sources: { resume: true, linkedin: false } });
     expect(d.matches).toEqual({ none: 0, queued: 0, running: 0, done: 1, failed: 2 });
     expect(d.lastError).toBe('newer');
     expect(d.paused).toBe(true);
@@ -140,7 +154,7 @@ describe('GET /skills', () => {
     ['another resume', { resumeKey: 'other' }, true],
     ['a list still being made', { state: 'running' }, true],
     ['an unreadable list', { listJson: '{{' }, false],
-    ['a failed list', { state: 'failed', listJson: null }, false],
+    ['a failed list', { state: 'failed', listJson: null, triedKey: KEY }, false],
   ])('is not current for %s', async (_n, o, kept) => {
     seedList(o);
     const d = await get('/skills');
@@ -157,7 +171,7 @@ describe('GET /skills', () => {
 });
 
 describe('PUT /skills edits', () => {
-  beforeEach(() => putList(f.handle, { resumeKey: KEY, state: 'done', listJson: JSON.stringify(LIST) })); // mode off: no calls
+  beforeEach(() => putList(f.handle, { mode: 'off', resumeKey: KEY, state: 'done', listJson: JSON.stringify(LIST) })); // mode off: no calls
 
   it('edits by name, the same edit for every spelling, and null removes it', async () => {
     let d = await saved({ edits: { 'c#': { counts: 'never' }, ' CI/CD ': { counts: 'always' }, 'Node.js': { lastYear: 2012 } } });
@@ -204,7 +218,7 @@ describe('PUT /skills edits', () => {
 
     listReply = { skills: [skill('C#', { kind: 'language' })] };
     setResume('A new resume with other work.');
-    await saved({ mode: 'shadow' });
+    await saved({ mode: 'on' });
     await vi.waitFor(async () => expect((await get('/skills')).list).toMatchObject({ state: 'done', current: true }));
     const d = await get('/skills');
     expect(d.skills.map((s: { name: string }) => s.name)).toEqual(['C#', 'nodejs', 'Cobol', 'CI/CD']);
@@ -229,7 +243,7 @@ describe('PUT /skills edits', () => {
 
     listReply = { skills: [skill('Node.js', { kind: 'framework' })] };
     setResume('A new resume with other work.');
-    await saved({ mode: 'shadow' });
+    await saved({ mode: 'on' });
     await vi.waitFor(async () => expect((await get('/skills')).list).toMatchObject({ state: 'done', current: true }));
     expect((await get('/skills')).skills.map((s: { name: string }) => s.name)).toEqual(['Node.js']);
     expect((await get(`/jobs/${a}/skills`)).result.limit).toMatchObject({ by: 'language' });
@@ -252,7 +266,7 @@ describe('PUT /skills edits', () => {
     const many = (from: number, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`s${from + i}`, { kind: 'tool' }]));
     for (const [from, n] of [[0, 200], [200, 200], [400, 100]]) await saved({ edits: many(from, n) });
     const before = dump();
-    const r = await put({ window: 9, mode: 'shadow', edits: { 'C#': { counts: 'never' } } });
+    const r = await put({ window: 9, mode: 'on', edits: { 'C#': { counts: 'never' } } });
     expect(r.status).toBe(400);
     expect(r.body.message).toBe('You can keep at most 500 skill edits: remove some first');
     expect(dump()).toBe(before);
@@ -277,7 +291,7 @@ describe('PUT /skills edits', () => {
     ['window 1.5', { window: 1.5 }],
     ['share -1', { share: -1 }],
     ['share 101', { share: 101 }],
-    ['an unknown mode', { mode: 'on' }],
+    ['an unknown mode', { mode: 'shadow' }],
     ['a blank name', { edits: { '  \n': { kind: 'tool' } } }],
     ['an 81 character name', { edits: { ['x'.repeat(81)]: { kind: 'tool' } } }],
     ['a 500 character name', { edits: { ['x'.repeat(500)]: { kind: 'tool' } } }],
@@ -317,8 +331,8 @@ describe('PUT /skills edits', () => {
 
   it('takes the bounds themselves', async () => {
     const d = await saved({ window: 30, share: 100, edits: { ['x'.repeat(80)]: { kind: 'tool', lastYear: YEAR }, 'C#': { lastYear: 1970 } } });
-    expect(d.settings).toEqual({ window: 30, share: 100, mode: 'off' });
-    expect((await saved({ window: 1, share: 0 })).settings).toEqual({ window: 1, share: 0, mode: 'off' });
+    expect(d.settings).toMatchObject({ window: 30, share: 100, mode: 'off' });
+    expect((await saved({ window: 1, share: 0 })).settings).toMatchObject({ window: 1, share: 0, mode: 'off' });
     expect((await saved({ edits: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`s${i}`, { kind: 'tool' }])) })).skills).toHaveLength(LIST.length + 201);
   });
 
@@ -339,7 +353,7 @@ describe('PUT /skills edits', () => {
     const a = job();
     seedMatch(a);
     db().update(skillMatches).set({ pageText: 'PAGE' }).run();
-    expect((await saved({ mode: 'shadow' })).settings.mode).toBe('shadow');
+    expect((await saved({ mode: 'on' })).settings.mode).toBe('on');
     expect((await saved({ mode: 'off' })).settings.mode).toBe('off');
     expect(db().select().from(skillMatches).get()!.pageText).toBeNull();
   });
@@ -367,12 +381,13 @@ describe('window and share (I6)', () => {
     seedList();
     const a = job({ score: 5, breakdown: BREAKDOWN });
     seedMatch(a);
-    const before = await get(`/jobs/${a}/skills`);
-    expect(before).toMatchObject({ result: { score: 5, required: { matched: 1, total: 2 } }, aiSkills: 3, today: 4.7, next: 5 });
+    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ result: { score: 5, required: { matched: 1, total: 2 } }, aiSkills: 3 });
+    expect(await shown(a)).toBe(5);
     await saved({ window: 30 });
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ result: { score: 10 }, today: 4.7, next: 9 });
+    expect((await get(`/jobs/${a}/skills`)).result.score).toBe(10);
+    expect(await shown(a)).toBe(9);
     await saved({ share: 50 });
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ result: { score: 10 }, next: 7.5 });
+    expect(await shown(a)).toBe(7.5);
     expect(modelCalls).toBe(0);
   });
 });
@@ -388,64 +403,151 @@ describe('GET /jobs/:id/skills', () => {
     });
   });
 
-  it('uses your ratings, weights and line as the job does', async () => {
+  const tool = (name: string) => skill(name, { kind: 'tool' });
+  const gateOf = (name: string) => ({ name, options: [{ skill: name, match: 'no' as const, evidence: '', listSkill: null, proven: false }], similarOk: false, quote: name });
+  const itemsOf = (...names: string[]) => ({ items: names.map((x) => item(x, 'no')) });
+  it.each<[string, boolean, Partial<StoredMatch>, string[]?, ListSkill[]?]>([
+    ['only general skills', true, itemsOf('communication', 'ownership'), ['PostgreSQL']],
+    ['a technology of the read inside an option', false, itemsOf('PostgreSQL databases'), ['PostgreSQL']],
+    ['a technology inside a longer word', true, itemsOf('Google Workspace'), ['Go']],
+    ['a technology spelled another way', false, itemsOf('backend Node services'), ['NodeJS']],
+    ['a technology before a full stop', false, itemsOf('we write Go.'), ['Go']],
+    ['a technology beside a slash', false, itemsOf('AWS/Azure'), ['AWS']],
+    ['every word of a technology', false, itemsOf('Ruby on Rails apps'), ['Ruby on Rails']],
+    ['only one word of a technology', true, itemsOf('Ruby scripts'), ['Ruby on Rails']],
+    ['a longer language name', true, itemsOf('C# services'), ['C'], []],
+    ['a listed skill that is no practice', false, itemsOf('C# services'), [], [skill('C#', { kind: 'language' })]],
+    ['a listed practice', true, itemsOf('CI/CD pipelines'), [], [skill('CI/CD', { kind: 'practice' })]],
+    ['the technology in the second item only', false, itemsOf('ownership', 'Terraform'), [], [tool('Terraform')]],
+    ['the technology as the main language', false, { ...itemsOf('ownership'), mainLanguage: gateOf('Elixir') }, ['Elixir']],
+    ['the technology as the kind of work', false, { ...itemsOf('ownership'), kindOfWork: { ...gateOf('Kafka pipelines'), product: null } }, ['Kafka']],
+    ['technologies with no words', true, itemsOf('ownership'), ['', ' () ', '.'], []],
+    ['no items', false, { items: [], mainLanguage: gateOf('ownership') }, []],
+    ['a full stop for a technology', true, itemsOf('ownership.'), ['.'], []],
+    ['a plural technology', false, itemsOf('LLM'), ['LLMs']],
+    ['a plural technology inside a longer option', false, itemsOf('LLM applications'), ['LLMs']],
+    ['a plural option', false, itemsOf('REST APIs'), ['REST API']],
+    ['an option inside the technology name', false, itemsOf('Kafka'), ['Apache Kafka']],
+    ['a technology with a version', false, itemsOf('Python'), ['Python 3']],
+    ['an option with a version', false, itemsOf('Python3 services'), ['Python']],
+    ['an abbreviation in the technology name', false, itemsOf('AWS'), ['Amazon Web Services (AWS)']],
+    ['Node JS for Node.js', false, itemsOf('Node JS'), ['Node.js']],
+    ['Node.js for Node JS', false, itemsOf('Node.js'), ['Node JS']],
+    ['a C++ standard', false, itemsOf('C++17'), ['C++']],
+    ['a dotted platform', false, itemsOf('ASP.NET'), ['.NET']],
+    ['a platform of a dotted technology', false, itemsOf('.NET'), ['ASP.NET']],
+    ['a letter of a code review', true, itemsOf('Code review'), ['C'], []],
+    ['a word that only starts like a technology', true, itemsOf('Restful sleep'), ['REST'], []],
+    ['a digit that is part of a short name', true, itemsOf('EC regulations'), ['EC2'], []],
+  ])('noTechnology for %s', async (_n, expected, reply, technologies = [], list = []) => {
+    seedList({ listJson: JSON.stringify(list) });
+    const a = job({ read: false, score: 5 });
+    seedRead(a, technologies);
+    seedMatch(a, { replyJson: JSON.stringify({ ...REPLY, ...reply }) });
+    expect((await get(`/jobs/${a}/skills`)).noTechnology).toBe(expected);
+  });
+
+  it('has no noTechnology without a result', async () => {
     seedList();
-    const a = job({ score: 5, breakdown: BREAKDOWN });
-    seedMatch(a);
-    f.svc.setScores(a, { level: 10 });
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ today: 5.5, next: 5.2 });
-    db().update(profile).set({ scoreWeights: JSON.stringify({ level: 3 }) }).run();
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ today: 6.6, next: 5.4 });
-    // A low pay holds the new overall under the line.
-    f.svc.setScores(a, { level: null, pay: 0 });
-    db().update(profile).set({ scoreWeights: null, autoDismissBelow: 4 }).run();
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ today: 3.8, next: 3.9 });
+    const a = job({ score: 5 });
+    expect((await get(`/jobs/${a}/skills`)).noTechnology).toBe(false);
+    seedMatch(a, { replyJson: JSON.stringify({ ...REPLY, items: [item('ownership')] }) });
+    expect((await get(`/jobs/${a}/skills`)).noTechnology).toBe(true);
+    seedList({ listJson: null, state: 'none' });
+    expect((await get(`/jobs/${a}/skills`)).noTechnology).toBe(false);
+  });
+
+  it('says why a queued match waits: its error, else the AI pause', async () => {
+    seedList();
+    const [a, b] = [job(), job()];
+    const waiting = async (id: number) => (await get(`/jobs/${id}/skills`)).waiting;
+    seedMatch(a, { state: 'queued' });
+    seedMatch(b, { state: 'queued', error: 'row words' });
+    expect([await waiting(a), await waiting(b)]).toEqual([null, 'row words']);
+    pauseAi();
+    expect([await waiting(a), await waiting(b)]).toEqual([copy.waiting.claudePaused, 'row words']);
+    for (const state of ['running', 'failed', 'done', 'none'] as const) {
+      seedMatch(a, { state });
+      seedMatch(b, { state, error: 'row words' });
+      expect([await waiting(a), await waiting(b)]).toEqual([null, null]);
+    }
+    seedMatch(a, { state: 'queued' });
+    seedList({ mode: 'off' });
+    expect(await waiting(a)).toBeNull();
+    seedList();
+    setResume(null);
+    expect(await waiting(a)).toBeNull();
+    setResume(RESUME);
+    seedList({ editsJson: '{{' });
+    expect(await waiting(a)).toBeNull();
+  });
+
+  const quota = () => new APICallError({ message: 'out of quota', url: 'x', requestBodyValues: {}, data: { errorKind: 'rate_limit' } });
+
+  it.each(['match', 'list'])('says every queued job is paused after an account error of the %s call', async (kind) => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    seedList(kind === 'list' ? { state: 'none', listJson: null } : {});
+    const [a, b] = [job(), job()];
+    seedMatch(a, { state: 'queued', replyJson: null, queuedAt: new Date(f.clock.t - 1000) });
+    seedMatch(b, { state: 'queued', replyJson: null, error: 'older words' });
+    if (kind === 'list') listError = quota();
+    else matchError = quota();
+    expect((await call('POST', `/jobs/${a}/skills`)).status).toBe(202); // already queued: this only wakes the worker
+    await vi.waitFor(async () => expect((await get('/skills')).paused).toBe(true));
+    const why = kind === 'list' ? db().select().from(skillList).get()!.error : db().select().from(skillMatches).where(eq(skillMatches.jobId, a)).get()!.error;
+    expect(why).toBeTruthy();
+    for (const id of [a, b]) expect(await get(`/jobs/${id}/skills`)).toMatchObject({ reason: 'paused', waiting: why });
+    f.clock.t += app.get(SkillsService).retryMs + 1; // the hold is over
+    const after = await get(`/jobs/${b}/skills`);
+    expect([after.reason === 'paused', after.waiting]).toEqual([false, 'older words']);
+  });
+
+  it('never shows the list-failed code', async () => {
+    seedList({ state: 'failed', listJson: null, error: 'list words', triedKey: KEY });
+    const [a, b] = [job(), job()];
+    const none = { state: 'failed' as const, replyJson: null, error: LIST_FAILED };
+    seedMatch(a, none);
+    const view = () => get(`/jobs/${a}/skills`);
+    expect(await view()).toMatchObject({ reason: 'list failed', error: 'list words', waiting: null });
+    expect((await get('/skills')).lastError).toBeNull();
+    seedMatch(b, { ...none, error: 'row words', queuedAt: new Date(f.clock.t - 1000) });
+    expect((await get('/skills')).lastError).toBe('row words'); // the newer list-failed row is passed over
+    // Another text waits for its own list: the old error is not this one's.
+    seedList({ state: 'failed', listJson: null, error: 'list words', triedKey: 'other' });
+    expect(await view()).toMatchObject({ reason: 'list pending', error: null });
+    // A good list queued the row again and kept the code.
+    seedList();
+    seedMatch(a, { ...none, state: 'queued' });
+    expect(await view()).toMatchObject({ reason: 'queued', error: null, waiting: null });
+    pauseAi();
+    expect(await view()).toMatchObject({ reason: 'paused', error: null, waiting: copy.waiting.claudePaused });
+    expect(JSON.stringify([await view(), await get('/skills')])).not.toContain(LIST_FAILED);
   });
 
   it.each<[string, Partial<typeof skillList.$inferInsert>, string]>([
     ['unreadable', { listJson: '{{' }, 'list pending'],
     ['missing', { listJson: null, state: 'none' }, 'list pending'],
-    ['failed', { listJson: null, state: 'failed', error: 'list words' }, 'list failed'],
+    ['failed', { listJson: null, state: 'failed', error: 'list words', triedKey: KEY }, 'list failed'],
   ])('gives no result from a stored reply when the list is %s', async (_n, o, reason) => {
     seedList(o);
     const [a, b, c] = [job({ score: 5, breakdown: BREAKDOWN }), job({ score: 5 }), job({ score: 5 })];
     seedMatch(a);
     seedMatch(b, { state: 'failed' });
     seedMatch(c, { replyJson: '{{' });
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ reason, result: null, next: null, stale: false, error: o.error ?? null });
+    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ reason, result: null, stale: false, error: o.error ?? null });
     expect((await get(`/jobs/${b}/skills`)).reason).toBe(reason);
     expect(await get(`/jobs/${c}/skills`)).toMatchObject({ reason: 'failed', error: 'The stored match cannot be read' });
-  });
-
-  it('gives next only with a calculated number or your own skills rating', async () => {
-    seedList();
-    const a = job({ score: 5, breakdown: BREAKDOWN });
-    expect((await get(`/jobs/${a}/skills`)).next).toBeNull();
-    seedMatch(a, { replyJson: JSON.stringify({ ...REPLY, items: [] }) });
-    expect((await get(`/jobs/${a}/skills`)).next).toBeNull();
-    f.svc.setScores(a, { skills: 10 });
-    expect((await get(`/jobs/${a}/skills`)).next).toBe(9);
-    f.svc.setScores(a, { skills: 0 });
-    expect((await get(`/jobs/${a}/skills`)).next).toBe(1);
-  });
-
-  it('has no next without a real score', async () => {
-    seedList();
-    const a = job();
-    seedMatch(a);
-    f.svc.setScores(a, { level: 10 });
-    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ result: { score: 5 }, aiSkills: null, today: 10, next: null });
   });
 
   type Seed = (id: number) => void;
   const off: Seed = () => seedList({ mode: 'off' });
   it.each<[string, string | null, Seed, { score?: number | null; read?: boolean }?]>([
     ['off', 'off', off],
-    ['no settings row at all', 'off', () => db().delete(skillList).run()],
+    ['no settings row at all: on', 'not matched', () => db().delete(skillList).run()],
     ['no resume', 'no resume', () => (seedList(), setResume(null))],
     ['a queued job before the list is made', 'list pending', (id) => (seedList({ state: 'none', listJson: null }), seedMatch(id, { state: 'queued', replyJson: null }))],
-    ['a queued job under another resume\'s list', 'list pending', (id) => (seedList({ resumeKey: 'other', state: 'failed' }), seedMatch(id, { state: 'queued', replyJson: null }))],
-    ['a failed list', 'list failed', (id) => (seedList({ state: 'failed', listJson: null }), seedMatch(id, { state: 'queued', replyJson: null }))],
+    ['a queued job under another resume\'s list', 'list pending', (id) => (seedList({ resumeKey: 'other', resumeHash: 'other', state: 'failed' }), seedMatch(id, { state: 'queued', replyJson: null }))],
+    ['a failed list', 'list failed', (id) => (seedList({ state: 'failed', listJson: null, triedKey: KEY }), seedMatch(id, { state: 'queued', replyJson: null }))],
     ['queued', 'queued', (id) => (seedList(), seedMatch(id, { state: 'queued', replyJson: null }))],
     ['running', 'running', (id) => (seedList(), seedMatch(id, { state: 'running', replyJson: null }))],
     ['failed', 'failed', (id) => (seedList(), seedMatch(id, { state: 'failed', replyJson: null }))],
@@ -475,7 +577,7 @@ describe('GET /jobs/:id/skills', () => {
   });
 
   it('gives the error of the row, else of the list, and says when a stored reply cannot be read', async () => {
-    seedList({ state: 'failed', listJson: null, error: 'list words' });
+    seedList({ state: 'failed', listJson: null, error: 'list words', triedKey: KEY });
     const [a, b] = [job(), job()];
     seedMatch(a, { state: 'queued', replyJson: null, attempts: 0, readRunId: null, resumeKey: null, source: null, matchedAt: null }); // never matched
     seedMatch(b, { state: 'failed', replyJson: null, attempts: 2, error: 'row words' });
@@ -497,6 +599,8 @@ describe('GET /jobs/:id/skills', () => {
     expect((await get(`/jobs/${a}/skills`)).stale).toBe(true);
     expect((await get(`/jobs/${b}/skills`)).stale).toBe(false);
     setResume('another resume');
+    expect((await get(`/jobs/${b}/skills`)).stale).toBe(false); // the stored list is still the one it was made for
+    seedList({ resumeKey: 'other' });
     expect((await get(`/jobs/${b}/skills`)).stale).toBe(true);
   });
 
@@ -537,6 +641,25 @@ describe('POST /jobs/:id/skills', () => {
     expect(dump()).toBe(before);
   });
 
+  it('matches a failed job again, its error gone', async () => {
+    seedList();
+    const a = job({ score: 5 });
+    seedMatch(a, { state: 'failed', replyJson: null, attempts: 2, error: 'row words' });
+    const r = await call('POST', `/jobs/${a}/skills`);
+    expect([r.status, r.body]).toMatchObject([202, { reason: 'queued', attempts: 0, error: null, waiting: null }]);
+    await vi.waitFor(async () => expect(await get(`/jobs/${a}/skills`)).toMatchObject({ reason: null, error: null }));
+  });
+
+  it('tries a failed list again, and then matches', async () => {
+    seedList({ state: 'failed', listJson: null, error: 'list words', triedKey: KEY });
+    const [a, b] = [job({ score: 5 }), job({ score: 5 })];
+    for (const id of [a, b]) seedMatch(id, { state: 'failed', replyJson: null, error: LIST_FAILED });
+    const r = await call('POST', `/jobs/${a}/skills`);
+    expect([r.status, r.body]).toMatchObject([202, { reason: 'list pending', error: null, waiting: null }]);
+    await vi.waitFor(async () => expect((await get(`/jobs/${a}/skills`)).result).not.toBeNull());
+    await vi.waitFor(async () => expect((await get(`/jobs/${b}/skills`)).result).not.toBeNull()); // the other one too
+  });
+
   it('409 with unreadable stored edits, and nothing is queued', async () => {
     seedList({ editsJson: '{{' });
     const a = job();
@@ -554,4 +677,144 @@ describe('POST /jobs/:id/skills', () => {
     expect((await call('POST', `/jobs/${a}/skills`)).status).toBe(409);
     expect(db().select().from(skillMatches).where(eq(skillMatches.jobId, a)).get()).toBeUndefined();
   });
+});
+
+describe('the list and its sources', () => {
+  const read = () => call('POST', '/skills/read');
+  const failedSeed = { state: 'failed' as const, error: 'list words' };
+
+  it('202 on Read again, and the list is read and dated', async () => {
+    seedList();
+    const r = await read();
+    expect(r.status).toBe(202);
+    expect(r.body.list.state).toBe('none');
+    await vi.waitFor(async () => expect((await get('/skills')).list).toMatchObject({ state: 'done', madeAt: new Date(f.clock.t).toISOString(), changed: [] }));
+    expect(modelCalls).toBe(1);
+  });
+
+  it.each<[string, () => void]>([
+    ['off', () => seedList({ mode: 'off' })],
+    ['no resume', () => (seedList(), setResume(' \n'))],
+  ])('409 %s on Read again, and nothing is written', async (message, seed) => {
+    seed();
+    const before = dump();
+    const r = await read();
+    expect([r.status, r.body.message]).toEqual([409, message]);
+    expect(dump()).toBe(before);
+  });
+
+  it('shows the error only for the texts as they are', async () => {
+    seedList({ ...failedSeed, triedKey: KEY });
+    expect((await get('/skills')).list).toMatchObject({ state: 'failed', error: 'list words' });
+    seedList({ ...failedSeed, triedKey: 'other' });
+    expect((await get('/skills')).list).toMatchObject({ state: 'done', error: null });
+    seedList({ ...failedSeed, triedKey: 'other', listJson: null });
+    expect((await get('/skills')).list).toMatchObject({ state: 'none', error: null });
+  });
+
+  it('says which texts changed since the list was made', async () => {
+    seedList({ resumeHash: hashOf(RESUME), linkedinHash: hashOf('mine') });
+    expect((await get('/skills')).list.changed).toEqual(['linkedin']);
+    setResume('another');
+    expect((await get('/skills')).list.changed).toEqual(['resume', 'linkedin']);
+  });
+
+  it('a queued job under a changed text with auto off is queued, not waiting for a list', async () => {
+    seedList({ resumeHash: hashOf(RESUME), autoResume: false });
+    setResume('another');
+    const a = job();
+    seedMatch(a, { state: 'queued', replyJson: null });
+    expect((await get(`/jobs/${a}/skills`)).reason).toBe('queued');
+  });
+
+  it('a blank text is none', async () => {
+    seedList({ resumeHash: null }); // so the present texts are named
+    db().update(profile).set({ resumeText: ' \n', linkedinText: 'mine' }).run();
+    expect((await get('/skills')).list.sources).toEqual({ resume: false, linkedin: true });
+  });
+
+  it('a queued job after a failed list call: queued with a stored list, and no old error without one', async () => {
+    seedList({ ...failedSeed, triedKey: KEY });
+    const a = job();
+    seedMatch(a, { state: 'queued', replyJson: null });
+    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ reason: 'queued', error: null });
+    seedList({ ...failedSeed, triedKey: 'other', listJson: null });
+    expect(await get(`/jobs/${a}/skills`)).toMatchObject({ reason: 'list pending', error: null });
+  });
+
+  it('saves the switches; turning one on reads a text that changed meanwhile', async () => {
+    seedList({ resumeHash: hashOf('before'), autoResume: false });
+    expect((await saved({ autoLinkedin: false })).settings).toMatchObject({ autoResume: false, autoLinkedin: false });
+    expect(modelCalls).toBe(0);
+    expect((await saved({ autoResume: true })).settings).toMatchObject({ autoResume: true, autoLinkedin: false });
+    await vi.waitFor(() => expect(modelCalls).toBe(1));
+  });
+});
+
+describe('the list: sources, the hold and Read again', () => {
+  it('names the sources the list was made from, else the texts there are', async () => {
+    seedList({ resumeHash: hashOf(RESUME), linkedinHash: hashOf('gone since') });
+    expect((await get('/skills')).list.sources).toEqual({ resume: true, linkedin: true });
+    seedList({ resumeHash: null, linkedinHash: hashOf('mine') });
+    expect((await get('/skills')).list.sources).toEqual({ resume: false, linkedin: true });
+    seedList({ resumeHash: null, linkedinHash: null });
+    expect((await get('/skills')).list.sources).toEqual({ resume: true, linkedin: false });
+    seedList({ resumeHash: null, linkedinHash: hashOf('mine'), listJson: null });
+    expect((await get('/skills')).list.sources).toEqual({ resume: true, linkedin: false });
+  });
+
+  it('names no source once both texts are gone, whatever the list was made from', async () => {
+    seedList({ resumeHash: hashOf(RESUME), linkedinHash: hashOf('gone since') });
+    setResume(' \n');
+    expect((await get('/skills')).list.sources).toEqual({ resume: false, linkedin: false });
+  });
+
+  it('is paused and shows the list error while an account error holds the calls', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    seedList();
+    listError = new APICallError({ message: 'please log in', url: 'x', requestBodyValues: {}, data: { errorKind: 'rate_limit' } });
+    expect((await call('POST', '/skills/read')).status).toBe(202);
+    await vi.waitFor(async () => expect((await get('/skills')).paused).toBe(true));
+    const d = await get('/skills');
+    expect(d.list.error).toEqual(expect.any(String));
+    f.clock.t += 600_000;
+    expect(await get('/skills')).toMatchObject({ paused: false, list: { error: null } });
+  });
+
+  it('does not show an older text\'s failure during a hold', async () => {
+    seedList({ state: 'failed', error: 'old words', triedKey: 'other' });
+    vi.spyOn(app.get(SkillsService), 'held').mockReturnValue(true);
+    expect(await get('/skills')).toMatchObject({ paused: true, list: { error: null } });
+  });
+
+  it('a match is stale once its list was read again', async () => {
+    const at = new Date(f.clock.t);
+    seedList({ madeAt: at });
+    const a = job();
+    seedMatch(a);
+    expect((await get(`/jobs/${a}/skills`)).stale).toBe(false);
+    seedList({ madeAt: new Date(f.clock.t + 1) });
+    expect((await get(`/jobs/${a}/skills`)).stale).toBe(true);
+  });
+
+  it('409 on Read again with unreadable stored edits, and nothing is written', async () => {
+    seedList({ editsJson: '{{' });
+    const before = dump();
+    const r = await call('POST', '/skills/read');
+    expect([r.status, r.body.message]).toEqual([409, 'Your saved skill edits cannot be read']);
+    expect(dump()).toBe(before);
+  });
+});
+
+it('after an account error, shows every waiting job by the AI, not only the one that failed', async () => {
+  seedList();
+  const [a, b] = [job({ score: 5 }), job({ score: 5 })];
+  seedMatch(a, { state: 'queued', replyJson: null });
+  seedMatch(b, { state: 'queued', replyJson: null });
+  expect(await get(`/jobs/${b}`)).toMatchObject({ score: null, matching: true });
+  vi.spyOn(app.get(SkillsService), 'held').mockReturnValue(true);
+  expect(await get(`/jobs/${b}`)).toMatchObject({ score: 5 });
+  vi.restoreAllMocks();
+  vi.spyOn(app.get(PipelineService), 'state').mockReturnValue({ aiPaused: { kind: 'unknown', message: 'paused' }, inFlightAi: 0 });
+  expect(await get(`/jobs/${b}`)).toMatchObject({ score: 5 });
 });

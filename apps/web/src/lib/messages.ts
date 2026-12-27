@@ -117,6 +117,9 @@ function drop(gone: (m: Message) => boolean) {
   next();
 }
 
+/** Takes away the message said under `id`: what it says is out of date. Z keeps its Undo, as for one that timed out. */
+export const unsay = (id: string) => drop((m) => m.id === id);
+
 /** The words the person saved last win. `key` is what they are written to, one job's: a save waits for the one still out, and an older
  * one's failure goes, or is not said, so it is never sent again. */
 export function saveWords<T>(key: string, send: () => Promise<T>): Promise<T> {

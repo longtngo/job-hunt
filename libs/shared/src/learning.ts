@@ -347,6 +347,8 @@ type LineInput = {
   /** The person's own scores and weights: the line's numbers are worked out as the score tile's is. */
   mine: YourScores;
   weights: Record<BreakdownKey, number>;
+  /** The job's score counts the skill match, not the AI's Skills number: see `overall`. */
+  byMatch?: boolean;
 };
 
 export type LearnedLine =
@@ -367,18 +369,21 @@ const moved = (n: Partial<Record<BreakdownKey, number>>) => BREAKDOWN_KEYS.filte
 
 /** The criterion of the first adjustment from a now-deleted preference that moved a net in the previous run: one that netted 0 there,
  * or clamped to nothing, changed nothing to drop (as deletedShaped). */
-function goneCriterion(i: LineInput): BreakdownKey | null {
+function goneCriterion(i: LineInput, counts: (k: BreakdownKey) => boolean): BreakdownKey | null {
   const prev = i.previous;
   const adjs = prev?.learned?.adjustments ?? [];
   if (!prev?.breakdown) return null;
   const gone = (a: Adjustment) => i.deleted.has(a.preferenceId); // read only when there is an adjustment to check (P1)
   const all = nets(adjs, prev.breakdown);
   const live = nets(adjs.filter((a) => !gone(a)), prev.breakdown);
-  return adjs.find((a) => gone(a) && (all[a.criterion] ?? 0) !== (live[a.criterion] ?? 0))?.criterion ?? null;
+  return adjs.find((a) => counts(a.criterion) && gone(a) && (all[a.criterion] ?? 0) !== (live[a.criterion] ?? 0))?.criterion ?? null;
 }
 
-/** The line under a job's score saying whether and how learned preferences moved it (design section 4, first matching case wins). */
-export function learnedLine(i: LineInput): LearnedLine {
+/** The line under a job's score saying whether and how learned preferences moved it (design section 4, first matching case wins);
+ * null for no line. */
+export function learnedLine(i: LineInput): LearnedLine | null {
+  // With the match used the AI's Skills number is not in the score, so nothing here speaks of it.
+  const counts = (k: BreakdownKey) => !(i.byMatch && k === 'skills');
   const learned = i.newest?.learned;
   const sent = learned?.sent.length ?? 0;
   // (1) Don't adjust this job.
@@ -388,9 +393,10 @@ export function learnedLine(i: LineInput): LearnedLine {
   if (i.newest && learned && bd) {
     const all = nets(learned.adjustments, bd);
     if (moved(all).length) {
+      if (!moved(all).some(counts)) return null;
       const kept = learned.adjustments.filter((a) => !i.deleted.has(a.preferenceId));
       const live = nets(kept, bd);
-      const items = moved(live).map((criterion) => ({
+      const items = moved(live).filter(counts).map((criterion) => ({
         criterion,
         net: live[criterion] as number,
         because: kept.filter((a) => a.criterion === criterion).map((a) => a.because).join('; '),
@@ -405,15 +411,15 @@ export function learnedLine(i: LineInput): LearnedLine {
         kind: 'adjusted',
         items,
         // No totals where the tile would not have moved (the dealbreaker cap, your own scores, a weight of 0): the line names what changed.
-        before: before === after ? null : before,
+        before: i.byMatch || before === after ? null : before,
         after,
         // Shaped only when the deleted ones change a net here; one that nets to 0 for this job has no effect to drop.
-        deletedShaped: BREAKDOWN_KEYS.some((k) => (all[k] ?? 0) !== (live[k] ?? 0)),
+        deletedShaped: BREAKDOWN_KEYS.filter(counts).some((k) => (all[k] ?? 0) !== (live[k] ?? 0)),
         dropped: i.dropped,
       };
     }
   }
-  const deletedGone = goneCriterion(i);
+  const deletedGone = goneCriterion(i, counts);
   // (3) Preferences were sent and changed nothing.
   if (sent) return { kind: 'nothing', deletedGone };
   // (4) None were sent.

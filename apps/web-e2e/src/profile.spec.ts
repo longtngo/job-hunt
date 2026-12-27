@@ -87,7 +87,7 @@ test.describe('on a phone, by touch', () => {
     await page.getByRole('button', { name: /^Profile menu/ }).tap();
     await page.getByRole('menuitem', { name: 'Profile & settings' }).tap();
     const list = page.getByRole('navigation', { name: 'Settings pages' });
-    await expect(list.getByRole('button')).toHaveCount(9);
+    await expect(list.getByRole('button')).toHaveCount(10);
     await settingsPage(page, 'Resume and preferences').tap();
     await expect(page.getByRole('heading', { name: 'Resume and preferences' })).toBeFocused();
     await expect(list).toBeHidden();
@@ -124,7 +124,7 @@ test.describe('on a phone, by touch', () => {
     });
     const FIELDS: [string, (p: Page) => Promise<void>][] = [
       ['profile', (p) => p.getByLabel('Company size').fill('50+')],
-      ['scoring', (p) => p.getByRole('slider', { name: 'Skills' }).fill('4')],
+      ['scoring', (p) => p.getByRole('slider', { name: 'Skills' }).fill('40')],
       ['learned', (p) => p.getByLabel(/^Comments needed/).fill('7')],
     ];
     for (const [section, type] of FIELDS) {

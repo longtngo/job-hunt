@@ -102,6 +102,14 @@ describe('I1, I14: what the page holds', () => {
     await gone();
     await url('');
   });
+  it('a job being matched spins in its row and shows no number', async () => {
+    jobs = jobs.map((j) => (j.id === 12 ? { ...j, score: null, matching: true } : j));
+    start('/?company=nvidia');
+    await list();
+    expect(within(row(12)).getByLabelText('Working')).toBeTruthy();
+    expect(within(row(11)).queryByLabelText('Working')).toBeNull();
+    expect(within(row(11)).getByTestId('score').textContent).toBe('8.0');
+  });
 });
 
 describe('I3: out of it, to the exact place', () => {

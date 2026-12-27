@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '../api/query-client';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningData, type Summaries } from '@jh/shared';
+import { DAY, type CompanyView, type JobDetail, type JobSummary, type LearningData, type Summaries, type SkillsData } from '@jh/shared';
 
 export const job = (id: number, o: Partial<JobSummary> = {}): JobSummary => ({
   id, url: `https://x.test/${id}`, status: 'ingested', outcome: null, company: `Co${id}`, companySource: 'post', via: [], title: 'Engineer',
@@ -47,6 +47,7 @@ export const parse: NonNullable<JobDetail['parse']> = { companyName: 'Acme', pos
 export const detail = (id: number, o: Partial<JobDetail> = {}): JobDetail => ({
   ...job(id, o), notes: '', timeline: [{ fromStatus: null, toStatus: 'initialized', outcome: null, note: null, at: '2026-11-19T10:00:00.000Z' }],
   noProfile: false, rounds: [], profileVersion: null, scoredAt: null, pasted: false, learning: null,
+  skillScore: null, skillCounts: null, scoreShare: null, scoreLine: 6,
   parse, postRange: null,
   companyResearch: company(), companyJobs: [],
   scoreDetail: { score: 7, rationale: 'Strong match.', strengths: ['TS'], gaps: ['Go'], dealbreakersHit: [] }, yourScores: {},
@@ -83,3 +84,10 @@ export const openActions = async (): Promise<HTMLElement> => {
 
 /** Shows a tab of the job's view (Radix selects a tab on mousedown, not click). */
 export const openTab = async (name: string | RegExp) => fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0, ctrlKey: false });
+
+/** GET /skills with an empty list: what the Settings controls read is in `settings`. */
+export const skillsData = (settings: Partial<SkillsData['settings']> = {}): SkillsData => ({
+  skills: [], settings: { window: 5, share: 80, mode: 'on', autoResume: true, autoLinkedin: true, ...settings },
+  list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: false, linkedin: false } },
+  matches: { none: 0, queued: 0, running: 0, done: 0, failed: 0 }, lastError: null, paused: false,
+});

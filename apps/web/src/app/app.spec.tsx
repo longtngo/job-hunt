@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { detail, noLearning, openProfileMenu, testQueryClient } from '../test/fixtures';
+import { detail, noLearning, openProfileMenu, skillsData, testQueryClient } from '../test/fixtures';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
@@ -43,6 +43,7 @@ describe('App shell', () => {
   // The first job shows beside the list on every Inbox: answer for it (a test's own answer, added later, wins).
   beforeEach(() => server.use(http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id))))));
   beforeEach(() => server.use(
+    http.get('*/api/skills', () => HttpResponse.json(skillsData())),
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
@@ -912,9 +913,9 @@ describe('App shell', () => {
     const snoozed = { status: 'snoozed' as const, snoozedFrom: 'applied' as const, snoozeUntil: '2026-12-17T10:30:00.000Z' };
     let now: Partial<JobSummary> = snoozed;
     let detailGets = 0;
-    let score = 7;
+    let location = 'Berlin';
     server.use(
-      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { ...now, score })], noProfile: false, rejected: [], line: 5 })),
+      http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(1, { ...now, location })], noProfile: false, rejected: [], line: 5 })),
       http.get('*/api/jobs/1', () => { detailGets++; return HttpResponse.json(detail(1, now as never)); }),
     );
     const qc = testQueryClient();
@@ -924,10 +925,10 @@ describe('App shell', () => {
     const panel = await pane();
     expect(await within(panel).findByRole('button', { name: 'Move back to Applied' })).toBeTruthy();
     const before = detailGets;
-    score = 8; // the list changes (so the check runs) but not the status
+    location = 'Paris'; // the list changes (so the check runs) but not the status, the score or the matching
     await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(detailGets).toBe(before); // the same status in both: no refetch of the detail
+    expect(detailGets).toBe(before); // the same in all three: no refetch of the detail
     now = { status: 'applied', wokeAt: '2026-12-17T10:30:00.000Z' };
     await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
     expect(await within(panel).findByRole('button', { name: 'Stage: Applied. Change' })).toBeTruthy();
@@ -1076,6 +1077,24 @@ describe('App shell', () => {
     expect(h.textContent).toBe(heading);
     expect(h.closest('section')!.hasAttribute('data-flash')).toBe(true);
     expect(screen.getByRole('button', { name: new RegExp(`^${page}`) }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it("a skill's box leads to the My skills page, its heading focused", async () => {
+    serve({ jobs: [job(1)] });
+    const item = { name: 'APIs', need: 'required', importance: 'normal', similarOk: false, quote: '', result: 'match', options: [{ skill: 'APIs', match: 'yes', by: 'APIs', year: 2026, evidence: '' }] };
+    server.use(
+      http.get('*/api/jobs/1', () => HttpResponse.json(detail(1, { scoreDetail: { score: 7, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [] }, score: 7, scoreShare: 80, scoreLine: 7, skillScore: 10, skillCounts: { matched: 1, total: 1 } }))),
+      http.get('*/api/jobs/1/skills', () => HttpResponse.json({ reason: null, error: null, attempts: 1, source: 'page', matchedAt: null, stale: false, result: { score: 10, limit: null, required: { matched: 1, total: 1 }, items: [item] }, aiSkills: 7, waiting: null, noTechnology: false })),
+      http.get('*/api/skills', () => HttpResponse.json({ skills: [], settings: { window: 5, share: 80, mode: 'on', autoResume: true, autoLinkedin: true }, list: { state: 'done', error: null, current: true, madeAt: null, changed: [], sources: { resume: true, linkedin: false } }, matches: {}, lastError: null, paused: false })),
+    );
+    renderApp();
+    fireEvent.click(await screen.findByRole('article'));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Skills/ }), { button: 0 });
+    fireEvent.click((await screen.findAllByRole('button', { name: /APIs/ }))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'My skills' }));
+    const heading = await screen.findByRole('heading', { name: 'My skills' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(screen.getByRole('button', { name: /^My skills/ }).getAttribute('aria-current')).toBe('page');
   });
 
   it('See what the scorer learned from a job opened on Settings > Integrations lands on What it learned and its heading', async () => {

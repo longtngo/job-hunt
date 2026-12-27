@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { STATUSES,
-  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, effectiveScore, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
+  addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, overall, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
   type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
   type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
@@ -18,8 +18,10 @@ import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
+import { MatchNumbers } from '../skills/match-numbers';
 import { profileIsEmpty } from '../profile/empty';
 import { PREREQ } from '../pipeline/prereq';
+import { queueMatch } from '../skills/state';
 import { ENQUEUER, type Enqueuer } from './enqueuer';
 import { APPLIED_RUN_STATES, appliedAt, appliedOf, type Applied, type ApplySignal } from './applied';
 
@@ -440,6 +442,7 @@ export const applyRecordOf = (j: RunJson): ApplyRecord => ({
   host: j.host ?? '', pages: j.pages, fields: j.fields, answered: j.answered, tookControl: j.tookControl, confirmation: j.confirmation, sent: j.sent,
 });
 type Applying = NonNullable<JobSummary['applying']>;
+type Rules = ReturnType<MatchNumbers['rules']>;
 
 @Injectable()
 export class JobsService implements OnModuleInit {
@@ -447,14 +450,28 @@ export class JobsService implements OnModuleInit {
     @Inject(DB) private readonly handle: DbHandle,
     @Inject(ENQUEUER) private readonly enqueuer: Enqueuer,
     @Inject(CLOCK) private readonly now: () => number,
-  ) {}
+  ) {
+    this.matches = new MatchNumbers(handle, now, () => enqueuer.state().aiPaused !== undefined);
+  }
 
+  private readonly matches: MatchNumbers;
   private readonly lessonHooks: (() => void)[] = [];
+  private readonly ingestedHooks: (() => void)[] = [];
   private readonly leftHooks: ((jobId: number) => void)[] = [];
 
   /** `fn(jobId)` runs after a move out of `ingested` (setStatus) or an archive (patch) has committed, never inside the request. */
   onLeftInbox(fn: (jobId: number) => void): void {
     this.leftHooks.push(fn);
+  }
+
+  /** `fn`: whether no AI call can start. The skills worker's hold is in no table, so it registers both at boot. */
+  onCallsHeld(fn: () => boolean): void {
+    this.matches.callsHeld = fn;
+  }
+
+  /** `fn` runs after a move into the Inbox by the app has committed. */
+  onIngested(fn: () => void): void {
+    this.ingestedHooks.push(fn);
   }
 
   private leftInbox(jobId: number): void {
@@ -515,25 +532,54 @@ export class JobsService implements OnModuleInit {
     });
     this.enqueuer.onScoreDone((jobId, score) => {
       this.markIngested(jobId);
-      if (score === null) return; // an output-less run has no score of its own; never act on an older one
-      // Resolved here, not by a caller: the hook sits under no public method, so it is its own boundary (invariant 9).
-      const st = this.scoreState(jobId, undefined, undefined, this.weights());
-      this.recordRescore(jobId, st);
-      this.autoDismiss(jobId, st);
+      const scored = score !== null; // an output-less run has no score of its own; never act on an older one
+      if (!this.waitsForMatch(jobId, scored) && scored) this.decide(jobId);
     });
   }
 
+  /** Asks for a scored job's match and stores whether its decision is owed until that match is in. A match never fails the score. */
+  private waitsForMatch(jobId: number, scored: boolean): boolean {
+    try {
+      return this.db.transaction(() => {
+        const owed = scored && queueMatch(this.handle, jobId, this.now());
+        this.db.update(skillMatches).set({ owed: owed ? 1 : 0 }).where(eq(skillMatches.jobId, jobId)).run();
+        return owed;
+      });
+    } catch (e) {
+      this.log.warn({ event: 'skill-match-failed', jobId, error: String(e) });
+      // An earlier score's decision still owed is made for this one: deciding now too would make it twice.
+      return this.db.select({ owed: skillMatches.owed }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get()?.owed === 1;
+    }
+  }
+
+  /** The decision on the job's newest score, as it stands now: at the score, or once the match it waited for has settled. */
+  decide(jobId: number): ReturnType<typeof overall> {
+    // Resolved here, not by a caller: one decision is its own boundary (invariant 9).
+    const st = this.scoreState(jobId, undefined, undefined, this.rules());
+    this.recordRescore(jobId, st);
+    this.autoDismiss(jobId, st);
+    return st.eff;
+  }
+
   /** What a job's effective score is made from: its pipeline runs, the newest score run with real output, and the user's ratings.
-   * `weights` is the caller's resolved set (invariant 9): every caller resolves once at its own boundary, never per job. */
+   * `rules` is the caller's resolved set (invariant 9): every caller resolves once at its own boundary, never per job.
+   * `eff` is the score with the skill match where one counts, else the AI's: never the display's pending null. */
   private scoreState(
     jobId: number,
     pipeline = this.pipelineRuns(jobId),
     mine = this.ratings(jobId),
-    weights: Record<BreakdownKey, number>,
+    rules: Rules,
   ) {
     const scoreRun = newestRealScore(pipeline);
     const ai = scoreOutput(scoreRun);
-    return { pipeline, scoreRun, ai, mine, eff: effectiveScore(ai, mine, weights) };
+    const match = rules.matchOf(jobId, scoreRun?.id ?? null);
+    return { pipeline, scoreRun, ai, mine, match, eff: overall(ai, mine, rules, match.score) };
+  }
+
+  /** Each job's score as it stands now, also where the screen shows none because its match is on the way. */
+  scoresOf(jobIds: number[]): Map<number, number | null> {
+    const rules = this.rules(); // once for the batch, not once per id
+    return new Map(jobIds.map((id) => [id, this.scoreState(id, undefined, undefined, rules).eff.score]));
   }
 
   /** Dismisses an Inbox job whose fresh score, with the user's ratings applied, lands under the line; `belowLine` keeps every other case. */
@@ -572,7 +618,7 @@ export class JobsService implements OnModuleInit {
     if (!p.autoDismissOn) throw new BadRequestException('Auto-dismiss is off');
     if (p.autoDismissBelow !== below) throw new ConflictException('the line changed');
     const noProfile = profileIsEmpty(p);
-    const weights = this.weights(p); // once for the whole sweep, not once per job
+    const rules = this.rules(p); // once for the whole sweep, not once per job
     return this.db.transaction(() => {
       const newest = this.newestEvents();
       const mineOf = this.allRatings();
@@ -581,7 +627,7 @@ export class JobsService implements OnModuleInit {
       const chatted = this.chattedJobs();
       const idx = this.copyIndex();
       const hits = [...idx.jobs.values()]
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary)
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary)
         .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below, p.autoDismissQuiet); // belowLine passed only scored jobs
       return { moved: hits.length };
@@ -591,21 +637,21 @@ export class JobsService implements OnModuleInit {
   /** Writes one 'score' row per key whose value changes, each with the AI snapshot and the score after the whole patch, plus one
    * 'note' row per noted entry. A rating never moves the job. Returns the effective score after the patch. */
   setScores(jobId: number, patch: YourScoresPatch, source?: 'back' | 'undo'): { score: number | null } {
-    const r = this.writeScores(jobId, patch, this.weights(), source);
+    const r = this.writeScores(jobId, patch, this.rules(), source);
     this.lessonsChanged();
     return r;
   }
 
   /** setScores without the lessons hook, for a caller whose own transaction may still roll back.
-   * `weights` precedes `source` so it can be required — TS1016 forbids a required parameter after an optional one, and an
-   * omitted `weights` would score silently on all-1 with no error and no warn. The compiler is the guard, so it must fire. */
-  private writeScores(jobId: number, patch: YourScoresPatch, weights: Record<BreakdownKey, number>, source?: 'back' | 'undo'): { score: number | null } {
+   * `rules` precedes `source` so it can be required — TS1016 forbids a required parameter after an optional one, and an
+   * omitted `rules` would score silently on all-1 with no error and no warn. The compiler is the guard, so it must fire. */
+  private writeScores(jobId: number, patch: YourScoresPatch, rules: Rules, source?: 'back' | 'undo'): { score: number | null } {
     this.job(jobId);
     // `note` is a key of the patch but never a ScoreKey. Pulled out before the loop below, or it enters that loop and is
     // bound as a positional value: an object cannot bind, so better-sqlite3 throws and the save stores nothing.
     const { note, ...scores } = patch;
     return this.db.transaction(() => {
-      const { pipeline, scoreRun, ai, mine } = this.scoreState(jobId, undefined, undefined, weights);
+      const { pipeline, scoreRun, ai, mine, match } = this.scoreState(jobId, undefined, undefined, rules);
       const changed = (Object.entries(scores) as [BreakdownKey, number | null | undefined][])
         .filter(([k, v]) => v !== undefined && v !== (mine[k] ?? null)) as [BreakdownKey, number | null][];
       for (const [k, v] of changed) {
@@ -613,7 +659,7 @@ export class JobsService implements OnModuleInit {
         else mine[k] = v;
       }
       // The weighted score is what the 'score' rows store: activity.service.ts:91 renders it back to the user.
-      const { score } = effectiveScore(ai, mine, weights);
+      const { score } = overall(ai, mine, rules, match.score);
       const at = new Date(this.now());
       const readRunId = newestDone(pipeline, 'read')?.id ?? null;
       if (changed.length)
@@ -662,21 +708,21 @@ export class JobsService implements OnModuleInit {
 
   /** The row a move back out of a listed Done leaves. `returned` is no signal, so no lesson, nothing against a rule and nothing towards the
    * next learn run: the app's own housekeeping (Bring them back, an Undo), or a job whose rule was off at that moment. */
-  private movedBack(jobId: number, eventId: number, dismissedAt: Date, weights: Record<BreakdownKey, number>, housekeeping: boolean): void {
+  private movedBack(jobId: number, eventId: number, dismissedAt: Date, rules: Rules, housekeeping: boolean): void {
     const kind = housekeeping || ruleIsOff(this.handle, { jobId, at: dismissedAt }) ? 'returned' : 'moved_back';
-    this.signal(jobId, kind, eventId, 'user', weights);
+    this.signal(jobId, kind, eventId, 'user', rules);
   }
 
   /** One signal row: what the user did to the job (`kind`) on status event `statusEventId`, with the scores and runs in force.
-   * `weights` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
+   * `rules` comes from the caller's boundary, resolved once: `okRejected` loops this per item, up to LISTED_MAX. */
   private signal(
     jobId: number,
     kind: SignalKind | 'returned',
     statusEventId: number | null,
     by: 'user' | 'agent' = 'user',
-    weights: Record<BreakdownKey, number>,
+    rules: Rules,
   ): void {
-    const { pipeline, scoreRun, ai, eff } = this.scoreState(jobId, undefined, undefined, weights);
+    const { pipeline, scoreRun, ai, eff } = this.scoreState(jobId, undefined, undefined, rules);
     this.db.insert(ratingEvents).values({
       jobId, kind, by, criterion: null, value: null, aiScore: ai?.score ?? null, score: eff.score,
       scoreRunId: scoreRun?.id ?? null, readRunId: newestDone(pipeline, 'read')?.id ?? null, statusEventId, at: new Date(this.now()),
@@ -702,7 +748,7 @@ export class JobsService implements OnModuleInit {
     const r = this.db.transaction(() => {
       // One read of each for the batch; an OK writes no status event, so `newest` stays true while the loop runs.
       const batch = { okd: this.okEvents(), newest: this.newestEventsOf(items.map((i) => i.jobId)) };
-      const weights = this.weights(); // one resolve for the batch: signal() runs per item, up to LISTED_MAX
+      const rules = this.rules(); // one resolve for the batch: signal() runs per item, up to LISTED_MAX
       for (const { jobId, eventId, same } of items) {
         const dup = batch.newest.get(jobId)?.dupRun != null ? listedDup(this.db, jobId) : null; // the batch's one event read says which items are moves
         if (dup) {
@@ -713,7 +759,7 @@ export class JobsService implements OnModuleInit {
         }
         this.requireListed(jobId, eventId, batch);
         if (same) throw new BadRequestException('Only a moved copy can be answered the same job.'); // a client mistake is refused, not ignored
-        this.signal(jobId, 'ok', eventId, 'user', weights);
+        this.signal(jobId, 'ok', eventId, 'user', rules);
         batch.okd.add(eventId); // as the row just written: a repeated item is refused too
       }
       return { cleared: items.length };
@@ -801,11 +847,11 @@ export class JobsService implements OnModuleInit {
     // sends `{ eventId }` alone), so resolving inside `if (scores)` leaves that row on the default weights. `p` is read once
     // and feeds both the weights and the line check below, so threading adds no second profile select.
     const p = this.profileRow();
-    const weights = this.weights(p);
+    const rules = this.rules(p);
     const moved = this.db.transaction(() => {
       this.requireListed(jobId, eventId);
       if (scores) {
-        const { score } = this.writeScores(jobId, scores, weights);
+        const { score } = this.writeScores(jobId, scores, rules);
         const below = p.autoDismissBelow;
         if (!clearsLine(score, below)) throw new ConflictException(`Your scores keep it below your line of ${below}.`);
       }
@@ -813,7 +859,7 @@ export class JobsService implements OnModuleInit {
       this.db.update(jobs).set({ status: 'ingested', outcome: null, statusChangedAt: at }).where(eq(jobs.id, jobId)).run();
       const ev = this.db.insert(statusEvents).values({ jobId, fromStatus: 'done', toStatus: 'ingested', at, followUpSet: false })
         .returning({ id: statusEvents.id }).get();
-      this.movedBack(jobId, ev.id, sent!.at, weights, housekeeping);
+      this.movedBack(jobId, ev.id, sent!.at, rules, housekeeping);
       return ev.id;
     });
     this.lessonsChanged();
@@ -975,6 +1021,11 @@ export class JobsService implements OnModuleInit {
     return weights;
   }
 
+  /** `weights` and the skill match of this operation, both resolved once. */
+  private rules(p = this.profileRow()): Rules {
+    return this.matches.rules(p, this.weights(p));
+  }
+
   private readonly log = new Logger('jobs');
 
   private get db() {
@@ -1048,8 +1099,8 @@ export class JobsService implements OnModuleInit {
       salary: input.salary || null, description: input.description ?? '', technologies: [], benefits: [], companyClaims: [], postedBy: [],
     };
     const p = this.profileRow();
-    const weights = this.weights(p);
-    const summary = (j: JobRow) => this.view(j, p.version, profileIsEmpty(p), p.homeCity, weights).summary;
+    const rules = this.rules(p);
+    const summary = (j: JobRow) => this.view(j, p.version, profileIsEmpty(p), p.homeCity, rules).summary;
     return this.db.transaction((): CreateManualResult => {
       if (k) {
         const row = this.db.select().from(jobs).where(eq(jobs.urlKey, k.key)).get();
@@ -1219,8 +1270,8 @@ export class JobsService implements OnModuleInit {
       if (by === 'user' && to === 'applied' && (opts.agentSignal ?? (origin === 'ingested' && !hasAgent()))) kind = 'applied';
       if (by === 'user' && origin === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       // Resolved here, not at the top: a move that writes no signal (a system one, an outcome edit) resolves nothing.
-      if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.weights());
-      if (wasListed) this.movedBack(jobId, ev.id, newestBefore!.at, this.weights(), false);
+      if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.rules());
+      if (wasListed) this.movedBack(jobId, ev.id, newestBefore!.at, this.rules(), false);
       return kind !== null || wasListed || (by === 'user' && to === 'done' && opts.outcome === 'Abandoned' && !!opts.note?.trim());
     });
     if (signalled) this.lessonsChanged();
@@ -1326,7 +1377,7 @@ export class JobsService implements OnModuleInit {
       // Snoozed from Applied or later keeps its snooze (and its place).
       if (j.status === 'ingested' || j.status === 'done' || (j.status === 'snoozed' && this.newestEvent(jobId)?.fromStatus === 'ingested')) this.setStatus(jobId, 'applied', 'user', { agentSignal: none });
       // The other branch moves the job through setStatus, which resolves its own weights for its signal: one resolve per call.
-      else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null, 'agent', this.weights());
+      else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null, 'agent', this.rules());
     });
     this.lessonsChanged();
   }
@@ -1334,7 +1385,12 @@ export class JobsService implements OnModuleInit {
   /** The only path to `ingested`. Synchronous, so the check and the move cannot interleave with a user move. */
   markIngested(jobId: number): void {
     const j = this.job(jobId);
-    if (j.status === 'initialized' && !stoppedByFlag(j)) this.setStatus(jobId, 'ingested', 'system');
+    if (j.status !== 'initialized' || stoppedByFlag(j)) return;
+    this.setStatus(jobId, 'ingested', 'system');
+    // A copy whose steps had all run by the user's answer: no run ends after it, so this lets its owed decision be made.
+    queueMicrotask(() => {
+      for (const fn of this.ingestedHooks) fn();
+    });
   }
 
   /** `notesWas`: the note the writer started from. Another one stored now is someone else's newer words: refused, unless it is these words. */
@@ -1808,7 +1864,7 @@ export class JobsService implements OnModuleInit {
     // ponytail: a rebuilt copyIndex (cached while data_version and total_changes are unchanged) reads every job, run, status event and apply signal (and keys every read's company) in memory; fine for a single user's tracker. Upgrade path: stored role and company key columns.
     const p = this.profileRow();
     const noProfile = profileIsEmpty(p);
-    const weights = this.weights(p); // once for the list, not once per job
+    const rules = this.rules(p); // once for the list, not once per job
     const idx = this.copyIndex();
     const all = [...idx.jobs.values()].reverse();
     const { aiPaused } = this.enqueuer.state();
@@ -1818,7 +1874,7 @@ export class JobsService implements OnModuleInit {
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
       const moves = this.movesOf(all, newest);
-      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
+      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
     const duplicates = this.duplicateEntries(moves, newest);
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest)), ...(duplicates.length && { duplicates }), line: p.autoDismissBelow, now: new Date().toISOString() };
   }
@@ -1827,7 +1883,7 @@ export class JobsService implements OnModuleInit {
   summariesOf(ids: number[], p = this.profileRow()): JobSummary[] { // `p`: a caller that already read the profile passes it, so the batch judges under that same row
     if (!ids.length) return [];
     const noProfile = profileIsEmpty(p);
-    const weights = this.weights(p); // once for the batch, not once per id
+    const rules = this.rules(p); // once for the batch, not once per id
     const applying = this.openRuns();
     const sent = this.sentJobs();
     const chatted = this.chattedJobs();
@@ -1835,7 +1891,7 @@ export class JobsService implements OnModuleInit {
     const rows: JobRow[] = [];
     const unique = [...new Set(ids)]; // an id repeated across chunks must not return its row twice
     for (let i = 0; i < unique.length; i += CHUNK) rows.push(...this.db.select().from(jobs).where(inArray(jobs.id, unique.slice(i, i + CHUNK))).all());
-    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, weights, undefined, undefined, applying, sent, chatted, idx).summary);
+    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, applying, sent, chatted, idx).summary);
   }
 
   /** The moved copies among `rows` (`moveOf` on the job and newest event the list already holds), each with its match run's output and
@@ -1915,9 +1971,9 @@ export class JobsService implements OnModuleInit {
     const noProfile = profileIsEmpty(p);
     // Resolved once here and sent on the response: the browser's overall box must average with the same weights this job's
     // score was computed with (invariant 9's resolve-once, carried across the HTTP boundary instead of re-resolved there).
-    const weights = this.weights(p);
+    const rules = this.rules(p);
     const idx = this.copyIndex();
-    const { summary, pipeline, parse, score, scoreRun, mine } = this.view(j, p.version, noProfile, p.homeCity, weights, undefined, undefined, undefined, undefined, undefined, idx);
+    const { summary, pipeline, parse, score, scoreRun, mine, match, eff } = this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, undefined, undefined, undefined, idx);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(desc(applyRuns.id)).limit(1).get();
@@ -1935,7 +1991,11 @@ export class JobsService implements OnModuleInit {
       // The notes are folded out of the job's own rows: `scoreState` folds them into `mine` and drops them, so they are
       // not in scope here. Job-scoped, unlike the all-jobs read the learned line may take below.
       yourNotes: foldNotes(ratingRows(this.handle, id)),
-      scoreWeights: weights,
+      scoreWeights: rules.weights,
+      skillScore: match.score,
+      skillCounts: match.counts,
+      scoreShare: rules.share,
+      scoreLine: rules.line,
       rounds: roundRows.map(toRound),
       timeline: events.map((e) => ({
         fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
@@ -1947,7 +2007,7 @@ export class JobsService implements OnModuleInit {
       pasted: j.sourceText !== null,
       profileVersion: scoreRun?.profileVersion ?? null,
       scoredAt: scoreRun?.finishedAt?.toISOString() ?? null,
-      learning: this.learning(j, pipeline, scoreRun, score, mine, weights),
+      learning: this.learning(j, pipeline, scoreRun, score, mine, rules.weights, eff.by === 'match'),
     };
   }
 
@@ -1965,7 +2025,7 @@ export class JobsService implements OnModuleInit {
   /** The line under the score (design section 4); null with no real score, since a job never scored has nothing to say how it moved.
    * Each learning read runs only when the line's case asks for it, once: detail() never reads every rating row for a line that does
    * not show a count or the agreement drop. */
-  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null, mine: YourScores, weights: Record<BreakdownKey, number>): LearnedLine | null {
+  private learning(j: JobRow, pipeline: RunRow[], scoreRun: RunRow | undefined, score: ScoreOutput | null, mine: YourScores, weights: Record<BreakdownKey, number>, byMatch: boolean): LearnedLine | null {
     if (!scoreRun || !score) return null;
     // A screen or research queued now ends in a score run, so the re-score is already coming (the card shows its step).
     const LIVE_FOR_LINE = ['screen', 'research', 'score'];
@@ -1983,6 +2043,7 @@ export class JobsService implements OnModuleInit {
       newest: { ...score, learned: learnedOf(score) },
       mine,
       weights,
+      byMatch,
       previous: prev && { breakdown: prev.breakdown, learned: learnedOf(prev) },
       get deleted() { return deleted(); },
       get rated() { return rated(); },
@@ -2044,12 +2105,16 @@ export class JobsService implements OnModuleInit {
     return { keptUntil: new Date(t).toISOString(), stale: this.now() >= t };
   }
 
-  /** `weights`: the caller's resolved set, once per operation (invariant 9) — all five callers resolve before the call.
+  /** `rules`: the caller's resolved set, once per operation (invariant 9) — all five callers resolve before the call.
    * `idx`: the copy index, cached while the database is unchanged (keyed on data_version and total_changes). `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`/`chatted`: open apply runs, submitted jobs and jobs with a chat (list() passes each from one read). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, weights: Record<BreakdownKey, number>, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex(), move = newest ? this.movesOf([j], new Map([[j.id, newest]])).get(j.id) : undefined) {
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, rules: Rules, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex(), move = newest ? this.movesOf([j], new Map([[j.id, newest]])).get(j.id) : undefined) {
     const pipeline = idx.runs.get(j.id) ?? [];
     const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
-    const { scoreRun, ai: score, mine: ratings, eff } = this.scoreState(j.id, pipeline, mine, weights);
+    const { scoreRun, ai: score, mine: ratings, match, eff } = this.scoreState(j.id, pipeline, mine, rules);
+    // Display only: no number yet, as the match that can still start will give it. Only for a job's first score: one scored before
+    // keeps the AI's number while it waits. Your own Skills needs no match.
+    const matching = match.waiting && match.canStart && match.score === null && !!score && ratings.skills == null
+      && !newestRealScore(pipeline.filter((r) => r.id < scoreRun!.id));
     const active = pipeline.filter((r) => r.state === 'queued' || r.state === 'running').at(-1);
     const skip = researchSkip(pipeline);
     const covered = refreshCovered(pipeline);
@@ -2080,7 +2145,7 @@ export class JobsService implements OnModuleInit {
       ...(idx.company.has(j.id) && { companyKey: idx.company.get(j.id) }),
       company: company?.name ?? null, companySource: company?.source ?? null, via: parse ? viaOf(parse, pipeline) : [], title: parse?.positionTitle ?? null, workMode: parse?.workMode ?? null,
       location: parse ? (parse.location ?? copy.notListed) : null, salary, salaryShort: shortSalary(salary, homeCity),
-      techs: parse?.technologies ?? [], score: eff.score, ratedByYou: eff.rated, scoreYours: eff.yours,
+      techs: parse?.technologies ?? [], score: matching ? null : eff.score, ...(matching && { matching }), ...(match.owed && { owed: true as const }), ratedByYou: eff.rated, scoreYours: eff.yours,
       // Stale only for a real score under a non-empty profile; no recorded version or city: not stale; a snoozed job is paused, so none until it wakes (same rules as ProfileService's counts).
       stale: !noProfile && j.archivedAt === null && j.status !== 'snoozed' && scoreStale({ version: scoreRun?.profileVersion ?? null, city: score?.homeCity, salary: parse?.salary ?? null, staleOk: j.staleOk }, { version: profileVersion, homeCity }),
       unscored: !noProfile && !scoreRun && !!newestDone(pipeline, 'score'),
@@ -2133,6 +2198,6 @@ export class JobsService implements OnModuleInit {
       const missing = kind === 'blocked' ? PREREQ[failed.kind as RunKind].find((k) => !newestDone(pipeline, k)) : undefined;
       summary.error = { run: (missing ?? failed.kind) as PipelineKind, kind, message: runMessage(failed) };
     }
-    return { summary, pipeline, parse, score, scoreRun, skip, mine: ratings };
+    return { summary, pipeline, parse, score, scoreRun, skip, mine: ratings, match, eff };
   }
 }

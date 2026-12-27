@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail } from '@jh/shared';
+import { APPLY_SLOT_STATES, applyCopy, copy, noUsableApply, type ApplyRunDetail, type ApplyRunView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
-import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useKeepOpen, useOnce, useStartOver, useStop } from '@/api/hooks';
+import { useApply, useApplyEnabled, useApplyAction, useApplyAgain, useApplyRun, useAttaching, useControl, useEnqueue, useJobs, useKeepOpen, useOnce, useStartOver, useStop } from '@/api/hooks';
 import { cn } from '@/lib/utils';
 import { mmss, plural, shortDate } from '@/lib/format';
 import { History, OtherLink } from '@/features/shared/DuplicateNote';
@@ -42,6 +42,12 @@ interface ApplyPanelProps {
   focus?: React.RefObject<boolean>;
   /** A phone's run page draws the message itself, above the buttons under the thumb. */
   messages?: boolean;
+}
+
+/** A run's score tile. The jobs list is asked first: the run carries no word of a skill match being made, and its score can be older. */
+export function RunScore({ r, className }: { r: ApplyRunView; className: string }) {
+  const job = useJobs().data?.jobs.find((j) => j.id === r.jobId);
+  return <ScoreTile score={job ? job.score : r.score} ingest={job?.matching} className={className} />;
 }
 
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
@@ -422,7 +428,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
                 <h2 ref={heading} tabIndex={-1} data-run-title className="text-xl font-semibold"><button type="button" title="Open the job" className="cursor-pointer text-left hover:underline" onClick={() => onOpenJob(r.jobId)}>{r.title}</button></h2>
                 <p data-run-company className="text-sm">{company}</p>
               </div>
-              <ScoreTile score={r.score} className="size-11 shrink-0 rounded-lg text-base" />
+              <RunScore r={r} className="size-11 shrink-0 rounded-lg text-base" />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <RunStatePill r={r} />

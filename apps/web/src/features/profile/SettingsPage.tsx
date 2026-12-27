@@ -12,17 +12,19 @@ import { AppSettings } from './ChatSettings';
 import { ExtensionSettings } from './ExtensionSettings';
 import { LabsSettings } from './LabsSettings';
 import { Learning } from './Learning';
+import { MySkills } from './MySkills';
 import { ProfilePage, ScoringPage, useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
 import { Section } from './SettingRow';
 import { useExtension } from './useExtension';
 
 /** `list`: no page chosen. A phone shows the list of pages; wider, the first page. */
-export type SettingsTab = 'list' | 'profile' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
+export type SettingsTab = 'list' | 'profile' | 'skills' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
 
 type PageId = Exclude<SettingsTab, 'list'>;
 const PAGES: [PageId, string, string][] = [
   ['profile', 'Resume and preferences', 'What you want in a job'],
+  ['skills', 'My skills', 'What counts in the match'],
   ['scoring', 'Scoring', 'Weights and the filter line'],
   ['learned', 'What it learned', 'Rules from your choices'],
   ['apply', 'Application answers', 'What forms ask you for'],
@@ -43,7 +45,7 @@ function Answers() {
 }
 
 /** `tab`: the App's choice, which the address names; without it the page keeps its own. */
-export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void }) {
+export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, onResume }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void; /** To the resume, on its own page. */ onResume?: () => void }) {
   const compact = useCompact();
   const [picked, setPicked] = useState<SettingsTab>(tab ?? 'list');
   const at = tab ?? picked;
@@ -101,11 +103,12 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox }
           {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" data-settings-back onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
           {/* Outline buttons are white with a border, as in the prototype. */}
           <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
-            {/* `learned`: what a job's "See what the scorer learned" looks for. */}
-            <div id={page === 'learned' ? 'learning' : undefined} data-mark className="rounded-lg">
+            {/* My skills has its own heading row, with its button. `learned`: what a job's "See what the scorer learned" looks for. */}
+            {page !== 'skills' && <div id={page === 'learned' ? 'learning' : undefined} data-mark className="rounded-lg">
               <h2 tabIndex={-1} data-focus-home className="py-2 text-xl font-semibold outline-none">{title}</h2>
               {page === 'learned' && <Learning onInbox={onInbox} />}
-            </div>
+            </div>}
+            {page === 'skills' && <MySkills onResume={onResume ?? (() => go('profile'))} />}
             {page === 'profile' && <ProfilePage />}
             {page === 'scoring' && <ScoringPage />}
             {page === 'apply' && <Answers />}

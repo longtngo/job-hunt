@@ -30,6 +30,7 @@ describe('belowLine', () => {
   it('job with a run in flight is not below the line', () =>
     expect(belowLine({ ...job, progress: { step: 1, label: 'Reading' } }, on)).toBe(false));
   it('no score is never below', () => expect(belowLine({ ...job, score: null }, on)).toBe(false));
+  it('a job whose decision is still owed is never below', () => expect(belowLine({ ...job, score: 1, owed: true }, on)).toBe(false));
 });
 
 describe('AutoDismiss', () => {

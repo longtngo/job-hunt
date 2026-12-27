@@ -10,6 +10,7 @@ import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
 import { DB } from '../db/tokens';
 import { PipelineService } from '../pipeline/pipeline.service';
+import { putList, readSettings } from '../skills/state';
 import type { ReadOutcome } from '../reader/linkedin-browser';
 import { profileIsEmpty } from './empty';
 import { readResume } from './extract';
@@ -24,6 +25,8 @@ const said = (column: string, value: unknown) => (column === 'prefsJson' ? JSON.
 export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'preferences' | 'autoDismiss' | 'dupAuto' | 'scoreWeights' | 'apply'> & {
   /** A field sent null (or blank) is unset. */
   apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null };
+  /** The skills' part of the score, in percent. It is stored with the skill list, and saved here so Scoring saves in one request. */
+  skillShare?: number;
   preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } };
   autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>;
   /** What the writer believes is stored: where another value is, the write is refused (409). An Undo sends it. */
@@ -219,14 +222,25 @@ export class ProfileService {
     this.store({ greenhouseAdded: null, greenhouseLogin: null, greenhouseLoginAt: null });
   }
 
+  private textChanged: () => void = () => undefined;
+
+  /** Called after a write that changed the resume or the LinkedIn text. An outer transaction may still be open, so defer any work. */
+  onTextChanged(fn: () => void): void {
+    this.textChanged = fn;
+  }
+
   /** Bumps the profile version once, and only if `set` changes stored content (I11). */
   private store(set: Partial<typeof profile.$inferInsert>) {
     if (!Object.keys(set).length) return;
+    let texts = false;
     this.db.transaction((tx) => {
       const cur = tx.select().from(profile).where(eq(profile.id, 1)).get()!;
-      const changed = (['prefsJson', 'resumeText', 'linkedinText'] as const).some((k) => k in set && said(k, set[k]) !== said(k, cur[k]));
+      const differs = (k: 'prefsJson' | 'resumeText' | 'linkedinText') => k in set && said(k, set[k]) !== said(k, cur[k]);
+      texts = differs('resumeText') || differs('linkedinText');
+      const changed = differs('prefsJson') || texts;
       tx.update(profile).set({ ...set, ...(changed && { version: sql`${profile.version} + 1` }) }).where(eq(profile.id, 1)).run();
     });
+    if (texts) this.textChanged();
   }
 
   applyPaused(): boolean {
@@ -255,7 +269,7 @@ export class ProfileService {
   /** The fields that changed, merged into the stored row in one transaction, so two writers each keep the other's. A refusal stores nothing.
    * A stored value that does not parse takes its default for the merge, so it blocks no neighbour. `replaced` is what was there before, for
    * the fields sent only: sending it back undoes this write (chips: what this one removed is added, and what it added removed). */
-  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, apply, expect = {}, ...rest }: ProfileChange) {
+  patch({ preferences, autoDismiss, dupAuto, scoreWeights: weights, apply, skillShare, expect = {}, ...rest }: ProfileChange) {
     return this.db.transaction(() => {
       const p = this.row();
       const before = this.get();
@@ -294,6 +308,10 @@ export class ProfileService {
         const stored = readFields(scoreWeights.shape, scoreWeightsFromProfile(p.scoreWeights).weights, DEFAULT_WEIGHTS);
         next.scoreWeights = { ...stored, ...weights };
         replaced['scoreWeights'] = was(stored, weights);
+      }
+      if (skillShare !== undefined) {
+        replaced['skillShare'] = readSettings(this.handle).share;
+        putList(this.handle, { share: skillShare });
       }
       if (apply) {
         const stored = readFields(ApplyDetails.shape, json(p.applyJson), {}) as Record<string, unknown>;

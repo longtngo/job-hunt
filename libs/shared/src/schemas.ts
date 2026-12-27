@@ -359,6 +359,10 @@ export interface JobSummary {
   techs: string[];
   /** The effective score: the weighted average of the criteria that have a value (yours or the AI's breakdown), capped at 2 on a dealbreaker hit (effectiveScore). */
   score: number | null;
+  /** No score is shown while the job's skill match is being made. */
+  matching?: true;
+  /** The filter has not decided this job yet: it waits for the skill match. */
+  owed?: true;
   /** How many of the six criteria you rated. */
   ratedByYou: number;
   /** The score is all yours: all six criteria rated. */
@@ -498,6 +502,14 @@ export interface JobDetail extends JobSummary {
    * same numbers the server used for the tile. Optional, and an absent field is all 1 in the browser: `JobDetail` is fetched
    * with no zod parse, so nothing there can tell an absent field from a stored one. */
   scoreWeights?: Record<BreakdownKey, number>;
+  /** The job's calculated skill match; null or absent with none. */
+  skillScore: number | null;
+  /** The required skills the match found, of those the post asks for. */
+  skillCounts: { matched: number; total: number } | null;
+  /** The skills part of the score in percent (`ScoreRules.share`); null when the match is off. */
+  scoreShare: number | null;
+  /** The filter's line (`ScoreRules.line`). */
+  scoreLine: number;
   rounds: Round[];
   /** What the agent sent when it applied for you; absent when it never submitted. */
   applyRecord?: { runId: number; at: string; record: ApplyRecord };

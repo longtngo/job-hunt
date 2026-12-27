@@ -1,10 +1,12 @@
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
 import { copy, HOME_CITY_NAMES, LISTED_MAX } from '@jh/shared';
 import { server } from '../../test/setup';
-import { job, noLearning, renderWithClient } from '../../test/fixtures';
+import { job, noLearning, renderWithClient, skillsData } from '../../test/fixtures';
+import { LeaveDialog, leave } from './leave';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { ProfilePage, ScoringPage } from './ProfilePage';
 import { ApplySettings } from './ApplySettings';
 import { useProfile } from '@/api/hooks';
@@ -41,7 +43,7 @@ const offered = async (label: string) => {
   return (vi.mocked(toast).mock.calls.find((c) => c[0] === `Saved: ${label}`)![1] as unknown as { undo: { run: () => Promise<unknown> } }).undo.run;
 };
 
-beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); vi.mocked(toast).mockClear(); serveJobs(); });
+beforeEach(() => { localStorage.clear(); vi.mocked(toast.error).mockClear(); vi.mocked(toast).mockClear(); serveJobs(); server.use(http.get('*/api/skills', () => HttpResponse.json(skillsData()))); });
 
 describe('ProfilePage', () => {
   it('renders the sections from the profile; no LinkedIn card', async () => {
@@ -1203,6 +1205,8 @@ describe('status lines are mounted before their text arrives (some screen reader
 });
 
 describe('Score weights', () => {
+  // All six as weights: the match off. With it on, Skills is its share ("the skills share" below).
+  beforeEach(() => server.use(http.get('*/api/skills', () => HttpResponse.json(skillsData({ mode: 'off' })))));
   const stateful = (scoreWeights?: Record<string, number>, put?: () => Response) => {
     const st = { scoreWeights, puts: [] as unknown[] };
     server.use(
@@ -1568,6 +1572,301 @@ describe('the re-score question and a second press', () => {
     await count(42);
     expect(await screen.findByRole('button', { name: 'Re-score 42 jobs' })).toBeTruthy();
     expect(screen.queryByText(/uses your AI plan/)).toBeNull();
+  });
+});
+
+/** GET and PUT /skills, and a PATCH that takes the share: what is stored is what is read. */
+const skillsWorld = (settings: Parameters<typeof skillsData>[0] = {}, profile: object = {}) => {
+  const st = { settings: skillsData(settings).settings, puts: [] as object[], patches: [] as { skillShare?: number }[], answer: (): Promise<Response | void> | Response | void => undefined };
+  server.use(
+    http.get('*/api/profile', () => HttpResponse.json({ ...base, ...profile })),
+    http.get('*/api/skills', () => HttpResponse.json(skillsData(st.settings))),
+    http.put('*/api/skills', async ({ request }) => {
+      const body = (await request.json()) as object;
+      st.puts.push(body);
+      const refused = await st.answer();
+      if (refused) return refused;
+      st.settings = { ...st.settings, ...body };
+      return HttpResponse.json(skillsData(st.settings));
+    }),
+    http.patch('*/api/profile', async ({ request }) => {
+      const body = (await request.json()) as { skillShare?: number };
+      st.patches.push(body);
+      st.settings.share = body.skillShare ?? st.settings.share;
+      return HttpResponse.json(patched({}, body));
+    }),
+  );
+  return st;
+};
+
+const slider = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
+const percents = () => ['skills', 'level', 'location', 'pay', 'bonus_equity', 'culture'].map((k) => document.querySelector(`output[for="weight-${k}"]`)?.textContent);
+const move = (name: string, value: number) => fireEvent.change(slider(name), { target: { value: String(value) } });
+const HINT = 'The others share what skills leave.';
+
+describe('Scoring: the skills share', () => {
+  const open = async () => { renderWithClient(<><h2 tabIndex={-1} data-focus-home>Scoring</h2><ScoringPage /><LeaveDialog /></>); await screen.findByRole('heading', { name: 'What counts most' }); };
+
+  it('the Skills slider is its share, 0 to 100 in steps of 5, and the others show what is left', async () => {
+    skillsWorld();
+    await open();
+    const s = slider('Skills');
+    expect([s.min, s.max, s.step, s.value, s.getAttribute('aria-valuetext')]).toEqual(['0', '100', '5', '80', '80%']);
+    expect(slider('Level').getAttribute('aria-valuetext')).toBe('1 of 5');
+    expect(percents()).toEqual(['80%', '4%', '4%', '4%', '4%', '4%']);
+    expect(screen.getByText(HINT)).toBeTruthy();
+    expect(screen.queryByText('Saved scores change as soon as you save.')).toBeNull();
+    move('Skills', 40);
+    expect(s.getAttribute('aria-valuetext')).toBe('40%');
+    expect(percents()).toEqual(['40%', '12%', '12%', '12%', '12%', '12%']);
+  });
+
+  it('shares what is left by the others\' weights; with all of them at 0, skills are all of the score', async () => {
+    skillsWorld({ share: 40 });
+    await open();
+    move('Level', 4); // the others: 4, 1, 1, 1, 1
+    expect(percents()).toEqual(['40%', '30%', '8%', '8%', '8%', '8%']);
+    for (const name of ['Level', 'Location', 'Pay', 'Bonus & equity', 'Culture']) move(name, 0);
+    expect(percents()).toEqual(['100%', '0%', '0%', '0%', '0%', '0%']);
+    expect(slider('Skills').value).toBe('40');
+  });
+
+  it('waits for Save, which sends the share with the rest in one PATCH, and then shows what was stored', async () => {
+    const st = skillsWorld();
+    await open();
+    move('Skills', 60);
+    move('Level', 2);
+    await settle(30);
+    expect(st.patches).toEqual([]);
+    save();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Saved'));
+    expect(st.patches).toEqual([{ scoreWeights: { level: 2 }, skillShare: 60 }]);
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
+    expect(slider('Skills').value).toBe('60');
+  });
+
+  it('a save that did not touch the share sends none', async () => {
+    const st = skillsWorld();
+    await open();
+    move('Level', 2);
+    save();
+    await waitFor(() => expect(st.patches).toEqual([{ scoreWeights: { level: 2 } }]));
+  });
+
+  it('a moved share is asked about on leaving, and Discard puts it back', async () => {
+    const st = skillsWorld();
+    await open();
+    move('Skills', 60);
+    const gone = vi.fn();
+    act(() => leave(gone));
+    expect(screen.getByRole('dialog').textContent).toContain('Scoring changes are not saved.');
+    expect(gone).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Stay here' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(slider('Skills').value).toBe('80');
+    expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull();
+    expect(st.patches).toEqual([]);
+  });
+
+  it('with the match off, Scoring is as it was: Skills is a weight like the others', async () => {
+    const st = skillsWorld({ mode: 'off' });
+    await open();
+    expect([slider('Skills').max, slider('Skills').step, slider('Skills').value, slider('Skills').getAttribute('aria-valuetext')]).toEqual(['5', '0.5', '1', '1 of 5']);
+    expect(percents()).toEqual(['17%', '17%', '17%', '17%', '17%', '17%']);
+    expect(screen.getByText('Saved scores change as soon as you save.')).toBeTruthy();
+    expect(screen.queryByText(HINT)).toBeNull();
+    move('Skills', 3);
+    save();
+    await waitFor(() => expect(st.patches).toEqual([{ scoreWeights: { skills: 3 } }]));
+  });
+
+  it('draws no slider before it knows which of the two Skills is', async () => {
+    serve();
+    let release!: () => void;
+    server.use(http.get('*/api/skills', async () => { await new Promise<void>((r) => (release = r)); return HttpResponse.json(skillsData()); }));
+    renderWithClient(<ScoringPage />);
+    await settle(50);
+    expect(screen.queryByRole('heading', { name: 'What counts most' })).toBeNull();
+    await act(async () => release());
+    expect((await screen.findByLabelText('Skills') as HTMLInputElement).max).toBe('100');
+  });
+
+  const broken = () => server.use(http.get('*/api/skills', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+
+  it('a saved share shows at once, though the skills cannot be read again', async () => {
+    skillsWorld();
+    await open();
+    move('Skills', 60);
+    broken();
+    save();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Saved'));
+    expect(slider('Skills').value).toBe('60');
+    expect(percents()).toEqual(['60%', '8%', '8%', '8%', '8%', '8%']);
+  });
+
+  it('a share that could not be loaded is said so, with no Skills weight in its place, and Try again brings it', async () => {
+    const st = skillsWorld();
+    broken();
+    await open();
+    expect(screen.queryByLabelText('Skills')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain("Couldn't load your skills.");
+    expect(percents().slice(1)).toEqual(['', '', '', '', '']);
+    move('Level', 2);
+    let release!: () => void;
+    server.use(http.get('*/api/skills', async () => { await new Promise<void>((r) => (release = r)); return HttpResponse.json(skillsData(st.settings)); }));
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    retry.focus();
+    fireEvent.click(retry);
+    await settle(30);
+    expect(slider('Level').value).toBe('2'); // the form stays while it asks
+    await act(async () => release());
+    await waitFor(() => expect(slider('Skills').max).toBe('100'));
+    expect([slider('Skills').value, slider('Level').value]).toEqual(['80', '2']);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    save();
+    await waitFor(() => expect(st.patches).toEqual([{ scoreWeights: { level: 2 } }]));
+  });
+
+  it('after a save, Filter N now counts the server\'s new scores, never a job the match still owes', async () => {
+    const st = skillsWorld({}, { autoDismiss: { enabled: true, below: 7, quiet: false } });
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, jobs: st.settings.share === 80
+      ? [job(1, { score: 6 }), job(2, { score: 8 }), job(3, { score: 5, owed: true }), job(4, { score: null, matching: true })]
+      : [job(1, { score: 6 }), job(2, { score: 6.5 }), job(3, { score: 5, owed: true }), job(4, { score: null, matching: true })] })));
+    await open();
+    expect(await screen.findByRole('button', { name: 'Filter 1 now' })).toBeTruthy();
+    move('Skills', 60);
+    save();
+    expect(await screen.findByRole('button', { name: 'Filter 2 now' })).toBeTruthy();
+  });
+});
+
+describe('Resume: read my skills again', () => {
+  const WORDS = 'Read my skills again when I replace it';
+  const box = () => screen.getByRole('checkbox', { name: WORDS }) as HTMLInputElement;
+  const open = async () => { renderWithClient(<><ProfilePage /><LeaveDialog /></>); await screen.findByRole('checkbox', { name: WORDS }); };
+  const said = () => vi.mocked(toast).mock.calls.filter((c) => String(c[0]).startsWith('Saved: skills'));
+  const undoOfLast = () => (said().at(-1)![1] as unknown as { undo: { said: string; run: () => Promise<unknown> } }).undo;
+
+  it('sits under the hint and shows the server\'s value; no box before that is known', async () => {
+    serve();
+    let release!: () => void;
+    server.use(http.get('*/api/skills', async () => { await new Promise<void>((r) => (release = r)); return HttpResponse.json(skillsData({ autoResume: false, autoLinkedin: true })); }));
+    renderWithClient(<ProfilePage />);
+    await screen.findByText('PDF or Word (.docx). Every job is compared with it.');
+    await settle(30);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await act(async () => release());
+    expect((await screen.findByRole('checkbox', { name: WORDS }) as HTMLInputElement).checked).toBe(false);
+    const hint = screen.getByText('PDF or Word (.docx). Every job is compared with it.');
+    expect(hint.nextElementSibling!.firstElementChild!.contains(box())).toBe(true);
+  });
+
+  it('saves at once, says so with its Undo, and the Undo puts it back', async () => {
+    const st = skillsWorld();
+    await open();
+    expect(box().checked).toBe(true);
+    fireEvent.click(box());
+    expect(box().checked).toBe(false);
+    await waitFor(() => expect(said().map((c) => c[0])).toEqual(['Saved: skills are not read again by themselves']));
+    expect(st.puts).toEqual([{ autoResume: false }]);
+    expect(undoOfLast().said).toBe('Changed back');
+    (document.activeElement as HTMLElement).blur();
+    await act(() => undoOfLast().run());
+    expect(st.puts).toEqual([{ autoResume: false }, { autoResume: true }]);
+    await waitFor(() => expect(box().checked).toBe(true));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Resume' }));
+    fireEvent.click(box());
+    await waitFor(() => expect(said()).toHaveLength(2));
+    fireEvent.click(box());
+    await waitFor(() => expect(said().at(-1)![0]).toBe('Saved: skills are read again by themselves'));
+  });
+
+  it('shows the value the server has, when it did not take the press', async () => {
+    const st = skillsWorld();
+    server.use(http.put('*/api/skills', () => HttpResponse.json(skillsData(st.settings))));
+    await open();
+    fireEvent.click(box());
+    await waitFor(() => expect(said()).toHaveLength(1));
+    await waitFor(() => expect(box().checked).toBe(true));
+  });
+
+  it('a second press before the first is saved goes the way the box then shows', async () => {
+    const st = skillsWorld();
+    const held: (() => void)[] = [];
+    st.answer = () => new Promise<void>((r) => held.push(r));
+    await open();
+    fireEvent.click(box());
+    fireEvent.click(box());
+    expect(box().checked).toBe(true);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(st.puts).toEqual([{ autoResume: false }]); // one at a time
+    await act(async () => held[0]());
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(box().checked).toBe(true); // the first answer (off) does not flash
+    await act(async () => held[1]());
+    await waitFor(() => expect(said()).toHaveLength(2));
+    expect(st.puts).toEqual([{ autoResume: false }, { autoResume: true }]);
+    expect(box().checked).toBe(true);
+    expect(st.settings.autoResume).toBe(true);
+  });
+
+  it('a refused press goes back and says so; the next press clears that', async () => {
+    const st = skillsWorld();
+    st.answer = () => HttpResponse.json({ message: 'no' }, { status: 500 });
+    await open();
+    fireEvent.click(box());
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save. Your choice was undone.");
+    expect(box().checked).toBe(true);
+    expect(box().getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    expect(said()).toHaveLength(0);
+    expect(toast.error).not.toHaveBeenCalled(); // said under the box
+    st.answer = () => undefined;
+    fireEvent.click(box());
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(box().getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('a refused press takes away the "Saved" message of the press before it', async () => {
+    const st = skillsWorld();
+    await open();
+    render(<MessageBar />);
+    const bar = () => document.querySelector('[data-message-bar]')?.textContent ?? '';
+    fireEvent.click(box());
+    await waitFor(() => expect(bar()).toContain('Saved: skills are not read again by themselves'));
+    st.answer = () => HttpResponse.json({ message: 'no' }, { status: 500 });
+    fireEvent.click(box());
+    await screen.findByText("Couldn't save. Your choice was undone.");
+    expect(bar()).not.toContain('Saved: skills');
+  });
+
+  it('a refused press that a newer one replaced says nothing', async () => {
+    const st = skillsWorld();
+    const held: ((r?: Response) => void)[] = [];
+    st.answer = () => new Promise<Response | void>((r) => held.push(r));
+    await open();
+    fireEvent.click(box());
+    fireEvent.click(box());
+    await waitFor(() => expect(held).toHaveLength(1));
+    await act(async () => held[0](HttpResponse.json({ message: 'no' }, { status: 500 })));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await settle(30);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => held[1]());
+    await waitFor(() => expect(said()).toHaveLength(1));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a press refused after the page is gone is told in a message', async () => {
+    const st = skillsWorld();
+    let release!: (r: Response) => void;
+    st.answer = () => new Promise<Response>((r) => (release = r));
+    await open();
+    fireEvent.click(box());
+    await waitFor(() => expect(st.puts).toHaveLength(1));
+    cleanup();
+    release(HttpResponse.json({ message: 'no' }, { status: 500 }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Couldn't save ${WORDS}. Your choice was undone.`, { id: 'auto-autoResume' }));
   });
 });
 

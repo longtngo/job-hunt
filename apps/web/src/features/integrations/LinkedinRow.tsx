@@ -11,6 +11,7 @@ import { inputRefused } from '@/api/client';
 import { useUnsaved, wrongField } from '@/features/profile/leave';
 import { focusLost } from '@/lib/return-focus';
 import { Act, BOX, CONTROL, Section, WARN } from '@/features/profile/SettingRow';
+import { AutoRead } from '@/features/profile/AutoRead';
 import { RemoveDialog } from './RemoveDialog';
 
 const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -108,8 +109,9 @@ function Profile({ li, filled, up, put }: { li: LinkedinIntegration; /** A Log i
     <>
       <h3 className="mt-5 mb-1 text-sm font-semibold">Your LinkedIn profile</h3>
       <p className={note}>
-        {p ? `${p.source ? SOURCE[p.source] : 'Added'}${p.addedAt != null ? ` ${date(p.addedAt)}` : ''} (${p.chars.toLocaleString()} characters). Used for fit scoring.` : 'Not added. Your resume is enough; this adds detail for fit scoring.'}
+        {p ? `${p.source ? SOURCE[p.source] : 'Added'}${p.addedAt != null ? ` ${date(p.addedAt)}` : ''} (${p.chars.toLocaleString()} characters). Used for scoring and My skills.` : 'Not added. Your resume is enough; this adds detail for fit scoring.'}
       </p>
+      {p && <AutoRead field="autoLinkedin" />}
       {reading && <p className={`mt-2 ${note}`}>Reading your LinkedIn profile. This can take a few minutes because of the pause between LinkedIn visits.</p>}
       {failed && <p className="mt-2 text-sm text-destructive">{failed}</p>}
       <div className={ROW}>

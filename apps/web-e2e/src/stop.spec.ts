@@ -95,7 +95,7 @@ for (const [width, height, root] of [[320, 640, 16], [320, 640, 24], [390, 844, 
     await page.addStyleTag({ content: `html { font-size: ${root}px }` });
     const send = panel(page).getByRole('button', { name: /^Submit application/ });
     // Stop, and the place beside it: Hand back's button while you have control, its held place while the agent does.
-    const places = panel(page).locator('[data-actions] > div > *');
+    const places = panel(page).locator('[data-actions] [data-guard] > *');
     const boxes = async () => {
       await page.waitForTimeout(300);
       return Promise.all([0, 1].map(async (i) => { const r = (await places.nth(i).boundingBox())!; return [Math.round(r.x), Math.round(r.y)]; }));

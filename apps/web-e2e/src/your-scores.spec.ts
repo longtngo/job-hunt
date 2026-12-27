@@ -48,6 +48,7 @@ async function serve(page: Page, learned = false, failPuts = 0) {
     if (path === '/api/jobs/1') {
       return route.fulfill({ json: {
         ...summary(), notes: '', timeline: [], noProfile: false, rounds: [], profileVersion: 1, scoredAt: '2026-11-01T10:00:00.000Z', pasted: false, parse, companyResearch: null,
+        skillScore: null, skillCounts: null, scoreShare: null, scoreLine: 5, // the match is off: the AI's and your numbers only
         scoreDetail: { score: 5, rationale: 'Fits.', strengths: [], gaps: [], dealbreakersHit: [], breakdown: AI, bonusEquityFrom: 'post: annual bonus and RSUs', ...(learned && { learned: { sent: [1, 2], runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: 1, because: 'x' }] } }) }, yourScores: mine, scoreWeights: W,
       } });
     }

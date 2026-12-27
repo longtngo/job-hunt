@@ -387,7 +387,7 @@ describe('runs', () => {
     addRun(id, { kind: 'score', output: null, finishedAt: at() });
     const ai = all().filter((e) => e.kind === 'ai');
     expect(texts(ai).reverse()).toEqual([
-      'Read the post', 'Quick check', 'Researched the company', 'Scored 7.5', 'Scored 0.0', 'Scored', 'Scored', 'Scored', 'Scored', 'Scored',
+      'Read the post', 'Quick check', 'Researched the company', 'AI scored it 7.5', 'AI scored it 0.0', 'Scored', 'Scored', 'Scored', 'Scored', 'Scored',
     ]);
     expect(ai.every((e) => e.who === 'ai' && !e.failed && e.detail === null && e.jobId === id)).toBe(true);
   });

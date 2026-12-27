@@ -7,6 +7,7 @@ import { ApplyService } from '../apply/apply.service';
 import { LearningService } from '../learning/learning.service';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { SearchService } from '../search/search.service';
+import { SkillsService } from '../skills/skills.service';
 import { AppModule } from './app.module';
 import { HealthController } from './health.controller';
 
@@ -72,7 +73,7 @@ it('in shell mode, shell.apply.enabled reflects the flag', async () => {
   await app.close();
 });
 
-it('in shell mode, busy is present only while the agent works: a pipeline claim or queued run, an Apply run, a search or a learning run', async () => {
+it('in shell mode, busy is present only while the agent works: a pipeline claim or queued run, an Apply run, a search, a learning run or a skill match', async () => {
   shell.SHELL = {};
   const app = await boot();
   const health = app.get(HealthController);
@@ -93,6 +94,10 @@ it('in shell mode, busy is present only while the agent works: a pipeline claim 
   expect(health.health()).toMatchObject({ shell: { busy: true } });
   vi.mocked(search.isRunning).mockReturnValue(false);
   vi.spyOn(learning, 'isRunning').mockReturnValue(true);
+  expect(health.health()).toMatchObject({ shell: { busy: true } });
+  vi.mocked(learning.isRunning).mockReturnValue(false);
+  expect(health.health()).not.toHaveProperty('shell.busy');
+  vi.spyOn(app.get(SkillsService), 'working').mockReturnValue(true);
   expect(health.health()).toMatchObject({ shell: { busy: true } });
   await app.close();
 });

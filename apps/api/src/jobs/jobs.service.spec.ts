@@ -2498,7 +2498,7 @@ describe('your scores', () => {
     line(true, 5);
     const a = rated('https://a.com/j/1', scoreOut(4, all(4))).id;
     const b = rated('https://b.com/j/1', scoreOut(6, all(6))).id;
-    f.svc.setScores(a, { skills: 10, level: 10 });
+    f.svc.setScores(a, { location: 10, level: 10 }); // not skills: your own Skills takes its share
     f.svc.setScores(b, { pay: 0, culture: 0 });
     expect([f.svc.detail(a).score, f.svc.detail(b).score]).toEqual([6, 4]);
     expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
@@ -4161,20 +4161,20 @@ describe('OK, move back and their Undos', () => {
 
     it('a draft lifting AI 3.0 to 9.5 moves and writes the score rows and a moved_back row with the new score', () => {
       const id = dismissed('https://a.com/j/1');
-      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 9 });
+      f.svc.moveBack(id, newest(id).id, { pay: 10, level: 9 });
       expect(status(id).status).toBe('ingested');
-      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10, skills: 9 }, score: 9.5 });
+      expect(f.svc.detail(id)).toMatchObject({ yourScores: { pay: 10, level: 9 }, score: 9.5 });
       expect(rows(id).map((r) => [r.kind, r.criterion, r.score, r.statusEventId])).toEqual([
-        ['score', 'pay', 9.5, null], ['score', 'skills', 9.5, null], ['moved_back', null, 9.5, newest(id).id],
+        ['score', 'pay', 9.5, null], ['score', 'level', 9.5, null], ['moved_back', null, 9.5, newest(id).id],
       ]);
     });
 
     it('a draft giving 7.5 clears the line: it moves, writes its rows and leaves the list', () => {
       const id = dismissed('https://a.com/j/1');
-      f.svc.moveBack(id, newest(id).id, { pay: 10, skills: 5 });
+      f.svc.moveBack(id, newest(id).id, { pay: 10, level: 5 });
       expect(status(id).status).toBe('ingested');
       expect(rows(id).map((r) => [r.kind, r.criterion, r.score])).toEqual([
-        ['score', 'pay', 7.5], ['score', 'skills', 7.5], ['moved_back', null, 7.5],
+        ['score', 'pay', 7.5], ['score', 'level', 7.5], ['moved_back', null, 7.5],
       ]);
       expect(listed()).toEqual([]);
     });
@@ -4395,10 +4395,10 @@ describe('learned line and Don\'t adjust (item 5)', () => {
     const a = pref('pay is low');
     const id = scored({ sent: [a], runId: null, adjustments: [{ criterion: 'pay', delta: -1, preferenceId: a, because: 'low' }] });
     f.handle.db.update(profile).set({ scoreWeights: JSON.stringify({ skills: 1, level: 1, location: 1, pay: 5, bonus_equity: 1, culture: 1 }) }).run();
-    f.svc.setScores(id, { skills: 10 });
+    f.svc.setScores(id, { level: 10 }); // not skills: with your own Skills the line names no numbers
     const l = line(id) as { after: number; before: number };
     expect(l.after).toBe(listScore(id));
-    expect(l).toMatchObject({ before: 7.3, after: 6.8 }); // (10+7+7+7*5+7)/9 and (10+7+7+6*5+7)/9
+    expect(l).toMatchObject({ before: 7.3, after: 6.8 }); // (7+10+7+7*5+7)/9 and (7+10+7+6*5+7)/9
   });
 
   it('a preference not deleted in an older adjusted run says nothing about it', () => {

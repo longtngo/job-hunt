@@ -26,6 +26,10 @@ export class SkillsController {
     return this.view.put(patch(body));
   }
 
+  @Post('skills/read') @HttpCode(202) read() {
+    return this.view.read();
+  }
+
   @Get('jobs/:id/skills') job(@Param('id', ParseIntPipe) id: number) {
     return this.view.job(id);
   }

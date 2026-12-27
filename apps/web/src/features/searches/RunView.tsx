@@ -239,7 +239,7 @@ function Added({ hit, job: j, onOpen }: { hit: SearchHitView; job?: JobSummary; 
   const facts = j ? [missing(j.salaryShort) ? 'Pay not listed' : j.salaryShort, missing(j.location) ? (j.workMode ?? copy.locationNotListed) : j.location].join(', ') : linkLabel(hit.url);
   const body = (
     <>
-      <ScoreTile className="h-6 w-10 shrink-0 rounded text-sm" score={j?.score ?? null} />
+      <ScoreTile className="h-6 w-10 shrink-0 rounded text-sm" score={j?.score ?? null} ingest={j?.matching} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm" title={hit.company ? `${hit.company} ${hit.title}` : hit.title}>{named(hit)}</span>
         <span className="block truncate text-xs text-muted-foreground" title={facts}>{facts}{now && now !== 'Inbox' ? `. Now: ${now}` : ''}</span>

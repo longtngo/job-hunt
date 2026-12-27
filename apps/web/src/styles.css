@@ -18,6 +18,7 @@
   --color-lo: var(--lo);
   --color-hi-soft: var(--hi-soft);
   --color-mid-soft: var(--mid-soft);
+  --color-close-soft: var(--close-soft);
   --color-onsite: var(--onsite);
   --color-onsite-soft: var(--onsite-soft);
   --color-warning: var(--warning);
@@ -94,6 +95,7 @@
   --new: #2f6fb0;
   --new-soft: #eef4fc;
   --mid-soft: #f7ebd6;
+  --close-soft: #fdf4cd;
   --onsite: #6b3fa0;
   --onsite-soft: #efe6f8;
   --warning: #f2b84b;
@@ -129,6 +131,7 @@
   --new: #6ea8e0;
   --new-soft: #17273a;
   --mid-soft: #3a2e17;
+  --close-soft: #3a3315;
   --onsite: #c3a6f2;
   --onsite-soft: #2e2347;
   --warning: #d9a03f;

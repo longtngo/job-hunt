@@ -8,14 +8,18 @@ import {
   SkillListCall,
   SkillMatchCall,
   SkillsMode,
+  SkillsPatch,
   StoredMatch,
   effectiveSkills,
-  newOverall,
+  indexSkills,
+  overall,
   prove,
+  shares,
   skillKey,
   skillScore,
+  type ScoreRules,
 } from './skill-match';
-import { DEFAULT_WEIGHTS } from './your-scores';
+import { DEFAULT_WEIGHTS, effectiveScore } from './your-scores';
 
 const AT = { window: 5, year: 2026 };
 const fixture = JSON.parse(
@@ -68,7 +72,7 @@ const stored = (
   more: Partial<StoredMatch> = {},
 ): StoredMatch => ({ items, mainLanguage: null, kindOfWork: null, ...more });
 const run = (m: StoredMatch, list: ListSkill[], edits: SkillEdits = {}) =>
-  skillScore(m, effectiveSkills(list, edits, AT));
+  skillScore(m, indexSkills(effectiveSkills(list, edits, AT)));
 /** The one option of a one-item match, as scored. */
 const one = (o: Option, list: ListSkill[], edits: SkillEdits = {}) =>
   run(stored([item([o])]), list, edits).items[0].options[0];
@@ -96,7 +100,7 @@ describe('replay of the tested replies', () => {
     [251, 10, 10],
   ];
   // 63 run 1 is exactly 8.25: round1 gives 8.3 (the Python harness, rounding half to even, printed 8.2)
-  const skills = effectiveSkills(fixture.skills, {}, AT);
+  const skills = indexSkills(effectiveSkills(fixture.skills, {}, AT));
   it.each(EXPECTED)('job %i scores %d then %d', (job, first, second) => {
     const rows = fixture.rows
       .filter((r) => r.job === job)
@@ -125,7 +129,7 @@ describe('replay of the tested replies', () => {
       ),
     });
     const edits: SkillEdits = { [skillKey(name)]: { name, counts: 'always' } };
-    const always = skillScore(row, effectiveSkills(fixture.skills, edits, AT));
+    const always = skillScore(row, indexSkills(effectiveSkills(fixture.skills, edits, AT)));
     expect(always.limit).toBeNull();
     expect(always.score).toBeGreaterThan(SKILL_LIMIT);
   });
@@ -223,6 +227,21 @@ describe('effectiveSkills', () => {
       ['no', 'never', false],
     ],
     ['added without a year', [], 'Go', added('Go'), ['now', 'added', true]],
+    // What + and "Add new skill" store.
+    [
+      'added, counting in full',
+      [],
+      'Go',
+      added('Go', { counts: 'always' }),
+      ['now', 'added', true],
+    ],
+    [
+      'chosen full, then dropped by a newer list',
+      [],
+      'Go',
+      { go: { name: 'Go', listKind: 'language', counts: 'always' } },
+      ['now', 'always', true],
+    ],
     [
       'added with an old year',
       [],
@@ -571,93 +590,143 @@ describe('items and gates', () => {
   });
 });
 
-describe('newOverall', () => {
-  const breakdown = {
-    skills: 3,
-    level: 5,
-    location: 5,
-    pay: 5,
-    bonus_equity: 5,
-    culture: 5,
-  };
-  const o = { skills: 8 as number | null, share: 80, line: 7, today: 5 };
+const BREAKDOWN = { skills: 3, level: 5, location: 5, pay: 5, bonus_equity: 5, culture: 5 };
+type Breakdown = Partial<Record<keyof typeof BREAKDOWN, number | null>>;
+const scored = (b: Breakdown = {}, dealbreakersHit: string[] = []) => ({
+  score: 1,
+  breakdown: { ...BREAKDOWN, ...b } as typeof BREAKDOWN,
+  dealbreakersHit,
+});
+const rules = (more: Partial<ScoreRules> = {}): ScoreRules => ({ weights: DEFAULT_WEIGHTS, share: 80, line: 7, ...more });
+const ONLY_SKILLS = { skills: 1, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 };
+
+describe('overall', () => {
   const at = (
-    more: Partial<typeof o> = {},
-    b: Partial<Record<keyof typeof breakdown, number | null>> = {},
+    { match = 8, ...more }: Partial<ScoreRules> & { match?: number | null } = {},
+    b: Breakdown = {},
     mine = {},
-    weights = DEFAULT_WEIGHTS,
     hits: string[] = [],
-  ) =>
-    newOverall(
-      {
-        breakdown: { ...breakdown, ...b } as typeof breakdown,
-        dealbreakersHit: hits,
-      },
-      mine,
-      weights,
-      { ...o, ...more },
-    );
-  it('mixes skills and the rest', () => {
-    expect(at()).toBe(7.4);
-    expect(at({ share: 0 })).toBe(5);
-    expect(at({ share: 100 })).toBe(8);
-    expect(at({}, {}, {}, { ...DEFAULT_WEIGHTS, level: 5, skills: 0 })).toBe(
-      7.4,
-    );
-    expect(
-      at({ share: 0 }, { level: 10 }, {}, { ...DEFAULT_WEIGHTS, level: 4 }),
-    ).toBe(7.5);
+  ) => overall(scored(b, hits), mine, rules(more), match);
+
+  it('mixes the match and the rest by their shares', () => {
+    expect(at()).toMatchObject({ score: 7.4, by: 'match', base: 4.7, held: null, capped: false });
+    expect(at({ share: 0 }).score).toBe(5);
+    expect(at({ share: 100 }).score).toBe(8);
+    expect(at({ weights: { ...DEFAULT_WEIGHTS, level: 5, skills: 0 } }).score).toBe(7.4);
+    expect(at({ share: 0, weights: { ...DEFAULT_WEIGHTS, level: 4 } }, { level: 10 }).score).toBe(7.5);
+    expect(at({ share: 0 }, { bonus_equity: null, level: 9 }).score).toBe(6);
   });
-  it('your rating beats the calculated number, which beats the AI', () => {
-    expect(at({}, {}, { skills: 2 })).toBe(2.6);
-    expect(at({ skills: null })).toBe(3.4);
-    expect(at({ skills: 0 })).toBe(1);
+  it('your Skills rating beats the match, and counts without one', () => {
+    expect(at({}, {}, { skills: 6 })).toMatchObject({ score: 5.8, by: 'match' });
+    expect(at({ match: null }, {}, { skills: 2 })).toMatchObject({ score: 2.6, by: 'match' });
+    expect(at({ match: 0 }).score).toBe(1);
+    expect(at({ match: 8 }, {}, { skills: 0 }).score).toBe(1);
   });
-  it('skills alone when the rest weighs nothing or has no value', () => {
-    expect(
-      at(
-        {},
-        {},
-        {},
-        {
-          skills: 1,
-          level: 0,
-          location: 0,
-          pay: 0,
-          bonus_equity: 0,
-          culture: 0,
-        },
-      ),
-    ).toBe(8);
-    expect(newOverall({ dealbreakersHit: [] }, {}, DEFAULT_WEIGHTS, o)).toBe(8);
+  it.each(['share', 'line', 'match'] as const)('keeps the AI score, never NaN, when a page newer than its server has no %s', (gone) => {
+    const got = overall(scored(), {}, rules(gone === 'match' ? {} : { [gone]: undefined }), gone === 'match' ? (undefined as never) : 8);
+    expect(got).toMatchObject({ ...effectiveScore(scored(), {}, DEFAULT_WEIGHTS), by: 'ai', held: null, capped: false });
+    expect(Number.isFinite(got.score)).toBe(true);
   });
-  it('keeps today when there is no skills number at all', () =>
-    expect(
-      newOverall({ dealbreakersHit: [] }, {}, DEFAULT_WEIGHTS, {
-        ...o,
-        skills: null,
-      }),
-    ).toBe(5));
-  it('skips a null bonus', () =>
-    expect(at({ share: 0 }, { bonus_equity: null, level: 9 })).toBe(6));
-  it('caps a dealbreaker at 2', () => {
-    expect(at({}, {}, {}, DEFAULT_WEIGHTS, ['x'])).toBe(2);
-    expect(at({ skills: 0, share: 100 }, {}, {}, DEFAULT_WEIGHTS, ['x'])).toBe(
-      0,
-    );
+  it('a job never scored gets no score from its match, only from your ratings', () => {
+    expect(overall(null, {}, rules(), 9)).toMatchObject({ score: null, by: 'ai', base: null, held: null, capped: false });
+    const mine = { skills: 9, pay: 3 };
+    expect(overall(null, mine, rules(), 8)).toEqual({ ...effectiveScore(null, mine), by: 'ai', base: 6, held: null, capped: false });
   });
-  it('holds a low pay or location under the line it did not reach today', () => {
-    const high = { skills: 10, today: 6.5 };
-    expect(at(high, { pay: 3 })).toBe(6.9);
-    expect(at(high, { location: 3 })).toBe(6.9);
-    expect(at(high, { pay: 4 })).toBe(9);
-    expect(at({ ...high, line: 8.9 }, { pay: 3 })).toBe(8.8); // reaching the line is enough
-    expect(at({ ...high, today: 7 }, { pay: 3 })).toBe(8.9);
-    expect(at(high, { pay: null as never })).toBe(9);
-    expect(at(high, { pay: 3 }, { pay: 8 })).toBe(9.1);
-    expect(at(high, { pay: 8 }, { pay: 3 })).toBe(6.9);
-    expect(at({ ...high, line: 1, today: 0 }, { pay: 3 })).toBe(0.9);
-    expect(at({ skills: 0, today: 6.5 }, { pay: 3 })).toBe(0.9);
+  it('with no match and no own Skills, or the match off, it is effectiveScore', () => {
+    let seed = 90;
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const keys = Object.keys(BREAKDOWN) as (keyof typeof BREAKDOWN)[];
+    for (let i = 0; i < 200; i++) {
+      const weights = Object.fromEntries(keys.map((k) => [k, rnd(6)])) as ScoreRules['weights'];
+      const ai = scored(Object.fromEntries(keys.map((k) => [k, rnd(5) ? rnd(11) : null])), rnd(4) ? [] : ['x']);
+      const mine = Object.fromEntries(keys.filter((k) => k !== 'skills' && !rnd(3)).map((k) => [k, rnd(11)]));
+      const r = rules({ weights, share: rnd(101), line: 1 + rnd(10) });
+      const today = (m: object) => {
+        const e = effectiveScore(ai, m, weights);
+        return { ...e, by: 'ai', base: e.score, held: null, capped: false };
+      };
+      expect(overall(ai, mine, r, null)).toEqual(today(mine));
+      const rated = { ...mine, skills: 9 };
+      expect(overall(ai, rated, { ...r, share: null }, 9)).toEqual(today(rated));
+    }
+  });
+  it('the match counts alone when the rest weighs nothing or has no value', () => {
+    expect(at({ weights: ONLY_SKILLS }).score).toBe(8);
+    expect(overall({ score: 4, dealbreakersHit: [] }, {}, rules(), 8).score).toBe(8);
+  });
+  it('holds a low pay or location under the line the base did not reach', () => {
+    const high = (more: Partial<ScoreRules> = {}, b: Breakdown = {}, mine = {}) => at({ match: 10, ...more }, b, mine);
+    expect(high({}, { pay: 3 })).toMatchObject({ score: 6.9, held: 'pay', capped: false });
+    expect(high({}, { location: 3 })).toMatchObject({ score: 6.9, held: 'location' });
+    expect(high({}, { pay: 3, location: 2 }).held).toBe('location');
+    expect(high({}, { pay: 2, location: 3 }).held).toBe('pay');
+    expect(high({}, { pay: 4 })).toMatchObject({ score: 9, held: null });
+    expect(high({ line: 8.9 }, { pay: 3 })).toMatchObject({ score: 8.8, held: 'pay' }); // reaching the line is enough
+    expect(high({ line: 9 }, { pay: 3 })).toMatchObject({ score: 8.9, held: null }); // under the line by itself
+    const over = { skills: 10, level: 10, location: 5, pay: 3, bonus_equity: 10, culture: 10 };
+    expect(high({}, over)).toMatchObject({ score: 9.5, base: 8, held: null });
+    expect(high({ line: 8 }, over)).toMatchObject({ score: 9.5, held: null }); // the base at the line has reached it
+    expect(high({}, { pay: null }).score).toBe(9);
+    expect(high({}, { pay: 3 }, { pay: 8 })).toMatchObject({ score: 9.1, held: null }); // your rating is the value
+    expect(high({}, { pay: 8 }, { pay: 3 })).toMatchObject({ score: 6.9, held: 'pay' });
+    const zero = { skills: 0, level: 0, location: 0, pay: 0, bonus_equity: 0, culture: 0 };
+    expect(high({ line: 1 }, zero).score).toBe(0.9);
+  });
+  it('caps a broken rule at 2, and says so only when that lowered it', () => {
+    expect(at({}, {}, {}, ['x'])).toMatchObject({ score: 2, capped: true });
+    expect(at({ match: 1.5, share: 100 }, {}, {}, ['x'])).toMatchObject({ score: 1.5, capped: false });
+    expect(at({ match: 2, share: 100 }, {}, {}, ['x'])).toMatchObject({ score: 2, capped: false });
+  });
+});
+
+describe('shares', () => {
+  const sum = (s: object) => Object.values(s as Record<string, number>).reduce((a, b) => a + b, 0);
+  const others = (n: number) => ({ level: n, location: n, pay: n, bonus_equity: n, culture: n });
+  it('skills take the share, the rest split what is left by their weights', () => {
+    const of = (ai: Parameters<typeof shares>[0], mine = {}, weights = DEFAULT_WEIGHTS, share = 80) => shares(ai, mine, weights, share);
+    expect(of(scored())).toEqual({ skills: 80, ...others(4) });
+    expect(of(scored({ bonus_equity: null }))).toEqual({ skills: 80, level: 5, location: 5, pay: 5, culture: 5 });
+    expect(of(scored(), {}, { ...DEFAULT_WEIGHTS, pay: 0 })).toEqual({ skills: 80, ...others(5), pay: 0 });
+    expect(of(scored(), {}, ONLY_SKILLS)).toEqual({ skills: 100, ...others(0) });
+    expect(of({ score: 4, dealbreakersHit: [] })).toEqual({ skills: 100 });
+    expect(of(scored({ skills: null }), { pay: 2 }).skills).toBe(80); // the match is its value
+    expect(sum(of(scored(), {}, { ...DEFAULT_WEIGHTS, pay: 3 }, 33))).toBeCloseTo(100, 10);
+  });
+});
+
+describe('counts: half', () => {
+  const half = (name: string): SkillEdits => ({ [skillKey(name)]: { name, counts: 'half' } });
+  it('is an old skill, whatever its year', () => {
+    expect(find([sk('Go', 2026)], 'Go', half('Go'))).toMatchObject({ state: 'old', why: 'half', ownNow: false });
+    expect(find([], 'Go', added('Go', { counts: 'half' }))).toMatchObject({ state: 'old', why: 'half', ownNow: false });
+  });
+  it('a yes is close, and it never satisfies a main language', () => {
+    expect(one(opt('Go'), [sk('Go')], half('Go')).match).toBe('close');
+    expect(one(opt('Go', 'close'), [sk('Go')], half('Go')).match).toBe('close'); // your edit is the claim, as with always
+    const m = stored([item([opt('Go')])], { mainLanguage: gate([opt('Go')], true) });
+    expect(run(m, [sk('Go')]).limit).toBeNull();
+    expect(run(m, [sk('Go')], half('Go')).limit?.by).toBe('language');
+  });
+});
+
+describe('a skill you turned off', () => {
+  const never = (name: string): SkillEdits => ({ [skillKey(name)]: { name, counts: 'never' } });
+
+  it('is named on the option it would meet in full', () => {
+    expect(one(opt('RAG', 'yes', 'LangChain'), [sk('LangChain')], never('LangChain'))).toMatchObject({ match: 'no', off: 'LangChain' });
+    // Your own entry is the skill itself, whatever the reply said of it.
+    expect(one(opt('Go', 'close'), [sk('Go')], never('Go'))).toMatchObject({ off: 'Go' });
+  });
+
+  it('is not named where it was only close, or the skill is off for its platform or still on', () => {
+    expect(one(opt('RAG', 'close', 'LangChain'), [sk('LangChain')], never('LangChain'))).not.toHaveProperty('off');
+    expect(one(opt('RAG', 'yes', 'LangChain'), [sk('LangChain')])).not.toHaveProperty('off');
+    expect(one(opt('RAG', 'yes', 'Lambda'), [sk('AWS'), sk('Lambda', null, { platform: 'AWS' })], never('AWS'))).not.toHaveProperty('off');
+  });
+
+  it('is named on a main language too', () => {
+    const got = run(stored([], { mainLanguage: gate([opt('Ruby')]) }), [sk('Ruby')], never('Ruby'));
+    expect(got.limit?.options[0].off).toBe('Ruby');
   });
 });
 
@@ -703,6 +772,52 @@ describe('prove', () => {
         'the API',
       ).kindOfWork,
     ).toMatchObject({ product: 'P', options: [{ proven: true }] });
+  });
+});
+
+describe('prove: the evidence stands in the resume as whole words', () => {
+  const proven = (evidence: string, resume: string, skill = 's') =>
+    prove({ items: [], mainLanguage: { name: 'g', similarOk: false, quote: 'q', options: [{ skill, match: 'yes', listSkill: null, evidence }] }, kindOfWork: null }, resume)
+      .mainLanguage!.options[0].proven;
+
+  it('under 3 characters counts only when it is the name of the skill', () => {
+    expect(proven('i', 'I built it.', 'Rust')).toBe(false);
+    expect(proven('UI', 'The UI in React.', 'React')).toBe(false);
+    expect(proven('Go', 'Services in Go.', 'Go')).toBe(true);
+    expect(proven('Go', 'Services in Go.', 'Golang')).toBe(true); // one skill by skillKey
+    for (const name of ['C#', 'R', '.NET', 'C++']) expect([name, proven(name, `I use ${name}, daily.`, name)]).toEqual([name, true]);
+    expect(proven('SQL', 'Wrote SQL.', 'Databases')).toBe(true); // 3 characters need no name
+  });
+
+  it('is not proven by a piece of a word', () => {
+    expect(proven('Go', 'At Google.', 'Go')).toBe(false);
+    expect(proven('SQL', 'On PostgreSQL.')).toBe(false);
+    expect(proven('Java', 'In JavaScript.')).toBe(false);
+    expect(proven('C', 'In C# and C++.', 'C')).toBe(false);
+    expect(proven('Java', 'Java8 only')).toBe(false);
+    expect(proven('cole', 'At école.')).toBe(false); // a letter with an accent is a letter
+    expect(proven('Java', 'JavaScript, then Java.')).toBe(true); // a later place counts
+    expect([proven('abc', '𠀀abc'), proven('abc', 'abc𠀀')]).toEqual([false, false]); // a letter of two code units
+    expect(proven('ab𠀀', 'ab𠀀c')).toBe(false);
+  });
+
+  it('takes evidence ending in "+" or "#" as a whole word unless another of the two follows', () => {
+    expect([proven('C++', 'In C++17.', 'C++'), proven('C#', 'On C#10.', 'C#'), proven('C++', 'C++abc', 'C++')]).toEqual([true, true, true]);
+    expect([proven('C+', 'In C++.', 'C+'), proven('C#', 'On C##.', 'C#'), proven('C++', 'In C++#.', 'C++'), proven('C#', 'On C#+.', 'C#')]).toEqual([false, false, false, false]);
+    expect(proven('C', 'In C++.', 'C')).toBe(false);
+  });
+
+  it('reads one letter written two ways as the same', () => {
+    const [one, two] = ['\u00e9', 'e\u0301'];
+    expect([proven(`${one}cole`, `At ${two}cole.`), proven(`${two}cole`, `At ${one}cole.`)]).toEqual([true, true]);
+    expect([proven(`R${one}`, `In R${one}.`, `R${two}`), proven(`R${two}`, `In R${two}.`, `R${one}`)]).toEqual([true, true]);
+  });
+
+  it('keeps evidence with punctuation or line breaks as the resume has them', () => {
+    expect(proven('Node.js, React and AWS.', 'Stack: Node.js, React\nand  AWS.')).toBe(true);
+    expect(proven('(CI/CD)', 'Pipelines (CI/CD) daily')).toBe(true);
+    expect(proven('.NET', 'On ASP.NET.')).toBe(true); // the dot is where the word starts
+    expect(proven('built the API.', 'I built the API.Then more.')).toBe(true); // it ends in a dot
   });
 });
 
@@ -756,6 +871,10 @@ describe('schemas', () => {
   const edits = (go: object) => SkillEdits.safeParse({ go }).success;
   it('an edit is strict and changes something', () => {
     expect(edits({ name: 'Go', counts: 'never' })).toBe(true);
+    expect(edits({ name: 'Go', counts: 'half' })).toBe(true);
+    expect(SkillsPatch.parse({ autoResume: false, autoLinkedin: true })).toEqual({ autoResume: false, autoLinkedin: true });
+    expect(SkillsPatch.safeParse({ autoResume: 'no' }).success).toBe(false);
+    expect(SkillsPatch.safeParse({ autoLinkedin: 0 }).success).toBe(false);
     expect(edits({ name: 'Go', lastYear: 2020 })).toBe(true);
     expect(edits({ name: 'Go', kind: 'language' })).toBe(true);
     expect(edits({ name: 'Go' })).toBe(false);
@@ -763,6 +882,6 @@ describe('schemas', () => {
     expect(edits({ name: 'Go', listKind: 'tool', counts: 'never' })).toBe(true);
     expect(edits({ kind: 'language' })).toBe(false);
     expect(edits({ name: 'Go', counts: 'never', x: 1 })).toBe(false);
-    expect(SkillsMode.options).toEqual(['off', 'shadow']);
+    expect(SkillsMode.options).toEqual(['off', 'on']);
   });
 });

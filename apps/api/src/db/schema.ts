@@ -429,9 +429,17 @@ export const skillList = sqliteTable('skill_list', {
   editsJson: text('edits_json').notNull().default('{}'),
   windowYears: integer('window_years').notNull().default(5),
   share: integer('share').notNull().default(80),
-  mode: text('mode', { enum: ['off', 'shadow'] }).notNull().default('off'),
+  mode: text('mode', { enum: ['off', 'on'] }).notNull().default('off'),
   state: text('state', { enum: ['none', 'running', 'done', 'failed'] }).notNull().default('none'),
   error: text('error'),
+  /** Hashes of the texts the list was made from; null = none. `resumeKey` is the key of the same texts. */
+  resumeHash: text('resume_hash'),
+  linkedinHash: text('linkedin_hash'),
+  autoResume: integer('auto_resume', { mode: 'boolean' }).notNull().default(true),
+  autoLinkedin: integer('auto_linkedin', { mode: 'boolean' }).notNull().default(true),
+  madeAt: ts('made_at'),
+  /** The key of the texts of the latest list call, written when it starts. */
+  triedKey: text('tried_key'),
 });
 
 /** One job's skill match, and its place in the worker's queue: the queue is these rows. */
@@ -457,6 +465,8 @@ export const skillMatches = sqliteTable(
     attempts: integer('attempts').notNull().default(0),
     error: text('error'),
     queuedAt: ts('queued_at'),
+    /** 1: this job's filter decision waits for its match. */
+    owed: integer('owed').notNull().default(0),
   },
   (t) => [index('skill_matches_state_queued').on(t.state, t.queuedAt)],
 );

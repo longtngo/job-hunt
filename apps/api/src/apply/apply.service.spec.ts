@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewInfo, AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
-import { applyRuns, jobs, profile, ratingEvents, runs, savedAnswers, statusEvents } from '../db/schema';
-import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
+import { applyRuns, jobs, profile, ratingEvents, runs, savedAnswers, skillMatches, statusEvents } from '../db/schema';
+import { makeFixture, scoreOut, seedRun, type Fixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { ApplyService, basicsOf, urlRefused, type ApplyOpts, type Runner } from './apply.service';
 import { GreenhouseViewer } from '../integrations/greenhouse-viewer';
@@ -268,6 +268,15 @@ describe('the slot (I4)', () => {
     expect(runners).toHaveLength(2);
     expect(run(queued[1].runId).state).toBe('running');
     expect(run(queued[2].runId).state).toBe('queued');
+  });
+
+  it('takes the best fit first, a job shown as matching by its score as it stands, an unscored one last', () => {
+    f.handle.db.update(profile).set({ resumeText: 'cv' }).run();
+    const [none, low, matching, high] = [job(), job(), job(), job()];
+    for (const [id, score] of [[low, 3], [matching, 7], [high, 9]]) seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(score) });
+    f.handle.db.insert(skillMatches).values({ jobId: matching, state: 'queued' }).run();
+    expect(f.svc.summariesOf([matching])[0]).toMatchObject({ score: null, matching: true });
+    expect(svc.enqueue([none, low, matching, high]).queued.map((q) => q.jobId)).toEqual([high, matching, low, none]);
   });
 
   it('confirm does not block: a confirm row and the next queued starts', async () => {

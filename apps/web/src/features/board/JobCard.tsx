@@ -64,7 +64,7 @@ export function JobCard({ job: j, onOpen, onChat, today, draggable, describedBy,
         </div>
         {mark({ job: { ...j, stale: false }, list: 'stage' })}
         {j.stale && <span className="shrink-0"><StaleBadge id={j.id} /></span>}
-        <ScoreTile className="h-6 w-10 flex-none rounded text-sm" score={j.score} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} />
+        <ScoreTile className="h-6 w-10 flex-none rounded text-sm" score={j.score} ingest={j.matching} yours={j.ratedByYou === BREAKDOWN_KEYS.length} stale={j.stale} noProfile={!!noProfile && j.score == null} />
       </div>
       {j.title && <div className="line-clamp-2 break-words" title={j.title}>{j.title}</div>}
       {/* A short pay is never split over lines; a long one, like the place, ends in an ellipsis with all of it in the tooltip. */}

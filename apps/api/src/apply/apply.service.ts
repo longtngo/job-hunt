@@ -245,8 +245,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       else if (urlRefused(j.url, this.opts.cfg)) skipped.push({ id, why: 'url-refused' });
       else take.push(j);
     }
-    // Best fit first; unscored last.
-    take.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity));
+    // Best fit first; unscored last. The place in the queue outlives the wait for a match, so a job shown as matching goes by its score as it stands.
+    const fit = this.jobs.scoresOf(take.map((j) => j.id));
+    take.sort((a, b) => (fit.get(b.id) ?? -Infinity) - (fit.get(a.id) ?? -Infinity));
     const queued: { jobId: number; runId: number }[] = [];
     for (const j of take) {
       try {

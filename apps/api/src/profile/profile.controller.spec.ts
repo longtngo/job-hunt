@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BREAKDOWN_KEYS } from '@jh/shared';
-import { profile } from '../db/schema';
+import { profile, skillList } from '../db/schema';
 import { DB } from '../db/tokens';
 import { openDb, type DbHandle } from '../db/db';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -333,6 +333,42 @@ describe('PATCH /profile: only what changed', () => {
     await patch(r.body.replaced);
     const after = await get();
     expect({ ...after, version: 0 }).toEqual({ ...before, version: 0 });
+  });
+
+  const share = () => handle.db.select().from(skillList).get()?.share;
+
+  it('saves the share of skills with the weights, and sending the replaced values back undoes both', async () => {
+    await seed();
+    const v = (await get()).version as number;
+    const r = await patch({ skillShare: 0, scoreWeights: { pay: 3 } });
+    expect([r.status, share()]).toEqual([200, 0]);
+    expect(r.body).toMatchObject({ version: v, scoreWeights: { pay: 3 }, replaced: { skillShare: 80, scoreWeights: { pay: 1 } } });
+    expect(handle.db.select().from(skillList).get()!.mode).toBe('on'); // the row it made reads as a missing one did
+    expect((await patch({ skillShare: 100 })).body.replaced).toEqual({ skillShare: 0 });
+    expect(share()).toBe(100);
+    await patch(r.body.replaced);
+    expect([share(), (await get()).scoreWeights.pay]).toEqual([80, 1]);
+  });
+
+  it.each([101, -1, 1.5, '50', null])('refuses a share of %j, and nothing is saved', async (skillShare) => {
+    await seed();
+    await patch({ skillShare: 40 });
+    const before = await get();
+    expect((await patch({ skillShare, scoreWeights: { pay: 3 } })).status).toBe(400);
+    expect([share(), await get()]).toEqual([40, before]);
+  });
+
+  it('keeps the old share when the weights cannot be saved', async () => {
+    await seed();
+    await patch({ skillShare: 40 });
+    handle.sqlite.exec("CREATE TRIGGER no_profile BEFORE UPDATE ON profile BEGIN SELECT RAISE(ABORT, 'no'); END");
+    expect((await patch({ skillShare: 60, scoreWeights: { pay: 3 } })).status).toBe(500);
+    expect(share()).toBe(40);
+  });
+
+  it('PUT does not take the share', async () => {
+    expect((await json('PUT', '/profile', { skillShare: 50 })).status).toBe(400);
+    expect(share()).toBeUndefined();
   });
 
   it('dealbreakers are added and removed one by one, so another writer\'s stay; case and spaces do not count', async () => {

@@ -1,23 +1,37 @@
-import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
-import { effectiveSkills, newOverall, skillKey, skillScore, StoredMatch, type JobSkills, type SkillsData, type SkillsPatch, type SkillsReason } from '@jh/shared';
-import { count, desc, eq, isNotNull } from 'drizzle-orm';
+import { BadRequestException, ConflictException, Inject, Injectable, type OnModuleInit } from '@nestjs/common';
+import { copy, effectiveSkills, indexSkills, normText, skillKey, skillScore, StoredMatch, type JobSkills, type SkillsData, type SkillsPatch, type SkillsReason } from '@jh/shared';
+import { count, desc, eq, ne } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
-import { profile, skillMatches } from '../db/schema';
+import { skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { storedObject } from '../stored-json';
 import { SkillsService } from './skills.service';
-import { putList, readSettings, resumeKeyOf } from './state';
+import { aboutOf, changedSources, failedNow, hashOf, LIST_FAILED, listWanted, madeForList, matchingOn, newestRead, putList, readSettings, resumeKeyOf } from './state';
 
 const BAD_EDITS = 'Your saved skill edits cannot be read';
 const BAD_REPLY = 'The stored match cannot be read';
 const MAX_EDITS = 500;
 
+/** By hand: /\.+$/ takes quadratic time on a long run of dots with more after it. */
+const undot = (w: string) => {
+  let end = w.length;
+  while (w[end - 1] === '.') end--;
+  return w.slice(0, end);
+};
+/** A name as its words, each compared as skill names are and without a version or a plural "s": "ASP.NET" is "asp" and ".net". */
+// ponytail: whole words only, so it can only hide the note wrongly ("web" is inside "Amazon Web Services") and it misses
+// synonyms ("Postgres"); a list of aliases would be the next step.
+export const words = (name: string) => normText(name).split(/[^\p{L}\p{N}+#.]+/u).flatMap((w) =>
+  skillKey(undot(w)).replace(/(?<=\D{3})\d+(\.\d+)*$/, '').replace(/s$/, '').split(/(?<=.)(?=\.)/)).filter(Boolean);
+/** `part` stands in `all`, word for word; a name with no words stands nowhere. */
+const holds = (all: string[], part: string[]) => part.length > 0 && all.some((_, i) => part.every((w, j) => all[i + j] === w));
+
 /** What the skills routes read and write; the matching itself is SkillsService's. */
 @Injectable()
-export class SkillsView {
+export class SkillsView implements OnModuleInit {
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
     @Inject(JobsService) private readonly jobs: JobsService,
@@ -25,6 +39,10 @@ export class SkillsView {
     @Inject(PipelineService) private readonly pipeline: PipelineService,
     @Inject(CLOCK) private readonly now: () => number,
   ) {}
+
+  onModuleInit(): void {
+    this.jobs.onCallsHeld(() => this.worker.held() || this.pipeline.state().aiPaused !== undefined);
+  }
 
   private get db() {
     return this.handle.db;
@@ -37,27 +55,42 @@ export class SkillsView {
   /** The settings, the skills as judged today, and whether the list was made from this resume (the worker's own rule). */
   private current() {
     const s = readSettings(this.handle);
-    const key = resumeKeyOf(this.worker.about());
+    const about = aboutOf(this.handle);
+    const key = resumeKeyOf(about);
     const current = key !== null && s.resumeKey === key && s.state === 'done' && s.list !== null;
     const skills = effectiveSkills(s.list ?? [], s.edits ?? {}, { window: s.window, year: this.year() });
-    return { s, key, current, skills };
+    return { s, about, key, current, skills };
   }
 
   data(): SkillsData {
-    const { s, current, skills } = this.current();
+    const { s, about, current, skills } = this.current();
+    const failed = failedNow(s, about);
+    const held = this.worker.held();
+    const made = s.list !== null && (s.resumeHash !== null || s.linkedinHash !== null);
     const matches = { none: 0, queued: 0, running: 0, done: 0, failed: 0 };
     for (const r of this.db.select({ state: skillMatches.state, n: count() }).from(skillMatches).groupBy(skillMatches.state).all()) matches[r.state] = r.n;
-    // ponytail: the newest queued job's error, not the newest failure: no failure time is stored.
-    const last = this.db.select({ error: skillMatches.error }).from(skillMatches).where(isNotNull(skillMatches.error))
+    // ponytail: the newest queuedAt, which is the failure's time only for a row that failed for good.
+    // LIST_FAILED is a code (the list's error says why); `ne` leaves out the rows with no error too.
+    const last = this.db.select({ error: skillMatches.error }).from(skillMatches).where(ne(skillMatches.error, LIST_FAILED))
       .orderBy(desc(skillMatches.queuedAt), desc(skillMatches.jobId)).limit(1).get();
     return {
       skills,
-      settings: { window: s.window, share: s.share, mode: s.mode },
-      // A `done` whose list cannot be read is none: the worker makes it again.
-      list: { state: s.state === 'done' && !s.list ? 'none' : s.state, error: s.edits ? s.error : BAD_EDITS, current },
+      settings: { window: s.window, share: s.share, mode: s.mode, autoResume: s.autoResume, autoLinkedin: s.autoLinkedin },
+      list: {
+        // A failure for other texts is not one to show; a `done` whose list cannot be read is none: the worker makes it again.
+        state: s.state === 'done' || (s.state === 'failed' && !failed) ? (s.list ? 'done' : 'none') : s.state,
+        error: !s.edits ? BAD_EDITS : failed || (held && s.state !== 'failed') ? s.error : null,
+        current,
+        madeAt: s.madeAt?.toISOString() ?? null,
+        changed: s.list ? changedSources(s, about) : [],
+        // What the list was made from; the texts there are when that is not known, or none is left.
+        sources: made && resumeKeyOf(about) !== null
+          ? { resume: s.resumeHash !== null, linkedin: s.linkedinHash !== null }
+          : { resume: hashOf(about.resumeText) !== null, linkedin: hashOf(about.linkedinText) !== null },
+      },
       matches,
       lastError: last?.error ?? null,
-      paused: this.pipeline.state().aiPaused !== undefined,
+      paused: held || this.pipeline.state().aiPaused !== undefined,
     };
   }
 
@@ -68,11 +101,24 @@ export class SkillsView {
         ...(p.edits && { editsJson: this.edited(p.edits) }),
         ...(p.window !== undefined && { windowYears: p.window }),
         ...(p.share !== undefined && { share: p.share }),
+        ...(p.autoResume !== undefined && { autoResume: p.autoResume }),
+        ...(p.autoLinkedin !== undefined && { autoLinkedin: p.autoLinkedin }),
       };
       if (Object.keys(set).length) putList(this.handle, set);
+      if (p.autoResume || p.autoLinkedin) this.worker.wake(); // a text that changed meanwhile is read now
       if (p.mode) this.worker.setMode(p.mode);
     });
     return this.data();
+  }
+
+  /** Read the resume and LinkedIn profile again. */
+  read(): SkillsData {
+    const { s, key } = this.current();
+    if (s.mode !== 'on') throw new ConflictException('off');
+    if (key === null) throw new ConflictException('no resume');
+    if (!s.edits) throw new ConflictException(BAD_EDITS);
+    this.worker.readAgain();
+    return this.data(); // the worker starts after this reply is built
   }
 
   /** The stored edits with `patch` applied, as JSON. Throws before anything is written. */
@@ -107,41 +153,46 @@ export class SkillsView {
 
   job(jobId: number): JobSkills {
     const job = this.jobs.detail(jobId); // 404s an unknown job
-    const { s, key, current, skills } = this.current();
+    const { s, about, key, skills } = this.current();
     const row = this.db.select().from(skillMatches).where(eq(skillMatches.jobId, jobId)).get();
     const reply = StoredMatch.safeParse(storedObject(row?.replyJson)).data;
     // Without a list every option reads as unknown: a confident 0, not a result.
-    const result = reply && s.list ? skillScore(reply, skills) : null;
-    const noList = s.resumeKey === key && s.state === 'failed' ? 'list failed' : 'list pending';
-    const paused = this.pipeline.state().aiPaused !== undefined;
+    const result = reply && s.list ? skillScore(reply, indexSkills(skills)) : null;
+    const noList = failedNow(s, about) && !s.list ? 'list failed' : 'list pending';
+    const ready = s.list !== null && !listWanted(s, about); // the worker matches with the stored list
+    const held = this.worker.holdError(); // an account error holds every call, whichever row or list met it
+    const paused = held !== null || this.pipeline.state().aiPaused !== undefined;
+    const rowError = row?.error === LIST_FAILED ? null : (row?.error ?? null); // a code, never shown
     const reason: SkillsReason | null =
-      s.mode !== 'shadow' ? 'off'
+      s.mode !== 'on' ? 'off'
       : key === null ? 'no resume'
       : row?.state === 'running' ? 'running'
-      : row?.state === 'queued' ? (noList === 'list failed' ? noList : paused ? 'paused' : current ? 'queued' : noList)
-      : reply && !s.list ? noList
+      : row?.state === 'queued' ? (noList === 'list failed' ? noList : paused ? 'paused' : ready ? 'queued' : noList)
+      : !s.list && (reply || row?.error === LIST_FAILED) ? noList
       : row?.state === 'failed' ? 'failed'
       : row?.state === 'done' ? (!result ? 'failed' : result.score === null ? 'no skills listed' : null)
       : job.scoreDetail ? 'not matched' : 'not scored yet';
     const error = !s.edits ? BAD_EDITS
       : row?.state === 'done' && !reply ? BAD_REPLY
-      : (row?.error ?? (reason === 'list failed' || reason === 'list pending' ? s.error : null));
-    const line = this.db.select({ b: profile.autoDismissBelow }).from(profile).where(eq(profile.id, 1)).get()!.b; // row 1 always exists (db.ts)
+      : (rowError ?? (reason === 'list failed' || (reason === 'list pending' && s.state !== 'failed') ? s.error : null));
+    // ponytail: one name must hold the other, so an option "Java 17" against a post's "Java 21" (and no plain "Java" anywhere) still
+    // counts as no technology; upgrade path: compare the names without their version numbers.
+    const terms = [...job.techs, ...skills.filter((x) => x.kind !== 'practice').map((x) => x.name)].map(words);
+    const named = (option: string) => {
+      const text = words(option);
+      return terms.some((t) => holds(text, t) || holds(t, text)); // either name may be the longer one
+    };
     return {
       reason,
       error,
       attempts: row?.attempts ?? 0,
       source: row?.source ?? null,
       matchedAt: row?.matchedAt?.toISOString() ?? null,
-      stale: !!result && (row!.readRunId !== this.worker.newestRead(jobId)?.id || row!.resumeKey !== key),
+      stale: !!result && (row!.readRunId !== newestRead(this.handle, jobId)?.id || !madeForList(s, row!)),
       result,
       aiSkills: job.scoreDetail?.breakdown?.skills ?? null,
-      today: job.score,
-      // Without a skills number of its own it would only re-weigh the AI's. detail() always sends the weights, and a real score
-      // always gives the job an overall.
-      next: job.scoreDetail && (result?.score != null || job.yourScores.skills != null)
-        ? newOverall(job.scoreDetail, job.yourScores, job.scoreWeights!, { skills: result?.score ?? null, share: s.share, line, today: job.score! })
-        : null,
+      waiting: row?.state === 'queued' && matchingOn(s, about) ? (held ?? rowError ?? (paused ? copy.waiting.claudePaused : null)) : null,
+      noTechnology: !!result?.items.length && ![...reply!.items, reply!.mainLanguage, reply!.kindOfWork].some((g) => g?.options.some((o) => named(o.skill))),
     };
   }
 
@@ -149,10 +200,10 @@ export class SkillsView {
   match(jobId: number): JobSkills {
     this.jobs.job(jobId); // 404 before anything else
     const { s, key } = this.current();
-    if (s.mode !== 'shadow') throw new ConflictException('off');
+    if (s.mode !== 'on') throw new ConflictException('off');
     if (key === null) throw new ConflictException('no resume');
     if (!s.edits) throw new ConflictException(BAD_EDITS); // the worker could not use them, so the job would only sit queued
-    if (!readOutput(this.worker.newestRead(jobId))) throw new ConflictException('no finished read');
+    if (!readOutput(newestRead(this.handle, jobId))) throw new ConflictException('no finished read');
     this.worker.queue(jobId);
     return this.job(jobId); // the worker starts after this reply is built
   }

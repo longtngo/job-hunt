@@ -5,6 +5,7 @@ import { LearningService } from '../learning/learning.service';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { SearchService } from '../search/search.service';
 import { SHELL } from '../shell/shell-mode';
+import { SkillsService } from '../skills/skills.service';
 import { COMMIT, VERSION } from '../version';
 
 const WORKING = ['starting', 'running', 'submitting'];
@@ -22,6 +23,7 @@ export class HealthController {
     private readonly apply: ApplyService,
     private readonly search: SearchService,
     private readonly learning: LearningService,
+    private readonly skills: SkillsService,
   ) {}
 
   @Get()
@@ -31,7 +33,7 @@ export class HealthController {
     const { aiPaused, inFlightAi } = this.pipeline.state();
     // The agent is working (waiting on the user is idle): the shell holds the OS awake. A queued pipeline run counts too: a LinkedIn read waits 30-90 s between pages with no claim in flight.
     const apply = this.apply.summary();
-    const busy = inFlightAi > 0 || this.pipeline.hasQueued() || applyWorking(apply) || this.search.isRunning() || this.learning.isRunning();
+    const busy = inFlightAi > 0 || this.pipeline.hasQueued() || applyWorking(apply) || this.search.isRunning() || this.learning.isRunning() || this.skills.working();
     const { queue, now, paused, enabled } = apply;
     // Only the pause kind: its message may hold account text.
     return { ...base, shell: { ...(busy && { busy }), ...(aiPaused && { aiPaused: { kind: aiPaused.kind } }), apply: { queued: queue.length, running: now != null, paused, enabled } } };

@@ -8,12 +8,12 @@ import { ChevronRight, MessageSquare, Minus, Check, Pencil, RotateCcw } from 'lu
 import { columnLabel, statusLabel } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { tier } from '@/features/shared/ScoreTile';
-import { BREAKDOWN_KEYS, chipHits, clearsLine, copy, DEFAULT_WEIGHTS, effectiveScore, nets, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, type BreakdownKey, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores, type YourScoresPatch } from '@jh/shared';
+import { BREAKDOWN_KEYS, chipHits, clearsLine, copy, DEFAULT_WEIGHTS, effectiveScore, nets, overall, RESEARCH_TTL_DAYS, SCORE_LABEL, scoreCaption, shares, type BreakdownKey, type Client, type JobDetail, type JobRef, type ScoreKey, type YourScores, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores } from '@/api/hooks';
+import { useJobSkills, useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores } from '@/api/hooks';
 import { jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
@@ -24,6 +24,9 @@ import { holdUnload } from '@/features/profile/leave';
 import { CONTROL } from '@/features/profile/SettingRow';
 import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
+import { useSkillActions } from './skills/actions';
+import { MatchingLine, NO_SKILLS, skillsState, Waits } from './skills/parts';
+import { Requirements } from './skills/Why';
 
 // An empty list shows no heading: a bare "Gaps" reads as gaps left out.
 const List = ({ title, items, icon: Icon, tone }: { title: string; items: string[]; icon: typeof Check; tone: string }) => !!items.length && (
@@ -121,11 +124,11 @@ function useNoteSave(d: JobDetail, k: BreakdownKey) {
 const NO_SCORE = 'no score yet';
 
 /** A criterion row's bar's accessible name: the number alone does not say which criterion, whose score or what a drag does.
- * `before`: the AI's own value, when learned preferences moved it to `ai`. */
-export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = NO_SCORE): string {
+ * `before`: the AI's own value, when learned preferences moved it to `ai`. `source`: whose number `ai` is. */
+export function rowName(label: string, mine: number | null, ai: number | null, before: number | null = null, empty = NO_SCORE, source = 'AI'): string {
   const act = mine != null ? `Change your ${label} score` : ai != null ? `Set your own ${label} score` : `Rate ${label} yourself`;
-  const aiText = ai != null && `AI ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
-  return `${label}: ${mine != null ? `yours ${f1(mine)}${ai != null ? `, AI ${f1(ai)}` : ''}` : aiText || empty}. ${act}`;
+  const aiText = ai != null && `${source} ${f1(ai)}${before != null ? `, adjusted from ${f1(before)} by your ratings` : ''}`;
+  return `${label}: ${mine != null ? `yours ${f1(mine)}${ai != null ? `, ${source} ${f1(ai)}` : ''}` : aiText || empty}. ${act}`;
 }
 
 /** A criterion row's bar while it is being edited: the control that sets the rating, a whole number 0-10, its fill band-coloured up to the shown value.
@@ -204,8 +207,8 @@ export function ScoreBar({ shown, empty = NO_SCORE, name, onSet, knob = false, i
 /** A criterion row as drawn, shared by the detail panel (five columns) and the rejected card (three); both write a draft. `cols`
  * drives both the row's span and which cells it emits: the panel gives every element type a column of its own, the card keeps
  * today's packed value cell. Without `onSet` the row is locked: its bar is a picture. `reset` offers ↺. */
-export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, busy = false, reset, undo, resetTitle = `Back to the AI's ${label}`, li, empty, note, noteToggle, noteLine }: {
-  label: string; ai: number | null; mine: number | null; before?: number | null; /** 3: name, bar, the packed value (the card). 5: name, bar, the AI's rate, your rating, the note toggle (the panel). */ cols?: 3 | 5;
+export function ScoreRowLook({ label, ai, mine, before = null, share, matched = false, cols = 3, onSet, busy = false, reset, undo, resetTitle = matched ? 'Back to the skill match' : `Back to the AI's ${label}`, li, empty, note, noteToggle, noteLine }: {
+  label: string; ai: number | null; mine: number | null; before?: number | null; /** Percent of the overall, beside the note toggle (the panel). */ share?: number; /** `ai` is the skill match, not the AI's number. */ matched?: boolean; /** 3: name, bar, the packed value (the card). 5: name, bar, the AI's rate, your rating, the note toggle (the panel). */ cols?: 3 | 5;
   onSet?: (n: number) => void; /** A save is out: the bar and ↺ take nothing. */ busy?: boolean;
   reset?: (() => void) | null; /** On a row showing the AI's value: puts back what a draft cleared (the card's). */ undo?: (() => void) | null; resetTitle?: string; li?: React.ComponentProps<'li'>;
   /** What the AI's column reads on a row the AI gave nothing for, and a small line under it: see `rowExtras`. */ empty?: string; note?: React.ReactNode;
@@ -214,7 +217,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
 }) {
   const shown = mine ?? ai;
   const stacked = cols === 5 && !!onSet;
-  const name = rowName(label, mine, ai, before, empty);
+  const name = rowName(label, mine, ai, before, empty, matched ? 'skill match' : 'AI');
   // ↺ skips a double click's second click (detail 2): it lands on what the first put there, the next row's ↺.
   // The panel's ↺ goes away as it drops the rating, so focus moves to the row's bar first (the card refocuses its own).
   const resetBtn = (on: () => void) => <Button size="sm" variant="ghost" className="size-[36px] p-0 text-muted-foreground compact:size-[44px]" title={resetTitle} aria-label={`Reset ${label}`} onClick={(e) => { if (e.detail >= 2) return; if (cols === 5) e.currentTarget.closest('li')?.querySelector('input')?.focus(); on(); }}><RotateCcw className="size-3.5" /></Button>;
@@ -222,7 +225,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
   const aiCol = ai == null
     ? <span className={cn('text-muted-foreground', empty && 'italic')}>{empty ?? '–'}</span>
     : mine != null
-      ? <s title="AI's score" className="text-muted-foreground"><span className="sr-only">AI </span>{f1(ai)}</s>
+      ? <s title={matched ? 'Skill match' : "AI's score"} className="text-muted-foreground"><span className="sr-only">{matched ? 'Skill match ' : 'AI '}</span>{f1(ai)}</s>
       : <>{before != null && <s className="text-muted-foreground"><span className="sr-only">Before your ratings </span>{f1(before)}</s>}{f1(ai)}</>;
   // Your rating: the number, and ↺ while it is yours. The card's cell carries the "yours" pill; the panel says it to screen readers
   // only (its bar, which named whose score it is, is hidden from them while locked).
@@ -245,7 +248,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, cols = 3, onSet, 
         <>
           <span className="inline-flex items-center justify-end gap-1 tabular-nums">{aiCol}</span>
           <span className="inline-flex items-center justify-end gap-1 tabular-nums">{you}</span>
-          <span className="text-right">{noteToggle}</span>
+          <span className="inline-flex items-center justify-end gap-1">{share != null && <span data-testid="share" className="min-w-9 text-right text-muted-foreground tabular-nums">{Math.round(share)}%</span>}{noteToggle}</span>
         </>
       ) : (
         <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">{aiCol}{you}</span>
@@ -289,36 +292,45 @@ export function draftChanges(d: JobDetail, draft: YourScoresPatch, saved: YourSc
   return Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== (saved[k as BreakdownKey] ?? null)));
 }
 
-/** The AI's score of one criterion at the precision the row displays (1 decimal). */
-const aiOf = (d: JobDetail, k: BreakdownKey) => { const raw = d.scoreDetail?.breakdown?.[k]; return raw == null ? null : Number(raw.toFixed(1)); };
+/** The score of one criterion that your rating replaces, at the precision the row displays (1 decimal): the AI's, or for Skills the match when there is one. */
+const aiOf = (d: JobDetail, k: BreakdownKey) => { const raw = (k === 'skills' ? d.skillScore : null) ?? d.scoreDetail?.breakdown?.[k]; return raw == null ? null : Number(raw.toFixed(1)); };
 
-function ScoreRow({ d, k, mine, onSet, busy }: { d: JobDetail; k: BreakdownKey; mine: number | null; onSet?: (n: number | null) => void; busy: boolean }) {
+const rulesOf = (d: JobDetail) => ({ weights: d.scoreWeights ?? DEFAULT_WEIGHTS, share: d.scoreShare, line: d.scoreLine });
+/** The job's overall with these ratings, by the rule the API uses. */
+const overallOf = (d: JobDetail, scores: YourScores) => overall(d.scoreDetail, scores, rulesOf(d), d.skillScore);
+
+function ScoreRow({ d, k, mine, share, onSet, busy }: { d: JobDetail; k: BreakdownKey; mine: number | null; /** Percent of the overall, shown when it counts the skill match. */ share?: number; onSet?: (n: number | null) => void; busy: boolean }) {
   const n = useNoteSave(d, k);
   const raw = d.scoreDetail?.breakdown?.[k];
   // The stored value is the AI's own moved by the learned preferences (nets); 0 when none moved it.
   const s = d.scoreDetail;
-  const net = raw != null && s?.learned && s.breakdown ? (nets(s.learned.adjustments, s.breakdown)[k] ?? 0) : 0;
+  // What was learned moved the AI's number, not the match that stands in its place.
+  const matched = k === 'skills' && d.skillScore != null;
+  const net = !matched && raw != null && s?.learned && s.breakdown ? (nets(s.learned.adjustments, s.breakdown)[k] ?? 0) : 0;
   const before = net && raw != null ? Number((raw - net).toFixed(1)) : null;
   return (
-    <ScoreRowLook label={criterionName(k)} ai={aiOf(d, k)} mine={mine} before={before} cols={5} onSet={onSet} busy={busy}
+    <ScoreRowLook label={criterionName(k)} ai={aiOf(d, k)} mine={mine} before={before} share={share} matched={matched} cols={5} onSet={onSet} busy={busy}
       reset={onSet ? () => onSet(null) : null} {...rowExtras(d, k, mine)} noteToggle={n.toggle} noteLine={n.line} li={{ onBlur: n.blur }} />
   );
 }
 
 /** Always computed from the criteria: the saved ratings, or while editing the draft's. */
-function OverallBox({ d, scores }: { d: JobDetail; scores: YourScores }) {
-  const weights = d.scoreWeights ?? DEFAULT_WEIGHTS;
-  const eff = effectiveScore(d.scoreDetail, scores, weights);
+function OverallBox({ d, scores, fromAi }: { d: JobDetail; scores: YourScores; /** The match failed or was never made. */ fromAi?: boolean }) {
+  const eff = overallOf(d, scores);
+  const byMatch = eff.by === 'match';
   // The struck number: the AI's weighted average of its own criteria, what the box shows with nothing of yours in it.
-  const ai = effectiveScore(d.scoreDetail, {}, weights).score;
+  const ai = effectiveScore(d.scoreDetail, {}, rulesOf(d).weights).score;
   const rated = BREAKDOWN_KEYS.some((k) => scores[k] != null);
   return (
     <div data-testid="overall" className="text-muted-foreground">
       <b className="text-base text-foreground tabular-nums">{eff.score == null ? '-' : f1(eff.score)}</b>{' '}
-      {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. */}
-      {ai != null && eff.score != null && rated && f1(eff.score) !== f1(ai) && <s className="tabular-nums">{copy.yours.ai(f1(ai))}</s>}{' '}
+      {/* Compared as shown: the AI's 5.04 and a recomputed 5.0 both read 5.0. By the match the AI's average is not what yours replaced. */}
+      {!byMatch && ai != null && eff.score != null && rated && f1(eff.score) !== f1(ai) && <s className="tabular-nums">{copy.yours.ai(f1(ai))}</s>}{' '}
       {eff.rated === BREAKDOWN_KEYS.length && <YoursBadge>{copy.yours.badge}</YoursBadge>}{' '}
-      overall. <span>{scoreCaption(eff)}</span>
+      {!byMatch && fromAi && !eff.rated ? 'overall, from the AI.' : <>overall. <span>{byMatch ? `Skills count for ${Math.round(shares(d.scoreDetail, scores, rulesOf(d).weights, d.scoreShare!).skills!)}%.` : scoreCaption(eff)}</span></>}
+      {/* What keeps the number down. */}
+      {byMatch && eff.capped && <p className="mt-2 rounded-lg bg-new-soft px-3.5 py-2.5 font-semibold text-foreground">Score held at 2: it breaks one of your rules.</p>}
+      {byMatch && !eff.capped && eff.held && <p className="mt-2">Kept under your line of {d.scoreLine}: {eff.held} is {f1(scores[eff.held] ?? d.scoreDetail!.breakdown![eff.held]!)}.</p>}
     </div>
   );
 }
@@ -335,7 +347,7 @@ export interface Filtered { line: number; onRules?: () => void; /** Called at th
 
 /** The score breakdown: locked until Edit scores, then a draft that only Save scores sends, all changes in one PUT. Cancel and Escape drop
  * the draft; leaving the job keeps it. */
-function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
+function YourBreakdown({ d, filtered, fromAi }: { d: JobDetail; filtered?: Filtered; fromAi?: boolean }) {
   const saved = usePendingScores(d);
   const qc = useQueryClient();
   const drafts = unsaved.get(qc) ?? unsaved.set(qc, new Map()).get(qc)!;
@@ -375,7 +387,8 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
   }, [editing]);
   // The map too: a save can settle after this has gone, when setting state does nothing.
   const leave = () => { drafts.delete(d.id); setDraft(null); save.reset(); };
-  const eff = effectiveScore(d.scoreDetail, scores, d.scoreWeights ?? DEFAULT_WEIGHTS);
+  const eff = overallOf(d, scores);
+  const part: Partial<Record<BreakdownKey, number>> = eff.by === 'match' ? shares(d.scoreDetail, scores, rulesOf(d).weights, d.scoreShare!) : {};
   const clears = !!filtered && !held && clearsLine(eff.score, filtered.line);
   const send = () => {
     // Asked of the client, not this render: `busy` arrives a tick later, and a second press lands before it.
@@ -404,7 +417,7 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1 basis-48">
           <h3 className="text-sm font-semibold">Score breakdown</h3>
-          <OverallBox d={d} scores={scores} />
+          <OverallBox d={d} scores={scores} fromAi={fromAi} />
         </div>
         {held ? null : editing ? (
           <span className="flex flex-wrap gap-2 @max-[500px]:w-full">
@@ -427,7 +440,7 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
         </p>
       )}
       <ul aria-label="Score breakdown" className="my-2 grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto_auto_auto] gap-x-3 gap-y-1 @max-[400px]:gap-x-1">
-        {BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} mine={scores[k] ?? null} onSet={editing ? (n) => set(k, n) : undefined} busy={busy} />)}
+        {BREAKDOWN_KEYS.map((k) => <ScoreRow key={k} d={d} k={k} mine={scores[k] ?? null} share={part[k]} onSet={editing ? (n) => set(k, n) : undefined} busy={busy} />)}
       </ul>
       {editing && (
         <p className="text-xs text-muted-foreground">
@@ -442,8 +455,11 @@ function YourBreakdown({ d, filtered }: { d: JobDetail; filtered?: Filtered }) {
 /** A hand job the AI never scored, with a profile to score it against: its Why offers Score it, the one way to score it. */
 export const handNoAi = (d: JobDetail) => d.byHand && !d.scoreDetail && !d.unscored && !d.noProfile;
 
-export function Why({ d, onLearned, filtered }: { d: JobDetail; onLearned: () => void; filtered?: Filtered }) {
+export function Why({ d, onLearned, filtered, onSkills, onSkillsSettings }: { d: JobDetail; onLearned: () => void; filtered?: Filtered; onSkills?: () => void; onSkillsSettings?: () => void }) {
   const s = d.scoreDetail;
+  const skills = useJobSkills(d).data;
+  const state = skillsState(skills, d);
+  const actions = useSkillActions(d, skills?.result?.limit ?? null);
   const run = useRun();
   // Set by Score it, which goes away once the chain starts: focus left on nothing then goes to the Why, once, and not after the user moved
   // it out or the press failed (the button stays). preventScroll: the user did not ask to go there.
@@ -460,20 +476,36 @@ export function Why({ d, onLearned, filtered }: { d: JobDetail; onLearned: () =>
   // A learned rule's hit is also in dealbreakersHit (the score caps on it); it reads as its own line, the user's chips as theirs.
   const learnedTexts = (s?.learnedHits ?? []).map((h) => h.text);
   const chips = chipHits(s?.dealbreakersHit, s?.learnedHits);
+  // The breakdown's own note says it where it shows (OverallBox).
+  const eff = overallOf(d, d.yourScores);
+  const heldShown = !!d.parse && eff.by === 'match' && eff.capped; // never by the match while matching
   // Each case named: a job none covers (a failed score run) has no line here.
-  const lead = s ? s.rationale
+  const lead = s ? null
     : d.unscored ? 'No score yet. Use Score again in the ⋯ menu to get one.'
     : d.noProfile ? 'Add your resume and preferences in Settings; every researched job then gets scored.'
     : handNoAi(d) && <>{copy.yours.handNoAi} {!d.progress && <Button variant="link" size="sm" className="h-auto p-0 underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={scoreIt}>{copy.yours.scoreIt}</Button>}</>;
   return (
-    <div ref={box} tabIndex={-1} data-testid="why" className="outline-none" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}>
-      {lead && <p className="max-w-[66ch] text-base wrap-anywhere">{lead}</p>}
-      {s && !!(s.strengths.length || s.gaps.length) && <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-4 @max-[600px]:grid-cols-[minmax(0,1fr)]"><List title="Strengths" items={s.strengths} icon={Check} tone="text-hi" /><List title="Gaps" items={s.gaps} icon={Minus} tone="text-mid" /></div>}
-      <LearnedLine d={d} onLearned={onLearned} />
-      {/* Rows only once the post is read: before that there is nothing to rate. */}
-      {d.parse && <div className="mt-4 border-t pt-4"><YourBreakdown d={d} filtered={filtered} /></div>}
+    <div ref={box} tabIndex={-1} data-home data-testid="why" className="outline-none" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) keep.current = false; }}>
+      {/* With no AI score the line says why, so it stays on top. */}
+      {!s && lead && <p className="max-w-[66ch] text-base wrap-anywhere">{lead}</p>}
+      {(state === 'waiting' || state === 'failed' || state === 'none') && <div className="mb-4 border-b pb-4"><Waits d={d} state={state} skills={skills!} /></div>}
+      {d.matching ? <MatchingLine soon />
+      // Rows only once the post is read: before that there is nothing to rate.
+      : d.parse && <div className={s ? undefined : 'mt-4'}><YourBreakdown d={d} filtered={filtered} fromAi={state === 'failed' || state === 'none'} /></div>}
+      {(state === 'result' || state === 'noSkills') && (
+        <div className="mt-4 border-t pt-4">
+          {state === 'noSkills' ? <p className="text-muted-foreground">{NO_SKILLS}</p> : <Requirements d={d} skills={skills!} actions={actions} onAll={onSkills} onSettings={onSkillsSettings} />}
+        </div>
+      )}
+      {s && (
+        <div className={cn((d.matching || d.parse) && 'mt-4 border-t pt-4')}>
+          {s.rationale && <p className="max-w-[66ch] text-base wrap-anywhere">{s.rationale}</p>}
+          {!!(s.strengths.length || s.gaps.length) && <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-4 @max-[600px]:grid-cols-[minmax(0,1fr)]"><List title="Strengths" items={s.strengths} icon={Check} tone="text-hi" /><List title="Gaps" items={s.gaps} icon={Minus} tone="text-mid" /></div>}
+        </div>
+      )}
+      {!d.matching && <LearnedLine d={d} onLearned={onLearned} />}
       {s && d.profileVersion != null && d.scoredAt && <p className="mt-2 text-xs text-muted-foreground">Scored {shortDate(d.scoredAt)} against profile v{d.profileVersion}.</p>}
-      {chips.length > 0 && <p className="mt-2 text-xs text-lo">{copy.yours.dealbreakerCapped(chips.join(', '))}</p>}
+      {!heldShown && chips.length > 0 && <p className="mt-2 text-xs text-lo">{copy.yours.dealbreakerCapped(chips.join(', '))}</p>}
       {!!learnedTexts.length && <p className="mt-2 text-xs text-lo">{copy.yours.learnedCapped(learnedTexts.join(', '))}</p>}
     </div>
   );

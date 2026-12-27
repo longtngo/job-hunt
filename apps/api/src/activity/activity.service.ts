@@ -144,7 +144,7 @@ export class ActivityService {
       const kind = r.kind as RunKind;
       const base = { at: r.at!, kind: 'ai' as const, who: 'ai' as const, jobId: r.jobId };
       if (r.state === 'failed') return ev({ ...base, text: FAILED[kind], detail: runMessage(r), failed: true });
-      const text = kind === 'score' ? (typeof r.score === 'number' ? `Scored ${r.score.toFixed(1)}` : DONE.score) : kind === 'round' && r.n !== null ? `Prepared for round ${r.n}` : DONE[kind];
+      const text = kind === 'score' ? (typeof r.score === 'number' ? `AI scored it ${r.score.toFixed(1)}` : DONE.score) : kind === 'round' && r.n !== null ? `Prepared for round ${r.n}` : DONE[kind];
       return ev({ ...base, text });
     });
   }

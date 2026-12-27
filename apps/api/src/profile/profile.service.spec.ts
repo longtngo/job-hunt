@@ -14,6 +14,7 @@ import { PipelineService, type Handler } from '../pipeline/pipeline.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { profileIsEmpty } from './empty';
 import { ProfileService } from './profile.service';
+import { putList } from '../skills/state';
 
 const FIX = join(__dirname, '../test/fixtures');
 const JOB_PDF = readFileSync(join(FIX, 'job.pdf'));
@@ -761,6 +762,7 @@ describe('an empty profile marks and counts nothing stale', () => {
 
 describe('an empty-profile score never hides a real one', () => {
   it('per-job Re-score, a re-read chain and a score queued before the profile was emptied all keep the score; refilled, they are stale', async () => {
+    putList(handle, { mode: 'off' }); // no skills worker runs here: with it on, the scores would show as matching
     realScore = true;
     svc.update({ resumeText: 'cv' });
     const [a, b, c] = [mkJob(), mkJob(), mkJob()];
@@ -881,5 +883,21 @@ describe('LinkedIn login state (I4)', () => {
     svc.setLinkedinLogin('ok');
     svc.setLinkedinProfile('again', 'linkedin');
     expect(row().linkedinLogin).toBe('ok');
+  });
+});
+
+describe('onTextChanged', () => {
+  it('is called after a write that changed the resume or the LinkedIn text, and only then', () => {
+    const seen: (string | null)[] = [];
+    svc.onTextChanged(() => seen.push(handle.db.select().from(profile).get()!.resumeText));
+    svc.update({ preferences: PREFS });
+    expect(seen).toEqual([]);
+    svc.update({ resumeText: 'R' });
+    svc.update({ resumeText: 'R' });
+    expect(seen).toEqual(['R']); // the write is already there
+    svc.update({ linkedinText: 'L' });
+    svc.removeLinkedin();
+    svc.addLinkedin();
+    expect(seen).toHaveLength(3);
   });
 });

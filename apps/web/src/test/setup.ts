@@ -9,6 +9,10 @@ import { TIMES } from '../features/applying/press';
 export const server = setupServer(
   http.get('*/api/health', () => HttpResponse.json({ ok: true, version: 'test', commit: 'test' })),
   http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
+  // No jobs by default: an Apply for me run's tile asks the list whether its job's skills are being matched.
+  http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 7 })),
+  // A job whose match is on asks for its skills: by default there is nothing to show.
+  http.get('*/api/jobs/:id/skills', () => HttpResponse.json({ reason: 'off', error: null, result: null, waiting: null })),
 );
 // A message is read out as well as shown: queries by text mean the shown one.
 configure({ defaultIgnore: 'script, style, [data-announcer], [data-announcer] *' });

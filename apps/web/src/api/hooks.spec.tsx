@@ -4,12 +4,12 @@ import { http, HttpResponse } from 'msw';
 import { StrictMode, type ReactNode } from 'react';
 import { toast } from '@/lib/messages';
 import { server } from '../test/setup';
-import { testQueryClient } from '../test/fixtures';
+import { detail, testQueryClient } from '../test/fixtures';
 import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove, useSetMoveNote, useSetSourceFile,
-  usePutProfile, useLostSave, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
+  usePutProfile, useLostSave, useJobSkills, useMatchJob, useSkills, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
 } from './hooks';
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
@@ -948,5 +948,72 @@ describe('how a job ended: the calls', () => {
     await act(() => hook.result.current.note.mutateAsync({ id: 4, eventId: 77, note: 'why' }));
     await act(() => hook.result.current.file.mutateAsync({ id: 4, file: new File(['%PDF'], 'post.pdf') }));
     expect(got).toEqual(['4 {"eventId":77,"note":"why"}', '4 multipart/form-data']);
+  });
+});
+
+describe('a job\'s skills', () => {
+  const d = (id: number, o = {}) => detail(id, { scoreShare: 80, ...o });
+  const answer = (reason: string | null, waiting: string | null = null) => ({ reason, error: null, result: null, waiting });
+
+  it('keeps what it showed while the same job is asked again, and shows nothing of it on another job', async () => {
+    let hold = false;
+    let asked = 0;
+    server.use(http.get('*/api/jobs/:id/skills', async () => {
+      asked++;
+      if (hold) await new Promise(() => undefined);
+      return HttpResponse.json(answer('not matched'));
+    }));
+    const { result, rerender } = renderHook((job: ReturnType<typeof d>) => useJobSkills(job), { initialProps: d(1), wrapper: wrap(testQueryClient()) });
+    await waitFor(() => expect(result.current.data?.reason).toBe('not matched'));
+    hold = true;
+    rerender(d(1, { scoredAt: '2026-12-25T10:00:00.000Z' }));
+    await waitFor(() => expect(asked).toBe(2));
+    expect(result.current.data?.reason).toBe('not matched');
+    rerender(d(2));
+    await waitFor(() => expect(asked).toBe(3));
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it('are asked again once a match is asked for', async () => {
+    let now = answer('not matched');
+    server.use(
+      http.get('*/api/jobs/:id/skills', () => HttpResponse.json(now)),
+      http.post('*/api/jobs/:id/skills', () => { now = answer(null); return HttpResponse.json(now, { status: 202 }); }),
+    );
+    const job = d(1);
+    const { result } = renderHook(() => ({ q: useJobSkills(job), match: useMatchJob(1) }), { wrapper: wrap(testQueryClient()) });
+    await waitFor(() => expect(result.current.q.data?.reason).toBe('not matched'));
+    await act(() => result.current.match.mutateAsync(undefined));
+    await waitFor(() => expect(result.current.q.data?.reason).toBeNull());
+  });
+
+  /** `ms` of the fake clock, then how often the server has been asked. */
+  const polls = async (use: () => unknown, path: string, body: object, every: number) => {
+    let asked = 0;
+    server.use(http.get(path, () => { asked++; return HttpResponse.json(body); }));
+    vi.useFakeTimers();
+    try {
+      const { unmount } = renderHook(use, { wrapper: wrap(testQueryClient()) });
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await pass(10);
+      expect(asked).toBe(1);
+      await pass(every - 100);
+      expect(asked).toBe(1);
+      await pass(200);
+      expect(asked).toBe(2);
+      unmount();
+    } finally { vi.useRealTimers(); }
+  };
+  it.each([
+    ['queued', null, 2000],
+    ['list pending', null, 2000],
+    ['list pending', 'Waiting: Claude paused', 10_000],
+    ['paused', 'Waiting: Claude paused', 10_000],
+  ])('are polled while %s (waiting: %s) every %i ms', async (reason, waiting, every) => {
+    const job = d(1);
+    await polls(() => useJobSkills(job), '*/api/jobs/:id/skills', answer(reason, waiting), every);
+  });
+  it.each([[false, 2000], [true, 10_000]])('the list being read, paused %s, is polled every %i ms', async (paused, every) => {
+    await polls(() => useSkills(), '*/api/skills', { paused, settings: { mode: 'on' }, list: { state: 'running', sources: { resume: true, linkedin: false }, changed: [] } }, every);
   });
 });

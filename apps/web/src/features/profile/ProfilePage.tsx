@@ -2,22 +2,23 @@ import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/messages';
-import { endedWord, AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
+import { endedWord, AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, shares, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { api, ApiError } from '@/api/client';
-import { useAutoDismissNow, useApi, useJobs, useLostSave, usePatchProfile, useProfile, useRescoreStale, useStaleOkAll, useUploadResume, type ProfilePatch } from '@/api/hooks';
+import { useAutoDismissNow, useApi, useJobs, useLostSave, usePatchProfile, useProfile, useRescoreStale, useSkills, useStaleOkAll, useUploadResume, type ProfilePatch } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
 import { useMounted } from '@/lib/use-mounted';
 import { tooSoon, useRowGone } from '@/lib/too-soon';
+import { AutoRead } from './AutoRead';
 import { useUnsaved, wrongField } from './leave';
-import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, toTitle, Toggle, undoable, enterSaves, undoOf, guarded } from './SettingRow';
+import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, SkillsLost, toTitle, Toggle, undoable, enterSaves, undoOf, guarded, useKeepFocus } from './SettingRow';
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -41,7 +42,8 @@ function Resume({ p, bar }: { p: ProfileData; bar: boolean }) {
   const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
   return (
-    <Section title="Resume" hint="PDF or Word (.docx). Every job is compared with it.">
+    <Section id="resume" title="Resume" hint="PDF or Word (.docx). Every job is compared with it.">
+      <AutoRead field="autoResume" />
       <div className="flex flex-wrap items-center gap-3 border-b py-2.5 text-sm">
         <span className="min-w-0 flex-1 basis-40 wrap-anywhere">{p.resumeFile ?? 'No resume yet'}{p.resumeFile && p.resumeImportedAt != null && <span className="block text-muted-foreground">added {shortDate(new Date(p.resumeImportedAt).toISOString())}</span>}</span>
         <Button variant={p.resumeFile || bar ? 'outline' : 'default'} className={CONTROL} disabled={up.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : p.resumeFile ? 'Replace' : 'Upload resume'}</Button>
@@ -172,6 +174,9 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
   );
 }
 
+/** Any six values: `shares` leaves out a criterion with none. */
+const EVERY = Object.fromEntries(BREAKDOWN_KEYS.map((k) => [k, 0]));
+
 const validLine = (v: string) => AutoDismiss.shape.below.safeParse(Number(v)).success; // '' is 0: refused
 const validMin = (v: string) => DupAuto.shape.min.safeParse(Number(v)).success; // '' and blanks read as 0: refused
 
@@ -218,8 +223,11 @@ function Answers({ answers }: { answers: DupAnswer[] }) {
 }
 
 /** Weights, the filter line and copies. Switches act at once with what is saved; the sliders and numbers wait for Save. A weight is not
- * an AI input, so no score goes stale: it is worked out again when read. */
-function Scoring({ p }: { p: ProfileData }) {
+ * an AI input, so no score goes stale: it is worked out again when read. `share`: the skills part of the score in percent; null with
+ * the skill match off, when Skills is a weight like the others; undefined when it could not be loaded (`retry` asks again). */
+function Scoring({ p, share, retry: reload }: { p: ProfileData; share: number | null | undefined; retry: () => void }) {
+  // Try again goes once the share is in: focus moves on rather than dropping to the page.
+  const keep = useKeepFocus();
   const put = usePatchProfile();
   const choicePut = usePatchProfile();
   const sweep = useAutoDismissNow();
@@ -232,12 +240,15 @@ function Scoring({ p }: { p: ProfileData }) {
   const key = 'settings:scoring';
   // Nothing stored yet reads all 1: the reader's default (DEFAULT_WEIGHTS), not a second copy of it. A field per weight, so only the
   // ones moved are sent.
-  const { value: f, set, clear, dirty } = useDraft(key, { ...(p.scoreWeights ?? DEFAULT_WEIGHTS), below: String(saved.below), min: String(dup.min) });
+  const { value: f, set, clear, dirty } = useDraft(key, { ...(p.scoreWeights ?? DEFAULT_WEIGHTS), below: String(saved.below), min: String(dup.min), share: share ?? 0 });
   const flow = useSave(key, () => { clear(); toTitle(); });
   // Any save out: a switch pressed now would sit between the typed numbers and their save.
   const busy = useIsMutating({ mutationKey: ['form-save', key] }) > 0;
   const badLine = !validLine(f.below), badMin = !validMin(f.min);
   const total = BREAKDOWN_KEYS.reduce((s, k) => s + f[k], 0);
+  const split = typeof share !== 'number' ? null : shares(null, EVERY, f, f.share);
+  // Not loaded: what the others are left with is not known either.
+  const percent = (k: BreakdownKey) => (split ? `${Math.round(split[k]!)}%` : share !== undefined && total > 0 ? `${Math.round((f[k] / total) * 100)}%` : '');
   const save = () => new Promise<boolean>((done) => {
     if (flow.busy) return done(false);
     if (badLine || badMin) return void wrongField(() => document.getElementById(badLine ? 'ad-below' : 'dup-min')).then(done);
@@ -247,6 +258,7 @@ function Scoring({ p }: { p: ProfileData }) {
       ...(weights.length && { scoreWeights: scoreWeights.partial().parse(Object.fromEntries(weights.map((k) => [k, f[k]]))) }),
       ...(mine.includes('below') && { autoDismiss: { below: Number(f.below) } }),
       ...(mine.includes('min') && { dupAuto: { min: Number(f.min) } }),
+      ...(mine.includes('share') && { skillShare: f.share }),
     };
     const s = track('scoring-save', "Couldn't save your scoring settings. Nothing was changed.");
     sweep.reset();
@@ -297,15 +309,24 @@ function Scoring({ p }: { p: ProfileData }) {
   const num = (k: 'below' | 'min') => (e: React.ChangeEvent<HTMLInputElement>) => { sweep.reset(); set(k, e.target.value); };
   return (
     <form onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={enterSaves(dirty, save)} noValidate>
-      <Section title="What counts most" hint="Saved scores change as soon as you save.">
-        {BREAKDOWN_KEYS.map((k) => (
-          <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
-            <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
-            <input id={`weight-${k}`} type="range" min={0} max={5} step={0.5} value={f[k]} aria-disabled={flow.busy || undefined} aria-valuetext={`${f[k]} of 5`}
-              className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11 [@media(height<480px)]:h-11" onChange={(e) => { if (!flow.busy) set(k, Number(e.target.value)); }} />
-            <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{total > 0 ? `${Math.round((f[k] / total) * 100)}%` : ''}</output>
-          </div>
-        ))}
+      <Section title="What counts most" hint={split ? 'The others share what skills leave.' : 'Saved scores change as soon as you save.'}>
+        <div ref={keep.ref}>
+        {BREAKDOWN_KEYS.map((k) => {
+          if (k === 'skills' && share === undefined) {
+            return <SkillsLost key={k} retry={reload} />;
+          }
+          const own = split !== null && k === 'skills';
+          const field = own ? 'share' : k;
+          return (
+            <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
+              <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
+              <input id={`weight-${k}`} type="range" min={0} max={own ? 100 : 5} step={own ? 5 : 0.5} value={f[field]} aria-disabled={flow.busy || undefined} aria-valuetext={own ? `${f.share}%` : `${f[k]} of 5`}
+                className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11 [@media(height<480px)]:h-11" onChange={(e) => { if (!flow.busy) set(field, Number(e.target.value)); }} />
+              <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{percent(k)}</output>
+            </div>
+          );
+        })}
+        </div>
       </Section>
       <Section id="auto-dismiss" title="Filter out jobs for me">
         <SettingRow id="ad-on" label="Filter out low scores" hint="They move to Filtered in your Inbox, with the reason." error={line.error} width="w-auto">
@@ -423,5 +444,11 @@ export function ProfilePage() {
 }
 
 export function ScoringPage() {
-  return useProfilePage((p) => <Scoring p={p} />);
+  const skills = useSkills();
+  return useProfilePage((p) => {
+    const s = skills.data?.settings;
+    // Which of the two the Skills slider is has to be known first. Only before the first answer: a Try again keeps the form.
+    if (!s && !skills.errorUpdateCount) return <div className="py-4"><Skeleton className="h-40 w-full" /></div>;
+    return <Scoring p={p} share={s && (s.mode === 'on' ? s.share : null)} retry={() => void skills.refetch()} />;
+  });
 }

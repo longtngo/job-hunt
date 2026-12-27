@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { normText, round1 } from './learning';
 import { BREAKDOWN_KEYS, type BreakdownKey, type ScoreOutput } from './schemas';
-import type { YourScores } from './your-scores';
+import { effectiveScore, type YourScores } from './your-scores';
 
 /** The skill match: the AI's replies are stored, and everything shown is worked out here when it is read. */
 
@@ -65,7 +65,7 @@ export type StoredMatch = z.infer<typeof StoredMatch>;
 const EDIT = {
   kind: SkillKind.optional(),
   lastYear: z.int().optional(),
-  counts: z.enum(['always', 'never']).optional(),
+  counts: z.enum(['always', 'half', 'never']).optional(),
 };
 const changesSomething = (e: {
   kind?: unknown;
@@ -82,7 +82,7 @@ export const SkillEdits = z.record(
 );
 export type SkillEdits = z.infer<typeof SkillEdits>;
 type SkillEdit = SkillEdits[string];
-export const SkillsMode = z.enum(['off', 'shadow']);
+export const SkillsMode = z.enum(['off', 'on']);
 export type SkillsMode = z.infer<typeof SkillsMode>;
 
 /** The API's replies and request. */
@@ -102,17 +102,24 @@ export type SkillsReason =
 type MatchState = 'none' | 'queued' | 'running' | 'done' | 'failed';
 export type SkillsData = {
   skills: EffectiveSkill[];
-  settings: { window: number; share: number; mode: SkillsMode };
+  settings: { window: number; share: number; mode: SkillsMode; autoResume: boolean; autoLinkedin: boolean };
   /** `current`: the list was made from the resume as it is now. */
   list: {
     state: 'none' | 'running' | 'done' | 'failed';
     error: string | null;
     current: boolean;
+    /** When the list was made; null on a list from before this was stored. */
+    madeAt: string | null;
+    /** The sources whose text is not the one the list was made from. */
+    changed: ('resume' | 'linkedin')[];
+    /** The texts the list was made from; the ones there are now when that is not known. */
+    sources: { resume: boolean; linkedin: boolean };
   };
   matches: Record<MatchState, number>;
-  /** The newest unresolved failure: the error of the newest queued job that still has one. */
+  /** The newest unresolved failure: of the match rows that still have an error, waiting or failed, the one queued (or, failed
+   * for good, ended) last. */
   lastError: string | null;
-  /** The pipeline's AI is paused, so no match starts. */
+  /** The pipeline's AI is paused, or an account error holds the calls, so none starts. */
   paused: boolean;
 };
 export type JobSkills = {
@@ -125,9 +132,10 @@ export type JobSkills = {
   stale: boolean;
   result: SkillResult | null;
   aiSkills: number | null;
-  today: number | null;
-  /** The overall with your own or the calculated skills number; null without one of them, or without a real score. */
-  next: number | null;
+  /** Why a queued match is not being made now: its error, or the AI pause. */
+  waiting: string | null;
+  /** The post's requirements name no technology, only general skills. */
+  noTechnology: boolean;
 };
 
 const EditChange = z
@@ -137,6 +145,9 @@ export const SkillsPatch = z.strictObject({
   window: z.int().min(1).max(30).optional(),
   share: z.int().min(0).max(100).optional(),
   mode: SkillsMode.optional(),
+  /** Whether a changed text makes the list again by itself. */
+  autoResume: z.boolean().optional(),
+  autoLinkedin: z.boolean().optional(),
   /** By skill name. An edit replaces the earlier edit of that skill as a whole (null removes it); a skill you added keeps its
    * kind when the new edit has none. Read as pairs, because a record would silently drop a "__proto__" key. */
   edits: z
@@ -166,14 +177,35 @@ export const skillKey = (name: string): string => {
   return key === 'golang' ? 'go' : key;
 };
 
-/** A reply's option keeps its yes or close, when no list skill is behind it, only if its evidence is in the resume. */
+/** `part` stands in `text` as whole words: where it starts or ends in a letter or digit, the word does not go on there. A "+" or
+ * "#" goes on with a word ("C" is not in "C#"); a dot does not, so ".NET" stands in "ASP.NET". After a "+" or "#" only another of
+ * the two goes on ("C++" stands in "C++17"). */
+function standsIn(text: string, part: string): boolean {
+  // The last character by hand: V8 misses a two-unit letter with /[\p{L}]$/u.
+  const last = (s: string) => Array.from(s.slice(-2)).at(-1) ?? '';
+  const opens = /^[\p{L}\p{M}\p{N}]/u.test(part);
+  const closes = /^[\p{L}\p{M}\p{N}+#]/u.test(last(part));
+  const goesOn = /[+#]$/.test(part) ? /^[+#]/ : /^[\p{L}\p{M}\p{N}+#]/u;
+  for (let i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + 1)) {
+    const end = i + part.length;
+    if (opens && /^[\p{L}\p{M}\p{N}]/u.test(last(text.slice(0, i)))) continue;
+    if (closes && goesOn.test(text.slice(end, end + 2))) continue;
+    return true;
+  }
+  return false;
+}
+
+/** A reply's option keeps its yes or close, when no list skill is behind it, only if its evidence is in the resume. Evidence
+ * under 3 characters says something only as the skill's own name. */
 export function prove(reply: SkillMatchCall, resume: string): StoredMatch {
-  const text = normText(resume);
+  const norm = (s: string) => normText(s).normalize('NFC');
+  const text = norm(resume);
   const checked = <G extends SkillGate>(g: G) => ({
     ...g,
     options: g.options.map((o) => {
-      const evidence = normText(o.evidence);
-      return { ...o, proven: evidence !== '' && text.includes(evidence) };
+      const evidence = norm(o.evidence);
+      const says = evidence.length >= 3 || skillKey(evidence) === skillKey(norm(o.skill));
+      return { ...o, proven: evidence !== '' && says && standsIn(text, evidence) };
     }),
   });
   return {
@@ -190,6 +222,7 @@ type Why =
   | 'undated'
   | 'old'
   | 'always'
+  | 'half'
   | 'never'
   | 'added';
 /** `lastYear` and `kind` are yours where you edited them. `ownNow`: counts by itself, not through its platform. */
@@ -245,7 +278,9 @@ export function effectiveSkills(
     platformState: (name: string) => State | null,
   ): [State, Why] => {
     if (s.edit?.counts === 'never') return ['no', 'never'];
-    if (s.edit?.counts === 'always') return ['now', 'always'];
+    // `listKind`: your choice for a skill of the list that a newer list dropped, not one you added.
+    if (s.edit?.counts === 'always') return ['now', s.added && !s.edit.listKind ? 'added' : 'always'];
+    if (s.edit?.counts === 'half') return ['old', 'half'];
     if (s.added && s.lastYear === null) return ['now', 'added'];
     if (inside(s.lastYear)) return ['now', 'recent'];
     if (s.edit?.lastYear !== undefined) return ['old', 'old']; // your year beats the platform
@@ -281,6 +316,8 @@ export type JudgedOption = {
   by: string | null;
   year: number | null;
   evidence: string;
+  /** A skill you turned off that would meet this in full. */
+  off?: string;
 };
 export type SkillResult = {
   score: number | null;
@@ -319,16 +356,23 @@ const resultOf = (g: StoredGate, match: Match): Result =>
       ? 'close'
       : 'missing';
 
-export function skillScore(
-  m: StoredMatch,
-  skills: EffectiveSkill[],
-): SkillResult {
-  const named = (name: string) =>
-    skills.filter((s) => skillKey(s.name) === skillKey(name));
+/** The list by `skillKey`, built once for however many jobs are scored against it. */
+export type SkillIndex = Map<string, EffectiveSkill[]>;
+export function indexSkills(skills: EffectiveSkill[]): SkillIndex {
+  const index: SkillIndex = new Map();
+  for (const s of skills) {
+    const key = skillKey(s.name);
+    index.set(key, [...(index.get(key) ?? []), s]);
+  }
+  return index;
+}
+
+export function skillScore(m: StoredMatch, index: SkillIndex): SkillResult {
+  const named = (name: string) => index.get(skillKey(name)) ?? [];
   /** Every list skill that can stand behind an option, with what the option is worth through it. */
   const through = (
     o: StoredOption,
-  ): { match: Match; skill: EffectiveSkill | null }[] => {
+  ): { match: Match; said: Match; skill: EffectiveSkill | null }[] => {
     const own = named(o.skill);
     const yours = own.filter((s) => s.added || s.edit?.counts);
     let behind = yours.length
@@ -338,11 +382,9 @@ export function skillScore(
         : named(o.listSkill);
     if (!behind.length) behind = own.filter((s) => s.edit);
     if (!behind.length)
-      return [{ match: o.proven ? o.match : 'no', skill: null }];
-    return behind.map((skill) => ({
-      match: THROUGH[skill.state][yours.length ? 'yes' : o.match],
-      skill,
-    }));
+      return [{ match: o.proven ? o.match : 'no', said: o.match, skill: null }];
+    const said = yours.length ? 'yes' : o.match;
+    return behind.map((skill) => ({ match: THROUGH[skill.state][said], said, skill }));
   };
   const best = <T extends { match: Match }>(all: T[]) =>
     all.reduce((a, b) => (RANK[b.match] > RANK[a.match] ? b : a));
@@ -350,8 +392,11 @@ export function skillScore(
     resultOf(g, best(g.options.map((o) => best(through(o)))).match);
 
   const judge = (o: StoredOption): JudgedOption => {
-    const { match, skill } = best(through(o));
+    const all = through(o);
+    const { match, skill } = best(all);
+    const off = all.find((t) => t.said === 'yes' && t.skill?.edit?.counts === 'never')?.skill?.name;
     return {
+      ...(off !== undefined && { off }),
       skill: o.skill,
       match,
       by: skill?.name ?? null,
@@ -424,34 +469,86 @@ export function skillScore(
   };
 }
 
-/** The overall a job would show with the calculated skills number. `share` is the skills part in percent. */
-export function newOverall(
-  ai: Pick<ScoreOutput, 'breakdown' | 'dealbreakersHit'>,
+/** What an overall is worked out by: the criteria's weights, the skills part in percent (null: the match is off) and the
+ * filter's line. */
+export type ScoreRules = {
+  weights: Record<BreakdownKey, number>;
+  share: number | null;
+  line: number;
+};
+
+type Ai = Pick<ScoreOutput, 'score' | 'breakdown' | 'dealbreakersHit'>;
+const valueOf = (ai: Ai | null, mine: YourScores, k: BreakdownKey) =>
+  mine[k] ?? ai?.breakdown?.[k];
+
+/** The one overall of a job, for the API and the browser. `base` is the AI's score with your ratings (`effectiveScore`): it
+ * stands as it is for a job never scored (no score from skills alone), with the match off, and with neither a match nor your
+ * own Skills. Otherwise skills take their share of the score; `held` and `capped` say what kept it down. */
+export function overall(
+  ai: Ai | null,
+  mine: YourScores,
+  rules: ScoreRules,
+  match: number | null,
+): ReturnType<typeof effectiveScore> & {
+  by: 'ai' | 'match';
+  base: number | null;
+  held: 'pay' | 'location' | null;
+  capped: boolean;
+} {
+  const base = effectiveScore(ai, mine, rules.weights);
+  const skills = mine.skills ?? match;
+  const { share, line } = rules;
+  // `== null`: a page newer than its server gets no share, line or match at all.
+  if (!ai || share == null || line == null || skills == null)
+    return { ...base, by: 'ai', base: base.score, held: null, capped: false };
+  // With an AI score there is always a base.
+  const o = { skills, share, line, base: base.score! };
+  return { ...base, ...newOverall(ai, mine, rules.weights, o), by: 'match', base: base.score };
+}
+
+function newOverall(
+  ai: Ai,
   mine: YourScores,
   weights: Record<BreakdownKey, number>,
-  o: { skills: number | null; share: number; line: number; today: number },
-): number {
-  const value = (k: BreakdownKey) => mine[k] ?? ai.breakdown?.[k];
-  const skills = mine.skills ?? o.skills ?? ai.breakdown?.skills;
-  if (skills === undefined) return o.today;
+  o: { skills: number; share: number; line: number; base: number },
+) {
   const others = BREAKDOWN_KEYS.flatMap((k) => {
-    const v = value(k);
+    const v = valueOf(ai, mine, k);
     return k !== 'skills' && typeof v === 'number'
       ? [{ v, weight: weights[k] }]
       : [];
   });
   const total = others.reduce((s, x) => s + x.weight, 0);
   const rest =
-    total > 0 ? others.reduce((s, x) => s + x.v * x.weight, 0) / total : skills;
-  const overall = round1((o.share * skills + (100 - o.share) * rest) / 100);
-  // A low pay or location must not carry a job over the line that today's overall keeps it under.
-  const low = (['pay', 'location'] as const).some((k) => {
-    const v = value(k);
-    return typeof v === 'number' && v < 4;
-  });
-  const held =
-    low && o.today < o.line && overall >= o.line
-      ? round1(o.line - 0.1)
-      : overall;
-  return ai.dealbreakersHit.length ? Math.min(held, 2) : held;
+    total > 0 ? others.reduce((s, x) => s + x.v * x.weight, 0) / total : o.skills;
+  const mixed = round1((o.share * o.skills + (100 - o.share) * rest) / 100);
+  // A low pay or location must not carry a job over the line that the base score keeps it under.
+  const [low] = (['pay', 'location'] as const)
+    .flatMap((k) => {
+      const v = valueOf(ai, mine, k);
+      return typeof v === 'number' && v < 4 ? [{ k, v }] : [];
+    })
+    .sort((a, b) => a.v - b.v);
+  const held = low && o.base < o.line && mixed >= o.line ? low.k : null;
+  const score = held ? round1(o.line - 0.1) : mixed;
+  const capped = (ai.dealbreakersHit ?? []).length > 0 && score > 2;
+  return { score: capped ? 2 : score, held, capped };
+}
+
+/** Percent of an overall worked out by the match that each criterion with a value has; they add to 100. Skills has its own
+ * `share`, and a value whether or not the AI or you gave one. */
+export function shares(
+  ai: Ai | null,
+  mine: YourScores,
+  weights: Record<BreakdownKey, number>,
+  share: number,
+): Partial<Record<BreakdownKey, number>> {
+  const pool = BREAKDOWN_KEYS.filter(
+    (k) => k !== 'skills' && typeof valueOf(ai, mine, k) === 'number',
+  );
+  const total = pool.reduce((s, k) => s + weights[k], 0);
+  const out: Partial<Record<BreakdownKey, number>> = { skills: total > 0 ? share : 100 };
+  for (const k of pool)
+    out[k] = total > 0 ? ((100 - share) * weights[k]) / total : 0;
+  return out;
 }

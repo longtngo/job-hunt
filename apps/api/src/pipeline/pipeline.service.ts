@@ -12,6 +12,7 @@ import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
 import { AI_PAUSE } from '../ai/classify';
+import { queueMatch } from '../skills/state';
 import { needsLinkedinLane } from './handlers';
 
 type JobRow = typeof jobs.$inferSelect;
@@ -55,6 +56,8 @@ export class PipelineService implements Enqueuer {
   private headlessBusy = false;
   private readonly controllers = new Map<number, AbortController>();
   private scoreDone: ((jobId: number, score: number | null) => void)[] = [];
+  private runEnded: ((jobId: number) => void)[] = [];
+  private aiResumed: (() => void)[] = [];
   private dupMove: ((jobId: number, runId: number) => void)[] = [];
   private timer?: NodeJS.Timeout;
   /** I16 probe: after start/resume one claim ('waiting') goes alone until it settles (its controller marks it). */
@@ -75,6 +78,23 @@ export class PipelineService implements Enqueuer {
   /** Runs inside the score completion transaction. */
   onScoreDone(fn: (jobId: number, score: number | null) => void): void {
     this.scoreDone.push(fn);
+  }
+
+  /** Runs after the commit, whatever way a run of the job ended (or was put back in the queue), and after an archive or a restore. */
+  onRunEnded(fn: (jobId: number) => void): void {
+    this.runEnded.push(fn);
+  }
+
+  /** Runs at each Resume and each sign-in, once any pause is over; also with none, since the skills worker has a hold of its own. */
+  onAiResumed(fn: () => void): void {
+    this.aiResumed.push(fn);
+  }
+
+  /** A microtask: the caller's transaction is over by then. */
+  private ended(jobId: number): void {
+    queueMicrotask(() => {
+      for (const fn of this.runEnded) fn(jobId);
+    });
   }
 
   /** Runs inside the match completion transaction. */
@@ -140,6 +160,7 @@ export class PipelineService implements Enqueuer {
    * that is the cut step; the pipeline chain carries on from the earliest one, and each round whose newest run was cut runs again.
    * The exception is a research the quick check skipped: its newest run was superseded by a re-read, so it is no cut step. */
   resumeJob(jobId: number): void {
+    this.ended(jobId);
     // A moved copy (its newest event carries dup_run) resumes no pipeline kind; a round still does.
     const newest = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get();
     if (newest?.dupRun == null) this.resumePipeline(jobId);
@@ -168,6 +189,7 @@ export class PipelineService implements Enqueuer {
 
   /** Archive: supersede every queued or running run of the job, abort the live ones, enqueue nothing (restore resumes them). */
   cancelJob(jobId: number): void {
+    this.ended(jobId);
     const ids = this.db
       .update(runs)
       .set({ state: 'superseded', finishedAt: new Date() })
@@ -193,7 +215,10 @@ export class PipelineService implements Enqueuer {
         .where(and(eq(runs.state, 'running'), gte(runs.attempts, MAX_ATTEMPTS)))
         .returning({ jobId: runs.jobId, kind: runs.kind })
         .all();
-      for (const run of failed) this.requeueCutScore(run);
+      for (const run of failed) {
+        this.requeueCutScore(run);
+        this.ended(run.jobId);
+      }
     });
     this.running = true;
     this.probe = 'waiting';
@@ -221,6 +246,9 @@ export class PipelineService implements Enqueuer {
   resumeAi(opts?: { signedIn?: boolean }): void {
     // Before the early return: a sign-in while nothing is paused still outdates every call already in flight.
     if (opts?.signedIn) this.authEpoch++;
+    queueMicrotask(() => {
+      for (const fn of this.aiResumed) fn();
+    });
     if (!this.aiPaused) return;
     this.log.log('ai resumed');
     this.aiPaused = undefined;
@@ -283,6 +311,7 @@ export class PipelineService implements Enqueuer {
           .set({ state: 'failed', errorKind: 'blocked', error: errorMessage('blocked', ctx), finishedAt: new Date() })
           .where(and(eq(runs.id, r.id), eq(runs.state, 'queued')))
           .run();
+        this.ended(r.jobId);
         continue;
       }
       if (this.inFlightAi >= MAX_AI || this.aiPaused || this.probe instanceof AbortController) continue;
@@ -344,6 +373,7 @@ export class PipelineService implements Enqueuer {
       } catch (e) {
         this.log.error(`run ${run.id} settle failed: ${String(e)}`);
       }
+      this.ended(run.jobId);
       // Pause kinds, reader kinds raised before the AI call and superseded calls never showed the AI works: the next claim probes again.
       if (this.probe === ctl) this.probe = reachedAi ? null : 'waiting';
       this.tick();
@@ -450,6 +480,7 @@ export class PipelineService implements Enqueuer {
       }
       // The side-path guard: a screen, research or score that finishes on a stopped copy queues nothing.
       if ((run.kind === 'screen' || run.kind === 'research' || run.kind === 'score') && stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) next = undefined;
+      if (next && run.kind === 'screen') this.startMatch(run.jobId);
       if (next) this.enqueue(run.jobId, next);
       if (run.kind === 'score') {
         const score = (res.output as ScoreOutput | null)?.score ?? null; // this run's own score: null for an output-less run
@@ -457,6 +488,15 @@ export class PipelineService implements Enqueuer {
       }
       return res.model !== undefined;
     });
+  }
+
+  /** The skill match runs beside the rest of the chain, so most scores find it ready. It must never fail the check. */
+  private startMatch(jobId: number): void {
+    try {
+      queueMatch(this.handle, jobId, Date.now());
+    } catch (e) {
+      this.log.warn({ event: 'skill-match-failed', jobId, error: String(e) });
+    }
   }
 
   /** The read's (and research's) exact check: only a job not in the Inbox yet (initialized) is checked (exactCopyOf). `rs`: this job's

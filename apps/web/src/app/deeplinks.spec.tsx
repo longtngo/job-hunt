@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
 import type { JobSummary } from '@jh/shared';
-import { detail, noLearning, openProfileMenu, testQueryClient } from '../test/fixtures';
+import { detail, noLearning, openProfileMenu, skillsData, testQueryClient } from '../test/fixtures';
 import { server } from '../test/setup';
 import App from './app';
 
@@ -22,6 +22,7 @@ beforeEach(() => server.use(
   http.get('*/api/jobs', () => HttpResponse.json(JOBS)),
   http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id), { company: `Co${params.id}`, ...(params.id === '2' && { status: 'initialized' as const, duplicateOf: OTHER }) }))),
   http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
+  http.get('*/api/skills', () => HttpResponse.json(skillsData())),
   http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),
   http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),

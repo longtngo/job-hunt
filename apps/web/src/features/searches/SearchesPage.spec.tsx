@@ -6,7 +6,7 @@ import { http, HttpResponse } from 'msw';
 import type { AdapterEntry, SearchesData, SearchHitView, SearchRunView, SearchView } from '@jh/shared';
 import { MessageBar as Toaster } from '@/features/shell/MessageBar';
 import { server } from '../../test/setup';
-import { renderWithClient, testQueryClient } from '../../test/fixtures';
+import { job, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Tabs } from '@/components/ui/tabs';
 import { TopBar } from '@/features/shell/TopBar';
 import { SearchesPage } from './SearchesPage';
@@ -288,6 +288,14 @@ describe('SearchesPage', () => {
     server.use(http.get('*/api/searches', () => HttpResponse.json({})));
     show();
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load your searches. Retry');
+  });
+
+  it('a job this run added spins while its skills are matched', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [job(hit(1).jobId!, { score: null, matching: true })], rejected: [], noProfile: false, line: 5 })));
+    show();
+    expect(await screen.findByLabelText('Working')).toBeTruthy();
   });
 
   it('a failed run list shows the error and Retry loads it again; the search itself still shows', async () => {

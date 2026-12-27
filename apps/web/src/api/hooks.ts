@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LearningData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, noAnswer, notFound } from './client';
 
-export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress));
+export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress || j.matching));
 
 // The list as the server last sent it, with every move still out shown over it in the order made, so a refetch cannot send a pending
 // card back and a refused move simply stops showing.
@@ -48,15 +48,15 @@ export function useWakeRefetch(jobs: JobSummary[] | undefined, updatedAt: number
   }, [key, updatedAt, qc]);
 }
 
-/** An open detail follows the list: a job whose status in the list as the server sent it differs from its cached detail (a wake, or any move
- * made elsewhere) has its detail refetched, so the panel does not keep showing the old state. Called once, from the App, with the list; it
+/** An open detail follows the list: a job whose status, score or matching in the list as the server sent it differs from its cached detail (a
+ * wake, any move made elsewhere, or a held skill match settling, which the detail does not poll for) has its detail refetched, so the panel does not keep showing the old state. Called once, from the App, with the list; it
  * reads the raw list, not the shown one, so a move still out (already shown over the list) does not refetch the detail mid-flight. */
 export function useFollowJobs(jobs: JobSummary[] | undefined) {
   const qc = useQueryClient();
   useEffect(() => {
     for (const j of jobs ? (qc.getQueryData<JobsData>(['jobs'])?.jobs ?? []) : []) {
       const d = qc.getQueryData<JobDetail>(['job', j.id]);
-      if (d && d.status !== j.status) void qc.invalidateQueries({ queryKey: ['job', j.id], exact: true });
+      if (d && (d.status !== j.status || d.score !== j.score || d.matching !== j.matching)) void qc.invalidateQueries({ queryKey: ['job', j.id], exact: true });
     }
   }, [jobs, qc]);
 }
@@ -69,7 +69,7 @@ export const useActivity = () =>
   useQuery({ queryKey: ['activity'], queryFn: () => api<ActivityData>('GET', 'activity'), refetchInterval: 30_000, refetchOnWindowFocus: true });
 
 export const useJob = (id: number | null) =>
-  useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
+  useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress || q.state.data?.matching ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
 
 /** What is known about a company. One not there is not asked for again, as a job (useJob). */
 export const useCompany = (key: string) =>
@@ -242,7 +242,7 @@ export const useResearchRound = () => useApi((roundId: number) => api('POST', `r
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 /** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
 export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number;
-  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number;
+  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; skillShare?: number;
   /** An Undo's: the values it expects to replace. Another one stored is a 409 and nothing changes. */
   expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto'> };
 
@@ -257,8 +257,11 @@ export function usePatchProfile() {
       throw e;
     });
     qc.setQueryData(['profile'], profile);
+    // Shown at once: the skills' own re-read below may fail.
+    const share = b.skillShare;
+    if (share !== undefined) qc.setQueryData<SkillsData>(['skills'], (d) => d && { ...d, settings: { ...d.settings, share } });
     return replaced;
-  }, ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
+  }, ['profile', 'integrations', 'learning', 'ai-tools', 'skills'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
 }
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
@@ -605,3 +608,53 @@ export function useInstallBrowser() {
   const qc = useQueryClient();
   return () => api<BrowserState>('POST', 'browser/install').then((s) => qc.setQueryData(['browser'], s), () => qc.invalidateQueries({ queryKey: ['browser'] }));
 }
+
+const skillsQuery = { queryKey: ['skills'], queryFn: () => api<SkillsData>('GET', 'skills') };
+/** A list is being read, or about to be: a changed text is read by itself where its switch is on. None with the match off. */
+export const listReading = (d: SkillsData) => d.settings.mode === 'on' && (d.list.sources.resume || d.list.sources.linkedin) && (d.list.state === 'none' || d.list.state === 'running');
+export const useSkills = () => useQuery({
+  ...skillsQuery,
+  refetchInterval: (q) => {
+    const d = q.state.data;
+    const due = !!d && d.settings.mode === 'on' && (listReading(d) || (d.list.state === 'done' && d.list.changed.some((k) => (k === 'resume' ? d.settings.autoResume : d.settings.autoLinkedin))));
+    return !due ? false : d.paused ? 10_000 : 2000;
+  },
+});
+
+/** Why a job's skills are not in yet: a match queued or running, or waiting on the list or a pause. */
+const SKILLS_PENDING = new Set<JobSkills['reason']>(['queued', 'running', 'paused', 'list pending']);
+export function useJobSkills(d: Pick<JobDetail, 'id' | 'matching' | 'skillScore' | 'scoredAt' | 'scoreShare'>) {
+  const qc = useQueryClient();
+  const q = useQuery({
+    // The job's own numbers are in the key: a new score or a settled match asks again.
+    queryKey: ['jobSkills', d.id, `${d.matching} ${d.skillScore} ${d.scoredAt}`],
+    enabled: d.scoreShare != null,
+    queryFn: () => api<JobSkills>('GET', `jobs/${d.id}/skills`),
+    placeholderData: (was, of) => (of?.queryKey[1] === d.id ? was : undefined),
+    refetchInterval: (x) => (!SKILLS_PENDING.has(x.state.data?.reason ?? null) ? false : x.state.data?.waiting ? 10_000 : 2000),
+  });
+  // A match that waited on a pause settles without the job polling: the job and the list are asked again.
+  const pending = SKILLS_PENDING.has(q.data?.reason ?? null);
+  const was = useRef(pending);
+  useEffect(() => {
+    if (was.current && !pending) for (const key of [['job', d.id], ['jobs']]) void qc.invalidateQueries({ queryKey: key });
+    was.current = pending;
+  }, [pending, d.id, qc]);
+  return q;
+}
+
+/** PUT /skills, one at a time. A patch given as a function is made from the list as it is when its turn comes, so its Undo is
+ * true after the change before it. */
+export type SkillsBody = Omit<SkillsPatch, 'edits'> & { edits?: Record<string, NonNullable<SkillsPatch['edits']>[number][1]> };
+export const usePutSkills = () => {
+  const qc = useQueryClient();
+  return useApi(
+    async (b: SkillsBody | ((skills: SkillsData['skills']) => Promise<SkillsBody | null>)) => {
+      const body = typeof b === 'function' ? await b((await qc.fetchQuery({ ...skillsQuery, staleTime: 0 })).skills) : b;
+      return body && api<SkillsData>('PUT', 'skills', body); // null: nothing left to change
+    },
+    ['skills', 'jobSkills'], { silent: true }, { id: 'skills' }, () => false,
+  );
+};
+export const useReadSkills = () => useApi(() => api<SkillsData>('POST', 'skills/read'), ['skills', 'jobSkills'], undefined, undefined, () => false);
+export const useMatchJob = (id: number) => useApi(() => api<JobSkills>('POST', `jobs/${id}/skills`), ['jobSkills'], undefined, undefined, () => false);

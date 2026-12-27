@@ -24,7 +24,7 @@ function Row({ j, ctx, open, onOpen }: { j: JobSummary; ctx: PlaceContext; open:
       {/* The press is heard here: the shortcuts click the article, and the button's own press comes up to it. */}
       <article data-job-id={j.id} tabIndex={-1} onClick={() => onOpen(j.id)} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onOpen(j.id); }} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset">
         <button type="button" aria-current={open || undefined} className={ROW}>
-          <ScoreTile score={j.score} error={j.error?.run === 'read'} ingest={!!j.progress && j.status === 'initialized'} className="h-6 w-10 flex-none rounded text-sm" />
+          <ScoreTile score={j.score} error={j.error?.run === 'read'} ingest={j.matching || (!!j.progress && j.status === 'initialized')} className="h-6 w-10 flex-none rounded text-sm" />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-semibold" title={title}>{title}</span>
             <span className="block truncate" title={stands}>{at.due && <span className="text-mid">Follow-up due</span>}{at.text}</span>

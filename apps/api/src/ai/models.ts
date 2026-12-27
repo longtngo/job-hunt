@@ -4,6 +4,7 @@ import { Summaries, TOPICS, type McpFeature, type SearchCall, type SkillListCall
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
 import { breaker } from './breaker';
 import type { searchGuard } from './search-guard';
@@ -303,15 +304,19 @@ export function fakeModels(): Models {
     modelId: 'fake',
     supportedUrls: {},
     doStream: task === 'chat' ? fakeChatStream(o) : () => Promise.reject(new Error('fake model does not stream')),
-    doGenerate: async (options) => ({
-      content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : FIXED[task]) }],
-      finishReason: { unified: 'stop', raw: 'stop' },
-      usage: {
-        inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
-        outputTokens: { total: 0, text: 0, reasoning: 0 },
-      },
-      warnings: [],
-    }),
+    doGenerate: async (options) => {
+      // `FAKE-SLOW-MATCH` in the post holds its skill match, so an e2e test can see a job wait for it.
+      if (task === 'skillMatch' && promptText(options.prompt).includes('FAKE-SLOW-MATCH')) await delay(15_000, undefined, { signal: options.abortSignal });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : FIXED[task]) }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: {
+          inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 0, text: 0, reasoning: 0 },
+        },
+        warnings: [],
+      };
+    },
   });
   return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }

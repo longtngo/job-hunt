@@ -472,7 +472,7 @@ describe('learnedLine', () => {
     mine: {},
     weights: DEFAULT_WEIGHTS,
   };
-  const adj = (criterion: 'pay' | 'level', delta: number, preferenceId: number, because: string) => ({ criterion, delta, preferenceId, because });
+  const adj = (criterion: 'pay' | 'level' | 'skills', delta: number, preferenceId: number, because: string) => ({ criterion, delta, preferenceId, because });
   const withAdj = (adjustments: ReturnType<typeof adj>[], o: Partial<NonNullable<LineInput['newest']>> = {}): LineInput => ({
     ...base,
     newest: { ...NEWEST, learned: { sent: [7, 8], runId: 3, adjustments }, ...o },
@@ -499,6 +499,25 @@ describe('learnedLine', () => {
       deletedShaped: false,
       dropped: DROP,
     });
+  });
+  it('(2) with the match used: no numbers, Skills not named, nothing left is no line', () => {
+    const run = (adjustments: ReturnType<typeof adj>[], o: Partial<LineInput> = {}) => learnedLine({ ...withAdj(adjustments), byMatch: true, ...o });
+    const skills = adj('skills', 1, 8, 'Go');
+    const pay = adj('pay', -2, 7, 'base');
+    expect(run([skills, pay])).toMatchObject({ kind: 'adjusted', before: null, items: [{ criterion: 'pay', net: -2, because: 'base' }], deletedShaped: false });
+    expect((run([skills, pay]) as { items: unknown[] }).items).toHaveLength(1);
+    expect(run([skills])).toBeNull();
+    // A deleted preference that only moved Skills: not named, and it did not shape the number shown.
+    expect(run([skills, pay], { deleted: new Set([8]) })).toMatchObject({ kind: 'adjusted', deletedShaped: false });
+    expect(run([skills], { deleted: new Set([8]) })).toBeNull();
+    expect(run([skills, pay], { deleted: new Set([7]) })).toEqual({ kind: 'deletedOnly' });
+    const previous = (a: ReturnType<typeof adj>[]) => ({ breakdown: BD, learned: { sent: [7, 8], runId: 3, adjustments: a } });
+    const deleted = new Set([7, 8]);
+    expect(run([], { previous: previous([skills]), deleted })).toEqual({ kind: 'nothing', deletedGone: null });
+    expect(run([], { previous: previous([skills, pay]), deleted })).toEqual({ kind: 'nothing', deletedGone: 'pay' });
+    // Without the match Skills is named as ever.
+    expect(learnedLine(withAdj([skills]))).toMatchObject({ kind: 'adjusted', items: [{ criterion: 'skills' }] });
+    expect(learnedLine({ ...base, previous: previous([skills]), deleted })).toEqual({ kind: 'nothing', deletedGone: 'skills' });
   });
   it('(2) the numbers are the tile\'s: with weights, your own scores and the dealbreaker cap', () => {
     const adjustments = [adj('pay', -2, 7, 'x')];

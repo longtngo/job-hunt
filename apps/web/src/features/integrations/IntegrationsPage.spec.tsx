@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import type { GreenhouseIntegration, LinkedinIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
-import { renderWithClient, testQueryClient } from '../../test/fixtures';
+import { renderWithClient, skillsData, testQueryClient } from '../../test/fixtures';
 import { IntegrationsPage } from './IntegrationsPage';
 import { LeaveDialog, leave } from '@/features/profile/leave';
 import { toast } from '@/lib/messages';
@@ -37,6 +37,39 @@ const other = async (item: 'Upload a PDF' | 'Paste text') => {
 };
 
 describe('IntegrationsPage', () => {
+  beforeEach(() => server.use(http.get('*/api/skills', () => HttpResponse.json(skillsData()))));
+  const AUTO = 'Read my skills again when this changes';
+  const auto = () => screen.queryByRole('checkbox', { name: AUTO }) as HTMLInputElement | null;
+
+  it('a linked profile text has its "read again" box, under what it says, saved at once', async () => {
+    serve({ profile: read() });
+    let settings = skillsData({ autoLinkedin: false, autoResume: true }).settings;
+    const puts: object[] = [];
+    server.use(
+      http.get('*/api/skills', () => HttpResponse.json(skillsData(settings))),
+      http.put('*/api/skills', async ({ request }) => { const body = (await request.json()) as object; puts.push(body); settings = { ...settings, ...body }; return HttpResponse.json(skillsData(settings)); }),
+    );
+    renderWithClient(<IntegrationsPage />);
+    const box = await screen.findByRole('checkbox', { name: AUTO }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/Used for scoring and My skills\.$/).nextElementSibling!.contains(box)).toBe(true);
+    fireEvent.click(box);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Saved: skills are read again by themselves', expect.objectContaining({ id: 'auto-autoLinkedin', undo: expect.anything() })));
+    expect(puts).toEqual([{ autoLinkedin: true }]);
+    await waitFor(() => expect(auto()!.checked).toBe(true));
+  });
+
+  it('with no profile text there is no such box', async () => {
+    serve();
+    let asked = false;
+    server.use(http.get('*/api/skills', () => { asked = true; return HttpResponse.json(skillsData()); }));
+    renderWithClient(<IntegrationsPage />);
+    await screen.findByText('Not added. Your resume is enough; this adds detail for fit scoring.');
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(asked).toBe(false);
+    expect(auto()).toBeNull();
+  });
+
   it('empty: text and a primary Add account that opens the wizard at step 1', async () => {
     serve({ added: false });
     renderWithClient(<IntegrationsPage />);
@@ -136,7 +169,7 @@ describe('IntegrationsPage', () => {
   it.each([['linkedin', 'Read from LinkedIn'], ['pdf', 'Added from a PDF'], ['paste', 'Pasted']] as const)('profile added from %s says "%s" with the date and count', async (source, words) => {
     serve({ profile: { chars: 10937, source, addedAt: Date.parse('2026-11-22T12:00:00') } });
     renderWithClient(<IntegrationsPage />);
-    expect(await screen.findByText(new RegExp(`^${words} Nov 22, 2026 \\(10,937 characters\\)\\. Used for fit scoring\\.$`))).toBeTruthy();
+    expect(await screen.findByText(new RegExp(`^${words} Nov 22, 2026 \\(10,937 characters\\)\\. Used for scoring and My skills\\.$`))).toBeTruthy();
     expect(has('Read again') && has('View text') && has('Replace') && has('Remove')).toBe(true);
   });
 

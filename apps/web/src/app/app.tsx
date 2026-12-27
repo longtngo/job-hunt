@@ -792,7 +792,7 @@ export function App() {
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
-      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
+      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} /></TabsContent>
       </div>
     </>
   );
@@ -854,7 +854,7 @@ export function App() {
                     <p className="mt-2 text-sm text-muted-foreground">It opens here. Settings has other choices for what happens after you decide.</p>
                   </div>
                 )}
-                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => goSettings('learned', () => { setSelectedId(null); setToLearning('#learning h2'); })} onRule={(target) => goSettings(target.startsWith('#auto-dismiss') ? 'scoring' : target.startsWith('#preferences') ? 'profile' : 'learned', () => { setSelectedId(null); setToLearning(target); })} />
+                onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => goSettings('learned', () => { setSelectedId(null); setToLearning('#learning h2'); })} onRule={(target) => goSettings(target.startsWith('#auto-dismiss') ? 'scoring' : target.startsWith('#my-skills') ? 'skills' : /^#(preferences|resume)/.test(target) ? 'profile' : 'learned', () => { setSelectedId(null); setToLearning(target); })} />
               </JobBar.Provider>
               {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className={HANDLE} />}
               {chatShown && (

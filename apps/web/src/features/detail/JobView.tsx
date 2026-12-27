@@ -39,6 +39,7 @@ import { afterMove } from './afterMove';
 import { useArchive } from './useArchive';
 import { JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { jobControl, jobPanel } from './job-control';
+import { Skills } from './Skills';
 import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Timeline, Why } from './Sections';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the view renders or opens.
@@ -46,7 +47,7 @@ const staleAsked = new Set<number>();
 export const ENDING: Record<Ended, { outcome: 'Abandoned' | 'Accepted' | 'Rejected'; ending?: 'noReply' | 'withdrew' }> = {
   passed: { outcome: 'Abandoned' }, noReply: { outcome: 'Abandoned', ending: 'noReply' }, withdrew: { outcome: 'Abandoned', ending: 'withdrew' }, accepted: { outcome: 'Accepted' }, rejected: { outcome: 'Rejected' },
 };
-type TabKey = 'why' | 'post' | 'company' | 'progress' | 'history';
+type TabKey = 'why' | 'skills' | 'post' | 'company' | 'progress' | 'history';
 type SnoozeFrom = 'main' | 'chevron' | 'change';
 
 export interface JobViewProps {
@@ -449,7 +450,11 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
   const history = d.company ? (d.companyJobs?.length ?? 0) : 0;
   const researchFailed = d.error?.run === 'research';
   const rounds = d.rounds.length;
-  const hasWhy = d.score != null || d.unscored || d.noProfile || (d.byHand && !d.error);
+  // The match is on and there is a score of the AI's to set it beside, or one on its way.
+  const hasSkills = d.scoreShare != null && (!!d.scoreDetail || !!d.matching);
+  const settings = onRule && ((target: string) => () => onRule(target));
+  const counts = !compact && !d.matching ? d.skillCounts : null;
+  const hasWhy = d.score != null || d.matching || d.unscored || d.noProfile || (d.byHand && !d.error);
   const count = (n: number) => <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground">{n}</span>;
   const tabs: { k: TabKey; label: ReactNode; title?: string; body: ReactNode }[] = [
     {
@@ -458,11 +463,18 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence} moved={!!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
-          {hasWhy ? <Why d={d} onLearned={onLearned} filtered={place === 'filtered' && rejected && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
+          {hasWhy ? <Why d={d} onLearned={onLearned} onSkills={hasSkills ? () => { pick('skills'); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="skills"]')?.focus()); } : undefined} onSkillsSettings={settings?.('#my-skills h2')} filtered={place === 'filtered' && rejected && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
         </div>
       ),
     },
-    { k: 'post', label: 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} /></> },
+    ...(hasSkills ? [{
+      k: 'skills' as const,
+      // The count's own width holds every value it can take, so no tab moves when it changes.
+      label: <>Skills{counts && <> <span className="rounded-full bg-muted px-1.5 text-center text-xs text-muted-foreground tabular-nums" style={{ minWidth: `calc(${2 * String(counts.total).length + 1}ch + 0.75rem)` }}>{counts.matched}/{counts.total}</span></>}</>,
+      // Drawn only while on show, so each visit orders the badges afresh.
+      body: tab === 'skills' && <Skills d={d} onResume={settings?.('#resume h2')} onSettings={settings?.('#my-skills h2')} />,
+    }] : []),
+    { k: 'post', label: compact && hasSkills ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} /></> },
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
       label: <>Company{researchFailed && <><span aria-hidden className="size-2 rounded-full bg-mid" /><span className="sr-only">, research failed</span></>}</>,
@@ -524,14 +536,14 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}
           {/* A job that may be a copy and has no score shows how sure the AI is in its place. */}
-          {d.duplicateOf && (d.stopped || d.moved) && d.score == null && (d.matchFailed || d.matchConfidence !== undefined) ? (
+          {d.duplicateOf && (d.stopped || d.moved) && d.score == null && !d.matching && (d.matchFailed || d.matchConfidence !== undefined) ? (
             <div data-testid="score" className="grid min-h-9 min-w-11 shrink-0 place-items-center rounded-md bg-mid-soft px-2 text-base font-semibold text-mid tabular-nums">
               <span aria-hidden>{d.matchFailed ? '?' : `${d.matchConfidence}%`}</span>
               <span className="sr-only">{d.matchFailed ? 'Copy check failed' : `${d.matchConfidence}% sure it is a job you have`}</span>
             </div>
           ) : !d.stopped && (
             <div className="grid shrink-0 justify-items-center gap-1">
-              <ScoreTile className="min-h-9 min-w-11 rounded-md px-2 text-base leading-tight" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={working && !!d.progress && !d.error} />
+              <ScoreTile className="min-h-9 min-w-11 rounded-md px-2 text-base leading-tight" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={d.matching || (working && !!d.progress && !d.error)} />
               {d.scoreYours && <YoursBadge>{copy.yours.badge}</YoursBadge>}
             </div>
           )}
@@ -582,8 +594,8 @@ export function JobView({ d, lists = { rejected: [] }, onClose, onOpen, onLink =
                 </div>
               )}
               <Tabs value={shown} onValueChange={pick} className="mt-4 gap-4">
-                <TabsList variant="line" aria-label="About this job" className="w-full justify-start gap-5 flex-wrap border-b p-0 group-data-horizontal/tabs:h-auto max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs">
-                  {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} title={t.title} className="h-11 flex-none px-0 text-sm compact:min-w-11 group-data-horizontal/tabs:after:bottom-0 after:bg-primary">{t.label}</TabsTrigger>)}
+                <TabsList variant="line" aria-label="About this job" className={cn('w-full justify-start gap-5 flex-wrap border-b p-0 group-data-horizontal/tabs:h-auto max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs', hasSkills && 'max-sm:justify-between max-sm:gap-x-0 @max-[400px]:gap-x-0 @max-[370px]:[&_button]:gap-0.5 @max-[370px]:[&_button>span]:px-1')}>
+                  {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} data-tab={t.k} title={t.title} className="h-11 flex-none px-0 text-sm compact:min-w-11 group-data-horizontal/tabs:after:bottom-0 after:bg-primary">{t.label}</TabsTrigger>)}
                 </TabsList>
                 {tabs.map((t) => <TabsContent key={t.k} value={t.k} forceMount hidden={t.k !== shown} tabIndex={-1}>{(seen.has(t.k) || t.k === shown) && t.body}</TabsContent>)}
               </Tabs>

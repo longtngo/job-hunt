@@ -67,8 +67,8 @@ it('JOB_HUNT_AI=fake drives both quick-check paths end to end: a "Misfit:" post 
   expect(await settled(fit, (j) => j.score !== null)).toMatchObject({ researchSkipped: null, companyResearch: { client: { name: 'Acme' } } });
 
   expect((await send('POST', `/jobs/${misfit}/run`, { kind: 'research' })).status).toBe(202);
-  const researched = await settled(misfit, (j) => j.researchSkipped === null);
-  expect(researched).toMatchObject({ companyResearch: { client: { name: 'Acme' } }, score: 7 });
+  const researched = await settled(misfit, (j) => j.researchSkipped === null && j.score !== null);
+  expect(researched).toMatchObject({ companyResearch: { client: { name: 'Acme' } }, score: 7.8 }); // the AI's 7 with the skill match
   // At least one of the two researched Acme with the AI (20 topics); a later one reuses that record. Both show its facts.
   const outputs = (await Promise.all([misfit, fit].map((id) => get(`/jobs/${id}/runs?kind=research`)))).flat()
     .filter((r: { state: string }) => r.state === 'done').map((r: { outputJson: string }) => JSON.parse(r.outputJson));
