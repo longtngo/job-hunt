@@ -375,7 +375,7 @@ test('the run view and its agent column scroll on their own, the action bar stay
   await expect(panel.getByText('Check this page before it goes to Acme')).toBeVisible(WAIT);
 
   // c) expanded at 1280x600: the agent column scrolls alone; the live view and the section stay put.
-  await page.getByRole('button', { name: '⤢ Expand' }).click();
+  await page.getByRole('button', { name: 'Expand', exact: true }).click();
   const section = page.getByRole('region', { name: 'Run screen' });
   const aside = page.getByRole('complementary', { name: 'What the agent is doing' });
   const exFrame = section.getByAltText('Live view of the application page').locator('xpath=../..');
@@ -647,7 +647,7 @@ test('Hand back is never where control was taken, and on a phone Expand puts "Sh
     await press(back);
     await expect(back).toHaveCount(0);
     if (width < 840) {
-      const expand = panel.getByRole('button', { name: '⤢ Expand' });
+      const expand = panel.getByRole('button', { name: 'Expand', exact: true });
       await expand.scrollIntoViewIfNeeded();
       const at = (await expand.boundingBox())!;
       await expand.click();
