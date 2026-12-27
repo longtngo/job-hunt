@@ -783,6 +783,18 @@ describe('SideChat, Add to chat', () => {
     expect(box().selectionStart).toBe(again.indexOf(ASK_PH));
   });
 
+  it('a second press selects the placeholder of the block it replaced, not of one below it', async () => {
+    serve();
+    const { qc } = mount();
+    const q1 = chatBlock('Why us?', 'a');
+    const q2 = chatBlock('Why now?', 'b');
+    await add(qc, q1);
+    typeIn(`${box().value}\n\n${q2}\nP.S. mention Zig.`);
+    await add(qc, q1);
+    expect(box().value).toBe(`${q1}\n\n${q2}\nP.S. mention Zig.`);
+    expect([box().selectionStart, box().selectionEnd]).toEqual([q1.indexOf(ASK_PH), q1.indexOf(ASK_PH) + ASK_PH.length]);
+  });
+
   it('a block whose Instruction line was removed does not take the next block with it: the new one goes below', async () => {
     serve();
     const { qc } = mount();

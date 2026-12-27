@@ -723,6 +723,31 @@ describe('ApplyPanel', () => {
     expect(screen.queryByText('Could not load this run.')).toBeNull();
   });
 
+  it('a Try again that fails again keeps its button, and focus stays on it', async () => {
+    serve(() => detail());
+    let reads = 0;
+    let answer!: () => void;
+    server.use(http.get('*/api/apply/runs/:id', async () => {
+      if (++reads > 1) await new Promise<void>((done) => { answer = done; });
+      return new HttpResponse(null, { status: 500 });
+    }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    await screen.findByRole('alert');
+    const again = btn('Try again');
+    again.focus();
+    fireEvent.click(again);
+    // While the retry is out: the same button, off, still focused.
+    await waitFor(() => expect(reads).toBe(2));
+    await waitFor(() => expect(again.getAttribute('aria-disabled')).toBe('true'));
+    expect(document.activeElement).toBe(again);
+    fireEvent.click(again); // off: no third read
+    answer();
+    await waitFor(() => expect(again.getAttribute('aria-disabled')).toBeNull());
+    expect(reads).toBe(2);
+    expect(document.activeElement).toBe(again);
+    expect(screen.getByRole('alert').textContent).toBe('Could not load this run.');
+  });
+
   it('Expand and Show the list switch modes; Close closes; Ask chat opens the chat about the job', async () => {
     serve(() => detail());
     const p = props();

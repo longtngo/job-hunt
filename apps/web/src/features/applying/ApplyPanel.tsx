@@ -248,7 +248,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
 /** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
 export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages, onAddToChat }: ApplyPanelProps) {
   useGuard();
-  const { data: r, isError, refetch } = useApplyRun(runId);
+  const { data: r, errorUpdateCount, isFetching, refetch } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
   const compact = useCompact();
   const [bar, setBar] = useState<HTMLElement | null>(null);
@@ -307,7 +307,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   }, [r?.state, r?.control, r?.turn, r?.questions.map((q) => q.fieldId).join(), r?.review?.page]);
 
   // The same elements as the loaded panel around it, so what holds the panel holds it still once the run is read.
-  const retried = useRef(false); // Try again takes its own button away
+  const retried = useRef(false); // a Try again that works takes its own button away
   useEffect(() => {
     if (!r) return;
     const lost = !document.activeElement || document.activeElement === document.body;
@@ -329,10 +329,11 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
           </div>
         </div>
         <div className="mx-auto grid w-full max-w-[760px] justify-items-start gap-3 p-4">
-          {isError ? (
+          {/* Not isError: a refetch with no data is pending again, which would take Try again and its focus away. */}
+          {errorUpdateCount > 0 ? (
             <>
               <p role="alert" className="text-sm text-muted-foreground">Could not load this run.</p>
-              <Button variant="outline" onClick={() => { retried.current = true; void refetch(); }}>Try again</Button>
+              <Button variant="outline" disabled={isFetching} onClick={() => { retried.current = true; void refetch(); }}>Try again</Button>
             </>
           ) : (
             <div role="status" className="grid w-full gap-3">
