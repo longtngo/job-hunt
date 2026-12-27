@@ -206,17 +206,22 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   }, [unsent, drafts, key, setText, qc, jobId]);
   // Add to chat: the block goes under what is typed, in place of one for the same question, and the instruction is ready to be typed over.
   useEffect(() => {
-    const block = add && takeAdd(qc, jobId);
     const el = input.current;
-    if (!block || !el) return;
+    const block = el && add && takeAdd(qc, jobId); // no box (the job is gone): it stays in the store
+    if (!el || !block) return;
     const typed = drafts.get(key) ?? '';
-    const at = `\n${typed}\n`.indexOf(`\n${block.slice(0, block.indexOf('\n'))}\n`); // its Question line, whole
-    const kept = (at < 0 ? typed : typed.slice(0, at)).trimEnd();
-    const next = kept ? `${kept}\n\n${block}` : block;
+    const lines = typed.split('\n');
+    const from = lines.indexOf(block.slice(0, block.indexOf('\n'))); // its Question line, whole
+    // ponytail: a block is found by its lines, so a draft holding its own "Question: " or "Instruction: " line is not replaced cleanly. Upgrade path: keep the placed block's text and match that.
+    const end = from < 0 ? -1 : lines.findIndex((l, i) => i > from && /^(Question|Instruction): /.test(l));
+    const own = end >= 0 && lines[end].startsWith('Instruction: '); // not the next block's: that one is not ours to cut
+    const above = own ? lines.slice(0, from).map((l) => `${l}\n`).join('') : typed.trim() ? `${typed.trimEnd()}\n\n` : '';
+    const below = own ? lines.slice(end + 1).map((l) => `\n${l}`).join('') : '';
+    const next = `${above}${block}${below}`;
     el.value = next; // now, not at the next draw: the selection needs the words there
     setText(next);
     el.focus();
-    const ph = next.lastIndexOf(ASK_PH);
+    const ph = above.length + block.lastIndexOf(ASK_PH);
     el.setSelectionRange(ph, ph + ASK_PH.length);
     el.scrollTop = 0;
   }, [add, drafts, key, setText, qc, jobId]);
@@ -369,7 +374,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
               ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
               // A block from a draft card is in: more room, so that all of it shows.
               className={cn('max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]',
-                /^Question: /m.test(text) && text.includes('\nDraft: ') && 'max-h-[440px]')}
+                /^Question: /m.test(text) && text.includes('\nDraft: ') && 'max-h-[min(440px,55dvh)]')}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
             />
             {answering

@@ -697,6 +697,18 @@ describe('ApplyPanel', () => {
     expect(p.onClose).toHaveBeenCalledOnce();
   });
 
+  it('phone loading: Back to Applying, as the loaded header has, and no Close', async () => {
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
+    onTestFinished(() => media.mockRestore());
+    serve(() => detail());
+    server.use(http.get('*/api/apply/runs/:id', async () => { await delay('infinite'); return HttpResponse.json(detail()); }));
+    const p = props();
+    renderWithClient(<ApplyPanel {...p} />);
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    fireEvent.click(btn('Back to Applying'));
+    expect(p.onClose).toHaveBeenCalledOnce();
+  });
+
   it('a run that cannot be read says so, and Try again reads it again', async () => {
     serve(() => detail());
     let fail = true;
@@ -704,8 +716,10 @@ describe('ApplyPanel', () => {
     renderWithClient(<ApplyPanel {...props()} />);
     expect((await screen.findByRole('alert')).textContent).toBe('Could not load this run.');
     fail = false;
+    btn('Try again').focus();
     fireEvent.click(btn('Try again'));
     expect(await screen.findByRole('button', { name: 'Take control' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-run-title]')));
     expect(screen.queryByText('Could not load this run.')).toBeNull();
   });
 

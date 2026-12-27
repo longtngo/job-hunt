@@ -307,10 +307,13 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   }, [r?.state, r?.control, r?.turn, r?.questions.map((q) => q.fieldId).join(), r?.review?.page]);
 
   // The same elements as the loaded panel around it, so what holds the panel holds it still once the run is read.
+  const retried = useRef(false); // Try again takes its own button away
   useEffect(() => {
-    if (!r || !focus?.current) return;
-    focus.current = false;
-    heading.current?.focus({ preventScroll: true });
+    if (!r) return;
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (focus?.current || (retried.current && lost)) heading.current?.focus({ preventScroll: true });
+    if (focus) focus.current = false;
+    retried.current = false;
   }, [!!r]);
 
   if (!r) return (
@@ -319,15 +322,17 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
         {/* The loaded panel's top bar, so nothing jumps when the run is read. A phone's Stop is at the bottom. */}
         <div className="border-b py-2">
           <div className="mx-auto flex w-full max-w-[760px] items-start gap-2 px-4">
-            {!compact && <Button variant="outline" className="text-destructive" disabled>Stop</Button>}
-            <Button variant="ghost" className="ml-auto" onClick={onClose}><XIcon />Close</Button>
+            {compact ? <Button variant="ghost" className="-ml-2.5" aria-label="Back to Applying" onClick={onClose}><ChevronLeftIcon />Applying</Button> : <>
+              <Button variant="outline" className="text-destructive" disabled>Stop</Button>
+              <Button variant="ghost" className="ml-auto" onClick={onClose}><XIcon />Close</Button>
+            </>}
           </div>
         </div>
         <div className="mx-auto grid w-full max-w-[760px] justify-items-start gap-3 p-4">
           {isError ? (
             <>
               <p role="alert" className="text-sm text-muted-foreground">Could not load this run.</p>
-              <Button variant="outline" onClick={() => void refetch()}>Try again</Button>
+              <Button variant="outline" onClick={() => { retried.current = true; void refetch(); }}>Try again</Button>
             </>
           ) : (
             <div role="status" className="grid w-full gap-3">

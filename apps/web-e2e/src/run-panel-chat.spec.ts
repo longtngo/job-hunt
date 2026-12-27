@@ -11,6 +11,8 @@ test.beforeEach(({ page }) => patientMenus(page));
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 60_000 };
 const ASK = '<how do you want to change this?>';
+// Long enough that the chat box cannot show the whole block: the height cap is what is measured.
+const LONG = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
 const ROUTES: Record<string, string> = {
   '/j/post': '<h1>Engineer</h1><a href=/j/form>Apply for this job</a>',
   '/j/form': '<form method=post action=/j/step2><label for=fn>Full name</label><input id=fn name=fn><label for=em>Email</label><input id=em name=em type=email><label for=yrs>Years of Zig experience</label><input id=yrs name=yrs required><button type=submit>Next</button></form>',
@@ -149,10 +151,12 @@ test('the run panel at 320, 390, 768, 1280 and 1440 px', async ({ page, request 
         await expect.poll(() => box.evaluate((e: HTMLTextAreaElement) => e.value.slice(e.selectionStart, e.selectionEnd)), { message: `${at}: selection` }).toBe(ASK);
         await focused(page, `${at}: Add to chat`);
       };
+      await panel.getByRole('textbox', { name: 'Draft answer' }).fill(LONG);
       await addToChat();
-      const size = await box.evaluate((e: HTMLTextAreaElement) => ({ scroll: e.scrollHeight, client: e.clientHeight, height: e.getBoundingClientRect().height }));
+      const size = await box.evaluate((e: HTMLTextAreaElement) => ({ scroll: e.scrollHeight, client: e.clientHeight, height: e.getBoundingClientRect().height, top: e.scrollTop }));
       m.box = size;
-      expect(size.scroll <= size.client + 1 || Math.abs(size.height - 440) <= 1, `${at}: the whole block shows ${JSON.stringify(size)}`).toBe(true);
+      expect(size.scroll <= size.client + 1 || Math.abs(size.height - 440) <= 1, `${at}: the whole block shows, or the box is at its cap ${JSON.stringify(size)}`).toBe(true);
+      expect(size.top, `${at}: scrolled to the top`).toBe(0);
       const covers = await toRun.isVisible();
       m.chat = covers ? 'full page' : 'beside';
       if (covers) await leave();
@@ -193,6 +197,22 @@ test('the run panel at 320, 390, 768, 1280 and 1440 px', async ({ page, request 
       console.log('B187 ' + JSON.stringify(m));
     });
   }
+  // A short window: the box is capped by it, so the chat's header and Send stay on screen.
+  await test.step('1280x600', async () => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto(runUrl);
+    await panel.getByRole('textbox', { name: 'Draft answer' }).fill(LONG, WAIT);
+    await press(panel.getByRole('button', { name: 'Add to chat' }));
+    const box = page.getByRole('textbox', { name: 'Message' });
+    await expect(box).toBeFocused();
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await expect(send).toBeEnabled(WAIT);
+    /** Whole inside the window, and nothing drawn over its middle. */
+    const onScreen = (l: Locator) => l.evaluate((e) => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight && e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); });
+    console.log('B187 600 ' + JSON.stringify(await box.boundingBox()));
+    expect(await onScreen(page.getByRole('button', { name: 'Hide chat' })), '1280x600: Hide chat on screen').toBe(true);
+    expect(await onScreen(send), '1280x600: Send on screen').toBe(true);
+  });
   // The panel still polls the run: a poll in flight at the end is not the test's failure.
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });

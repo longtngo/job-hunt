@@ -8,7 +8,7 @@ import { company, detail, testQueryClient } from '../../test/fixtures';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
-import { addToChat, ASK_PH, chatBlock } from './live';
+import { addToChat, ASK_PH, chatBlock, takeAdd } from './live';
 import { setChatMeta } from './chatMeta';
 
 /** The app's board keeps the jobs query mounted, so sendChat's last step (refetching jobs) takes a network round trip after the chat rows land. */
@@ -677,6 +677,14 @@ describe('SideChat', () => {
       server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ message: 'gone' }, { status: 404 })));
       await notice(101);
     });
+    it('a block added while the notice shows is kept for later, not dropped', async () => {
+      serve({ chatStatus: 404 });
+      const qc = testQueryClient(false);
+      mount(101, undefined, qc);
+      await screen.findByRole('heading', { name: "This job isn't here any more" });
+      await act(async () => { addToChat(qc, 101, 'Question: Q?\nDraft: a\nInstruction: x'); await new Promise((r) => setTimeout(r, 10)); });
+      expect(takeAdd(qc, 101)).toBe('Question: Q?\nDraft: a\nInstruction: x');
+    });
     it('its Close asks the panel to close this chat', async () => {
       serve({ chatStatus: 404 });
       const onClose = await notice(101);
@@ -735,12 +743,12 @@ describe('SideChat, Add to chat', () => {
     expect(box().selectionStart).toBe(block.lastIndexOf(ASK_PH));
     expect(document.activeElement).toBe(box());
     expect(box().scrollTop).toBe(0);
-    expect(box().className).toContain('max-h-[440px]');
+    expect(box().className).toContain('max-h-[min(440px,55dvh)]');
     expect(box().className).not.toContain('max-h-[min(11.5rem,30dvh)]');
     expect(hits).toEqual([]);
     typeIn('');
     expect(box().className).toContain('max-h-[min(11.5rem,30dvh)]');
-    expect(box().className).not.toContain('max-h-[440px]');
+    expect(box().className).not.toContain('max-h-[min(440px,55dvh)]');
   });
 
   it('keeps what is typed above the block; a second add replaces the first block', async () => {
@@ -758,6 +766,31 @@ describe('SideChat, Add to chat', () => {
     typeIn(box().value.replace(ASK_PH, 'warmer'));
     await add(qc, second);
     expect(box().value).toBe(`Also: keep it under 150 words.\n\n${second}`);
+  });
+
+  it('a second press replaces only its own block: another question and the words after it stay', async () => {
+    serve();
+    const { qc } = mount();
+    const q1 = chatBlock('Why us?', 'a');
+    const q2 = chatBlock('Why now?', 'b').replace(ASK_PH, 'i2');
+    await add(qc, q1);
+    typeIn(`${box().value}\n\n${q2}\nP.S. mention Zig.`);
+    const again = chatBlock('Why us?', 'Shorter.');
+    await add(qc, again);
+    expect(box().value).toBe(`${again}\n\n${q2}\nP.S. mention Zig.`);
+    expect(box().value.match(/^Question: Why us\?$/gm)).toHaveLength(1);
+    expect(selected()).toBe(ASK_PH);
+    expect(box().selectionStart).toBe(again.indexOf(ASK_PH));
+  });
+
+  it('a block whose Instruction line was removed does not take the next block with it: the new one goes below', async () => {
+    serve();
+    const { qc } = mount();
+    const rest = `Question: Why us?\nDraft: a\n\n${chatBlock('Why now?', 'b')}`;
+    typeIn(rest);
+    const q1 = chatBlock('Why us?', 'c');
+    await add(qc, q1);
+    expect(box().value).toBe(`${rest}\n\n${q1}`);
   });
 
   it('a block for another question goes below, also one whose words only start the same', async () => {
@@ -783,7 +816,7 @@ describe('SideChat, Add to chat', () => {
     mount(101, undefined, qc);
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     expect(box().value).toBe(block.replace(ASK_PH, 'warmer'));
-    expect(box().className).toContain('max-h-[440px]'); // still in, after the chat was away
+    expect(box().className).toContain('max-h-[min(440px,55dvh)]'); // still in, after the chat was away
   });
 
   it('the close button hides the chat', () => {
