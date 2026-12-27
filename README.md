@@ -2,7 +2,51 @@
 
 A local, single-user tracker for job applications. Paste job links and it reads each post, researches the company, scores the fit against your profile, and keeps the jobs on an Inbox and a Kanban board. Your jobs are saved on your own computer. What each step needs goes to Claude, and the app also contacts job sites, the web and, if you use Apply for me, employers' application sites.
 
-**See it with screenshots:** <https://longtngo.github.io/job-hunt/>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/inbox-dark.webp">
+  <img src="site/public/img/inbox-light.webp" alt="Inbox: jobs in order of fit, with the best one open">
+</picture>
+
+**Quick tour:** <https://longtngo.github.io/job-hunt/>
+
+## What it does
+
+The pictures show the real app with made-up jobs and people.
+
+**Finds jobs.** Save a search and it looks for you, or paste your own links. It says why it skipped the rest.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/search-dark.webp">
+  <img src="site/public/img/search-light.webp" alt="A search run: three jobs added, five links skipped" width="640">
+</picture>
+
+**Scores the fit.** It checks your skills against each post. If it got one wrong, you fix it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/skills-dark.webp">
+  <img src="site/public/img/skills-light.webp" alt="Skills in the post: you have 10, and Kafka is missing" width="640">
+</picture>
+
+**Looks into the company.** Culture, stability and pay, with links to its sources.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/company-dark.webp">
+  <img src="site/public/img/company-light.webp" alt="Company summary, and the posted pay beside three outside figures" width="640">
+</picture>
+
+**Fills in the application (beta, off until you turn it on).** It lists every answer and where it came from.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/form-dark.webp">
+  <img src="site/public/img/form-light.webp" alt="Every answer in an application and where it came from" width="640">
+</picture>
+
+**Keeps track until the offer.** Stages, follow-ups due and interview dates.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/board-dark.webp">
+  <img src="site/public/img/board-light.webp" alt="Applications by stage, with follow-ups due and interview dates">
+</picture>
 
 ## Install on a Mac
 
