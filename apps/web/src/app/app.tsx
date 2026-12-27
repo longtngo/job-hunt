@@ -56,6 +56,8 @@ const entry = () => window.history.state as Entry;
 /** Cancelable, so the layer that takes it can say so and the ones under it leave it alone. */
 const ESCAPE = { key: 'Escape', bubbles: true, cancelable: true };
 
+/** The look of a divider that sets a column's width (lib/resize.ts). */
+const HANDLE = 'relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary';
 export function App() {
   // Desktop app (the health answer has a `shell` key): the setup page, and the sign-in and browser banners. Off it none of this shows.
   // Until health has answered (or failed, which reads as not the desktop app, as before the shell existed) nothing of the app is drawn.
@@ -223,6 +225,7 @@ export function App() {
   const column3 = chatOn && !compact && !nar && tab !== 'applying';
   const split = useSplit(listPage ? 'list' : 'job', { taken: column3 ? chatSplit.width : 0, ...(listPage && column3 && under1440 && { normal: 320 }) });
   if (listPage) listWidth.current = split.width;
+  const applyingSplit = useSplit('applying');
   const [splitRow, chatRow] = [split.row, chatSplit.row];
   const row = useCallback((el: HTMLDivElement | null) => { splitRow(el); chatRow(el); }, [splitRow, chatRow]);
   const board = boardLists(live, placeCtx);
@@ -674,8 +677,13 @@ export function App() {
       )}
       <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} at={found} onAt={setFound} onPage={setSearchPage} startNew={newSearch} onStarted={() => setNewSearch(false)} /></TabsContent>
       {/* The list of runs (kept with no live jobs left, as Profile is), and the open run beside it or, where there is no room, in its place. */}
-      <TabsContent value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
-        {!(run && (expanded || oneColumn)) && <div className={cn('min-h-0 min-w-0 overflow-auto', run || !oneColumn ? 'w-[360px] shrink-0 border-r' : 'flex-1')}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={(id) => jobOpener.current(id)} onInbox={() => setTab('inbox')} /></div>}
+      <TabsContent ref={applyingSplit.row} value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
+        {!(run && (expanded || oneColumn)) && (
+          <>
+            <div className={cn('min-h-0 min-w-0 overflow-auto', oneColumn ? 'flex-1' : 'shrink-0 border-r')} style={oneColumn ? undefined : { width: applyingSplit.width }}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={(id) => jobOpener.current(id)} onInbox={() => setTab('inbox')} /></div>
+            {!oneColumn && <div {...applyingSplit.handle} className={HANDLE} />}
+          </>
+        )}
         {!run && !oneColumn && <p className="flex-1 self-center text-center text-sm text-muted-foreground">Select a run to see what the agent did</p>}
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
@@ -719,7 +727,7 @@ export function App() {
             <div inert={pageUp} className={expanded || subPage ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
             <main ref={row} className="flex min-h-[40dvh] flex-1">
               <div inert={pageUp || (compact && chatShown)} className={cn('flex min-h-0 min-w-0 flex-col', nar && tab === 'applying' && chatShown && 'hidden', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
-              {beside && !aside && !!live.length && <div {...split.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
+              {beside && !aside && !!live.length && <div {...split.handle} className={HANDLE} />}
               {unreadSide && !q ? (
                 <section aria-label="Links that could not be read" className={cn('flex min-h-0 flex-col bg-card [&>:first-child]:flex-1', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>
                   <UnreadSide jobs={live} unread={lists.unread} onOpen={openRow} onBack={mode === 'page' ? () => goBack(() => setList('decide')) : undefined} />
@@ -737,7 +745,7 @@ export function App() {
                 )}
                 onInbox={() => { setSelectedId(null); go('inbox'); }} onLearned={() => goSettings('learned', () => { setSelectedId(null); setToLearning('#learning h2'); })} onRule={(target) => goSettings(target.startsWith('#auto-dismiss') ? 'scoring' : target.startsWith('#preferences') ? 'profile' : 'learned', () => { setSelectedId(null); setToLearning(target); })} />
               </JobBar.Provider>
-              {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className="relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary" />}
+              {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className={HANDLE} />}
               {chatShown && (
                 <div className={cn('flex min-h-0 flex-col', compact ? 'fixed inset-0 z-30' : !nar && !chatGone ? 'shrink-0 border-l' : chatGone || listPage || tab === 'applying' ? 'min-w-0 flex-1' : 'shrink-0')}
                   style={compact || chatGone || (nar && (listPage || tab === 'applying')) ? undefined : { width: nar ? split.width : chatSplit.width }}>

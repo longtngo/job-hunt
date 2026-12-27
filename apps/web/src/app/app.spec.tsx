@@ -203,7 +203,7 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull());
     // Both panes stay: the list keeps its width, and the right one says what goes there.
     expect(screen.getByText('Select a run to see what the agent did')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Now' }).closest('[role="tabpanel"] > div')!.className).toContain('w-[360px]');
+    expect(screen.getByRole('heading', { name: 'Now' }).closest<HTMLElement>('[role="tabpanel"] > div')!.style.width).toBe('360px');
   });
 
   it('on a phone, Applying with no run open is the list alone, across the screen', async () => {
@@ -217,7 +217,43 @@ describe('App shell', () => {
       const list = (await screen.findByRole('heading', { name: 'Now' })).closest('[role="tabpanel"] > div')!;
       expect(list.className).toContain('flex-1');
       expect(screen.queryByText('Select a run to see what the agent did')).toBeNull();
+      expect(screen.queryByRole('separator', { name: 'Resize the run list' })).toBeNull();
+      expect((list as HTMLElement).style.width).toBe('');
     } finally { l.restore(); }
+  });
+
+  it('the run list has a divider, with a run open or not, and its width is remembered apart from the Inbox\'s', async () => {
+    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
+    serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
+    server.use(
+      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
+      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
+      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
+    );
+    const width = (name: string) => Number(screen.getByRole('separator', { name }).getAttribute('aria-valuenow'));
+    const list = () => screen.getByRole('heading', { name: 'Now' }).closest<HTMLElement>('[role="tabpanel"] > div')!.style.width;
+    const toApplying = async () => fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
+    const first = renderApp();
+    await screen.findByRole('separator', { name: 'Resize the list' });
+    const inbox = width('Resize the list');
+    await toApplying();
+    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
+    const side = await screen.findByRole('complementary', { name: 'Apply for me' });
+    expect(width('Resize the run list')).toBe(360);
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize the run list' }), { key: 'ArrowRight' });
+    expect(width('Resize the run list')).toBe(376);
+    expect(list()).toBe('376px');
+    fireEvent.click(within(side).getByRole('button', { name: 'Close' }));
+    await screen.findByText('Select a run to see what the agent did');
+    expect(width('Resize the run list')).toBe(376);
+    first.unmount();
+    window.history.replaceState(null, '', '/');
+    renderApp();
+    await screen.findByRole('separator', { name: 'Resize the list' });
+    expect(width('Resize the list')).toBe(inbox);
+    await toApplying();
+    await screen.findByRole('heading', { name: 'Now' });
+    expect(list()).toBe('376px');
   });
 
 
