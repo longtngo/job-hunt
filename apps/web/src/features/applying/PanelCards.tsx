@@ -72,7 +72,7 @@ function Lookups({ lookups, folders }: { lookups: number; folders: string[] }) {
 }
 
 /** `late`: set when this card came where an answered one stood (press.ts gives its first press longer). */
-function QuestionCard({ r, q, first, only, late, onAddToChat }: { r: ApplyRunDetail; q: Question; first: boolean; only: boolean; late?: string } & Pick<PanelCardsProps, 'onAddToChat'>) {
+function QuestionCard({ r, q, first, late, onAddToChat }: { r: ApplyRunDetail; q: Question; first: boolean; late?: string } & Pick<PanelCardsProps, 'onAddToChat'>) {
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
   const again = useDraftAgain(r.id);
@@ -99,7 +99,7 @@ function QuestionCard({ r, q, first, only, late, onAddToChat }: { r: ApplyRunDet
   const sent = () => drafts.delete(key);
   const use = () => once('use', () => answer.mutateAsync(keep ? { fieldId: q.fieldId, value: v, remember } : { fieldId: q.fieldId, value: v }).then(sent));
   const skip = () => once('skip', () => answer.mutateAsync({ fieldId: q.fieldId, skip: true }).then(sent));
-  // One question: its button is the card's main action, in the bar. More: each keeps its own beside its box, the first one filled.
+  // Always in the card, however many questions: the first one filled.
   const useBtn = <Button key="use" data-typed-past="" data-late={late} variant={first ? 'default' : 'outline'} disabled={busy || blank} onClick={use}>Use this answer</Button>;
   if (essay) return (
     <div className={ASK} data-late={late} data-card={late}>
@@ -109,8 +109,7 @@ function QuestionCard({ r, q, first, only, late, onAddToChat }: { r: ApplyRunDet
       <Textarea aria-label="Draft answer" aria-describedby={again.data?.drafted === false ? keptId : undefined} className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} readOnly={again.isPending} onChange={(e) => setV(e.target.value)} />
       {q.draft && q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
       <Note>{!q.draft ? 'No draft yet. Write one, Draft again, or Add to chat. ' : q.lookups === 0 && 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. '}Essays are not remembered; each job gets its own.</Note>
-      {only && <Actions>{useBtn}</Actions>}
-      <Row>{!only && useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }).then((a) => { if (a?.drafted !== false) sent(); }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button>{onAddToChat && <Button size="sm" variant="outline" onClick={() => onAddToChat(r.jobId, chatBlock(q.label, v))}><MessageCirclePlusIcon />Add to chat</Button>}</Row>
+      <Row>{useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }).then((a) => { if (a?.drafted !== false) sent(); }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button>{onAddToChat && <Button size="sm" variant="outline" onClick={() => onAddToChat(r.jobId, chatBlock(q.label, v))}><MessageCirclePlusIcon />Add to chat</Button>}</Row>
       {again.data?.drafted === false && <p id={keptId} role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
@@ -140,7 +139,7 @@ function QuestionCard({ r, q, first, only, late, onAddToChat }: { r: ApplyRunDet
           : q.kind === 'essay'
             ? <Textarea aria-label="Your answer" aria-describedby={described} className={cn(FIELD, 'min-h-[70px] flex-[1_1_100%] resize-y')} value={v} onChange={(e) => setV(e.target.value)} />
             : <Input aria-label="Your answer" aria-describedby={described} className={cn('min-w-0 flex-[1_1_160px]', FIELD)} value={v} onChange={(e) => setV(e.target.value)} />}
-        {only ? <Actions>{useBtn}</Actions> : useBtn}
+        {useBtn}
       </Row>
       {keep && (
         <label className="flex items-start gap-[7px] text-xs">
@@ -432,7 +431,7 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   }
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
-  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} only={r.questions.length === 1} late={gone ? `${r.id}:${q.fieldId}:${q.label}:${gone}` : undefined} onAddToChat={p.onAddToChat} />)}</>;
+  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} late={gone ? `${r.id}:${q.fieldId}:${q.label}:${gone}` : undefined} onAddToChat={p.onAddToChat} />)}</>;
   // A question turn whose questions are all answered is about to go on: nothing to show.
   return r.turn === 'question' ? null : <TurnCard r={r} />;
 }

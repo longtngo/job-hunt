@@ -282,6 +282,28 @@ const BUTTONS: [string, PanelMode, () => Partial<ApplyRunDetail>][] = [
   ['No', 'expanded', () => ({ state: 'confirm', endedAt: AT })],
 ];
 
+describe('"Use this answer" stays in its question\'s card', () => {
+  const cardOf = (label: string) => screen.getByText(label).closest<HTMLElement>('[class*="rounded-[9px]"]')!;
+
+  it.each<[Question['kind']]>([['text'], ['essay']])('one %s question, side panel with its bar', async (kind) => {
+    serve(detail({ state: 'waiting', turn: 'question', questions: [{ ...q('f1'), kind }] }));
+    const { container } = render(panel('side', { onAddToChat: vi.fn() }));
+    const use = await screen.findByRole('button', { name: 'Use this answer' });
+    expect(container.querySelector('[data-actions]')).toBeTruthy();
+    expect(use.closest('[data-actions]')).toBeNull();
+    expect(cardOf('Question f1').contains(use)).toBe(true);
+    if (kind === 'essay') for (const name of ['Draft again', 'Add to chat']) expect(screen.getByRole('button', { name }).parentElement).toBe(use.parentElement);
+  });
+
+  it('two questions: each card holds its own, none in the bar', async () => {
+    serve(detail({ state: 'waiting', turn: 'question', questions: [q('f1'), q('f2')] }));
+    render(panel());
+    const uses = await screen.findAllByRole('button', { name: 'Use this answer' });
+    expect(uses.map((b) => b.closest('[data-actions]'))).toEqual([null, null]);
+    expect(['Question f1', 'Question f2'].map((l, i) => cardOf(l).contains(uses[i]))).toEqual([true, true]);
+  });
+});
+
 describe('every button that acts goes through the rule', () => {
   it.each(BUTTONS)('%s (%s) takes no press as it appears, then one', async (name, mode, o) => {
     const hits = serve(detail(o()));

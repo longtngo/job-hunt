@@ -453,18 +453,19 @@ test('keyboard focus on the Draft answer box lands below the action bar, and a s
   const draft = panel.getByRole('textbox', { name: 'Draft answer' });
   await expect(draft).toBeVisible(WAIT);
   const use = panel.getByRole('button', { name: 'Use this answer' });
-  const again = panel.getByRole('button', { name: 'Draft again' });
-  await panel.evaluate((e) => { e.scrollTop = e.scrollHeight; });
-  await again.evaluate((e: HTMLElement) => e.focus({ preventScroll: true }));
+  // Start with the box behind the bar, at the panel's top edge: Chrome counts that as in view and would leave it there.
+  await draft.evaluate((e) => { const a = e.closest('aside')!; a.scrollTop += e.getBoundingClientRect().top - a.getBoundingClientRect().top; });
+  const bar = (await panel.locator('[data-actions]').boundingBox())!;
+  expect((await draft.boundingBox())!.y).toBeLessThan(bar.y + bar.height - 1);
+  await use.evaluate((e: HTMLElement) => e.focus({ preventScroll: true }));
   await page.keyboard.press('Shift+Tab');
   await expect(draft).toBeFocused();
-  const bar = (await panel.locator('[data-actions]').boundingBox())!;
   expect((await draft.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
   // Focusing a box that is already in view must not move the panel (phone width).
   await page.setViewportSize({ width: 390, height: 800 });
   await draft.scrollIntoViewIfNeeded();
   const st = await panel.evaluate((e) => e.scrollTop);
-  await again.evaluate((e: HTMLElement) => e.focus({ preventScroll: true }));
+  await use.evaluate((e: HTMLElement) => e.focus({ preventScroll: true }));
   await page.keyboard.press('Shift+Tab');
   await expect(draft).toBeFocused();
   expect(await panel.evaluate((e) => e.scrollTop)).toBe(st);
@@ -504,13 +505,23 @@ test('nothing is sent by a press meant for something else: a double click where 
   await page.mouse.click(at.x, at.y);
   const trigger = panel.getByRole('button', { name: 'Send this page…' });
   const dialog = page.getByRole('dialog');
-  await trigger.waitFor(WAIT);
-  // The next card's button stands where the last one did. Pressed there at once, and again 150, 500 and 1200 ms later.
+  // Seen within a frame, not by waitFor's slower retries: the times below count from when the button came.
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Send this page…'), undefined, WAIT);
+  // A new button, "Send this page…", comes into the bar. Pressed where it appears at once, and again 150, 500 and 1200 ms later:
+  // it asks nothing until it has stood 800 ms, so only the last press opens the question, and none sends.
+  const appeared = Date.now();
+  const n = (await trigger.boundingBox())!;
+  let judged = 0;
   for (const wait of [0, 150, 500, 1200]) {
     await page.waitForTimeout(wait);
-    await page.mouse.click(at.x, at.y);
+    if (await dialog.count()) break; // a late press opened it: the next would land on its overlay and close it
+    await page.mouse.click(n.x + n.width / 2, n.y + n.height / 2);
+    // A busy machine can push the third press past the 800 ms, where opening is right: it is judged only if it came in time.
+    if (wait < 1200 && Date.now() - appeared < 750) { expect(await dialog.count()).toBe(0); judged++; }
     expect(sent('/f/step2')).toEqual([]);
   }
+  expect(judged, 'no press came soon enough to test the guard').toBeGreaterThan(0);
+  await expect(dialog).toBeVisible(); // the presses were on the button
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
 
