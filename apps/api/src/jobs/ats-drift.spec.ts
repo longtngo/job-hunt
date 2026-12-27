@@ -12,6 +12,10 @@ describe('job-link rules vs atsPosting', () => {
     'https://boards.greenhouse.io/acme/jobs/1234567890',
     'https://job-boards.greenhouse.io/acme/jobs/1234567890',
     'https://jobs.lever.co/acme/abc123def456',
+    'https://jobs.ashbyhq.com/acme/abc123def456/',
+    'https://boards.greenhouse.io/acme/jobs/1234567890/',
+    'https://job-boards.greenhouse.io/acme/jobs/1234567890/',
+    'https://jobs.lever.co/acme/abc123def456/',
   ])('%s', (url) => {
     expect(atsPosting(url), `no board for ${url}`).not.toBeNull();
     expect(match(url), `no job-link rule matches ${url}`).toBe(true);

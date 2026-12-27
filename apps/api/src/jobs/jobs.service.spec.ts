@@ -113,6 +113,19 @@ describe('create', () => {
     expect(r.duplicates).toMatchObject([{ id }]);
   });
 
+  it('a link with and without a trailing slash is one job, whichever comes first', () => {
+    for (const [first, second] of [
+      ['https://acme.bamboohr.com/careers/123/', 'https://acme.bamboohr.com/careers/123'],
+      ['https://jobs.lever.co/acme/abc123def456', 'https://jobs.lever.co/acme/abc123def456/'],
+    ]) {
+      const [{ id }] = f.svc.create([first], false).created;
+      const r = f.svc.create([second], false);
+      expect(r.created, second).toEqual([]);
+      expect(r.duplicates, second).toMatchObject([{ id }]);
+    }
+    expect(f.handle.db.select().from(jobs).all()).toHaveLength(2);
+  });
+
   it('dryRun reports new and creates nothing', () => {
     const r = f.svc.create(['https://a.com/j/1', 'https://a.com/j/1/', 'https://b.com/j/2'], true);
     expect(r.new).toEqual(['https://a.com/j/1', 'https://b.com/j/2']);

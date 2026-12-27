@@ -71,6 +71,28 @@ describe('JOB_LINK_RULES', () => {
     }
   });
 
+  it('a job link ending in a slash matches and keeps the key of the plain link, on the sites where it opens the job', () => {
+    const match = matcherOf(JOB_LINK_RULES);
+    for (const href of [
+      'https://boards.greenhouse.io/acme/jobs/1234567890/',
+      'https://job-boards.greenhouse.io/acme/jobs/1234567890/',
+      'https://jobs.lever.co/acme/abc123def456/',
+      'https://jobs.ashbyhq.com/acme/abc123def456/',
+      'https://www.dice.com/job-detail/593dca2c-0b3a-410d-af83-f7b54592a444/',
+      'https://jobs.smartrecruiters.com/Acme/743999999999999-senior-engineer/',
+      'https://acme.bamboohr.com/careers/123/',
+    ]) {
+      expect(match(href), href).toBe(true);
+      const [slash, plain] = [href, href.slice(0, -1)].map((u) => (urlKey(u) as { key: string }).key);
+      expect(slash, href).toBeTruthy();
+      expect(slash, href).toBe(plain);
+    }
+    // Built In answers 404 to the slash link; iCIMS was not measured.
+    for (const href of ['https://builtin.com/job/network-engineer-ii/13368958/', 'https://careers-acme.icims.com/jobs/12345/job/']) {
+      expect(match(href), href).toBe(false);
+    }
+  });
+
   it('a 2,048-char job-shaped href still matches and a 2,049-char one does not', () => {
     const match = matcherOf(JOB_LINK_RULES);
     const base = 'https://boards.greenhouse.io/acme/jobs/1';

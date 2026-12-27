@@ -42,23 +42,32 @@ export const JOB_LINK_RULES: JobLinkRule[] = [
   { id: 'linkedin-collections', pattern: { protocol: 'https', hostname: 'www.linkedin.com', pathname: '/jobs/collections/recommended/*', search: '*currentJobId=*' }, sample: 'https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4087731266' },
   // `boards.greenhouse.io` is the older board host; `job-boards.greenhouse.io` is what new boards serve (verified live).
   { id: 'greenhouse', pattern: { protocol: 'https', hostname: 'boards.greenhouse.io', pathname: '/:board/jobs/:id' }, sample: 'https://boards.greenhouse.io/acme/jobs/1234567890', nonSamples: ['https://boards.greenhouse.io/acme'] },
+  // `-slash` rules: a slash link opens the same job on these sites (measured live 2026-12-27). None for Built In (its
+  // slash link is a 404) or iCIMS (could not be measured).
+  { id: 'greenhouse-slash', pattern: { protocol: 'https', hostname: 'boards.greenhouse.io', pathname: '/:board/jobs/:id/' }, sample: 'https://boards.greenhouse.io/acme/jobs/1234567890/', nonSamples: ['https://boards.greenhouse.io/acme/', 'https://boards.greenhouse.io/acme/jobs/'] },
   { id: 'greenhouse-job-boards', pattern: { protocol: 'https', hostname: 'job-boards.greenhouse.io', pathname: '/:board/jobs/:id' }, sample: 'https://job-boards.greenhouse.io/anthropic/jobs/5456619008' },
+  { id: 'greenhouse-job-boards-slash', pattern: { protocol: 'https', hostname: 'job-boards.greenhouse.io', pathname: '/:board/jobs/:id/' }, sample: 'https://job-boards.greenhouse.io/anthropic/jobs/5456619008/', nonSamples: ['https://job-boards.greenhouse.io/anthropic/', 'https://job-boards.greenhouse.io/anthropic/jobs/'] },
   // Shapes from `atsPosting` in apps/api/src/jobs/jobs.service.ts, which ships today (drift test pins them).
   { id: 'lever', pattern: { protocol: 'https', hostname: 'jobs.lever.co', pathname: '/:board/:id' }, sample: 'https://jobs.lever.co/acme/abc123def456', nonSamples: ['https://jobs.lever.co/acme'] },
+  { id: 'lever-slash', pattern: { protocol: 'https', hostname: 'jobs.lever.co', pathname: '/:board/:id/' }, sample: 'https://jobs.lever.co/acme/abc123def456/', nonSamples: ['https://jobs.lever.co/acme/', 'https://jobs.lever.co/acme/abc123def456/apply/'] },
   { id: 'ashby', pattern: { protocol: 'https', hostname: 'jobs.ashbyhq.com', pathname: '/:board/:id' }, sample: 'https://jobs.ashbyhq.com/acme/abc123def456' },
+  { id: 'ashby-slash', pattern: { protocol: 'https', hostname: 'jobs.ashbyhq.com', pathname: '/:board/:id/' }, sample: 'https://jobs.ashbyhq.com/acme/abc123def456/', nonSamples: ['https://jobs.ashbyhq.com/acme/', 'https://jobs.ashbyhq.com/acme/abc123def456/application/'] },
   // Workday career sites are `<company>.myworkdayjobs.com`; the posting sits under a `/job/` segment. `*` crosses `/`,
   // so one token each side covers the locale and city segments (`/en-US/Careers/job/City/Title_JR123`).
   { id: 'workday', pattern: { protocol: 'https', hostname: '*.myworkdayjobs.com', pathname: '/*/job/*' }, sample: 'https://acme.myworkdayjobs.com/en-US/Careers/job/Austin_TX/Software-Engineer_JR12345', nonSamples: ['https://acme.myworkdayjobs.com/en-US/Careers'] },
   // Verified live 2026-12-15 (Dice search results, Built In jobs index).
   { id: 'dice', pattern: { protocol: 'https', hostname: 'www.dice.com', pathname: '/job-detail/:id' }, sample: 'https://www.dice.com/job-detail/593dca2c-0b3a-410d-af83-f7b54592a444', nonSamples: ['https://www.dice.com/jobs'] },
-  { id: 'builtin', pattern: { protocol: 'https', hostname: 'builtin.com', pathname: '/job/:slug/:id' }, sample: 'https://builtin.com/job/network-engineer-ii/13368958', nonSamples: ['https://builtin.com/jobs'] },
-  // Documented shapes, not verified live in this run: each is host-specific, so a wrong shape means a missing
-  // plus, never a plus on the wrong site.
+  { id: 'dice-slash', pattern: { protocol: 'https', hostname: 'www.dice.com', pathname: '/job-detail/:id/' }, sample: 'https://www.dice.com/job-detail/593dca2c-0b3a-410d-af83-f7b54592a444/', nonSamples: ['https://www.dice.com/job-detail/'] },
+  { id: 'builtin', pattern: { protocol: 'https', hostname: 'builtin.com', pathname: '/job/:slug/:id' }, sample: 'https://builtin.com/job/network-engineer-ii/13368958', nonSamples: ['https://builtin.com/jobs', 'https://builtin.com/job/network-engineer-ii/13368958/'] },
+  // Each is host-specific, so a wrong shape means a missing plus, never a plus on the wrong site. iCIMS is the
+  // documented shape, not verified live; the others have been seen live.
   { id: 'smartrecruiters', pattern: { protocol: 'https', hostname: 'jobs.smartrecruiters.com', pathname: '/:company/:id' }, sample: 'https://jobs.smartrecruiters.com/Acme/743999999999999-senior-engineer' },
+  { id: 'smartrecruiters-slash', pattern: { protocol: 'https', hostname: 'jobs.smartrecruiters.com', pathname: '/:company/:id/' }, sample: 'https://jobs.smartrecruiters.com/Acme/743999999999999-senior-engineer/', nonSamples: ['https://jobs.smartrecruiters.com/Acme/'] },
   // No Workable rule: its posting path `/<company>/j/<id>` needs two tokens with only a slash or one letter
   // between them, which `isSafeRule` rejects, and the one-token shapes either match nothing or every path on
   // `apply.workable.com`. Workable postings get no plus; right-click and the drop button still send them.
   { id: 'bamboohr', pattern: { protocol: 'https', hostname: '*.bamboohr.com', pathname: '/careers/:id' }, sample: 'https://acme.bamboohr.com/careers/123' },
+  { id: 'bamboohr-slash', pattern: { protocol: 'https', hostname: '*.bamboohr.com', pathname: '/careers/:id/' }, sample: 'https://acme.bamboohr.com/careers/123/', nonSamples: ['https://acme.bamboohr.com/careers/'] },
   { id: 'icims', pattern: { protocol: 'https', hostname: '*.icims.com', pathname: '/jobs/:id/job' }, sample: 'https://careers-acme.icims.com/jobs/12345/job' },
   { id: 'jobvite', pattern: { protocol: 'https', hostname: 'jobs.jobvite.com', pathname: '/*/job/*' }, sample: 'https://jobs.jobvite.com/acme/job/abc123' },
 ];
