@@ -371,9 +371,10 @@ describe('under Take control', () => {
       await runner.run(f.url('/a'));
       expect(h.state).toMatchObject({ s: 'waiting', turn: 'not-ready' });
       runner.takeControl();
+      // Armed before the click: the server logs the request before the browser has the new document.
+      const loaded = what === 'a new page' || what.startsWith('a reload') ? runner.page?.waitForEvent('load') : undefined;
       await act(runner);
-      if (what === 'a new page' || what.startsWith('a reload')) await until(() => f.log.filter((x) => x.url === '/a').length === 2, 'loaded again');
-      await runner.page?.waitForLoadState();
+      await loaded;
       await runner.page?.evaluate(() => document.querySelector('#em2')?.removeAttribute('readonly'));
       void runner.handBack();
       await h.until('review');
@@ -386,9 +387,9 @@ describe('under Take control', () => {
     await runner.run(f.url('/a'));
     expect(h.state).toMatchObject({ s: 'waiting', turn: 'not-ready' });
     runner.takeControl();
+    const loaded = runner.page?.waitForEvent('load');
     await click(runner, '#go');
-    await until(() => f.log.filter((x) => x.url === '/a').length === 2, 'loaded again');
-    await runner.page?.waitForLoadState();
+    await loaded;
     void runner.handBack();
     await until(() => runner.snapshot().questions.some((q) => q.label.startsWith('Your nick')), 'asked');
     runner.takeControl();
@@ -547,8 +548,7 @@ describe('under Take control', () => {
     await runner.run(f.url('/a'));
     runner.takeControl();
     await click(runner, '#go');
-    await until(() => f.log.some((x) => x.url === '/b'), 'loaded');
-    await runner.page?.waitForLoadState();
+    await runner.page?.waitForURL(/\/b$/);
     void runner.handBack();
     await h.until('review');
     expect(runner.snapshot().questions).toEqual([]);

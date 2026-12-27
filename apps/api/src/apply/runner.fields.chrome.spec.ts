@@ -404,9 +404,9 @@ describe('the user sends from another page than the list was made on (backlog 11
     c.runner.approve();
     await until(() => (c.h.state as { turn?: string } | undefined)?.turn === 'no-move', 'no-move');
     c.runner.takeControl();
+    const loaded = c.runner.page?.waitForEvent('load');
     await click(c.runner, '#go');
-    await until(() => c.f.log.filter((x) => x.url === '/real').length === 2, 'the second load');
-    await c.runner.page?.waitForLoadState();
+    await loaded;
     void c.runner.handBack();
     await asked();
     c.runner.takeControl();
@@ -587,9 +587,9 @@ describe('the user sends from another page than the list was made on (backlog 11
         await until(() => turn(c.h) === 'no-move', 'no-move');
       }
       c.runner.takeControl();
+      const loaded = c.runner.page?.waitForEvent('load');
       await click(c.runner, '#go');
-      await until(() => c.f.log.filter((x) => x.url === '/real').length === 2, 'the second load');
-      await c.runner.page?.waitForLoadState();
+      await loaded;
       void c.runner.handBack();
       await upTo(c, label);
       c.runner.takeControl();
