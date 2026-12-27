@@ -383,6 +383,7 @@ describe('ApplyingPage: one request per click', () => {
     const lumen = await screen.findByText('Lumen Health', { selector: 'article *' }).then(() => row('Lumen Health'));
     fireEvent.click(within(lumen).getByRole('button', { name: /^Remove/ }));
     const rowStop = await within(lumen).findByRole('button', { name: 'Stop' });
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Apply for me' }).querySelector('[data-stop]')).toBeTruthy());
     const panelStop = await within(screen.getByRole('complementary', { name: 'Apply for me' })).findByRole('button', { name: 'Stop' });
     const hits: string[] = [];
     let release = () => undefined as void;
@@ -409,6 +410,7 @@ describe('ApplyingPage: one request per click', () => {
     const lumen = await screen.findByText('Lumen Health', { selector: 'article *' }).then(() => row('Lumen Health'));
     fireEvent.click(within(lumen).getByRole('button', { name: /^Remove/ }));
     const rowStop = await within(lumen).findByRole('button', { name: 'Stop' });
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Apply for me' }).querySelector('[data-stop]')).toBeTruthy());
     const panelStop = await within(screen.getByRole('complementary', { name: 'Apply for me' })).findByRole('button', { name: 'Stop' });
     const hits: string[] = [];
     let release = () => undefined as void;

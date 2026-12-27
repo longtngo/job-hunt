@@ -15,7 +15,8 @@ import { MessageBar } from '@/features/shell/MessageBar';
 import { spent, TIMES, useGuard } from './press';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { useCompact } from '@/lib/use-compact';
-import { ChevronLeftIcon } from 'lucide-react';
+import { ChevronLeftIcon, Maximize2Icon, MessageCircleIcon, XIcon } from 'lucide-react';
+import { Skeleton } from '@/components/ui/skeleton';
 
 /** Beside the list of the Applying page, or the run screen that fills it. */
 export type PanelMode = 'side' | 'expanded';
@@ -247,7 +248,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
 /** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
 export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages, onAddToChat }: ApplyPanelProps) {
   useGuard();
-  const { data: r, isError } = useApplyRun(runId);
+  const { data: r, isError, refetch } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
   const compact = useCompact();
   const [bar, setBar] = useState<HTMLElement | null>(null);
@@ -256,6 +257,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const queue = applyOn && !listShown ? waiting.filter((q) => q.id !== runId) : [];
   // A bar with no button holds places for a finger aimed at what stood there. 2 s after the run ended (at once, if it was first read
   // ended) it goes, and where it was takes no press for the usual time: what moves up there was not what was aimed at.
+  // Only a phone's bar empties: beside the list the panel's own tools keep it.
   const over = r && (r.state === 'submitted' || r.state === 'closed');
   const open = useRef<number>(undefined);
   const [gone, setGone] = useState<number>();
@@ -313,9 +315,29 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
 
   if (!r) return (
     <Bar.Provider value={null}>
-      <aside aria-label="Apply for me" className={cn('flex min-w-0 flex-1 flex-col gap-2 bg-popover p-3.5', compact && TOUCH)}>
-        <div className="flex justify-end"><Button variant="ghost" onClick={onClose}>Close</Button></div>
-        <p className="text-sm text-muted-foreground">{isError ? "Couldn't load this run." : 'Loading…'}</p>
+      <aside aria-label="Apply for me" className={cn('flex min-w-0 flex-1 flex-col bg-popover', compact && TOUCH)}>
+        {/* The loaded panel's top bar, so nothing jumps when the run is read. A phone's Stop is at the bottom. */}
+        <div className="border-b py-2">
+          <div className="mx-auto flex w-full max-w-[760px] items-start gap-2 px-4">
+            {!compact && <Button variant="outline" className="text-destructive" disabled>Stop</Button>}
+            <Button variant="ghost" className="ml-auto" onClick={onClose}><XIcon />Close</Button>
+          </div>
+        </div>
+        <div className="mx-auto grid w-full max-w-[760px] justify-items-start gap-3 p-4">
+          {isError ? (
+            <>
+              <p role="alert" className="text-sm text-muted-foreground">Could not load this run.</p>
+              <Button variant="outline" onClick={() => void refetch()}>Try again</Button>
+            </>
+          ) : (
+            <div role="status" className="grid w-full gap-3">
+              <span className="sr-only">Loading</span>
+              <Skeleton className="h-6 w-2/3" />
+              <Skeleton className="h-4 w-1/3" />
+              <Skeleton className="h-40 w-full" />
+            </div>
+          )}
+        </div>
       </aside>
     </Bar.Provider>
   );
@@ -331,7 +353,8 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const cardClose = headerClose ? undefined : onClose;
   const cards = <><StateCard r={r} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
-  const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
+  const chat = onChat && <Button variant="ghost" data-key="c" data-run-chat="" onClick={() => onChat(r.jobId)}><MessageCircleIcon />Ask chat</Button>;
+  const toExpand = <Button ref={expand} variant="ghost" aria-label="Expand" title="Full screen run view" onClick={() => onMode('expanded')}><Maximize2Icon />{!compact && 'Expand'}</Button>;
 
   if (mode === 'expanded') return (
     <section {...held} aria-label="Run screen" data-sig={sig} className={cn('grid min-h-0 min-w-0 flex-1 auto-rows-max grid-cols-[minmax(0,1fr)_360px] overflow-auto max-[900px]:grid-cols-1 min-[900px]:grid-rows-[auto_minmax(0,1fr)_auto] min-[900px]:overflow-hidden', WRAP, compact && TOUCH)}>
@@ -358,15 +381,19 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     </section>
   );
 
-  // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere. Hidden with nothing to press.
+  // Stop on the left, the card's main action on the right: under the thumb on a phone, at the top elsewhere, where the panel's tools end the row.
+  // A phone's bar is hidden with nothing to press. The tools are outside `data-guard`: they act on the panel, not the run.
   const actions = (
-    <div data-actions data-guard className={cn('z-10 shrink-0 bg-popover py-2', gone === r.id ? '[&:not(:has(button))]:hidden' : !over && '[&:not(:has(button,[data-held]))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
+    <div data-actions className={cn('z-10 shrink-0 bg-popover py-2', gone === r.id ? '[&:not(:has(button))]:hidden' : !over && '[&:not(:has(button,[data-held]))]:hidden', compact ? 'border-t' : 'sticky top-0 border-b')}>
       {/* One row on the card's column: Stop, Hand back's own place beside it, the card's button at the far end. It wraps only where they do not fit; on a phone the
           bar stands at the bottom, so the second row goes above (reversed, start is the bottom edge) and Stop stays put. */}
       <div className={cn('mx-auto flex w-full max-w-[760px] items-start gap-2 px-4', compact ? 'flex-wrap-reverse' : 'flex-wrap')}>
-        <Stop r={r} />
-        <HandBack r={r} />
-        <div ref={setBar} className="flex min-w-0 flex-1 basis-32 flex-wrap justify-end gap-2 empty:hidden" />
+        <div data-guard className="contents">
+          <Stop r={r} />
+          <HandBack r={r} />
+          <div ref={setBar} className="flex min-w-0 flex-1 basis-32 flex-wrap justify-end gap-2 empty:hidden" />
+        </div>
+        {!compact && <span className="ml-auto flex flex-wrap justify-end gap-1.5">{chat}{toExpand}<Button variant="ghost" onClick={onClose}><XIcon />Close</Button></span>}
       </div>
     </div>
   );
@@ -381,7 +408,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             {compact && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button variant="ghost" className="-ml-2.5" aria-label="Back to Applying" onClick={onClose}><ChevronLeftIcon />Applying</Button>
-                <span className="ml-auto flex flex-wrap gap-1.5">{chat}<Button ref={expand} variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button></span>
+                <span className="ml-auto flex flex-wrap gap-1.5">{chat}{toExpand}</span>
               </div>
             )}
             <div className="flex items-start gap-3">
@@ -393,7 +420,6 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <RunStatePill r={r} />
-              {!compact && <span className="ml-auto flex flex-wrap gap-1.5">{chat}<Button ref={expand} variant="ghost" title="Full screen run view" onClick={() => onMode('expanded')}>⤢ Expand</Button><Button variant="ghost" onClick={onClose}>Close</Button></span>}
             </div>
           </div>
           {queue.length > 0 && (

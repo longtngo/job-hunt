@@ -256,6 +256,8 @@ function serve(d: ApplyRunDetail, apply: Partial<ApplyData> = {}) {
 const panel = (mode: PanelMode = 'side', extra: object = {}) => (
   <QueryClientProvider client={testQueryClient()}><ApplyPanel runId={1} mode={mode} onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} {...extra} /></QueryClientProvider>
 );
+/** The run's own Stop: while the run loads, a dead one holds its place. */
+const liveStop = () => waitFor(() => { const b = screen.getByRole('button', { name: 'Stop' }); expect(b.dataset.stop).toBeTruthy(); return b; });
 const soon = () => new Date(Date.now() + 50_000).toISOString();
 
 // Each place a button that acts can stand: the bar, a card, the two Take control spots, the run screen's header.
@@ -591,7 +593,7 @@ describe('after Stop', () => {
       http.delete('*/api/apply/runs/:id', ({ request }) => { hits.push(`DELETE ${new URL(request.url).search}`); d = detail({ state: 'confirm', endedAt: AT }); return new HttpResponse(null, { status: 204 }); }),
     );
     const { container } = render(panel());
-    const stop = await screen.findByRole('button', { name: 'Stop' });
+    const stop = await liveStop();
     await wait(400);
     fireEvent.click(stop, { detail: 1 });
     expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
@@ -605,27 +607,29 @@ describe('after Stop', () => {
     serve(d);
     server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json(d)));
     const { container } = render(panel());
-    await screen.findByRole('button', { name: 'Stop' });
+    await liveStop();
     d = detail({ state: 'submitted', endedAt: AT });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull(), { timeout: 4000 });
     expect(container.querySelector('[data-actions] [data-held]')).toBeTruthy();
     expect(within(container.querySelector<HTMLElement>('[data-actions]')!).getByText('Hand back')).toBeTruthy();
   }, 10_000);
 
-  it('the bar is one row: Stop, Hand back\'s place, then the card\'s button', async () => {
+  it('the bar is one row: Stop, Hand back\'s place, the card\'s button, then the panel\'s tools', async () => {
     serve(detail({ state: 'review', review }));
     const { container } = render(panel());
-    await screen.findByRole('button', { name: 'Stop' });
-    const row = container.querySelector('[data-actions] > div')!;
-    expect([...row.children].map((c) => (c.matches('[data-stop]') ? 'stop' : c.textContent?.startsWith('Hand back') ? 'hand back' : 'card'))).toEqual(['stop', 'hand back', 'card']);
+    await liveStop();
+    const [guarded, tools] = container.querySelector('[data-actions] > div')!.children;
+    expect([...guarded.children].map((c) => (c.matches('[data-stop]') ? 'stop' : c.textContent?.startsWith('Hand back') ? 'hand back' : 'card'))).toEqual(['stop', 'hand back', 'card']);
+    expect(tools.closest('[data-guard]')).toBeNull(); // they act on the panel: they take a press at once
   });
 
-  it('a bar with no button goes 2 s after the run ends, not before, and a finger takes nothing where it was', async () => {
+  it('a phone\'s bar with no button goes 2 s after the run ends, not before, and a finger takes nothing where it was', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
     let d = detail({ state: 'running' });
     serve(d);
     server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json(d)));
     const { container } = render(panel());
-    await screen.findByRole('button', { name: 'Stop' });
+    await liveStop();
     const shownAway = () => container.querySelector('[data-actions]')!.className.includes('[&:not(:has(button))]:hidden');
     const hides = () => container.querySelector('[data-actions]')!.className.includes(':hidden'); // drawn, empty as it is, until then
     d = detail({ state: 'closed', reason: 'closed-by-you', endedAt: AT, jobBack: false });
@@ -637,7 +641,7 @@ describe('after Stop', () => {
     await waitFor(() => expect(shownAway()).toBe(true), { timeout: 1500 });
     where.mockRestore();
     // What stands there now takes a key, not a finger or a mouse.
-    const close = within(container.querySelector<HTMLElement>('aside')!).getAllByRole('button', { name: 'Close' })[0];
+    const close = screen.getByRole('button', { name: 'Back to Applying' });
     const hit = vi.fn();
     close.addEventListener('click', hit);
     fireEvent.click(close, { detail: 1, clientX: 10, clientY: 10 });
@@ -666,7 +670,7 @@ describe('after Stop', () => {
     );
     toast.dismiss();
     render(<QueryClientProvider client={createQueryClient()}><ApplyPanel runId={1} mode="side" onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} /><MessageBar /></QueryClientProvider>);
-    const stop = await screen.findByRole('button', { name: 'Stop' });
+    const stop = await liveStop();
     await wait(400);
     fireEvent.click(stop, { detail: 1 });
     await wait(800);

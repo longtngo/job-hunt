@@ -45,6 +45,8 @@ function serve(get: () => ApplyRunDetail, { frames = [] as ApplyFrame[], queue =
   return hits;
 }
 const props = (mode: PanelMode = 'side') => ({ runId: 1, mode, onMode: vi.fn(), onClose: vi.fn(), onOpenJob: vi.fn(), onSettings: vi.fn(), onApplying: vi.fn(), onChat: vi.fn() });
+/** The run's own Stop: while the run loads, a dead one holds its place. */
+const liveStop = () => waitFor(() => { const b = screen.getByRole('button', { name: 'Stop' }); expect(b.dataset.stop).toBeTruthy(); return b; });
 const panel = () => screen.findByRole('complementary', { name: 'Apply for me' });
 const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
@@ -186,7 +188,7 @@ describe('ApplyPanel', () => {
     expect(await within(p).findByText('Northwind Robotics', { selector: '[data-run-company]' })).toBeTruthy();
     expect(within(p).getByText('Senior Backend Engineer')).toBeTruthy();
     expect(within(p).getByText('Starting')).toBeTruthy();
-    for (const n of ['Take control', 'Stop', '⤢ Expand', 'Close']) expect(within(p).getByRole('button', { name: n })).toBeTruthy();
+    for (const n of ['Take control', 'Stop', 'Expand', 'Close']) expect(within(p).getByRole('button', { name: n })).toBeTruthy();
     expect(within(p).getByText('Opening the post…')).toBeTruthy();
     const steps = within(p).getByRole('region', { name: 'What the agent did' });
     expect(within(steps).getByText(/^started \d/)).toBeTruthy();
@@ -273,7 +275,7 @@ describe('ApplyPanel', () => {
       http.delete('*/api/apply/runs/:id', ({ request }) => { broken = true; hits.push({ method: 'DELETE', path: new URL(request.url).search, body: '' }); return new HttpResponse(null, { status: 204 }); }),
     );
     renderWithClient(<ApplyPanel {...props()} />);
-    const stop = await screen.findByRole('button', { name: 'Stop' });
+    const stop = await liveStop();
     fireEvent.click(stop);
     await wait(1500);
     expect(screen.getByRole('button', { name: 'Stop' }).getAttribute('aria-disabled')).toBe('true');
@@ -286,7 +288,7 @@ describe('ApplyPanel', () => {
     const hits = serve(() => detail({ state: 'running' }));
     server.use(http.delete('*/api/apply/runs/:id', async ({ request }) => { hits.push({ method: 'DELETE', path: new URL(request.url).search, body: '' }); await delay('infinite'); return new HttpResponse(null, { status: 204 }); }));
     renderWithClient(<ApplyPanel {...props()} />);
-    const stop = await screen.findByRole('button', { name: 'Stop' });
+    const stop = await liveStop();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     fireEvent.click(stop);
     await act(() => vi.advanceTimersByTimeAsync(9_000));
@@ -350,6 +352,7 @@ describe('ApplyPanel', () => {
   ] as const)('%s: two clicks in one tick send one request', async (name, o, want) => {
     const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
     renderWithClient(<ApplyPanel {...props()} />);
+    if (name === 'Stop') await liveStop();
     const b = await screen.findByRole('button', { name });
     await waitFor(() => expect(b.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
     fireEvent.click(b);
@@ -658,12 +661,60 @@ describe('ApplyPanel', () => {
     });
   });
 
+  it('side: the top bar starts with Stop and ends Ask chat, Expand, Close; the pill row has no buttons', async () => {
+    serve(() => detail());
+    renderWithClient(<ApplyPanel {...props()} />);
+    const p = await panel();
+    await liveStop();
+    const bar = [...p.querySelector('[data-actions]')!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent);
+    expect(bar[0]).toBe('Stop');
+    expect(bar.slice(-3)).toEqual(['Ask chat', 'Expand', 'Close']);
+    expect(p.querySelector('[data-pill]')!.parentElement!.querySelectorAll('button')).toHaveLength(0);
+    expect(within(p).getAllByRole('button', { name: 'Close' })).toHaveLength(1);
+    expect(p.querySelectorAll('[data-run-chat]')).toHaveLength(1);
+  });
+
+  it('phone: Ask chat and an icon-only Expand are in the header; the bottom bar has no tools', async () => {
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
+    onTestFinished(() => media.mockRestore());
+    serve(() => detail());
+    renderWithClient(<ApplyPanel {...props()} />);
+    await liveStop();
+    expect(btn('Expand').textContent).toBe('');
+    expect(btn('Ask chat').textContent).toBe('Ask chat');
+    const bar = within(document.querySelector<HTMLElement>('[data-actions]')!);
+    expect(bar.queryByRole('button', { name: /Ask chat|Expand|Close/ })).toBeNull();
+  });
+
+  it('loading keeps the top bar: a disabled Stop, Close, and no run yet', async () => {
+    serve(() => detail());
+    server.use(http.get('*/api/apply/runs/:id', async () => { await delay('infinite'); return HttpResponse.json(detail()); }));
+    const p = props();
+    renderWithClient(<ApplyPanel {...p} />);
+    expect(btn('Stop').getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('status').textContent).toBe('Loading');
+    fireEvent.click(btn('Close'));
+    expect(p.onClose).toHaveBeenCalledOnce();
+  });
+
+  it('a run that cannot be read says so, and Try again reads it again', async () => {
+    serve(() => detail());
+    let fail = true;
+    server.use(http.get('*/api/apply/runs/:id', () => (fail ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(detail()))));
+    renderWithClient(<ApplyPanel {...props()} />);
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not load this run.');
+    fail = false;
+    fireEvent.click(btn('Try again'));
+    expect(await screen.findByRole('button', { name: 'Take control' })).toBeTruthy();
+    expect(screen.queryByText('Could not load this run.')).toBeNull();
+  });
+
   it('Expand and Show the list switch modes; Close closes; Ask chat opens the chat about the job', async () => {
     serve(() => detail());
     const p = props();
     const qc = testQueryClient();
     const { rerender } = render(<QueryClientProvider client={qc}><ApplyPanel {...p} /></QueryClientProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
     expect(p.onMode).toHaveBeenLastCalledWith('expanded');
     fireEvent.click(btn('Ask chat'));
     expect(p.onChat).toHaveBeenCalledWith(detail().jobId);
@@ -684,10 +735,10 @@ describe('ApplyPanel', () => {
     const qc = testQueryClient();
     const Host = () => { const [mode, setMode] = useState<PanelMode>('side'); return <ApplyPanel {...props()} mode={mode} onMode={setMode} />; };
     render(<QueryClientProvider client={qc}><Host /></QueryClientProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤡ Show the list' })));
     fireEvent.click(screen.getByRole('button', { name: '⤡ Show the list' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤢ Expand' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand' })));
   });
 
   it('no focus move on first open, even with the run already cached', async () => {
@@ -695,7 +746,7 @@ describe('ApplyPanel', () => {
     const qc = testQueryClient();
     qc.setQueryData(['apply', 'runs', 1], detail()); // drawn on the first render, so its buttons exist when the effect runs
     render(<QueryClientProvider client={qc}><ApplyPanel {...props()} /></QueryClientProvider>);
-    await screen.findByRole('button', { name: '⤢ Expand' });
+    await screen.findByRole('button', { name: 'Expand' });
     expect(document.activeElement).toBe(document.body);
   });
 

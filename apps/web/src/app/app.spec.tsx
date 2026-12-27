@@ -192,7 +192,7 @@ describe('App shell', () => {
     expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Now' })).toBeTruthy(); // the list beside it
     const bar = () => screen.getByRole('banner').parentElement!;
-    fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
     expect(await screen.findByRole('region', { name: 'Run screen' })).toBeTruthy();
     expect(bar().className).toBe('hidden');
     expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
@@ -271,7 +271,7 @@ describe('App shell', () => {
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
     fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
     const screenRegion = await screen.findByRole('region', { name: 'Run screen' });
     fireEvent.click(await within(screenRegion).findByRole('button', { name: link }));
     expect(screen.queryByRole('region', { name: 'Run screen' })).toBeNull();
@@ -1602,7 +1602,7 @@ describe('App shell', () => {
       const body = (id: number) => ({ ...run(id, { state: 'stopped', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null });
       server.use(http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })), http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json(body(Number(params.id)))));
       renderApp(); // seeded on, and the default read says on
-      fireEvent.click(await screen.findByRole('button', { name: '⤢ Expand' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
       const shell = () => document.querySelector('header')?.parentElement as HTMLElement;
       await waitFor(() => expect(shell().className).toMatch(/(^|\s)hidden(\s|$)/)); // on: the run fills the screen
       read();
