@@ -245,7 +245,7 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
 }
 
 /** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
-export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages }: ApplyPanelProps) {
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages, onAddToChat }: ApplyPanelProps) {
   useGuard();
   const { data: r, isError } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
@@ -329,7 +329,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   // One Close per screen: a card draws its own only where the header has none (the phone's back, the full-screen run).
   const headerClose = !compact && mode !== 'expanded';
   const cardClose = headerClose ? undefined : onClose;
-  const cards = <><StateCard r={r} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} /></>;
+  const cards = <><StateCard r={r} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
   const chat = onChat && <Button variant="ghost" data-key="c" onClick={() => onChat(r.jobId)}>Ask chat</Button>;
 

@@ -1,3 +1,4 @@
+import { ChevronDownIcon, ChevronRightIcon, MessageCirclePlusIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { markOf, applyCopy, possessive, statusLabel, type ApplyDetails, type ApplyRunDetail, type FieldSource, type Question, type ReviewInfo, type SentField } from '@jh/shared';
@@ -14,6 +15,7 @@ import { Actions, Callout, Note, Row, TOUCH } from './ApplyPanel';
 import { Clamp, Quoted, useQuoteIds } from '@/features/shared/Quoted';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useCompact } from '@/lib/use-compact';
+import { chatBlock } from '@/features/chat/live';
 import { Spin } from './StepList';
 
 interface PanelCardsProps {
@@ -25,6 +27,8 @@ interface PanelCardsProps {
   onSettings: () => void;
   /** Add a saved resume: Profile. */
   onProfile?: () => void;
+  /** Put a question and its draft in that job's chat box. */
+  onAddToChat?: (jobId: number, block: string) => void;
 }
 
 const ASK = 'grid grid-cols-[minmax(0,1fr)] gap-2 rounded-[9px] border border-mid bg-[color-mix(in_srgb,var(--mid-soft)_60%,var(--card))] p-3 text-sm';
@@ -50,12 +54,25 @@ const AIM = {
   'ai-use': ['Asks about AI use. Only you answer.', ''],
 } as const;
 
-const Lookups = ({ lookups, folders }: { lookups: number; folders: string[] }) => (
-  <Note>Draft · used {plural(lookups, 'report lookup')}{folders.length > 0 && ` (${folders.join(', ')})`}. Check it before you use it.</Note>
-);
+function Lookups({ lookups, folders }: { lookups: number; folders: string[] }) {
+  const [open, setOpen] = useState(false);
+  const used = `Used ${plural(lookups, 'report lookup')}`;
+  return (
+    <>
+      <Note>
+        Drafted from your reports. Check it first.{' '}
+        {/* No folder named: nothing to open, so plain words. */}
+        {folders.length === 0 ? `${used}.` : (
+          <Button variant="link" className={cn(LINK, 'min-h-6 align-baseline')} aria-expanded={open} onClick={() => setOpen(!open)}>{used}{open ? <ChevronDownIcon /> : <ChevronRightIcon />}</Button>
+        )}
+      </Note>
+      {open && folders.length > 0 && <Note>{folders.join(', ')}</Note>}
+    </>
+  );
+}
 
 /** `late`: set when this card came where an answered one stood (press.ts gives its first press longer). */
-function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Question; first: boolean; only: boolean; late?: string }) {
+function QuestionCard({ r, q, first, only, late, onAddToChat }: { r: ApplyRunDetail; q: Question; first: boolean; only: boolean; late?: string } & Pick<PanelCardsProps, 'onAddToChat'>) {
   const answer = useAnswer(r.id);
   const ctl = useControl(r.id);
   const again = useDraftAgain(r.id);
@@ -90,10 +107,10 @@ function QuestionCard({ r, q, first, only, late }: { r: ApplyRunDetail; q: Quest
       <b className="[overflow-wrap:anywhere]">{q.label}</b>
       {q.context && <Note>{q.context}</Note>}
       <Textarea aria-label="Draft answer" aria-describedby={again.data?.drafted === false ? keptId : undefined} className={cn(FIELD, 'min-h-[70px] resize-y')} value={v} readOnly={again.isPending} onChange={(e) => setV(e.target.value)} />
-      {q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
-      <Note>{!q.draft ? 'The agent could not draft this one. Write your answer, or Draft again.' : q.lookups > 0 ? 'Drafted from your resume, the job post and your reports. Edit it or write your own.' : 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote.'} Essays are not remembered; each job gets its own.</Note>
+      {q.draft && q.lookups > 0 && <Lookups lookups={q.lookups} folders={q.folders} />}
+      <Note>{!q.draft ? 'No draft yet. Write one, Draft again, or Add to chat. ' : q.lookups === 0 && 'Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. '}Essays are not remembered; each job gets its own.</Note>
       {only && <Actions>{useBtn}</Actions>}
-      <Row>{!only && useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }).then((a) => { if (a?.drafted !== false) sent(); }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button></Row>
+      <Row>{!only && useBtn}<Button size="sm" variant="outline" disabled={busy} onClick={() => once('again', () => again.mutateAsync(edited ? { fieldId: q.fieldId, mine: v } : { fieldId: q.fieldId }).then((a) => { if (a?.drafted !== false) sent(); }))}>{edited ? 'Redraft from my edit' : 'Draft again'}</Button>{onAddToChat && <Button size="sm" variant="outline" onClick={() => onAddToChat(r.jobId, chatBlock(q.label, v))}><MessageCirclePlusIcon />Add to chat</Button>}</Row>
       {again.data?.drafted === false && <p id={keptId} role="alert" className="text-xs text-lo">Couldn&apos;t draft a new answer; your earlier draft is kept.</p>}
       {!q.required && <Leave busy={busy} onSkip={skip} />}
     </div>
@@ -415,7 +432,7 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   }
   if (r.state === 'review' && r.review) return <ReviewCard r={r} review={r.review} onSettings={p.onSettings} />;
   if (r.state !== 'waiting') return null;
-  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} only={r.questions.length === 1} late={gone ? `${r.id}:${q.fieldId}:${q.label}:${gone}` : undefined} />)}</>;
+  if (r.questions.length) return <>{r.questions.map((q, i) => <QuestionCard key={`${q.fieldId}:${q.label}:${q.draft}`} r={r} q={q} first={i === 0} only={r.questions.length === 1} late={gone ? `${r.id}:${q.fieldId}:${q.label}:${gone}` : undefined} onAddToChat={p.onAddToChat} />)}</>;
   // A question turn whose questions are all answered is about to go on: nothing to show.
   return r.turn === 'question' ? null : <TurnCard r={r} />;
 }

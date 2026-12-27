@@ -200,28 +200,50 @@ describe('PanelCards: questions', () => {
     }
   });
 
-  it('an essay shows its report lookups and folders; none when 0; one reads "1 report lookup"', () => {
+  it('an essay that read reports: one line, the folders hidden until pressed; aria-expanded flips and focus stays', () => {
     const { rerender } = mount(<PanelCards run={run({ questions: [{ ...essay, lookups: 6, folders: ['agent-skills', 'resource-broker'] }] })} {...cbs()} />);
-    expect(screen.getByText('Draft · used 6 report lookups (agent-skills, resource-broker). Check it before you use it.')).toBeTruthy();
-    rerender(<PanelCards run={run({ questions: [{ ...essay, lookups: 1, folders: ['agent-skills'] }] })} {...cbs()} />);
-    expect(screen.getByText('Draft · used 1 report lookup (agent-skills). Check it before you use it.')).toBeTruthy();
+    const b = btn('Used 6 report lookups');
+    expect(b.parentElement!.textContent).toBe('Drafted from your reports. Check it first. Used 6 report lookups');
+    expect(b.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('agent-skills, resource-broker')).toBeNull();
+    b.focus();
+    fireEvent.click(b);
+    expect(b.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('agent-skills, resource-broker')).toBeTruthy();
+    expect(document.activeElement).toBe(b);
+    fireEvent.click(b);
+    expect(b.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('agent-skills, resource-broker')).toBeNull();
+    rerender(<PanelCards run={run({ questions: [{ ...essay, draft: 'Another', lookups: 1, folders: ['atlas'] }] })} {...cbs()} />);
+    expect(btn('Used 1 report lookup')).toBeTruthy();
     rerender(<PanelCards run={run({ questions: [{ ...essay, lookups: 2, folders: [] }] })} {...cbs()} />);
-    expect(screen.getByText('Draft · used 2 report lookups. Check it before you use it.')).toBeTruthy();
+    expect(screen.getByText('Drafted from your reports. Check it first. Used 2 report lookups.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /report lookup/ })).toBeNull();
     rerender(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
     expect(screen.queryByText(/report lookup/)).toBeNull();
   });
 
-  it('a blank draft that made lookups still shows the lookups line, with the could-not-draft note', () => {
-    mount(<PanelCards run={run({ questions: [{ ...essay, draft: null, lookups: 1, folders: ['atlas'] }] })} {...cbs()} />);
-    expect(screen.getByText('Draft · used 1 report lookup (atlas). Check it before you use it.')).toBeTruthy();
-    expect(screen.getByText(/The agent could not draft this one/)).toBeTruthy();
-  });
-
-  it('with report lookups the note says the draft used your reports and drops the Redraft sentence; with none it is unchanged', () => {
-    const { rerender } = mount(<PanelCards run={run({ questions: [{ ...essay, lookups: 2, folders: ['atlas'] }] })} {...cbs()} />);
-    expect(screen.getByText('Drafted from your resume, the job post and your reports. Edit it or write your own. Essays are not remembered; each job gets its own.')).toBeTruthy();
+  it('the note: no draft says so (lookups or not); with lookups only the Essays sentence; with none it is unchanged', () => {
+    const { rerender } = mount(<PanelCards run={run({ questions: [{ ...essay, draft: null, lookups: 1, folders: ['atlas'] }] })} {...cbs()} />);
+    expect(screen.getByText('No draft yet. Write one, Draft again, or Add to chat. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    expect(screen.queryByText(/report lookup/)).toBeNull();
+    rerender(<PanelCards run={run({ questions: [{ ...essay, lookups: 2, folders: ['atlas'] }] })} {...cbs()} />);
+    expect(screen.getByText('Essays are not remembered; each job gets its own.')).toBeTruthy();
     rerender(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
     expect(screen.getByText('Drafted from your resume and the job post. Edit it or write your own; Redraft from my edit polishes what you wrote. Essays are not remembered; each job gets its own.')).toBeTruthy();
+  });
+
+  it('Add to chat hands over the job and the block built from the box as it is now; (none yet) when empty; off while nothing is given', () => {
+    const onAddToChat = vi.fn();
+    const { rerender } = mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} onAddToChat={onAddToChat} />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Draft answer' }), { target: { value: 'My own words' } });
+    fireEvent.click(btn('Add to chat'));
+    expect(onAddToChat).toHaveBeenLastCalledWith(101, 'Question: Why do you want to work here?\nDraft: My own words\nInstruction: <how do you want to change this?>');
+    rerender(<PanelCards run={run({ questions: [{ ...essay, draft: null }] })} {...cbs()} onAddToChat={onAddToChat} />);
+    fireEvent.click(btn('Add to chat'));
+    expect(onAddToChat).toHaveBeenLastCalledWith(101, 'Question: Why do you want to work here?\nDraft: (none yet)\nInstruction: <how do you want to change this?>');
+    rerender(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
+    expect(screen.queryByRole('button', { name: 'Add to chat' })).toBeNull();
   });
 
   it('the draft box is read-only while Draft again or Redraft is pending, so typing is not lost', async () => {
@@ -270,8 +292,7 @@ describe('PanelCards: questions', () => {
     const over = { ...essay, draft: 'A long draft.', context: 'The form takes at most 5 characters; this draft has 13. Shorten it.', lookups: 2, folders: ['atlas'] };
     mount(<PanelCards run={run({ questions: [over] })} {...cbs()} />);
     expect(screen.getByText('The form takes at most 5 characters; this draft has 13. Shorten it.')).toBeTruthy();
-    expect(screen.getByText('Draft · used 2 report lookups (atlas). Check it before you use it.')).toBeTruthy();
-    expect(screen.getByText(/^Drafted from your resume, the job post and your reports\./)).toBeTruthy();
+    expect(btn('Used 2 report lookups')).toBeTruthy();
     fireEvent.click(btn('Draft again'));
     await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
     expect((screen.getByRole('textbox', { name: 'Draft answer' }) as HTMLTextAreaElement).value).toBe('A long draft.');
@@ -281,7 +302,7 @@ describe('PanelCards: questions', () => {
     serve();
     server.use(http.post('*/api/apply/runs/:id/draft', () => HttpResponse.json({ drafted: false })));
     mount(<PanelCards run={run({ questions: [{ ...essay, draft: null }] })} {...cbs()} />);
-    expect(screen.getByText('The agent could not draft this one. Write your answer, or Draft again. Essays are not remembered; each job gets its own.')).toBeTruthy();
+    expect(screen.getByText('No draft yet. Write one, Draft again, or Add to chat. Essays are not remembered; each job gets its own.')).toBeTruthy();
     expect(screen.queryByText(/report lookup/)).toBeNull();
     fireEvent.click(btn('Draft again'));
     await screen.findByText("Couldn't draft a new answer; your earlier draft is kept.");
@@ -503,7 +524,7 @@ describe('PanelCards: review', () => {
     mount(<PanelCards run={run({ questions: [{ ...essay, draft: null, reason: 'required', aim: 'trap', rememberable: false }] })} {...cbs()} />);
     expect(screen.getByRole('textbox', { name: 'Your answer' }).tagName).toBe('TEXTAREA');
     expect(screen.queryByRole('button', { name: 'Draft again' })).toBeNull();
-    expect(screen.queryByText(/could not draft|Essays are not remembered/)).toBeNull();
+    expect(screen.queryByText(/No draft yet|Essays are not remembered/)).toBeNull();
     expect(btn('Use this answer')).toBeTruthy();
   });
 
