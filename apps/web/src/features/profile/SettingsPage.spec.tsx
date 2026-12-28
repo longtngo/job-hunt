@@ -24,6 +24,8 @@ beforeEach(() => {
     http.get('*/api/skills', () => HttpResponse.json(skillsData())),
     http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
+    http.get('*/api/extension-pairing', () => HttpResponse.json({ code: 'jh1-1-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8', lastUsedAt: null })), // desktop arms only
+    http.get('*/api/ai/auth', () => HttpResponse.json({ loggedIn: true })),
     http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], noProfile: false })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: { state: 'none', at: null, readOkAt: null }, profile: null, task: null, view: 'none' } })),
@@ -54,6 +56,49 @@ describe('SettingsPage', () => {
     renderWithClient(<SettingsPage />);
     await waitFor(() => expect(asked).toBe(shell));
     await waitFor(() => expect(rowFor('Accounts').querySelectorAll('span span')[1].textContent).toBe(hint));
+  });
+
+  it.each([[null, 'Not used yet'], ['2026-12-27T10:00:00.000Z', 'Connected']])('desktop: the extension row reads the pairing state (lastUsedAt %s)', async (lastUsedAt, note) => {
+    server.use(
+      http.get('*/api/health', () => HttpResponse.json({ ok: true, shell: true })),
+      http.get('*/api/extension-pairing', () => HttpResponse.json({ code: 'jh1-1-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8', lastUsedAt })),
+    );
+    renderWithClient(<SettingsPage />);
+    const row = await screen.findByRole('button', { name: /Browser extension/ });
+    await waitFor(() => expect(row.textContent).toContain(note));
+    expect(row.querySelectorAll('span span')[1].className).toContain('text-muted-foreground');
+  });
+
+  it('desktop: the extension row is blank while the pairing loads, and stays blank when it fails', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    let asked = 0;
+    server.use(
+      http.get('*/api/health', () => HttpResponse.json({ ok: true, shell: true })),
+      http.get('*/api/extension-pairing', async () => { asked += 1; await held; return HttpResponse.json({}, { status: 500 }); }),
+    );
+    renderWithClient(<SettingsPage />);
+    const row = await screen.findByRole('button', { name: /Browser extension/ });
+    // Health has answered with a shell once the pairing request is out: the row is now in its loading state.
+    await waitFor(() => expect(asked).toBe(1));
+    await waitFor(() => expect(row.textContent).not.toMatch(/Send links from any page/));
+    expect(row.textContent).not.toMatch(/Not used yet|Connected/);
+    await act(async () => { answer(); await held; await new Promise((r) => setTimeout(r, 0)); }); // the 500 lands and renders
+    expect(row.textContent).not.toMatch(/Not used yet|Connected|Send links from any page/);
+  });
+
+  it('web mode: no pairing request from the Settings list', async () => {
+    let asked = 0;
+    let health = 0;
+    server.use(
+      http.get('*/api/health', () => { health += 1; return HttpResponse.json({ ok: true, shell: false }); }),
+      http.get('*/api/extension-pairing', () => { asked += 1; return HttpResponse.json({}); }),
+    );
+    renderWithClient(<SettingsPage />);
+    const row = await screen.findByRole('button', { name: /Browser extension/ });
+    await waitFor(() => expect(health).toBeGreaterThan(0)); // health answered "no shell"
+    await waitFor(() => expect(row.textContent).toContain('Send links from any page')); // the web row rendered after it
+    expect(asked).toBe(0);
   });
 
   it.each([

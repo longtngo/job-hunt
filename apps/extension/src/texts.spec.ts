@@ -26,6 +26,13 @@ describe('TEXTS', () => {
     expect(TEXTS.unconfirmed).toBe("Couldn't confirm - try again");
   });
 
+  it('holds the replaced-code strings exactly', () => {
+    expect(TEXTS.replaced).toBe('This code was replaced by a new one.');
+    expect(TEXTS.replacedHow).toBe('Copy the new code: Job hunt, Settings, Browser extension.');
+    expect(TEXTS.openDesktop).toBe('Open the Job hunt desktop app.');
+    expect(TEXTS.replacedSend).toBe('This code was replaced by a new one. Copy the new code: Job hunt, Settings, Browser extension.');
+  });
+
   it('holds the options page strings exactly', () => {
     expect(TEXTS.pageName).toBe('Options');
     expect(TEXTS.addressLabel).toBe('App address');
@@ -45,6 +52,23 @@ describe('TEXTS', () => {
   it('holds the two switch labels exactly', () => {
     expect(TEXTS.showPlusLabel).toBe('Show a plus beside job links');
     expect(TEXTS.showMenuLabel).toBe('Show "Send link to Job hunt" when right-clicking a link');
+  });
+
+  it('holds the Options connection strings exactly', () => {
+    expect(TEXTS.connectionHeading).toBe('Connection');
+    expect(TEXTS.pairingLabel).toBe('Pairing code');
+    expect(TEXTS.pairingPlaceholder).toBe('jh1-...');
+    expect(TEXTS.pairingHelp).toBe('Copy it in Job hunt: Settings, Browser extension.');
+    expect(TEXTS.checking).toBe('Checking...');
+    expect(TEXTS.connectedTitle(27481)).toBe('Desktop app on this computer, port 27481');
+    expect(TEXTS.connectedLines).toEqual(['Plus signs now work on job links.', 'Reload job tabs opened before pairing.']);
+    expect(TEXTS.moved).toBe('The app moved. Found it again.');
+    expect(TEXTS.repaste).toBe('Paste a new code');
+    expect(TEXTS.tryAgain).toBe('Try again');
+    expect(TEXTS.notACode).toBe('That is not a pairing code.');
+    expect(TEXTS.notACodeHint).toBe('Copy it in Job hunt: Settings, Browser extension. It starts with jh1-.');
+    expect(TEXTS.useWeb).toBe('Use a web address instead');
+    expect(TEXTS.useDesktop).toBe('Use the desktop app instead');
   });
 
   it('formats the refusal with the status code', () => {

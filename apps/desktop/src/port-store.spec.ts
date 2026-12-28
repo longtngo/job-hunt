@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { hostileDir } from './test-dir';
-import { listenOnce, loadOrPickPort, PORT_RANGE, pickPort } from './port-store';
+import { FIXED_PORTS, listenOnce, loadOrPickPort, PORT_RANGE, pickPort } from './port-store';
 
 const free = async () => true;
 const busy = async () => false;
@@ -43,15 +43,15 @@ describe('pickPort', () => {
 
   it('chooses inside the fixed range, below the ephemeral ranges', async () => {
     const seen: number[] = [];
-    const p = await pickPort(async (x) => (seen.push(x), x));
+    const p = await pickPort(async (x) => (seen.push(x), x), { fixed: [] });
     expect(p).toBeGreaterThanOrEqual(20000);
     expect(p).toBeLessThanOrEqual(29999);
     expect(PORT_RANGE.max).toBeLessThan(32768);
     expect(seen).toEqual([p]);
   });
   it('covers both ends of the range', async () => {
-    expect(await pickPort(async (x) => x, { random: () => 0 })).toBe(20000);
-    expect(await pickPort(async (x) => x, { random: () => 0.9999999 })).toBe(29999);
+    expect(await pickPort(async (x) => x, { fixed: [], random: () => 0 })).toBe(20000);
+    expect(await pickPort(async (x) => x, { fixed: [], random: () => 0.9999999 })).toBe(29999);
   });
   // two adjacent ports the OS just proved free (never a fixed number another process on the machine may hold)
   const freePair = async () => {
@@ -63,18 +63,44 @@ describe('pickPort', () => {
   it('skips a port something else holds (a real listener) and takes the next candidate', async () => {
     const a = await freePair();
     servers.push(await hold(a));
-    const p = await pickPort(listenOnce, { range: { min: a, max: a + 1 }, random: seq(0, 0.99) });
+    const p = await pickPort(listenOnce, { fixed: [], range: { min: a, max: a + 1 }, random: seq(0, 0.99) });
     expect(p).toBe(a + 1);
   });
   it('falls back to an OS-assigned port when the whole range is busy', async () => {
     const a = (await listenOnce(0)) as number;
     servers.push(await hold(a));
-    const p = await pickPort(listenOnce, { range: { min: a, max: a }, tries: 3 });
+    const p = await pickPort(listenOnce, { fixed: [], range: { min: a, max: a }, tries: 3 });
     expect(p).toBeGreaterThan(0);
     expect(p).not.toBe(a);
   });
+  it('FIXED_PORTS sit inside PORT_RANGE', () => {
+    for (const p of FIXED_PORTS) expect(p >= PORT_RANGE.min && p <= PORT_RANGE.max).toBe(true);
+  });
+  it('tries the fixed ports in order before the random range', async () => {
+    const seen: number[] = [];
+    const p = await pickPort(async (x) => (seen.push(x), x === 102 ? x : null), { fixed: [101, 102, 103], range: { min: 5, max: 5 }, tries: 1 });
+    expect([p, seen]).toEqual([102, [101, 102]]);
+  });
+  it('every fixed port busy: the random range, then the OS', async () => {
+    const seen: number[] = [];
+    expect(await pickPort(async (x) => (seen.push(x), x === 7 ? x : null), { fixed: [101, 102], range: { min: 7, max: 7 }, tries: 1 })).toBe(7);
+    expect(seen).toEqual([101, 102, 7]);
+    seen.length = 0;
+    expect(await pickPort(async (x) => (seen.push(x), x === 0 ? 4000 : null), { fixed: [101, 102], range: { min: 7, max: 7 }, tries: 1 })).toBe(4000);
+    expect(seen).toEqual([101, 102, 7, 0]);
+  });
+  it('defaults to FIXED_PORTS (a fake listen: nothing is bound)', async () => {
+    const seen: number[] = [];
+    expect(await pickPort(async (x) => (seen.push(x), x))).toBe(27481);
+    expect(seen).toEqual([27481]);
+  });
+  it('a fixed port a real listener holds is skipped for the next one (OS-proven free ports, never the real list)', async () => {
+    const a = await freePair();
+    servers.push(await hold(a));
+    expect(await pickPort(listenOnce, { fixed: [a, a + 1], range: { min: a, max: a }, tries: 1 })).toBe(a + 1);
+  });
   it('is 0 only when even the OS refuses', async () => {
-    expect(await pickPort(async () => null, { tries: 2 })).toBe(0);
+    expect(await pickPort(async () => null, { fixed: [], tries: 2 })).toBe(0);
   });
 });
 

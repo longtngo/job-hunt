@@ -1,5 +1,8 @@
 // Every user-facing string in one place, so a wording change touches this file and the specs that quote it.
 // The four marked [new] were built to the defaults the pause record wrote; they await the user's OK.
+const REPLACED = 'This code was replaced by a new one.';
+const REPLACED_HOW = 'Copy the new code: Job hunt, Settings, Browser extension.';
+
 export const TEXTS = {
   // Options page (ui-spec "Options page"). `badAddress` is the one string the ui-spec does not name: a refusal
   // has to say what was wrong, and this states the rule normalizeOrigin enforces.
@@ -9,6 +12,21 @@ export const TEXTS = {
   hiddenHeading: 'Hidden sites',
   showAgain: 'Show again',
   badAddress: 'Use an https address, or http on localhost.',
+  // The Options connection section (ui-spec B).
+  connectionHeading: 'Connection',
+  pairingLabel: 'Pairing code',
+  pairingPlaceholder: 'jh1-...',
+  pairingHelp: 'Copy it in Job hunt: Settings, Browser extension.',
+  checking: 'Checking...',
+  connectedTitle: (port: number) => `Desktop app on this computer, port ${port}`,
+  connectedLines: ['Plus signs now work on job links.', 'Reload job tabs opened before pairing.'],
+  moved: 'The app moved. Found it again.',
+  repaste: 'Paste a new code',
+  tryAgain: 'Try again',
+  notACode: 'That is not a pairing code.',
+  notACodeHint: 'Copy it in Job hunt: Settings, Browser extension. It starts with jh1-.',
+  useWeb: 'Use a web address instead',
+  useDesktop: 'Use the desktop app instead',
   // The app's name, also the manifest's. Used as the notification title, which Chrome requires.
   appName: 'Job hunt',
   contextMenu: 'Send link to Job hunt',
@@ -32,7 +50,12 @@ export const TEXTS = {
   notALink: 'Not a link',
   updated: 'Job hunt was updated - reload this page',
   setAddress: 'Set the app address in Options',
+  openDesktop: 'Open the Job hunt desktop app.',
   unconfirmed: "Couldn't confirm - try again",
+  // The desktop app made a new pairing code, so the pasted one no longer works.
+  replaced: REPLACED,
+  replacedHow: REPLACED_HOW,
+  replacedSend: `${REPLACED} ${REPLACED_HOW}`,
   // The corner drop button's menu, and the chevron that opens it. `menuOptions` repeats `pageName` on purpose: the
   // menu item and the options page's own heading are two surfaces, and rewording one is not a decision about the other.
   menuOpen: 'Open Job hunt',

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
+import { copy } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ClaudeAccount } from '@/features/firstrun/FirstRun';
-import { useAiAuth, useApplyEnabled, useHealth } from '@/api/hooks';
+import { useAiAuth, useApplyEnabled, useExtensionPairing, useHealth } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { byPress, justOpened, useOwnRedraw } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
@@ -70,6 +71,9 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
   // The list says when the extension waits on the person.
   const ext = useExtension();
   const extNote = ext.state === 'not-installed' ? 'Not installed yet' : ext.state === 'connect' ? 'Not connected yet' : ext.state === 'connected' && ext.update ? 'Update ready' : undefined;
+  // The desktop app: the row says whether a code was ever used. Blank until that is known (loading, or the read failed).
+  const pairing = useExtensionPairing(shell).data;
+  const pairNote = pairing?.lastUsedAt ? copy.extension.pairing.noteConnected : pairing?.lastUsedAt === null ? copy.extension.pairing.noteNotUsed : '\u00a0';
 
   const pane = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -108,7 +112,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
           {PAGES.map(([id, name, hint]) => (
             <button key={id} ref={held ? justOpened : undefined} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
               className={cn('flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm wrap-anywhere', !compact && id === page ? 'bg-accent' : 'hover:bg-muted')}>
-              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : id === 'integrations' && claude ? `${hint}, Claude` : hint}</span></span>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : id === 'extension' && shell ? pairNote : id === 'integrations' && claude ? `${hint}, Claude` : hint}</span></span>
               {compact && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
             </button>
           ))}

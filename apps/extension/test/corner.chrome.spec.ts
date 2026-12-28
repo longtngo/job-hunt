@@ -1095,6 +1095,22 @@ describe('corner drop button (real Chrome)', () => {
     }
   });
 
+  it('desktop mode: a double-click says to open the desktop app', async () => {
+    const guard = await launchWithExtension();
+    const page = await guard.context.newPage();
+    try {
+      const port = Number(new URL(guard.api.origin).port);
+      await guard.worker.evaluate((v) => chrome.storage.local.set(v), { pairing: { port, key: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8' } });
+      const origin = await guard.serveFixture(FIXTURE);
+      await page.goto(origin, { waitUntil: 'load' });
+      await waitForCorner(page, 1, 'the page never got its corner button');
+      await page.dblclick(CORNER);
+      expect(await waitAx(page, TEXTS.openDesktop, true), 'the desktop-mode double-click showed nothing').toBe(true);
+    } finally {
+      await guard.close().catch(() => undefined);
+    }
+  });
+
   it('rules unavailable: the warning dot carries the rules text, and a drop still works', async () => {
     const guard = await launchWithExtension();
     const page = await guard.context.newPage();

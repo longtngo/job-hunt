@@ -108,6 +108,13 @@ jobs:
           name: release-files-${{ runner.os }}
           path: dist/desktop/job-hunt-amd64.deb
           if-no-files-found: error
+      # its own artifact: a second path in the .deb upload would re-root both at dist/
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files-extension
+          path: dist/apps/web/job-hunt-extension.zip
+          if-no-files-found: error
 
   # Only the write token and gh: no checkout, no dependencies. Approval can be required on the release environment.
   publish:
@@ -130,7 +137,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}"
-          files=("files/job-hunt-$version-arm64.dmg" files/install.sh files/job-hunt-amd64.deb)
+          files=("files/job-hunt-$version-arm64.dmg" files/install.sh files/job-hunt-amd64.deb files/job-hunt-extension.zip)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else

@@ -308,6 +308,18 @@ describe('service worker (real Chrome)', () => {
     expect((await urlsStartingWith(h.context, 'chrome-extension://')).some((u) => u.endsWith('/options.html'))).toBe(true);
   });
 
+  it('open in desktop mode opens no tab and says to open the desktop app', async () => {
+    const port = Number(new URL(h.api.origin).port);
+    await h.worker.evaluate((v) => chrome.storage.local.set(v), { address: h.api.origin, pairing: { port, key: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8' } });
+    const before = h.context.pages().length;
+    try {
+      expect((await fromPage(page, { type: 'open' })).value).toEqual({ ok: false, reason: TEXTS.openDesktop });
+      expect(h.context.pages()).toHaveLength(before);
+    } finally {
+      await h.worker.evaluate(() => chrome.storage.local.remove('pairing'));
+    }
+  });
+
   it('a context-menu send on a tab with no content script falls back to a notification', async () => {
     // Its own harness: the spy replaces chrome.notifications.create for the whole worker.
     const guard = await launchWithExtension();

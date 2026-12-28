@@ -18,3 +18,4 @@ export * from './chat';
 export * from './mcp';
 export * from './post-check';
 export * from './ai-text';
+export * from './pairing';

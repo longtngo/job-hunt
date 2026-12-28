@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -690,3 +690,19 @@ export const usePutSkills = () => {
 };
 export const useReadSkills = () => useApi(() => api<SkillsData>('POST', 'skills/read'), ['skills', 'jobSkills'], undefined, undefined, () => false);
 export const useMatchJob = (id: number) => useApi(() => api<JobSkills>('POST', `jobs/${id}/skills`), ['jobSkills'], undefined, undefined, () => false);
+
+/** The code the Chrome extension pairs with. Desktop app only: the route answers only the shell. */
+const PAIRING = ['extension-pairing'];
+export function useExtensionPairing(enabled: boolean) {
+  return useQuery({ queryKey: PAIRING, enabled, queryFn: () => api<ExtensionPairing>('GET', 'extension-pairing'), refetchOnWindowFocus: true });
+}
+/** A new code; the old one stops at once. Silent: the screen says a failure itself. */
+export function useNewPairing() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<ExtensionPairing>('POST', 'extension-pairing'),
+    meta: { silent: true },
+    // A read still out from before the change would bring the dead code back over the new one.
+    onSuccess: async (d) => { await qc.cancelQueries({ queryKey: PAIRING }); qc.setQueryData(PAIRING, d); },
+  });
+}

@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Job hunt",
   "version": "0.0.1",
+  "minimum_chrome_version": "116",
   "description": "Send a job link to Job hunt.",
   "permissions": ["storage", "contextMenus", "notifications"],
   "host_permissions": ["<all_urls>"],

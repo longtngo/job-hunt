@@ -136,14 +136,14 @@ test('the release builds on both the Mac and Ubuntu 24.04, and the Ubuntu leg ru
 test('publish gathers every OS upload and lists the .deb beside the Mac files', () => {
   const pub = jobsOf(read('.github/workflows/desktop-release.yml')).publish;
   assert.match(pub, /pattern: release-files-\*\n\s+merge-multiple: true/);
-  assert.match(pub, /^ {10}files=\(.*files\/job-hunt-amd64\.deb\)$/m);
+  assert.match(pub, /^ {10}files=\(.*files\/job-hunt-amd64\.deb[^)]*\)$/m);
 });
 
 test('each OS uploads only its own files, so a missing one fails that leg', () => {
   const build = jobsOf(read('.github/workflows/desktop-release.yml')).build;
   const ups = [...build.matchAll(/- if: (runner\.os == '\w+')\n\s+uses: actions\/upload-artifact@[^\n]*\n((?: {8}[^\n]*\n)*)/g)];
-  assert.deepEqual(ups.map((m) => m[1]), ["runner.os == 'macOS'", "runner.os == 'Linux'"]);
-  for (const m of ups) assert.match(m[2], /name: release-files-\$\{\{ runner\.os \}\}[\s\S]*if-no-files-found: error/);
+  assert.deepEqual(ups.map((m) => m[1]), ["runner.os == 'macOS'", "runner.os == 'Linux'", "runner.os == 'Linux'"]); // the third is the extension zip
+  for (const m of ups.slice(0, 2)) assert.match(m[2], /name: release-files-\$\{\{ runner\.os \}\}[\s\S]*if-no-files-found: error/);
   assert.match(ups[1][2], /path: dist\/desktop\/job-hunt-amd64\.deb\n/);
 });
 
@@ -218,4 +218,16 @@ test('the Mac and Linux builds each point at an app icon that is a 1024x1024 PNG
     assert.equal(png.readUInt32BE(16), 1024, `${section}.icon width`);
     assert.equal(png.readUInt32BE(20), 1024, `${section}.icon height`);
   }
+});
+
+test('the release attaches the extension zip from its own Linux upload, and publishes it', () => {
+  const jobs = jobsOf(read('.github/workflows/desktop-release.yml'));
+  const step = jobs.build.split(/\n(?= {6}- )/).find((s) => /name: release-files-extension\b/.test(s));
+  assert.ok(step, 'no upload step named release-files-extension');
+  assert.match(step, /if: runner\.os == 'Linux'/);
+  assert.match(step, /path: dist\/apps\/web\/job-hunt-extension\.zip\n/);
+  assert.match(step, /if-no-files-found: error/);
+  assert.doesNotMatch(step, /job-hunt-amd64\.deb/);
+  assert.match(jobs.publish, /files=\([^)]*files\/job-hunt-extension\.zip[^)]*\)/);
+  assert.match(jobs.publish, /pattern: release-files-\*/);
 });

@@ -1,7 +1,9 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query, UploadedFile, UseFilters, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query, Req, UploadedFile, UseFilters, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { copy, Ending, IsoDate, JOBS_BATCH_MAX, LISTED_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
+import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
+import { paired } from '../app/pairing';
 import { parse } from '../parse';
 import { MAX_UPLOAD } from '../profile/profile.controller';
 import { TooBig } from '../too-big.filter';
@@ -86,9 +88,11 @@ export class JobsController {
     return this.jobs.runs(id, parse(RunKind, kind));
   }
 
-  @Post() create(@Body() body: unknown) {
+  @Post() create(@Body() body: unknown, @Req() req: IncomingMessage) {
     const b = parse(CreateBody, body);
-    return this.jobs.create(b.urls, b.dryRun ?? false);
+    const result = this.jobs.create(b.urls, b.dryRun ?? false);
+    // A paired extension adds, but learns nothing about the board: duplicates and archived would say what is on it.
+    return paired.has(req) ? {} : result;
   }
 
   @Post('manual') createManual(@Body() body: unknown) {

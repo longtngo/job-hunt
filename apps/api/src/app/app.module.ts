@@ -16,9 +16,10 @@ import { SHELL } from '../shell/shell-mode';
 import { ShellModule } from '../shell/shell.module';
 import { SkillsModule } from '../skills/skills.module';
 import { HealthController } from './health.controller';
+import { PairingModule } from './pairing.controller';
 
 @Module({
-  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule] : [])],
+  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule, PairingModule] : [])],
   controllers: [HealthController],
 })
 export class AppModule {}

@@ -52,6 +52,11 @@ describe('requestGuard', () => {
     expect(await send('GET', { 'sec-fetch-site': 'same-origin' })).toBe(200);
     expect(await send('GET', { 'sec-fetch-site': 'none' })).toBe(200);
   });
+  it('web mode: a pairing header changes nothing', async () => {
+    expect(await send('GET', { 'x-job-hunt-pairing': 'anything' })).toBe(200);
+    expect(await send('GET', { 'x-job-hunt-pairing-challenge': '8PHy8_T19vf4-fr7_P3-_w' })).toBe(200);
+    expect(await send('POST', { 'x-job-hunt-pairing': 'anything' })).toBe(403); // still needs x-job-hunt
+  });
 });
 
 describe('requestGuard refusal logging', () => {

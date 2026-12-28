@@ -1,11 +1,12 @@
 // Service worker: the extension's only network caller (design "API"). A content-script fetch preflights and
 // fails, so every request goes through here; content scripts get state by message because storage is
-// trusted-only. It fetches only `<address>/api/jobs` and `<address>/api/job-link-rules`, where `<address>` is
-// the stored origin and never page input.
+// trusted-only. It asks only for `/api/jobs` and `/api/job-link-rules` (send.ts). In web mode they go to the stored
+// address, never page input. In desktop mode they go to 127.0.0.1 on the pairing port, the ten fixed ports or the
+// `found` port, and the key goes out only after a proof on that port.
 import { TEXTS } from './texts';
 import { isHttpUrl, parseMessage, type Msg } from './messages';
-import { acceptRules, storeRulesIfCurrent, type StoredRule } from './rules';
-import { fetchRules, sendLink, type SendResult } from './send';
+import { refreshFrom, storeFound, type StoredRule } from './rules';
+import { asFound, asPairing, isDesktop, sendLink, type Found, type SendResult } from './send';
 import { stripTracking } from '@jh/shared';
 import { parseLook, type Look } from './content/look';
 
@@ -41,7 +42,14 @@ export function setRefuseSend(on: boolean): void {
 }
 
 // Called at top level on every start, so a content script can never read or rewrite the address.
-chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+// `handle` waits for it: the pairing key lives in the same storage area. A module worker forbids top-level await.
+const accessLevel = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).then(
+  () => true,
+  (e) => {
+    console.log('[jh] storage lock failed', String(e));
+    return false;
+  },
+);
 
 type Stored = {
   address?: string;
@@ -53,6 +61,8 @@ type Stored = {
   look?: string;
   showPlus?: boolean;
   showMenu?: boolean;
+  pairing?: unknown;
+  found?: unknown;
 };
 
 async function stored(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
@@ -93,16 +103,12 @@ export function refreshRules(): Promise<StoredRule[] | null> {
 async function fetchAndStoreRules(): Promise<StoredRule[] | null> {
   // Recorded before the fetch, so a failure still starts the 5-minute retry clock.
   await chrome.storage.local.set({ rulesTriedAt: Date.now() });
-  const address = await addressOf();
-  if (address === '') return null;
-  const raw = await fetchRules(address);
-  if (raw === null) return null;
-  const accepted = acceptRules(raw);
-  // The design keeps the cached list when nothing passes: storing an empty list would hide every plus sign.
-  if (accepted.length === 0) return null;
-  // The address can change while the fetch is on the wire (an options save): then these are the old app's rules.
-  if (!(await storeRulesIfCurrent(address, accepted))) return null;
-  return accepted;
+  return refreshFrom(fetch, logFound);
+}
+
+/** Discovery moved where requests go: said once, by the send or refresh that found it. Never the key. */
+function logFound({ port }: Found): void {
+  console.log(`[jh] found the app on port ${port}`);
 }
 
 // The one path every send takes (the plus, the corner drop and the right-click menu all end here), so the tracking
@@ -110,8 +116,14 @@ async function fetchAndStoreRules(): Promise<StoredRule[] | null> {
 // sent-state and its href-equality check (invariant 2) compare that href, never this one.
 async function doSend(url: string): Promise<SendResult> {
   const sent = stripTracking(url);
-  const result = await sendLink(await addressOf(), sent);
-  console.log('[jh] send', sent, result.ok ? 'ok' : result.reason);
+  const s = await stored(['address', 'pairing', 'found']);
+  const address = typeof s.address === 'string' ? s.address : '';
+  const { found, proofFailed, ...result } = await sendLink({ address, pairing: asPairing(s.pairing), found: asFound(s.found) }, sent);
+  if (found) {
+    logFound(found);
+    await storeFound(found);
+  }
+  console.log('[jh] send', sent, result.ok ? 'ok' : result.reason + (proofFailed ? ` (proof: ${proofFailed})` : ''));
   return result;
 }
 
@@ -216,19 +228,22 @@ async function helloFor(sender: chrome.runtime.MessageSender): Promise<{ show: b
   return { show, connected: show && address !== '' && address === sender.origin };
 }
 
-async function openFor(page: 'options' | undefined): Promise<{ ok: boolean }> {
+async function openFor(page: 'options' | undefined): Promise<{ ok: boolean; reason?: string }> {
   if (page === 'options') {
     console.log('[jh] open options');
     await chrome.runtime.openOptionsPage();
     return { ok: true };
   }
-  const address = await addressOf();
-  if (address === '') return { ok: false }; // only the stored origin, never page input
+  const { address, pairing } = await stored(['address', 'pairing']);
+  if (typeof address !== 'string' || address === '') return { ok: false }; // only the stored origin, never page input
+  // The desktop app's window is not a page at its address, so there is nothing to open in a tab.
+  if (isDesktop({ address, pairing })) return { ok: false, reason: TEXTS.openDesktop };
   await chrome.tabs.create({ url: address });
   return { ok: true };
 }
 
 async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  await accessLevel;
   switch (msg.type) {
     case 'state':
       return stateFor(sender);

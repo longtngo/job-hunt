@@ -376,9 +376,9 @@ function openApp(): void {
       show('err', TEXTS.unconfirmed);
       return;
     }
-    // openFor returns {ok:false} only when no address is stored, and it opens the stored origin, never page input.
+    // openFor gives a reason in desktop mode and none when no address is stored; it opens the stored origin only.
     if (reply?.ok !== true) {
-      show('err', TEXTS.setAddress);
+      show('err', typeof reply?.reason === 'string' ? reply.reason : TEXTS.setAddress);
       return;
     }
     show('idle', TEXTS.openingTab);

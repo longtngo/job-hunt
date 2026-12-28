@@ -13,7 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type BrowserContext, type Page, type Worker } from 'playwright';
-import { JOB_LINK_RULES } from '@jh/shared';
+import { JOB_LINK_RULES, PAIRING_CHALLENGE_HEADER, PAIRING_HEADER, PAIRING_PORTS } from '@jh/shared';
+import { nodeProof } from './proof';
 
 // Three levels up from test/harness.ts: test/ -> extension/ -> apps/ -> the workspace root.
 export const DIST = fileURLToPath(new URL('../../../dist/apps/extension', import.meta.url));
@@ -56,6 +57,8 @@ export type FakeApi = {
   rulesDelayMs: number;
   /** Answers GET /api/job-link-rules with this body instead of the repo's list. `null` = the repo list. */
   rulesBody: unknown;
+  /** The desktop app's pairing key: proves challenges with it and refuses any other. `null` = no pairing. */
+  pairingKey: string | null;
   /** Stops listening: later connections are refused. */
   stopListening: () => void;
   close: () => Promise<void>;
@@ -93,6 +96,7 @@ export async function startFakeApi(own = new Set<string>()): Promise<FakeApi> {
     rulesStatus: 200,
     rulesDelayMs: 0,
     rulesBody: null,
+    pairingKey: null,
     stopListening: () => undefined,
     close: async () => undefined,
   };
@@ -103,6 +107,19 @@ export async function startFakeApi(own = new Set<string>()): Promise<FakeApi> {
       const body = Buffer.concat(chunks).toString('utf8');
       const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       requests.push({ method: req.method ?? '', path, headers: req.headers, body });
+      const reply = (status: number, value: unknown): void => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(value));
+      };
+      const nonce = req.headers[PAIRING_CHALLENGE_HEADER];
+      if (typeof nonce === 'string') {
+        if (api.pairingKey && req.method === 'GET' && path === '/api/job-link-rules') {
+          return reply(200, { proof: nodeProof(api.pairingKey, (server.address() as AddressInfo).port, nonce) });
+        }
+        return reply(403, { statusCode: 403, message: 'Missing shell token' });
+      }
+      const key = req.headers[PAIRING_HEADER];
+      if (key !== undefined && key !== api.pairingKey) return reply(403, { statusCode: 403, message: 'pairing: key' });
       if (req.method === 'GET' && path === '/api/job-link-rules') {
         const answer = (): void => {
           res.writeHead(api.rulesStatus, { 'content-type': 'application/json' });
@@ -161,6 +178,8 @@ export type Harness = {
   consoleLines: ConsoleLine[];
   /** Requests aborted because they aimed at a prod host. Non-empty makes close() throw. */
   prodHits: string[];
+  /** Requests aborted because they aimed at a fixed desktop port, where a real app may be listening. */
+  fixedHits: string[];
   /** Serves `html` on its own loopback port and returns that origin. */
   serveFixture: (html: string) => Promise<string>;
   /** Resolves with the first console line matching, or throws after `timeoutMs`. */
@@ -192,6 +211,16 @@ export async function launchWithExtension(opts: { address?: string } = {}): Prom
     (url: URL) => !own.has(url.origin) && isProdUrl(url),
     async (route) => {
       prodHits.push(route.request().url());
+      await route.abort('blockedbyclient');
+    },
+  );
+
+  // Discovery asks every fixed port: none of that may reach a real app on this machine.
+  const fixedHits: string[] = [];
+  await context.route(
+    (url: URL) => !own.has(url.origin) && url.hostname === '127.0.0.1' && (PAIRING_PORTS as readonly number[]).includes(Number(url.port)),
+    async (route) => {
+      fixedHits.push(route.request().url());
       await route.abort('blockedbyclient');
     },
   );
@@ -254,7 +283,7 @@ export async function launchWithExtension(opts: { address?: string } = {}): Prom
     }
   };
 
-  return { context, worker, api, consoleLines, prodHits, serveFixture, waitForConsole, optionsOpenedAtLaunch, close };
+  return { context, worker, api, consoleLines, prodHits, fixedHits, serveFixture, waitForConsole, optionsOpenedAtLaunch, close };
 }
 
 /**

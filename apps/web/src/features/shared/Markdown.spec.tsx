@@ -516,6 +516,25 @@ describe('useCopy (I9)', () => {
     expect(state()).toBe('idle');
   });
 
+  it('takes its own time, and reset drops "copied" at once', async () => {
+    vi.useFakeTimers();
+    clipboard({ writeText: () => Promise.resolve() });
+    function Timed() {
+      const { state, copy, reset } = useCopy(2000);
+      return <><button type="button" onClick={() => void copy('t')}>{state}</button><button type="button" onClick={reset}>reset</button></>;
+    }
+    render(<Timed />);
+    const [button, clear] = screen.getAllByRole('button') as [HTMLElement, HTMLElement];
+    await act(async () => { fireEvent.click(button); });
+    await wait(1999);
+    expect(button.textContent).toBe('copied');
+    await wait(1);
+    expect(button.textContent).toBe('idle');
+    await act(async () => { fireEvent.click(button); });
+    fireEvent.click(clear);
+    expect(button.textContent).toBe('idle');
+  });
+
   it('is not "copied" before the clipboard accepts', async () => {
     let accept = () => undefined as void;
     clipboard({ writeText: () => new Promise<void>((r) => { accept = r; }) });

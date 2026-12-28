@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy } from '@jh/shared';
 import { server } from '../../test/setup';
@@ -212,13 +212,30 @@ describe('ExtensionSettings', () => {
     expect(screen.queryByText(c.updateLine('1.0.0', '1.0.0'))).toBeNull();
   });
 
-  it('desktop: its block and no checklist', async () => {
-    server.use(http.get('*/api/health', () => HttpResponse.json({ shell: {} })));
+  it('desktop: the pairing screen, no install checklist', async () => {
+    server.use(
+      http.get('*/api/health', () => HttpResponse.json({ shell: {} })),
+      http.get('*/api/extension-pairing', () => HttpResponse.json({ code: 'jh1-27481-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8', lastUsedAt: null })),
+    );
     open();
-    expect(await screen.findByText(c.desktop)).toBeTruthy();
-    expect(screen.queryByText(window.location.origin, { selector: 'code' })).toBeNull(); // the shell's address is refused in Chrome
+    expect(await screen.findByText(c.pairing.title)).toBeTruthy();
     expect(screen.queryByText(/of 4$/)).toBeNull();
-    expect(screen.queryByRole('link', { name: c.download })).toBeNull();
+  });
+
+  it('web mode makes no pairing request and renders as today (I19)', async () => {
+    let asked = 0;
+    let health = 0;
+    server.use(
+      http.get('*/api/health', () => { health += 1; return HttpResponse.json({ ok: true, version: 'test', commit: 'test' }); }),
+      http.get('*/api/extension-pairing', () => { asked += 1; return HttpResponse.json({}); }),
+    );
+    notInstalled();
+    expect(screen.getByText('Step 1 of 4')).toBeTruthy();
+    vi.useRealTimers();
+    await waitFor(() => expect(health).toBeGreaterThan(0)); // health answered "no shell": the moment a pairing request would start
+    await act(async () => { await Promise.resolve(); }); // let the render that follows the answer run
+    expect(asked).toBe(0);
+    expect(screen.queryByText(c.pairing.title)).toBeNull();
   });
 
   it('no-zip: the build note, the command with Copy and a disabled download', () => {

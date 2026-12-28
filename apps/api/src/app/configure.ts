@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { readConfig } from '../config';
 import { SHELL, type ShellMode } from '../shell/shell-mode';
+import { checkPairing, paired, PairingStore } from './pairing';
 
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 const guardLog = new Logger('RequestGuard');
@@ -31,21 +32,39 @@ export function requestGuard(req: IncomingMessage, _res: ServerResponse, next: (
 
 type RequestHandler = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
 
-/** Desktop-shell guard: only the shell holds the token, and the Host must be exactly 127.0.0.1 plus the port we listen on. */
-function shellGuard(shell: ShellMode, port: number): RequestHandler {
+/**
+ * Desktop-shell guard: the shell holds the token, and the Host must be exactly 127.0.0.1 plus the port we listen on.
+ * Without the token, only a paired extension gets in, as far as checkPairing allows.
+ */
+function shellGuard(shell: ShellMode, port: number, pairing: PairingStore): RequestHandler {
   const want = Buffer.from(shell.token);
-  return (req, _res, next) => {
+  return (req, res, next) => {
     const got = req.headers['x-job-hunt-shell'];
     // timingSafeEqual throws on unequal lengths, so compare lengths first.
-    if (typeof got !== 'string' || Buffer.byteLength(got) !== want.length || !timingSafeEqual(Buffer.from(got), want)) throw new ForbiddenException('Missing shell token');
-    if (req.headers.host !== `127.0.0.1:${port}`) throw new ForbiddenException('Foreign host');
+    if (typeof got === 'string' && Buffer.byteLength(got) === want.length && timingSafeEqual(Buffer.from(got), want)) {
+      if (req.headers.host !== `127.0.0.1:${port}`) throw new ForbiddenException('Foreign host');
+      return next();
+    }
+    const v = checkPairing(req, port, pairing);
+    if (v === null) throw new ForbiddenException('Missing shell token');
+    if ('refuse' in v) refuse(req, `pairing: ${v.refuse}`);
+    if ('proof' in v) {
+      // The challenge is answered here: it proves the key without ever reaching a route.
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ proof: v.proof }));
+      return;
+    }
+    // A pass is named, never what is left over: any other shape is refused.
+    if (!('pass' in v && v.pass === true)) throw new ForbiddenException('Missing shell token');
+    paired.add(req);
+    pairing.touch();
     next();
   };
 }
 
 /** Shared by main.ts and HTTP tests. JSON bodies up to 1 MB: a 50,000-character LinkedIn paste can pass the 100 KB default. */
 export function configureApp(app: NestExpressApplication) {
-  if (SHELL) app.use(shellGuard(SHELL, readConfig().port));
+  if (SHELL) app.use(shellGuard(SHELL, readConfig().port, app.get(PairingStore)));
   app.use(requestGuard);
   if (SHELL?.webDir) {
     const webDir = resolve(SHELL.webDir);
