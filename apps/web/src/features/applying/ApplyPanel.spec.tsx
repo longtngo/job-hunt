@@ -289,7 +289,8 @@ describe('ApplyPanel', () => {
     server.use(http.delete('*/api/apply/runs/:id', async ({ request }) => { hits.push({ method: 'DELETE', path: new URL(request.url).search, body: '' }); await delay('infinite'); return new HttpResponse(null, { status: 204 }); }));
     renderWithClient(<ApplyPanel {...props()} />);
     const stop = await liveStop();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Not performance.now: it would start again at 0, and Stop, already seen standing on the real clock, would refuse the press as too soon.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     fireEvent.click(stop);
     await act(() => vi.advanceTimersByTimeAsync(9_000));
     expect(stop.getAttribute('aria-disabled')).toBe('true');

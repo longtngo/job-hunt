@@ -1207,8 +1207,8 @@ describe('the phone page', () => {
     expect(entry()).toBeUndefined();
     await turn(true);
     expect(entry()).toMatchObject({ view: 'edit', search: 1 });
-    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 50)); });
-    expect(screen.getByRole('heading', { name: 'Your searches' })).toBeTruthy();
+    act(() => window.history.back());
+    expect(await screen.findByRole('heading', { name: 'Your searches' })).toBeTruthy();
   });
 
   it('after Try again the entry names the new run', async () => {
