@@ -1160,6 +1160,18 @@ describe('LinkedIn 404s held before', () => {
   const three = () => [mk(li()), mk(li()), mk(li())];
   const status = (ids: number[]) => ids.map((id) => row(id).status);
   const hourly = async (x: Sys, hours: number) => { for (let h = 0; h <= hours; h++) await tickAfter(x, h ? 1 : 0); };
+  /** Hourly for three days, the third the same as the second: what each tick read, and what is stored of each job and how long ago. The
+   * clock and that are all a round goes by, so every later day is that day again. */
+  const forGood = async (x: Sys) => {
+    const days: unknown[] = [];
+    for (let d = 0; d < 3; d++) {
+      const reads: string[][] = [];
+      for (let h = 0; h < 24; h++) reads.push(await tickAfter(x, d || h ? 1 : 0));
+      const stored = f.handle.db.select().from(jobs).all().map((j) => [j.id, j.status, j.checkJson, f.clock.t - j.checkAt!.getTime()]);
+      days.push({ reads, stored });
+    }
+    expect(days[2]).toEqual(days[1]);
+  };
 
   it('removed posts and live ones due 5 h apart all settle within two days', async () => {
     const removed = three();
@@ -1173,7 +1185,7 @@ describe('LinkedIn 404s held before', () => {
     expect(live.map(check)).toEqual(live.map(() => ({ result: 'open' })));
   });
 
-  it('posts that all answer 404 are moved by no round of ten days, whatever other sites read', async () => {
+  it('posts that all answer 404 are never moved, whatever other sites read', async () => {
     const early = three(); const other = mk();
     const late = [mk(li()), mk(li()), mk(li())];
     for (const id of early) stored(id, { result: 'open' }, 24);
@@ -1181,7 +1193,7 @@ describe('LinkedIn 404s held before', () => {
     // The late ones were last read by their text before the early ones first answered 404.
     const x = sys();
     for (const id of [...early, ...late]) x.answers.set(id, [gone()]);
-    await hourly(x, 240);
+    await forGood(x);
     expect(status([...early, ...late])).toEqual(Array(6).fill('ingested'));
     expect([...early, ...late].map(check)).toEqual(Array(6).fill(HELD));
   });
@@ -1220,12 +1232,12 @@ describe('LinkedIn 404s held before', () => {
     expect(status([witness, ...ids])).toEqual(Array(20).fill('ingested'));
   });
 
-  it('posts read over a day that then all answer 404 are moved by no round of ten days', async () => {
+  it('posts read over a day that then all answer 404 are never moved', async () => {
     const ids = Array.from({ length: 20 }, () => mk(li()));
     ids.forEach((id, i) => stored(id, { result: 'open' }, 23.5 - i * 1.2));
     const x = sys();
     for (const id of ids) x.answers.set(id, [gone()]);
-    await hourly(x, 240);
+    await forGood(x);
     expect(status(ids)).toEqual(Array(20).fill('ingested'));
   });
 
