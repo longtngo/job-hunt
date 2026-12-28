@@ -44,6 +44,13 @@ const CARD_RATIO_MAX = 5.0;
 // first scan, so it depends on the scan's speed: anyone who makes the scan much faster (about 2.7x) must re-derive 1.5.
 const RELEASE_HANDOFF_RATIO_MAX = 1.5;
 
+// The class change, both pages at once, nine times on the same two pages. Healthy medians 1.51-1.94 (11 runs: 5 free, 3 under 6 burners,
+// 3 under 18, one per core); seven reps read 1.49-2.08. Single reps read 0.96-3.67, which is why one against one went red on healthy
+// code. 6.4e7 Math.sqrt per batch (the longest task ~600 ms at 4x instead of ~250, so ~90 ms more for a person) reads 3.99-4.25 free and
+// 2.73 under 18 burners; half of that reads 2.93-3.15 free and 2.30-2.63 loaded, the edge.
+const ONEOFF_REPS = 9;
+const ONEOFF_RATIO_MAX = 2.4;
+
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url));
 const readFixture = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
 
@@ -355,8 +362,9 @@ describe('plus performance (real Chrome)', () => {
   // 190-194 ms sits between the two, so the re-review's shape had a rule. The driver is the rule, not the count.
   //
   // So this arm asserts NO frame bound: the styled one-off is 260 ms against the 125 ms bound and a bound would be
-  // red by construction. It asserts the direction against a bare page running the same flip, plus the two things that
-  // must hold, and records the numbers above.
+  // red by construction. It bounds the CPU time against a bare page making the same change at the same moment, and records the numbers.
+  // That the walk runs at all is not read from a timing (without it the ratio is 1.22-1.46, too near healthy): the reveal-card tests in
+  // plus.chrome.spec.ts go red without it.
   // ponytail: the ceiling is that the walk is O(subtree) per record and every anchor it finds reaches `rePlace`, so at
   // ~7,000+ anchors a styled ancestor class change puts one ~260 ms task on the frame. Upgrade path: coalesce ancestor
   // records per batch and walk each distinct ancestor once - that cuts the record count but not the per-anchor work,
@@ -386,10 +394,10 @@ describe('plus performance (real Chrome)', () => {
   /** Mark the window, then the ONE class change. `.flip` has a style rule, which is the shape that costs. */
   const ONEOFF_FLIP = (): void => {
     (window as unknown as { __mark: number }).__mark = performance.now();
-    document.body.classList.add('flip');
+    document.body.classList.toggle('flip');
   };
 
-  const ONEOFF_READ = (): { frames: number; max: number; tasks: number[]; pluses: number } => {
+  const ONEOFF_READ = (): { frames: number; tasks: number[]; pluses: number } => {
     const w = window as unknown as {
       __tasks: Array<{ start: number; dur: number }>;
       __frames: Array<{ t: number; dur: number }>;
@@ -399,7 +407,6 @@ describe('plus performance (real Chrome)', () => {
     const frames = w.__frames.filter((f) => f.t >= m).map((f) => f.dur);
     return {
       frames: frames.length,
-      max: frames.length ? Math.max(...frames) : 0,
       tasks: w.__tasks.filter((t) => t.start >= m).map((t) => t.dur),
       pluses: document.querySelectorAll('span[data-jh-plus]').length,
     };
@@ -443,7 +450,7 @@ describe('plus performance (real Chrome)', () => {
     expect(median(ratios), 'the release hand-off: median hand-off/own-scan main-thread CPU ratio').toBeLessThan(RELEASE_HANDOFF_RATIO_MAX);
   }, 120_000);
 
-  it('one-off ancestor class change: recorded against a bare control, no bound asserted', async () => {
+  it('one-off ancestor class change: stays under its CPU ratio bound at 4x throttle', async () => {
     // 10,001 inline anchors, every 4th a job-rule URL (2,501 matches), generated to match `many-links.html` so the
     // anchor count is the only variable between this arm and the 5,000-anchor numbers above.
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>one-off</title>
@@ -464,79 +471,42 @@ document.getElementById('l').appendChild(frag);
 document.body.getBoundingClientRect();
 </script></body></html>`;
 
-    let extMax = 0;
     const bare = await chromium.launch({ headless: true });
+    const bareCtx = await bare.newContext();
+    const origin = await h.serveFixture(html);
     try {
-      const page = await h.context.newPage();
-      try {
-        await page.addInitScript(ONEOFF_INIT);
-        const cdp = await h.context.newCDPSession(page);
-        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-        await page.goto(await h.serveFixture(html), { waitUntil: 'load' });
-        await page.waitForTimeout(3_000);
-        // Control: the longtask channel is live on THIS page before any reading of it is believed.
-        await page.evaluate(() => {
-          const end = performance.now() + 120;
-          while (performance.now() < end) { /* stall */ }
-        });
-        const live = await page.evaluate(() => {
-          const w = window as unknown as { __tasks: Array<{ start: number; dur: number }> };
-          const n = w.__tasks.length;
-          w.__tasks = [];
-          return n;
-        });
-        expect(live, 'the longtask channel is dead on this page, so every reading below is vacuous').toBeGreaterThan(0);
-        expect(
-          await page.evaluate(() => document.querySelectorAll('span[data-jh-plus]').length),
-          'the fixture did not start with 2,501 pluses',
-        ).toBe(2501);
-
-        await page.evaluate(ONEOFF_FLIP);
-        await page.waitForTimeout(1_500);
-        const r = await page.evaluate(ONEOFF_READ);
-        extMax = r.max;
-        console.log(
-          `[perf one-off] extension frames ${r.frames}, max ${Math.round(r.max)}ms, longtasks ${JSON.stringify(r.tasks.map((t) => Math.round(t)))}, pluses ${r.pluses}`,
+      const pages = await Promise.all(
+        [h.context, bareCtx].map(async (ctx) => {
+          const p = await throttledPage(ctx);
+          await p.page.addInitScript(ONEOFF_INIT);
+          await p.page.goto(origin, { waitUntil: 'load' });
+          return p;
+        }),
+      );
+      expect(await waitForPluses(pages[0].page, 2501)).toBe(2501);
+      const ratios: number[] = [];
+      for (let rep = 0; rep <= ONEOFF_REPS; rep += 1) {
+        const [e, b] = await Promise.all(
+          pages.map(async ({ page, cdp }) => {
+            const before = await cpuMs(cdp);
+            await page.evaluate(ONEOFF_FLIP);
+            await page.waitForTimeout(800);
+            const used = (await cpuMs(cdp)) - before;
+            return { used, ...(await page.evaluate(ONEOFF_READ)) };
+          }),
         );
-        // The walk re-places; it does not destroy. A batch that removed or duplicated a plus would read here.
-        expect(r.pluses, 'the one-off flip changed the plus count, so the walk did more than re-place').toBe(2501);
-        expect(r.frames, 'no frames were recorded after the mark, so the reading is vacuous').toBeGreaterThan(0);
-        await cdp.detach();
-      } finally {
-        await page.close();
+        expect(e.pluses, 'the flip changed the plus count, so the walk did more than re-place').toBe(2501);
+        expect(Math.min(e.frames, b.frames), 'no frames were recorded after the flip, so the reading is vacuous').toBeGreaterThan(0);
+        console.log(`[perf one-off] rep ${rep} ext ${Math.round(e.used)}ms bare ${Math.round(b.used)}ms ratio ${(e.used / b.used).toFixed(2)}, longest task ext ${Math.round(Math.max(0, ...e.tasks))}ms bare ${Math.round(Math.max(0, ...b.tasks))}ms`);
+        if (rep > 0) ratios.push(e.used / b.used); // the first flip warms both pages up
       }
-
-      // The SAME flip, the SAME fixture, the SAME throttle, in a browser with no extension. This is what attributes
-      // the ~260 ms: three runs measured 140-145 ms bare against 259-272 ms with the extension, so ~120 ms is the
-      // walk and ~142 ms is the page's own style and layout work on 10,001 elements.
-      const bareCtx = await bare.newContext();
-      try {
-        const barePage = await bareCtx.newPage();
-        await barePage.addInitScript(ONEOFF_INIT);
-        const bareCdp = await bareCtx.newCDPSession(barePage);
-        await bareCdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-        await barePage.goto(await h.serveFixture(html), { waitUntil: 'load' });
-        await barePage.waitForTimeout(3_000);
-        await barePage.evaluate(ONEOFF_FLIP);
-        await barePage.waitForTimeout(1_500);
-        const b = await barePage.evaluate(ONEOFF_READ);
-        console.log(`[perf one-off] bare frames ${b.frames}, max ${Math.round(b.max)}ms, longtasks ${JSON.stringify(b.tasks.map((t) => Math.round(t)))}`);
-        // DIRECTION, not a margin and not a bound: one sample each, so the gap is not established as a constant.
-        // What it does discriminate is the walk being absent - with no ancestor walk the two arms read the same.
-        expect(
-          extMax,
-          `the extension's longest task is not longer than the bare page's on the same flip (${Math.round(extMax)}ms vs ${Math.round(b.max)}ms)`,
-        ).toBeGreaterThan(b.max);
-        await bareCdp.detach();
-        await barePage.close();
-      } finally {
-        await bareCtx.close();
-      }
+      console.log(`[perf one-off] median ratio ${median(ratios).toFixed(2)}, bound ${ONEOFF_RATIO_MAX}`);
+      expect(median(ratios), 'the class change: median ext/bare main-thread CPU ratio').toBeLessThan(ONEOFF_RATIO_MAX);
     } finally {
+      await bareCtx.close();
       await bare.close();
     }
-  });
-
+  }, 120_000);
   it('layout-shift: the extension adds under 0.01 on inline-list and card-list', async () => {
     // The without-extension arm is a bare Chromium hitting the same loopback fixture origin.
     const bare = await chromium.launch({ headless: true });
