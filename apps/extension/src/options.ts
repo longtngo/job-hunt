@@ -419,4 +419,5 @@ async function init(): Promise<void> {
   document.body.dataset.ready = '';
 }
 
+// eslint-disable-next-line no-restricted-properties -- an extension has no log file: its console is where this is read
 init().catch((e: unknown) => console.log('jh options failed', String(e)));

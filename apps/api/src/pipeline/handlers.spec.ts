@@ -1629,8 +1629,29 @@ describe('company research (client, record, refresh)', () => {
       const f = (asOf: string) => ({ source: 'S', title: 'Engineer', figure: '$150K', shape: 'point', low: 150_000, high: 150_000, basis: 'base', asOf, url: 'https://s.test' });
       const dates = ['2026-12-10', '2026-12-09', '2026-12', '2026', '2026-12-08', '2026-11', '2025-12-31'];
       const { models } = scripted({ pay: { pay: dates.map(f), summary: null } });
-      const { out } = await research(models, jobWith(post).id, { now: Date.UTC(2026, 11, 10, 12) });
+      const { out } = await research(models, jobWith(post).id, { now: new Date(2026, 11, 10, 12).getTime() });
       expect((out as unknown as { pay: { asOf: string | null }[] }).pay.map((p) => p.asOf)).toEqual([null, null, null, null, '2026-12-08', '2026-11', '2025-12-31']);
+    });
+
+    describe('the run\'s day is the server\'s local day, not the UTC one', () => {
+      const TZ = process.env.TZ;
+      afterEach(() => {
+        if (TZ === undefined) delete process.env.TZ;
+        else process.env.TZ = TZ;
+      });
+
+      it.each([
+        ['America/Los_Angeles', Date.UTC(2026, 11, 11, 4), 'the evening of the 10th, the 11th in UTC'],
+        ['Asia/Tokyo', Date.UTC(2026, 11, 9, 20), 'the morning of the 10th, the 9th in UTC'],
+      ])('%s, %s: %s', async (zone, at) => {
+        process.env.TZ = zone;
+        const f = (asOf: string) => ({ source: 'S', title: 'Engineer', figure: '$150K', shape: 'point', low: 150_000, high: 150_000, basis: 'base', asOf, url: 'https://s.test' });
+        const { models, prompts } = scripted({ pay: { pay: [f('2026-12-09'), f('2026-12-08')], summary: null } });
+        const { out } = await research(models, jobWith(post).id, { now: at });
+        expect(prompts.pay[0]).toContain('2026-12-10');
+        expect(prompts.pay[0]).not.toMatch(/2026-12-(09|11)/);
+        expect((out as unknown as { pay: { asOf: string | null }[] }).pay.map((p) => p.asOf)).toEqual([null, '2026-12-08']);
+      });
     });
 
     it('I10a: a pay timeout leaves the run done with the company facts, the research model and payError', async () => {

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import {
-  agreement, byJob, COMMENTS_MAX, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_RUN_SAYS, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, normText, PREF_ID, PREFS_MAX, RULE_ID, RULES_MAX,
+  agreement, byJob, localDay, COMMENTS_MAX, copy, DELETED_MAX, differ, Distilled, errorMessage, isSignal, LEARN_EVERY, LEARN_MIN, LEARN_RUN_SAYS, LEARN_TIMEOUT_MS, lessons, lessonStats, newLessons, normText, PREF_ID, PREFS_MAX, RULE_ID, RULES_MAX,
   foldNotes, LESSONS_MAX, PREF_TEXT_MAX, prompts, round1, sameScores, SIGNAL_WEIGHT, BREAKDOWN_KEYS,
   type BreakdownKey, type CommentLesson, type DistillLesson, type LearnedRule, type LearningData, type Lesson, type ParseOutput, type Preferences, type RatingRow, type RuleBrief, type ScoreKey, type ScoreOutput,
 } from '@jh/shared';
@@ -94,7 +94,7 @@ export class LearningService implements OnModuleInit {
         lessons: sent,
         own: active.filter((x) => x.origin === 'user').map((x) => x.text),
         current: fresh ? [] : learned.map(({ id, text }) => ({ id, text })),
-        deleted: deleted.map((d) => ({ text: d.text, at: (d.deletedAt ?? d.updatedAt).toISOString().slice(0, 10) })),
+        deleted: deleted.map((d) => ({ text: d.text, at: localDay(d.deletedAt ?? d.updatedAt) })),
         preferences: JSON.parse(p.prefsJson) as Preferences,
         comments: sentComments,
         rules: fresh ? [] : rules.map((r) => ({ id: r.id, text: r.text, movedBack: (moves.get(r.lineageId ?? -1) ?? []).map((j) => this.brief(j)) })),

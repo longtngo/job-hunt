@@ -1,3 +1,4 @@
+/* eslint-disable no-restricted-properties -- an extension has no log file: the worker's console is where these are read */
 // Service worker: the extension's only network caller (design "API"). A content-script fetch preflights and
 // fails, so every request goes through here; content scripts get state by message because storage is
 // trusted-only. It asks only for `/api/jobs` and `/api/job-link-rules` (send.ts). In web mode they go to the stored

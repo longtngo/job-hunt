@@ -130,11 +130,13 @@ export function clearShellTmp(tmpRoot = process.env.TMPDIR): void {
     const st = lstatSync(root);
     // The leaf must not be a link; parents may be (macOS TMPDIR lives under /var -> /private/var).
     if (!st.isDirectory() || st.uid !== process.getuid!() || realpathSync(root) !== join(realpathSync(dirname(root)), 'job-hunt')) {
+      // eslint-disable-next-line no-restricted-properties -- runs before Nest and its logger exist; stderr goes to the shell's log
       console.error(`clearShellTmp: refusing ${root} (not a real directory of this user)`);
       return;
     }
     names = readdirSync(root);
   } catch (e) {
+    // eslint-disable-next-line no-restricted-properties -- runs before Nest and its logger exist; stderr goes to the shell's log
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`clearShellTmp: could not read ${root}: ${(e as Error).message}`); // ENOENT: nothing to clear
     return; // a temp folder that cannot be cleared must not stop the API from starting
   }
@@ -142,6 +144,7 @@ export function clearShellTmp(tmpRoot = process.env.TMPDIR): void {
     try {
       rmSync(join(root, name), { recursive: true, force: true });
     } catch (e) {
+      // eslint-disable-next-line no-restricted-properties -- runs before Nest and its logger exist; stderr goes to the shell's log
       console.error(`clearShellTmp: could not remove ${join(root, name)}: ${(e as Error).message}`);
     }
   }

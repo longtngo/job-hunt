@@ -6,7 +6,7 @@
   "targets": {
     "test": {
       "cache": true,
-      "inputs": ["default", "{workspaceRoot}/apps/desktop/src/updates.ts", "{workspaceRoot}/apps/desktop/scripts/*", "{workspaceRoot}/apps/desktop/install.sh.tmpl", "{workspaceRoot}/.github/workflows/desktop-release.yml", "{workspaceRoot}/README.md"],
+      "inputs": ["default", "{workspaceRoot}/apps/desktop/src/updates.ts", "{workspaceRoot}/apps/desktop/scripts/*", "{workspaceRoot}/apps/desktop/install.sh.tmpl", "{workspaceRoot}/.github/workflows/desktop-release.yml", "{workspaceRoot}/README.md", "{workspaceRoot}/apps/**/*", "{workspaceRoot}/libs/**/*", "{workspaceRoot}/scripts/**/*", "{workspaceRoot}/site/**/*", "{workspaceRoot}/.githooks/*"],
       "executor": "nx:run-commands",
       "options": {
         "command": "node --test scripts/*.spec.mjs apps/desktop/scripts/*.spec.mjs",

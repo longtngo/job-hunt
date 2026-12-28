@@ -10,6 +10,7 @@ const utc = (y: number, m: number, d: number) => {
   return t;
 };
 const parts = (iso: string) => iso.split('-').map(Number) as [number, number, number];
+// eslint-disable-next-line no-restricted-syntax -- `utc` built a UTC midnight, so this is the day asked for, not a clock reading
 const isRealDay = (iso: string) => utc(...parts(iso)).toISOString().slice(0, 10) === iso;
 
 /** The years a date may fall in; a half-typed year such as 0026 is outside them. */
@@ -25,6 +26,7 @@ export const localDay = (d = new Date()) => `${String(d.getFullYear()).padStart(
 
 export const addDays = (iso: string, n: number) => {
   const [y, m, d] = parts(iso);
+  // eslint-disable-next-line no-restricted-syntax -- `utc` built a UTC midnight, so this is the day asked for, not a clock reading
   return utc(y, m, d + n).toISOString().slice(0, 10);
 };
 

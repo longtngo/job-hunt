@@ -118,7 +118,7 @@ function PrefRow({ p }: { p: Pref }) {
   if (draft !== null)
     return (
       <li>
-        <form className={rowBox} onSubmit={(e) => { e.preventDefault(); save(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') cancel(); }}>
+        <form className={rowBox} onSubmit={(e) => { e.preventDefault(); void save(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') cancel(); }}>
           <Input {...textProps} autoFocus readOnly={patch.isPending} aria-label={L.editLabel} aria-invalid={(failed === 'save' && inputRefused(patch.error)) || undefined} aria-describedby={failed === 'save' ? errId : undefined} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <Button type="submit" variant="outline" className={CONTROL} aria-disabled={patch.isPending}>{L.save}</Button>
           <Button type="button" variant="ghost" className={CONTROL} onClick={cancel}>{L.cancel}</Button>
@@ -161,7 +161,7 @@ function AddPref() {
   useUnsaved(!!draft?.trim(), { name: 'What it learned', busy: add.isPending, save: () => submit(draft ?? ''), discard: close });
   if (draft === null) return <Button ref={btn} variant="outline" className={CONTROL} onClick={() => setDraft('')}>{L.addPref}</Button>;
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void submit(draft); }} onKeyDown={(e) => { if (e.key === 'Escape') close(); }}>
       <Input {...textProps} autoFocus readOnly={add.isPending} aria-label={L.addPref} aria-invalid={(add.isError && inputRefused(add.error)) || undefined} aria-describedby={add.isError ? errId : undefined} placeholder={L.addPlaceholder} value={draft} onChange={(e) => setDraft(e.target.value)} />
       <Button type="submit" variant="outline" className={CONTROL} aria-disabled={add.isPending}>{L.add}</Button>
       <Button type="button" variant="ghost" className={CONTROL} onClick={close}>{L.cancel}</Button>

@@ -151,7 +151,7 @@ async function run(): Promise<void> {
       home: homedir(),
     });
     if (SMOKE) log(`diagnostics ${text.length} chars, health ${live ? 'live' : 'stale'} (smoke: clipboard untouched)`); // a test run must not overwrite the real clipboard
-    else clipboard.writeText(text);
+    else await clipboard.writeText(text);
   };
   const openDataFolder = () => {
     mkdirSync(userData, { recursive: true });
@@ -411,6 +411,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   void app.whenReady().then(run).catch((e) => {
+    // eslint-disable-next-line no-restricted-properties -- the start failed before any log may be usable: stderr is what is left
     console.error(e);
     app.exit(1);
   });

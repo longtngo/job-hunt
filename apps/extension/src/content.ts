@@ -52,6 +52,7 @@ function askState(attempt: number): void {
     const error = chrome.runtime.lastError;
     if (error && !lastErrorLogged) {
       lastErrorLogged = true;
+      // eslint-disable-next-line no-restricted-properties -- an extension has no log file: its console is where this is read
       console.warn('[jh] the worker answered no state:', error.message);
     }
     const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown; look?: unknown; plus?: unknown } | undefined;

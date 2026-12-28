@@ -23,6 +23,16 @@ Edit `apps/api/src/db/schema.ts`, then generate a migration and commit it with t
 cd apps/api && npx drizzle-kit generate --name short_name
 ```
 
+## Checks on every commit
+
+Turn them on once per clone (its worktrees are covered): `git config core.hooksPath .githooks`.
+
+A commit is refused for: lint errors, a changed migration that your branch got from `main`, a broken migration journal, a schema change without its migration, missing `node_modules` when code needs checking, or something staged while the checks ran.
+
+Only reported: fewer tests or assertions, a weaker assertion, an export nothing uses.
+
+Git does not run them on a rebase, cherry-pick, revert or clean merge. To commit anyway: `git commit --no-verify`, and say why in the message.
+
 ## Before you push
 
 Commit, then run the full gate:

@@ -1,5 +1,5 @@
 import {
-  bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
+  addDays, bareName, localDay, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
   capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, PostsCall, siteName, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
@@ -167,7 +167,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       if (kp && (me.duplicateOf === null || me.duplicateOf === kp.owner)) {
         log.log({ event: 'known-post', jobId: run.jobId, owner: kp.owner, confidence: kp.confidence });
         return { output: {
-          copyOf: kp.owner, checked: [kp.owner], failed: false, confidence: kp.confidence, reason: `Research found this post on ${kp.createdAt.toISOString().slice(0, 10)}`,
+          copyOf: kp.owner, checked: [kp.owner], failed: false, confidence: kp.confidence, reason: `Research found this post on ${localDay(kp.createdAt)}`,
           knownPost: { foundAt: kp.createdAt.toISOString() },
         } satisfies MatchOutput };
       }
@@ -261,7 +261,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       // This job's outside pay for its title, after the company step (one model call at a time per run). Any failure but an abort or a
       // Claude pause leaves the run done with the reason in `payError`.
       let payRes: { output: PayCall; model: string } | undefined;
-      const today = new Date(now()).toISOString().slice(0, 10);
+      const today = localDay(new Date(now()));
       let payError: string | undefined;
       try {
         payRes = await runTask(models, 'pay', prompts.pay(client.name, post.positionTitle, today), PayCall, signal);
@@ -272,7 +272,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       }
       // I9: a figure's date is when its page says it was last updated, never the run's own day; the model stamps "today" anyway. A date on or
       // after the day before the run (a year or month that holds that day too) cannot be told from such a stamp, so it is dropped.
-      const lastDated = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+      const lastDated = addDays(today, -1);
       const output = {
         client, companyKey: k,
         // a call whose summaries came back null stores all-null ones: `summaries === null` stays the pre-insights marker only.

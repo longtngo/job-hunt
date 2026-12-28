@@ -27,6 +27,7 @@ export function startHandshake(): void {
   window.addEventListener('pointerdown', count, true);
   window.addEventListener('keydown', count, true);
 
+  // eslint-disable-next-line no-restricted-properties -- an extension has no log file: says why the app page was not paired
   const refuse = (reason: string): void => console.info(`[jh] handshake: ${reason}`);
 
   window.addEventListener('message', (event) => {

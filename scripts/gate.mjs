@@ -145,10 +145,14 @@ async function main() {
   const flags = ['--skip-nx-cache', '--output-style=static'];
   const suites = {
     static: async () => (await nx('static', ['run-many', '-t', 'lint', 'typecheck', 'build', '--parallel=2', ...flags])).bad,
+    // Two calls: only Vitest takes --allowOnly=false (a focused test then fails), and everything else, a new project too, runs as it is.
     small: async () => {
-      const { log, bad } = await nx('small', ['run-many', '-t', 'test', '--parallel=1', '--exclude=api,web', ...flags], 2);
-      const node = [...log.matchAll(/^ℹ pass [1-9]/gm)].length; // the scripts and site suites run on node --test
-      return [bad, files(log, 'shared', tracked('libs/shared')), files(log, 'extension', tracked('apps/extension')), files(log, 'desktop', tracked('apps/desktop/src')), node < 2 && 'scripts or site ran no tests'].filter(Boolean).join(', ');
+      const vitest = ['shared', 'extension', 'desktop'];
+      const small = (name, pick, rest = []) => nx(name, ['run-many', '-t', 'test', '--parallel=1', ...pick, ...flags, ...rest], 2);
+      const { log, bad } = await small('small', ['-p', ...vitest], ['--', '--allowOnly=false']);
+      const other = await small('small-node', [`--exclude=api,web,${vitest}`]);
+      const node = [...other.log.matchAll(/^ℹ pass [1-9]/gm)].length; // the scripts and site suites run on node --test
+      return [bad, other.bad, files(log, 'shared', tracked('libs/shared')), files(log, 'extension', tracked('apps/extension')), files(log, 'desktop', tracked('apps/desktop/src')), node < 2 && 'scripts or site ran no tests'].filter(Boolean).join(', ');
     },
     browser: () => browser({ out, shards: Number(o.shards), only: o.files?.split(',') }),
     api: async () => {

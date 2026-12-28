@@ -5,6 +5,7 @@ export function writeCrash(m: string): void {
   try {
     writeSync(2, m.endsWith('\n') ? m : m + '\n');
   } catch {
+    // eslint-disable-next-line no-restricted-properties -- the last way to say why the process is dying
     console.error(m); // EAGAIN on a full non-blocking pipe
   }
 }

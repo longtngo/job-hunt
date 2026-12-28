@@ -244,7 +244,7 @@ function next() {
 }
 function show(m: Message | null) {
   // Words left in the one that goes are sent. A failed save's are dropped: it goes only when the person closes it.
-  if (shown && !shown.drops && shown.key !== m?.key) send(shown);
+  if (shown && !shown.drops && shown.key !== m?.key) void send(shown);
   shown = m;
   seen = 0;
   hovered &&= !!m;
@@ -323,7 +323,7 @@ export function runUndo(u: Undo | undefined = undos.at(-1)) {
     if (shown?.error) {
       if (shown.key !== stale) {
         if (!shown.refused && shown.undo !== u) queue.unshift(shown);
-        else send(shown);
+        else void send(shown);
       }
       shown = null;
     }

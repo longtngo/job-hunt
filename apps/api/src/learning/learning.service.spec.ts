@@ -453,6 +453,26 @@ describe('the swap (I7, I17), 3 learned + 1 user preference', () => {
     expect(sent.map((d) => d.text)).toEqual(Array.from({ length: 20 }, (_, i) => `D${i}`));
   });
 
+  describe('the date a preference was deleted', () => {
+    const TZ = process.env.TZ;
+    afterEach(() => {
+      if (TZ === undefined) delete process.env.TZ;
+      else process.env.TZ = TZ;
+    });
+    it.each([
+      ['America/Los_Angeles', Date.UTC(2026, 9, 31, 2)],
+      ['Asia/Tokyo', Date.UTC(2026, 9, 29, 20)],
+    ])('%s: is sent as the server\'s local day, not the UTC one', async (zone, at) => {
+      process.env.TZ = zone;
+      const t = new Date(at);
+      db().insert(learnedPrefs).values({ text: 'Gone', origin: 'learned', state: 'deleted', createdAt: t, updatedAt: t, deletedAt: t }).run();
+      const { runId } = svc.learn({ fresh: false, trigger: 'manual' });
+      await ai.release({ preferences: [] });
+      await settled(runId);
+      expect(ai.prompts[0]).toContain('Deleted preferences and rules, with the date deleted: [{"text":"Gone","at":"2026-10-30"}]');
+    });
+  });
+
   it('fresh: every active learned row is replaced, none is in the prompt, and one restored during the call survives', async () => {
     const d = learnedPref('D');
     svc.setPrefState(d, 'deleted');

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Checks on every commit (CONTRIBUTING.md). Turned on once per clone: git config core.hooksPath .githooks
+# git runs this at the top of the worktree being committed.
+if ! command -v node >/dev/null 2>&1; then
+  echo 'commit refused: node is not on PATH, so nothing could be checked.' >&2
+  echo '  fix: put node on PATH (with a version manager, load its shell setup) and commit again.' >&2
+  echo 'To commit anyway: git commit --no-verify, and say why in the message.' >&2
+  exit 1
+fi
+exec node scripts/commit-checks.mjs

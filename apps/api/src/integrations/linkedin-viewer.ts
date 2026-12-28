@@ -48,7 +48,6 @@ const copyFor = (label: string) => ({
   notOpen: `The ${label} browser is not open.`,
   none: `No ${label} browser view.`,
 });
-export const VIEW_COPY = copyFor('LinkedIn');
 const LABEL = { linkedin: 'LinkedIn', greenhouse: 'Greenhouse' };
 
 type Login = { name?: string; liAt?: boolean };

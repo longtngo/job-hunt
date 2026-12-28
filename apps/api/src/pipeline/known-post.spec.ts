@@ -502,6 +502,25 @@ describe('the match run answers a known post', () => {
   };
   const lastMatch = (id: number) => runsOf(id, 'match').at(-1)!;
 
+  describe('the day in the reason', () => {
+    const TZ = process.env.TZ;
+    afterEach(() => {
+      if (TZ === undefined) delete process.env.TZ;
+      else process.env.TZ = TZ;
+    });
+    it.each([
+      ['America/Los_Angeles', Date.UTC(2026, 11, 11, 4)],
+      ['Asia/Tokyo', Date.UTC(2026, 11, 9, 20)],
+    ])('%s: is the server\'s local day the post was found, not the UTC one', async (zone, at) => {
+      process.env.TZ = zone;
+      const { s, A } = await system85();
+      const url = link();
+      post(A, url, { createdAt: new Date(at) });
+      const B = await add(s, url);
+      expect(matchOutput(lastMatch(B))!.reason).toBe('Research found this post on 2026-12-10');
+    });
+  });
+
   for (const sameTitle of [false, true]) it(`I3: a later add of a live known post is flagged by its match run with no AI call (same title: ${sameTitle})`, async () => {
     const { s, A } = await system85(sameTitle);
     const url = link();

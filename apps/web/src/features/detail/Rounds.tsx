@@ -25,6 +25,7 @@ const blank: Row = { name: '', role: '', linkedinUrl: '' };
 // datetime-local wants local wall time without a zone; the API wants an instant, so the form's value goes back out through toISOString.
 // The max caps Chrome's year segment at four digits; without it a date typed straight through runs on into the year. min and max
 // are the API's 2000-2100 bound: the browser refuses to submit a day outside them.
+// eslint-disable-next-line no-restricted-syntax -- the offset is taken off first, so this reads back the local wall time
 const toLocal = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
 const LABEL: Record<string, string> = { name: 'name', role: 'role', linkedinUrl: 'LinkedIn link' };
