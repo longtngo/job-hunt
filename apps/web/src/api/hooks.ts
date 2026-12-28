@@ -552,12 +552,19 @@ export function useStop(runId: number, readFrom: unknown[]) {
 export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
 export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
 export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);
+/** Open a closed run's last page again, under your control: a new run. A 409 says why not, in the message bar. */
+const reopenKey = (runId: number) => ['apply', 'reopen', String(runId)];
+export const useReopen = (runId: number) => useApi(() => api<{ id: number }>('POST', `apply/runs/${runId}/reopen`), ['apply'], undefined, undefined, undefined, reopenKey(runId));
+/** Whether this run's reopen is still out, read wherever it is drawn. */
+export const useReopening = (runId: number) => useIsMutating({ mutationKey: reopenKey(runId) }) > 0;
 // A refusal (4xx) says its own reason; anything else, that the answer did not go. The box keeps it either way.
 export const useAnswer = (runId: number) => useApi((b: AnswerInput) => api('POST', `apply/runs/${runId}/answer`, b).catch((e: unknown) => {
   throw e instanceof ApiError && e.status < 500 ? e : new ApiError(503, "Couldn't send your answer. Try again.");
 }), ['apply']);
 /** `mine`: your edited box, rewritten instead of a fresh draft. `drafted: false`: no new draft, the earlier one is kept. */
 export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mine?: string }) => api<{ drafted: boolean }>('POST', `apply/runs/${runId}/draft`, b), ['apply']);
+/** Reload the run's page: the input route's `reload`, which answers once it has loaded, or refuses (409) with why. */
+export const useReload = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/input`, { type: 'reload' }), ['apply']);
 export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
 /** `page`: the server's name for the page that was checked (`review.key`); it refuses if another one waits now. */
 export const useApprove = (runId: number) => useApi((page?: string) => api('POST', `apply/runs/${runId}/submit`, page ? { page } : undefined), ['apply']);

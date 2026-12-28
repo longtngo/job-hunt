@@ -66,6 +66,13 @@ Object.assign(ROUTES, {
   '/i/done': OK_PAGE,
 });
 
+// And one for the run that is stopped, closed and opened again.
+Object.assign(ROUTES, {
+  '/r/post': '<h1>Engineer</h1><a href=/r/form>Apply for this job</a>',
+  '/r/form': `<form method=post action=/r/done>${NAME_EMAIL}<button type=submit>Submit application</button></form>`,
+  '/r/done': OK_PAGE,
+});
+
 // Page 2's essay box takes 5 characters, so the agent's draft does not fit and the run asks for a "Draft answer".
 Object.assign(ROUTES, {
   '/e/post': '<h1>Engineer</h1><a href=/e/form>Apply for this job</a>',
@@ -405,11 +412,12 @@ test('the run view and its agent column scroll on their own, the action bar stay
   const cols = await section.evaluate((e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
   m.at900 = { cols, asideOverflow: await aside.evaluate((e) => getComputedStyle(e).overflowY) };
   expect(cols).toBe(2);
-  const colY = await exFrame.evaluate((e) => { const c = e.parentElement!.parentElement!; return { oy: getComputedStyle(c).overflowY, over: c.scrollHeight > c.clientHeight }; });
+  // The column is the nearest ancestor that scrolls, however many boxes the live view puts between.
+  const colY = await exFrame.evaluate((e) => { let c = e.parentElement!; while (c.parentElement && getComputedStyle(c).overflowY !== 'auto') c = c.parentElement; return { oy: getComputedStyle(c).overflowY, over: c.scrollHeight > c.clientHeight }; });
   expect(colY).toEqual({ oy: 'auto', over: true });
   expect(m.at900).toMatchObject({ asideOverflow: 'auto' });
   await page.setViewportSize({ width: 1280, height: 600 });
-  await section.getByRole('button', { name: '⤡ Show the list' }).click();
+  await section.getByRole('button', { name: 'Show the list' }).click();
 
   // d) phone widths: no sideways overflow, and the live view scrolls with the panel.
   m.d = {};
@@ -670,13 +678,13 @@ test('Hand back is never where control was taken, and on a phone Expand puts "Sh
       const at = (await expand.boundingBox())!;
       await expand.click();
       await page.getByRole('region', { name: 'Run screen' }).waitFor();
-      expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent, [at.x + at.width / 2, at.y + at.height / 2]), `${width}x${height}`).toBe('⤡ Show the list');
+      expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label'), [at.x + at.width / 2, at.y + at.height / 2]), `${width}x${height}`).toBe('Show the list');
     }
   }
   await free();
 });
 
-test('"Open it and finish myself" pressed again 1.5 s later gives nothing back: Hand back has its own place', async ({ page, request }) => {
+test('A stopped run\'s "Take control" pressed again 1.5 s later gives nothing back: Hand back has its own place', async ({ page, request }) => {
   test.setTimeout(180_000);
   const now = async () => ((await (await request.get('/api/apply')).json()) as { now: { id: number; state: string; control: string } | null }).now;
   const free = async () => {
@@ -688,18 +696,28 @@ test('"Open it and finish myself" pressed again 1.5 s later gives nothing back: 
     }
   };
   await free();
+  // Reviewed at the end: the card's one button is then "Submit application…", the longer label.
+  await request.put('/api/profile', { headers: H, data: { applyReviewAt: 'end' } });
   await page.goto('/');
   await startFromInbox(page, await addJob(request, '/i/post'));
   await expect.poll(async () => (await now())?.state, WAIT).toBe('review');
   const url = page.url();
   const id = (await now())!.id;
+  // A phone's bar is measured once its buttons are up, in the app's own font: 61 px is one row, 113 px two.
+  const barHeight = () => page.locator('[data-actions]').evaluate(async (e) => { await document.fonts.ready; return e.getBoundingClientRect().height; });
+  // A lone button stays beside Stop's and Hand back's places.
+  await page.setViewportSize({ width: 340, height: 800 });
+  await page.goto(url);
+  await ready(panelOf(page).getByRole('button', { name: 'Submit application…', exact: true }));
+  expect.soft(await barHeight(), 'review at 340px').toBeLessThanOrEqual(62);
+  await request.put('/api/profile', { headers: H, data: { applyReviewAt: 'page' } });
   expect((await request.delete(`/api/apply/runs/${id}?action=stop`, { headers: H })).ok()).toBe(true);
   const gives: string[] = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith(`/runs/${id}/control`)) gives.push(r.postData() ?? ''); });
   for (const [width, height] of [[1440, 900], [390, 844], [320, 640]]) {
     await page.setViewportSize({ width, height });
     await page.goto(url);
-    const finish = panelOf(page).getByRole('button', { name: 'Open it and finish myself' });
+    const finish = panelOf(page).getByRole('button', { name: 'Take control' });
     await ready(finish);
     const at = (await finish.boundingBox())!;
     gives.length = 0;
@@ -714,5 +732,83 @@ test('"Open it and finish myself" pressed again 1.5 s later gives nothing back: 
     if ((await now())?.state !== 'stopped') await request.delete(`/api/apply/runs/${id}?action=stop`, { headers: H });
     await expect.poll(async () => (await now())?.state).toBe('stopped');
   }
+  // On a phone the card's two buttons stand on one row, whatever Stop's and Hand back's empty places leave beside them.
+  for (const width of [320, 340, 360, 375, 390, 414]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(url);
+    const both = ['Take control', 'Start over'].map((name) => panelOf(page).getByRole('button', { name, exact: true }));
+    for (const b of both) await ready(b);
+    await page.evaluate(() => Promise.all(document.getAnimations().filter((x) => x instanceof CSSTransition).map((x) => x.finished.catch(() => undefined))));
+    await expect.poll(async () => { const [a, b] = await Promise.all(both.map(async (x) => (await x.boundingBox())!.y)); return b - a; }, { message: `${width}px` }).toBe(0);
+  }
+  // The last minute's two buttons do not fit on one row at 320 px: the long one wraps its label, the bar gets no third row.
+  await page.route(`**/api/apply/runs/${id}`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), closeAt: new Date(Date.now() + 30_000).toISOString() } });
+  });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto(url);
+  const last = ['Close now', 'Keep it open and finish myself'].map((name) => panelOf(page).getByRole('button', { name, exact: true }));
+  for (const b of last) await ready(b);
+  expect.soft(await barHeight(), 'closing at 320px').toBeLessThanOrEqual(114);
+  // The two share the whole row, the long one with what the short one leaves.
+  expect.soft((await last[0].boundingBox())!.x, 'closing at 320px').toBeLessThanOrEqual(17);
+  await page.unroute(`**/api/apply/runs/${id}`);
+  // A lone button stays on Stop's row and wraps its label there: the waiting card's at the narrowest width, and in large text too.
+  const as = async (patch: object, width: number, zoom = 100) => {
+    await page.route(`**/api/apply/runs/${id}`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), control: 'agent', ...patch } });
+    });
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(url);
+    if (zoom !== 100) await page.addStyleTag({ content: `html { font-size: ${zoom}% !important; }` });
+    await ready(panelOf(page).getByRole('button', { name: 'Take control', exact: true }));
+    const height = await barHeight();
+    await page.unroute(`**/api/apply/runs/${id}`);
+    return height;
+  };
+  const waiting = { state: 'waiting', questions: [], turn: null, review: null };
+  expect.soft(await as(waiting, 320), 'waiting at 320px').toBeLessThanOrEqual(62);
+  expect.soft(await as(waiting, 600, 200), 'waiting at 600px, 200% text').toBeLessThanOrEqual(122);
+  // A wide window's bar keeps the card's buttons their width: in large text "Take control" takes two lines, not three.
+  expect.soft(await as({ state: 'closed', reason: 'timed-out', jobBack: true }, 1280, 200), 'timed out at 1280px, 200% text').toBeLessThanOrEqual(195);
+  // Beside the list the panel's tools keep the first row in a narrow window: it is the card's buttons that wrap.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto(url);
+  const [take, close] = ['Take control', 'Close'].map((name) => panelOf(page).getByRole('button', { name, exact: true }));
+  await ready(take);
+  await expect.poll(async () => (await close.boundingBox())!.y - (await take.boundingBox())!.y).toBe(0);
   await free();
+});
+
+test('Take control reopens a closed run', async ({ page, request }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await request.put('/api/profile', { headers: H, data: { applyStop: 'always', applyReviewAt: 'page' } });
+  const id = await addJob(request, '/r/post');
+  await page.goto('/');
+  await startFromInbox(page, id);
+  const panel = panelOf(page);
+  await expect(panel.getByRole('button', { name: 'Submit application…' })).toBeVisible(WAIT);
+  const first = Number(new URL(page.url()).searchParams.get('run'));
+  await press(panel.getByRole('button', { name: 'Stop', exact: true }));
+  await press(panel.getByRole('button', { name: 'Close the form' }));
+  const take = panel.getByRole('button', { name: 'Take control', exact: true });
+  // The stopped card has a Take control too, greyed while the form closes; pressed as the closed card takes its place it is
+  // refused (the card just changed), and nothing is sent. Wait for the closed card.
+  await expect(panel.getByText('Take control opens it again, empty.')).toBeVisible(WAIT);
+  // One press, though the browser may still be resetting after the close: the reopen waits for that.
+  const answer = page.waitForResponse((r) => r.url().endsWith(`/api/apply/runs/${first}/reopen`));
+  await press(take);
+  expect((await answer).status()).toBe(201);
+
+  // A new run is the one on screen, under your control, with the ring round its page.
+  await expect.poll(() => Number(new URL(page.url()).searchParams.get('run'))).not.toBe(first);
+  const second = Number(new URL(page.url()).searchParams.get('run'));
+  await expect(panel.getByRole('region', { name: 'The form, live' }).locator('p', { hasText: 'You have control.' })).toBeVisible(WAIT);
+  await expect(panel.getByAltText('Live view of the application page').locator('xpath=../..')).toHaveClass(/(^| )ring-2( |$)/, WAIT);
+  expect(await (await request.get(`/api/apply/runs/${second}`)).json()).toMatchObject({ reopenOf: first, control: 'user', state: 'stopped' });
+  expect(sent('/r/done')).toEqual([]);
+  expect((await request.delete(`/api/apply/runs/${second}?action=close`, { headers: H })).ok()).toBe(true);
 });

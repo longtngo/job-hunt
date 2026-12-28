@@ -46,6 +46,7 @@ const fakeService = () => {
     confirm: throws(() => undefined),
     keepOpen: throws(() => undefined),
     startOver: throws(() => 42),
+    reopen: throws(() => 43),
     attach: vi.fn(async (id: number, _f: unknown, _s: AbortSignal): Promise<'taken' | { refused: string }> => { if (id === STALE) throw refusal(); return 'taken'; }),
     screenshot: throws(() => Buffer.from([0xff, 0xd8, 0xff, 0xd9])),
   };
@@ -102,6 +103,7 @@ const WRITES: [string, string, unknown, keyof ReturnType<typeof fakeService>, un
   ['POST', '/apply/runs/1/submit', { page: 'abc123' }, 'approve', [1, 'abc123']],
   ['POST', '/apply/runs/1/confirm', { sent: false }, 'confirm', [1, false]],
   ['POST', '/apply/runs/1/keep-open', undefined, 'keepOpen', [1]],
+  ['POST', '/apply/runs/1/reopen', undefined, 'reopen', [1]],
   ['POST', '/apply/runs/1/start-over', undefined, 'startOver', [1]],
 ];
 
@@ -152,7 +154,9 @@ describe('/apply routes', () => {
     expect(svc.enqueue).toHaveBeenCalledWith([3, 4]);
     expect(await json('POST', '/apply/runs/1/start-over')).toMatchObject({ status: 201, body: { id: 42 } });
     expect(svc.startOver).toHaveBeenCalledWith(1);
-    for (const [method, path, body, fn, args] of WRITES.slice(1, -1).filter((w) => w[3] !== 'draftAgain' && w[3] !== 'setEnabled')) {
+    expect(await json('POST', '/apply/runs/1/reopen')).toMatchObject({ status: 201, body: { id: 43 } });
+    expect(svc.reopen).toHaveBeenCalledWith(1);
+    for (const [method, path, body, fn, args] of WRITES.slice(1, -1).filter((w) => w[3] !== 'draftAgain' && w[3] !== 'setEnabled' && w[3] !== 'reopen')) {
       vi.clearAllMocks();
       expect([path, (await json(method, path, body)).status]).toEqual([path, 204]);
       // Exactly its own method, once, with the parsed values.

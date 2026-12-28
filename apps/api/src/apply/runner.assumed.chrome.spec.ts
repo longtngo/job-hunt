@@ -1,0 +1,298 @@
+// The assumed control period (design A6, I10): control taken before the agent saw the form. What the person sends then is
+// never lost (a close, Stop or restart asks), and Hand back reads the page instead of asking. Real headless Chrome behind
+// the gate; each run starts stopped (no-apply, or a page with no Apply at all) with its page open.
+import { Logger } from '@nestjs/common';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ApplyRunner } from './runner';
+import { NE, OK_PAGE, until, wait } from './test/forms';
+import { answering, type FakeHost, posts, withQuickRunner as withRunner } from './test/host';
+
+const T = 90_000;
+
+async function click(runner: ApplyRunner, sel: string): Promise<void> {
+  await runner.page!.locator(sel).waitFor();
+  const b = await runner.page!.locator(sel).boundingBox();
+  if (!b) throw new Error(`${sel} has no box`);
+  await runner.input({ type: 'click', x: b.x + b.width / 2, y: b.y + b.height / 2, clickCount: 1 });
+}
+async function type(runner: ApplyRunner, sel: string, text: string): Promise<void> {
+  await click(runner, sel);
+  await runner.input({ type: 'text', text });
+}
+const sent = (h: FakeHost) => h.records.some((r) => r.maybeSent);
+const review = (runner: ApplyRunner) => runner.snapshot().review?.reason;
+/** The run at its stopped page, no form seen, then under your control. */
+async function takeOver(runner: ApplyRunner, h: FakeHost, url: string): Promise<void> {
+  await runner.run(url);
+  expect(h.state).toMatchObject({ s: 'stopped', reason: 'no-apply' });
+  runner.takeControl();
+}
+/** Your click that sends, waited for until the server has it. */
+async function send(runner: ApplyRunner, f: { log: { method: string; url: string }[] }, sel = '#s'): Promise<void> {
+  const before = posts(f as never).length;
+  await click(runner, sel);
+  await until(() => posts(f as never).length > before, 'the send');
+}
+
+const START = { html: '<h1>Engineer at Acme</h1><a id=go href=/x>Open the page</a>' };
+const form = (action: string, inner = NE, button = 'Submit application') => `<h1>Engineer at Acme</h1><form method=post action=${action}>${inner}<button id=s type=submit>${button}</button></form>`;
+const PREFILLED = '<label for=fn>Full name</label><input id=fn name=fn value="Ada Lovelace"><label for=em>Email</label><input id=em name=em type=email value="ada@x.io">';
+const FETCHFORM = `<h1>Engineer at Acme</h1><form id=f onsubmit="event.preventDefault();fetch('/api/apply',{method:'POST',body:new FormData(this)})">${NE}<button id=s type=submit>Submit application</button></form>`;
+const PAGE1 = '<h1>Engineer at Acme</h1><p>Step 1 of 2</p><form method=post action=/p2><label for=e>Email address</label><input id=e name=e><label for=n>Full name</label><input id=n name=n><button id=s type=submit>Next</button></form>';
+const PAGE2 = (button: string) => '<p>Step 2 of 2</p>' + form('/p3', '<label for=c>City</label><input id=c name=c>', button);
+const PAGE3 = form('/done', '<label for=ln>LinkedIn profile</label><input id=ln name=ln>');
+const APPLY_POST = '<h1>Engineer at Acme</h1><label for=q>Search jobs</label><input id=q name=q><p><a href=/single>Apply</a></p>';
+
+/** `body` on a run whose stopped page links (#go) to `/x`, the person's page. */
+const onPage = (x: string, extra: Parameters<typeof withRunner>[0], o: Parameters<typeof withRunner>[1], body: Parameters<typeof withRunner>[2]) =>
+  withRunner({ '/start': START, '/x': { html: x }, '/done': { html: OK_PAGE }, ...extra }, o, async (t) => {
+    await takeOver(t.runner, t.h, t.f.url('/start'));
+    await click(t.runner, '#go');
+    await t.runner.page!.waitForURL('**/x');
+    await body(t);
+  });
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('the assumed period: a send you make yourself is never lost', () => {
+  const closes = async (runner: ApplyRunner, h: FakeHost) => {
+    expect(sent(h)).toBe(true);
+    await runner.close('timed-out');
+    expect(h.state?.s).toBe('confirm');
+    expect(h.closed).toBeNull();
+    expect(h.records.some((r) => 'cleanup' in r)).toBe(false);
+  };
+
+  it('(a) type and submit a form, then a timed-out close asks', onPage(form('/done'), {}, {}, async ({ f, h, runner }) => {
+    await type(runner, '#fn', 'Ada Lovelace');
+    await send(runner, f);
+    await closes(runner, h);
+  }), T);
+
+  it('(b) a prefilled form, Submit only', onPage(form('/done', PREFILLED), {}, {}, async ({ f, h, runner }) => {
+    await send(runner, f);
+    await closes(runner, h);
+  }), T);
+
+  it('(c) a typed form sent by fetch', onPage(FETCHFORM, {}, {}, async ({ f, h, runner }) => {
+    await type(runner, '#fn', 'Ada Lovelace');
+    await send(runner, f);
+    await closes(runner, h);
+  }), T);
+
+  it('(c2) a send, then Stop', onPage(form('/done'), {}, {}, async ({ f, h, runner }) => {
+    await send(runner, f);
+    await runner.stop();
+    expect(h.state?.s).toBe('confirm');
+  }), T);
+
+  it('(c3) a beacon that carries what you typed counts, as a carrying send does', onPage(`<label for=n>Name</label><input id=n><button id=s onclick="navigator.sendBeacon('/b',document.getElementById('n').value)">Go</button>`, {}, {}, async ({ f, h, runner }) => {
+    await type(runner, '#n', 'Ada Lovelace');
+    await send(runner, f);
+    await closes(runner, h);
+  }), T);
+
+  it('(t1) a beacon alone is not a send: a timed-out close ends the run', onPage(`<button id=s onclick="navigator.sendBeacon('/b','x')">Details</button>`, {}, {}, async ({ f, h, runner }) => {
+    await send(runner, f);
+    expect(sent(h)).toBe(false);
+    await runner.close('timed-out');
+    expect(h.closed).toBe('timed-out');
+  }), T);
+
+  it('(t2) an analytics POST to another host counts (the known cost)', onPage(`<button id=s onclick="fetch('{B2}/g/collect',{method:'POST',body:'en=click',mode:'no-cors'})">Details</button>`, {}, { b2: true }, async ({ f, h, runner }) => {
+    const logged = vi.spyOn(Logger.prototype, 'log');
+    await send(runner, f);
+    await send(runner, f);
+    expect(logged.mock.calls.filter(([m]) => (m as { event?: string }).event === 'user-post')).toHaveLength(1); // the first counted send only
+    await closes(runner, h);
+  }), T);
+
+  /** Hand back, up to the review (the call itself resolves only after your OK). */
+  const toReview = async (runner: ApplyRunner, h: FakeHost) => {
+    void runner.handBack();
+    await h.until('review', 30_000);
+  };
+
+  it('(d) an email sign-in does not stop the agent: Hand back goes on to a review', onPage(
+    '<h1>Sign in to apply</h1><form method=post action=/login><label for=u>Email</label><input id=u name=u><label for=pw>Password</label><input id=pw name=pw type=password><button id=s type=submit>Sign in</button></form>',
+    { '/login': { html: APPLY_POST }, '/single': { html: form('/done') } },
+    {},
+    async ({ f, h, runner }) => {
+      const logged = vi.spyOn(Logger.prototype, 'log');
+      await type(runner, '#u', 'ada@x.io');
+      await type(runner, '#pw', 'hunter2');
+      await send(runner, f);
+      expect(logged).toHaveBeenCalledWith({ event: 'user-post', method: 'POST', host: new URL(f.url('/')).host, path: '/login', resourceType: 'Document' });
+      await toReview(runner, h);
+      expect(review(runner)).toBe('after-your-send');
+      expect(posts(f)).toEqual(['POST /login']);
+    },
+  ), T);
+
+  it('(e) page 1 of 2 sent by you: the agent reads page 2, and every later release stops for review', onPage(PAGE1, { '/p2': { html: PAGE2('Submit application') }, '/p3': { html: PAGE3 } }, { stop: 'never' }, async ({ f, h, runner }) => {
+    await type(runner, '#e', 'ada@x.io');
+    await type(runner, '#n', 'Ada Lovelace');
+    await send(runner, f);
+    void runner.handBack();
+    await answering(h, runner, 'review');
+    expect(review(runner)).toBe('after-your-send');
+    expect((runner as unknown as { policy: unknown }).policy).toEqual({ stop: 'always', reviewAt: 'page' });
+    expect(posts(f)).toEqual(['POST /p2']);
+    runner.approve();
+    await until(() => posts(f).includes('POST /p3'), 'page 2 sent', 30_000);
+    await answering(h, runner, 'review');
+    expect(review(runner)).toBe('after-your-send');
+    expect(posts(f)).toEqual(['POST /p2', 'POST /p3']);
+    expect(sent(h)).toBe(true);
+  }), T);
+
+  it('(e-end) review at the end: a final button named Continue is still reviewed', onPage(PAGE1, { '/p2': { html: PAGE2('Continue') } }, { stop: 'never', reviewAt: 'end' }, async ({ f, h, runner }) => {
+    await send(runner, f);
+    void runner.handBack();
+    await answering(h, runner, 'review');
+    expect(review(runner)).toBe('after-your-send');
+    expect(posts(f)).toEqual(['POST /p2']);
+  }), T);
+
+  it('(f) a thank-you page with no fields is submitted', onPage(form('/done'), {}, {}, async ({ f, h, runner }) => {
+    await send(runner, f);
+    await runner.handBack();
+    expect(h.submitted?.confirmation).toBe('Thank you! Your application has been received.');
+  }), T);
+
+  it('(f2) a thank-you text on a page that still has fields is not the end', onPage(form('/thanks'), { '/thanks': { html: OK_PAGE + form('/done') } }, {}, async ({ f, h, runner }) => {
+    await send(runner, f);
+    await toReview(runner, h);
+    expect(review(runner)).toBe('after-your-send');
+    expect(h.submitted).toBeNull();
+  }), T);
+
+  it('(g) a bot check you passed: Hand back goes to the post and on to the form', withRunner(
+    {
+      '/post': { html: '<h1>Checking your browser</h1><form method=post action=/verify><label><input id=cb type=checkbox name=human> I am human</label><button id=s type=submit>Verify</button></form>' },
+      '/verify': { html: APPLY_POST },
+      '/single': { html: form('/done') },
+    },
+    {},
+    async ({ f, h, runner }) => {
+      await takeOver(runner, h, f.url('/post'));
+      await click(runner, '#cb');
+      await send(runner, f);
+      await toReview(runner, h);
+      expect(review(runner)).toBe('after-your-send');
+      expect(new URL(runner.page!.url()).pathname).toBe('/single'); // the post's search box was never read as the form
+    },
+  ), T);
+
+  it('(h) a send that lands on the form does not make a later post page the form', onPage(
+    form('/land'),
+    {
+      '/land': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c required></textarea>') + '<a id=back href=/post2>Back to the post</a>' },
+      '/post2': { html: APPLY_POST },
+      '/single': { html: form('/done') },
+    },
+    {},
+    async ({ f, h, runner }) => {
+      await send(runner, f);
+      void runner.handBack();
+      await h.until('waiting', 30_000);
+      runner.takeControl();
+      await click(runner, '#back');
+      await runner.page!.waitForURL('**/post2');
+      void runner.handBack();
+      await until(() => new URL(runner.page!.url()).pathname === '/single', 'Apply clicked', 30_000);
+    },
+  ), T);
+
+  it('(n) nothing sent: Hand back is as before, with no forced review', onPage(OK_PAGE + '<a id=on href=/single>Next</a>', { '/single': { html: form('/done') } }, {}, async ({ f, h, runner }) => {
+    await runner.handBack(); // a confirmation with nothing sent is not "submitted"
+    expect(h.submitted).toBeNull();
+    expect(h.state).toMatchObject({ s: 'stopped', reason: 'no-apply' });
+    runner.takeControl();
+    await click(runner, '#on');
+    await runner.page!.waitForURL('**/single');
+    await runner.handBack();
+    expect(h.submitted).not.toBeNull();
+    expect(sent(h)).toBe(false);
+    expect(posts(f)).toEqual(['POST /done']);
+  }), T);
+
+  it('(n2) after the form was seen the rule is unchanged: only a carrying send counts', withRunner(
+    {
+      '/x': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>').replace('<form', '<form novalidate') + `<button id=a onclick="fetch('/g/collect',{method:'POST',body:'en=click'})">Details</button>` },
+    },
+    {},
+    async ({ f, h, runner }) => {
+      void runner.run(f.url('/x'));
+      await h.until('waiting');
+      runner.takeControl();
+      await send(runner, f, '#a');
+      expect(sent(h)).toBe(false);
+      const logged = vi.spyOn(Logger.prototype, 'log');
+      await type(runner, '#fn', 'Ada Lovelace');
+      await send(runner, f); // carries the name you typed
+      expect(sent(h)).toBe(true);
+      expect(logged).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'user-post' }));
+    },
+  ), T);
+
+  it('(n4) after the form was seen, a send that comes back to the form still asks at Hand back', withRunner(
+    { '/x': { html: form('/err', NE + '<label for=c>Cover letter</label><textarea id=c name=c></textarea>') }, '/err': { html: form('/err') } },
+    {},
+    async ({ f, h, runner }) => {
+      void runner.run(f.url('/x'));
+      await h.until('waiting');
+      runner.takeControl();
+      await type(runner, '#fn', 'Ada Lovelace');
+      await send(runner, f);
+      await runner.page!.waitForURL('**/err');
+      await runner.handBack();
+      expect(h.state?.s).toBe('confirm');
+    },
+  ), T);
+
+  it('(w) a sign-in at a wall turn is not counted: the agent goes on under the normal policy', withRunner(
+    {
+      '/x': { html: '<h1>Sign in to apply</h1><form method=post action=/login><label for=u>Email</label><input id=u name=u><label for=pw>Password</label><input id=pw name=pw type=password><button id=s type=submit>Sign in</button></form>' },
+      '/login': { html: APPLY_POST },
+      '/single': { html: form('/done') },
+      '/done': { html: OK_PAGE },
+    },
+    { stop: 'never' },
+    async ({ f, h, runner }) => {
+      void runner.run(f.url('/x'));
+      await h.until('waiting');
+      expect(h.state?.turn).toBe('sign-in');
+      runner.takeControl();
+      await type(runner, '#u', 'ada@x.io'); // what you type is a filled value: the sign-in POST carries it
+      await type(runner, '#pw', 'hunter2');
+      await send(runner, f);
+      expect(sent(h)).toBe(false);
+      await runner.handBack();
+      expect(h.states.map((x) => x.s)).not.toContain('review');
+      expect(h.submitted).not.toBeNull();
+      expect(posts(f)).toEqual(['POST /login', 'POST /done']);
+    },
+  ), T);
+
+  it('(w2) a waiting turn that is not a wall still counts', withRunner(
+    { '/x': { html: `<h1>Engineer at Acme</h1><iframe src=/frame width=600 height=400></iframe><button id=s onclick="fetch('/api/apply',{method:'POST',body:'a=1'})">Send</button>` }, '/frame': { html: '<p>A form</p>' } },
+    {},
+    async ({ f, h, runner }) => {
+      void runner.run(f.url('/x'));
+      await h.until('waiting');
+      expect(h.state?.turn).toBe('stuck');
+      runner.takeControl();
+      await send(runner, f);
+      expect(sent(h)).toBe(true);
+    },
+  ), T);
+
+  it('(n3) a send reported with no control period open counts for nothing', withRunner({ '/start': START }, {}, async ({ f, g, h, runner }) => {
+    await runner.run(f.url('/start'));
+    g.gate.onUserSend?.(); // a request paused under your control, judged after Hand back closed the period
+    g.gate.onUserPost?.({ method: 'POST', host: 'x', path: '/', resourceType: 'XHR' });
+    await wait(50);
+    expect(sent(h)).toBe(false);
+  }), T);
+});

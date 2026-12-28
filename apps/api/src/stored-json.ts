@@ -39,6 +39,7 @@ const CLEAN = {
   filled: (v) => (typeof v === 'boolean' ? v : undefined),
   screenshot: (v) => (str(v) ? v : undefined),
   maybeSent: (v) => (typeof v === 'boolean' ? v : undefined),
+  youSent: (v) => (typeof v === 'boolean' ? v : undefined),
   companyKey: (v) => (str(v) ? v : undefined),
   fields: (v) => list(v, (f): f is SentField => isObj(f) && num(f.page) && str(f.label) && str(f.value) && str(f.source)),
   sent: (v) => list(v, (x): x is ApplyRecord['sent'][number] => isObj(x) && str(x.method) && str(x.path) && (x.status === null || num(x.status))),
@@ -46,6 +47,8 @@ const CLEAN = {
   appliedBefore: (v) => (num(v) ? v : undefined),
   landedUrl: (v) => (str(v) ? v : undefined),
   waitOn: (v) => (num(v) ? v : undefined),
+  lastUrl: (v) => (str(v) && v ? v : undefined),
+  reopenOf: (v) => (num(v) && Number.isInteger(v) && v > 0 ? v : undefined),
 } satisfies { [K in keyof RunJson]-?: (v: unknown) => RunJson[K] | undefined };
 
 /** A stored run record read as a RunJson: EMPTY's defaults, a known key kept only when it has its type (bad items of a list dropped), unknown keys kept as stored so a rewrite loses nothing. Undefined when the column is not a JSON object. */

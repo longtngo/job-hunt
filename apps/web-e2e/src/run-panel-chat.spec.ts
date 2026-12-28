@@ -185,7 +185,7 @@ test('the run panel at 320, 390, 768, 1280 and 1440 px', async ({ page, request 
       await expand.scrollIntoViewIfNeeded();
       await page.waitForTimeout(400);
       await expand.click();
-      const showList = page.getByRole('button', { name: '⤡ Show the list' });
+      const showList = page.getByRole('button', { name: 'Show the list' });
       await expect(showList).toBeFocused();
       m.afterExpand = await focused(page, `${at}: Expand`);
       m.expandedClose = (await names(page.getByRole('button', { name: 'Close', exact: true }))).length;

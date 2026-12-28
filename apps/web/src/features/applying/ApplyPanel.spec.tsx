@@ -1,20 +1,23 @@
 import { onTestFinished } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { useState } from 'react';
+import { Profiler, useState } from 'react';
 import { http, HttpResponse, delay } from 'msw';
 import type { ApplyData, ApplyFrame, ApplyRunDetail, ApplyRunView } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, testQueryClient } from '../../test/fixtures';
-import { shortDate } from '@/lib/format';
+import { clock, shortDate } from '@/lib/format';
+import { toast } from '@/lib/messages';
+import { MessageBar } from '@/features/shell/MessageBar';
 import { ApplyPanel, type PanelMode } from './ApplyPanel';
+import { beforeFrames, lastFrames, rememberReopen, RunLive } from './RunLive';
 
 const AT = '2026-11-28T10:42:00.000Z';
 const detail = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: 'Northwind Robotics', title: 'Senior Backend Engineer', score: 8.4, state: 'running', reason: null, turn: null, pos: null,
   filled: false, line: 'Typing your phone number', startedAt: AT, endedAt: null, jobBack: true,
   control: 'agent', steps: [{ at: AT, kind: 'ok', text: 'Opened the job post', sub: 'job-boards.greenhouse.io' }, { at: AT, kind: 'now', text: 'Typing your phone number' }],
-  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, appliedBefore: null, savedResume: null, ...o,
+  questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: null, page: 1, appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null, ...o,
 });
 const view = (id: number, company: string): ApplyRunView => ({ id, jobId: 100 + id, company, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: id, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
 
@@ -41,6 +44,8 @@ function serve(get: () => ApplyRunDetail, { frames = [] as ApplyFrame[], queue =
     http.delete('*/api/apply/runs/:id', write),
     http.post('*/api/jobs/:id/apply-again', write),
     http.post('*/api/apply', write),
+    // An ended run reads its job for the post's address.
+    http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json({ id: Number(params.id), url: `https://jobs.example/${params.id}` })),
   );
   return hits;
 }
@@ -50,11 +55,33 @@ const liveStop = () => waitFor(() => { const b = screen.getByRole('button', { na
 const panel = () => screen.findByRole('complementary', { name: 'Apply for me' });
 const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
+/** A tool of the panel: its icon alone, named by `aria-label`, with the same words as its tooltip. */
+const iconOnly = (name: string) => {
+  const b = btn(name);
+  expect([b.getAttribute('aria-label'), b.title, b.textContent], name).toEqual([name, name, '']);
+  expect(b.querySelector('svg'), name).toBeTruthy();
+  expect([b.getAttribute('data-size'), b.classList.contains('size-9')], `${name}: square`).toEqual(['icon-lg', true]);
+};
 
 /** A button that lets the agent go on is off for a moment after it appears. */
 const armed = async (name: string | RegExp) => { const b = () => screen.getAllByRole('button', { name }).at(-1)!; await waitFor(() => expect(b().getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 }); return b(); };
 describe('ApplyPanel', () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => { vi.useRealTimers(); lastFrames.clear(); beforeFrames.clear(); toast.dismiss(); });
+
+  it('while the agent drives, a frame is one commit of the live page, not two', async () => {
+    const frames = Array.from({ length: 10 }, (_, i): ApplyFrame => ({ seq: i + 1, runId: 1, jpeg: `F${i + 1}`, path: '/', host: 'h' }));
+    serve(() => detail(), { frames });
+    let commits = 0;
+    renderWithClient(
+      <Profiler id="live" onRender={() => commits++}>
+        <RunLive runId={1} jobId={101} enabled={false} you={false} pageUrl={null} reloadable={false} endedAt={null} reopenOf={null} />
+      </Profiler>,
+    );
+    await waitFor(() => expect(screen.getByRole<HTMLImageElement>('img', { name: 'Live view of the application page' }).src).toContain('F10'), { timeout: 5000 });
+    // One per frame, and a few for the mount.
+    expect(commits).toBeGreaterThanOrEqual(10);
+    expect(commits).toBeLessThanOrEqual(14);
+  });
 
   describe('a posting already applied to', () => {
     const other = { id: 36, company: 'Rula', companySource: 'post' as const, via: [], url: 'https://x/36', status: 'done' as const, archived: false, title: 'Staff SWE', history: [{ kind: 'applied' as const, at: '2026-12-02T12:00:00Z' }, { kind: 'done' as const, outcome: 'Rejected' as const, at: '2026-12-07T12:00:00Z' }] };
@@ -216,9 +243,15 @@ describe('ApplyPanel', () => {
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":true}' }]));
     expect(await screen.findByText('You have control', { selector: '[data-pill]' })).toBeTruthy();
     expect(screen.getByText(/Click and type in the form below\. The agent is paused and watches/)).toBeTruthy();
+    // Said once beside the status pill, by the line above the page: the card has no heading that repeats it.
+    expect(screen.getAllByText(/You have control/, { ignore: '[data-pill]' }).map((e) => e.closest('p')?.textContent)).toEqual(['You have control. Type in the page; the agent waits.']);
     expect(screen.getByAltText('Live view of the application page').closest('.ring-2')).toBeTruthy();
     // One way to hand back: the card's.
     expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull();
+    // Blue, in both themes, with a ring of its own for the keyboard: never the default green (ui-spec, "blue Hand back").
+    const classes = btn('Hand back to the agent').className.split(' ');
+    expect(classes).toEqual(expect.arrayContaining(['bg-blue-600', 'text-white', 'hover:bg-blue-700', 'focus-visible:border-blue-600', 'focus-visible:ring-blue-600/50', 'dark:focus-visible:ring-blue-400/60']));
+    expect(classes.filter((c) => /primary/.test(c))).toEqual([]);
     fireEvent.click(await armed('Hand back to the agent'));
     await waitFor(() => expect(hits.at(-1)).toEqual({ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":false}' }));
   });
@@ -241,6 +274,14 @@ describe('ApplyPanel', () => {
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/input', body: '{"type":"key","key":"Enter"}' }]));
   });
 
+  it('a reopen that is loading says it is opening the last page', async () => {
+    serve(() => detail({ state: 'starting', reopenOf: 3, opening: true }));
+    renderWithClient(<ApplyPanel {...props()} />);
+    const p = await panel();
+    expect(await within(p).findByText('Opening the last page…')).toBeTruthy();
+    expect(within(p).queryByText('Opening the post…')).toBeNull();
+  });
+
   it("frames of another run id are not shown, and never replace this run's frame", async () => {
     const frames: ApplyFrame[] = [{ seq: 1, runId: 2, jpeg: 'OTHER', path: '/x', host: 'other.test' }];
     serve(() => detail(), { frames });
@@ -255,6 +296,511 @@ describe('ApplyPanel', () => {
     await wait(400);
     expect(screen.getByRole('img', { name: 'Live view of the application page' }).getAttribute('src')).toBe('data:image/jpeg;base64,MINE');
     expect(screen.getByText('job-boards.greenhouse.io/apply')).toBeTruthy();
+  });
+
+  describe('the address bar and the last picture', () => {
+    const frame: ApplyFrame = { seq: 1, runId: 1, jpeg: 'MINE', path: '/apply', host: 'job-boards.greenhouse.io' };
+    const RELOAD = 'Reload the page (what is typed may clear)';
+    const CLOSED = 'Reload the page (closed)';
+    const off = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true';
+
+    it('ended with a frame: grey, tagged with its closing time, kept for a later look', async () => {
+      let d = detail();
+      serve(() => d, { frames: [frame] });
+      const first = renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      expect(screen.queryByText(/Not the live page/)).toBeNull();
+      first.unmount();
+      d = detail({ state: 'closed', reason: 'timed-out', endedAt: AT });
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText(`Last picture, ${clock(AT)}. Not the live page.`)).toBeTruthy();
+      expect(screen.getByRole('img', { name: 'Last picture of the application page' }).className).toContain('grayscale');
+      expect(screen.queryByLabelText('Application page: click and type here')).toBeNull();
+      expect(screen.queryByText('No picture of this page')).toBeNull();
+    });
+
+    it('ended without a frame: says there is no picture, and the address is the page', async () => {
+      serve(() => detail({ state: 'closed', reason: 'timed-out', endedAt: AT, pageUrl: 'https://jobs.example/apply/7' }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText('No picture of this page')).toBeTruthy();
+      expect(screen.getByText('jobs.example/apply/7')).toBeTruthy();
+      expect(screen.queryByText(/Last picture/)).toBeNull();
+      expect(off(btn(CLOSED))).toBe(true);
+    });
+
+    it('opening it in your browser says its form starts empty there', async () => {
+      serve(() => detail({ state: 'closed', reason: 'timed-out', endedAt: AT, pageUrl: 'https://jobs.example/apply/7' }));
+      renderWithClient(<ApplyPanel {...props('expanded')} />);
+      fireEvent.click(await screen.findByRole('link', { name: 'Open in your browser (its form starts empty)' }));
+      expect(await screen.findByText('Opened jobs.example in your browser. Its form starts empty there.')).toBeTruthy();
+    });
+
+    it('reload is on for a stopped page, with no frame yet; one press at a time, saying Reloading…', async () => {
+      const hits = serve(() => detail({ state: 'stopped', reason: 'by-you' }), { frames: [frame] });
+      let done = () => undefined as void;
+      server.use(http.post('*/api/apply/runs/:id/input', async ({ request }) => {
+        hits.push({ method: 'POST', path: new URL(request.url).pathname, body: await request.text() });
+        await new Promise<void>((r) => { done = r; });
+        return new HttpResponse(null, { status: 204 });
+      }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      fireEvent.click(btn(RELOAD));
+      fireEvent.click(btn(RELOAD));
+      expect(await screen.findByText('Reloading…')).toBeTruthy();
+      expect(screen.queryByRole('img', { name: 'Live view of the application page' })).toBeNull();
+      await wait();
+      expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/input', body: '{"type":"reload"}' }]);
+      done();
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      expect(screen.queryByText('Reloading…')).toBeNull();
+    });
+
+    it('reload is off while the agent works, and on once you have control', async () => {
+      let d = detail();
+      serve(() => d, { frames: [frame] });
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      expect(off(btn(RELOAD))).toBe(true);
+      d = detail({ control: 'user' });
+      await waitFor(() => expect(off(btn(RELOAD))).toBe(false), { timeout: 3000 });
+    });
+
+    it('reload is off on a closed run', async () => {
+      serve(() => detail({ state: 'closed', reason: 'timed-out', endedAt: AT }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByText('No picture of this page');
+      expect(off(btn(CLOSED))).toBe(true);
+      expect(screen.queryByRole('button', { name: RELOAD })).toBeNull();
+    });
+
+    it('a refused reload says why in the message bar', async () => {
+      serve(() => detail({ state: 'stopped', reason: 'by-you' }));
+      server.use(http.post('*/api/apply/runs/:id/input', () => HttpResponse.json({ message: 'The page did not reload.' }, { status: 409 })));
+      renderWithClient(<ApplyPanel {...props('expanded')} />);
+      fireEvent.click(await screen.findByRole('button', { name: RELOAD }));
+      expect(await screen.findByText('The page did not reload.')).toBeTruthy();
+    });
+
+    it('a run shown again counts as the newest', async () => {
+      for (const id of [1, 12, 13, 14, 15]) lastFrames.set(id, { jpeg: `J${id}`, path: '/', host: 'h' });
+      serve(() => detail(), { frames: [frame] });
+      renderWithClient(<ApplyPanel {...props()} />);
+      await waitFor(() => expect([...lastFrames.keys()]).toEqual([12, 13, 14, 15, 1]));
+    });
+
+    it('keeps the 5 newest runs, and carries a reopened run its earlier picture', async () => {
+      for (const id of [11, 12, 13, 14, 15]) lastFrames.set(id, { jpeg: `J${id}`, path: '/', host: 'h' });
+      serve(() => detail(), { frames: [frame] });
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      expect([...lastFrames.keys()]).toEqual([12, 13, 14, 15, 1]);
+      rememberReopen(1, 2);
+      expect(beforeFrames.get(2)?.jpeg).toBe('MINE');
+      expect(lastFrames.has(2)).toBe(false); // never shown as the new run's own page
+      rememberReopen(99, 3);
+      expect(beforeFrames.has(3)).toBe(false);
+    });
+  });
+
+  describe('take control of a stopped or closed run', () => {
+    const later = () => new Date(Date.now() + 20 * 60_000).toISOString();
+    const closed = (o: Partial<ApplyRunDetail> = {}) => detail({ state: 'closed', reason: 'timed-out', endedAt: AT, ...o });
+    const off = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true';
+    const slots = () => [...document.querySelectorAll('[data-actions] button')].map((b) => b.getAttribute('aria-label') ?? b.textContent).filter((n) => !['Ask chat', 'Expand', 'Close'].includes(n!));
+    const line = () => screen.getByRole('region', { name: 'The form, live' }).querySelector('p')?.textContent ?? null;
+    const summary = (o: Partial<ApplyData>) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0, ...o } satisfies ApplyData)));
+    const MINE: ApplyFrame = { seq: 1, runId: 1, jpeg: 'MINE', path: '/apply', host: 'job-boards.greenhouse.io' };
+
+    it.each([
+      ['stopped by you', { state: 'stopped', reason: 'by-you' }, ['Take control', 'Start over']],
+      ["couldn't apply", { state: 'stopped', reason: 'no-apply' }, ['Stop', 'Take control', 'Try again']],
+      ["couldn't apply on a reopened run", { state: 'stopped', reason: 'unreachable', reopenOf: 7 }, ['Stop', 'Take control']],
+      ['no Apply button after a reopened run was handed back', { state: 'stopped', reason: 'no-apply', reopenOf: 7 }, ['Stop', 'Take control', 'Try again']],
+      ['timed out', { state: 'closed', reason: 'timed-out', endedAt: AT }, ['Take control', 'Start over']],
+      ['another end', { state: 'closed', reason: 'crash', endedAt: AT }, ['Take control', 'Start over']],
+    ] as [string, Partial<ApplyRunDetail>, string[]][])('%s: Take control in the first slot, filled, with the hand', async (_n, o, want) => {
+      serve(() => detail(o));
+      renderWithClient(<ApplyPanel {...props()} />);
+      const take = await screen.findByRole('button', { name: 'Take control' });
+      await waitFor(() => expect(slots()).toEqual(want));
+      expect(take.getAttribute('data-variant')).toBe('default');
+      expect(take.querySelector('svg')).toBeTruthy();
+      const second = screen.queryByRole('button', { name: /Start over|Try again/ });
+      if (second) expect(second.getAttribute('data-variant')).toBe('outline');
+    });
+
+    it("expanded, couldn't apply: one Take control", async () => {
+      serve(() => detail({ state: 'stopped', reason: 'no-apply' }));
+      renderWithClient(<ApplyPanel {...props('expanded')} />);
+      await screen.findByRole('button', { name: 'Try again' });
+      expect(screen.getAllByRole('button', { name: 'Take control' })).toHaveLength(1);
+    });
+
+    it.each([
+      ['applied before', { state: 'stopped', reason: 'applied-before' }],
+      ['copy applied, stopped', { state: 'stopped', reason: 'copy-applied' }],
+      ['applied before, closed', { state: 'closed', reason: 'applied-before', endedAt: AT }],
+      ['copy applied, closed', { state: 'closed', reason: 'copy-applied', endedAt: AT }],
+      ['copy pending', { state: 'closed', reason: 'copy-pending', endedAt: AT }],
+      ['the job left the Inbox', { state: 'closed', reason: 'timed-out', endedAt: AT, jobBack: false }],
+    ] as [string, Partial<ApplyRunDetail>][])('%s: no Take control and no line promising it', async (_n, o) => {
+      serve(() => detail(o));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('region', { name: 'The form, live' });
+      await wait();
+      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
+      expect(line()).toBeNull();
+    });
+
+    // The live detail of both: a closed or stopped run, job back in the Inbox, with the start check's refusal.
+    it.each([
+      ['timed out, applied then undone', { state: 'closed', reason: 'timed-out', startBlock: 'You already applied to this job.' }],
+      ['closed by you, a copy applied to', { state: 'closed', reason: 'closed-by-you', startBlock: 'You already applied to a copy of this job.' }],
+    ] as [string, Partial<ApplyRunDetail>][])('%s: neither Take control nor Start over', async (_n, o) => {
+      serve(() => closed(o));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('region', { name: 'The form, live' });
+      await wait();
+      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+      expect(line()).toBeNull();
+    });
+
+    it('stopped, with a start refusal: no Start over, and Take control of the open page stays', async () => {
+      serve(() => detail({ state: 'stopped', reason: 'by-you', startBlock: 'You already applied to this job.' }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByRole('button', { name: 'Take control' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+    });
+
+    it('a newer run of the job: neither Take control nor Start over', async () => {
+      serve(() => closed(), { queue: [{ ...view(9, 'Northwind Robotics'), jobId: 101 }] });
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByText('No picture of this page');
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull());
+      expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
+      expect(line()).toBeNull();
+    });
+
+    it('closed: one POST for a double press, then the new run, which gets the old picture', async () => {
+      let d = detail();
+      const hits = serve(() => d, { frames: [MINE] });
+      let carried: unknown;
+      const onRun = vi.fn(() => { carried = beforeFrames.get(2); });
+      const first = renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      first.unmount();
+      d = closed();
+      server.use(http.post('*/api/apply/runs/:id/reopen', ({ request }) => { hits.push({ method: 'POST', path: new URL(request.url).pathname, body: '' }); return HttpResponse.json({ id: 2 }, { status: 201 }); }));
+      renderWithClient(<ApplyPanel {...props()} onRun={onRun} />);
+      const take = await armed('Take control');
+      fireEvent.click(take);
+      fireEvent.click(take);
+      await waitFor(() => expect(onRun).toHaveBeenCalledWith(2));
+      await wait();
+      expect(hits.map((h) => h.path)).toEqual(['/api/apply/runs/1/reopen']);
+      expect(onRun).toHaveBeenCalledOnce();
+      expect(carried).toMatchObject({ jpeg: 'MINE', at: AT }); // carried before the new run is shown
+    });
+
+    it('while the reopen is out it says Opening… and takes no press; a 409 shows why and gives Take control back', async () => {
+      const hits = serve(() => closed());
+      let answer = () => undefined as void;
+      server.use(http.post('*/api/apply/runs/:id/reopen', async () => {
+        hits.push({ method: 'POST', path: 'reopen', body: '' });
+        await new Promise<void>((r) => { answer = r; });
+        return HttpResponse.json({ message: 'This job already has a run.' }, { status: 409 });
+      }));
+      const onRun = vi.fn();
+      renderWithClient(<><ApplyPanel {...props()} onRun={onRun} /><MessageBar /></>);
+      fireEvent.click(await armed('Take control'));
+      const opening = await screen.findByRole('button', { name: 'Opening…' });
+      expect(off(opening)).toBe(true);
+      expect(slots()).toEqual(['Opening…', 'Start over']);
+      expect(opening.className).toContain('aria-disabled:opacity-100'); // full strength
+      fireEvent.click(opening);
+      await wait();
+      expect(hits).toHaveLength(1);
+      answer();
+      expect(await screen.findByText('This job already has a run.')).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'Take control' })).toBeTruthy();
+      expect(onRun).not.toHaveBeenCalled();
+    });
+
+    it('while the reopen is out: the opening line and Opening…, even once the new run is listed', async () => {
+      serve(() => closed());
+      let answer = () => undefined as void;
+      server.use(http.post('*/api/apply/runs/:id/reopen', async () => {
+        await new Promise<void>((r) => { answer = r; });
+        return HttpResponse.json({ id: 2 }, { status: 201 });
+      }));
+      const client = testQueryClient();
+      render(<QueryClientProvider client={client}><ApplyPanel {...props()} /></QueryClientProvider>);
+      fireEvent.click(await armed('Take control'));
+      await waitFor(() => expect(line()).toBe('Opening the last page. The agent does not act.'));
+      summary({ now: { ...view(2, 'Northwind Robotics'), jobId: 101 } });
+      await act(() => client.invalidateQueries({ queryKey: ['apply'] }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull()); // the new run is read
+      expect(slots()).toEqual(['Opening…']);
+      expect(line()).toBe('Opening the last page. The agent does not act.');
+      answer();
+    });
+
+    it('a reopened page that did not load shows one error line, not the card as well', async () => {
+      serve(() => detail({ state: 'stopped', reason: 'unreachable', reopenOf: 7, closeAt: later() }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('alert');
+      expect(screen.queryByText("Couldn't open the job post.")).toBeNull();
+      expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
+    });
+
+    it.each([
+      ['unreachable', 'Take control', 'Opening…'],
+      ['no-apply', 'Take control', 'Take control'],
+      ['unreachable', 'Try again', 'Take control'],
+    ] as const)('on a %s stop, while %s is out the Take control button reads %s', async (reason, pressed, name) => {
+      const hits = serve(() => detail({ state: 'stopped', reason }));
+      let answer = () => undefined as void;
+      server.use(http.post('*/api/apply/runs/:id/control', async () => {
+        hits.push({ method: 'POST', path: 'control', body: '' });
+        await new Promise<void>((r) => { answer = r; });
+        return HttpResponse.json({ message: 'The page did not reload.' }, { status: 409 });
+      }));
+      renderWithClient(<><ApplyPanel {...props()} /><MessageBar /></>);
+      fireEvent.click(await armed(pressed));
+      await waitFor(() => expect(hits).toHaveLength(1));
+      const button = await screen.findByRole('button', { name });
+      await waitFor(() => expect(off(button) || (button as HTMLButtonElement).disabled).toBe(true));
+      if (name === 'Opening…') {
+        expect(off(button)).toBe(true);
+        expect(button.className).toContain('aria-disabled:opacity-100'); // full strength, with the spinner, as the reopen's
+        expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
+      } else expect(screen.queryByRole('button', { name: 'Opening…' })).toBeNull();
+      fireEvent.click(button);
+      await wait();
+      expect(hits).toHaveLength(1);
+      answer();
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Take control' }) as HTMLButtonElement).disabled).toBe(false));
+      expect(screen.queryByRole('button', { name: 'Opening…' })).toBeNull();
+    });
+
+    it.each([
+      ['another run', { now: view(2, 'Beacon Holdings') }, 'Beacon Holdings'],
+      ['a sign-in', { signIn: true as const }, 'A sign-in'],
+    ])('busy with %s: Take control is off and the line says who, and when it can', async (_n, o, who) => {
+      serve(() => closed());
+      summary(o);
+      renderWithClient(<ApplyPanel {...props()} />);
+      await waitFor(() => expect(line()).toBe(`Closed at ${clock(AT)}. ${who} is using the browser. Take control opens it again, empty, when it stops.`));
+      expect(off(btn('Take control'))).toBe(true);
+    });
+
+    it("the run's own slot is not busy", async () => {
+      serve(() => detail({ state: 'stopped', reason: 'by-you', closeAt: later() }));
+      summary({ now: view(1, 'Northwind Robotics') });
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(off(await screen.findByRole('button', { name: 'Take control' }))).toBe(false);
+    });
+
+    it.each(['starting', 'running'] as const)('a reopened run still loading (%s): Opening… in the first slot, no other Take control, its own line', async (state) => {
+      const hits = serve(() => detail({ state, reopenOf: 7, opening: true }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      const opening = await screen.findByRole('button', { name: 'Opening…' });
+      expect(off(opening)).toBe(true);
+      expect(slots()[1]).toBe('Opening…');
+      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
+      expect(line()).toBe('Opening the last page. The agent does not act.');
+      fireEvent.click(opening);
+      await wait();
+      expect(hits).toEqual([]);
+    });
+
+    it('expanded, still loading: Opening… and no Take control in the header', async () => {
+      serve(() => detail({ reopenOf: 7, opening: true }));
+      renderWithClient(<ApplyPanel {...props('expanded')} />);
+      await screen.findByRole('button', { name: 'Opening…' });
+      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
+    });
+
+    it.each([
+      ['a stopped page', { state: 'stopped', reason: 'by-you', closeAt: '2026-11-28T11:00:00.000Z' }, `Page open. Closes at ${clock('2026-11-28T11:00:00.000Z')} unless you use it.`],
+      ['closed, no picture', { state: 'closed', reason: 'timed-out', endedAt: AT }, 'The page is closed. Take control opens it again, empty.'],
+      ['you have control', { control: 'user' }, 'You have control. Type in the page; the agent waits.'],
+      ['reopened and yours', { state: 'stopped', reason: 'by-you', control: 'user', reopenOf: 7, closeAt: '2026-11-28T11:00:00.000Z' }, `You have control. Opened again, empty. Closes ${clock('2026-11-28T11:00:00.000Z')} if left.`],
+      ['stopped and yours, never reopened', { state: 'stopped', reason: 'by-you', control: 'user' }, 'You have control. Type in the page; the agent waits.'],
+      ['reopened, filled since', { state: 'stopped', reason: 'by-you', control: 'user', reopenOf: 7, filled: true }, 'You have control. Type in the page; the agent waits.'],
+      ['reopened, taken again while the agent works', { control: 'user', reopenOf: 7 }, 'You have control. Type in the page; the agent waits.'],
+      ['reopened, then did not load, under your control', { state: 'stopped', reason: 'unreachable', control: 'user', reopenOf: 7 }, 'You have control. Type in the page; the agent waits.'],
+      ['the agent working', {}, 'The agent is working.'],
+      ['a reopened run handed back', { reopenOf: 7 }, 'The agent is working.'],
+    ] as [string, Partial<ApplyRunDetail>, string][])('the line above the page: %s', async (_n, o, want) => {
+      serve(() => detail(o));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await waitFor(() => expect(line()).toBe(want));
+      expect(screen.getByRole('region', { name: 'The form, live' }).querySelector('p')!.className.includes('text-blue-700')).toBe(want.startsWith('You have control'));
+    });
+
+    it.each([
+      ['its own host', 'jobs.lever.example', 'jobs.lever.example'],
+      ['no form ever read: the address it tried', null, 'ats.example'],
+    ])('a reopened page that did not load says so, with %s', async (_n, host, shown) => {
+      serve(() => detail({ state: 'stopped', reason: 'unreachable', reopenOf: 7, host, pageUrl: 'https://ats.example/form', closeAt: later() }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect((await screen.findByRole('alert')).textContent).toBe(`Couldn't open the page again: ${shown} did not answer.`);
+      expect(screen.getByRole('alert').querySelector('button')).toBeNull();
+    });
+
+    it.each([
+      ['a first run that did not load', { state: 'stopped', reason: 'unreachable' }],
+      ['a reopened run with no Apply button', { state: 'stopped', reason: 'no-apply', reopenOf: 7 }],
+      ['a reopened run that did not load, under your control', { state: 'stopped', reason: 'unreachable', reopenOf: 7, control: 'user' }],
+    ] as [string, Partial<ApplyRunDetail>][])('%s does not say the page failed to open again', async (_n, o) => {
+      serve(() => detail({ ...o, closeAt: later() }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('region', { name: 'The form, live' });
+      await wait();
+      expect(screen.queryByText(/open the page again/)).toBeNull();
+    });
+
+    it.each([['yours', 'user', false], ['not yours', 'agent', true]] as const)('a stopped page that is %s: the grey line shows %s', async (_n, control, grey) => {
+      serve(() => detail({ state: 'stopped', reason: 'by-you', control }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByRole('button', { name: 'Close the form' })).toBeTruthy();
+      expect(screen.queryByText('Stopped. Nothing was sent.') !== null).toBe(grey);
+    });
+
+    it('the line for a closed run with its picture', async () => {
+      let d = detail();
+      serve(() => d, { frames: [MINE] });
+      const first = renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      first.unmount();
+      d = closed();
+      renderWithClient(<ApplyPanel {...props()} />);
+      await waitFor(() => expect(line()).toBe(`Closed at ${clock(AT)}. This is its last picture. Take control opens it again, empty.`));
+    });
+
+    it('after a reopen: See the last picture shows the grey earlier one, with no typing, until any other press', async () => {
+      lastFrames.set(7, { jpeg: 'OLD', path: '/old', host: 'old.example' });
+      rememberReopen(7, 1, AT);
+      serve(() => detail({ state: 'stopped', reason: 'by-you', control: 'user', reopenOf: 7 }), { frames: [MINE] });
+      renderWithClient(<ApplyPanel {...props()} />);
+      const img = () => screen.getByRole<HTMLImageElement>('img', { name: /(Live view|Last picture) of the application page/ });
+      await screen.findByRole('img', { name: 'Live view of the application page' });
+      const see = btn('See the last picture');
+      fireEvent.click(see);
+      expect(img().src).toContain('OLD');
+      expect(img().className).toContain('grayscale');
+      expect(img().closest('.ring-2')).toBeNull();
+      expect(screen.getByText(`Last picture, ${clock(AT)}. Not the live page.`)).toBeTruthy();
+      expect(screen.queryByLabelText('Application page: click and type here')).toBeNull();
+      // Its name says why it is off (v2): neither "may clear" nor "closed".
+      expect(off(btn('Reload the page (back to the live page first)'))).toBe(true);
+      expect(line()).toBe('You have control. Back to the live page to type.');
+      expect(see.textContent).toBe('Back to the live page');
+      fireEvent.click(see);
+      expect(img().src).toContain('MINE');
+      expect(off(btn('Reload the page (what is typed may clear)'))).toBe(false);
+      // Any other press ends it, a finger's or a key's; a key on the link itself is that link's own press.
+      for (const press of [() => fireEvent.click(screen.getByText('What the agent did')), () => fireEvent.keyDown(document.body, { key: 'Escape' })]) {
+        fireEvent.click(see);
+        fireEvent.keyDown(see, { key: 'Enter' });
+        expect(img().src).toContain('OLD');
+        press();
+        expect(img().src).toContain('MINE');
+        expect(see.textContent).toBe('See the last picture');
+      }
+    });
+
+    it.each([
+      ['not a reopened run', { state: 'stopped', reason: 'by-you', control: 'user' }],
+      ['not yours', { state: 'stopped', reason: 'by-you', reopenOf: 7 }],
+    ] as [string, Partial<ApplyRunDetail>][])('no See the last picture: %s', async (_n, o) => {
+      beforeFrames.set(1, { jpeg: 'OLD', path: '/', host: 'h' });
+      serve(() => detail(o));
+      renderWithClient(<ApplyPanel {...props()} />);
+      await screen.findByRole('region', { name: 'The form, live' });
+      await wait();
+      expect(screen.queryByRole('button', { name: 'See the last picture' })).toBeNull();
+    });
+
+    describe('focus', () => {
+      const page = () => screen.getByLabelText('Application page: click and type here');
+      const title = () => document.querySelector('[data-run-title]');
+      const run = (o: Partial<ApplyRunDetail> = {}) => {
+        let d = detail(o);
+        serve(() => d, { frames: [MINE] });
+        const qc = testQueryClient();
+        render(<QueryClientProvider client={qc}><ApplyPanel {...props()} /><input aria-label="Elsewhere" /></QueryClientProvider>);
+        return async (next: Partial<ApplyRunDetail>) => { d = detail(next); await act(async () => { await qc.invalidateQueries({ queryKey: ['apply'] }); }); };
+      };
+
+      it('goes to the page when control arrives, and to the job title after Hand back', async () => {
+        const read = run();
+        await screen.findByRole('img', { name: 'Live view of the application page' });
+        (title() as HTMLElement).focus(); // somewhere in the panel
+        await read({ control: 'user' });
+        await waitFor(() => expect(document.activeElement).toBe(page()));
+        const back = await armed(/Hand back/);
+        back.focus();
+        await read({ control: 'agent' });
+        await waitFor(() => expect(document.activeElement).toBe(title()));
+      });
+
+      it('does not go to a page that arrives after control has left', async () => {
+        const frames: ApplyFrame[] = [];
+        let d = detail();
+        serve(() => d, { frames });
+        const qc = testQueryClient();
+        render(<QueryClientProvider client={qc}><ApplyPanel {...props()} /></QueryClientProvider>);
+        await screen.findByText('Agent has control');
+        for (const control of ['user', 'agent'] as const) {
+          d = detail({ control });
+          await act(async () => { await qc.invalidateQueries({ queryKey: ['apply'] }); });
+          await screen.findByText(control === 'user' ? 'You have control' : 'Agent has control', { selector: '[data-pill]' });
+        }
+        frames.push(MINE);
+        await screen.findByRole('img', { name: 'Live view of the application page' });
+        await wait();
+        expect(document.activeElement).toBe(document.body);
+      });
+
+      it('control lost ends the earlier picture: it is the live page when control comes back', async () => {
+        lastFrames.set(7, { jpeg: 'OLD', path: '/old', host: 'old.example' });
+        rememberReopen(7, 1, AT);
+        const read = run({ state: 'stopped', reason: 'by-you', control: 'user', reopenOf: 7 });
+        fireEvent.click(await screen.findByRole('button', { name: 'See the last picture' }));
+        await read({ state: 'stopped', reason: 'by-you', reopenOf: 7 });
+        await waitFor(() => expect(screen.queryByRole('button', { name: /last picture|live page/ })).toBeNull());
+        await read({ state: 'stopped', reason: 'by-you', control: 'user', reopenOf: 7 });
+        expect((await screen.findByRole('button', { name: 'See the last picture' })).getAttribute('aria-pressed')).toBe('false');
+      });
+
+      it('goes to the job title after Stop', async () => {
+        const read = run();
+        (await liveStop()).focus();
+        await read({ state: 'stopped', reason: 'by-you' });
+        await waitFor(() => expect(document.activeElement).toBe(title()));
+      });
+
+      it('stays where the person is when they are elsewhere', async () => {
+        const read = run();
+        await screen.findByRole('img', { name: 'Live view of the application page' });
+        screen.getByLabelText('Elsewhere').focus();
+        await read({ control: 'user' });
+        await screen.findByText('You have control', { selector: '[data-pill]' });
+        await wait();
+        expect(document.activeElement).toBe(screen.getByLabelText('Elsewhere'));
+      });
+
+      it('does not move on a run first read under your control', async () => {
+        run({ control: 'user' });
+        await screen.findByLabelText('Application page: click and type here');
+        await wait();
+        expect(document.activeElement).toBe(document.body);
+      });
+    });
   });
 
   it.each(['side', 'expanded'] as const)('submitting (%s): words true for a Next and for the send; Stop stops, nothing to take', async (mode) => {
@@ -315,7 +861,7 @@ describe('ApplyPanel', () => {
     ['Hand back to the agent', 'Stop', { control: 'user' }],
     ['Try again', 'Stop', { state: 'stopped', reason: 'no-apply' }],
     ['Keep it open and finish myself', 'Close now', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 50_000).toISOString() }],
-    ['Open it and finish myself', 'Close the form', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }],
+    ['Take control', 'Close the form', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }],
   ] as const)('%s held pending: %s still sends, exactly once', async (held, out, o) => {
     const hits = serve(() => detail(o as Partial<ApplyRunDetail>));
     let release = () => undefined as void;
@@ -345,7 +891,7 @@ describe('ApplyPanel', () => {
     ['Stop', { state: 'waiting', turn: 'sign-in' }, 'DELETE /api/apply/runs/1?action=stop'],
     ['Stop', { state: 'review', turn: null, review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }, 'DELETE /api/apply/runs/1?action=stop'],
     ['Hand back to the agent', { control: 'user' }, 'POST /api/apply/runs/1/control'],
-    ['Open it and finish myself', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/control'],
+    ['Take control', { state: 'stopped', reason: 'by-you', filled: true, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/control'],
     ['Start over', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }, 'POST /api/apply/runs/1/start-over'],
     ['Try again', { state: 'stopped', reason: 'no-apply' }, 'POST /api/apply/runs/1/control'],
     ['Keep it open and finish myself', { state: 'stopped', reason: 'by-you', closeAt: new Date(Date.now() + 50_000).toISOString() }, 'POST /api/apply/runs/1/keep-open'],
@@ -365,15 +911,15 @@ describe('ApplyPanel', () => {
     expect(hits.filter((h) => `${h.method} ${h.path}` === want)).toHaveLength(1);
   });
 
-  it('stopped: Stopped pill, Not submitted once the agent typed, the live minutes; Open it takes control, Close closes the page', async () => {
+  it('stopped: Stopped pill, Not submitted once the agent typed, the live minutes; Take control takes it, Close closes the page', async () => {
     const hits = serve(() => detail({ state: 'stopped', reason: 'by-you', filled: true, keepOpenMin: 25, closeAt: new Date(Date.now() + 20 * 60_000).toISOString() }));
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText('Stopped. Not submitted.')).toBeTruthy();
     expect(screen.getByText('Stopped', { selector: '[data-pill]' })).toBeTruthy();
     expect(screen.getByText(/It closes after 25 minutes without use; any click or key in it restarts the 25 minutes\./)).toBeTruthy();
     expect(screen.getByText('Answers you gave in this run are kept in Saved answers.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull();
-    fireEvent.click(btn('Open it and finish myself'));
+    expect(screen.queryByRole('button', { name: 'Open it and finish myself' })).toBeNull();
+    fireEvent.click(await armed('Take control'));
     await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/apply/runs/1/control', body: '{"take":true}' }]));
     await armed('Close the form');
     fireEvent.click(btn('Close the form'));
@@ -390,7 +936,6 @@ describe('ApplyPanel', () => {
     expect(await screen.findByText('Stopped. Nothing was sent.')).toBeTruthy();
     expect(screen.getByText(/Nothing was filled in.*closes after 10 minutes/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Open it and finish myself' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThan(0);
   });
 
@@ -442,7 +987,7 @@ describe('ApplyPanel', () => {
     fireEvent.click(settings);
     expect(p.onSettings).toHaveBeenCalledOnce();
     expect(screen.getByText('Stopped', { selector: '[data-pill]' })).toBeTruthy();
-    expect(screen.getByText('The page is closed.')).toBeTruthy();
+    expect(screen.getByText('No picture of this page')).toBeTruthy();
     await armed('Start over');
     fireEvent.click(btn('Start over'));
     await waitFor(() => expect(hits).toMatchObject([{ method: 'POST', path: '/api/apply/runs/1/start-over' }]));
@@ -463,7 +1008,8 @@ describe('ApplyPanel', () => {
       const p = props(mode);
       renderWithClient(<ApplyPanel {...p} />);
       await screen.findByRole('button', { name: card });
-      fireEvent.click(btn('Close')); // getByRole: throws on a second one
+      iconOnly('Close'); // getByRole: throws on a second one
+      fireEvent.click(btn('Close'));
       expect(p.onClose).toHaveBeenCalledOnce();
     });
   });
@@ -484,14 +1030,14 @@ describe('ApplyPanel', () => {
     expect(screen.queryByRole('button', { name: /Hand back|Take control/ })).toBeNull();
   });
 
-  it('error (no Apply button): Waiting for you; Take control and click Apply, Try again hands back, Stop stops', async () => {
+  it('error (no Apply button): Waiting for you; Take control first, Try again hands back, Stop stops', async () => {
     const hits = serve(() => detail({ state: 'stopped', reason: 'no-apply' }));
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText("Couldn't find an Apply button on this page.")).toBeTruthy();
     expect(screen.getByText('Waiting for you', { selector: '[data-pill]' })).toBeTruthy();
     expect(screen.getByText('Nothing was sent. If you apply some other way, use I applied on the card.')).toBeTruthy();
     expect(screen.queryByText(/^Stopped\./)).toBeNull();
-    fireEvent.click(btn('Take control and click Apply'));
+    fireEvent.click(btn('Take control'));
     await waitFor(() => expect(hits).toHaveLength(1));
     fireEvent.click(await armed('Try again'));
     await waitFor(() => expect(hits).toHaveLength(2));
@@ -501,12 +1047,13 @@ describe('ApplyPanel', () => {
     ]));
   });
 
-  it('error (needs a file): its own line, no Take control or Try again, Stop stays', async () => {
+  it('error (needs a file): its own line, Take control, no Try again, Stop stays', async () => {
     serve(() => detail({ state: 'stopped', reason: 'needs-file' }));
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText("This form asks for a file the agent can't attach.")).toBeTruthy();
     expect(screen.getByText('Waiting for you', { selector: '[data-pill]' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Take control and click Apply|Try again/ })).toBeNull();
+    expect(btn('Take control').getAttribute('data-variant')).toBe('outline');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Stop' }).length).toBeGreaterThan(0);
   });
 
@@ -527,7 +1074,7 @@ describe('ApplyPanel', () => {
       expect(btn('Use my saved resume (Alex.pdf)')).toBeTruthy();
       expect(btn('Choose a file…')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Take control and click Apply' })).toBeNull();
+      expect(btn('Take control').getAttribute('data-variant')).toBe('outline');
       expect(off(tryAgain())).toBe(true);
       fireEvent.click(tryAgain());
       await wait();
@@ -541,6 +1088,14 @@ describe('ApplyPanel', () => {
       expect(tryAgain().getAttribute('data-variant')).toBe('default'); // the way forward is the primary button
       expect(screen.queryByText(/can't attach/)).toBeNull(); // and no banner says the agent cannot
       fireEvent.click(tryAgain());
+      await waitFor(() => expect(hits.map((h) => `${h.path} ${h.body}`)).toEqual(['/api/apply/runs/1/control {"take":false}']));
+    });
+
+    it('a reopened run handed back, then stopped for a file: Try again is there for the note to name', async () => {
+      const hits = serve(() => stopped({ ask: null, reopenOf: 7 }));
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect(await screen.findByText('The file is in. The agent waits until you click Try again.')).toBeTruthy();
+      fireEvent.click(await armed('Try again'));
       await waitFor(() => expect(hits.map((h) => `${h.path} ${h.body}`)).toEqual(['/api/apply/runs/1/control {"take":false}']));
     });
 
@@ -611,7 +1166,7 @@ describe('ApplyPanel', () => {
     serve(() => detail({ state: 'stopped', reason: 'no-apply', closeAt: new Date(Date.now() + 30_000).toISOString() }));
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText("Couldn't find an Apply button on this page.")).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Take control and click Apply' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
     expect(screen.getByText('Nothing was sent. If you apply some other way, use I applied on the card.')).toBeTruthy();
     expect(screen.getByText('Closes in 0:30.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Keep it open and finish myself' })).toBeNull();
@@ -630,7 +1185,7 @@ describe('ApplyPanel', () => {
     renderWithClient(<ApplyPanel {...props()} />);
     expect(await screen.findByText("Couldn't open the job post.")).toBeTruthy();
     expect(screen.getByText(/^Not submitted\. If you apply/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Take control and click Apply' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
   });
 
   it('the queue line names the others and links to the list', async () => {
@@ -670,19 +1225,19 @@ describe('ApplyPanel', () => {
     const bar = [...p.querySelector('[data-actions]')!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent);
     expect(bar[0]).toBe('Stop');
     expect(bar.slice(-3)).toEqual(['Ask chat', 'Expand', 'Close']);
+    for (const n of ['Ask chat', 'Expand', 'Close']) iconOnly(n);
     expect(p.querySelector('[data-pill]')!.parentElement!.querySelectorAll('button')).toHaveLength(0);
     expect(within(p).getAllByRole('button', { name: 'Close' })).toHaveLength(1);
     expect(p.querySelectorAll('[data-run-chat]')).toHaveLength(1);
   });
 
-  it('phone: Ask chat and an icon-only Expand are in the header; the bottom bar has no tools', async () => {
+  it('phone: an icon-only Ask chat and Expand are in the header; the bottom bar has no tools', async () => {
     const media = vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
     onTestFinished(() => media.mockRestore());
     serve(() => detail());
     renderWithClient(<ApplyPanel {...props()} />);
     await liveStop();
-    expect(btn('Expand').textContent).toBe('');
-    expect(btn('Ask chat').textContent).toBe('Ask chat');
+    for (const n of ['Ask chat', 'Expand']) iconOnly(n);
     const bar = within(document.querySelector<HTMLElement>('[data-actions]')!);
     expect(bar.queryByRole('button', { name: /Ask chat|Expand|Close/ })).toBeNull();
   });
@@ -694,6 +1249,7 @@ describe('ApplyPanel', () => {
     renderWithClient(<ApplyPanel {...p} />);
     expect(btn('Stop').getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('status').textContent).toBe('Loading');
+    iconOnly('Close');
     fireEvent.click(btn('Close'));
     expect(p.onClose).toHaveBeenCalledOnce();
   });
@@ -766,7 +1322,8 @@ describe('ApplyPanel', () => {
     expect(within(run).getByRole('complementary', { name: 'What the agent is doing' })).toBeTruthy();
     expect(within(run).getByText('Agent has control')).toBeTruthy();
     expect(within(run).getByRole('button', { name: 'Take control' })).toBeTruthy();
-    fireEvent.click(within(run).getByRole('button', { name: '⤡ Show the list' }));
+    for (const n of ['Ask chat', 'Show the list']) iconOnly(n);
+    fireEvent.click(within(run).getByRole('button', { name: 'Show the list' }));
     expect(p.onMode).toHaveBeenLastCalledWith('side');
   });
 
@@ -776,8 +1333,8 @@ describe('ApplyPanel', () => {
     const Host = () => { const [mode, setMode] = useState<PanelMode>('side'); return <ApplyPanel {...props()} mode={mode} onMode={setMode} />; };
     render(<QueryClientProvider client={qc}><Host /></QueryClientProvider>);
     fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '⤡ Show the list' })));
-    fireEvent.click(screen.getByRole('button', { name: '⤡ Show the list' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show the list' })));
+    fireEvent.click(screen.getByRole('button', { name: 'Show the list' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand' })));
   });
 

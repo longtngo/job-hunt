@@ -116,6 +116,9 @@ export function withRunner(
     });
 }
 
+/** withRunner with a short settle, for specs where the agent's 2 s settle is not under test; a test's own timing wins. */
+export const withQuickRunner: typeof withRunner = (routes, o, body) => withRunner(routes, { ...o, timing: { settleMs: 300, ...o.timing } }, body);
+
 /**
  * fakeModels whose essay draft fails, so an essay is asked with an empty box (as when the AI is down): the specs that need
  * a question to wait on use a Cover letter. The inline-drafting specs pass fakeModels() itself.

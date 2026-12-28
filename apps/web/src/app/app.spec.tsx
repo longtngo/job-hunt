@@ -197,7 +197,7 @@ describe('App shell', () => {
     expect(await screen.findByRole('region', { name: 'Run screen' })).toBeTruthy();
     expect(bar().className).toBe('hidden');
     expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '⤡ Show the list' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show the list' }));
     expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
     expect(bar().className).not.toBe('hidden');
     fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Close' }));

@@ -289,12 +289,20 @@ export class Gate {
   private attach?: { id?: string };
   /** Bumped on every window change, so a stale close() leaves a later window alone. */
   private gen = 0;
+  /** The `gen` of the nav window that armUser leaves open (linger()). */
+  private lingers = -1;
   /** The open release window: its carrying non-GET passes, and what to run when one of them responds or it ends. */
   private rel?: { ids: Set<string>; responded(): void; end(): void };
   /** Request ids passed in the latest release or user window: what inFlight() and waitPending() wait for. */
   private sendIds = new Set<string>();
   /** Set by the run: a non-GET whose body carries a filled value passed in the user window (it may be the application). */
   onUserSend?: () => void;
+  /**
+   * Set by the run: any non-GET passed in the user window that could be a send, flagged at request time (a pass keeps no
+   * body when nothing is carried). Not beacons, CSP reports, preflights, GraphQL reads, non-send ops or drafts. Fired
+   * before onUserSend for the same request.
+   */
+  onUserPost?: (r: { method: string; host: string; path: string; resourceType: string }) => void;
   /** Set by the run: a POST to Ashby's GraphQL URL from an Ashby page, naming one of Ashby's answer-saving draft ops (not the lookup), was blocked: an answer did not save. `op` is that op. */
   onDraftBlocked?: (op: string) => void;
   /** Every decision (pass, fail, 204), in any window. Nothing is kept here: a spec collects them. */
@@ -467,7 +475,14 @@ export class Gate {
         // not recognised count (the run asks).
         const afterDraft = () =>
           this.passList.some((p) => p.draft && !p.lookup && p.carries && p.host === url.host) && !isGraphqlQuery(request.postData, contentType, request.url) && !isNonSendOp(request.postData);
-        if (window === 'user' && request.method !== 'GET' && (carrying || afterDraft())) this.onUserSend?.();
+        const notASend = () =>
+          e.resourceType === 'Ping' || e.resourceType === 'CSPViolationReport' ||
+          (request.method === 'OPTIONS' && !request.postData && header(request.headers, 'access-control-request-method') !== undefined) ||
+          (request.method === 'POST' && isGraphqlQuery(request.postData, contentType, request.url)) || isNonSendOp(request.postData);
+        if (window === 'user' && request.method !== 'GET') {
+          if (!notASend()) this.onUserPost?.({ method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType });
+          if (carrying || afterDraft()) this.onUserSend?.();
+        }
         return bc.send('Fetch.continueRequest', { requestId });
       })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));
     });
@@ -542,6 +557,11 @@ export class Gate {
     };
   }
 
+  /** The open nav window outlives armUser: a person's page is still loading. Any later window, a user action's included, ends it. */
+  linger(): void {
+    this.lingers = this.gen;
+  }
+
   /**
    * An agent release: window 'release' until the later of windowMinMs and the first response of a non-GET passed in
    * it whose body carries a filled value, and never past windowCapMs. Never closed on network quiet. Ashby's submit carries
@@ -588,9 +608,9 @@ export class Gate {
     });
   }
 
-  /** After Take control: armed, and no window until the user's first click or key. */
+  /** After Take control: armed, and no window until the user's first click or key; a lingering nav window (linger()) stays until then, or until its page loads or the load's bound. */
   armUser(): void {
-    this.open('none');
+    if (this.lingers !== this.gen) this.open('none');
     this.armed = true;
   }
 

@@ -114,6 +114,10 @@ export class ApplyController {
     return { id: this.svc.startOver(id) };
   }
 
+  @Post('runs/:id/reopen') async reopen(@Param('id', ParseIntPipe) id: number) {
+    return { id: await this.svc.reopen(id) };
+  }
+
   @Get('runs/:id/screenshot') screenshot(@Param('id', ParseIntPipe) id: number) {
     return new StreamableFile(this.svc.screenshot(id), { type: 'image/jpeg' });
   }

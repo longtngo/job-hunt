@@ -345,9 +345,9 @@ export const searchAdapterState = sqliteTable(
 );
 
 /** What an apply run recorded in `fields_json`. */
-/** `maybeSent`: a carrying non-GET passed while the user had control after the form was seen (restart asks, I8).
+/** `maybeSent`: the user may have sent under control (restart asks, I8): a carrying non-GET after the form was seen, or any counted send in an assumed period (control taken before it was).
  * `cleanup`: the origins the run loaded, whose site storage is cleared once it ends unsent (boot clears what a restart left). */
-export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; cleanup?: string[]; /** companyKey of the job's company, for Q-C. */ companyKey?: string; /** The job already applied to that stopped this run (applied-before, copy-applied). */ appliedBefore?: number; /** The URL of the first read where the form was seen. */ landedUrl?: string; /** A queued run put back by a copy-pending stop: the job whose "Did it go through?" it waits on. */ waitOn?: number };
+export type RunJson = Omit<ApplyRecord, 'host'> & { filled: boolean; host: string | null; screenshot: string | null; maybeSent?: boolean; /** The run is at `confirm` because of the person's own send, not an agent's press. */ youSent?: boolean; cleanup?: string[]; /** companyKey of the job's company, for Q-C. */ companyKey?: string; /** The job already applied to that stopped this run (applied-before, copy-applied). */ appliedBefore?: number; /** The URL of the first read where the form was seen. */ landedUrl?: string; /** A queued run put back by a copy-pending stop: the job whose "Did it go through?" it waits on. */ waitOn?: number; /** The last web page the run's browser was on. */ lastUrl?: string; /** The stopped run this one reopens. */ reopenOf?: number };
 
 const inList = (xs: readonly string[]) => sql.raw(`(${xs.map((x) => `'${x}'`).join(',')})`);
 

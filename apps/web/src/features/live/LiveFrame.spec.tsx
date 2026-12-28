@@ -68,6 +68,52 @@ describe('LiveFrame', () => {
     expect(got.map((g) => g.text)).toEqual(['one', 'two']);
   });
 
+  it('reload icon uses its own enabled flag', async () => {
+    const got = record();
+    const onReload = vi.fn();
+    const { rerender } = render(<LiveFrame {...base} enabled={false} toolbar={{ reloadLabel: 'Reload', reloadEnabled: true, onReload }} />);
+    const b = screen.getByRole('button', { name: 'Reload' });
+    expect(b.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(b);
+    expect(onReload).toHaveBeenCalledOnce();
+    expect(screen.getAllByRole('button')).toHaveLength(1); // no backLabel, no back button
+    rerender(<LiveFrame {...base} toolbar={{ reloadLabel: 'Reload', reloadEnabled: false, onReload }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(onReload).toHaveBeenCalledOnce();
+    await wait();
+    expect(got).toEqual([]); // onReload takes the place of the page input
+  });
+
+  it('with no onReload the reload icon posts to the page, while enabled', async () => {
+    const got = record();
+    render(<LiveFrame {...base} toolbar={{ backLabel: 'Back', reloadLabel: 'Reload' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await wait();
+    expect(got).toEqual([{ type: 'reload' }]);
+  });
+
+  it('open link only for http(s)', () => {
+    const name = 'Open in your browser (its form starts empty)';
+    const at = (openUrl: string | null) => <LiveFrame {...base} jpeg={null} toolbar={{ reloadLabel: 'Reload', openUrl }} />;
+    const { rerender } = render(at('https://a.example/x'));
+    const a = screen.getByRole('link', { name });
+    expect([a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')]).toEqual(['https://a.example/x', '_blank', 'noopener noreferrer']);
+    expect(screen.getByText('a.example/x')).toBeTruthy(); // no frame: the address is the page's
+    for (const bad of ['javascript:x', 'data:text/html,x', 'not a url', 'a.example/x', '', null]) {
+      rerender(at(bad));
+      expect(screen.queryByRole('link')).toBeNull();
+    }
+    rerender(at('http://b.example/'));
+    expect(screen.getByRole('link', { name })).toBeTruthy();
+  });
+
+  it('an old picture is grey, tagged and takes no input', () => {
+    render(<LiveFrame {...base} old="Old one." />);
+    expect(screen.getByText('Old one.')).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'page' }).className).toContain('grayscale');
+    expect(screen.queryByLabelText('type here')).toBeNull();
+  });
+
   it('adds the ring only for you, shows host+path, and the placeholder without a jpeg', () => {
     const { container, rerender } = render(<LiveFrame {...base} />);
     const ring = () => container.firstElementChild!.classList.contains('ring-2');

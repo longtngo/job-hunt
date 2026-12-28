@@ -241,7 +241,7 @@ describe('a job whose skills are being matched', () => {
   const run = { id: 9, jobId: 1, company: 'Co', title: 'Engineer', score: 6, state: 'queued', reason: null, turn: null, pos: 1, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false } as ApplyRunView;
   const detailRun: ApplyRunDetail = {
     ...run, state: 'running', pos: null, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10,
-    record: null, host: 'x.com', stepOf: null, page: 1, appliedBefore: null, savedResume: null,
+    record: null, host: 'x.com', stepOf: null, page: 1, appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null,
   };
   it.each([
     ['the Applying list', () => <ApplyingPage onOpenRun={vi.fn()} onOpenJob={vi.fn()} onInbox={vi.fn()} />],

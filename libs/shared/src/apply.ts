@@ -55,7 +55,7 @@ export type SentField = { page: number; label: string; value: string; source: Fi
 export type RunStep = { at: string; kind: 'ok' | 'now' | 'you' | 'youstep' | 'bad' | 'ask' | 'sent'; text: string; sub?: string };
 /** `rememberable`: false for a secret or voluntary question, or one in another person's section, whose answer is never remembered; `placeholder`: a select's own empty choice ("Select..."), not among `options`. */
 export type Question = { fieldId: string; label: string; kind: 'text' | 'essay' | 'choice'; options: string[]; required: boolean; reason: 'salary' | 'required' | 'essay' | 'voluntary'; context: string | null; draft: string | null; rememberable: boolean; placeholder: string | null; /** MCP report lookups the draft used (0 when none or not drafted). */ lookups: number; /** Report folders the draft read, in the Reports row's include list. */ folders: string[]; /** The question is text aimed at an AI, or asks about your AI use: never answered by the app, never remembered. */ aim?: 'trap' | 'ai-use' };
-export type ReviewInfo = { /** The server's name for this page as shown: sent back with the OK, which is refused when another page waits. */ key?: string; page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread' | 'aimed'; /** A field left blank for AI text or your AI use is required. */ requiredBlank?: true; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
+export type ReviewInfo = { /** The server's name for this page as shown: sent back with the OK, which is refused when another page waits. */ key?: string; page: number; final: boolean; reason: 'always' | 'answered' | 'first' | 'skipped' | 'unread' | 'aimed' | 'after-your-send'; /** A field left blank for AI text or your AI use is required. */ requiredBlank?: true; /** Required controls the agent could not read, by label. */ unread: string[]; answered: number; guessed: number; fields: SentField[]; /** `end`: the earlier pages' sent fields ("Already sent"); `page`: none. */ sentBefore: SentField[] };
 export type ApplyRecord = { host: string; pages: number; fields: SentField[]; answered: number; tookControl: number; confirmation: string | null; sent: { method: string; path: string; status: number | null; /** An Ashby autosave or upload: listed, never a send. */ draft?: true }[] };
 /** A file the run is asking for: the page's chooser the user opened (`page`) or the field a needs-file stop names (`stop`); `resume` is the resume slot. */
 export interface FileAsk { key: string; label: string; resume: boolean; from: 'page' | 'stop'; /** Rises each time the run raises an ask (a new chooser click), so a card can tell a new ask from the one it was dismissed on. */ seq: number }
@@ -89,6 +89,16 @@ export interface ApplyRunDetail extends ApplyRunView {
   ask?: FileAsk | null;
   /** The file name of the profile's saved resume; null when there is none. */
   savedResume: string | null;
+  /** The last web page the run was on; null when none was recorded. */
+  pageUrl: string | null;
+  /** The stopped run this one reopens; null otherwise. */
+  reopenOf: number | null;
+  /** A reopen's page is loading: nobody can take it yet. */
+  opening: boolean;
+  /** Why the server would refuse to start this job again, on a stopped or closed run; null otherwise. */
+  startBlock: string | null;
+  /** At `confirm`: the send in question was the person's own. */
+  youSent?: boolean;
 }
 export interface ApplyData { now: ApplyRunView | null; queue: ApplyRunView[]; finished: ApplyRunView[]; paused: boolean; /** Labs: "Apply for me (Beta)" is on; off refuses every run starter. */ enabled: boolean; /** A sign-in view holds the browser, so no queued run starts (present only then). */ signIn?: true; /** The slot's keep-open close timer is armed (present only then): the queue advances when it fires. */ closing?: true; needsYou: number }
 /** What turning Apply for me off did: queued runs closed, and where the live run's stop landed (`confirm`: it may have sent; the client tells the user about `confirm` and any state still closing, and nothing for `closed`, `stopped`, `submitted` or none). */
@@ -119,6 +129,8 @@ export const possessive = (name: string) => (name ? `${name}'${/s$/i.test(name) 
 const notSent = (filled: boolean) => (filled ? 'Not submitted.' : 'Nothing was sent.');
 const notSentShort = (filled: boolean) => (filled ? 'not submitted' : 'nothing sent');
 
+const YOU_SENT = 'You sent something on this page while you had control.';
+
 export const applyCopy = {
   notSent,
   pill: { starting: 'Starting', agent: 'Agent has control', wait: 'Waiting for you', you: 'You have control', review: 'Paused before Submit', done: 'Submitted', bad: 'Stopped', notStarted: 'Not started' },
@@ -132,6 +144,7 @@ export const applyCopy = {
       skipped: 'It stopped because you left a question blank.',
       unread: "It stopped because part of this page couldn't be read.",
       aimed: 'It stopped for text aimed at AI.',
+      'after-your-send': `${YOU_SENT} Check this is not a second application.`,
     },
     requiredBlank: 'You left a required question blank. The form may refuse it.',
     unread: (labels: string[]) => `Part of this page wasn't read: ${labels.join(', ')}${/[.?!:]$/.test(labels.join(', ')) ? '' : '.'} Check it before sending.`,
@@ -158,7 +171,7 @@ export const applyCopy = {
   couldnt: { 'no-apply': "Couldn't find an Apply button on this page.", unreachable: "Couldn't open the job post.", 'needs-file': "This form asks for a file the agent can't attach." },
   /** The Applying page's line on a queued run held by a copy's pending answer. */
   heldBy: (company: string | null) => `Waiting: did your ${company ?? 'other'} application go through? Answer that first.`,
-  confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yes: 'Yes, it was sent', no: 'No' },
+  confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yours: YOU_SENT, yes: 'Yes, it was sent', no: 'No' },
   /** `date` is shown for a submitted run only; the row adds its own date after the others. */
   finished: (r: Pick<ApplyRunView, 'state' | 'reason' | 'filled' | 'jobBack' | 'jobStatus' | 'jobArchived'>, date: string): string => {
     const back = r.jobBack ? ' · back in the Inbox' : '';

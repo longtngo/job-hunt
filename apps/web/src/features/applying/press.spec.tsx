@@ -230,7 +230,7 @@ const AT = '2026-11-28T10:47:00.000Z';
 const detail = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: 'Acme', title: 'Engineer', score: 8, state: 'running', reason: null, turn: null, pos: null, filled: true, line: '', startedAt: AT, endedAt: null,
   jobBack: true, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1,
-  appliedBefore: null, savedResume: null, ...o,
+  appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null, ...o,
 });
 const q = (fieldId: string): Question => ({ fieldId, label: `Question ${fieldId}`, kind: 'text', options: [], required: true, reason: 'salary', context: null, draft: 'a draft', rememberable: true, placeholder: null, lookups: 0, folders: [] });
 const review: ReviewInfo = { key: 'seen-1', page: 2, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] };
@@ -270,11 +270,13 @@ const BUTTONS: [string, PanelMode, () => Partial<ApplyRunDetail>][] = [
   ['Hand back to the agent', 'side', () => ({ state: 'waiting', control: 'user' })],
   ['Hand back to the agent', 'expanded', () => ({ state: 'waiting', control: 'user' })],
   ['Try again', 'side', () => ({ state: 'stopped', reason: 'no-apply' })],
-  ['Take control and click Apply', 'expanded', () => ({ state: 'stopped', reason: 'no-apply' })],
+  ['Take control', 'expanded', () => ({ state: 'stopped', reason: 'no-apply' })],
   ['Start over', 'side', () => ({ state: 'stopped', reason: 'by-you' })],
   ['Close the form', 'side', () => ({ state: 'stopped', reason: 'by-you' })],
   ['Close now', 'side', () => ({ state: 'stopped', reason: 'by-you', closeAt: soon() })],
   ['Start over', 'side', () => ({ state: 'closed', reason: 'crash' })],
+  ['Take control', 'side', () => ({ state: 'closed', reason: 'timed-out', endedAt: AT })],
+  ['Take control', 'side', () => ({ state: 'closed', reason: 'crash' })],
   ['Use this answer', 'side', () => ({ state: 'waiting', turn: 'question', questions: [q('f1')] })],
   ['leave it blank and stop before Submit', 'side', () => ({ state: 'waiting', turn: 'question', questions: [q('f1')] })],
   ['Take control to change something', 'expanded', () => ({ state: 'review', review })],
@@ -704,14 +706,16 @@ describe('after Stop', () => {
   it('a run you stopped while in control shows the stopped card: no Stop to press again, and only its own Close the form shuts it', async () => {
     serve(detail({ state: 'stopped', reason: 'by-you', control: 'user' }));
     render(panel());
-    expect(await screen.findByText('Stopped. Not submitted.')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Close the form' })).toBeTruthy();
     expect(screen.getByText('Stopped', { selector: '[data-pill]' })).toBeTruthy();
+    expect(screen.queryByText('Stopped. Not submitted.')).toBeNull(); // the grey line goes while the page is yours
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Start over|Open it and finish/ })).toBeNull();
     // In the card, not in the bar where Stop stood.
     expect(screen.getByRole('button', { name: 'Close the form' }).closest('[data-actions]')).toBeNull();
-    expect(screen.getByText(/You have control/, { selector: 'div' })).toBeTruthy();
+    // Said once, by the line above the page: no card repeats it.
+    expect(screen.getAllByText(/You have control/).map((e) => e.closest('p')?.textContent)).toEqual(['You have control. Type in the page; the agent waits.']);
   });
 });
 
@@ -735,12 +739,12 @@ describe('Start over', () => {
 });
 
 describe('a closed page', () => {
-  it('is one line with Open post, not an empty box', async () => {
+  it('has Open post, and says there is no picture', async () => {
     serve(detail({ state: 'confirm', endedAt: AT }));
     render(panel());
     const link = await screen.findByRole('link', { name: 'Open post' });
     expect(link.getAttribute('href')).toBe('https://jobs.test/1');
-    expect(screen.getByText('The page is closed.')).toBeTruthy();
+    expect(screen.getByText('No picture of this page')).toBeTruthy();
     expect(screen.queryByRole('img', { name: 'Live view of the application page' })).toBeNull();
     // The yes-or-no question has its answers in the card, not in the bar.
     expect(screen.getByRole('button', { name: 'Yes, it was sent' }).closest('[data-actions]')).toBeNull();

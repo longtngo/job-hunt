@@ -16,7 +16,7 @@ const CO = '-Acme $|[*] Co';
 const run = (o: Partial<ApplyRunDetail> = {}): ApplyRunDetail => ({
   id: 1, jobId: 101, company: CO, title: 'Senior Backend Engineer', score: 8.4, state: 'waiting', reason: null, turn: 'question', pos: null,
   filled: true, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null,
-  keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, appliedBefore: null, savedResume: null, ...o,
+  keepOpenMin: 10, record: null, host: 'job-boards.greenhouse.io', stepOf: { n: 2, m: 3 }, page: 2, appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null, ...o,
 });
 const q = (o: Partial<Question> = {}): Question => ({ fieldId: 'f1', label: 'What are your salary expectations for this role?', kind: 'text', options: [], required: true, reason: 'salary', context: 'The post lists $170K - $230K.', draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [], ...o });
 const essay = q({ fieldId: 'f2', label: 'Why do you want to work here?', kind: 'essay', reason: 'essay', context: null, draft: 'I have spent four years…' });
@@ -343,6 +343,12 @@ describe('PanelCards: questions', () => {
     expect(screen.getByText(applyCopy.review.unread(['Veteran status']))).toBeTruthy();
   });
 
+  it('review card shows the after-your-send text', () => {
+    serve();
+    mount(<PanelCards run={run({ state: 'review', turn: null, review: review({ reason: 'after-your-send' }) })} {...cbs()} />);
+    expect(screen.getByText(applyCopy.review.reasons['after-your-send'], { exact: false })).toBeTruthy();
+  });
+
   it('a new draft replaces what the box shows', () => {
     serve();
     const { rerender } = mount(<PanelCards run={run({ questions: [essay] })} {...cbs()} />);
@@ -555,7 +561,9 @@ describe('PanelCards: submitted', () => {
     expect(screen.getByRole('button', { name: 'Undo the move to Applied' }).compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under its button, not above
     fireEvent.click(btn('See what was sent'));
     expect(c.onOpenJob).toHaveBeenCalledWith(101);
-    fireEvent.click(btn('Close'));
+    const close = btn('Close');
+    expect([close.title, close.textContent, !!close.querySelector('svg')]).toEqual(['Close', '', true]);
+    fireEvent.click(close);
     expect(c.onClose).toHaveBeenCalledOnce();
   });
 
@@ -831,6 +839,13 @@ describe('PanelCards: submitted', () => {
 });
 
 describe('PanelCards: confirm', () => {
+  it('after your own send it says you sent, not the agent', () => {
+    serve();
+    mount(<PanelCards run={run({ state: 'confirm', turn: null, youSent: true })} {...cbs()} />);
+    expect(screen.getByText('You sent something on this page while you had control.')).toBeTruthy();
+    expect(screen.queryByText(/The agent pressed/)).toBeNull();
+  });
+
   it('Did it go through? with the note; Yes and No send sent', async () => {
     const hits = serve();
     mount(<PanelCards run={run({ state: 'confirm', turn: null })} {...cbs()} />);

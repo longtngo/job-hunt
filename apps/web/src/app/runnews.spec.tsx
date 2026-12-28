@@ -9,7 +9,7 @@ import App from './app';
 
 // What a run tells a person elsewhere, and what it keeps for when they come back. Run 7 is Co1's; `run` is what the server says now.
 const AT = '2026-11-28T10:47:00.000Z';
-const base = { id: 7, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null } as ApplyRunDetail;
+const base = { id: 7, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null } as ApplyRunDetail;
 const question = { fieldId: 'f1', label: 'Notice period?', kind: 'text', options: [], required: true, reason: 'required', context: null, draft: null, rememberable: true, placeholder: null, lookups: 0, folders: [] } as const;
 let run: ApplyRunDetail;
 let qc: QueryClient;
@@ -117,7 +117,7 @@ it('after Stop the focus is in the run, not on nothing', async () => {
   const stop = within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Stop' });
   act(() => stop.focus());
   fireEvent.click(stop);
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull());
   // The heading, never a button that acts.
   await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-run-title]')));
 });

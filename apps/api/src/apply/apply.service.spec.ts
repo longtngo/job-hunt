@@ -50,9 +50,26 @@ class FakeRunner {
     this.calls.push(c);
     this.log.push(`${this.n} ${c}`);
   }
-  async run(): Promise<void> {
-    this.note('run');
+  opening = false;
+  /** A reopen's load stays out until `loaded`. */
+  holdOpen = false;
+  loaded: () => void = () => undefined;
+  /** What `run` was given. */
+  url = '';
+  formBefore?: boolean;
+  async run(url: string, o: { reopen?: boolean; formBefore?: boolean } = {}): Promise<void> {
+    this.url = url;
+    this.formBefore = o.formBefore;
+    this.note(o.reopen ? 'run reopen' : 'run');
     await this.o.context();
+    // As the real runner's reopen: the page loads, then it is stopped under the person's control; no step runs.
+    if (o.reopen) {
+      this.opening = true;
+      if (this.holdOpen) await new Promise<void>((r) => (this.loaded = r));
+      this.opening = false;
+      this.control = 'user';
+      return this.o.host.setState('stopped', { reason: 'by-you' });
+    }
     this.o.host.setState('running');
     return this.step();
   }
@@ -92,7 +109,7 @@ class FakeRunner {
       this.o.host.closed(r);
     })());
   }
-  takeControl(): void {
+  async takeOver(): Promise<void> {
     this.note('take');
     this.control = 'user';
   }
@@ -103,6 +120,11 @@ class FakeRunner {
   }
   async input(): Promise<void> {
     this.note('input');
+    this.onInput?.();
+  }
+  reloading = false;
+  async reload(): Promise<void> {
+    this.note('reload');
     this.onInput?.();
   }
   answer(a: z.infer<typeof AnswerInput>, remember: (label: string, value: string, essay: boolean) => void): void {
@@ -134,8 +156,9 @@ class FakeRunner {
     return this.attachResult;
   }
   review: ReviewInfo | null = null;
+  liveUrl: string | null = null;
   snapshot() {
-    return { questions: this.questions, review: this.review, stepOf: null, page: 1, host: null, filled: false, ask: this.ask };
+    return { questions: this.questions, review: this.review, stepOf: null, page: 1, host: null, filled: false, ask: this.ask, url: this.liveUrl };
   }
 }
 
@@ -1005,6 +1028,31 @@ describe('keep-open (I7)', () => {
   });
 });
 
+describe('reload (design A7)', () => {
+  it('the input route sends reload to runner.reload, every other input to runner.input', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.input(runId, { type: 'reload' });
+    await svc.input(runId, { type: 'back' });
+    expect(runners[0].calls.filter((c) => c === 'reload' || c === 'input')).toEqual(['reload', 'input']);
+  });
+
+  it('Take control and Hand back are refused while a reload is in flight', async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    await svc.stop(runId);
+    runners[0].reloading = true;
+    await expect(svc.control(runId, true)).rejects.toThrow('Reloading…');
+    runners[0].control = 'user';
+    await expect(svc.control(runId, false)).rejects.toThrow('Reloading…');
+    expect(runners[0].calls).not.toContain('take');
+    expect(runners[0].calls).not.toContain('handBack');
+    runners[0].reloading = false;
+    await svc.control(runId, false);
+    expect(runners[0].calls).toContain('handBack');
+  });
+});
+
 describe('keep-open: a run closed while its hand-back decides', () => {
   const setup = async () => {
     svc.onModuleDestroy();
@@ -1053,7 +1101,16 @@ describe('restart (I8, I16)', () => {
     const other = f.handle.db.insert(applyRuns).values({ jobId: b, state: 'running', fieldsJson: JSON.stringify({ filled: true }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
     svc.boot();
     expect([run(runId).state, run(runId).reason]).toEqual(['confirm', null]);
+    expect(svc.detail(runId).youSent).toBe(true);
     expect([run(other).state, run(other).reason]).toEqual(['closed', 'restart']);
+  });
+});
+
+describe('boot sends an assumed-send run to confirm', () => {
+  it('a slot row with maybeSent (a send of yours in an assumed period) asks at boot, never an unsent end', () => {
+    const id = f.handle.db.insert(applyRuns).values({ jobId: job(), state: 'stopped', fieldsJson: JSON.stringify({ maybeSent: true }), createdAt: new Date() }).returning({ id: applyRuns.id }).get().id;
+    svc.boot();
+    expect([run(id).state, run(id).reason]).toEqual(['confirm', null]);
   });
 });
 
@@ -3124,5 +3181,555 @@ describe('a keep-open timeout close in flight keeps the slot (b49 FU4)', () => {
     release();
     await vi.advanceTimersByTimeAsync(50);
     expect(run(runId)).toMatchObject({ state: 'confirm', reason: null });
+  });
+});
+
+// Backlog 190 (design A2-A4): reopening a closed run's page, and the one start check Start over shares with it.
+const JOB_URL = 'https://acme.example/jobs/reopen';
+/** A job with one run that ran and closed, and the browser idle again. */
+const closedRun = async (url?: string) => {
+  const jobId = job(url);
+  const { runId } = svc.enqueue([jobId]).queued[0];
+  await flush();
+  host(runners.length).closed('closed-by-you');
+  await flush();
+  return { jobId, runId };
+};
+const set = (runId: number, v: Partial<typeof applyRuns.$inferInsert>) => f.handle.db.update(applyRuns).set(v).where(eq(applyRuns.id, runId)).run();
+const fields = (runId: number) => JSON.parse(run(runId).fieldsJson ?? '{}');
+const rowCount = () => f.handle.db.select().from(applyRuns).all().length;
+const BUSY = 'The browser is busy. Try again in a moment.';
+/** Refused with this message, and nothing was started or written. */
+const refused = (go: () => unknown, message: string) => {
+  const before = [runners.length, rowCount()];
+  expect(go).toThrow(new ConflictException(message));
+  expect([runners.length, rowCount()]).toEqual(before);
+};
+const refusedReopen = async (runId: number, message: string) => {
+  const before = [runners.length, rowCount()];
+  await expect(svc.reopen(runId)).rejects.toThrow(new ConflictException(message));
+  expect([runners.length, rowCount()]).toEqual(before);
+};
+
+describe('reopen a closed run', () => {
+  it('a new run opens the last page at once, under the person\'s control, and names the run it reopens', async () => {
+    const { jobId, runId } = await closedRun(JOB_URL);
+    set(runId, { fieldsJson: JSON.stringify({ lastUrl: 'https://ats.example/form?t=1', landedUrl: 'https://ats.example/form' }) });
+    svc.setPaused(true); // a paused queue does not hold the person's own act
+    const logged = vi.spyOn(Logger.prototype, 'log');
+    const id = await svc.reopen(runId);
+    expect(logged).toHaveBeenCalledWith({ event: 'reopen', runId: id, reopenOf: runId });
+    logged.mockRestore();
+    await flush();
+    expect(runners[1].calls).toEqual(['run reopen']);
+    expect(runners[1].url).toBe('https://ats.example/form?t=1');
+    expect(runners[1].formBefore).toBe(true);
+    expect(run(id)).toMatchObject({ jobId, state: 'stopped', reason: 'by-you' });
+    expect(run(id).startedAt).not.toBeNull();
+    expect(svc.detail(id)).toMatchObject({ reopenOf: runId, control: 'user', pageUrl: 'https://ats.example/form?t=1' });
+    expect(svc.detail(runId).reopenOf).toBeNull();
+  });
+
+  it('the detail says opening while the reopened page loads, and not after', async () => {
+    const { runId } = await closedRun(JOB_URL);
+    expect(svc.detail(runId).opening).toBe(false); // no runner
+    const id = await svc.reopen(runId);
+    const runner = runners[1]!;
+    runner.holdOpen = true; // before `run` reaches its hold
+    await flush();
+    expect(svc.detail(id).opening).toBe(true);
+    runner.loaded();
+    await flush();
+    expect(svc.detail(id).opening).toBe(false);
+  });
+
+  it.each(['a failed load', 'a Stop'])('opening is false once %s has stopped the run, though the runner has not said so yet', async (how) => {
+    const { runId } = await closedRun(JOB_URL);
+    const id = await svc.reopen(runId);
+    const runner = runners[1]!;
+    runner.holdOpen = true;
+    await flush();
+    expect(svc.detail(id).opening).toBe(true);
+    if (how === 'a Stop') await svc.stop(id);
+    else runner.o.host.setState('stopped', { reason: 'unreachable' });
+    expect(runner.opening).toBe(true);
+    expect(svc.detail(id)).toMatchObject({ state: 'stopped', opening: false });
+  });
+
+  it('a Take control whose page does not load is refused with its reason', async () => {
+    const { runId } = await closedRun(JOB_URL);
+    const id = await svc.reopen(runId);
+    await flush();
+    runners[1]!.takeOver = () => Promise.reject(new ConflictException('The page did not reload.'));
+    await expect(svc.control(id, true)).rejects.toThrow('The page did not reload.');
+  });
+
+  it('I11: the reopened run keeps reopenOf, lastUrl and landedUrl through the records it makes', async () => {
+    const { runId } = await closedRun();
+    const urls = { lastUrl: 'https://ats.example/form?t=1', landedUrl: 'https://ats.example/form' };
+    set(runId, { fieldsJson: JSON.stringify(urls) });
+    const id = await svc.reopen(runId);
+    await flush();
+    for (const patch of [{ cleanup: ['https://ats.example'] }, { tookControl: 1 }, { maybeSent: true }]) {
+      host(2).record(patch);
+      expect(fields(id)).toMatchObject({ reopenOf: runId, ...urls, ...patch });
+    }
+  });
+
+  it('a reopen can be reopened before it recorded anything of its own', async () => {
+    const { runId } = await closedRun();
+    set(runId, { fieldsJson: JSON.stringify({ lastUrl: 'https://ats.example/last' }) });
+    const id = await svc.reopen(runId);
+    expect(fields(id)).toEqual({ reopenOf: runId, lastUrl: 'https://ats.example/last' });
+    expect(runners[1].formBefore).toBe(false); // no form page was recorded
+    await flush();
+    host(2).closed('timed-out');
+    await flush();
+    await svc.reopen(id);
+    expect(runners[2].url).toBe('https://ats.example/last');
+  });
+
+  it('I8: a second press while the reopen opens, and once it is open, never makes two open runs', async () => {
+    const { jobId, runId } = await closedRun();
+    const id = await svc.reopen(runId);
+    await refusedReopen(runId, BUSY);
+    await flush();
+    await refusedReopen(runId, BUSY);
+    expect(runsOf(jobId).map((r) => r.id)).toEqual([runId, id]);
+  });
+
+  it('I3: an idle reopened page closes timed-out after the keep-open time', async () => {
+    svc.onModuleDestroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    f.handle.db.update(profile).set({ applyKeepOpenMin: 1 }).where(eq(profile.id, 1)).run();
+    svc = build({ minuteMs: 300 });
+    const { runId } = await closedRun();
+    await vi.advanceTimersByTimeAsync(0);
+    const id = await svc.reopen(runId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.detail(id).closeAt).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(run(id).state).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(2);
+    expect(run(id)).toMatchObject({ state: 'closed', reason: 'timed-out' });
+  });
+
+  it.each(['before it writes anything', 'before the run holds the slot', 'after it does'])('I2: a start that throws %s closes the row crash and frees the slot', async (when) => {
+    const { runId } = await closedRun();
+    const other = await closedRun();
+    let boom = false;
+    svc.onModuleDestroy();
+    svc = build({ runner: (ro) => {
+      if (boom && when === 'before the run holds the slot') throw new Error('boom');
+      const r = new FakeRunner(ro, log, runners.length + 1);
+      if (boom) r.run = () => { throw new Error('boom'); };
+      runners.push(r);
+      return r as unknown as Runner;
+    } });
+    await flush();
+    boom = true;
+    // The row must be born `starting`: a `queued` one left here would be run by tick as a full agent run.
+    if (when === 'before it writes anything') vi.spyOn(f.svc, 'detail').mockImplementationOnce(() => { throw new Error('boom'); });
+    await expect(svc.reopen(runId)).rejects.toThrow('boom');
+    boom = false;
+    const rows = f.handle.db.select().from(applyRuns).all();
+    expect(rows.at(-1)).toMatchObject({ state: 'closed', reason: 'crash' });
+    expect(rows.filter((r) => r.state !== 'closed')).toEqual([]);
+    expect(run(other.runId).reason).toBe('closed-by-you'); // only its own row
+    const { runId: next } = svc.enqueue([job()]).queued[0];
+    await flush();
+    expect(run(next).state).toBe('running');
+  });
+});
+
+describe('reopen only while the browser is free (I1)', () => {
+  it('a live run', async () => {
+    const { runId } = await closedRun();
+    svc.enqueue([job()]);
+    await flush();
+    await refusedReopen(runId, BUSY);
+  });
+
+  it('a sign-in, open or waiting', async () => {
+    const { runId } = await closedRun();
+    const release = await svc.loginGuard().acquire('gh', new AbortController().signal);
+    await refusedReopen(runId, BUSY);
+    release();
+    await flush();
+    const waiting = new AbortController();
+    (svc as unknown as { chores: number }).chores = 1; // holds the next sign-in in line
+    const p = svc.loginGuard().acquire('gh', waiting.signal).catch(() => undefined);
+    (svc as unknown as { chores: number }).chores = 0;
+    await refusedReopen(runId, BUSY);
+    waiting.abort();
+    await p;
+    expect(svc.canStart(run(runId).jobId, run(runId))).toBeNull();
+  });
+
+  it('a cleanup still waiting for the slot', async () => {
+    const { runId } = await closedRun();
+    (svc as unknown as { deferred: unknown[] }).deferred.push(async () => undefined);
+    await refusedReopen(runId, BUSY);
+  });
+});
+
+describe('reopen waits for the chores a close leaves', () => {
+  const inner = () => svc as unknown as { after(n: string, f: () => Promise<void>): void; chores: number; deferred: unknown[] };
+  /** A chore that holds the chain until the returned function is called. */
+  const hold = () => {
+    let done!: () => void;
+    const held = new Promise<void>((r) => (done = r));
+    inner().after('reset', () => held);
+    return done;
+  };
+  /** A reopen under way, and how it stands. */
+  const press = (runId: number) => {
+    const p: { state: string; done: Promise<number> } = { state: 'waiting', done: Promise.resolve(0) };
+    p.done = svc.reopen(runId).then((id) => ((p.state = 'started'), id), (e: Error) => ((p.state = e.message), 0));
+    return p;
+  };
+
+  it('a press during a chore waits, then starts one run', async () => {
+    const { jobId, runId } = await closedRun();
+    const done = hold();
+    const p = press(runId);
+    await flush();
+    expect([p.state, runsOf(jobId).length, runners.length]).toEqual(['waiting', 1, 1]);
+    done();
+    const id = await p.done;
+    expect(p.state).toBe('started');
+    expect(runsOf(jobId).map((r) => [r.id, r.state])).toEqual([[runId, 'closed'], [id, 'starting']]);
+  });
+
+  it('a chore queued during the wait is waited for too', async () => {
+    const { runId } = await closedRun();
+    const first = hold();
+    const p = press(runId);
+    const second = hold();
+    first();
+    await flush();
+    expect(p.state).toBe('waiting');
+    second();
+    await p.done;
+    expect(p.state).toBe('started');
+  });
+
+  it('two presses during one chore make one run', async () => {
+    const { jobId, runId } = await closedRun();
+    const done = hold();
+    const both = [press(runId), press(runId)];
+    done();
+    await Promise.all(both.map((p) => p.done));
+    expect(both.map((p) => p.state)).toEqual(['started', BUSY]);
+    expect(runsOf(jobId)).toHaveLength(2);
+  });
+
+  it('what turns up during the wait refuses: everything is checked again', async () => {
+    const { jobId, runId } = await closedRun();
+    const done = hold();
+    const p = press(runId);
+    f.handle.db.update(profile).set({ applyEnabled: false }).where(eq(profile.id, 1)).run();
+    done();
+    await p.done;
+    expect(p.state).toBe('Apply for me is off. Turn it on in Settings, Labs.');
+    expect(runsOf(jobId)).toHaveLength(1);
+  });
+
+  it.each<[string, () => void | Promise<unknown>]>([
+    ['a live run', () => { svc.enqueue([job()]); (svc as unknown as { tick(): void }).tick(); }],
+    ['a sign-in', () => { (svc as unknown as { login: boolean }).login = true; }],
+    ['a sign-in in line', () => { (svc as unknown as { loginWaiters: unknown[] }).loginWaiters.push(() => undefined); }],
+    ['a cleanup waiting for the slot', () => { inner().deferred.push(async () => undefined); }],
+  ])('%s beside a chore refuses at once', async (_n, block) => {
+    const { jobId, runId } = await closedRun();
+    await block();
+    await flush();
+    const done = hold();
+    const p = press(runId);
+    await flush();
+    expect(p.state).toBe(BUSY); // the chore is still held
+    expect(runsOf(jobId)).toHaveLength(1);
+    done();
+  });
+
+  it.each<[string, string, (jobId: number, runId: number) => void]>([
+    ['Apply off', 'Apply for me is off. Turn it on in Settings, Labs.', () => void f.handle.db.update(profile).set({ applyEnabled: false }).where(eq(profile.id, 1)).run()],
+    ['a job that left the Inbox', 'The job is no longer in the Inbox.', (jobId) => void f.handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, jobId)).run()],
+    ['basics not confirmed', 'Confirm your application details first.', () => void f.handle.db.update(profile).set({ applyJson: '{}' }).where(eq(profile.id, 1)).run()],
+    ['a run that cannot be opened again', "This run can't be opened again.", (_j, runId) => set(runId, { reason: 'copy-applied' })],
+    ['a job with a queued run', 'This job already has a run.', (jobId) => void svc.enqueue([jobId])],
+  ])('%s beside a chore alone is refused without waiting', async (_n, message, block) => {
+    const { runId, jobId } = await closedRun();
+    const other = await closedRun();
+    const done = hold();
+    block(jobId, runId);
+    const p = press(runId);
+    await flush();
+    expect(p.state).toBe(message); // the chore is still held
+    expect(inner().chores).toBe(1);
+    expect(runsOf(other.jobId)).toHaveLength(1);
+    done();
+  });
+
+  it('what changes during the wait is read again: the job leaves the Inbox, and no run is made', async () => {
+    const { jobId, runId } = await closedRun();
+    const done = hold();
+    const p = press(runId);
+    await flush();
+    expect(p.state).toBe('waiting');
+    f.handle.db.update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, jobId)).run();
+    done();
+    await p.done;
+    expect(p.state).toBe('The job is no longer in the Inbox.');
+    expect(runsOf(jobId)).toHaveLength(1);
+  });
+
+  it('the run itself is read again after the wait', async () => {
+    const { jobId, runId } = await closedRun();
+    const done = hold();
+    const p = press(runId);
+    await flush();
+    set(runId, { reason: 'copy-applied' });
+    done();
+    await p.done;
+    expect(p.state).toBe("This run can't be opened again.");
+    expect(runsOf(jobId)).toHaveLength(1);
+  });
+
+  it('a 37 s chore, the worst cleanup measured, is waited out', async () => {
+    const { runId } = await closedRun();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const done = hold();
+    const p = press(runId);
+    await vi.advanceTimersByTimeAsync(37_000);
+    expect(p.state).toBe('waiting');
+    done();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(p.state).toBe('started');
+  });
+
+  it('chores past the bound of one: busy, and no run', async () => {
+    const { jobId, runId } = await closedRun();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const first = hold();
+    const second = hold();
+    const p = press(runId);
+    await vi.advanceTimersByTimeAsync(37_000);
+    first();
+    await vi.advanceTimersByTimeAsync(22_999);
+    expect(p.state).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(p.state).toBe(BUSY);
+    expect(runsOf(jobId)).toHaveLength(1);
+    second();
+  });
+
+  it('a shutdown during the wait starts nothing', async () => {
+    const { jobId, runId } = await closedRun();
+    const done = hold();
+    const p = press(runId);
+    svc.onModuleDestroy();
+    done();
+    await p.done;
+    expect(p.state).toBe(BUSY);
+    expect(runsOf(jobId)).toHaveLength(1);
+  });
+});
+
+/** An Inbox job pair: b reads as a copy of a. */
+const copyPair = () => {
+  const [a, b] = [job(), job()];
+  for (const id of [a, b]) seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: 'Acme', positionTitle: 'Staff Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
+  return [a, b];
+};
+/** A closed run of `jobId`, written directly: no queue, so a job enqueue would skip can have one. */
+const closedRow = (jobId: number, v: Partial<typeof applyRuns.$inferInsert> = {}) =>
+  f.handle.db.insert(applyRuns).values({ jobId, state: 'closed', reason: 'timed-out', createdAt: new Date(), endedAt: new Date(), ...v }).returning({ id: applyRuns.id }).get().id;
+
+describe('one start check for reopen and Start over (I4)', () => {
+  /** Both refuse `jobId` with this message and write nothing. */
+  const bothRefuse = async (runId: number, message: string) => {
+    await refusedReopen(runId, message);
+    refused(() => svc.startOver(runId), message);
+  };
+
+  it('a job that left the Inbox', async () => {
+    const { jobId, runId } = await closedRun();
+    f.svc.setStatus(jobId, 'done', 'user', { outcome: 'Abandoned' });
+    expect(svc.enqueue([jobId]).skipped).toEqual([{ id: jobId, why: 'not-in-inbox' }]);
+    await bothRefuse(runId, 'The job is no longer in the Inbox.');
+  });
+
+  it('a job the agent applied to, from an earlier closed row, after an Undo', async () => {
+    const { jobId, runId } = await closedRun();
+    svc.enqueue([jobId]);
+    await flush();
+    host(2).record({ host: 'acme.example' });
+    host(2).submitted(Buffer.from('jpeg'), 'Thank you');
+    await flush();
+    f.svc.setStatus(jobId, 'ingested', 'user'); // I applied's Undo
+    expect(svc.enqueue([jobId]).skipped).toEqual([{ id: jobId, why: 'already-submitted' }]);
+    await bothRefuse(runId, 'You already applied to this job.');
+    expect(svc.detail(runId)).toMatchObject({ state: 'closed', jobBack: true, startBlock: 'You already applied to this job.' });
+  });
+
+  it('a copy of an applied job, in the Inbox or stopped out of it', async () => {
+    const [a, b] = copyPair();
+    const runId = closedRow(b);
+    f.svc.setStatus(a, 'applied', 'user');
+    vi.spyOn(f.svc, 'applyBlock').mockReturnValue(null); // copyBlock alone
+    expect(svc.enqueue([b]).skipped).toEqual([{ id: b, why: 'copy-applied' }]);
+    await bothRefuse(runId, 'You already applied to a copy of this job.');
+    expect(svc.detail(runId)).toMatchObject({ jobBack: true, startBlock: 'You already applied to a copy of this job.' });
+    set(runId, { state: 'stopped' }); // a stopped run offers Start over too
+    expect(svc.detail(runId).startBlock).toBe('You already applied to a copy of this job.');
+    set(runId, { state: 'waiting' }); // nothing to start again
+    expect(svc.detail(runId).startBlock).toBeNull();
+    set(runId, { state: 'closed' });
+    f.handle.db.update(jobs).set({ status: 'initialized', duplicateOf: a }).where(eq(jobs.id, b)).run();
+    await bothRefuse(runId, 'You already applied to a copy of this job.');
+  });
+
+  it('a copy of a job still at "Did it go through?" says it may have been sent', async () => {
+    const [a, b] = copyPair();
+    const runId = closedRow(b);
+    const confirm = closedRow(a, { state: 'confirm', reason: null });
+    await bothRefuse(runId, 'A copy may have been sent. Answer that one first.');
+    expect(svc.detail(runId).startBlock).toBe('A copy may have been sent. Answer that one first.');
+    set(confirm, { state: 'submitted' });
+    await bothRefuse(runId, 'You already applied to a copy of this job.');
+  });
+
+  it('a closed run whose job has a newer run at "Did it go through?" offers no start', async () => {
+    const { runId } = await closedRun();
+    const next = svc.startOver(runId);
+    await flush();
+    host(2).setState('stopped', { reason: 'by-you' });
+    expect(svc.detail(next).startBlock).toBeNull(); // its own open run is no bar to it
+    host(2).setState('confirm');
+    expect(run(next).state).toBe('confirm');
+    expect(svc.detail(runId).startBlock).toBe('This job already has a run.');
+    await refusedReopen(runId, 'This job already has a run.');
+    refused(() => svc.startOver(runId), 'That run may have sent the application.');
+    f.handle.db.update(profile).set({ applyJson: '{}' }).where(eq(profile.id, 1)).run();
+    expect(svc.detail(runId).startBlock).toBe('This job already has a run.'); // unconfirmed details hide nothing
+  });
+
+  it('details not confirmed', async () => {
+    const { jobId, runId } = await closedRun();
+    f.handle.db.update(profile).set({ applyJson: '{}' }).where(eq(profile.id, 1)).run();
+    expect(() => svc.enqueue([jobId])).toThrow('Confirm your application details first.');
+    await bothRefuse(runId, 'Confirm your application details first.');
+    expect(svc.detail(runId).startBlock).toBeNull(); // fixable: the buttons stay, and the press says why
+    vi.spyOn(f.svc, 'applyBlock').mockReturnValue({ other: jobId + 100, pending: false });
+    expect(svc.detail(runId).startBlock).toBe('You already applied to a copy of this job.'); // it hides no other refusal
+  });
+
+  it('a definite applied block', async () => {
+    const { jobId, runId } = await closedRun();
+    vi.spyOn(f.svc, 'applyBlock').mockReturnValue({ other: jobId + 100, pending: false });
+    await bothRefuse(runId, 'You already applied to a copy of this job.');
+  });
+
+  it('a pending applied block refuses a reopen; Start over queues and tick holds it', async () => {
+    const { jobId, runId } = await closedRun();
+    vi.spyOn(f.svc, 'applyBlock').mockReturnValue({ other: jobId + 100, pending: true });
+    await refusedReopen(runId, 'A copy may have been sent. Answer that one first.');
+    expect(svc.detail(runId).startBlock).toBeNull(); // Start over is taken, so its button stays
+    const id = svc.startOver(runId);
+    await flush();
+    expect(run(id).state).toBe('queued');
+  });
+
+  it('reopen only: the posting another job is at "Did it go through?" for, or said Yes to (waitOn)', async () => {
+    const [a, b] = [job(), job()];
+    const runId = closedRow(b, { reason: 'removed', fieldsJson: JSON.stringify({ waitOn: a }) });
+    const confirm = closedRow(a, { state: 'confirm', reason: null });
+    await refusedReopen(runId, 'A copy may have been sent. Answer that one first.');
+    set(confirm, { state: 'submitted' });
+    await refusedReopen(runId, 'You already applied to a copy of this job.');
+  });
+
+  it('reopen only: Apply for me off', async () => {
+    const { runId } = await closedRun();
+    f.handle.db.update(profile).set({ applyEnabled: false }).where(eq(profile.id, 1)).run();
+    await refusedReopen(runId, 'Apply for me is off. Turn it on in Settings, Labs.');
+  });
+
+  it('reopen only: a job with an open run', async () => {
+    const { jobId, runId } = await closedRun();
+    svc.setPaused(true);
+    svc.enqueue([jobId]);
+    await refusedReopen(runId, 'This job already has a run.');
+  });
+
+  it.each(['copy-pending', 'copy-applied', 'applied-before', null, 'a-reason-added-later'])('reopen only: a closed run with reason %s', async (reason) => {
+    const { runId } = await closedRun();
+    set(runId, { reason });
+    await refusedReopen(runId, "This run can't be opened again.");
+  });
+
+  it.each(['timed-out', 'closed-by-you', 'crash', 'restart', 'browser', 'not-sent', 'removed', 'job-moved', 'by-you', 'no-apply', 'unreachable', 'needs-file'])('a closed run with reason %s reopens', async (reason) => {
+    const { runId } = await closedRun();
+    set(runId, { reason });
+    expect(await svc.reopen(runId)).toBeGreaterThan(runId);
+  });
+
+  it('reopen only: a run row that is not closed', async () => {
+    const jobId = job();
+    const runId = closedRow(jobId, { state: 'submitted' }); // its reason is a reopenable one
+    vi.spyOn(f.svc, 'summariesOf').mockReturnValue([{ status: 'ingested', archived: false } as never]); // past the applied check: the row's state alone
+    await refusedReopen(runId, "This run can't be opened again.");
+  });
+
+  it('Start over on an open run that may have sent still asks first, whatever else refuses', async () => {
+    const jobId = job();
+    const { runId } = svc.enqueue([jobId]).queued[0];
+    await flush();
+    host(1).setState('stopped', { reason: 'by-you' });
+    host(1).record({ maybeSent: true });
+    runners[0].maybeSent = true;
+    f.svc.setStatus(jobId, 'ingested', 'user');
+    vi.spyOn(f.svc, 'applyBlock').mockReturnValue({ other: jobId + 100, pending: false });
+    refused(() => svc.startOver(runId), 'This one may have been sent. Answer Did it go through? first.');
+    await flush();
+    expect(run(runId).state).toBe('confirm');
+  });
+
+  it('a refused Start over leaves the open run open', async () => {
+    const jobId = job();
+    const { runId } = svc.enqueue([jobId]).queued[0];
+    await flush();
+    host(1).setState('stopped', { reason: 'by-you' });
+    vi.spyOn(f.svc, 'applyBlock').mockReturnValue({ other: jobId + 100, pending: false });
+    refused(() => svc.startOver(runId), 'You already applied to a copy of this job.');
+    expect(run(runId).state).toBe('stopped');
+  });
+});
+
+describe('the page URL (I9)', () => {
+  const refusedUrl = 'http://127.0.0.1:3430/api';
+
+  it('the first of lastUrl, landedUrl and the post that may be opened; none is 409', async () => {
+    const { jobId, runId } = await closedRun(JOB_URL);
+    const urls = (lastUrl?: string, landedUrl?: string) => set(runId, { fieldsJson: JSON.stringify({ lastUrl, landedUrl }) });
+    urls(refusedUrl, 'https://ats.example/landed');
+    expect(svc.detail(runId).pageUrl).toBe('https://ats.example/landed');
+    urls(refusedUrl, 'chrome-error://chromewebdata/');
+    expect(svc.detail(runId).pageUrl).toBe(JOB_URL);
+    f.handle.db.update(jobs).set({ url: refusedUrl }).where(eq(jobs.id, jobId)).run();
+    expect(svc.detail(runId).pageUrl).toBeNull();
+    await refusedReopen(runId, "That page can't be opened here.");
+    urls(refusedUrl, 'https://ats.example/landed');
+    await svc.reopen(runId);
+    expect(runners[1].url).toBe('https://ats.example/landed');
+  });
+
+  it('a live run shows the page it is on', async () => {
+    const { runId } = svc.enqueue([job(JOB_URL)]).queued[0];
+    await flush();
+    expect(svc.detail(runId).pageUrl).toBe(JOB_URL);
+    runners[0].liveUrl = 'https://ats.example/now';
+    expect(svc.detail(runId).pageUrl).toBe('https://ats.example/now');
   });
 });

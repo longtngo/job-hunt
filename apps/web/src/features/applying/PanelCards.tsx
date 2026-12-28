@@ -11,7 +11,7 @@ import { dayLabel } from '@/lib/follow-up';
 import { fullWake } from '../detail/snooze';
 import { cn } from '@/lib/utils';
 import { hold, useDrafts } from '@/lib/drafts';
-import { Actions, Callout, Note, Row, TOUCH } from './ApplyPanel';
+import { Actions, Callout, CloseButton, Note, Row, TOUCH } from './ApplyPanel';
 import { Clamp, Quoted, useQuoteIds } from '@/features/shared/Quoted';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useCompact } from '@/lib/use-compact';
@@ -232,7 +232,7 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
   const co = r.company ?? '';
   const busy = approve.isPending || ctl.isPending;
   const button = review.final ? c.submit : c.send;
-  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? ''), unread: c.reasons.unread, aimed: c.reasons.aimed }[review.reason];
+  const reason = { always: c.reasons.always, skipped: c.reasons.skipped, answered: c.reasons.answered(review.answered, review.guessed), first: c.reasons.first(co, r.host ?? ''), unread: c.reasons.unread, aimed: c.reasons.aimed, 'after-your-send': c.reasons['after-your-send'] }[review.reason];
   const pages = [...new Set(review.sentBefore.map((f) => f.page))];
   const traps = [...review.sentBefore, ...review.fields].filter((f) => f.source === 'aimed');
   const line = r.postLine;
@@ -326,7 +326,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
     <>
       <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
       <Actions><Button key="sent" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button></Actions>
-      {onClose && <Row><Button variant="outline" onClick={onClose}>Close</Button></Row>}
+      {onClose && <Row><CloseButton variant="outline" onClick={onClose} /></Row>}
       {undo.error && <p role="alert" className="text-xs text-lo">{undo.error.message}</p>}
       {/* At the far end: "Yes, it was sent" stood at the near end, and more taps there must undo nothing. */}
       {canUndo && (
@@ -345,7 +345,7 @@ function ConfirmCard({ r }: { r: ApplyRunDetail }) {
   const c = applyCopy.confirm;
   return (
     <div className={ASK}>
-      <div><b>{c.title}</b><Note>{c.note}</Note></div>
+      <div><b>{c.title}</b><Note>{r.youSent ? c.yours : c.note}</Note></div>
       {/* A yes-or-no question has its answers under it, on a phone too. */}
       <Row>
         <Button data-typed-past="" disabled={confirm.isPending} onClick={() => once('yes', () => confirm.mutateAsync(true))}>{c.yes}</Button>

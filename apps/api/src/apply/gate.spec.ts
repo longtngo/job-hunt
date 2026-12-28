@@ -737,6 +737,25 @@ describe('Gate windows (fake CDP)', () => {
     expect(g.window).toBe('none');
   });
 
+  it('a lingering nav window outlives armUser, until its close or a user action; no later window does', async () => {
+    const { g } = await setup();
+    const close = g.openNav();
+    g.linger();
+    g.armUser();
+    expect(g.window).toBe('nav');
+    g.noteUserAction('click');
+    expect(g.window).toBe('user');
+    close(); // stale by now
+    expect(g.window).toBe('user');
+    g.openNav();
+    g.armUser();
+    expect(g.window).toBe('none'); // nothing lingered this one
+    const again = g.openNav();
+    g.linger();
+    again();
+    expect(g.window).toBe('none');
+  });
+
   it('inFlight counts non-GET passes without a response; waitPending stops at the cap', async () => {
     const { f, g, carrying } = await setup();
     g.armUser();
@@ -817,6 +836,79 @@ describe('Gate windows (fake CDP)', () => {
     await g.waitPending(5000);
     expect(Date.now() - t0).toBeLessThan(100);
     w.close();
+  });
+});
+
+describe('Gate: onUserPost (the person sends anything in the user window)', () => {
+  const json = { 'content-type': 'application/json' };
+  const gql = (query: string, operationName = 'Q') => JSON.stringify({ operationName, variables: {}, query });
+  const setup = async () => {
+    const f = fakeCtx();
+    const g = new Gate({ windowMinMs: 200, windowCapMs: 600 });
+    await g.install(f.ctx);
+    const posts: unknown[] = [];
+    g.onUserPost = (r) => posts.push(r);
+    let n = 0;
+    /** Pauses one request and returns how the gate answered it: a silent hook must not be a blocked request. */
+    const send = async (method: string, resourceType: string, extra: Record<string, unknown> = {}) => {
+      const id = `q${++n}`;
+      f.paused(id, 'P1', method, resourceType, extra);
+      return f.answer(id);
+    };
+    const user = () => {
+      g.armUser();
+      g.noteUserAction('click');
+    };
+    return { g, posts, send, user };
+  };
+
+  it('onUserPost fires for a user-window non-GET of any type', async () => {
+    const { posts, send, user } = await setup();
+    user();
+    await send('POST', 'Document', { postData: 'a=1' });
+    await send('POST', 'XHR', { postData: 'a=1' });
+    await send('PUT', 'Fetch', { postData: 'a=1' });
+    expect(posts).toEqual([
+      { method: 'POST', host: '127.0.0.1:9', path: '/p', resourceType: 'Document' },
+      { method: 'POST', host: '127.0.0.1:9', path: '/p', resourceType: 'XHR' },
+      { method: 'PUT', host: '127.0.0.1:9', path: '/p', resourceType: 'Fetch' },
+    ]);
+  });
+
+  it('onUserPost counts what only looks like a read: a PUT of a query body, and a mutation', async () => {
+    const { posts, send, user } = await setup();
+    user();
+    await send('PUT', 'Fetch', { headers: json, postData: gql('query Q { x }') });
+    await send('POST', 'Fetch', { headers: json, postData: gql('mutation Q { x }') });
+    expect(posts).toHaveLength(2);
+  });
+
+  it('onUserPost skips beacons, CSP reports, GraphQL reads, non-send ops, preflights and drafts', async () => {
+    const { posts, send, user } = await setup();
+    user();
+    const answers = [
+      await send('POST', 'Ping', { postData: 'e=1' }),
+      await send('POST', 'CSPViolationReport', { postData: '{}' }),
+      await send('POST', 'Fetch', { url: 'https://jobs.ashbyhq.com/api/non-user-graphql', headers: json, postData: gql('query Q { x }') }),
+      await send('POST', 'Fetch', { headers: json, postData: gql('mutation ApiRecordCookieConsent { x }', 'ApiRecordCookieConsent') }),
+      await send('OPTIONS', 'Fetch', { headers: { 'access-control-request-method': 'PUT' } }),
+      await send('GET', 'XHR'),
+      await send('POST', 'XHR', { url: 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiSetFormValue', headers: { ...json, Origin: 'https://jobs.ashbyhq.com' }, postData: gql(ASHBY_DRAFT_OPS['ApiSetFormValue']!, 'ApiSetFormValue') }),
+    ];
+    expect(answers).toEqual(answers.map(() => 'Fetch.continueRequest'));
+    expect(posts).toEqual([]);
+  });
+
+  it('onUserPost is silent outside the user window', async () => {
+    const { g, posts, send } = await setup();
+    expect(await send('POST', 'XHR', { postData: 'a=1' })).toBeDefined(); // none
+    const close = g.openNav();
+    await send('POST', 'XHR', { postData: 'a=1' });
+    close();
+    const rel = g.openRelease();
+    expect(await send('POST', 'XHR', { postData: 'a=1' })).toBe('Fetch.continueRequest');
+    rel.close();
+    expect(posts).toEqual([]);
   });
 });
 

@@ -33,12 +33,19 @@ import { SavedAnswers, savedKey } from './saved-answers';
 
 export const APPLY_OPTS = Symbol('APPLY_OPTS');
 const OFF = 'Apply for me is off. Turn it on in Settings, Labs.';
+const NO_BASICS = 'Confirm your application details first.';
+const LEFT_INBOX = 'The job is no longer in the Inbox.';
+const HAS_RUN = 'This job already has a run.';
+const COPY_APPLIED = 'You already applied to a copy of this job.';
+const COPY_PENDING = 'A copy may have been sent. Answer that one first.';
+/** Closed runs whose page may be opened again. Named one by one: a reason added later is refused until it is listed. */
+const REOPENABLE: ReadonlySet<string> = new Set<ApplyReason>(['timed-out', 'closed-by-you', 'crash', 'restart', 'browser', 'not-sent', 'removed', 'job-moved', 'by-you', 'no-apply', 'unreachable', 'needs-file']);
 /** A browser chore that has not settled in 60 s (above the 37 s worst measured) is abandoned and the browser force-closed. */
 const CHORE_MS = 60_000;
 /** Longest a timed-out close keeps `armed` (health busy): a close measures 19-27 ms, seconds on a slow site. */
 const CLOSE_SETTLE_CAP_MS = 60_000;
 /** What the service drives; a spec passes a fake through `runner` so no Chrome starts. */
-export type Runner = Pick<ApplyRunner, 'run' | 'stop' | 'close' | 'takeControl' | 'handBack' | 'input' | 'answer' | 'draftAgain' | 'approve' | 'snapshot' | 'page' | 'control' | 'attach' | 'attaching'> & { onInput?: () => void };
+export type Runner = Pick<ApplyRunner, 'run' | 'stop' | 'close' | 'takeOver' | 'handBack' | 'input' | 'answer' | 'draftAgain' | 'approve' | 'snapshot' | 'page' | 'control' | 'attach' | 'attaching' | 'opening' | 'reload' | 'reloading'> & { onInput?: () => void };
 export type ApplyOpts = {
   cfg: Pick<Config, 'home' | 'port' | 'fakeReader'>;
   runner?: (o: RunnerOpts) => Runner;
@@ -199,7 +206,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     this.db.transaction((tx) => {
       tx.update(applyRuns).set({ state: 'confirm', reason: null }).where(inArray(applyRuns.state, ['submitting', 'confirm'])).run();
       // A slot run the user may have sent from under control (the runner's maybeSent write) asks too.
-      tx.update(applyRuns).set({ state: 'confirm', reason: null })
+      tx.update(applyRuns).set({ state: 'confirm', reason: null, fieldsJson: sql`json_set(${applyRuns.fieldsJson}, '$.youSent', json('true'))` })
         .where(and(inArray(applyRuns.state, [...APPLY_SLOT_STATES]), sql`${safeExtract(applyRuns.fieldsJson, '$.maybeSent')} = 1`)).run();
       tx.update(applyRuns).set({ state: 'closed', reason: 'restart', endedAt: at }).where(inArray(applyRuns.state, [...APPLY_SLOT_STATES])).run();
     });
@@ -232,7 +239,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
 
   enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: SkipWhy }[] } {
     if (!this.prof().applyEnabled) throw new ConflictException(OFF);
-    if (storedApply(this.prof().applyJson).basicsConfirmed !== true) throw new ConflictException('Confirm your application details first.');
+    if (storedApply(this.prof().applyJson).basicsConfirmed !== true) throw new ConflictException(NO_BASICS);
     const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
     const skipped: { id: number; why: SkipWhy }[] = [];
     const take: JobSummary[] = [];
@@ -288,8 +295,6 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   startOver(runId: number): number {
     if (!this.prof().applyEnabled) throw new ConflictException(OFF);
     const r = this.row(runId);
-    const j = this.db.select().from(jobs).where(eq(jobs.id, r.jobId)).get();
-    if (!j || !inInbox(j)) throw new ConflictException('The job is no longer in the Inbox.');
     const open = this.openRun(r.jobId);
     // The user sent the form under control: whether it went through is theirs to answer, and Start over would close the run unasked.
     if (open && this.json(open).maybeSent) {
@@ -297,6 +302,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('This one may have been sent. Answer Did it go through? first.');
     }
     if (r.state === 'submitted' || (open && (open.state === 'confirm' || open.state === 'submitting'))) throw new ConflictException('That run may have sent the application.');
+    const refusal = this.canStart(r.jobId);
+    if (refusal) throw new ConflictException(refusal.message);
     const l = open && this.live?.id === open.id ? this.live : null;
     const at = new Date(this.now());
     const id = this.db.transaction((tx) => {
@@ -312,6 +319,101 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     }
     this.changed();
     return id;
+  }
+
+  /**
+   * Why a reopen may not start now, or a Start over may not queue a run (design A3); null when it may. Built from
+   * enqueue's skips and tick's holds. With `row`, the run to reopen, it also needs the slot free, since a reopen starts at
+   * once. `busy` with `choresOnly()` says the chores are all that stands in the way.
+   */
+  canStart(jobId: number, row?: Row): { code: 'busy' | 'refused'; message: string } | null {
+    const no = (message: string, code: 'busy' | 'refused' = 'refused') => ({ code, message });
+    const [j] = this.jobs.summariesOf([jobId]);
+    const block = definiteFirst([this.jobs.applyBlock(jobId), row ? this.waitBlock(row) : null]);
+    const copy = block?.pending ? COPY_PENDING : COPY_APPLIED;
+    if (j?.copyBlock) return no(copy); // before the Inbox, which a stopped copy also left
+    if (!j || !inInbox(j)) return no(LEFT_INBOX);
+    if (j.agentApplied) return no('You already applied to this job.');
+    // A pending block holds a queued run in tick; a reopen has no queue to wait in.
+    if (block && (row || !block.pending)) return no(copy);
+    // After every other job check: detail() leaves this one out, and it must hide none of them.
+    if (storedApply(this.prof().applyJson).basicsConfirmed !== true) return no(NO_BASICS);
+    if (!row) return null;
+    if (!this.prof().applyEnabled) return no(OFF);
+    const held = !!(this.down || this.live || this.login || this.loginWaiters.length || this.chores || this.deferred.length);
+    const busy = () => no('The browser is busy. Try again in a moment.', 'busy');
+    if (held && !this.choresOnly()) return busy();
+    // Before the chores' own busy: no wait for them would change these answers.
+    if (this.openRun(jobId)) return no(HAS_RUN);
+    if (row.state !== 'closed' || !REOPENABLE.has(row.reason ?? '')) return no("This run can't be opened again.");
+    return held ? busy() : null;
+  }
+
+  /** Why the panel offers no start. No `row`: a busy browser is shown on its own. Unconfirmed details are the person's to fix, so the
+   * buttons stay and the press says why. */
+  private startBlock(r: Row): string | null {
+    const message = this.canStart(r.jobId)?.message;
+    if (message && message !== NO_BASICS) return message;
+    const open = this.openRun(r.jobId);
+    return open && open.id !== r.id ? HAS_RUN : null;
+  }
+
+  /** The page a run can be opened on again: where it last was, else its first form page, else the post. */
+  usableUrl(json: RunJson, jobUrl: string | null): string | null {
+    return [json.lastUrl, json.landedUrl, jobUrl].find((u): u is string => !!u && !urlRefused(u, this.opts.cfg)) ?? null;
+  }
+
+  /** Chores are all that holds the browser: they end by themselves, so a reopen waits for them. */
+  private choresOnly(): boolean {
+    return !!this.chores && !this.live && !this.login && !this.loginWaiters.length && !this.deferred.length;
+  }
+
+  /** Returns once chores are no longer the only hold on the browser, or after one chore's bound (a cleanup has measured 37 s). */
+  private async choresDone(): Promise<void> {
+    let late = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        late = true;
+        resolve();
+      }, this.opts.choreMs ?? CHORE_MS);
+    });
+    // A chore queued meanwhile makes a new `chain`: the loop waits for that one too, within the same bound.
+    while (!late && this.choresOnly()) await Promise.race([this.chain, bound]);
+    clearTimeout(timer);
+  }
+
+  /** A closed run's page again, empty, under the person's control (design A4): a new run, born `starting`, never queued. */
+  async reopen(runId: number): Promise<number> {
+    // The page is closed before Chrome has reset: a press in between waits, unless it would be refused anyway. Nothing
+    // below the wait awaits, so what canStart reads still holds when the row is written, and a second press sees this run.
+    // choresDone returns at once when something besides the chores holds the browser.
+    let r = this.row(runId);
+    let refusal = this.canStart(r.jobId, r);
+    if (refusal?.code === 'busy') {
+      await this.choresDone();
+      r = this.row(runId);
+      refusal = this.canStart(r.jobId, r);
+    }
+    if (refusal) throw new ConflictException(refusal.message);
+    const old = this.json(r);
+    const url = this.usableUrl(old, this.jobUrl(r.jobId));
+    if (!url) throw new ConflictException("That page can't be opened here.");
+    // The URLs are carried, so this run can be reopened in turn before it has any of its own.
+    const seed = { reopenOf: r.id, lastUrl: old.lastUrl, landedUrl: old.landedUrl };
+    const at = new Date(this.now());
+    const row = this.db.insert(applyRuns).values({ jobId: r.jobId, state: 'starting', createdAt: at, startedAt: at, fieldsJson: JSON.stringify(seed) }).returning().get();
+    try {
+      this.start(row, url, { reopen: true, seed });
+    } catch (e) {
+      // Never left in the slot: nothing would ever end it.
+      this.end(row.id, 'starting', 'crash');
+      if (this.live?.id === row.id) this.endLive(this.live);
+      this.changed();
+      throw e;
+    }
+    this.log.log({ event: 'reopen', runId: row.id, reopenOf: r.id });
+    return row.id;
   }
 
   next(runId: number): void {
@@ -396,8 +498,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   async control(runId: number, take: boolean): Promise<void> {
     const l = this.slot(runId);
     if (l.runner.attaching) throw new ConflictException(ATTACHING); // Take control, Hand back and Try again all end here
+    // Asked here too: `drive` swallows a hand-back's refusal, so the caller would be told it went through.
+    if (l.runner.reloading) throw new ConflictException('Reloading…');
     if (take) {
-      l.runner.takeControl();
+      await l.runner.takeOver(); // a page that did not load is loaded again first: its failure is the press's 409
       l.handing = null; // the runner drops a hand-back still deciding
       l.runner.onInput?.(); // counts as use: a stopped page's idle window starts again
       return;
@@ -462,7 +566,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   }
 
   async input(runId: number, e: ViewInput): Promise<void> {
-    await this.slot(runId).runner.input(e);
+    const { runner } = this.slot(runId);
+    await (e.type === 'reload' ? runner.reload() : runner.input(e));
   }
 
   answer(runId: number, a: z.infer<typeof AnswerInput>): void {
@@ -531,6 +636,11 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       appliedBefore: json?.appliedBefore ? this.jobs.ref(json.appliedBefore) : null,
       ask: snap?.ask ?? null,
       savedResume: this.prof().resumeFile,
+      pageUrl: snap?.url ?? this.usableUrl(json ?? EMPTY, this.jobUrl(r.jobId)),
+      reopenOf: json?.reopenOf ?? null,
+      youSent: json?.youSent,
+      opening: !!l?.runner.opening && r.state !== 'stopped', // a Stop or a failed load ends it before the runner does
+      startBlock: r.state === 'closed' || r.state === 'stopped' ? this.startBlock(r) : null,
     };
   }
 
@@ -646,10 +756,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private start(r: Row, url: string): void {
+  private start(r: Row, url: string, o: { reopen?: boolean; seed?: Partial<RunJson> } = {}): void {
     const d = this.jobs.detail(r.jobId);
     this.db.update(applyRuns).set({ state: 'starting', startedAt: new Date(this.now()) }).where(eq(applyRuns.id, r.id)).run();
-    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY, companyKey: companyKey(d.company ?? '') }, stopped: false, handing: null, ended: new AbortController(), polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
+    const l = { id: r.id, gen: this.generation, jobId: r.jobId, job: { company: d.company ?? '', title: d.title ?? '', description: d.parse?.description ?? '' }, turn: null, steps: [], json: { ...EMPTY, companyKey: companyKey(d.company ?? ''), ...o.seed }, stopped: false, handing: null, ended: new AbortController(), polledAt: this.now(), stoppedAt: 0, lastInput: 0, keepMin: 10, closeAt: null, launchFailed: false } as Omit<Live, 'runner'> as Live;
     l.runner = this.newRunner({
       context: (stale) => this.context(stale).catch((e: unknown) => {
         l.launchFailed = true;
@@ -666,7 +776,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     };
     this.live = l;
     this.changed();
-    this.drive(l, l.runner.run(url));
+    this.drive(l, l.runner.run(url, { reopen: o.reopen, formBefore: !!o.seed?.landedUrl }));
   }
 
   /** Force-closes the apply browser (Chrome killed by its verified PID after the browser's own bound): a login hold that outlived its bound. */
@@ -1025,6 +1135,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   private queuedPos(db: Pick<typeof this.db, 'select'>, at: 'first' | 'last'): number {
     const m = db.select({ m: at === 'first' ? min(applyRuns.pos) : max(applyRuns.pos) }).from(applyRuns).where(eq(applyRuns.state, 'queued')).get()?.m ?? null;
     return at === 'first' ? (m ?? 1) - 1 : (m ?? 0) + 1;
+  }
+
+  private jobUrl(jobId: number): string | null {
+    return this.db.select({ url: jobs.url }).from(jobs).where(eq(jobs.id, jobId)).get()?.url ?? null;
   }
 
   private openRun(jobId: number): Row | undefined {

@@ -34,7 +34,7 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
+import { CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
 import type { Gate } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
@@ -59,7 +59,7 @@ export interface RunHost {
   closed(reason: ApplyReason): void;
   changed(): void; // bump for pollers (frames, cards)
 }
-type Timing = { settleMs: number; pollMs: number; actionMs: number; quietSettleMs: number; pendingCapMs: number; upload: UploadMs };
+type Timing = { settleMs: number; pollMs: number; actionMs: number; quietSettleMs: number; pendingCapMs: number; gotoMs: number; settleCapMs: number; upload: UploadMs };
 export type RunnerOpts = {
   context: (stale?: () => boolean) => Promise<BrowserContext>;
   gate: Gate;
@@ -74,9 +74,9 @@ export type RunnerOpts = {
   chipHosts?: string[];
 };
 
-/** Design §9 timers: settle 2 s of no main-frame navigation, release poll 15 s, field action 1 s, fieldless settle 5 s. */
-const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000, upload: UPLOAD_MS };
-const SETTLE_CAP_MS = 15_000;
+/** Design §9 timers: settle 2 s of no main-frame navigation, release poll 15 s, field action 1 s, fieldless settle 5 s.
+ * A navigation or reload is bounded by Playwright's own default, made explicit (Stop aborts it sooner); a settle by 15 s. */
+const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000, gotoMs: 30_000, settleCapMs: 15_000, upload: UPLOAD_MS };
 /** MyGreenhouse's signed-in check: a 200 means the form fills itself from the account (on the first focus of a profile field). */
 const SELF_URL = /^https:\/\/my\.greenhouse\.io\/users\/self/;
 /** E0: the form is stable once two reads this far apart are equal, within the cap. */
@@ -98,8 +98,15 @@ const READ_MS = 10_000;
 const SHOT_MS = 10_000;
 /** The page as a jpeg, or null when it does not come within `ms`. */
 export const shoot = (page: Page, ms = SHOT_MS): Promise<Buffer | null> => page.screenshot({ type: 'jpeg', timeout: ms }).catch(() => null);
-/** Playwright's own default, made explicit; Stop aborts it sooner. */
-const GOTO_MS = 30_000;
+/**
+ * Once the document is parsed, by `deadline`. Asked of the page, not Playwright's 'domcontentloaded': that event never
+ * comes when the page's own script starts a navigation that is answered 204 (the gate, a form sent to itself) as it parses.
+ */
+const parsed = (page: Page, deadline: number) =>
+  page.waitForFunction(() => document.readyState !== 'loading', null, { timeout: Math.max(1, deadline - Date.now()), polling: 100 });
+const RELOADING = 'Reloading…';
+const NOT_RELOADED = 'The page did not reload.';
+const OPENING = 'Opening the page…';
 /** Apply clicks per run: an Apply that only reloads its own post must not loop (each click loads a new document). */
 const APPLY_CAP = 3;
 /** Rounds on one page before it releases: a fill revealing fields, the page changing while asked, or after an OK. */
@@ -143,9 +150,11 @@ const movesOn = (names: string[]): boolean => names.length > 0 && names.every(no
  * the agent guessed (MARKED), stops too. Under `end` (any other scope is `page`), a release whose control is notFinal
  * (every name of it) goes without review and carries the first such reason; any other is reviewed for its own reason, else the carried one.
  * The first application to an employer is reviewed on every page under any scope. A page with a required control the
- * agent could not read (`unread`) is reviewed whatever the policy and scope.
+ * agent could not read (`unread`) is reviewed whatever the policy and scope. `forced` is a review's reason before all of
+ * these: every release stops with it.
  */
-export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean; aimed: boolean; unread: string[] }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
+export function needsReview(p: { stop: ApplyStop; reviewAt: ApplyReviewAt; forward: string[]; carried: ReviewInfo['reason'] | null; sources: FieldSource[]; skipped: boolean; firstForEmployer: boolean; aimed: boolean; unread: string[]; forced?: ReviewInfo['reason'] | null }): { review: ReviewInfo['reason'] | null; carried: ReviewInfo['reason'] | null } {
+  if (p.forced) return { review: p.forced, carried: null };
   if (p.unread.length) return { review: p.stop !== 'unsure' && p.stop !== 'never' ? 'always' : 'unread', carried: null };
   const own = ((): ReviewInfo['reason'] | null => {
     if (p.stop !== 'unsure' && p.stop !== 'never') return 'always';
@@ -475,6 +484,12 @@ export class ApplyRunner {
   private onPage?: (p: Page) => void;
   private state: RunState | 'submitted' = 'running';
   private closing = false;
+  /** A reload is in flight: nothing else acts on the page (input, take control, hand back, attach, reload). */
+  reloading = false;
+  /** A reopen's page is loading: it is not yet the person's, so they cannot take it. */
+  opening = false;
+  /** Ends the wait of the reload in flight for its new document to be parsed. */
+  private cut?: AbortController;
   /** The close in flight (set with `closing`): a repeat close returns it. */
   private closeRun?: Promise<void>;
   /** Whether the service chore waiting on the close timed out: a later run may hold the browser. */
@@ -503,6 +518,8 @@ export class ApplyRunner {
   private wroteSaved: Record<string, number> = {};
   /** Once a release reached a page, every page is the application form when it has a field (design §4.2). */
   private reachedByRelease = false;
+  /** A reopen of a run that had read the application's form: the page it closed on may be a later one. */
+  private formBefore = false;
   /** The document (per-document token) this run identified the application form on: a re-read of it is still the form. */
   private formDoc: string | null = null;
   private answers: Answers = {};
@@ -516,10 +533,16 @@ export class ApplyRunner {
   releases: Record<string, number> = {};
   /** A non-GET passed in this run whose body carried a filled value (Task 14's hand-back reads it). */
   runCarrying = false;
-  /** A carrying non-GET passed under the user's control after the form was seen: every end of the run is `confirm` (S1). */
+  /**
+   * The user may have sent under control: every end of the run is `confirm` (S1). After the form was seen, a carrying
+   * non-GET counts; in an assumed period (control taken before it was seen), any send the gate's onUserPost names too.
+   * A takeover at a wall turn before the form was seen opens neither: nothing sent in it counts.
+   */
   private maybeSent = false;
   /** The stop policy and review scope, fixed when the run starts (a Settings change applies to the next run). */
   private policy: { stop: ApplyStop; reviewAt: ApplyReviewAt } = { stop: 'always', reviewAt: 'page' };
+  /** Set by forceReview(): every release from then on stops for review with this reason. */
+  private forcedReason: ReviewInfo['reason'] | null = null;
   private sent: SentField[] = [];
   /** The run's record as last written: Stop then close writes it once. */
   private recorded = '';
@@ -551,10 +574,12 @@ export class ApplyRunner {
   /** The move to confirm has begun and its write has not landed. */
   private confirmPending = false;
   /** The control period not yet decided at a hand-back: the gate's pass count and the latest read when it began. */
-  private period: { mark: number; before: PageRead | null; formSeen: boolean } | null = null;
+  private period: { mark: number; before: PageRead | null; formSeen: boolean; assumed: boolean } | null = null;
   private latest: PageRead | null = null;
   private tookControl = 0;
   private cdp?: { page: Page; s: Promise<CDPSession> };
+  /** The waiting turn the host was last given; null in every other state. */
+  private turn: ApplyTurn | null = null;
   /** Cookies when a wall turn began; with those at the next hand-back, one entry of `walls` (Task 15 keeps logins). */
   private wallStart: Cookie[] | null = null;
   readonly walls: { start: Cookie[]; end: Cookie[] }[] = [];
@@ -587,9 +612,15 @@ export class ApplyRunner {
     return this.chosen ?? this.stopAsk;
   }
 
-  snapshot(): { questions: Question[]; drafts: { label: string; text: string }[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean; ask: FileAsk | null } {
+  snapshot(): { questions: Question[]; drafts: { label: string; text: string }[]; review: ReviewInfo | null; stepOf: { n: number; m: number } | null; page: number; host: string | null; filled: boolean; ask: FileAsk | null; url: string | null } {
     const drafts = [...this.drafts].map(([label, text]) => ({ label, text }));
-    return { questions: this.questions, drafts, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill, ask: this.ask() };
+    return { questions: this.questions, drafts, review: this.review, stepOf: this.stepOf, page: this.pageNo, host: this.formHost, filled: this.o.gate.firstFill, ask: this.ask(), url: this.webUrl() };
+  }
+
+  /** The run page's URL when it is a web page; Chrome's error page, a blank tab and any other scheme are none. */
+  private webUrl(): string | null {
+    const url = this.runPage?.url();
+    return url && /^https?:/.test(url) ? url : null;
   }
 
   private ask(): FileAsk | null {
@@ -605,6 +636,7 @@ export class ApplyRunner {
   async attach(file: { name: string; mimeType: string; buffer: Buffer; saved: boolean }, signal: AbortSignal): Promise<'taken' | { refused: string }> {
     let a = this.asked;
     const page = this.page;
+    if (this.reloading) throw new ConflictException(RELOADING);
     if (this.attached || this.handing) throw new AttachError('busy');
     if (!a || !page || this.closing) throw new AttachError('no-ask');
     this.attached = true;
@@ -686,11 +718,19 @@ export class ApplyRunner {
     this.o.host.changed();
   }
 
-  /** Resolves when the run reaches submitted, confirm, closed, stopped or a waiting turn the user has to take. */
-  run(url: string): Promise<void> {
+  /** Resolves when the run reaches submitted, confirm, closed, stopped or a waiting turn the user has to take.
+   * With `reopen`, the page is only loaded, then handed to the person: the agent does not act until a hand-back. */
+  run(url: string, o: { reopen?: boolean; formBefore?: boolean } = {}): Promise<void> {
     this.url = url;
+    this.formBefore = !!o.formBefore;
+    this.opening = !!o.reopen;
     return this.go(async () => {
-      if (await this.open()) await this.loop();
+      if (o.reopen) this.o.host.step({ kind: 'youstep', text: 'You reopened the page' });
+      const opened = await this.open(!o.reopen).finally(() => (this.opening = false));
+      if (!opened) return;
+      if (!o.reopen) return this.loop();
+      this.set('stopped', { reason: 'by-you' });
+      this.takeControl();
     });
   }
 
@@ -768,6 +808,7 @@ export class ApplyRunner {
    * the click may have sent. Otherwise `stopped` by-you with the page open; control stays (the service runs keep-open).
    */
   async stop(): Promise<void> {
+    this.cut?.abort(); // a reload waiting for its new document to be parsed; a close ends it by shutting the page
     if (this.state === 'confirm') return this.confirming ?? undefined; // a confirm write still pending: wait for it
     if (this.closing || this.state === 'submitted') return;
     if (this.releasing || this.maybeSent || (this.handing && this.periodSends())) return this.toConfirm();
@@ -777,15 +818,28 @@ export class ApplyRunner {
     this.recordDrafts();
   }
 
+  /**
+   * The person's press of Take control. A stopped page that did not load is tried again first: a load that fails refuses
+   * the press. Not during a hand-back or an open: the press there takes the run back, or is refused, as before.
+   */
+  async takeOver(): Promise<void> {
+    if (this.state === 'stopped' && !this.handing && !this.opening && this.page && unloaded(this.page)) await this.reload();
+    this.takeControl();
+  }
+
   /** Aborts the agent's step (AI call, waits, the in-flight action); the user drives until handBack(). */
   takeControl(): void {
     if (this.attached) return void this.log.log({ event: 'take-control refused', why: 'attaching' });
+    if (this.reloading) throw new ConflictException(RELOADING);
+    if (this.opening) throw new ConflictException(OPENING);
     if (this.closing || this.state === 'confirm' || this.state === 'submitted' || !this.page) throw new ConflictException('The run has no page to control.');
     if (this.releasing) return void this.toConfirm(); // the forward click may have sent: never back to a form
     this.ac.abort(new Error('took control'));
     this.handing = null;
+    // A sign-in, CAPTCHA or code turn is expected to send: not an assumed period, so a sign-in is never the application.
+    const atWall = Object.values(WALL_TURN).some((w) => w.turn === this.turn);
     // A period whose hand-back was not decided (a hand-back interrupted) keeps its start: its sends still count.
-    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null };
+    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null, assumed: this.formDoc === null && !atWall };
     this.ctl = 'user';
     // The essay drafts asked so far stay readable while you type (the questions go: nothing is asked under your control).
     for (const q of this.questions) if (q.kind === 'essay' && q.draft) this.drafts.set(q.label, q.draft);
@@ -798,10 +852,70 @@ export class ApplyRunner {
     this.o.host.changed();
   }
 
+  /**
+   * The person's reload, under their control or on a stopped page. A loaded page reloads in a navigation window, where
+   * the gate answers a non-GET document 204, so a sent form is never sent again; an unloaded one loads in a fresh tab.
+   */
+  async reload(): Promise<void> {
+    if (this.reloading) throw new ConflictException(RELOADING);
+    const page = this.page;
+    if (!page || this.closing || this.handing || this.attached || this.state === 'confirm' || this.state === 'submitted' || (this.state !== 'stopped' && this.ctl !== 'user')) throw new ConflictException(NOT_RELOADED);
+    this.reloading = true;
+    try {
+      this.onInput?.();
+      if (unloaded(page)) {
+        // The step Take control or Stop aborted has ended before freshTab replaces its controller, or it would act on.
+        // Not inside freshTab: in a hand-back, stepRun is the step that calls it.
+        await this.stepRun;
+        if (this.closing || (this.state as RunState) === 'confirm') throw new Error('the run ended meanwhile');
+        if (!(await this.freshTab(false))) throw new Error('the post did not load');
+        if (this.state === 'stopped') this.set('stopped', { reason: 'by-you' }); // it loaded: the couldn't-open card goes
+      } else {
+        const cut = (this.cut = new AbortController());
+        const deadline = Date.now() + this.t.gotoMs;
+        const close = this.o.gate.openNav();
+        try {
+          await page.reload({ waitUntil: 'commit', timeout: this.t.gotoMs });
+        } finally {
+          close(); // the document is the one request the window is for: what the new page fetches is not let through by it
+        }
+        // The answer ends the person's "Reloading…", and the picture is the old page's until the new one first paints.
+        // Parsed, not `load`: a tracker or image that never answers would hold typing and both buttons until the bound.
+        // One gotoMs for commit and parse together. A page that never gets there has reloaded all the same.
+        await untilAborted(parsed(page, deadline), cut.signal).catch(() => undefined);
+      }
+    } catch (e) {
+      this.log.log({ event: 'reload failed', why: String(e) });
+      throw new ConflictException(NOT_RELOADED);
+    } finally {
+      this.reloading = false;
+    }
+  }
+
+  /**
+   * The post again on a new tab, for a page that did not load: Chrome interrupts every navigation away from its own error
+   * page (measured: goto of the post and of about:blank, 6/6), unless its error-page auto-reload got there first.
+   * `settle` as on load().
+   */
+  private async freshTab(settle: boolean): Promise<boolean> {
+    if (this.ac.signal.aborted) this.ac = new AbortController(); // a takeover aborted it
+    const signal = this.ac.signal;
+    const old = this.page as Page;
+    const page = await (this.ctx as BrowserContext).newPage();
+    if (signal.aborted) {
+      await page.close().catch(() => undefined);
+      signal.throwIfAborted();
+    }
+    this.adopt(page);
+    await old.close().catch(() => undefined);
+    return this.load(page, settle);
+  }
+
   /** One forwarded input (I3): only under user control, re-checked before each CDP send. */
   async input(e: ViewInput): Promise<void> {
     const page = this.page;
     if (this.closing || this.ctl !== 'user' || !page) throw new ConflictException('Take control first.');
+    if (this.reloading) throw new ConflictException(RELOADING);
     this.o.gate.noteUserAction(e.type);
     if (e.type !== 'wheel') {
       this.inputs++;
@@ -813,7 +927,7 @@ export class ApplyRunner {
       this.dropCdp();
       this.cdp = { page, s: (this.ctx as BrowserContext).newCDPSession(page) };
     }
-    await dispatchInput(await this.cdp.s, page, e, () => this.ctl === 'user');
+    await dispatchInput(await this.cdp.s, page, e, () => this.ctl === 'user' && !this.reloading);
   }
 
   /**
@@ -822,6 +936,7 @@ export class ApplyRunner {
    */
   async handBack(): Promise<void> {
     if (this.attached) return void this.log.log({ event: 'hand-back refused', why: 'attaching' });
+    if (this.reloading) throw new ConflictException(RELOADING);
     const resumable = this.state === 'stopped' && !!this.page;
     if (this.closing || this.handing || (this.ctl !== 'user' && !resumable)) throw new ConflictException('Nothing to hand back.');
     const { gate, host } = this.o;
@@ -846,20 +961,37 @@ export class ApplyRunner {
           this.walls.push({ start: this.wallStart, end: await this.ctx.cookies() });
           this.wallStart = null;
         }
-        // Try again on an unreachable post loads it again, on a new tab: Chrome interrupts every navigation away from its
-        // own error page (measured: goto of the post and of about:blank, 6/6), unless its error-page auto-reload got there first.
+        // Try again on an unreachable post loads it again.
         if (unloaded(this.page as Page)) {
-          const old = this.page as Page;
-          this.adopt(await (this.ctx as BrowserContext).newPage());
-          await old.close().catch(() => undefined);
-          if (!(await this.load(this.page as Page))) return;
+          signal.throwIfAborted(); // Stop meanwhile: freshTab must not start over it
+          if (!(await this.freshTab(true))) return;
         }
         const read = await this.read();
         signal.throwIfAborted();
+        // A later page of the form need not look like a form on its own. With no Apply entry, one with fields and a way
+        // forward is read as the form, and nothing on it is sent without an OK.
+        if (this.formBefore && !read.formSeen && !read.apply.length) {
+          const known = await this.bounded(true, false);
+          signal.throwIfAborted();
+          this.nextId = known.nextId;
+          if (known.fields.length && known.forward) {
+            this.reachedByRelease = true;
+            this.policy = { stop: 'always', reviewAt: 'page' };
+          }
+        }
         const p = this.period;
         const userPasses = p ? gate.passes().slice(p.mark).filter((x) => x.window === 'user') : [];
         this.runCarrying ||= gate.hasCarryingPass();
-        const out = decideHandBack({ userPasses, runCarrying: this.runCarrying, formSeenBefore: !!p?.formSeen, before: p?.before ?? read, read });
+        // Sent in an assumed period: only a confirmation page with no fields left is the end; any other goes on, reviewed.
+        const assumedSend = !!p?.assumed && this.maybeSent;
+        const out = assumedSend
+          ? read.text.search(CONFIRMATION) >= 0 && !read.fields.length ? 'submitted' : 'continue'
+          : decideHandBack({ userPasses, runCarrying: this.runCarrying, formSeenBefore: !!p?.formSeen, before: p?.before ?? read, read });
+        if (assumedSend && out === 'continue') {
+          // Neither a form nor an Apply entry: the page the person's send reached is read as the form's next page.
+          if (!read.formSeen && !read.apply.length) this.reachedByRelease = true;
+          this.forceReview();
+        }
         this.period = null;
         if (out === 'submitted') {
           const page = this.page as Page;
@@ -890,6 +1022,12 @@ export class ApplyRunner {
     });
   }
 
+  /** The person may already have applied: the rest of the run releases nothing without their OK. */
+  private forceReview(): void {
+    this.policy = { stop: 'always', reviewAt: 'page' };
+    this.forcedReason = 'after-your-send';
+  }
+
   /** The send went through: the step, the screenshot and the host's record, then this run is submitted. */
   private async finishSubmitted(page: Page, confirmation: string): Promise<void> {
     const { host } = this.o;
@@ -903,10 +1041,14 @@ export class ApplyRunner {
     // A user send of the open control period is what went to confirm: its fields join the record the way a submitted hand-back's do.
     // An agent release's fields are the release path's (released()), never folded twice.
     const fold = !this.releasing && period && read && sendsOf(this.o.gate.passes().slice(period.mark)).some((x) => x.window === 'user') ? { period, read } : null;
+    const yours = !this.releasing; // outside a release, only the person's send leads here
     this.ac.abort(new Error('confirm'));
     this.state = 'confirm'; // Stop, Take control and hand-back refuse from here; the write waits for the pages to close
     this.handing = null;
     this.confirmPending ||= !this.confirming;
+    // The question says who sent. Written here, ahead of every await, so a failure below does not lose it; and before
+    // recordSent, so the fields patch is the last one.
+    if (yours && !this.confirming) this.o.host.record({ youSent: true });
     return (this.confirming ??= this.closePages(true).then(async () => {
       if (fold) {
         this.put(await this.wentFields(fold.period, fold.read)); // before recordSent drops the kept bodies
@@ -940,7 +1082,13 @@ export class ApplyRunner {
 
   private async closeNow(reason: ApplyReason): Promise<void> {
     this.handing = null;
-    if (this.state !== 'confirm' && this.state !== 'submitted') this.recordDrafts(); // before forget(): a run declined at review still records its drafts
+    try {
+      const lastUrl = this.webUrl();
+      if (lastUrl) this.o.host.record({ lastUrl }); // before any await: a chore that times out must not drop it
+      if (this.state !== 'confirm' && this.state !== 'submitted') this.recordDrafts(); // before forget(): a run declined at review still records its drafts
+    } catch (e) {
+      this.log.warn({ event: 'close-record-failed', why: String(e) }); // a failed write never keeps the pages open or the slot held
+    }
     this.o.gate.forget(); // clears an attach allowance too
     this.ac.abort(new Error('closed'));
     const unsent = this.state === 'confirm' ? reason === 'not-sent' : this.state !== 'submitted' && UNSENT.has(reason);
@@ -964,15 +1112,22 @@ export class ApplyRunner {
 
   // --- the step loop ---
 
-  /** Opens the post on a new run page; false when it did not load (stopped unreachable, the page stays open). */
-  private async open(): Promise<boolean> {
+  /** Opens the post on a new run page; false when it did not load (stopped unreachable, the page stays open). `settle` as on load(). */
+  private async open(settle: boolean): Promise<boolean> {
     const { stop, reviewAt } = this.o.host.profile();
     this.policy = { stop, reviewAt };
     this.o.gate.reset();
-    this.o.gate.onUserSend = () => {
-      if (this.maybeSent || !this.period?.formSeen) return;
+    const counted = (r?: Parameters<NonNullable<Gate['onUserPost']>>[0]) => {
+      if (this.maybeSent) return;
       this.maybeSent = true;
       this.o.host.record({ maybeSent: true }); // committed now: a restart reads it (I8)
+      if (this.period?.assumed) this.log.log({ event: 'user-post', ...r });
+    };
+    this.o.gate.onUserPost = (r) => {
+      if (this.period?.assumed) counted(r);
+    };
+    this.o.gate.onUserSend = () => {
+      if (this.period?.formSeen || this.period?.assumed) counted(); // not at a wall before the form was seen: the sign-in carries your email
     };
     const blocked = new Set<string>(); // once per run per op
     this.o.gate.onDraftBlocked = (op) => {
@@ -992,19 +1147,31 @@ export class ApplyRunner {
     this.onPage = (p) => void p.opener().then((op) => op && op === this.runPage && this.adopt(p), () => undefined);
     this.ctx.on('page', this.onPage);
     this.set('running');
-    return this.load(page);
+    return this.load(page, settle);
   }
 
-  /** The post in a navigation window, then a settle; false when it did not load (stopped unreachable, the page stays open). */
-  private async load(page: Page): Promise<boolean> {
+  /**
+   * The post in a navigation window; false when it did not load (stopped unreachable, the page stays open). `settle` for the
+   * agent, which reads the page next: it waits for `load`, then settles. A person waits only for the document to be parsed,
+   * not for its images; the window then stays open until `load` (the same bound), so a redirect the page makes meanwhile
+   * still passes, and ends sooner at the person's first click or key, a hand-back or a reload.
+   */
+  private async load(page: Page, settle: boolean): Promise<boolean> {
+    const deadline = Date.now() + this.t.gotoMs;
     const close = this.o.gate.openNav();
     try {
-      await this.abortable(page.goto(this.url, { timeout: GOTO_MS }));
+      await this.abortable(page.goto(this.url, { timeout: this.t.gotoMs, waitUntil: settle ? 'load' : 'commit' }));
+      // A tracker or image that never answers holds `load`, and the person's "Opening…", until the bound.
+      if (!settle) await this.abortable(parsed(page, deadline));
     } catch (e) {
       if (this.ac.signal.aborted) throw e;
       // a network error: below
     } finally {
-      close();
+      if (settle || this.ac.signal.aborted) close();
+      else {
+        this.o.gate.linger(); // taking control does not end it
+        void page.waitForLoadState('load', { timeout: Math.max(1, deadline - Date.now()) }).catch(() => undefined).then(close);
+      }
     }
     if (unloaded(page)) {
       this.o.host.step({ kind: 'bad', text: "Couldn't open the post" });
@@ -1012,7 +1179,7 @@ export class ApplyRunner {
       return false;
     }
     this.o.host.step({ kind: 'ok', text: `Opened ${new URL(page.url()).host}` });
-    await this.settle();
+    if (settle) await this.settle();
     return true;
   }
 
@@ -1217,6 +1384,7 @@ export class ApplyRunner {
         firstForEmployer: host.firstForEmployer(new URL(after.url).host),
         aimed: fields.some((f) => f.source === 'aimed'),
         unread: after.unread,
+        forced: this.forcedReason,
       });
       if (reason) {
         // Names that disagree: the one that reads final is what the user is shown.
@@ -1440,10 +1608,10 @@ export class ApplyRunner {
     return p;
   }
 
-  /** Load, then until settleMs pass with no main-frame navigation, all within SETTLE_CAP_MS; Stop ends it. */
+  /** Load, then until settleMs pass with no main-frame navigation, all within settleCapMs; Stop ends it. */
   private async settle(): Promise<void> {
     const page = this.page as Page;
-    const deadline = Date.now() + SETTLE_CAP_MS;
+    const deadline = Date.now() + this.t.settleCapMs;
     const left = () => Math.max(1, deadline - Date.now()); // never 0: Playwright reads 0 as no timeout
     const load = (p: Page) => this.abortable(p.waitForLoadState('load', { timeout: left() })).catch((e) => {
       if (this.ac.signal.aborted) throw e;
@@ -2205,6 +2373,7 @@ export class ApplyRunner {
     if (s === 'confirm') this.o.gate.forget();
     else if (s === 'stopped') this.o.gate.dropBodies();
     this.state = s;
+    this.turn = o?.turn ?? null;
     this.stopAsk = this.chosen = null;
     this.clearAttach?.(); // an attach in flight ends with Stop or confirm
 
