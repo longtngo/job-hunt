@@ -249,6 +249,17 @@ describe('the answers on a job the app put aside', () => {
   const click = async (d: JobDetail, lists: Lists | undefined, name: string) => { await mount(d, { lists }); fireEvent.click(screen.getByRole('button', { name })); await waitFor(() => expect(calls).toHaveLength(1)); return calls[0]; };
   const [, , , , low, waiting, moved] = ROWS;
 
+  const icon = (name: string, cls: string) => expect(screen.getByRole('button', { name }).querySelector(`svg.lucide-${cls}`)).toBeTruthy();
+
+  it('each answer has its icon beside the words', async () => {
+    await mount(low.d, { lists: low.lists });
+    icon('Keep out', 'trash-2');
+    icon('Move to Inbox', 'undo-2');
+    cleanup();
+    await mount(moved.d, { lists: moved.lists });
+    icon('Different job', 'undo-2');
+  });
+
   it('Keep out confirms the dismissal; Move to Inbox moves it back', async () => {
     expect(await click(low.d, low.lists, 'Keep out')).toEqual({ method: 'POST', url: 'jobs/rejected/ok', body: { items: [{ jobId: 1, eventId: 5 }] } });
     calls.length = 0; cleanup();

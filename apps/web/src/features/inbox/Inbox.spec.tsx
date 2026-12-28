@@ -451,6 +451,7 @@ describe('the bell on a Follow up row', () => {
 describe('the Filtered list', () => {
   it('Move to Inbox sends the move, and its Undo takes it back', async () => {
     await live({ start: 'filtered' });
+    expect(button('Move to Inbox: Co11').querySelector('svg.lucide-undo-2')).toBeTruthy();
     press('Move to Inbox: Co11');
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/move-back', { eventId: 110 }], ['/api/jobs/11/move-back/undo', { eventId: 11000 }]]));
@@ -460,7 +461,8 @@ describe('the Filtered list', () => {
   it('Different job answers the copy, and its Undo names that move', async () => {
     data = { ...data, rejected: [], duplicates: [{ jobId: 11, eventId: 110, dupOf: 1, confidence: 90, at: ago(1) }] };
     await live({ start: 'filtered' });
-    press('Different job: Co11');
+    expect(button('Different job, move to To decide: Co11').querySelector('svg.lucide-undo-2')).toBeTruthy();
+    press('Different job, move to To decide: Co11');
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/duplicate-answer', { same: false, eventId: 110 }], ['/api/jobs/11/duplicate-answer/undo', { eventId: 110 }]]));
   });
@@ -469,10 +471,10 @@ describe('the Filtered list', () => {
     data = { ...data, jobs: [...data.jobs, filtered(19)], rejected: [], duplicates: [11, 12, 19].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 90, at: ago(1) })) };
     server.use(write('post', 'jobs/:id/duplicate-answer', (id) => { data = { ...data, duplicates: data.duplicates!.filter((d) => d.jobId !== id) }; }));
     await live({ start: 'filtered' });
-    fireEvent.click(button('Different job: Co11'), { detail: 1 });
+    fireEvent.click(button('Different job, move to To decide: Co11'), { detail: 1 });
     await waitFor(() => expect(ids()).not.toContain(11));
     await waitFor(() => expect(button('Keep all 2 out').getAttribute('aria-disabled')).toBeNull());
-    fireEvent.click(button('Different job: Co12'), { detail: 1 });
+    fireEvent.click(button('Different job, move to To decide: Co12'), { detail: 1 });
     expect(button('Keep all 2 out').getAttribute('aria-disabled')).toBeNull();
     await act(() => new Promise<void>((r) => setTimeout(r, 30)));
     expect(calls.map((c) => c.path)).toEqual(['/api/jobs/11/duplicate-answer']);
@@ -883,16 +885,26 @@ describe('closed posts in Filtered', () => {
 
   it('folding groups, in order, each with its count; a fold hides its rows alone', async () => {
     await live({ start: 'filtered' });
-    expect(heads()).toEqual(['Post closed 3', 'Copies 2', 'Below your line of 5 2']);
+    expect(heads()).toEqual(['Post closed 3', 'Copies 2', 'Below 5 2']);
     expect(ids().slice(0, 3)).toEqual([21, 22, 23]);
     expect(ids().slice(3, 5).sort()).toEqual([31, 32]);
     expect(ids().slice(5)).toEqual([12, 11]);
     expect(screen.queryByText(/below your line of 5$/)).toBeNull(); // no count line above the groups
     fireEvent.click(head(/^Copies/));
-    expect(heads()).toEqual(['Post closed 3', 'Copies 2 (shut)', 'Below your line of 5 2']);
+    expect(heads()).toEqual(['Post closed 3', 'Copies 2 (shut)', 'Below 5 2']);
     expect(ids()).toEqual([21, 22, 23, 12, 11]);
     fireEvent.click(head(/^Copies/));
     expect(ids()).toHaveLength(7);
+  });
+
+  it('a header gives its full words on hover, short ones for the line; Keep all is an icon with its name', async () => {
+    data = { ...data, line: 7.2 };
+    await live({ start: 'filtered' });
+    expect(head(/^Below/).textContent).toBe('Below 7.2 2');
+    expect(head(/^Below/).title).toBe('Below your line of 7.2');
+    expect(head(/^Copies/).title).toBe('Copies');
+    expect(button('Keep all 3 out').title).toBe('Keep all 3 out');
+    expect(button('Keep all 3 out').textContent).toBe('');
   });
 
   it('the headers are 44 px in the phone layout', async () => {
@@ -975,7 +987,7 @@ describe('closed posts in Filtered', () => {
   it('each group keeps only its own out, with one Undo; a group of one has no such button', async () => {
     data = { ...data, rejected: [entry(11)] };
     await live({ start: 'filtered' });
-    expect(screen.getAllByRole('button', { name: /^Keep all/ }).map((b) => b.textContent)).toEqual(['Keep all 3 out', 'Keep all 2 out']);
+    expect(screen.getAllByRole('button', { name: /^Keep all/ }).map((b) => b.getAttribute('aria-label'))).toEqual(['Keep all 3 out', 'Keep all 2 out']);
     expect(button('Keep all 2 out').getAttribute('aria-describedby')).toBe(head(/^Copies/).id);
     press('Keep all 2 out');
     await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/rejected/ok')?.body).toEqual({ items: [32, 31].map((id) => ({ jobId: id, eventId: id * 10 })) }));
@@ -1046,7 +1058,7 @@ describe('closed posts in Filtered', () => {
   it('each group pages by itself: its first 20, then its own "Show N more" at its end; focus goes to the first new row', async () => {
     data = big(25, 23);
     await live({ start: 'filtered' });
-    expect(heads()).toEqual(['Post closed 25', 'Below your line of 5 23']);
+    expect(heads()).toEqual(['Post closed 25', 'Below 5 23']);
     expect(ids()).toEqual([...many(100, 20), ...many(200, 20)]);
     expect(moreButtons().map((b) => [b.textContent, b.getAttribute('aria-describedby')])).toEqual([['Show 5 more', 'group-closed'], ['Show 3 more', 'group-score']]);
     // At the group's end: after its 20th row, before the next header.

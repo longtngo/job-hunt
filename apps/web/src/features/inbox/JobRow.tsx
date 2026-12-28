@@ -1,7 +1,7 @@
 import { memo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { toast } from '@/lib/messages';
-import { BanIcon, BellIcon, CopyMinusIcon, InboxIcon, InfoIcon } from 'lucide-react';
+import { BanIcon, BellIcon, InfoIcon, Undo2Icon } from 'lucide-react';
 import { copy, daysSince, endedWord, statusLabel, type ClosedEntry, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
@@ -200,7 +200,7 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
     ).finally(() => { busy.current = false; setOut(false); acts.end(); });
   };
   const label = e ? 'Move to Inbox' : 'Different job';
-  return <Button variant="ghost" className={ICON} disabled={out} aria-label={`${label}: ${jobInSentence(j)}`} title={label} onClick={press}>{e ? <InboxIcon /> : <CopyMinusIcon />}</Button>;
+  return <Button variant="ghost" className={ICON} disabled={out} aria-label={`${e ? label : `${label}, move to To decide`}: ${jobInSentence(j)}`} title={label} onClick={press}><Undo2Icon /></Button>;
 }
 
 /** One job in an Inbox list: score, company, title, one line and one mark, and its two icons in the same places on every row. */
@@ -217,7 +217,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       onClick={() => acts.open(j.id)}
       // preventDefault: the panel opens and focuses inside this keydown, and the Enter's keypress would click what it lands on.
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
-      className={cn('flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', ((list === 'decide' && j.isNew) || p.fresh) && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
+      className={cn('relative flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', ((list === 'decide' && j.isNew) || p.fresh) && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
     >
       {ticked !== undefined && (
         // The label is the hit area; a press on it does not open the job.

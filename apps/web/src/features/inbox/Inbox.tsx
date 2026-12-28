@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent,
 import { flushSync } from 'react-dom';
 import { toast } from '@/lib/messages';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDownIcon, ChevronRightIcon, XIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { copy, localDay, type ClosedEntry, type DuplicateEntry, type DupAuto, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
@@ -338,10 +338,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       fresh={here === 'filtered' && closedBy.has(j.id) && newIn.has(closedBy.get(j.id)!.eventId)}
       selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && canApply(j) ? ticked.has(j.id) : undefined} />
   );
-  const keepButton = (all: JobSummary[], about?: string) => all.length > 1 && (
-    <Button variant="link" className={LINK} aria-describedby={about} disabled={ok.isPending || out > 0} onClick={(e) => { if (!listMoved(e)) void keepAll(all); }}>Keep all {all.length} out</Button>
-  );
-  const groupNames: Record<FilteredKind, string> = { closed: copy.closedPost.group, copy: copy.closedPost.copies, score: copy.closedPost.below(line) };
+  const keepButton = (all: JobSummary[], about?: string) => {
+    const words = `Keep all ${all.length} out`;
+    return all.length > 1 && (
+      <Button variant="ghost" className={`${ICON} shrink-0`} aria-label={words} title={words} aria-describedby={about} disabled={ok.isPending || out > 0} onClick={(e) => { if (!listMoved(e)) void keepAll(all); }}><Trash2Icon /></Button>
+    );
+  };
+  const groupNames: Record<FilteredKind, string> = { closed: copy.closedPost.group, copy: copy.closedPost.copies, score: copy.closedPost.belowShort(line) };
   // A list's rows as far as they are drawn, then the way to more of them.
   const paged = (of: JobSummary[], k: FilteredKind | 'all', about?: string): ReactNode[] => {
     if (here !== 'filtered') return of.map(row);
@@ -362,8 +365,9 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       <div key={k} data-group-head className="flex min-h-11 flex-wrap items-center gap-x-3 border-b bg-background px-2">
         <h3 className="min-w-0 flex-1">
           <Button id={`group-${k}`} variant="ghost" className={`w-full justify-start px-2 font-semibold aria-expanded:not-hover:bg-transparent ${H}`} aria-expanded={!folded.has(k)}
+            title={k === 'score' ? copy.closedPost.below(line) : groupNames[k]}
             onClick={(e) => { if (!listMoved(e)) setFolded((f) => { const next = new Set(f); if (!next.delete(k)) next.add(k); return next; }); }}>
-            {folded.has(k) ? <ChevronRightIcon /> : <ChevronDownIcon />}{groupNames[k]} <span className="font-medium text-muted-foreground tabular-nums">{of.length}</span>
+            {folded.has(k) ? <ChevronRightIcon /> : <ChevronDownIcon />}<span className="min-w-0 truncate">{groupNames[k]}</span>{' '}<span className="font-medium text-muted-foreground tabular-nums">{of.length}</span>
           </Button>
         </h3>
         <span className="pr-2">{keepButton(of, `group-${k}`)}</span>

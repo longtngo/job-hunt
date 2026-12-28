@@ -1,6 +1,6 @@
 import { ChatOn } from '@/features/chat/live';
 import { useLayoutEffect, useRef, type ReactNode, useContext } from 'react';
-import { AlarmClockIcon, BanIcon, BellIcon, ChevronDownIcon, ExternalLinkIcon, MessageCircleIcon, MoreHorizontal } from 'lucide-react';
+import { AlarmClockIcon, BanIcon, BellIcon, ChevronDownIcon, ExternalLinkIcon, MessageCircleIcon, MoreHorizontal, Trash2Icon, Undo2Icon } from 'lucide-react';
 import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, type ClosedEntry, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { dayLabel } from '@/lib/follow-up';
@@ -214,9 +214,9 @@ export function PlaceButtons(p: BarProps) {
     case 'filtered':
       return (
         <>
-          <Button key="keep" variant="outline" className={h} disabled={runs.sending} onClick={act.keepOut}>Keep out</Button>
+          <Button key="keep" variant="outline" className={h} disabled={runs.sending} onClick={act.keepOut}><Trash2Icon />Keep out</Button>
           <Post key="post" d={d} compact={compact} />
-          <Button key="movein" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.moveIn}>Move to Inbox</Button>
+          <Button key="movein" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.moveIn}><Undo2Icon />Move to Inbox</Button>
         </>
       );
     case 'copy': {
@@ -226,7 +226,7 @@ export function PlaceButtons(p: BarProps) {
         <>
           {answer && (d.stopped || listedCopy) && <Button key="same" variant="outline" className={h} disabled={runs.sending} onClick={act.same}>Same job</Button>}
           <Post key="post" d={d} compact={compact} />
-          {answer && <Button key="different" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.different}>Different job</Button>}
+          {answer && <Button key="different" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.different}><Undo2Icon />Different job</Button>}
         </>
       );
     }

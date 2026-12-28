@@ -112,6 +112,63 @@ for (const width of [1280, 360]) {
   });
 }
 
+// A row's `sr-only` words are position:absolute: with no positioned box in the list they sit against the page and stretch it.
+for (const [width, height] of [[1280, 800], [360, 740]]) {
+  test(`at ${width}x${height}: a long Filtered list does not make the page scroll, with or without a job open`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const many = Array.from({ length: 20 }, (_, i) => 101 + i);
+    await serve(page, many);
+    await page.goto(toFiltered);
+    await expect(rows(page).getByText(/filtered \d+ days ago/)).toHaveCount(many.length);
+    const pageHeight = () => page.evaluate(() => document.scrollingElement!.scrollHeight);
+    expect(await pageHeight()).toBeLessThanOrEqual(height);
+    await card(page, 101).click({ position: { x: 8, y: 8 } });
+    await expect(jobBox(page).getByRole('tablist', { name: 'About this job' })).toBeVisible();
+    expect(await pageHeight()).toBeLessThanOrEqual(height);
+  });
+}
+
+// A label too long for its header is cut short, and never runs under Keep all. The real labels are short, so a long one is put in too.
+for (const [width, height, side] of [[1280, 800, 36], [360, 740, 44]]) {
+  test(`at ${width}x${height}: each group header's label ends before its Keep all button`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const at = '2026-11-02T10:00:00.000Z';
+    const tens = (from: number) => Array.from({ length: 10 }, (_, i) => from + i);
+    const [shut, twice, low] = [tens(200), tens(300), tens(400)];
+    await serve(page, shut); // the ones whose detail is answered
+    await page.route((u) => u.pathname === '/api/jobs', (r) => r.fulfill({ json: {
+      jobs: [...shut, ...twice, ...low].map(rejectedJob).concat(job(1)), noProfile: false, line: 7.2,
+      rejected: low.map((jobId) => ({ jobId, eventId: jobId * 10, score: 3, below: 7.2, refresh: false, at })),
+      duplicates: twice.map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 90, at })),
+      closed: shut.map((jobId) => ({ jobId, eventId: jobId * 10, at, reason: { code: 'gone', status: 404 } })),
+    } }));
+    await page.goto(toFiltered);
+    // A job open beside the list narrows it (a phone opens one over the list).
+    if (width === 1280) {
+      await card(page, 200).click({ position: { x: 8, y: 8 } });
+      await expect(jobBox(page).getByRole('tablist', { name: 'About this job' })).toBeVisible();
+    }
+    const heads = page.locator('[data-group-head]');
+    await expect(heads).toHaveCount(3);
+    const fits = async () => {
+      for (const head of await heads.all()) {
+        const trash = (await head.getByRole('button', { name: 'Keep all 10 out' }).boundingBox())!;
+        expect(Math.min(trash.width, trash.height)).toBeGreaterThanOrEqual(side);
+        for (const part of await head.locator('h3 button > span').all()) {
+          const box = (await part.boundingBox())!;
+          expect(box.x + box.width).toBeLessThanOrEqual(trash.x);
+        }
+      }
+    };
+    await fits();
+    const labels = heads.locator('h3 button > span:first-of-type');
+    await labels.evaluateAll((all) => { for (const l of all) l.textContent = 'A group name far too long for its header '.repeat(4); });
+    await fits();
+    for (const cut of await labels.evaluateAll((all) => all.map((l) => l.scrollWidth > l.clientWidth && getComputedStyle(l).overflowX === 'hidden'))) expect(cut).toBe(true);
+    expect(await noOverflow(page)).toBe(true);
+  });
+}
+
 // Slowed 8x as well: the rows are drawn late on a busy machine, after the answer.
 for (const rate of [1, 8]) {
   test(`Keep all out's Undo brings the rows back and focuses the first${rate > 1 ? ` (CPU ${rate}x slower)` : ''}`, async ({ page }) => {

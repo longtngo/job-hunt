@@ -174,6 +174,7 @@ export const copy = {
     announce: 'Check done. This post closed.',
     copies: 'Copies',
     below: (line: number) => `Below your line of ${line}`,
+    belowShort: (line: number) => `Below ${line}`,
     count: (n: number) => (n === 1 ? '1 closed post' : `${n} closed posts`),
     /** The empty Filtered list: only the filters that are on. */
     empty: (on: string[]) => (on.length ? `${[on.slice(0, -1).join(', '), on.at(-1)].filter(Boolean).join(' and ').replace(/^./, (c) => c.toUpperCase())} appear here.` : 'Nothing is filtered out automatically.'),

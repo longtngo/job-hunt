@@ -111,6 +111,15 @@ test.describe('Board on a phone, by finger', () => {
   });
 });
 
+// A phone's Board list draws the Inbox's rows: their `sr-only` age words must not stretch the page (see rejected.spec.ts).
+test('at 360x740: a long Board list does not make the page scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await serve(page, Array.from({ length: 24 }, (_, i) => job(i + 1, `Co${i + 1}`, { status: 'applied' })));
+  await page.goto('/?tab=board&stage=applied');
+  await expect(page.getByRole('article').getByText(/added \d+ days ago/)).toHaveCount(24);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight)).toBeLessThanOrEqual(740);
+});
+
 test('Board: a card dropped on a folded column moves there', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const jobs = [job(1, 'Acme', { status: 'applied' })];
