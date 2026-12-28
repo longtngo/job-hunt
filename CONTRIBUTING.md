@@ -32,6 +32,8 @@ pnpm nx run-many -t lint test build typecheck
 pnpm nx e2e web-e2e
 ```
 
+Or run the same suites side by side, which takes about a third of the time but needs about 8 GB of memory and 12 cores: `node scripts/gate.mjs`. It works on a committed tree and ends with `GATE GREEN` or names what is red; its logs are in `dist/gate`. The browser tests run in shards, each with its own API, data home and ports (3601 to 3604 and 4601 to 4604). To even the shards out again after adding slow specs, pass the logs of a green run: `node scripts/gate.mjs --timings dist/gate/<run>/shard1.log --timings ...`.
+
 Unit tests use Vitest; end-to-end tests use Playwright on your installed Chrome, each run with a fresh data home and the fake AI and reader.
 
 After bumping `ai-sdk-provider-claude-code`, `@anthropic-ai/claude-agent-sdk` or the Claude CLI, run the chat MCP probe: `JH_CLI_PROBE=1 TMPDIR=<scratch> pnpm nx test api -- src/ai/test/chat-mcp.probe.spec.ts --maxWorkers=1`.
