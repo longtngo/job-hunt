@@ -604,6 +604,16 @@ describe('PanelCards: submitted', () => {
     }
   });
 
+  it('the timer fires while the clock still shows time left: Undo goes when that time is over too', async () => {
+    serve();
+    mount(<PanelCards run={done({ undoableForMs: 300 })} {...cbs()} />);
+    const now = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now() - 100); // the timer is set by now: it fires 100 ms early by this clock
+    onTestFinished(() => spy.mockRestore());
+    expect(await screen.findByRole('button', { name: 'Undo the move to Applied' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo the move to Applied' })).toBeNull(), { timeout: 1500 });
+  });
+
   it('left open past the window: Undo and the note go when the time runs out, with no click', async () => {
     serve();
     mount(<PanelCards run={done({ undoableForMs: 300 })} {...cbs()} />);

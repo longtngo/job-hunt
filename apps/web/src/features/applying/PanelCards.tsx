@@ -304,7 +304,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
   const at = job?.status;
   // The server says whether the send's move is still the job's newest (and the job not archived); the job has to be in Applied too, so nothing shows before it loads.
   // undoableForMs is what was left when the server built the response: timed from its arrival on this clock, never against a server timestamp. The card hides Undo when it runs out, with no click.
-  const [, rerender] = useState(0); // the timer's only job: re-render, so canUndo re-reads the clock
+  const [fired, rerender] = useState(0); // the timer's only job: re-render, so canUndo re-reads the clock
   const seen = useMemo(() => Date.now(), [r]); // eslint-disable-line react-hooks/exhaustive-deps -- when the card got this run, if the query has no arrival time
   const arrived = qc.getQueryState(['apply', 'runs', r.id])?.dataUpdatedAt || seen;
   useEffect(() => {
@@ -312,7 +312,7 @@ function Submitted({ r, onOpenJob, onClose }: { r: ApplyRunDetail } & Omit<Panel
     if (left <= 0) return;
     const t = setTimeout(() => rerender((n) => n + 1), left);
     return () => clearTimeout(t);
-  }, [arrived, r.undoableForMs]);
+  }, [arrived, r.undoableForMs, fired]); // fired: a timer can end 1 ms early by this clock, so what is left is timed again
   const canUndo = at === 'applied' && arrived + (r.undoableForMs ?? 0) > Date.now(); // checked in render too: a run cached long ago shows nothing, even for the commit before the effect runs
   // The job moved or was archived/unarchived (here or elsewhere): a refusal shown belongs to the move before, and the run (not polled once submitted) is read again for undoableForMs and jobBack.
   const archived = job?.archived;
