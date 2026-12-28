@@ -33,8 +33,13 @@ const previewIcon = (page: Page) => chat(page).getByRole('button', { name: 'Prev
 const backIcon = (page: Page) => chat(page).getByRole('button', { name: 'Back to writing' });
 const preview = (page: Page) => chat(page).getByRole('region', { name: 'Preview', exact: true });
 const bounds = async (of: Locator) => (await of.boundingBox())!;
+/** A pressed button sinks 1 px and rises again, up to 0.3 s after a tap: read a box only once nothing on it is pressed or moving. */
+const atRest = async (of: Locator) => {
+  await expect.poll(() => of.evaluate((e) => !e.matches(':active') && !e.getAnimations().length)).toBe(true);
+  return bounds(of);
+};
 /** In whole pixels: a phone's scaling moves a box by hundredths. */
-const place = async (of: Locator) => Object.values(await bounds(of)).map(Math.round);
+const place = async (of: Locator) => Object.values(await atRest(of)).map(Math.round);
 
 async function open(page: Page, id: number) {
   await page.goto(`/?job=${id}&chat=${id}`);
@@ -177,7 +182,7 @@ for (const [size, use] of [['desktop', { viewport: { width: 1440, height: 900 } 
       for (const previewing of [false, true]) {
         for (const off of [1, 10, 20, 30, 40]) {
           if (previewing !== (await preview(page).count() === 1)) await press(previewing ? previewIcon(page) : backIcon(page));
-          const icon = await bounds(previewing ? backIcon(page) : previewIcon(page));
+          const icon = await atRest(previewing ? backIcon(page) : previewIcon(page));
           const [x, y] = [icon.x + icon.width + off, icon.y + icon.height / 2];
           await (size === 'phone' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
           await page.waitForTimeout(100);
