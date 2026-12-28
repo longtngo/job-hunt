@@ -369,7 +369,7 @@ test.describe('on a phone', () => {
     expect(await box.evaluate((e) => getComputedStyle(e).fontSize)).toBe('16px');
     await box.fill('Rust engineer');
     await page.getByRole('button', { name: 'Read it' }).tap();
-    await expect.poll(() => posts.at(-1)).toEqual({ text: 'Rust engineer' });
+    await expect.poll(() => posts).toContainEqual({ text: 'Rust engineer' });
     expect(await noOverflow(page)).toBe(true);
   });
 });

@@ -346,7 +346,8 @@ for (const width of [390, 1280]) {
         if (press.undo) {
           await barReady(page);
           await messages.getByRole('button', { name: 'Undo' }).click();
-          await expect.poll(() => api.sent.at(-1)).toMatch(press.undo);
+          // Not the last request: the job is back in Filtered as a closed one, and showing it there sends its "seen" soon after.
+          await expect.poll(() => api.sent.filter((s) => press.undo!.test(s)).length).toBe(1);
         }
       });
     }

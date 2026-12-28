@@ -564,17 +564,24 @@ test('nothing is sent by a press meant for something else: a double click where 
   await m.goto(`/?tab=applying&run=${runId}`);
   const small = m.getByRole('complementary', { name: 'Apply for me', exact: true });
   const submit = small.getByRole('button', { name: 'Submit application…' });
-  await submit.waitFor(WAIT);
+  await m.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Submit application…' && b.checkVisibility()), undefined, WAIT);
+  const drawn = Date.now();
   const s = (await submit.boundingBox())!;
   const spot = [s.x + s.width / 2, s.y + s.height / 2] as const;
   expect(s.y + s.height).toBeGreaterThan(844 - 80); // the dock, under the thumb
+  const ask = m.getByRole('dialog');
+  judged = 0;
   for (const wait of [0, 150, 500, 1200]) {
     await m.waitForTimeout(wait);
+    if (await ask.count()) break; // as above: a late tap opened it, and the next would land on it as it stands and close it
     await m.touchscreen.tap(...spot);
+    if (wait < 1200 && Date.now() - drawn < 750) { expect(await ask.count()).toBe(0); judged++; }
     expect(sent('/f/done')).toEqual([]);
   }
-  const ask = m.getByRole('dialog');
-  if (await ask.count()) { await ready(ask.getByRole('button', { name: 'Keep checking' })); await ask.getByRole('button', { name: 'Keep checking' }).tap(); }
+  expect(judged, 'no tap came soon enough to test the guard').toBeGreaterThan(0);
+  await expect(ask).toBeVisible(); // the taps were on the button
+  await ready(ask.getByRole('button', { name: 'Keep checking' }));
+  await ask.getByRole('button', { name: 'Keep checking' }).tap();
   await expect(ask).toHaveCount(0);
   await ready(submit);
   await submit.tap();
