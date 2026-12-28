@@ -141,9 +141,9 @@ describe('the four lists', () => {
     expect(group.querySelectorAll('[data-slot="count-bubble"]')).toHaveLength(1);
   });
 
-  it('a count above 999 reads "999+" and is spoken in full', () => {
-    view(Array.from({ length: 1000 }, (_, i) => job(i + 1, { status: 'applied', followUpOn: today })));
-    expect(within(button('Follow up 1000')).getByText('999+').getAttribute('aria-hidden')).toBe('true');
+  it('a count above 99 reads "99+" and is spoken in full', () => {
+    view(Array.from({ length: 100 }, (_, i) => job(i + 1, { status: 'applied', followUpOn: today })));
+    expect(within(button('Follow up 100')).getByText('99+').getAttribute('aria-hidden')).toBe('true');
   });
 
   it('the same function counts for the top bar: no job is in two lists but a due undecided one', () => {

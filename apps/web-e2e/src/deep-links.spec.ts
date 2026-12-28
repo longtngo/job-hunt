@@ -413,7 +413,7 @@ test('at 200% text no list name breaks inside a word', async ({ page }) => {
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   const broken = () => page.getByRole('group', { name: 'Show' }).evaluate((g) => [...g.querySelectorAll('span')].flatMap((s) => {
     const text = s.firstChild;
-    if (!(text instanceof Text)) return []; // a bubble over 999: its digits are in spans of their own
+    if (!(text instanceof Text)) return []; // a bubble over 99: its digits are in spans of their own
     return [...text.data.matchAll(/\S+/g)].filter((m) => { const r = document.createRange(); r.setStart(text, m.index); r.setEnd(text, m.index + m[0].length); return r.getClientRects().length > 1; }).map((m) => m[0]);
   }));
   await expect(page.getByRole('group', { name: 'Show' })).toBeVisible();

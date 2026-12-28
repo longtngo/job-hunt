@@ -29,14 +29,14 @@ export const NewChip = () => <Badge className="flex-none bg-new text-[10.5px] fo
 export const Capped = ({ n, max = 999, tail = '' }: { n: number; max?: number; tail?: string }) =>
   n > max ? <><span aria-hidden>{max}+{tail}</span><span className="sr-only">{n}{tail}</span></> : <>{n}{tail}</>;
 // Past the right end of the label it sits in (which must be `relative`), raised: it covers none of that label's letters, and the
-// label keeps a right margin for it. The ring is the bar's colour. A caller's className moves it.
+// label keeps a right margin for it (a section label one on each side). The ring is the bar's colour. A caller's className moves it.
 const BUBBLE = 'absolute -top-2 left-[calc(100%+2px)] inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] font-bold tabular-nums ring-2 ring-card';
 const TONES = { action: 'bg-primary text-primary-foreground', due: 'bg-mid text-card', quiet: 'border border-border bg-muted text-muted-foreground' };
 /** A count over a label: 0 draws nothing, null (not read yet) a grey placeholder. */
-export const CountBubble = ({ n, tone, className }: { n: number | null; tone: keyof typeof TONES; className?: string }) =>
+export const CountBubble = ({ n, tone, className, max }: { n: number | null; tone: keyof typeof TONES; className?: string; max?: number }) =>
   n === 0 ? null : n === null
     ? <span data-slot="count-bubble" aria-hidden className={cn(BUBBLE, 'border border-border bg-muted', className)} />
-    : <span data-slot="count-bubble" className={cn(BUBBLE, TONES[tone], className)}><Capped n={n} /></span>;
+    : <span data-slot="count-bubble" className={cn(BUBBLE, TONES[tone], className)}><Capped n={n} max={max} /></span>;
 /** The dot at a label's top-left for jobs not opened yet, spoken "N new". */
 export const NewDot = ({ n, className }: { n: number; className?: string }) =>
   n > 0 ? <span title={`${n} new`} className={cn('absolute -top-1 -left-2.5 size-2 rounded-full bg-new ring-2 ring-card', className)}><span className="sr-only">{n} new</span></span> : null;

@@ -118,7 +118,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
   expect(await places()).toEqual(settled);
 });
 
-// Over a thousand in every section and new jobs among them: every bubble reads "999+", its widest.
+// Over a thousand in every section and new jobs among them: every bubble reads its widest, "99+" on a section, "999+" on a bar.
 const day = '2020-01-01';
 const big = (n: number) => {
   const jobs = Array.from({ length: n * 4 }, (_, i) => job(i + 1, `Co${i + 1}`, [
@@ -171,6 +171,14 @@ const clashes = (page: Page) => page.evaluate(() => {
   }
   const buttons = [...(row?.children ?? [])];
   for (const e of buttons) if (e.scrollWidth > e.clientWidth) bad.push(`${e.textContent} overflows by ${e.scrollWidth - e.clientWidth}`);
+  for (const e of buttons) { // a section's label (its first text, not the bubble) is in the middle of its button
+    const text = e.querySelector('span.relative')!.firstChild!;
+    const r = document.createRange();
+    r.selectNodeContents(text);
+    const t = r.getBoundingClientRect(), b = e.getBoundingClientRect();
+    const off = t.x + t.width / 2 - (b.x + b.width / 2);
+    if (Math.abs(off) > 1) bad.push(`${text.textContent} is ${Math.round(Math.abs(off))} px off centre`);
+  }
   const tops = new Set(buttons.map((e) => Math.round(e.getBoundingClientRect().top)));
   // The phone's row is one line; the desktop's wraps, so that every count shows without a scroll.
   if (matchMedia('(width < 840px), (height < 480px)').matches) {
@@ -182,7 +190,7 @@ const clashes = (page: Page) => page.evaluate(() => {
       if (m.left < r.left || m.right > r.right) bad.push(`${e.parentElement?.textContent} has its bubble past the row's side`);
     }
   }
-  return { bad, marks: marks.length, gap: Math.round(gap * 10) / 10, row: row ? `${row.clientWidth}/${row.scrollWidth}` : '' };
+  return { bad, lines: tops.size, marks: marks.length, gap: Math.round(gap * 10) / 10, row: row ? `${row.clientWidth}/${row.scrollWidth}` : '' };
 });
 
 test('no count bubble or new dot covers a label, at any width or with the narrowest list', async ({ page }, info) => {
@@ -197,13 +205,14 @@ test('no count bubble or new dot covers a label, at any width or with the narrow
     await page.evaluate((w) => (w ? localStorage.setItem('jh.widths', JSON.stringify({ list: w })) : localStorage.removeItem('jh.widths')), list ?? 0);
     await page.reload();
     await expect(main(page, width, height).locator('[data-nav="inbox"]'), at).toContainText('999+', { timeout: 30_000 });
-    await expect(page.getByRole('group', { name: 'Show' }).getByText('999+'), at).toHaveCount(4);
+    await expect(page.getByRole('group', { name: 'Show' }).getByText('99+', { exact: true }), at).toHaveCount(4);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const found = await clashes(page);
     info.annotations.push({ type: at, description: `${found.marks} marks, nearest label ${found.gap}px, section row ${found.row}` });
     console.log(at, JSON.stringify(found));
     expect(found.bad, at).toEqual([]);
     expect(found.marks, at).toBe(6);
+    if (list === 280 || at === '1280x800') expect(found.lines, `${at} section row lines`).toBe(2);
     // The last section, past the edge of a narrow row, scrolls into view with its whole bubble.
     const last = page.getByRole('group', { name: 'Show' }).getByRole('button').last();
     expect(await last.evaluate((b) => {
@@ -263,21 +272,21 @@ test('the pressed and the focused section scroll into view with their bubble', a
   for (const [width, height] of [[360, 740], [390, 844], [1280, 800]]) {
     await page.setViewportSize({ width, height });
     await page.goto('/?list=filtered');
-    await expect(filtered).toHaveText(/999\+/, { timeout: 30_000 });
+    await expect(filtered).toHaveText(/\b99\+/, { timeout: 30_000 });
     await expect(filtered).toHaveAttribute('aria-pressed', 'true');
     await page.evaluate(() => document.fonts.ready.then(() => undefined)); // judged with the font in, not before
     await expect.poll(inView, { message: `${width} deep link` }).toBe('seen');
   }
-  await page.setViewportSize({ width: 360, height: 740 });
+  await page.setViewportSize({ width: 420, height: 740 }); // wide enough for the last section to peek in
   await page.goto('/');
-  await expect(filtered).toHaveText(/999\+/, { timeout: 30_000 });
+  await expect(filtered).toHaveText(/\b99\+/, { timeout: 30_000 });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   expect(await inView()).not.toBe('seen'); // it starts past the edge
   // A press on the part that shows picks it, though focus scrolls the row under the pointer.
-  await page.mouse.click(350, ((await filtered.boundingBox()) ?? { y: 0 }).y + 22);
+  await page.mouse.click(410, ((await filtered.boundingBox()) ?? { y: 0 }).y + 22);
   await expect(filtered).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/');
-  await expect(filtered).toHaveText(/999\+/, { timeout: 30_000 });
+  await expect(filtered).toHaveText(/\b99\+/, { timeout: 30_000 });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: /^To decide/ }).focus();
   for (let i = 0; i < 3; i++) await page.keyboard.press('Tab');

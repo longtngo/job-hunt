@@ -402,8 +402,8 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)} onFocus={(e) => reveal(e.currentTarget)}
                 className="h-auto min-h-9 flex-[1_0_auto] px-1 py-1 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
-                {/* The margin is the bubble's room, up to "999+", and stays at 0: a button never changes width with its count. */}
-                <span className="relative mr-9">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} tone={TONES[k]} className="[[aria-pressed=true]_&]:ring-accent" /></span>
+                {/* The margins are the bubble's room, up to "99+" (which sits 1 px nearer its label here), equal so the label is centred, and stay at 0: a button never changes width with its count. */}
+                <span className="relative mx-[27px]">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} max={99} tone={TONES[k]} className="left-[calc(100%+1px)] [[aria-pressed=true]_&]:ring-accent" /></span>
               </Button>
             ))}
           </div>
