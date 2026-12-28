@@ -266,8 +266,15 @@ test.describe('touch', () => {
     // The Why tab alone fits this screen: room to scroll, so a swipe on a bar has somewhere to go.
     await page.addStyleTag({ content: '[data-job-scroll]::after { content: ""; display: block; height: 800px; }' });
     const finger = await touch(page);
-    for (const [dx, dy] of [[6, -250], [40, -250]]) {
+    // A swipe's scroll coasts on after the finger has left: the bar would move away from under the next one.
+    const center = async () => {
+      const still = () => scroller.evaluate(async (d) => { for (let at = -1, n = 0; n < 10; n = d.scrollTop === at ? n + 1 : 0, at = d.scrollTop) await new Promise((r) => requestAnimationFrame(r)); });
+      await still();
       await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await still();
+    };
+    for (const [dx, dy] of [[6, -250], [40, -250]]) {
+      await center();
       const top = await scroller.evaluate((d) => d.scrollTop);
       await finger(bar, 0.3, dx, dy);
       await expect.poll(() => scroller.evaluate((d) => d.scrollTop), 'the swipe scrolled').toBeGreaterThan(top + 100);
@@ -276,7 +283,7 @@ test.describe('touch', () => {
       await expect(yours).toHaveCount(0);
       expect(await bar.evaluate((el) => el.style.backgroundImage)).toContain('70%');
     }
-    await bar.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await center();
     await finger(bar, 0.3, 100, 4);
     await expect(yours).toHaveText(`${await bar.inputValue()}.0`);
     expect(Number(await bar.inputValue())).toBeGreaterThan(3);

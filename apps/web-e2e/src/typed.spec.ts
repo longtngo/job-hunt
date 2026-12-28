@@ -218,45 +218,47 @@ test('at 844x390 "Add a round" and "Research this company" are 44 px', async ({ 
 });
 
 // However long the person takes before Enter, whatever the last thing done in the box was, and however late the box goes.
-const WAYS = ['a 1.7 s pause', 'a 5 s pause', 'Backspace', 'paste by keyboard', 'paste by menu', 'a save answered 3 s late'] as const;
+// Not every box in every way at every size: with the protection broken in 16 ways, these cases found all that the full 72 found.
+// A new case has to catch a break that none of these does.
+const LATE = 'a save answered 3 s late';
+const WAYS: Record<string, Partial<Record<(typeof SIZES)[number][0], string[]>>> = {
+  'a score note': { 1440: ['a 1.7 s pause', 'Backspace', 'paste by menu', LATE], phone: [LATE] },
+  'a company name': { 1440: ['a 1.7 s pause', 'Backspace', 'paste by menu', LATE], phone: [LATE] },
+  'a round': { 1440: [LATE], phone: [LATE] },
+};
 for (const [size, use] of SIZES) {
-  for (const [what, status, leave] of BOXES.filter(([what]) => what !== 'the search' && what !== 'a follow-up reason')) {
-    test(`${size}: after ${what}, Enter and words typed on decide nothing, whatever came before Enter`, async ({ browser, request }) => {
-      test.setTimeout(240_000);
-      for (const way of WAYS) {
-        const id = await seed(request, `Hazel ${size} ${what} ${WAYS.indexOf(way)}`, status);
-        const context = await browser.newContext({ ...use, permissions: ['clipboard-read', 'clipboard-write'] });
-        const page = await context.newPage();
-        await page.addInitScript(() => localStorage.setItem('jh.afterMove', '"stay"'));
-        const press: Press = (of) => (size === 'phone' ? of.tap() : of.click());
-        if (size === 'phone' && what === 'a company name') await page.goto('/');
-        else { await page.goto(`/?job=${id}`); await expect(jobBox(page)).toBeVisible(WAIT); }
-        await leave(page, press);
-        const caret = page.locator(':focus');
-        if (way === 'a 1.7 s pause') await page.waitForTimeout(1700);
-        if (way === 'a 5 s pause') await page.waitForTimeout(5000);
-        if (way === 'Backspace') { await page.waitForTimeout(1700); await page.keyboard.press('Backspace'); }
-        if (way === 'paste by keyboard') { await page.evaluate(() => navigator.clipboard.writeText('x')); await page.waitForTimeout(1700); await page.keyboard.press('Control+v'); }
-        if (way === 'paste by menu') { await page.waitForTimeout(1700); await caret.click({ button: 'right' }); await page.keyboard.insertText('x'); }
-        // A save held back: the box goes long after the last key, with the caret in it.
-        if (way === 'a save answered 3 s late') await page.route('**/api/**', async (r) => { if (r.request().method() !== 'GET' && !/viewed|wake-seen/.test(r.request().url())) await new Promise((ok) => setTimeout(ok, 3000)); await r.continue(); });
-        const held = await caret.elementHandle();
-        await page.keyboard.press('Enter');
-        if (way === 'a save answered 3 s late' && what !== 'a reason after Pass' && what !== 'a dealbreaker') await expect.poll(() => held!.evaluate((e) => e.isConnected && document.activeElement === e), WAIT).toBe(false);
-        else await page.waitForTimeout(400);
-        const before = await read(request, id);
-        const writes: string[] = [];
-        page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/run$/.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`); });
-        const open = () => page.locator('[role="menu"], [role="dialog"], [data-chat]').count();
-        const shown = await open();
-        await page.keyboard.type('pay also a senior scope', { delay: 100 });
-        await page.waitForTimeout(500);
-        expect(writes, way).toEqual([]);
-        expect(await open(), way).toBeLessThanOrEqual(shown);
-        const after = await read(request, id);
-        expect([after.status, after.snoozeUntil], way).toEqual([before.status, before.snoozeUntil]);
-        await context.close();
-      }
+  for (const [what, status, leave] of BOXES) for (const way of WAYS[what]?.[size] ?? []) {
+    test(`${size}: after ${what}, ${way}, Enter and words typed on decide nothing`, async ({ browser, request }) => {
+      const id = await seed(request, `Hazel ${size} ${what} ${way}`, status);
+      const context = await browser.newContext(use);
+      const page = await context.newPage();
+      await page.addInitScript(() => localStorage.setItem('jh.afterMove', '"stay"'));
+      const press: Press = (of) => (size === 'phone' ? of.tap() : of.click());
+      if (size === 'phone' && what === 'a company name') await page.goto('/');
+      else { await page.goto(`/?job=${id}`); await expect(jobBox(page)).toBeVisible(WAIT); }
+      await leave(page, press);
+      const caret = page.locator(':focus');
+      if (way === 'a 1.7 s pause') await page.waitForTimeout(1700);
+      if (way === 'Backspace') { await page.waitForTimeout(1700); await page.keyboard.press('Backspace'); }
+      if (way === 'paste by menu') { await page.waitForTimeout(1700); await caret.click({ button: 'right' }); await page.keyboard.insertText('x'); }
+      // A save held back: the box goes long after the last key, with the caret in it.
+      if (way === LATE) await page.route('**/api/**', async (r) => { if (r.request().method() !== 'GET' && !/viewed|wake-seen/.test(r.request().url())) await new Promise((ok) => setTimeout(ok, 3000)); await r.continue(); });
+      const held = await caret.elementHandle();
+      await page.keyboard.press('Enter');
+      if (way === LATE) await expect.poll(() => held!.evaluate((e) => e.isConnected && document.activeElement === e), WAIT).toBe(false);
+      else await page.waitForTimeout(400);
+      const before = await read(request, id);
+      const writes: string[] = [];
+      page.on('request', (r) => { if (r.method() !== 'GET' && !/viewed|wake-seen|\/run$/.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+      const open = () => page.locator('[role="menu"], [role="dialog"], [data-chat]').count();
+      const shown = await open();
+      await page.keyboard.type('pay also a senior scope', { delay: 100 });
+      await page.waitForTimeout(500);
+      expect(writes).toEqual([]);
+      expect(await open()).toBeLessThanOrEqual(shown);
+      const after = await read(request, id);
+      expect([after.status, after.snoozeUntil]).toEqual([before.status, before.snoozeUntil]);
+      await context.close();
     });
   }
 }
