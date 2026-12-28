@@ -179,3 +179,18 @@ describe('how a job ended', () => {
       .toEqual(['Passed', 'No reply', 'Withdrew', 'Accepted', 'Rejected', 'Filtered']);
   });
 });
+
+describe('other posts copy', () => {
+  it('known_post reason text', () => {
+    expect(copy.search.reason('known_post', 'Acme - Engineer')).toBe('Another post of Acme - Engineer');
+    expect(copy.search.reason('known_post', null)).toBe('Another post of a job you have');
+  });
+  it('the section and known-copy words are the agreed ones', () => {
+    const o = copy.otherPosts;
+    expect([o.title, o.loading, o.error, o.tryAgain, o.employer, o.notThis, o.undo]).toEqual(['Other posts of this job', 'Looking for other posts…', "Couldn't look for other posts.", 'Try again', "Employer's site", 'Not this job', 'Undo']);
+    expect([o.openOn('Ashby', true), o.openOn('LinkedIn', false)]).toEqual(["Open post on Ashby (employer's site)", 'Open post on LinkedIn']);
+    expect([o.none('Dec 20'), o.notThisName('Ashby'), o.removed('Ashby'), o.undoName('Ashby')]).toEqual(['Searched Dec 20: no other posts found', 'Not this job: Ashby', 'Ashby removed.', 'Undo removing Ashby']);
+    const c = copy.copies;
+    expect([c.known, c.knownFound('Dec 20'), c.knownLead, c.movedKnown, c.knownHistory, c.movedPostHistory]).toEqual(['Another post of a job you have', 'Research found this post on Dec 20.', 'Another post of', 'Moved to Finished as another post of a job you have', 'Another post', 'Moved to Finished as another post']);
+  });
+});

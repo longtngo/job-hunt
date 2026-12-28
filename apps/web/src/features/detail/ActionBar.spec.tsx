@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { toast, type MessageBox } from '@/lib/messages';
-import type { JobDetail } from '@jh/shared';
+import type { JobDetail, OtherPost } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
+import { resetRemoved } from './other-posts';
 import type { Lists } from './ActionBar';
 
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -47,9 +48,10 @@ const mount = async (d: JobDetail, { lists, apply = false }: { lists?: Lists; ap
   await waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
 };
 const bar = () => screen.getByRole('toolbar', { name: /^Actions for/ });
-/** A control's name as spoken: its label, else its text without what is hidden from screen readers. */
+/** A control's name as spoken: its label, else its text without what is hidden from screen readers. Open post's label names the site,
+ * which its own tests below assert in full. */
 const nameOf = (e: Element) => {
-  if (e.getAttribute('aria-label')) return e.getAttribute('aria-label')!;
+  if (e.getAttribute('aria-label')) return e.getAttribute('aria-label')!.replace(/^Open post on .*/, 'Open post');
   const c = e.cloneNode(true) as Element;
   c.querySelectorAll('[aria-hidden="true"]').forEach((x) => x.remove());
   return c.textContent!;
@@ -606,5 +608,83 @@ describe('Undo of an answer says what it put back', () => {
     fireEvent.click(named('Different job'));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(1));
     await expect((lastToast()[1].undo!.run as () => unknown)()).rejects.toThrow('This job has moved on.');
+  });
+});
+
+describe('Open post goes to the employer\'s own post', () => {
+  const ASHBY = 'https://jobs.ashbyhq.com/acme/1', LINKEDIN = 'https://www.linkedin.com/jobs/view/1';
+  const NAMED = "Open post on Ashby (employer's site)", ADDED = 'Open post on LinkedIn';
+  const post: OtherPost = { urlKey: 'a', site: 'Ashby', title: null, employer: true, url: ASHBY };
+  const withPosts = (items: OtherPost[], o: Partial<JobDetail> = {}) => detail(1, { url: LINKEDIN, otherPosts: { state: 'done', items }, ...o });
+  // The PATCH never answers, so no refetch can be what switched the link.
+  beforeEach(() => { server.use(http.patch('*/api/jobs/:id/posts', () => new Promise<never>(() => undefined))); });
+  afterEach(() => { resetRemoved(); });
+
+  const link = () => screen.getByRole('link', { name: /^Open post on/ });
+  const points = (e: HTMLElement, href: string, name: string) => {
+    expect(e.getAttribute('href')).toBe(href);
+    expect(e.getAttribute('aria-label')).toBe(name);
+    expect(e.getAttribute('title')).toBe(name);
+    expect(e.getAttribute('rel')).toBe('noopener noreferrer');
+  };
+  const openRows = async (tab: RegExp) => {
+    await openTab(tab);
+    fireEvent.click(within(screen.getByRole('heading', { name: /Other posts of this job/ })).getByRole('button'), { detail: 1 });
+  };
+  const remove = () => fireEvent.click(screen.getByRole('button', { name: 'Not this job: Ashby' }), { detail: 1 });
+  /** The bar without what may change with the target. */
+  const shape = () => { const c = bar().cloneNode(true) as HTMLElement; c.querySelectorAll('a').forEach((a) => ['href', 'title', 'aria-label'].forEach((n) => a.removeAttribute(n))); return c.innerHTML.replace(/ id="radix-[^"]*"/g, ''); };
+
+  it('I7: the bar opens it, named so; × switches to the added post at once and Undo switches back; the bar is otherwise unchanged', async () => {
+    await mount(withPosts([post]));
+    points(link(), ASHBY, NAMED);
+    const before = shape();
+    await openRows(/^Job post$/);
+    remove();
+    await waitFor(() => points(link(), LINKEDIN, ADDED));
+    expect(shape()).toBe(before);
+    await wait(400); // a press on the control that just took another's place is ignored
+    fireEvent.click(screen.getByRole('button', { name: 'Undo removing Ashby' }), { detail: 1 });
+    await waitFor(() => points(link(), ASHBY, NAMED));
+  });
+
+  it('the bar is the same element for element with and without an employer post', async () => {
+    await mount(withPosts([post]));
+    const own = shape();
+    cleanup();
+    await mount(withPosts([{ ...post, employer: false }]));
+    points(link(), LINKEDIN, ADDED);
+    expect(shape()).toBe(own);
+  });
+
+  it('the phone ... menu item carries the same target and name, before and after ×', async () => {
+    phone(true);
+    await mount(withPosts([post], { status: 'applied', followUpOn: '2000-01-02' }));
+    const item = async () => within(await openActions()).getByRole('menuitem', { name: /^Open post on/ });
+    points(await item(), ASHBY, NAMED);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await openRows(/^(Job p|P)ost$/);
+    remove();
+    points(await item(), LINKEDIN, ADDED);
+  });
+
+  it.each([['another scheme', 'javascript:alert(1)'], ['no scheme', '//evil.example/1'], ['a scheme inside', 'data:text/html,http://x']])('an employer link with %s is not opened: the added link is', async (_, url) => {
+    await mount(withPosts([{ ...post, url }]));
+    points(link(), LINKEDIN, ADDED);
+  });
+
+  it('a job with no added link still opens the employer post', async () => {
+    await mount(withPosts([post], { url: '' }));
+    points(link(), ASHBY, NAMED);
+  });
+
+  it.each([['flagged and stopped', { duplicateOf: other, stopped: true }], ['flagged, carried on', { duplicateOf: other, stopped: false }], ['stopped, the other job unreadable', { duplicateOf: null, stopped: true }]])("a copy's own page (%s): Open post opens the copy's own link, not an employer post it still holds", async (_, o) => {
+    await mount(withPosts([post], { status: 'initialized', score: null, scoreDetail: null, ...o }));
+    points(link(), LINKEDIN, ADDED);
+  });
+
+  it('two employer posts, the first not a web link: the next employer post is opened', async () => {
+    await mount(withPosts([{ ...post, urlKey: 'bad', site: 'Bad', url: 'javascript:alert(1)' }, post]));
+    points(link(), ASHBY, NAMED);
   });
 });

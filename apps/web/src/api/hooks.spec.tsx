@@ -10,6 +10,7 @@ import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove, useSetMoveNote, useSetSourceFile,
   usePutProfile, useLostSave, useJobSkills, useMatchJob, useSkills, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
+  usePostRemoved,
 } from './hooks';
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
@@ -93,6 +94,31 @@ describe('hooks', () => {
     await new Promise((r) => setTimeout(r, 2500));
     expect(n).toBe(2);
   }, 12000);
+
+  it('useJob polls while the other posts are being looked for', async () => {
+    let n = 0;
+    server.use(http.get('*/api/jobs/1', () => HttpResponse.json({ ...j(), otherPosts: { state: ++n < 2 ? 'loading' : 'done', items: [] } })));
+    renderHook(() => useJob(1), { wrapper: wrap(new QueryClient()) });
+    await waitFor(() => expect(n).toBe(2), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(n).toBe(2);
+  }, 12000);
+
+  it('usePostRemoved sends the post and the choice, refetches the job, and leaves the Activity report alone', async () => {
+    let one = 0, act_ = 0;
+    const sent: unknown[] = [];
+    server.use(
+      http.get('*/api/jobs/1', () => HttpResponse.json({ ...j(), n: ++one })),
+      http.get('*/api/activity', () => HttpResponse.json({ events: [], n: ++act_ })),
+      http.patch('*/api/jobs/1/posts', async ({ request }) => { sent.push(await request.json()); return new HttpResponse(null, { status: 204 }); }),
+    );
+    const { result } = renderHook(() => ({ b: useJob(1), a: useActivity(), m: usePostRemoved() }), { wrapper: wrap(new QueryClient()) });
+    await waitFor(() => expect([one, act_]).toEqual([1, 1]));
+    await act(() => result.current.m.mutateAsync({ id: 1, urlKey: 'a', removed: true }));
+    expect(sent).toEqual([{ urlKey: 'a', removed: true }]);
+    await waitFor(() => expect(one).toBe(2));
+    expect(act_).toBe(1);
+  });
 
   it('mutation invalidates jobs and job queries', async () => {
     let list = 0, one = 0;

@@ -27,7 +27,7 @@ export const SearchHit = z.object({
 export type SearchHit = z.infer<typeof SearchHit>;
 export const SearchCall = z.object({ hits: z.array(SearchHit) });
 
-export type SearchReason = 'not_a_post' | 'repeated' | 'in_app' | 'seen' | 'not_remote' | 'pay' | 'gone' | 'same_role';
+export type SearchReason = 'not_a_post' | 'repeated' | 'in_app' | 'seen' | 'not_remote' | 'pay' | 'gone' | 'same_role' | 'known_post';
 /** Reasons a later search never retries. */
 export const STICKY: SearchReason[] = ['gone', 'pay', 'not_remote'];
 export type Drop = { reason: SearchReason; detail: string | null };
@@ -91,8 +91,8 @@ export const salaryKey = (text: string): string => ungroup(text.trim().toLowerCa
 const ONSITE = /on-?site|hybrid|in[- ]office/i;
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 
-/** Per hit, the reason it is dropped before liveness, or null. `ctx.inApp` maps url key to the job's label; `ctx.sticky` maps it to the earlier drop's text. */
-export function pass1(hits: SearchHit[], ctx: { inApp: Map<string, string>; sticky: Map<string, string>; workMode?: Preferences['workMode']; min: number | null }): (Drop | null)[] {
+/** Per hit, the reason it is dropped before liveness, or null. `ctx.inApp` maps url key to the job's label; `ctx.known` maps another post's url key to its owner's label; `ctx.sticky` maps it to the earlier drop's text. */
+export function pass1(hits: SearchHit[], ctx: { inApp: Map<string, string>; known?: Map<string, string>; sticky: Map<string, string>; workMode?: Preferences['workMode']; min: number | null }): (Drop | null)[] {
   const seen = new Set<string>();
   return hits.map((h): Drop | null => {
     const k = urlKey(h.url);
@@ -101,6 +101,8 @@ export function pass1(hits: SearchHit[], ctx: { inApp: Map<string, string>; stic
     seen.add(k.key);
     const label = ctx.inApp.get(k.key);
     if (label !== undefined) return { reason: 'in_app', detail: label };
+    const owner = ctx.known?.get(k.key);
+    if (owner !== undefined) return { reason: 'known_post', detail: owner };
     const earlier = ctx.sticky.get(k.key);
     if (earlier !== undefined) return { reason: 'seen', detail: earlier };
     if (ctx.workMode === 'remote-only' && h.workMode && ONSITE.test(h.workMode) && !/remote/i.test(h.workMode)) return { reason: 'not_remote', detail: h.workMode };

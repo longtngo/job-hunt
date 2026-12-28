@@ -270,7 +270,101 @@ describe('the failed-check line follows the Apply for me switch', () => {
   });
 });
 
+describe('a copy that is another post of a job you have', () => {
+  const orig = ref({ company: 'Valon', title: 'Senior Software Engineer', history: [{ kind: 'done', outcome: 'Abandoned', at: DEC4 }] });
+  const known = { duplicateOf: orig, matchedBy: 'post' as const, matchConfidence: 82, matchReason: 'Research found this post on 2026-12-20', blockedBy: null, copyBlock: false };
+  const onView = (o: Partial<JobSummary>) => {
+    cleanup();
+    renderWithClient(<DuplicateNote job={job(1, { ...known, ...o })} onOpen={() => undefined} detail barred />);
+    return screen.getByTestId('copy-note');
+  };
+  const lines = (n: Element) => [...n.lastElementChild!.children].map((c) => c.textContent);
+  const movedOff = { status: 'done' as const, outcome: 'Abandoned' as const, ...moved(82) };
+
+  it('moved: the other job by title and company, then what you did with it, and Apply anyway?', () => {
+    const n = onView(movedOff);
+    expect(lines(n).slice(0, 2)).toEqual(['Another post of Senior Software Engineer at Valon.', 'Filtered out: you set that job aside Dec 4.']);
+    expect(screen.getByRole('button', { name: 'Senior Software Engineer' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Different/ })).toBeNull();
+    expect(n.textContent).not.toMatch(/AI|2026-12-20/);
+  });
+
+  it.each<[string, Partial<JobRef>, string]>([
+    ['applied', { history: [{ kind: 'applied', at: DEC4 }] }, 'Filtered out: you applied to that job Dec 4.'],
+    ['rejected over applied', { history: [{ kind: 'applied', at: DEC4 }, { kind: 'done', outcome: 'Rejected', at: DEC16 }] }, 'Filtered out: that job rejected you Dec 16.'],
+    ['inbox', { history: [{ kind: 'inbox', at: DEC4 }] }, 'Filtered out: you have that job in your Inbox.'],
+    ['archived', { history: [{ kind: 'archived', at: DEC4 }] }, 'Filtered out: you archived that job Dec 4.'],
+    ['closed post', { history: [{ kind: 'done', outcome: 'Abandoned', closed: true, at: DEC4 }] }, "Filtered out: that job's post closed Dec 4."],
+    ['closed, then you set it aside', { history: [{ kind: 'done', outcome: 'Abandoned', closed: true, ended: 'passed', at: DEC4 }] }, 'Filtered out: you set that job aside Dec 4.'],
+    ['another outcome', { history: [{ kind: 'done', outcome: 'Accepted', at: DEC4 }] }, 'Filtered out: you marked that job accepted Dec 4.'],
+    ['moved by the AI, not by you', { history: [{ kind: 'done', outcome: 'Abandoned', byAi: true, at: DEC4 }] }, 'Filtered out: the app set that job aside Dec 4.'],
+    ['snoozed', { status: 'snoozed', history: [{ kind: 'applied', at: DEC4 }] }, 'Filtered out: you snoozed that job.'],
+    ['no history', { history: [] }, 'Filtered out.'],
+  ])('moved, the other job %s', (_name, o, said) => {
+    expect(lines(onView({ ...movedOff, duplicateOf: { ...orig, ...o } }))[1]).toBe(said);
+  });
+
+  it('moved, the other job with no company names the title only', () => {
+    expect(lines(onView({ ...movedOff, duplicateOf: { ...orig, company: null } }))[0]).toBe('Another post of Senior Software Engineer.');
+  });
+
+  it.each([['post', 'Co1 moved back to your Inbox.'], ['ai', copy.rejected.sameAnywayToast('Co1')]] as const)('Apply anyway? on a moved %s copy toasts what is true of it', async (matchedBy, said) => {
+    onView({ ...movedOff, matchedBy });
+    render(<MessageBar />);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+    expect(await screen.findByText(said)).toBeTruthy();
+  });
+
+  it('archived moved copy offers no Apply anyway?', () => {
+    onView({ ...movedOff, archived: true });
+    expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
+  });
+
+  it('waiting: the same first line, then "Research matched it, 82% sure." and Apply anyway?', () => {
+    const n = onView({ status: 'initialized', stopped: true });
+    expect(lines(n).slice(0, 2)).toEqual(['Another post of Senior Software Engineer at Valon.', 'Research matched it, 82% sure.']);
+    expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
+    expect(n.textContent).not.toMatch(/AI|2026-12-20|waits/);
+  });
+
+  it('a waiting known post whose check failed says the check did not finish', () => {
+    expect(onView({ status: 'initialized', stopped: true, matchFailed: true }).textContent).toContain('The check for copies did not finish.');
+  });
+
+  it.each([['with a confidence', 82], ['with none', undefined]])('never prints the raw reason, %s', (_name, matchConfidence) => {
+    expect(onView({ status: 'initialized', stopped: true, matchConfidence }).textContent).not.toContain('2026-12-20');
+    cleanup();
+    show({ ...known, status: 'initialized', outcome: null, matchConfidence, matchVerdict: 'unsure' });
+    expect(document.body.textContent).not.toContain('2026-12-20');
+  });
+
+  // No confidence reaches the waiting note only with a verdict.
+  it('a known post with no confidence makes no "% sure" claim and prints no raw reason', () => {
+    const n = onView({ status: 'initialized', stopped: true, matchConfidence: undefined, matchVerdict: 'unsure' });
+    expect(n.textContent).not.toMatch(/Research matched it|2026-12-20/);
+  });
+
+  it('a flagged one that is not waiting on the AI leads with "Another post of"', () => {
+    show({ ...known, matchConfidence: undefined });
+    expect(screen.getByText(/^Another post of/).textContent).toBe('Another post of Valon - Senior Software Engineer.');
+  });
+
+  it('an AI copy keeps its wording (control)', () => {
+    expect(onView({ ...movedOff, matchedBy: 'ai' }).textContent).toContain('Looks like the same job as');
+    expect(onView({ status: 'initialized', stopped: true, matchedBy: 'ai', matchConfidence: undefined, matchVerdict: 'unsure' }).textContent).toContain('2026-12-20');
+    expect(onView({ status: 'initialized', stopped: true, matchedBy: 'ai' }).textContent).toContain('The AI is 82% sure');
+  });
+});
+
 describe('history lines', () => {
+  it('a move for a known post reads "Moved to Finished as another post", an AI move keeps its words', () => {
+    const at = DEC4;
+    expect(historyLine([{ kind: 'done', outcome: 'Abandoned', byAi: true, byPost: true, at }])).toBe('Moved to Finished as another post on Dec 4');
+    expect(historyLine([{ kind: 'done', outcome: 'Abandoned', byAi: true, at }])).toBe('Moved to Finished by the AI as a copy on Dec 4');
+  });
+
   const done = (o: Partial<HistoryItem>): HistoryItem => ({ kind: 'done', outcome: 'Abandoned', at: DEC16, ...o });
   it('a move the AI made reads "Moved to Finished by the AI as a copy", never "You set it aside"', () => {
     expect(historyLine([done({ byAi: true })])).toBe('Moved to Finished by the AI as a copy on Dec 16');

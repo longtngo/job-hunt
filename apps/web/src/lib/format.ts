@@ -24,6 +24,8 @@ export const mmss = (ms: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
+export const isWeb = (u: string) => /^https?:\/\//i.test(u);
+
 export const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 /** A day gone by in a few words: its date, or `today`. */

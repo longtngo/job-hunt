@@ -19,6 +19,7 @@ import {
   type Classify, type Handler,
 } from './pipeline.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
+import { PREREQ } from './prereq';
 import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { ReaderError } from '../reader/page-reader';
 import { putList } from '../skills/state';
@@ -34,6 +35,7 @@ const OUT: Record<RunKind, unknown> = {
   score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
   round: { people: [] },
   match: { copyOf: null, checked: [], failed: false },
+  posts: { posts: [], candidates: [], failedJudges: 0, costUsd: null },
 };
 const err = (kind: string, message = kind, extra: object = {}) => Object.assign(new Error(message), { kind }, extra);
 
@@ -61,7 +63,7 @@ function fakes(plan: (run: RunRow, nth: number) => Behaviour = () => 'ok', out: 
     });
   };
   const matchHandler: Handler = (run) => Promise.resolve(match?.(run) ?? OUT.match).then((output) => ({ output }));
-  const handlers = { read: handler, match: matchHandler, screen: handler, research: handler, score: handler, round: handler };
+  const handlers = { read: handler, match: matchHandler, screen: handler, research: handler, score: handler, round: handler, posts: handler };
   return Object.assign(s, {
     handlers,
     of: (jobId: number, kind: RunKind) => calls.filter((c) => c.run.jobId === jobId && c.run.kind === kind),
@@ -98,8 +100,9 @@ function system(f: ReturnType<typeof fakes>, opts: { classify?: Classify; gate?:
 }
 
 const db = () => handle.db;
+/** A job's runs; the posts search every research queues beside the chain is left out unless asked for (known-post.spec covers it). */
 const runsOf = (jobId: number, kind?: RunKind) =>
-  db().select().from(runs).where(eq(runs.jobId, jobId)).all().filter((r) => !kind || r.kind === kind);
+  db().select().from(runs).where(eq(runs.jobId, jobId)).all().filter((r) => (kind ? r.kind === kind : r.kind !== 'posts'));
 const statusOf = (jobId: number) => db().select().from(jobs).where(eq(jobs.id, jobId)).get()?.status;
 let seq = 0;
 const mkJobs = (svc: JobsService, n: number) =>
@@ -176,6 +179,20 @@ describe('I4 prerequisites', () => {
     expect(f.of(A, 'score')).toHaveLength(0);
     expect(s.svc.list().jobs.find((j) => j.id === A)?.progress).toBeUndefined();
     expect(statusOf(ids[1])).toBe('ingested');
+  });
+
+  // Two jobs: one job's re-read or re-research must not supersede the other's posts run.
+  it('a posts run waits for read and research, and a re-read or re-research of its job supersedes it', () => {
+    const s = system(fakes()); // never started: every run stays queued
+    const [A, B] = mkJobs(s.svc, 2);
+    expect(PREREQ.posts).toEqual(['read', 'research']);
+    for (const kind of ['read', 'research'] as const) {
+      const a = s.pipe.enqueue(A, 'posts');
+      const b = s.pipe.enqueue(B, 'posts');
+      s.pipe.enqueue(A, kind);
+      expect(runsOf(A, 'posts').find((r) => r.id === a)?.state).toBe('superseded');
+      expect(runsOf(B, 'posts').find((r) => r.id === b)?.state).toBe('queued');
+    }
   });
 
   it('a batch of enqueues in one turn is claimed by ONE tick, not one per enqueue', async () => {

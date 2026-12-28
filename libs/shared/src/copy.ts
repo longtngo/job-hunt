@@ -95,6 +95,13 @@ export const copy = {
     failedRest: "The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply; the agent checks the employer's own page too.",
     failedRestOff: 'The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply.', // Apply for me off: no agent
     checkAgain: 'Check again',
+    /** A link research found as another post of a job already here (backlog 85). */
+    known: 'Another post of a job you have',
+    knownFound: (date: string) => `Research found this post on ${date}.`,
+    knownLead: 'Another post of',
+    movedKnown: 'Moved to Finished as another post of a job you have',
+    knownHistory: 'Another post',
+    movedPostHistory: 'Moved to Finished as another post',
     /** Confident duplicates (design 2026-12-16): the notes and Settings. */
     movedByAi: (c: number) => `Moved to Finished by the AI, ${c}% sure`,
     movedHistory: 'Moved to Finished by the AI as a copy',
@@ -469,8 +476,24 @@ export const copy = {
         pay: paren('Pay below your minimum'),
         gone: paren('Post is gone'),
         same_role: d ? `Same role as ${d}` : 'Same role as another job',
+        known_post: d ? `Another post of ${d}` : 'Another post of a job you have',
       }[r];
     },
+  },
+  /** The job page's other posts of the same opening (backlog 85). */
+  otherPosts: {
+    title: 'Other posts of this job',
+    loading: 'Looking for other posts…',
+    none: (date: string) => `Searched ${date}: no other posts found`,
+    error: "Couldn't look for other posts.",
+    tryAgain: 'Try again',
+    employer: "Employer's site",
+    notThis: 'Not this job',
+    notThisName: (site: string) => `Not this job: ${site}`,
+    removed: (site: string) => `${site} removed.`,
+    undo: 'Undo',
+    undoName: (site: string) => `Undo removing ${site}`,
+    openOn: (site: string, employer: boolean) => `Open post on ${site}${employer ? " (employer's site)" : ''}`,
   },
   staleProfile: 'This score used an older version of your profile.',
   fitNeedsProfile: 'Scores need your resume and what you want in a job.',

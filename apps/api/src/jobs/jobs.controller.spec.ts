@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { copy, JOBS_BATCH_MAX } from '@jh/shared';
 import { and, eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
-import { applyRuns, duplicateAnswers, jobs, profile, ratingEvents, runs, statusEvents } from '../db/schema';
+import { applyRuns, duplicateAnswers, jobs, profile, ratingEvents, runs, statusEvents, jobPosts } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
@@ -898,4 +898,47 @@ describe('POST /jobs/:id/manual/undo', () => {
     expect((await undo(id, {})).status).toBe(400);
     expect((await call('GET', `/jobs/${id}`)).status).toBe(200);
   });
+});
+
+it('POST /jobs/:id/run takes kind posts (Try again) and still refuses an intent on it', async () => {
+  const id = f.svc.create(['https://example.com/jobs/1'], false).created[0].id;
+  f.calls.length = 0;
+  expect((await call('POST', `/jobs/${id}/run`, { kind: 'posts' })).status).toBe(202);
+  expect(f.calls).toEqual([{ jobId: id, kind: 'posts' }]);
+  expect((await call('POST', `/jobs/${id}/run`, { kind: 'posts', intent: 'refresh' })).status).toBe(400);
+  expect(f.calls).toHaveLength(1);
+});
+
+it('I12: PATCH /jobs/:id/posts removes and restores only a post the job has', async () => {
+  const [A, B] = f.svc.create(['https://example.com/jobs/1', 'https://example.com/jobs/2'], false).created.map((c) => c.id);
+  const key = 'x.com/a b\n$|[*-';
+  for (const [jobId, urlKey] of [[A, key], [A, 'y.com/2'], [B, 'z.com/3']] as const) {
+    f.handle.db.insert(jobPosts).values({ jobId, url: `https://${urlKey}`, urlKey, site: 'Board', employer: false, confidence: 90, createdAt: new Date() }).run();
+  }
+  const rows = () => f.handle.db.select().from(jobPosts).all().map((p) => [p.jobId, p.urlKey, p.removedBy]);
+  const before = rows();
+  const patch = (id: number, body: unknown) => call('PATCH', `/jobs/${id}/posts`, body);
+  for (const [id, urlKey] of [[A, 'https://nope.example/1'], [B, key]] as const) {
+    const r = await patch(id, { urlKey, removed: true });
+    expect([r.status, r.body.message]).toEqual([404, 'That post is not listed for this job.']);
+  }
+  const gone = await patch(9999, { urlKey: key, removed: true });
+  expect([gone.status, gone.body.message === 'That post is not listed for this job.']).toEqual([404, false]);
+  for (const body of [{ removed: true }, { urlKey: '', removed: true }, { urlKey: key }, { urlKey: key, removed: 'true' }, { urlKey: key, removed: true, other: 1 }]) {
+    expect((await patch(A, body)).status).toBe(400);
+  }
+  expect(rows()).toEqual(before);
+  expect((await patch(A, { urlKey: key, removed: true })).status).toBe(204);
+  expect(rows()).toEqual([[A, key, 'person'], [A, 'y.com/2', null], [B, 'z.com/3', null]]);
+  expect((await patch(A, { urlKey: key, removed: false })).status).toBe(204);
+  expect((await patch(A, { urlKey: key, removed: false })).status).toBe(204); // live already
+  expect(rows()).toEqual(before);
+  for (let i = 0; i < 2; i++) expect((await patch(A, { urlKey: key, removed: true })).status).toBe(204);
+  for (const by of ['answer', 'both'] as const) {
+    f.handle.db.update(jobPosts).set({ removedBy: by }).where(and(eq(jobPosts.jobId, A), eq(jobPosts.urlKey, key))).run();
+    expect((await patch(A, { urlKey: key, removed: true })).status).toBe(204);
+    const r = await patch(A, { urlKey: key, removed: false });
+    expect([r.status, r.body.message]).toEqual([409, 'Your Different job answer took this post off. Undo that answer first.']);
+    expect(rows()[0]).toEqual([A, key, by]);
+  }
 });

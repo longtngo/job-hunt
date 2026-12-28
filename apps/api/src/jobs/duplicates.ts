@@ -19,9 +19,10 @@ export function matchExamples(db: DbHandle['db'], company: string, limit = 6): M
     .from(duplicateAnswers).innerJoin(runs, eq(runs.id, duplicateAnswers.runId))
     .orderBy(desc(duplicateAnswers.at), desc(duplicateAnswers.id)).all())
     .filter((r) => r.same !== null); // the newest row decides; an OK-all newest hides older answers
+  // a known post's answer was never about the judge (backlog 85)
   const pairs = rows.flatMap((r) => {
     const o = MatchOutput.safeParse(parseJson(r.output));
-    return o.success && o.data.copyOf !== null ? [{ same: r.same === true, a: r.jobId, b: o.data.copyOf }] : [];
+    return o.success && o.data.copyOf !== null && !o.data.knownPost ? [{ same: r.same === true, a: r.jobId, b: o.data.copyOf }] : [];
   });
   const titles = new Map<number, ParseOutput>();
   const reads = pairs.length ? db.select().from(runs).where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'), inArray(runs.jobId, pairs.flatMap((p) => [p.a, p.b])))).orderBy(runs.id).all() : [];

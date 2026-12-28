@@ -482,3 +482,24 @@ export const skillMatches = sqliteTable(
   },
   (t) => [index('skill_matches_state_queued').on(t.state, t.queuedAt)],
 );
+
+/** Other posts of the same opening that research found, one row per job and post; a removed one stays, marked. */
+export const jobPosts = sqliteTable(
+  'job_posts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    jobId: integer('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    url: text('url').notNull(),
+    urlKey: text('url_key').notNull(),
+    site: text('site').notNull(),
+    title: text('title'),
+    employer: integer('employer', { mode: 'boolean' }).notNull().default(false),
+    confidence: integer('confidence').notNull(),
+    createdAt: ts('created_at').notNull(),
+    removedAt: ts('removed_at'),
+    removedBy: text('removed_by').$type<'person' | 'answer' | 'both'>(),
+  },
+  (t) => [uniqueIndex('job_posts_job_id_url_key').on(t.jobId, t.urlKey), index('job_posts_url_key').on(t.urlKey)],
+);

@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { prompts } from '@jh/shared';
+import { z } from 'zod';
+import { MatchVerdict, PostsCall, prompts, type ParseOutput } from '@jh/shared';
 import { aiModels, fakeModels, mcpAttached, settingsFor, TOOLS, type Task } from './models';
+import { runTask } from './tasks';
 
 const server = { id: 1, name: 'Reports', include: [] as string[], key: 'reports', argv: ['reports-mcp', '--root=/r'], env: { A: 'b' }, tools: ['search', 'my_tool'], calls: 8 };
 
@@ -134,7 +136,7 @@ describe('every CLI call has file attachments off', () => {
 
   it('covers every task, chat included', () => {
     expect(TASKS).toEqual(expect.arrayContaining(['chat', 'applyEssay', 'applyMap', 'parse']));
-    expect(TASKS).toHaveLength(15);
+    expect(TASKS).toHaveLength(16);
   });
   it.each(TASKS)('%s: the settings set CLAUDE_CODE_DISABLE_ATTACHMENTS=1', (task) => {
     expect(settingsFor(task, [], join(home, 'ai-cwd')).env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
@@ -198,5 +200,32 @@ describe('the fake learn and score models and learned dealbreakers', () => {
     const score = prompts.score({ resumeText: null, linkedinText: null, preferences: prefs }, parse, { none: 'unknown' }, [], null, {}, [{ id: 3, text: 'r' }, { id: 5, text: 's' }]);
     expect(await run('score', score)).toMatchObject({ learnedHit: ['d3'] });
     expect(await run('score', prompts.score({ resumeText: null, linkedinText: null, preferences: prefs }, parse, { none: 'unknown' }))).not.toHaveProperty('learnedHit');
+  });
+});
+
+describe('posts', () => {
+  const live = () => new AbortController().signal;
+  const post = { company: 'Acme', title: 'Engineer', location: null, host: null };
+  const parse: ParseOutput = { companyName: 'Acme', positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'Build things.', benefits: [], companyClaims: [] };
+  const match = (a: ParseOutput, b: ParseOutput) => runTask(fakeModels(), 'match', prompts.match(a, b), MatchVerdict, live());
+
+  it('web search and fetch, 20 turns', () => {
+    const s = settingsFor('posts', [], '/tmp/x');
+    expect(s.tools).toEqual(['WebSearch', 'WebFetch']);
+    expect(s.maxTurns).toBe(20);
+  });
+  it('fake: none by default; the Posts: line of the post lists candidates the fake judge calls the same', async () => {
+    const m = fakeModels();
+    expect((await runTask(m, 'posts', prompts.posts({ ...post, description: 'Build things.' }), PostsCall, live())).output.posts).toEqual([]);
+    const r = await runTask(m, 'posts', prompts.posts({ ...post, description: 'Build things.\nPosts: https://jobs.ashbyhq.com/acme/1  https://board.example/acme-1\nMore.' }), PostsCall, live());
+    expect(r.output.posts.map((p) => p.url)).toEqual(['https://jobs.ashbyhq.com/acme/1', 'https://board.example/acme-1']);
+    const b = { ...parse, description: r.output.posts[0].description! };
+    expect((await match(parse, b)).output).toMatchObject({ verdict: 'same', confidence: 90 });
+    // The marker counts in POST B only.
+    expect((await match(b, parse)).output).toMatchObject({ verdict: 'different' });
+  });
+  it('fake parse keeps a Posts: line in the description', async () => {
+    const r = await runTask(fakeModels(), 'parse', 'Title: Eng\nPosts: https://board.example/acme-1', z.object({ description: z.string() }), live());
+    expect(r.output.description).toBe('Build things.\nPosts: https://board.example/acme-1');
   });
 });

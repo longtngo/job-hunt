@@ -134,11 +134,11 @@ function where(d: JobDetail, place: BarPlace, lists: Lists, today: string): stri
     if (closed) return copy.rejected.movedOn(dayOrToday(closed.at));
     if (d.sameCopy) return `Same job as another ${shortDate(d.statusChangedAt)}`;
     if (d.ended && !d.moved) return `${endedWord(d.ended)} ${shortDate(d.statusChangedAt)}`;
-    if (d.moved) return 'Looks like a job you already have';
+    if (d.moved) return d.matchedBy === 'post' ? copy.copies.known : 'Looks like a job you already have';
     const e = lists.rejected.find((x) => x.jobId === d.id);
     return e ? `Below your score line of ${e.below}` : `${endedWord()} ${shortDate(d.statusChangedAt)}`;
   }
-  if (d.stopped && d.duplicateOf) return d.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have';
+  if (d.stopped && d.duplicateOf) return d.matchedBy === 'post' ? copy.copies.known : d.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have';
   if (d.status === 'ingested' || d.status === 'initialized') {
     if (d.wokeAt) return `Back from snooze ${dayOrToday(d.wokeAt)}`;
     return d.movedBack ? copy.rejected.movedBack(dayOrToday(d.statusChangedAt)) : `Added ${ago(d.statusChangedAt)}`;

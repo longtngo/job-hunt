@@ -10,6 +10,7 @@ import { Kbd } from '@/features/shell/Shortcuts';
 import { cn } from '@/lib/utils';
 import { ActionMenu, type Item } from './ActionMenu';
 import { followItems, type useFollowUp } from './FollowUp';
+import { openPostOf, useRemoved } from './other-posts';
 import { SnoozeMenu, SnoozeSplit, type TriggerProps } from './SnoozeMenu';
 import { snoozeChoices, type SnoozeKey, type TimedKey } from './snooze';
 
@@ -88,13 +89,16 @@ function snoozeItems(act: Acts): Item[] {
   ];
 }
 
-const Post = ({ d, compact, icon, roomy, className }: { d: JobDetail; compact: boolean; /** The icon alone; the words stay in its name. */ icon?: boolean; /** A bar with many buttons: the words come back only where there is more room. */ roomy?: boolean; className?: string }) => d.url !== '' && (
-  <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} data-key="o" asChild>
-    <a href={d.url} target="_blank" rel="noopener noreferrer" title="Open post">
-      {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : roomy ? '@max-[820px]:sr-only' : '@max-[700px]:sr-only'}>Open post</span>
-    </a>
-  </Button>
-);
+const Post = ({ d, compact, icon, roomy, className }: { d: JobDetail; compact: boolean; /** The icon alone; the words stay in its name. */ icon?: boolean; /** A bar with many buttons: the words come back only where there is more room. */ roomy?: boolean; className?: string }) => {
+  const to = openPostOf(d, useRemoved(d.id));
+  return to && (
+    <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} data-key="o" asChild>
+      <a href={to.href} target="_blank" rel="noopener noreferrer" title={to.label} aria-label={to.label}>
+        {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : roomy ? '@max-[820px]:sr-only' : '@max-[700px]:sr-only'}>Open post</span>
+      </a>
+    </Button>
+  );
+};
 
 /** The bell and the date: opens the follow-up menu. `word`: the words beside it on a wide bar. */
 function Bell({ d, compact, act, followUp, word }: BarProps & { word: boolean }) {
@@ -244,12 +248,13 @@ export function PlaceButtons(p: BarProps) {
 }
 
 /** The menu's entries: everything the buttons of this place (at this width) do not have. */
-export function moreItems(p: BarProps): Item[] {
+export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): Item[] {
   const { d, place, compact, act, followUp, canApply, runs } = p;
   const first = place === 'decide' || place === 'applying';
   const items: Item[] = [];
   const hidPost = compact && (place === 'follow' || (first && canApply));
-  if (hidPost && d.url !== '') items.push({ label: 'Open post', href: d.url });
+  const post = hidPost ? openPostOf(d, removed) : null;
+  if (post) items.push({ label: 'Open post', href: post.href, title: post.label });
   items.push({ label: 'Ask about this job', key: 'C', onSelect: act.ask });
   const hasFollow = !d.archived && (place === 'stage' || (first && !(compact && canApply)) || (place === 'follow' && !compact));
   if (!hasFollow) {
@@ -274,6 +279,7 @@ export function moreItems(p: BarProps): Item[] {
 export function JobTools(p: BarProps) {
   const { d, compact, act, applyOn } = p;
   const chatOn = useContext(ChatOn).on === d.id;
+  const removed = useRemoved(d.id);
   const name = jobInSentence(d);
   const size = compact ? 'size-11' : 'size-9';
   return (
@@ -281,7 +287,7 @@ export function JobTools(p: BarProps) {
       {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line: by the setting, not by the job,
           or Next would move from one job to the next. */}
       <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && applyOn && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
-      <ActionMenu label={`More actions for ${name}`} items={moreItems(p)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
+      <ActionMenu label={`More actions for ${name}`} items={moreItems(p, removed)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );
 }

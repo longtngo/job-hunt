@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { toast } from '@/lib/messages';
 import { useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useRun, useSameCopy, useUndoDupAnswer, useUndoMove, useUndoNotDuplicate } from '@/api/hooks';
-import { jobInSentence, shortDate, siteName } from '@/lib/format';
+import { isWeb, jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 /** A move to Done the still-open check made, with nothing said since of how it ended: the post's doing, never worded as yours. */
@@ -13,7 +13,7 @@ export const postClosed = (h: HistoryItem) => h.kind === 'done' && !!h.closed &&
 
 const ITEM: Record<HistoryItem['kind'], (h: HistoryItem) => string> = {
   applied: (h) => `You applied on ${shortDate(h.at)}`,
-  done: (h) => (postClosed(h) ? copy.closedPost.history(shortDate(h.at)) : h.byAi ? `${copy.copies.movedHistory} on ${shortDate(h.at)}` : h.outcome === 'Abandoned' ? `You set it aside on ${shortDate(h.at)}` : `${h.outcome ?? 'Done'} on ${shortDate(h.at)}`),
+  done: (h) => (postClosed(h) ? copy.closedPost.history(shortDate(h.at)) : h.byPost ? `${copy.copies.movedPostHistory} on ${shortDate(h.at)}` : h.byAi ? `${copy.copies.movedHistory} on ${shortDate(h.at)}` : h.outcome === 'Abandoned' ? `You set it aside on ${shortDate(h.at)}` : `${h.outcome ?? 'Done'} on ${shortDate(h.at)}`),
   archived: (h) => `Archived on ${shortDate(h.at)}`,
   inbox: () => 'In your Inbox',
 };
@@ -72,6 +72,20 @@ const earlier = (h: HistoryItem[]): string => {
   if (postClosed(x)) return `its post closed ${d}`;
   return x.outcome === 'Rejected' ? `rejected you ${d}` : x.outcome === 'Abandoned' ? `you set it aside ${d}` : `${(x.outcome ?? 'done').toLowerCase()} ${d}`;
 };
+/** What you did with the other job, as the end of "Filtered out: ...". */
+const didWith = (o: JobRef) => {
+  if (o.status === 'snoozed') return 'you snoozed that job';
+  const x = pick(o.history ?? []);
+  if (!x) return '';
+  if (x.kind === 'inbox') return 'you have that job in your Inbox';
+  const d = shortDate(x.at);
+  if (x.kind === 'applied') return `you applied to that job ${d}`;
+  if (x.kind === 'archived') return `you archived that job ${d}`;
+  if (postClosed(x)) return `that job's post closed ${d}`;
+  if (x.outcome === 'Rejected') return `that job rejected you ${d}`;
+  if (x.byAi) return `the app set that job aside ${d}`; // the app's move, never worded as yours
+  return x.outcome === 'Abandoned' ? `you set that job aside ${d}` : `you marked that job ${(x.outcome ?? 'done').toLowerCase()} ${d}`;
+};
 /** `earlier` in parentheses after the other job's name, with its leading space; nothing when there is no state. */
 export const paren = (h: HistoryItem[]) => (earlier(h) ? ` (${earlier(h)})` : '');
 /** The other job's status for the comparison table, as the history line words it. */
@@ -89,6 +103,7 @@ const placeOf = (x?: Pick<JobSummary, 'workMode' | 'location'>) => [...new Set([
 /** Compare the two posts: this one and the earlier job side by side, each line marked Same or Different in words, then the AI's reason.
  * `other` is the earlier job's summary when the list has it. */
 export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: { job: JobSummary; orig: JobRef; otherJob?: JobSummary; /** Absent where the check gave none or did not finish. */ confidence?: number; moved: boolean }) {
+  const known = j.matchedBy === 'post';
   const board = (url: string | null | undefined) => (url ? siteName(url) : 'Not listed');
   const pay = (x?: JobSummary) => listedPay(x) ?? 'Not listed';
   const rows: [string, string, string][] = [
@@ -103,7 +118,7 @@ export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: {
     <th scope="col" className="border-b px-1.5 py-2 text-left align-top font-semibold">
       {title}
       <span className="block font-normal text-muted-foreground">{state}</span>
-      {/^https?:\/\//i.test(url) && <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center font-normal text-primary underline max-[839px]:min-h-11">Open post<span className="sr-only"> ({which})</span></a>}
+      {isWeb(url) && <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center font-normal text-primary underline max-[839px]:min-h-11">Open post<span className="sr-only"> ({which})</span></a>}
     </th>
   );
   return (
@@ -121,7 +136,8 @@ export function ComparePosts({ job: j, orig: o, otherJob, confidence, moved }: {
           ))}
         </tbody>
       </table>
-      {j.matchReason && !j.matchFailed && <><h3 className="mt-5 font-semibold">Why the AI thinks so{confidence !== undefined && `, ${confidence}% sure`}</h3><p className="mt-1 max-w-[66ch] text-base wrap-anywhere">{j.matchReason}</p></>}
+      {known && j.knownPostAt && <p className="mt-5 text-base">{copy.copies.knownFound(shortDate(j.knownPostAt))}</p>}
+      {!known && j.matchReason && !j.matchFailed && <><h3 className="mt-5 font-semibold">Why the AI thinks so{confidence !== undefined && `, ${confidence}% sure`}</h3><p className="mt-1 max-w-[66ch] text-base wrap-anywhere">{j.matchReason}</p></>}
       {!moved && <p className="mt-4 text-muted-foreground">Same job moves this post to Finished. Different job has it scored.</p>}
     </div>
   );
@@ -213,12 +229,21 @@ export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSumm
   const name = jobInSentence(j, true);
   // On the job's view the other job reads by its title alone where the company is the same.
   const link = <OtherLink o={other} onOpen={onOpen} text={other.company === j.company ? other.title : undefined} />;
+  // Research found this post for a job you have (backlog 85): no AI wording, and never its raw reason.
+  const known = j.matchedBy === 'post';
+  const knownFirst = <div>{copy.copies.knownLead} <OtherLink o={other} onOpen={onOpen} text={other.title} />{other.company && ` at ${other.company}`}.</div>;
   // A copy the AI moved to Done (also after OK, the one way back): the same two answers as the Duplicates card.
   if (moved && j.duplicateOf && barred) return (
     <ViewNote>
-      <div>Looks like the same job as {link}{stands(other)}. The AI is {moved.confidence}% sure, so it was filtered out.</div>
-      {history.length > 1 && <History h={history} />}
-      {act && detail && applyOn && <div className="mt-1.5"><ConfirmButton size="sm" className={PHONE_44} disabled={answer.isPending} label={copy.copies.applyAnyway} onConfirm={() => answerWith(true, copy.rejected.sameAnywayToast(name))} /></div>}
+      {known ? (
+        <>{knownFirst}<div>{didWith(other) ? `Filtered out: ${didWith(other)}.` : 'Filtered out.'}</div></>
+      ) : (
+        <>
+          <div>Looks like the same job as {link}{stands(other)}. The AI is {moved.confidence}% sure, so it was filtered out.</div>
+          {history.length > 1 && <History h={history} />}
+        </>
+      )}
+      {act && detail && applyOn && <div className="mt-1.5"><ConfirmButton size="sm" className={PHONE_44} disabled={answer.isPending} label={copy.copies.applyAnyway} onConfirm={() => answerWith(true, known ? `${name} moved back to your Inbox.` : copy.rejected.sameAnywayToast(name))} /></div>}
     </ViewNote>
   );
   if (moved && j.duplicateOf) return (
@@ -238,6 +263,13 @@ export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSumm
     const below = !j.matchVerdict && c !== undefined && !!min?.enabled && c < min.min; // only a same verdict can fall below your line
     const lead = j.matchVerdict === 'different' ? copy.copies.thinksDifferent : j.matchVerdict === 'unsure' || below ? copy.copies.notSure : copy.copies.looksSame;
     const actions = act && <div className="mt-1.5 flex flex-wrap gap-1.5 text-foreground" onClick={(e) => e.stopPropagation()}><WaitingButtons job={j} detail={detail} barred={barred} /></div>;
+    if (barred && known && c !== undefined && !j.matchFailed) return (
+      <ViewNote warn>
+        {knownFirst}
+        <div>Research matched it, {c}% sure.</div>
+        {actions}
+      </ViewNote>
+    );
     if (barred) return (
       <ViewNote warn>
         <div>
@@ -246,7 +278,7 @@ export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSumm
           )}
         </div>
         {/* With no confidence there is no comparison under the tabs to carry the reason. */}
-        {unsure && j.matchReason && c === undefined && <div className="mt-1">{j.matchReason}</div>}
+        {unsure && !known && j.matchReason && c === undefined && <div className="mt-1">{j.matchReason}</div>}
         {history.length > 1 && <History h={history} />}
         {actions}
       </ViewNote>
@@ -257,7 +289,7 @@ export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSumm
           {unsure ? (
             <>
               <div>{lead} <OtherLink o={other} onOpen={onOpen} />{paren(history)}{c !== undefined && `, ${c}% sure`}.{below && ` ${copy.copies.belowYours(min!.min)}`}</div>
-              {j.matchReason && <div className="mt-1">{j.matchReason}</div>}
+              {!known && j.matchReason && <div className="mt-1">{j.matchReason}</div>}
             </>
           ) : (
             <>
@@ -274,7 +306,7 @@ export function DuplicateNote({ job: j, onOpen, detail, barred }: { job: JobSumm
   const ai = !!j.duplicateOf && j.matchedBy === 'ai';
   return (
     <Box warn={j.matchFailed}>
-      <div>{ai ? copy.copies.aiLead : copy.copies.lead} <OtherLink o={other} onOpen={onOpen} />.{ai && ` ${copy.copies.aiTail}`}</div>
+      <div>{known ? copy.copies.knownLead : ai ? copy.copies.aiLead : copy.copies.lead} <OtherLink o={other} onOpen={onOpen} />.{ai && ` ${copy.copies.aiTail}`}</div>
       <History h={history} />
       {j.applyAgain ? (
         overridden

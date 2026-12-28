@@ -30,6 +30,13 @@ const titles = (xs: ReturnType<typeof matchExamples>) => xs.map((x) => `${x.titl
 describe('matchExamples', () => {
   it('none without answers', () => expect(matchExamples(h.db, 'Acme')).toEqual([]));
 
+  it('a known-post answer is no example for the judge', () => {
+    const r = answer('Acme', 'P1', 'P1b', false);
+    h.db.update(runs).set({ outputJson: JSON.stringify({ copyOf: 1, checked: [1], failed: false, confidence: 82, knownPost: { urlKey: 'k' } }) }).where(eq(runs.id, r)).run();
+    answer('Acme', 'A1', 'A1b', true);
+    expect(titles(matchExamples(h.db, 'Acme'))).toEqual(['A1|same']);
+  });
+
   it('same company first, then newest, at most 6', () => {
     answer('Globex', 'G1', 'G1b', true);
     answer('Acme', 'A1', 'A1b', true);

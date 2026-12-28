@@ -151,6 +151,22 @@ describe('status events', () => {
     expect(forJob(own)[0].text).toBe('Passed');
   });
 
+  it('the move of a known post is worded as another post of a job you have', () => {
+    const orig = mk(1);
+    addRun(orig, { output: JSON.stringify({ companyName: 'Acme', positionTitle: 'Engineer', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] }) });
+    const move = (n: number, copyOf: number) => {
+      const id = mk(n);
+      const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf, checked: [copyOf], failed: false, confidence: 90, knownPost: { urlKey: 'k' } }) }).returning().get();
+      f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+      tick();
+      return id;
+    };
+    const known = move(2, orig);
+    const gone = move(3, 9999);
+    expect(forJob(known)[0].text).toBe('Moved to Finished as another post of a job you have: Acme - Engineer');
+    expect(forJob(gone)[0].text).toBe('Moved to Finished by the AI as a copy');
+  });
+
   it('the moved copies of one original cost the same reads of runs as one: the match runs are read once and the original labelled once', () => {
     const orig = mk(1);
     addRun(orig, { output: JSON.stringify({ companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] }) });
@@ -535,4 +551,12 @@ describe.skipIf(!process.env.ACTIVITY_P1)('p1 gate', () => {
     expect(n).toBeGreaterThan(19_000);
     expect(p95).toBeLessThan(300);
   });
+});
+
+it('a done posts run with a model and a failed one show their own words', () => {
+  const id = mk(1);
+  addRun(id, { kind: 'posts' });
+  tick();
+  addRun(id, { kind: 'posts', state: 'failed', errorKind: 'unknown', error: 'boom' });
+  expect(texts(forJob(id))).toEqual(expect.arrayContaining(['Looked for other posts', 'Looking for other posts failed']));
 });

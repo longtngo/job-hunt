@@ -61,7 +61,7 @@ const mount = async (d: JobDetail, props: { lists?: Lists; closedUnder?: boolean
 };
 const under = (o: Parameters<typeof mount>[1] = {}, d = waiting()) => mount(d, { lists: lists(), closedUnder: true, ...o });
 const bar = () => screen.getByRole('toolbar', { name: 'Actions for Co1' });
-const names = () => [...bar().querySelectorAll('[data-bar-row] button, [data-bar-row] a')].map((e) => e.getAttribute('aria-label') ?? e.textContent!.replace(/[A-Z]$/, ''));
+const names = () => [...bar().querySelectorAll('[data-bar-row] button, [data-bar-row] a')].map((e) => e.getAttribute('aria-label')?.replace(/^Open post on .*/, 'Open post') ?? e.textContent!.replace(/[A-Z]$/, ''));
 const press = (name: string) => fireEvent.click(within(bar()).getByRole('button', { name }));
 const note = () => document.querySelector<HTMLElement>('[data-closed-note]');
 const lines = () => [...note()!.querySelectorAll('p > *')].map((e) => e.textContent);

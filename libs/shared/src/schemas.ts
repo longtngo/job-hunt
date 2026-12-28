@@ -35,12 +35,12 @@ export const Ending = z.enum(['noReply', 'withdrew']);
 export type Ending = z.infer<typeof Ending>;
 /** How a Done job ended, as the user says it (`endedWord`). */
 export type Ended = Ending | 'passed' | 'accepted' | 'rejected';
-export const RunKind = z.enum(['read', 'match', 'screen', 'research', 'score', 'round']);
+export const RunKind = z.enum(['read', 'match', 'screen', 'research', 'score', 'round', 'posts']);
 export type RunKind = z.infer<typeof RunKind>;
 const RunState = z.enum(['queued', 'running', 'done', 'failed', 'superseded']);
 type RunState = z.infer<typeof RunState>;
-/** The runs that move a job through ingest; `round` runs belong to a round, not the job. */
-export type PipelineKind = Exclude<RunKind, 'round'>;
+/** The runs that move a job through ingest; `round` runs belong to a round, and `posts` is extra work after research, not a step. */
+export type PipelineKind = Exclude<RunKind, 'round' | 'posts'>;
 /** The ingest steps a job's progress counts: read, quick check, research, score. */
 export const PIPELINE_STEPS = 4;
 /** The outside-pay lookup's own time bound; its error copy names the same number of minutes. */
@@ -200,8 +200,12 @@ export type MatchVerdict = z.infer<typeof MatchVerdict>;
 
 /** The `match` step's stored output: the job judged the same (null for none), the candidates asked, and whether the judge failed. */
 /** `verdict` is set only when a flagged copy's own original was judged not the same (copyOf null): its reason and confidence are kept too. */
-export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional(), confidence: z.number().optional(), verdict: z.enum(['different', 'unsure']).optional() });
+export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional(), confidence: z.number().optional(), verdict: z.enum(['different', 'unsure']).optional(), knownPost: z.object({ foundAt: z.string().optional() }).optional() });
 export type MatchOutput = z.infer<typeof MatchOutput>;
+
+/** The `posts` step's search answer: other postings of the job's opening, as the model read them. */
+export const PostsCall = z.object({ posts: z.array(z.object({ url: z.string(), site: z.string().nullable(), title: z.string().nullable(), location: z.string().nullable(), workMode: z.string().nullable(), salary: z.string().nullable(), technologies: z.array(z.string()).nullable(), description: z.string().nullable() })) });
+export type PostsCall = z.infer<typeof PostsCall>;
 
 export const BREAKDOWN_KEYS = ['skills', 'level', 'location', 'pay', 'bonus_equity', 'culture'] as const;
 /** bonus_equity: absent = scored before it existed, null = not stated; a wrong-typed value reads as absent so it never fails a score or a stored read. */
@@ -409,8 +413,10 @@ export interface JobSummary {
   similarApplied: JobRef | null;
   /** The newest done copy check since the read failed (the AI check did not run). */
   matchFailed: boolean;
-  /** How `duplicateOf` was set: the read's exact title check or the AI judge. */
-  matchedBy: 'title' | 'ai' | null;
+  /** How `duplicateOf` was set: the read's exact title check, the AI judge, or `post` (a known post of a job you have). */
+  matchedBy: 'title' | 'ai' | 'post' | null;
+  /** When research found the post that made this a copy (ISO), for `matchedBy` 'post'. */
+  knownPostAt?: string;
   /** The AI judge's confidence (0-100) and reason for `duplicateOf`, from the newest match since the read; absent when the judge gave none. */
   matchConfidence?: number;
   matchReason?: string;
@@ -431,7 +437,7 @@ export interface JobSummary {
 }
 
 /** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
-export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string; /** This move to Done was the AI's, as a copy of another job. */ byAi?: true;
+export type HistoryItem = { kind: 'applied' | 'done' | 'archived' | 'inbox'; outcome?: Outcome; at: string; /** This move to Done was the AI's, as a copy of another job. */ byAi?: true; /** With `byAi`: the copy was a post research found, not the AI's judgement. */ byPost?: true;
   /** A move to Done: how it ended, as `JobSummary.ended`; absent for one the app made. */ ended?: Ended;
   /** A move to Done: the user's "Same" answer on a waiting copy. */ sameCopy?: true;
   /** A move to Done the still-open check made: the post had closed. */ closed?: true };
@@ -483,7 +489,13 @@ export interface CompanyInfo {
   researchError?: { message: string; at: string };
 }
 
+/** Another post of the same opening, as the job page lists it; `employer`: the employer's own site. */
+export interface OtherPost { urlKey: string; url: string; site: string; title: string | null; employer: boolean }
+export interface OtherPosts { state: 'not-searched' | 'loading' | 'error' | 'done'; searchedAt?: string; items: OtherPost[] }
+
 export interface JobDetail extends JobSummary {
+  /** Optional: `JobDetail` is fetched with no zod parse; absent reads as not searched. */
+  otherPosts?: OtherPosts;
   parse: ParseOutput | null;
   /** The post's line aimed at applicants or AI (ai-text.ts): what the newest read stored, else what the search snippet says. */
   postLine?: PostLine | null;

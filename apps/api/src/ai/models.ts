@@ -1,6 +1,6 @@
 import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { Summaries, TOPICS, type McpFeature, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
+import { Summaries, TOPICS, type McpFeature, type PostsCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { breaker } from './breaker';
 import type { searchGuard } from './search-guard';
 import { SHELL } from '../shell/shell-mode';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'posts';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
@@ -27,6 +27,7 @@ export const TOOLS: Record<Task, string[]> = {
   learn: [],
   search: ['WebSearch'],
   match: [],
+  posts: ['WebSearch', 'WebFetch'],
   skillList: [],
   skillMatch: [],
   applyMap: [],
@@ -38,8 +39,8 @@ export const TOOLS: Record<Task, string[]> = {
 /** The MCP feature whose ticked servers a task may use. The chat path takes its servers from `ChatModelOpts`, never from `mcpFor`. */
 const FEATURE_OF: Partial<Record<Task, McpFeature>> = { applyEssay: 'essay' };
 
-/** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29); every other task gets 12. The employer search (client) does web search and fetch like research, so it gets research's 25 (turns not measured for client; its calls take about 15 s a turn). */
-const BASE_TURNS: Partial<Record<Task, number>> = { client: 25, research: 25, pay: 29 };
+/** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29, the posts probe ran at 20); every other task gets 12. The employer search (client) does web search and fetch like research, so it gets research's 25 (turns not measured for client; its calls take about 15 s a turn). */
+const BASE_TURNS: Partial<Record<Task, number>> = { client: 25, research: 25, pay: 29, posts: 20 };
 
 /** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names. */
 export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeCodeSettings {
@@ -83,7 +84,7 @@ export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () 
     const hooks = o?.guard ? { ...s.hooks, PreToolUse: [...(s.hooks?.PreToolUse ?? []), o.guard] } : s.hooks;
     return provider(SONNET, { ...s, ...(hooks && { hooks }), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
   };
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
@@ -121,6 +122,7 @@ export const FIXED: Record<Task, unknown> = {
     ],
   } satisfies z.infer<typeof SearchCall>,
   match: { verdict: 'different', reason: 'fake' },
+  posts: { posts: [] } satisfies PostsCall,
   skillList: {
     skills: [{ name: 'TypeScript', kind: 'language', lastYear: 2026, platform: null, from: 'role', evidence: 'Fake evidence.' }],
   } satisfies SkillListCall,
@@ -147,10 +149,12 @@ const MISFIT_LINE = /^Misfit: (.+)$/m;
 const VIA_LINE = /^Via: (.+)$/m;
 const EMPLOYER_LINE = /^Employer: (.+)$/m;
 const CLIENT_LINE = /^Client: (.+)$/m;
+const POSTS_LINE = /^Posts: (.+)$/m;
 /** In the prompts the post is escaped JSON (`\n`, `\u003c`): each pattern takes the rest of a JSON string, and `decoded` reads it back. */
 const STR = '((?:[^"\\\\\\n]|\\\\.)+)';
 const MISFIT_IN_POST = new RegExp(`Misfit: ${STR}`);
 const CLIENT_IN_POST = new RegExp(`Client: ${STR}`);
+const POSTS_IN_POST = new RegExp(`Posts: ${STR}`);
 const POSTER_IN_POST = new RegExp(`"postedBy":\\[\\{"name":"${STR}"`);
 /** A legacy parse has no chain: a `Poster: <name>` line in its description stands in for it. */
 const POSTER_LINE_IN_POST = new RegExp(`Poster: ${STR}`);
@@ -169,10 +173,11 @@ const fakeParse = (text: string) => {
   const misfit = line(MISFIT_LINE);
   const via = line(VIA_LINE);
   const client = line(CLIENT_LINE);
+  const posts = line(POSTS_LINE);
   return {
     ...(FIXED.parse as object), companyName: line(COMPANY_LINE) ?? 'Acme', positionTitle: line(TITLE_LINE) ?? 'Engineer',
     postedBy: via ? [{ name: via, kind: 'aggregator' }] : [], employer: line(EMPLOYER_LINE) ?? null,
-    ...((misfit || client) && { description: `Build things.${misfit ? `\nMisfit: ${misfit}` : ''}${client ? `\nClient: ${client}` : ''}` }),
+    ...((misfit || client || posts) && { description: `Build things.${misfit ? `\nMisfit: ${misfit}` : ''}${client ? `\nClient: ${client}` : ''}${posts ? `\nPosts: ${posts}` : ''}` }),
   };
 };
 /** The fake client search finds the employer only when the post carries a `Client: <name>` line (kept in the parsed description), and
@@ -181,6 +186,14 @@ const fakeClient = (text: string) => {
   const client = decoded(CLIENT_IN_POST, text);
   return client ? { ...(FIXED.client as object), client, poster: decoded(POSTER_IN_POST, text) ?? decoded(POSTER_LINE_IN_POST, text) ?? null, confidence: 'high', how: 'fake' } : FIXED.client;
 };
+/** The fake posts search lists the URLs of a `Posts: <url> <url>` line in the post (none without one). Each carries `FAKE-SAME`,
+ * which the fake copy judge reads as the same opening when it is POST B. */
+const fakePosts = (text: string) => ({
+  posts: (decoded(POSTS_IN_POST, text)?.split(/\s+/) ?? []).map((url) => ({
+    url, site: null, title: 'Engineer', location: 'Remote', workMode: 'Remote', salary: null, technologies: [], description: 'FAKE-SAME post of this job.',
+  })),
+});
+const fakeMatch = (text: string) => (/\nPOST B:\n[\s\S]*FAKE-SAME/.test(text) ? { verdict: 'same', reason: 'fake', confidence: 90 } : FIXED.match);
 /** The fake score gives one adjustment (pay -1) from the first learned preference sent (`"id":"p<n>"` in the prompt), so the learned line and its opt-out run end to end.
  * A learned dealbreaker fence plus a `rule-hit/` post (on the `Job:` line, which the fake reader's title carries) hits the first rule sent. */
 const fakeScore = (text: string) => {
@@ -308,7 +321,7 @@ export function fakeModels(): Models {
       // `FAKE-SLOW-MATCH` in the post holds its skill match, so an e2e test can see a job wait for it.
       if (task === 'skillMatch' && promptText(options.prompt).includes('FAKE-SLOW-MATCH')) await delay(15_000, undefined, { signal: options.abortSignal });
       return {
-        content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : FIXED[task]) }],
+        content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : task === 'posts' ? fakePosts(promptText(options.prompt)) : task === 'match' ? fakeMatch(promptText(options.prompt)) : FIXED[task]) }],
         finishReason: { unified: 'stop', raw: 'stop' },
         usage: {
           inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -318,5 +331,5 @@ export function fakeModels(): Models {
       };
     },
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
 }

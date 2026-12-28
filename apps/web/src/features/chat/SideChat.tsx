@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import { plain } from '@/features/shared/markdown-parse';
 import { Markdown } from '@/features/shared/Markdown';
 import { Callout } from '../applying/ApplyPanel';
+import { openPostOf, useRemoved } from '../detail/other-posts';
 import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
@@ -174,6 +175,8 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const applyOn = useApplyEnabled(); // off: no run is read, so no essay chips
   const jobQ = useJob(jobId);
   const job = jobQ.data;
+  const removed = useRemoved(jobId);
+  const post = job && openPostOf(job, removed);
   const jobs = useJobs().data?.jobs;
   const listed = jobs?.find((j) => j.id === jobId);
   const company = job?.company ?? listed?.company ?? null;
@@ -346,7 +349,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
                   <DropdownMenuSeparator />
                   <DropdownMenuItem className="min-h-11" onSelect={() => press('a')}>I applied</DropdownMenuItem>
                   <DropdownMenuItem className="min-h-11" onSelect={() => press('p')}>Pass</DropdownMenuItem>
-                  {job.url !== '' && <DropdownMenuItem className="min-h-11" asChild><a href={job.url} target="_blank" rel="noopener noreferrer">Open post</a></DropdownMenuItem>}
+                  {post && <DropdownMenuItem className="min-h-11" asChild><a href={post.href} title={post.label} aria-label={post.label} target="_blank" rel="noopener noreferrer">Open post</a></DropdownMenuItem>}
                 </>
               )}
             </DropdownMenuContent>

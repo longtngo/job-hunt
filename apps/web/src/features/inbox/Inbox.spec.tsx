@@ -448,7 +448,46 @@ describe('the bell on a Follow up row', () => {
   });
 });
 
+describe('a waiting copy in To decide', () => {
+  it.each([['post', 'Another post of a job you have'], ['ai', 'Maybe a job you already have']] as const)('matched by %s: the row says "%s" and keeps how sure', async (matchedBy, said) => {
+    data = { ...data, jobs: data.jobs.map((j) => (j.id === 3 ? { ...j, stopped: true, matchedBy } : j)) };
+    await live();
+    expect(line(3)).toBe(said);
+    expect(within(row(3)).getByTestId('score').textContent).toContain('61%');
+  });
+});
+
 describe('the Filtered list', () => {
+  const orig = { id: 1, company: 'Valon', companySource: 'post' as const, via: [], url: 'https://x.test/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+  const found = new Date(2026, 11, 20, 12).toISOString();
+  const copyRows = (o: Partial<JobSummary>) => { data = { ...data, jobs: data.jobs.map((j) => (j.id === 11 || j.id === 12 ? { ...j, duplicateOf: orig, ...o } : j)), rejected: [], duplicates: [11, 12].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 82, at: ago(1) })) }; };
+  const title = (id: number) => row(id).querySelector('[data-line]')!.getAttribute('title');
+
+  it('a known post: link tile with no %, "Another post of a job you have", and when research found it', async () => {
+    copyRows({ matchedBy: 'post', knownPostAt: found });
+    await live({ start: 'filtered' });
+    const tile = within(row(11)).getByTestId('score');
+    expect(tile.textContent).toBe('Another post of a job you have');
+    expect(tile.querySelector('svg.lucide-link')).toBeTruthy();
+    expect(tile.className).toContain('bg-muted');
+    expect(line(11)).toBe('Another post of a job you have');
+    expect(title(11)).toMatch(/^Research found this post on Dec 20\. Filtered \w{3} \d+\.$/);
+  });
+
+  it('a known post with no date says only when it was filtered', async () => {
+    copyRows({ matchedBy: 'post' });
+    await live({ start: 'filtered' });
+    expect(title(11)).toMatch(/^Filtered \w{3} \d+\.$/);
+  });
+
+  it('an AI copy keeps its wording (control)', async () => {
+    copyRows({ matchedBy: 'ai' });
+    await live({ start: 'filtered' });
+    expect(within(row(11)).getByTestId('score').textContent).toContain('82%');
+    expect(line(11)).toBe('Looks like a job you already have');
+    expect(title(11)).toContain('82% sure.');
+  });
+
   it('Move to Inbox sends the move, and its Undo takes it back', async () => {
     await live({ start: 'filtered' });
     expect(button('Move to Inbox: Co11').querySelector('svg.lucide-undo-2')).toBeTruthy();

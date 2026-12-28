@@ -10,7 +10,7 @@ import { useAddRound, useDeleteRound, useLostSave, usePatchRound, useResearchRou
 import { inputRefused } from '@/api/client';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { cn, safeJson } from '@/lib/utils';
-import { jobInSentence, shortDate } from '@/lib/format';
+import { isWeb, jobInSentence, shortDate } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
 import { useRowGone } from '@/lib/too-soon';
 
@@ -123,8 +123,6 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, onSh
     </form>
   );
 }
-
-const isWeb = (u: string) => /^https?:\/\//i.test(u);
 
 // What research found for one round (`runs`: THIS round's runs, oldest first): the newest finished run,
 // and the newest run's error when it failed (the older result, if any, stays below it). While one is in flight the button says so.

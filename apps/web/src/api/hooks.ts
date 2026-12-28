@@ -69,7 +69,7 @@ export const useActivity = () =>
   useQuery({ queryKey: ['activity'], queryFn: () => api<ActivityData>('GET', 'activity'), refetchInterval: 30_000, refetchOnWindowFocus: true });
 
 export const useJob = (id: number | null) =>
-  useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress || q.state.data?.matching ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
+  useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress || q.state.data?.matching || q.state.data?.otherPosts?.state === 'loading' ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
 
 /** What is known about a company. One not there is not asked for again, as a job (useJob). */
 export const useCompany = (key: string) =>
@@ -200,6 +200,8 @@ export const useMarkViewed = (meta?: { silent: true }) => useApi((b: { ids: numb
 export const useClosedSeen = () => useApi((b: { upTo: string }) => api('POST', 'post-check/seen', b), [], { silent: true }, undefined, () => false);
 export const useMarkWakeSeen = (meta?: { silent: true }) => useApi((b: { ids: number[] }) => api('POST', 'jobs/wake-seen', b), [], meta, undefined, () => false); // dismissing the badge writes no event
 export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs', 'company'], meta, undefined, queuesOnly);
+/** × (removed) and Undo on one of a job's other posts. */
+export const usePostRemoved = () => useApi(({ id, urlKey, removed }: { id: number; urlKey: string; removed: boolean }) => api('PATCH', `jobs/${id}/posts`, { urlKey, removed }), [], undefined, { id: 'posts' }, () => false); // one at a time: an Undo never lands before its ×
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
 export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
 export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly, DECIDES);

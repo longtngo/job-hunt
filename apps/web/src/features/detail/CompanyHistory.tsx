@@ -17,7 +17,7 @@ const howEnded = (x: Done) => x.ended ?? (x.outcome === 'Rejected' ? 'rejected' 
 const EVENT = (x: HistoryItem): string => {
   switch (x.kind) {
     case 'applied': return `Applied ${shortDate(x.at)}`;
-    case 'done': return `${postClosed(x) ? copy.closedPost.group : x.sameCopy ? 'Same job as another' : x.byAi ? copy.copies.movedHistory : endedWord(howEnded(x as Done))} ${shortDate(x.at)}`;
+    case 'done': return `${postClosed(x) ? copy.closedPost.group : x.sameCopy ? 'Same job as another' : x.byPost ? copy.copies.movedPostHistory : x.byAi ? copy.copies.movedHistory : endedWord(howEnded(x as Done))} ${shortDate(x.at)}`;
     case 'archived': return `Archived ${shortDate(x.at)}`;
     case 'inbox': return 'In your Inbox';
   }
@@ -45,7 +45,7 @@ export function CompanyHistory({ d, onOpen }: { d: JobDetail; onOpen: (id: numbe
           <li key={o.id} data-same={String(o.same)} className={cn('px-3 py-2 first:rounded-t-lg last:rounded-b-lg', o.same && 'bg-accent')}>
             <div className="text-sm wrap-anywhere [&_[role=button]]:underline"><OtherLink o={o} onOpen={onOpen} text={o.title} /></div>
             <div className="text-xs text-muted-foreground">
-              <span className={cn(o.same && 'font-semibold text-primary')}>{o.same ? (d.matchedBy === 'ai' && o.id === d.duplicateOf?.id ? 'Same opening (AI)' : 'Same role') : 'Different role'}</span>, on {o.via[0] ?? siteName(o.url)}
+              <span className={cn(o.same && 'font-semibold text-primary')}>{d.matchedBy === 'post' && o.id === d.duplicateOf?.id ? copy.copies.knownHistory : o.same ? (d.matchedBy === 'ai' && o.id === d.duplicateOf?.id ? 'Same opening (AI)' : 'Same role') : 'Different role'}</span>, on {o.via[0] ?? siteName(o.url)}
             </div>
             <div className="flex flex-wrap gap-x-3.5 gap-y-0.5">
               {o.history.map((x, i) => <span key={i} className={cn('text-xs', tone(x))}>{EVENT(x)}</span>)}

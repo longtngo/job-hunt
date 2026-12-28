@@ -2,7 +2,7 @@ import { asSchema } from 'ai';
 import { toJSONSchema } from 'zod';
 import type { BreakdownKey, CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, Distilled, ScreenOutput, MatchOutput, MatchVerdict, DupAuto, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, Distilled, ScreenOutput, MatchOutput, MatchVerdict, DupAuto, PostsCall, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -104,7 +104,7 @@ describe('schemas', () => {
     expect(ScoreLearnedCall.parse(forged)).not.toHaveProperty('learned');
   });
   it('match and screen are run kinds between read and research, with a misfit verdict and a reason', () => {
-    expect(RunKind.options).toEqual(['read', 'match', 'screen', 'research', 'score', 'round']);
+    expect(RunKind.options).toEqual(['read', 'match', 'screen', 'research', 'score', 'round', 'posts']);
     expect(MatchOutput.safeParse({ copyOf: null, checked: [3], failed: false }).success).toBe(true);
     expect(MatchOutput.safeParse({ copyOf: 4, checked: [4], failed: false, confidence: 92 }).success).toBe(true);
     expect(MatchOutput.safeParse({ copyOf: 4, checked: [4], failed: false, confidence: '92' }).success).toBe(false);
@@ -269,5 +269,18 @@ describe('MatchVerdict and DupAuto', () => {
     expect(DupAuto.safeParse({ enabled: true, min: 50 }).success && DupAuto.safeParse({ enabled: false, min: 100 }).success).toBe(true);
     expect(DupAuto.safeParse({ enabled: true, min: 85, extra: 1 }).success).toBe(false);
     expect(DupAuto.safeParse({ min: 85 }).success).toBe(false);
+  });
+});
+
+describe('other posts of a job', () => {
+  it('MatchOutput keeps knownPost and reads an old output without it', () => {
+    expect(MatchOutput.parse({ copyOf: 7, checked: [7], failed: false, confidence: 82, knownPost: { foundAt: '2026-12-20T00:00:00.000Z' } }).knownPost).toEqual({ foundAt: '2026-12-20T00:00:00.000Z' });
+    expect(MatchOutput.parse({ copyOf: null, checked: [], failed: false }).knownPost).toBeUndefined();
+  });
+  it('PostsCall takes a candidate with nulls, and refuses one with no url', () => {
+    const c = { url: 'https://a.example/1', site: null, title: null, location: null, workMode: null, salary: null, technologies: null, description: null };
+    expect(PostsCall.parse({ posts: [c] }).posts).toHaveLength(1);
+    const { url: _, ...noUrl } = c;
+    expect(PostsCall.safeParse({ posts: [noUrl] }).success).toBe(false);
   });
 });

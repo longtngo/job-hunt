@@ -50,6 +50,7 @@ const OUT: Record<RunKind, unknown> = {
   research: { facts: [] },
   score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
   round: { people: [] },
+  posts: { posts: [], candidates: [], failedJudges: 0, costUsd: null },
 };
 
 beforeEach(async () => {
@@ -69,7 +70,7 @@ beforeEach(async () => {
     });
   let clock = 0;
   lane = new LinkedinLane(() => (clock += 1_000_000)); // every gap has elapsed by the next look
-  pipe = new PipelineService(handle, { read: handler, match: handler, screen: handler, research: handler, score: handler, round: handler }, defaultClassify, lane);
+  pipe = new PipelineService(handle, { read: handler, match: handler, screen: handler, research: handler, score: handler, round: handler, posts: handler }, defaultClassify, lane);
   jobsSvc = new JobsService(handle, pipe, () => Date.now());
   jobsSvc.onModuleInit();
   svc = new ProfileService(handle, pipe, home);
@@ -194,6 +195,8 @@ describe('I11 profile version', () => {
     ans(c, rc, true, 50);
     ans(d, rd, null, 60); // only an OK
     ans(e, re, true, 70); // a run with no original: left out
+    const k = copy(6);
+    ans(k, run(k, { ...m, confidence: 82, knownPost: { urlKey: 'k' } }), false, 80); // a known post's answer says nothing about the judge
     const got = svc.get().dupAnswers!;
     expect(got).toEqual([
       { jobId: c, otherId: orig, company: 'Ac me\n$|[*', title: '-Eng', confidence: 88, same: true, at: new Date(50).toISOString() },

@@ -41,7 +41,7 @@ let holds: Map<string, () => void>;
 
 const db = () => handle.db;
 const DEFAULTS: Record<RunKind, unknown> = {
-  read: PARSE, match: { copyOf: null, checked: [], failed: false }, screen: { obviousMisfit: false, reason: '' }, research: { facts: [] }, score: scored(4), round: { people: [] },
+  read: PARSE, match: { copyOf: null, checked: [], failed: false }, screen: { obviousMisfit: false, reason: '' }, research: { facts: [] }, score: scored(4), round: { people: [] }, posts: { posts: [], candidates: [], failedJudges: 0, costUsd: null },
 };
 function boot() {
   const handler: Handler = async (run) => {
@@ -52,7 +52,7 @@ function boot() {
     if (o !== undefined) return { output: o, model: 'm' };
     return { output: run.kind === 'read' ? { ...PARSE, companyName: `Co${run.jobId}`, positionTitle: `Role-${run.jobId}` } : DEFAULTS[run.kind as RunKind], model: 'm' };
   };
-  pipe = new PipelineService(handle, { read: handler, match: handler, screen: handler, research: handler, score: handler, round: handler }, defaultClassify, new LinkedinLane(() => 0));
+  pipe = new PipelineService(handle, { read: handler, match: handler, screen: handler, research: handler, score: handler, round: handler, posts: handler }, defaultClassify, new LinkedinLane(() => 0));
   svc = new JobsService(handle, pipe, () => Date.now());
   svc.onModuleInit();
   const real = svc.decide.bind(svc);

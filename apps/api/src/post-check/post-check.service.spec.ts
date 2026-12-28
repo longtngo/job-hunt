@@ -509,7 +509,7 @@ describe('the lane', () => {
     let release!: () => void;
     const idle: Handler = () => new Promise(() => undefined);
     const handler: Handler = () => { order.push('pipeline'); return new Promise((r) => (release = () => r({ output: post('P'), model: 'fake' }))); };
-    const pipe = new PipelineService(f.handle, { read: handler, screen: idle, research: idle, score: idle, round: idle, match: idle }, defaultClassify, lane);
+    const pipe = new PipelineService(f.handle, { read: handler, screen: idle, research: idle, score: idle, round: idle, match: idle, posts: idle }, defaultClassify, lane);
     const h = held();
     const name = (url: string) => `check ${[a, b, c].indexOf(f.handle.db.select().from(jobs).where(eq(jobs.url, url)).get()!.id) + 1}`;
     const reader: PageReader = {

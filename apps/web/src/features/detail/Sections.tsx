@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useJobSkills, useLostSave, usePatchJob, usePendingScores, useRun, useSetNote, useSetScores } from '@/api/hooks';
-import { jobInSentence, shortDate, siteName } from '@/lib/format';
+import { isWeb, jobInSentence, shortDate, siteName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { focusLost } from '@/lib/return-focus';
 import { api, ApiError, inputRefused } from '@/api/client';
@@ -24,6 +24,7 @@ import { holdUnload } from '@/features/profile/leave';
 import { CONTROL } from '@/features/profile/SettingRow';
 import { Insights, InsightsSkeleton, WebLink } from './Insights';
 import { LearnedLine } from './LearnedLine';
+import { OtherPosts } from './OtherPosts';
 import { useSkillActions } from './skills/actions';
 import { MatchingLine, NO_SKILLS, skillsState, Waits } from './skills/parts';
 import { Requirements } from './skills/Why';
@@ -511,8 +512,6 @@ export function Why({ d, onLearned, filtered, onSkills, onSkillsSettings }: { d:
   );
 }
 
-// Source links open only for http(s); anything else is shown as plain text.
-const isWeb = (u: string) => /^https?:\/\//i.test(u);
 const SURE: Record<NonNullable<Client['sure']>, string> = { high: 'Very likely', medium: 'Likely', low: 'Unsure' };
 const sureOf = (c: Client) => (c.how === 'post' ? 'Named in the post' : c.how === 'user' ? 'You set it' : c.sure && SURE[c.sure]);
 const KIND: Partial<Record<NonNullable<NonNullable<JobDetail['parse']>['postedBy']>[number]['kind'], string>> = { aggregator: 'aggregator', agency: 'agency', recruiter: 'recruiter' };
@@ -731,6 +730,7 @@ export function Description({ d }: { d: JobDetail }) {
           </>
         )}
       </dl>
+      <OtherPosts d={d} />
       {p ? <p className="mt-2 whitespace-pre-line">{(p.description ?? '').trim() ? p.description : copy.notListed}</p> : <p>Not read yet.</p>}
       {!!p?.benefits.length && <p className="mt-2"><b>Benefits listed:</b> {p.benefits.join(', ')}</p>}
     </>

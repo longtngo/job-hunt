@@ -1,7 +1,7 @@
 import { memo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { toast } from '@/lib/messages';
-import { BanIcon, BellIcon, InfoIcon, Undo2Icon } from 'lucide-react';
+import { BanIcon, BellIcon, InfoIcon, LinkIcon, Undo2Icon } from 'lucide-react';
 import { copy, daysSince, endedWord, statusLabel, type ClosedEntry, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
@@ -68,6 +68,7 @@ export interface JobRowProps {
 function whyFiltered({ job: j, line, entry: e, duplicate: d, closed: c, onlyClosed }: JobRowProps): { short: string; full: string } {
   if (c) return { short: (onlyClosed ? copy.closedPost.alone : copy.closedPost.row)(c.reason), full: `${copy.closedPost.said(siteName(j.url), c.reason)} ${copy.rejected.movedOn(dayOrToday(c.at))}.` };
   const moved = e || d ? ` ${copy.rejected.movedOn(shortDate((e ?? d)!.at))}.` : '';
+  if (d && j.matchedBy === 'post') return { short: copy.copies.known, full: `${j.knownPostAt ? copy.copies.knownFound(shortDate(j.knownPostAt)) : ''}${moved}`.trim() };
   if (d) {
     const o = j.duplicateOf;
     return { short: 'Looks like a job you already have', full: `${o ? `${copy.copies.sameAs(j.title !== null && j.title === o.title)} ${jobInSentence(o)} - ${o.title}${paren(o.history)}, ${d.confidence}% sure.` : ''}${moved}` };
@@ -122,7 +123,7 @@ function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNo
     const why = whyFiltered(p);
     return { body: why.short, full: why.full, aside: aged((closed ?? entry ?? duplicate)?.at ?? j.statusChangedAt, 'filtered') };
   }
-  if (j.stopped) return { ...plain(j.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have'), aside: aged(j.statusChangedAt, 'added') };
+  if (j.stopped) return { ...plain(j.matchedBy === 'post' ? copy.copies.known : j.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have'), aside: aged(j.statusChangedAt, 'added') };
   if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
   const next = j.nextRound && (j.nextRound.scheduledAt ? `Interview ${shortDate(j.nextRound.scheduledAt)}` : `Next: ${j.nextRound.kind}`);
   const unscored = j.score == null && !j.matching ? (noProfile ? 'No score yet: set up your profile' : 'Not scored') : null;
@@ -159,6 +160,8 @@ function Chip({ job: j, duplicate, noProfile }: JobRowProps) {
   const sure = duplicate?.confidence ?? (j.stopped ? j.matchConfidence : undefined);
   const box = 'h-6 w-10 rounded text-sm';
   if (j.stopped && j.matchFailed) return <span data-testid="score" className={cn(box, 'grid place-items-center bg-mid-soft font-semibold text-mid')}><span aria-hidden>?</span><span className="sr-only">Copy check failed</span></span>;
+  // Research matched it, not the AI: no percentage.
+  if (duplicate && j.matchedBy === 'post') return <span data-testid="score" className={cn(box, 'grid place-items-center bg-muted text-muted-foreground')}><LinkIcon aria-hidden className="size-3.5" /><span className="sr-only">{copy.copies.known}</span></span>;
   if (sure !== undefined) return <span data-testid="score" className={cn(box, 'grid place-items-center bg-mid-soft font-semibold text-mid tabular-nums')}>{sure}%<span className="sr-only"> sure it is a job you have</span></span>;
   return <ScoreTile className={box} score={j.score} stale={j.stale} noProfile={noProfile && j.score == null} ingest={j.matching || (!!j.progress && !j.error && j.status === 'initialized')} error={!!j.error && !j.progress && j.status === 'initialized'} />;
 }

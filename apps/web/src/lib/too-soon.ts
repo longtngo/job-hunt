@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 
 /** A finger's press this soon after a question took a button's place was aimed at what stood there before (a double tap). A key press is meant. */
-export const tooSoon = (e: { detail: number }, since: number, ms = 800) => e.detail > 0 && Date.now() - since < ms;
+export const tooSoon = (e: { detail: number }, since: number, ms = 800, keys = false) => (keys || e.detail > 0) && Date.now() - since < ms;
 /** A refused press shows on its button for a moment. Seen, not read: an outline moves nothing, says nothing to a screen reader and is no motion. */
 export const refused = (b: Element) => {
   const outline = { outline: '3px solid var(--mid)', outlineOffset: '2px' };
@@ -9,8 +9,8 @@ export const refused = (b: Element) => {
 };
 type Press = { detail: number; currentTarget: Element };
 /** `tooSoon`, and a refused press shows. */
-const justBefore = (e: Press, since: number) => {
-  const soon = tooSoon(e, since);
+const justBefore = (e: Press, since: number, ms?: number, keys?: boolean) => {
+  const soon = tooSoon(e, since, ms, keys);
   if (soon) refused(e.currentTarget);
   return soon;
 };
@@ -38,10 +38,11 @@ export function useJustChanged(key: unknown) {
 }
 
 /** For what the person's own press redraws: call `redrawn` once it has; ask with a press, true says that was just before. What changes
- * by itself holds nothing. */
-export function useOwnRedraw() {
+ * by itself holds nothing. `ms` and `keys`: where a control takes the pressed one's place and takes it back (the job's other posts, × and
+ * Undo) the hold is shorter, to be pressed again at will, and holds a key press too. */
+export function useOwnRedraw({ ms, keys }: { ms?: number; keys?: boolean } = {}) {
   const at = useRef(-Infinity);
-  return [() => { at.current = Date.now(); }, (e: Press) => justBefore(e, at.current)] as const;
+  return [() => { at.current = Date.now(); }, (e: Press) => justBefore(e, at.current, ms, keys)] as const;
 }
 
 /**

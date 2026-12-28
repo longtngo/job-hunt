@@ -1,13 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
-import { copy, errorMessage, localDay, type AdapterEntry, type SearchHit, type SearchInput } from '@jh/shared';
+import { copy, errorMessage, localDay, urlKey, type AdapterEntry, type SearchHit, type SearchInput } from '@jh/shared';
 import { APICallError, LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
-import { jobs, profile, runs, searches, searchAdapterState, searchHits, searchRuns } from '../db/schema';
+import { jobPosts, jobs, profile, runs, searches, searchAdapterState, searchHits, searchRuns } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { chromium } from 'playwright';
 import { handlers } from '../pipeline/handlers';
@@ -261,6 +261,48 @@ describe('hand off (I2, I3, I9)', () => {
 });
 
 describe('filter', () => {
+  describe('known posts (I6)', () => {
+    /** A live post row of `jobId` at `url`. */
+    const post = (jobId: number, url: string, o: Partial<typeof jobPosts.$inferInsert> = {}) => {
+      const k = urlKey(url);
+      if (!('key' in k)) throw new Error('bad url');
+      db().insert(jobPosts).values({ jobId, url, urlKey: k.key, site: 'Board', employer: false, confidence: 90, createdAt: new Date(f.clock.t), ...o }).run();
+    };
+
+    it('a hit whose link is a live known post is dropped as known_post, can be added, and Add anyway creates the job; its neighbours are added', async () => {
+      const a = job('https://jobs.lever.co/a/1');
+      post(a, 'https://board.example/acme-1');
+      const fetched: string[] = [];
+      svc.onModuleDestroy();
+      svc = make(async (url, init) => (fetched.push(url), fetcher(url, init)));
+      svc.onModuleInit();
+      const before = jobCount();
+      // the hit's own spelling of the link differs from the stored one: both are keyed by urlKey
+      const url = 'https://board.example/acme-1/?utm_source=x';
+      const runId = await run([hit(1, { url }), hit(2)], { cap: 1 });
+      expect(hitRows(runId).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'known_post', 'Acme - Engineer (Inbox)'], ['added', null, null]]);
+      expect(fetched).toEqual([hit(2).url]);
+      expect(jobCount()).toBe(before + 1);
+      const h = svc.runHits(searchRow(1).id, runId)[0];
+      expect([h.text, h.canAdd]).toEqual(['Another post of Acme - Engineer (Inbox)', true]);
+      const { jobId } = await svc.addAnyway(h.id);
+      expect(db().select().from(jobs).where(eq(jobs.id, jobId)).get()!.urlKey).toBe((urlKey(url) as { key: string }).key);
+      expect(jobCount()).toBe(before + 2);
+    });
+
+    it('a removed post, and another posting on the owner\'s own job board, are not marked', async () => {
+      const a = job('https://boards.greenhouse.io/acme/jobs/1');
+      post(a, 'https://board.example/removed', { removedAt: new Date(f.clock.t), removedBy: 'person' });
+      post(a, 'https://boards.greenhouse.io/acme/jobs/2');
+      const runId = await run([hit(1, { url: 'https://board.example/removed' }), hit(2, { url: 'https://boards.greenhouse.io/acme/jobs/2' })]);
+      expect(hitRows(runId).map((r) => [r.verdict, r.reason])).toEqual([['added', null], ['added', null]]);
+    });
+
+    it('a link that is no link has no owner', () => {
+      expect(f.svc.knownPostLabel('not a link')).toBeNull();
+    });
+  });
+
   it('a link that is a job in any status, archived included, is in_app and never created again (I4)', async () => {
     const archived = job('https://jobs.lever.co/a/1', 'Arch', 'One');
     f.svc.patch(archived, { archived: true });

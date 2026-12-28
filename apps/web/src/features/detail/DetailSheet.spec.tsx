@@ -1036,7 +1036,7 @@ describe('DetailSheet', () => {
 
   it('actions: research and score from the menu post runs; Open post links the url; Archive patches then closes', async () => {
     const onClose = await open(detail(1));
-    const post = screen.getByRole('link', { name: 'Open post' });
+    const post = screen.getByRole('link', { name: /^Open post/ });
     expect(post.getAttribute('href')).toBe('https://x.test/1');
     expect(post.getAttribute('target')).toBe('_blank');
     expect(post.getAttribute('rel')).toBe('noopener noreferrer');
@@ -2234,6 +2234,41 @@ describe('DetailSheet', () => {
     expect(screen.queryByText(/Why the AI thinks so|Old reason/)).toBeNull();
   });
 
+  const valon = { id: 1, company: 'Valon', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
+  const found = new Date(2026, 11, 20, 12).toISOString();
+  it.each([
+    ['moved', { status: 'done' as const, outcome: 'Abandoned' as const, moved: { eventId: 5, confidence: 82 } }],
+    ['waiting', { status: 'initialized' as const, stopped: true }],
+  ])('a known post %s: the status line says so, Compare says when research found it, and no AI reason', async (_name, o) => {
+    await open(detail(2, { score: null, scoreDetail: null, duplicateOf: valon, matchedBy: 'post', matchConfidence: 82, matchReason: 'Old reason.', knownPostAt: found, ...o }));
+    expect(screen.getByText('Another post of a job you have')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
+    expect(screen.getByText('Research found this post on Dec 20.')).toBeTruthy();
+    expect(screen.queryByText(/Why the AI thinks so|Old reason/)).toBeNull();
+  });
+
+  it('a known post with no date prints no found line', async () => {
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: valon, matchedBy: 'post', matchConfidence: 82 }));
+    expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
+    expect(screen.queryByText(/Research found this post/)).toBeNull();
+  });
+
+  it('a known post: the history labels the original "Another post", other jobs as before', async () => {
+    const o = (id: number) => ({ ...valon, id, title: `T${id}`, history: [], same: true });
+    await open(detail(5, { company: 'Valon', matchedBy: 'post', duplicateOf: o(1) as never, companyJobs: [o(1), o(3)] }));
+    const items = within(openHist('Valon')).getAllByRole('listitem');
+    expect(within(items[0]).getByText('Another post')).toBeTruthy();
+    expect(within(items[1]).getByText('Same role')).toBeTruthy();
+  });
+
+  it('the company history words a known post move as a post and an AI move as the AI\'s', async () => {
+    const o = (id: number, over: object) => ({ ...valon, id, title: `T${id}`, same: true, history: [{ kind: 'done' as const, outcome: 'Abandoned' as const, byAi: true as const, at: found, ...over }] });
+    await open(detail(5, { company: 'Valon', companyJobs: [o(3, { byPost: true }), o(1, {})] }));
+    const items = within(openHist('Valon')).getAllByRole('listitem');
+    expect(within(items[0]).getByText('Moved to Finished as another post Dec 20')).toBeTruthy();
+    expect(within(items[1]).getByText('Moved to Finished by the AI as a copy Dec 20')).toBeTruthy();
+  });
+
   it('an overridden copy keeps Re-score and shows the sheet note with Undo; a similar role shows its sentence', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'ingested', duplicateOf: other, applyAgain: true, similarApplied: { ...other, id: 3, title: 'Other role', history: [{ kind: 'applied', at: '2026-12-02T12:00:00Z' }] } }));
@@ -2297,7 +2332,7 @@ describe('DetailSheet', () => {
     });
     it('with a link it keeps Open post and Re-read', async () => {
       await open(hand({ url: 'https://x.test/j' }));
-      expect(screen.getByRole('link', { name: 'Open post' })).toBeTruthy();
+      expect(screen.getByRole('link', { name: /^Open post/ })).toBeTruthy();
       const m = await openActions();
       expect(within(m).getByRole('menuitem', { name: 'Read the post again' }).getAttribute('aria-disabled')).toBe(null);
       fireEvent.keyDown(m, { key: 'Escape' });
@@ -2821,11 +2856,11 @@ describe('Open post in every state', () => {
     await open(d);
     // The phone's way out is 44 px high.
     if (size === 'phone') expect(screen.getByRole('button', { name: 'Close' }).className.split(/\s+/)).toContain('h-11');
-    let links = screen.queryAllByRole('link', { name: 'Open post' });
+    let links = screen.queryAllByRole('link', { name: /^Open post/ });
     // A phone's bar with Apply for me on has no room for it: it is in "...".
     if (size === 'phone' && name === 'the normal view') {
       expect(links).toHaveLength(0);
-      links = within(await openActions()).getAllByRole('menuitem', { name: 'Open post' });
+      links = within(await openActions()).getAllByRole('menuitem', { name: /^Open post/ });
     }
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute('href')).toBe(url);

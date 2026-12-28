@@ -1,6 +1,6 @@
 import {
   bareName, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
-  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
+  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, PostsCall, siteName, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -11,12 +11,15 @@ import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
 import { matchExamples } from '../jobs/duplicates';
+import { knownPost, type StoredPost } from '../jobs/job-posts';
 import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDone as newestDoneRun, pickClient, push, refreshSearches, researchOf, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import { savePage } from '../skills/state';
+import type { Lookup } from '../search/liveness';
 import type { Handler } from './pipeline.service';
+import { asParse, isEmployerHost, JUDGE_MS, keepCandidates, POST_MIN, postsCompany } from './posts';
 
 type JobRow = typeof jobs.$inferSelect;
 
@@ -49,8 +52,11 @@ const UNREADABLE = 'Research data unreadable. Re-run research.';
 
 /** Every key null: the research ran and found nothing to say (null itself marks research from before insights). */
 const NO_SUMMARIES = Summaries.parse({});
-export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number }): Record<RunKind, Handler> {
-  const { handle, reader, models, now } = deps;
+/** A judge's confidence is a whole 0-100; anything else is dropped, never clamped. */
+const validConfidence = (raw: number | undefined) => (raw !== undefined && Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : undefined);
+
+export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number; lookup?: Lookup }): Record<RunKind, Handler> {
+  const { handle, reader, models, now, lookup } = deps;
   const log = new Logger('pipeline');
   const db = () => handle.db;
   const jobRuns = (jobId: number) => db().select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
@@ -91,6 +97,48 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
   const pages = new Map<number, Map<string, { text: string } | { unavailable: ReaderKind }>>();
 
   return {
+    // The other posts of this opening: one web search, then the copy judge on each link, one at a time. No whole-run deadline: each call has
+    // its own. A judge failure is counted and the rest are still judged; an abort or a Claude pause is rethrown.
+    posts: async (run, { signal }) => {
+      const startedAt = now();
+      const me = job(run.jobId);
+      const post = newestDone(run.jobId, 'read', ParseOutput);
+      const company = postsCompany(researchOf(sinceRead(jobRuns(run.jobId), 'research'))?.client, post);
+      const candidates: { url: string; verdict: MatchVerdict['verdict'] | 'failed' | 'dropped'; confidence?: number; reason?: string }[] = [];
+      const posts: StoredPost[] = [];
+      let failedJudges = 0;
+      let costUsd: number | null = null;
+      const paid = (c: number | null) => { if (c !== null) costUsd = (costUsd ?? 0) + c; };
+      if (!company) return { output: { posts, candidates, failedJudges, costUsd } };
+      // A job added by hand has no link, so no host.
+      const host = URL.canParse(me.url) ? new URL(me.url).hostname : null;
+      const found = await runTask(models, 'posts', prompts.posts({ company, title: post.positionTitle, location: post.location, host, description: post.description }), PostsCall, signal);
+      paid(found.costUsd);
+      const { kept, dropped } = await keepCandidates(me, found.output.posts, lookup, signal);
+      signal.throwIfAborted(); // an abort leaves every link unchecked: not a search that found nothing
+      candidates.push(...dropped.map((d) => ({ url: d.url, verdict: 'dropped' as const, reason: d.why })));
+      const fold = (t: string) => t.trim().toLowerCase();
+      for (const c of kept) {
+        try {
+          const res = await runTask(models, 'match', prompts.match(post, asParse(c, company), []), MatchVerdict, signal, JUDGE_MS);
+          paid(res.costUsd);
+          const confidence = validConfidence(res.output.confidence);
+          candidates.push({ url: c.url, verdict: res.output.verdict, ...(confidence !== undefined && { confidence }), reason: res.output.reason });
+          if (res.output.verdict !== 'same' || confidence === undefined || confidence < POST_MIN) continue;
+          const title = c.title?.trim() ?? '';
+          posts.push({ url: c.url, urlKey: c.urlKey, site: siteName(c.url), title: title && fold(title) !== fold(post.positionTitle) ? title : null, employer: isEmployerHost(new URL(c.url).hostname, company), confidence });
+        } catch (e) {
+          if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
+          failedJudges++;
+          candidates.push({ url: c.url, verdict: 'failed' });
+          const { origin, pathname } = new URL(c.url); // a query or fragment can carry a token
+          log.warn({ event: 'posts-judge-failed', jobId: run.jobId, url: origin + pathname, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      log.log({ event: 'posts', runId: run.id, jobId: run.jobId, candidates: candidates.length, kept: posts.length, failedJudges, costUsd, ms: now() - startedAt });
+      if (!posts.length && failedJudges) throw new Error(`No post kept; ${failedJudges} judge calls failed`);
+      return { output: { posts, candidates, failedJudges, costUsd }, model: found.model };
+    },
     read: async (run, { signal }) => {
       const j = job(run.jobId);
       // No page of a job link is read from a private address (LinkedIn pages ignore it); pasted text is not read at all.
@@ -113,6 +161,16 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
     // pause is rethrown.
     match: async (run, { signal }) => {
       const me = job(run.jobId);
+      // A link research already found as another post of a job (stored before this one was added) is answered with no AI call, so no
+      // `model` key: a null one would end probe mode. A copy flagged against another job is still judged against that job.
+      const kp = knownPost(db(), me.urlKey, me);
+      if (kp && (me.duplicateOf === null || me.duplicateOf === kp.owner)) {
+        log.log({ event: 'known-post', jobId: run.jobId, owner: kp.owner, confidence: kp.confidence });
+        return { output: {
+          copyOf: kp.owner, checked: [kp.owner], failed: false, confidence: kp.confidence, reason: `Research found this post on ${kp.createdAt.toISOString().slice(0, 10)}`,
+          knownPost: { foundAt: kp.createdAt.toISOString() },
+        } satisfies MatchOutput };
+      }
       const post = newestDone(run.jobId, 'read', ParseOutput);
       const output: MatchOutput = { copyOf: null, checked: [], failed: false };
       const byJob = new Map<number, RunRow[]>(); // one read of every run, not one query per same-company job
@@ -130,7 +188,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
           model = res.model;
           output.checked.push(c.job.id);
           const raw = res.output.confidence;
-          const confidence = raw !== undefined && Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : undefined; // anything else is dropped, never clamped
+          const confidence = validConfidence(raw);
           log.log({ event: 'match-verdict', jobId: run.jobId, otherId: c.job.id, verdict: res.output.verdict, reason: res.output.reason, confidence, ...(confidence === undefined && raw !== undefined && { droppedConfidence: raw }) });
           if (res.output.verdict === 'same') return { output: { ...output, copyOf: c.job.id, reason: res.output.reason, ...(confidence !== undefined && { confidence }) }, model };
           // A flagged copy is judged against its original alone: keep the AI's answer for the attention card (it waits there with this reason).

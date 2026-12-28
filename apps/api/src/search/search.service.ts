@@ -30,7 +30,7 @@ export interface AdapterDeps { fetch: typeof fetch | null; lane: LaneReader | nu
 const HOUR = 3_600_000;
 const TICK_MS = 60_000;
 /** Dropped reasons Add anyway takes (classified positively: a reason not listed is never addable). */
-const ADDABLE: SearchReason[] = ['seen', 'not_remote', 'pay', 'gone', 'same_role'];
+const ADDABLE: SearchReason[] = ['seen', 'not_remote', 'pay', 'gone', 'same_role', 'known_post'];
 type Trigger = SearchRunView['trigger'];
 type SearchRow = typeof searches.$inferSelect;
 type HitRow = typeof searchHits.$inferSelect;
@@ -275,12 +275,19 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         const k = urlKey(d.url);
         if ('key' in k) inApp.set(k.key, this.jobs.jobLabel(d.id));
       }
+      // Only links not in the app can be another post of a job that is.
+      const known = new Map<string, string>();
+      for (const url of dry.new) {
+        const k = urlKey(url);
+        const label = this.jobs.knownPostLabel(url);
+        if ('key' in k && label !== null) known.set(k.key, label);
+      }
       // One sticky row per link at most: a later run drops it as seen, which is not sticky.
       const sticky = new Map(this.db.select({ k: searchHits.urlKey, reason: searchHits.reason, detail: searchHits.detail }).from(searchHits)
         .where(and(eq(searchHits.verdict, 'dropped'), inArray(searchHits.reason, STICKY))).all()
         .map((r) => [r.k, copy.search.reason(r.reason as SearchReason, r.detail)]));
       const min = minSalaryOf(prefs.minSalary);
-      const drops: (Drop | null)[] = pass1(hits, { inApp, sticky, workMode: prefs.workMode, min });
+      const drops: (Drop | null)[] = pass1(hits, { inApp, known, sticky, workMode: prefs.workMode, min });
       if (this.fetch) {
         const live = drops.flatMap((d, i) => (d ? [] : [hits[i].url]));
         // Host safety first, on its own bounds, so the HTTP budget running out never lets a private host through.

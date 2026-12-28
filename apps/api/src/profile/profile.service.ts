@@ -133,7 +133,7 @@ export class ProfileService {
   }
 
   /** Every counted answer: the newest row per (job, run) with same not null, newest first. An OK (same null) is never counted, and a row whose
-   * run names no original or confidence is left out. */
+   * run names no original or confidence is left out, and so is a known post's (no AI judged it). */
   private dupAnswers(): DupAnswer[] {
     const newest = newestAnswers(this.db.select().from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all());
     const runOf = runsById(this.db, [...new Set(newest.map((a) => a.runId))]); // once, as the originals are labelled once
@@ -142,7 +142,7 @@ export class ProfileService {
       if (a.same === null) return [];
       const o = matchOutput(runOf.get(a.runId));
       const orig = o?.copyOf == null ? undefined : label(o.copyOf);
-      return o?.copyOf != null && orig && o.confidence !== undefined ? [{ jobId: a.jobId, otherId: o.copyOf, title: orig.title, company: orig.company, confidence: o.confidence, same: a.same, at: a.at.toISOString() }] : [];
+      return o?.copyOf != null && orig && o.confidence !== undefined && !o.knownPost ? [{ jobId: a.jobId, otherId: o.copyOf, title: orig.title, company: orig.company, confidence: o.confidence, same: a.same, at: a.at.toISOString() }] : [];
     });
   }
 

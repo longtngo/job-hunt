@@ -198,3 +198,9 @@ describe('prompts.search', () => {
     expect(p).not.toContain('Prefer posts on');
   });
 });
+
+it('pass1: a known post is known_post after in_app, before seen', () => {
+  const [a, b] = [key('https://a.example/1'), key('https://b.example/2')];
+  const c = ctx({ inApp: new Map([[a, 'A']]), known: new Map([[a, 'X'], [b, 'Acme - Engineer']]), sticky: new Map([[b, 'Pay below']]) });
+  expect(pass1([hit({ url: 'https://a.example/1' }), hit({ url: 'https://b.example/2' })], c)).toEqual([{ reason: 'in_app', detail: 'A' }, { reason: 'known_post', detail: 'Acme - Engineer' }]);
+});

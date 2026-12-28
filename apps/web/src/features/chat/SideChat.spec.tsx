@@ -9,6 +9,7 @@ import { MessageBar } from '@/features/shell/MessageBar';
 import { Shortcuts } from '@/features/shell/Shortcuts';
 import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
+import { removePost, resetRemoved, restorePost } from '@/features/detail/other-posts';
 import { addToChat, ASK_PH, chatBlock, takeAdd } from './live';
 import { setChatMeta } from './chatMeta';
 
@@ -1278,5 +1279,30 @@ describe('SideChat: the box, its preview and the guards', () => {
     fireEvent.scroll(pane);
     resized();
     expect(pane.scrollTop).toBe(0);
+  });
+});
+
+describe('SideChat, Open post in the phone page\'s menu', () => {
+  const ASHBY = 'https://jobs.ashbyhq.com/acme/1', LINKEDIN = 'https://www.linkedin.com/jobs/view/1';
+  const post = { urlKey: 'a', site: 'Ashby', title: null, employer: true, url: ASHBY };
+  afterEach(() => { resetRemoved(); vi.unstubAllGlobals(); });
+
+  it('carries the employer post and its name, and follows × and Undo while open', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    serve({ run: null, job: { status: 'ingested', url: LINKEDIN, otherPosts: { state: 'done', items: [post] } } });
+    render(<QueryClientProvider client={testQueryClient(false)}><MessageBar /><SideChat jobId={101} page onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>);
+    await screen.findByText('Senior Engineer');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Chat options' }), { key: 'Enter' });
+    const points = async (href: string, name: string) => {
+      const item = await screen.findByRole('menuitem', { name });
+      expect(item.getAttribute('href')).toBe(href);
+      expect(item.getAttribute('title')).toBe(name);
+      expect(item.getAttribute('rel')).toBe('noopener noreferrer');
+    };
+    await points(ASHBY, "Open post on Ashby (employer's site)");
+    act(() => removePost(101, post, 0));
+    await points(LINKEDIN, 'Open post on LinkedIn');
+    act(() => restorePost(101, 'a'));
+    await points(ASHBY, "Open post on Ashby (employer's site)");
   });
 });

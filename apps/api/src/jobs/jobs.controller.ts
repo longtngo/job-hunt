@@ -20,12 +20,13 @@ const NoteBody = z.strictObject({ eventId: z.int().positive(), note: z.string() 
 // `intent` and `client` (the employer the user typed) are research only, and one at a time. `client` has each run of whitespace
 // collapsed to one space and is trimmed before its length check, so what is stored and researched is one line.
 const RunBody = z.object({
-  kind: z.enum(['read', 'match', 'screen', 'research', 'score']), fromLink: z.boolean().optional(),
+  kind: z.enum(['read', 'match', 'screen', 'research', 'score', 'posts']), fromLink: z.boolean().optional(),
   intent: z.enum(['refresh', 'stale']).optional(), client: z.string().transform((s) => s.replace(/\s+/g, ' ').trim()).pipe(z.string().min(1).max(120)).optional(),
 }).refine((b) => (b.intent === undefined && b.client === undefined) || (b.kind === 'research' && (b.intent === undefined || b.client === undefined)), {
   message: 'intent and client go with a research run, one at a time',
 });
 const AutoDismissBody = z.strictObject({ below: z.int().min(1).max(10) });
+const PostsBody = z.strictObject({ urlKey: z.string().min(1), removed: z.boolean() });
 // Mark all viewed and OK all send every listed id in one request. 10,000 is twice the 5,000-job board the app is sized for: about
 // 540 KB of JSON for OK items and 170 KB for viewed ids at the largest ids, under the 1 MB body limit (configure.ts), and under
 // SQLite's 32,766 bound parameters (markViewed). LISTED_MAX lives in @jh/shared.
@@ -115,6 +116,11 @@ export class JobsController {
   @Patch(':id') patch(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.jobs.patch(id, parse(PatchBody, body));
     return this.jobs.detail(id);
+  }
+
+  @Patch(':id/posts') @HttpCode(204) posts(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const { urlKey, removed } = parse(PostsBody, body);
+    this.jobs.setPostRemoved(id, urlKey, removed);
   }
 
   @Patch(':id/status') status(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

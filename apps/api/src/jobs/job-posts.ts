@@ -1,0 +1,104 @@
+import type { OtherPosts } from '@jh/shared';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import type { DbHandle } from '../db/db';
+import { jobPosts, jobs, runs } from '../db/schema';
+import { appliedOf } from './applied';
+import { closedJobIds } from './closed';
+// jobs.service will import this module: use these only inside function bodies, so the import cycle stays harmless.
+import { copySkip, dismissedOf, sameBoardOtherPosting } from './jobs.service';
+
+/** A transaction handle is accepted too. */
+type Db = Pick<DbHandle['db'], 'select' | 'insert' | 'update'>;
+
+export type StoredPost = { url: string; urlKey: string; site: string; title: string | null; employer: boolean; confidence: number };
+
+const atPost = (jobId: number, key: string) => and(eq(jobPosts.jobId, jobId), eq(jobPosts.urlKey, key));
+
+/** The links of the jobs in a dismissed pair with `jobId`, either way round: none of them is a post of it. */
+function dismissedKeys(db: Db, jobId: number): Set<string> {
+  const read = (where: SQL | undefined) => db.select({ id: jobs.id, urlKey: jobs.urlKey, notDuplicates: jobs.notDuplicates, notDuplicateOf: jobs.notDuplicateOf })
+    .from(jobs).where(where).all();
+  const mine = read(eq(jobs.id, jobId)).flatMap(dismissedOf);
+  // Only the jobs `jobId` dismissed and the jobs that dismissed anything can be in a pair with it.
+  const some = read(or(inArray(jobs.id, mine), isNotNull(jobs.notDuplicates), isNotNull(jobs.notDuplicateOf)));
+  return new Set(some.filter((j) => mine.includes(j.id) || dismissedOf(j).includes(jobId)).map((j) => j.urlKey));
+}
+
+/** Upserts what a posts run found for `jobId`; the caller supplies the transaction. Never deletes: a live row takes the newest values, a
+ * removed one stays as it was. The link of a job in a dismissed pair with `jobId` (either way round) is not stored. */
+export function storePosts(db: Db, jobId: number, posts: StoredPost[], at: Date): void {
+  const skip = dismissedKeys(db, jobId);
+  for (const p of posts) {
+    if (skip.has(p.urlKey)) continue;
+    db.insert(jobPosts).values({ ...p, jobId, createdAt: at })
+      .onConflictDoUpdate({
+        target: [jobPosts.jobId, jobPosts.urlKey],
+        set: { url: sql`excluded.url`, site: sql`excluded.site`, title: sql`excluded.title`, employer: sql`excluded.employer`, confidence: sql`excluded.confidence` },
+        setWhere: isNull(jobPosts.removedAt),
+      })
+      .run();
+  }
+}
+
+/** The job whose live post has `key`, so the link `me.url` is another post of it; null when none. Never an owner that is `me`, closed,
+ * flagged a copy of `me`, in a pair dismissed with `me`, or another posting on `me`'s own job board. With `me.createdAt` (a job already
+ * added), only a post stored before that answers. Applied owners first, then the newest. */
+export function knownPost(
+  db: DbHandle['db'],
+  key: string,
+  me: { id?: number; url: string; createdAt?: Date; notDuplicates?: number[] | null; notDuplicateOf?: number | null },
+): { owner: number; confidence: number; createdAt: Date } | null {
+  const found = db.select({ post: jobPosts, job: jobs }).from(jobPosts).innerJoin(jobs, eq(jobs.id, jobPosts.jobId))
+    .where(and(eq(jobPosts.urlKey, key), isNull(jobPosts.removedAt), me.createdAt && lt(jobPosts.createdAt, me.createdAt))).all();
+  if (!found.length) return null; // the usual case: spare the closed and applied reads
+  const closed = closedJobIds(db);
+  // A link that is not a job yet has no id: -1 names no row.
+  const skip = copySkip({ id: me.id ?? -1, notDuplicates: me.notDuplicates ?? null, notDuplicateOf: me.notDuplicateOf ?? null });
+  const ok = found.filter(({ job: o }) => !skip(o) && !closed.has(o.id) && !sameBoardOtherPosting(o.url, me.url));
+  const applied = appliedOf(db, ok.map((r) => r.job.id));
+  const [best] = ok.sort((a, b) => Number(applied.has(b.job.id)) - Number(applied.has(a.job.id)) || b.job.id - a.job.id);
+  return best ? { owner: best.job.id, confidence: best.post.confidence, createdAt: best.post.createdAt } : null;
+}
+
+/** An answer ("not the same job") takes the owner's post off its list. Over a person's own removal it is `both`: their Undo cannot bring it
+ * back while the answer stands, and the answer's Undo gives it back to them. */
+export function markAnswerRemoved(db: Db, owner: number, key: string, at: Date): void {
+  db.update(jobPosts).set({ removedAt: at, removedBy: sql`case when ${jobPosts.removedBy} = 'person' then 'both' else 'answer' end` })
+    .where(and(atPost(owner, key), or(isNull(jobPosts.removedAt), eq(jobPosts.removedBy, 'person')))).run();
+}
+
+/** The answer's Undo: brings back only what the answer removed. */
+export function clearAnswerRemoved(db: Db, owner: number, key: string): void {
+  db.update(jobPosts).set({
+    removedAt: sql`case when ${jobPosts.removedBy} = 'both' then ${jobPosts.removedAt} end`,
+    removedBy: sql`case when ${jobPosts.removedBy} = 'both' then 'person' end`,
+  }).where(and(atPost(owner, key), inArray(jobPosts.removedBy, ['answer', 'both']))).run();
+}
+
+/** The person's × on a post, and its Undo. A row already as asked is `done` with no write. `answered`: only the answer's own Undo brings this
+ * one back. */
+export function writePostRemoved(db: Db, jobId: number, key: string, removed: boolean, at: Date): 'done' | 'answered' | 'missing' {
+  const row = db.select({ removedAt: jobPosts.removedAt, removedBy: jobPosts.removedBy }).from(jobPosts).where(atPost(jobId, key)).get();
+  if (!row) return 'missing';
+  if ((row.removedAt !== null) === removed) return 'done';
+  if (!removed && row.removedBy !== 'person') return 'answered';
+  db.update(jobPosts).set({ removedAt: removed ? at : null, removedBy: removed ? 'person' : null }).where(atPost(jobId, key)).run();
+  return 'done';
+}
+
+/** The job page's section: its live posts (employer's site first, then by site name) and where the newest posts run stands. A dismissed pair's
+ * link is left out on read, so the answer's Undo brings it back. */
+export function otherPostsOf(db: DbHandle['db'], jobId: number): OtherPosts {
+  const live = db.select({ urlKey: jobPosts.urlKey, url: jobPosts.url, site: jobPosts.site, title: jobPosts.title, employer: jobPosts.employer })
+    .from(jobPosts).where(and(eq(jobPosts.jobId, jobId), isNull(jobPosts.removedAt))).all();
+  const skip = live.length ? dismissedKeys(db, jobId) : new Set<string>(); // a detail is polled: no pair read for an empty list
+  const items = live.filter((p) => !skip.has(p.urlKey))
+    .sort((a, b) => Number(b.employer) - Number(a.employer) || a.site.localeCompare(b.site));
+  const r = db.select({ state: runs.state, errorKind: runs.errorKind, finishedAt: runs.finishedAt }).from(runs)
+    .where(and(eq(runs.jobId, jobId), eq(runs.kind, 'posts'), ne(runs.state, 'superseded'))).orderBy(desc(runs.id)).limit(1).get();
+  if (r?.state === 'done') return { state: 'done', searchedAt: r.finishedAt?.toISOString(), items };
+  if (r?.state === 'queued' || r?.state === 'running') return { state: 'loading', items };
+  // blocked: research failed, and its own error shows
+  if (r?.state === 'failed' && r.errorKind !== 'blocked') return { state: 'error', items };
+  return { state: 'not-searched', items };
+}

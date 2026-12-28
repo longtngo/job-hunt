@@ -9,13 +9,14 @@ import { duplicateAnswers, jobs, learnRuns, ratingEvents, rounds, runs, searches
 import { DB } from '../db/tokens';
 import { CLOCK, labeller, matchOutput, runMessage, runsById } from '../jobs/jobs.service';
 
-const DONE: Record<RunKind, string> = { read: 'Read the post', match: 'Checked for copies', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round' };
-const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed' };
+const DONE: Record<RunKind, string> = { read: 'Read the post', match: 'Checked for copies', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round', posts: 'Looked for other posts' };
+const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed', posts: 'Looking for other posts failed' };
 const MOVED = copy.copies.movedHistory;
 /** "Moved to Finished by the AI as a copy: same job as <Company - Title>, 92% sure" from the move's match output and the original it names. */
 const movedText = (o: ReturnType<typeof matchOutput>, label: ReturnType<typeof labeller>): string => {
   const orig = o?.copyOf == null ? undefined : label(o.copyOf);
   if (!o || !orig) return MOVED;
+  if (o.knownPost) return `${copy.copies.movedKnown}: ${orig.company} - ${orig.title}`;
   return `${MOVED}: same job as ${orig.company} - ${orig.title}${o.confidence === undefined ? '' : `, ${o.confidence}% sure`}`;
 };
 const firstLine = (s: string | null): string | null => s?.split('\n')[0] || null;

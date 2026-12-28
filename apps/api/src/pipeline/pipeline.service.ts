@@ -1,11 +1,13 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { APPLY_OPEN_STATES, copy, ErrorKind, errorMessage, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { applyRuns, jobs, profile, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
+import { postsCompany, postsOwed } from './posts';
+import { storePosts, type StoredPost } from '../jobs/job-posts';
 import { closedJobIds } from '../jobs/closed';
 import { carriedCopy, carryIntent, carrySteps, exactCopyOf, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sameBoardOtherPosting, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
@@ -37,7 +39,7 @@ export class Superseded extends Error {
 
 // Research neither waits for nor is cancelled by the quick check (screen): a re-run research proceeds regardless of it. A research
 // the check skipped counts as done for the score (prereqState).
-const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['match', 'screen', 'research', 'score'], match: [], screen: [], research: ['score'], score: [], round: [] };
+const SUPERSEDES: Record<RunKind, RunKind[]> = { read: ['match', 'screen', 'research', 'score', 'posts'], match: [], screen: [], research: ['score', 'posts'], score: [], round: [], posts: [] };
 /** An obvious misfit from the screen goes to score instead (complete). */
 const NEXT: Partial<Record<RunKind, RunKind>> = { read: 'match', screen: 'research', research: 'score' }; // match is absent: complete() decides its next step (flag or screen)
 // linkedin_login fails just that post and never pauses the rest: the read reports the wall to the LinkedIn integration,
@@ -55,6 +57,8 @@ export class PipelineService implements Enqueuer {
   private aiPaused?: { kind: ErrorKind; message: string };
   private inFlightAi = 0;
   private headlessBusy = false;
+  /** Posts searches are the slowest and least urgent AI work: one at a time, so the other slot stays for the chain. */
+  private postsInFlight = 0;
   private readonly controllers = new Map<number, AbortController>();
   private scoreDone: ((jobId: number, score: number | null) => void)[] = [];
   private runEnded: ((jobId: number) => void)[] = [];
@@ -178,13 +182,18 @@ export class PipelineService implements Enqueuer {
     const intent = cut ? (this.latest(jobId, cut)?.intent ?? undefined) : undefined;
     // A cut refresh resumes as a refresh (I8), a cut carry-on match as one.
     if (cut) this.enqueue(jobId, cut, undefined, intent);
+    const job = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    // A cut posts run runs again. Not when a read or research is re-queued (that research queues its own), nor when a re-read superseded
+    // it (older than the read now done), nor on a stopped copy. Before the carry-on below, whose research would supersede it.
+    const posts = this.latest(jobId, 'posts');
+    const done = newestDone(rs, 'read');
+    if (posts?.state === 'superseded' && done && posts.id > done.id && cut !== 'read' && cut !== 'research' && job && !stoppedByFlag(job)) this.enqueue(jobId, 'posts');
     // A carried-on copy also gets its missing carry-on (carrySteps) when the re-queued step will not carry the chain on itself: a screen
     // queues nothing after a research since the read, and a Check again (a plain match) nothing once a screen exists since the read,
     // else a screen that does the same.
     const screen = sinceRead(rs, 'screen', true);
     const plainMatch = cut === 'match' && intent !== 'resume';
     const stalls = ((cut === 'screen' || plainMatch) && researchSinceRead(rs)) || (plainMatch && !!screen && screen.state !== 'superseded');
-    const job = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
     if (stalls && job && carriedCopy(job)) for (const k of carrySteps(this.jobRuns(jobId), false) ?? []) if (k !== cut) this.enqueue(jobId, k, undefined, carryIntent(rs, k));
   }
 
@@ -282,10 +291,11 @@ export class PipelineService implements Enqueuer {
     return this.gate.busy ? copy.waiting.linkedinBusy : undefined;
   }
 
-  /** Another queued or running run of the job: it may still lead to a prerequisite that has no run yet (a screen to research). */
+  /** Another queued or running run of the job: it may still lead to a prerequisite that has no run yet (a screen to research). A posts
+   * run leads nowhere, and counting it would leave it and a score each waiting for the other. */
   private otherLive(run: RunRow): boolean {
     return !!this.db.select({ id: runs.id }).from(runs)
-      .where(and(eq(runs.jobId, run.jobId), ne(runs.id, run.id), inArray(runs.state, ['queued', 'running'])))
+      .where(and(eq(runs.jobId, run.jobId), ne(runs.id, run.id), ne(runs.kind, 'posts'), inArray(runs.state, ['queued', 'running'])))
       .get();
   }
 
@@ -301,10 +311,11 @@ export class PipelineService implements Enqueuer {
     });
   }
 
-  /** Claims every queued run whose gates hold, oldest first. */
+  /** Claims every queued run whose gates hold, oldest first, posts searches after everything else (in probe mode a posts run is the
+   * probe only when nothing else is claimable). */
   tick(): void {
     if (!this.running) return;
-    for (const r of this.db.select().from(runs).where(eq(runs.state, 'queued')).orderBy(runs.id).all()) {
+    for (const r of this.db.select().from(runs).where(eq(runs.state, 'queued')).orderBy(sql`${runs.kind} = 'posts'`, runs.id).all()) {
       const kind = r.kind as RunKind;
       const states = PREREQ[kind].map((k) => [k, this.prereqState(r.jobId, k)] as const);
       // A failed prerequisite blocks at once; one that never ran (or archive cut it) blocks once nothing of the job is live to lead to
@@ -322,6 +333,7 @@ export class PipelineService implements Enqueuer {
         continue;
       }
       if (this.inFlightAi >= MAX_AI || this.aiPaused || this.probe instanceof AbortController) continue;
+      if (kind === 'posts' && this.postsInFlight > 0) continue;
       if (!PREREQ[kind].every((k) => this.prereqState(r.jobId, k) === 'done')) continue;
       const round = this.roundOf(r);
       if (kind === 'round' && !round) continue;
@@ -363,12 +375,14 @@ export class PipelineService implements Enqueuer {
     this.controllers.set(run.id, ctl);
     if (this.probe === 'waiting') this.probe = ctl;
     this.inFlightAi++;
+    if (run.kind === 'posts') this.postsInFlight++;
     if (lane === 'headless') this.headlessBusy = true;
     const releaseLinkedin = lane === 'linkedin' ? this.gate.hold(`run ${run.id}`) : undefined;
     /** `fn` reports whether the call settled a current row in a way that ends probe mode (Rulings R6, R7). */
     const settle = (fn: () => boolean) => {
       // The AI slot and lane are released only when the call itself settles, superseded or not (I13).
       this.inFlightAi--;
+      if (run.kind === 'posts') this.postsInFlight--;
       if (lane === 'headless') this.headlessBusy = false;
       releaseLinkedin?.();
       // A stale call (same-instance stop/start) must not drop the re-claimed call's controller or end its probe.
@@ -417,6 +431,7 @@ export class PipelineService implements Enqueuer {
         .where(this.current(run))
         .run();
       if (changes === 0) return false; // superseded: discard (I14)
+      if (run.kind === 'posts') storePosts(tx, run.jobId, (res.output as { posts: StoredPost[] }).posts, new Date());
       let next = NEXT[run.kind as RunKind];
       const me = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       if (run.kind === 'read') {
@@ -454,6 +469,7 @@ export class PipelineService implements Enqueuer {
         if (wrote || stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) next = undefined;
         else if (run.intent === 'resume') {
           next = undefined;
+          if (postsOwed(rs)) this.enqueue(run.jobId, 'posts'); // as JobsService.carryOn
           for (const k of carrySteps(rs, false) ?? []) this.enqueue(run.jobId, k, undefined, carryIntent(rs, k));
         }
         else if (!screen || screen.state === 'superseded') next = 'screen';
@@ -490,6 +506,13 @@ export class PipelineService implements Enqueuer {
       if ((run.kind === 'screen' || run.kind === 'research' || run.kind === 'score') && stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) next = undefined;
       if (next && run.kind === 'screen') this.startMatch(run.jobId);
       if (next) this.enqueue(run.jobId, next);
+      if (run.kind === 'research') {
+        // Other posts of the opening, beside the score (never before it): for the company the research or the post names. Not for a
+        // copy the flag stops, the one just set above included.
+        const post = readOutput(newestDone(this.jobRuns(run.jobId), 'read'));
+        if (post && postsCompany((res.output as ResearchOutput | null)?.client, post) !== null
+          && !stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) this.enqueue(run.jobId, 'posts');
+      }
       if (run.kind === 'score') {
         const score = (res.output as ScoreOutput | null)?.score ?? null; // this run's own score: null for an output-less run
         for (const fn of this.scoreDone) fn(run.jobId, score);

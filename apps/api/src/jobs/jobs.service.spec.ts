@@ -1,3 +1,4 @@
+import { urlKey } from '@jh/shared';
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch, type Status } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, skillMatches, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, skillMatches, statusEvents, jobPosts } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
 import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
@@ -2004,6 +2005,51 @@ describe('markViewed', () => {
     f.svc.markViewed([id]);
     expect({ ...status(id), viewedAt: null }).toEqual({ ...before, viewedAt: null });
     expect(status(id).viewedAt).not.toBeNull();
+  });
+});
+
+describe('other posts of a job (backlog 85)', () => {
+  const addPost = (jobId: number, urlKey: string, o: Partial<typeof jobPosts.$inferInsert> = {}) =>
+    f.handle.db.insert(jobPosts).values({ jobId, url: `https://${urlKey}`, urlKey, site: 'Board', employer: false, confidence: 90, createdAt: new Date(), ...o }).run();
+
+  it("createManual on a known post answers with that job, sameLink false; anyway saves it; a job's own link wins (I8)", () => {
+    const owner = mk();
+    const url = 'https://known.com/j/1';
+    addPost(owner, (urlKey(url) as { key: string }).key);
+    const typed = { company: 'Zed', title: 'Zed role', url };
+    expect(f.svc.createManual(typed)).toMatchObject({ duplicate: { id: owner }, sameLink: false });
+    expect(f.handle.db.select().from(jobs).all()).toHaveLength(1);
+    const saved = f.svc.createManual({ ...typed, anyway: true });
+    expect(saved).toMatchObject({ created: {} });
+    expect(f.svc.createManual(typed)).toMatchObject({ duplicate: { id: (saved as { created: { id: number } }).created.id }, sameLink: true });
+  });
+
+  it('createManual saves a link whose only post was removed', () => {
+    const url = 'https://known.com/j/1';
+    addPost(mk(), (urlKey(url) as { key: string }).key, { removedAt: new Date(), removedBy: 'person' });
+    expect(f.svc.createManual({ company: 'Zed', title: 'Zed role', url })).toMatchObject({ created: {} });
+  });
+
+  it('detail sends otherPosts', () => {
+    const id = mk();
+    addPost(id, 'b.com/1');
+    addPost(id, 'a.com/1', { site: 'Acme', employer: true });
+    addPost(id, 'c.com/1', { removedAt: new Date(), removedBy: 'person' });
+    f.handle.db.insert(runs).values({ jobId: id, kind: 'posts', state: 'done', createdAt: new Date(), finishedAt: new Date(5000) }).run();
+    expect(f.svc.detail(id).otherPosts).toMatchObject({ state: 'done', searchedAt: new Date(5000).toISOString(), items: [{ urlKey: 'a.com/1' }, { urlKey: 'b.com/1' }] });
+    expect(f.svc.detail(id).otherPosts!.items).toHaveLength(2);
+  });
+
+  it('matchedBy is post only when the newest match names the flagged job as a known post; no date, no knownPostAt', () => {
+    const [A, B] = [mk('https://a.com/j/1'), mk('https://a.com/j/2')];
+    const C = mk('https://a.com/j/3');
+    f.handle.db.insert(runs).values({ jobId: C, kind: 'read', state: 'done', createdAt: new Date() }).run();
+    f.handle.db.insert(runs).values({ jobId: C, kind: 'match', state: 'done', createdAt: new Date(), outputJson: JSON.stringify({ copyOf: A, checked: [A], failed: false, confidence: 82, reason: 'r', knownPost: { urlKey: 'k' } }) }).run();
+    f.handle.db.update(jobs).set({ duplicateOf: A }).where(eq(jobs.id, C)).run();
+    const d = f.svc.detail(C);
+    expect([d.matchedBy, d.matchConfidence, 'knownPostAt' in d, 'matchReason' in d]).toEqual(['post', 82, false, false]);
+    f.handle.db.update(jobs).set({ duplicateOf: B }).where(eq(jobs.id, C)).run();
+    expect(f.svc.detail(C).matchedBy).toBe('title');
   });
 });
 
@@ -5020,6 +5066,12 @@ describe('historyOf (JobRef.history)', () => {
     const h = historyOf(job({ status: 'done', outcome: 'Abandoned' }), [mv, plain], null);
     expect(h.map((x) => x.byAi)).toEqual([true, undefined]);
   });
+  it('a move for a known post is also marked byPost, read from the run that made it; an AI move and one with no such run are not', () => {
+    const run = (id: number, o: object) => ({ id, outputJson: JSON.stringify({ copyOf: 1, checked: [1], failed: false, ...o }) }) as RunRow;
+    const mv = (n: number, dupRun: number) => ({ ...ev('done', 'Abandoned', n), dupRun }) as Parameters<typeof historyOf>[1][number];
+    const h = historyOf(job({ status: 'done', outcome: 'Abandoned' }), [mv(3, 8), mv(4, 9), mv(5, 10)], null, [run(8, { knownPost: { urlKey: 'k' } }), run(9, {})]);
+    expect(h.map((x) => [x.byAi, x.byPost])).toEqual([[true, true], [true, undefined], [true, undefined]]);
+  });
   it('each move to Done says how it ended; one the app made says nothing', () => {
     const user = (n: number, o: object = {}) => ({ ...ev('done', 'Abandoned', n), dupRun: null, dismissScore: null, ending: null, fromStatus: 'applied', note: null, ...o }) as Parameters<typeof historyOf>[1][number];
     const evs = [user(1), user(2, { ending: 'noReply' }), user(3, { ending: 'withdrew' }), user(4, { fromStatus: 'initialized', note: 'duplicate' }), user(5, { dismissScore: 3 }), user(6, { dupRun: 9 }), user(7, { outcome: 'Rejected' }), user(8, { note: 'duplicate' })];
@@ -5178,7 +5230,8 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
       for (const kind of ['match', 'screen', 'research', 'score'] as const) seedRun(f, { jobId: B, kind, state: 'done', output: kind === 'screen' ? { obviousMisfit: false, reason: '' } : null });
       f.calls.length = 0;
       if (how === 'applyAgain') f.svc.applyAgain(B, true); else f.svc.notDuplicate(B);
-      expect([f.handle.db.select().from(jobs).where(eq(jobs.id, B)).get()?.status, f.calls]).toEqual(['ingested', []]);
+      // No step is left to run; the stop kept the posts search from being queued (backlog 85).
+      expect([f.handle.db.select().from(jobs).where(eq(jobs.id, B)).get()?.status, f.calls]).toEqual(['ingested', [{ jobId: B, kind: 'posts' }]]);
     });
   });
 
@@ -5836,4 +5889,13 @@ describe('Undo within ten minutes', () => {
     f.svc.undoMove(id, eventId);
     expect(status(id).followUpReason).toBe('Ask Priya');
   });
+});
+
+it('a posts run is never a step: no progress, no error, no failed step on the summary', () => {
+  const id = f.svc.create(['https://example.com/jobs/1'], false).created[0].id;
+  const listed = () => f.svc.list().jobs.find((j) => j.id === id)!;
+  seedRun(f, { jobId: id, kind: 'posts', state: 'running' });
+  expect(listed().progress).toBeUndefined();
+  seedRun(f, { jobId: id, kind: 'posts', state: 'failed', errorKind: 'unknown', error: 'boom' });
+  expect(listed().error).toBeUndefined();
 });
