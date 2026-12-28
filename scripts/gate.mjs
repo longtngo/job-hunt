@@ -1,7 +1,8 @@
 // The full test run before a release, with its long suites side by side:  node scripts/gate.mjs
 //
 // 1. lint, typecheck, build   2. the small unit suites, alone: the extension's timing tests need a quiet machine
-// 3. side by side: the browser tests in shards (each with its own API, database, home folder and ports), the api tests, the web tests
+// 3. the web unit tests, alone: many of them wait a fixed short time for the page
+// 4. side by side: the browser tests in shards (each with its own API, database, home folder and ports) and the api tests
 //
 // Every suite runs even after a red one, and a red one is said at once. A suite is also red when it hangs, or runs another number of
 // tests than there are: Vitest and Playwright can both exit 0 having run none.
@@ -126,7 +127,7 @@ export async function browser({ out, shards: n, api = 3600, web = 4600, only, li
 
 async function main() {
   const { values: o } = parseArgs({ options: {
-    shards: { type: 'string', default: '4' }, 'api-workers': { type: 'string', default: '6' }, out: { type: 'string' },
+    shards: { type: 'string', default: '4' }, 'api-workers': { type: 'string', default: '6' }, 'web-workers': { type: 'string', default: '6' }, out: { type: 'string' },
     only: { type: 'string' }, files: { type: 'string' }, 'api-files': { type: 'string' }, timings: { type: 'string', multiple: true },
   } });
   if (o.timings) return writeFileSync(TIMINGS, `${JSON.stringify(timed(o.timings.map((f) => readFileSync(f, 'utf8'))), null, 2)}\n`);
@@ -155,7 +156,7 @@ async function main() {
       return bad || (o['api-files'] ? '' : files(log, 'api', tracked('apps/api')));
     },
     web: async () => {
-      const { log, bad } = await nx('web', ['test', 'web', ...flags, '--', '--allowOnly=false'], 2);
+      const { log, bad } = await nx('web', ['test', 'web', ...flags, '--', '--allowOnly=false'], o['web-workers']);
       return bad || files(log, 'web', tracked('apps/web'));
     },
   };
@@ -173,7 +174,8 @@ async function main() {
   console.log(`logs: ${out}`);
   await suite('static');
   await suite('small');
-  await Promise.all(['browser', 'api', 'web'].map(suite));
+  await suite('web');
+  await Promise.all(['browser', 'api'].map(suite));
   console.log(`${red.length ? `RED: ${red.join(', ')}` : part ? 'green, but only a part: not a gate' : 'GATE GREEN'}, ${minutes(start)}`);
   process.exitCode = red.length ? 1 : part ? 2 : 0;
 }
