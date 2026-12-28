@@ -42,10 +42,10 @@ describe('RotatingLog', () => {
 
 describe('redactHome', () => {
   it('replaces every home occurrence at a path boundary', () => {
-    expect(redactHome('open /home/long/a and /home/long', '/home/long')).toBe('open ~/a and ~');
+    expect(redactHome('open /home/alex/a and /home/alex', '/home/alex')).toBe('open ~/a and ~');
   });
   it('leaves longer sibling names alone', () => {
-    expect(redactHome('/home/longer/x /home/long-x', '/home/long')).toBe('/home/longer/x /home/long-x');
+    expect(redactHome('/home/alexer/x /home/alex-x', '/home/alex')).toBe('/home/alexer/x /home/alex-x');
   });
   it('treats a hostile home literally (regex metacharacters, trailing slash)', () => {
     const home = '/h/-a b\n$x|[y]*.+';

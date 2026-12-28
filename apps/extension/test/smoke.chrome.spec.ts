@@ -43,8 +43,12 @@ describe('extension smoke (real Chrome)', () => {
     // Invariant 7 control arm: a harness that could not report a hit would pass every other test in this file
     // while still being free to create real jobs. Its own instance, so the shared harness stays usable.
     const guard = await launchWithExtension();
-    const prod = 'https://long-aorus-5-se.tailb9450f.ts.net:4200/jh-spec-probe';
+    // One made-up host per rule: the worker arm proves `*.ts.net`, the page arm proves `JH_PROD_HOSTS`.
+    const tailnet = 'https://jh-spec-probe.example.ts.net:4200/jh-spec-probe';
+    const listed = 'https://prod.jh-spec-probe.invalid/jh-spec-probe';
+    const previous = process.env.JH_PROD_HOSTS;
     try {
+      process.env.JH_PROD_HOSTS = 'prod.jh-spec-probe.invalid';
       // Worker arm: the worker is the extension's only network caller, so this is the path that matters.
       const outcome = await guard.worker.evaluate(async (url: string) => {
         try {
@@ -53,17 +57,19 @@ describe('extension smoke (real Chrome)', () => {
         } catch (e) {
           return `rejected ${String(e)}`;
         }
-      }, prod);
+      }, tailnet);
       expect(outcome).toMatch(/^rejected /);
       expect(guard.prodHits).toHaveLength(1);
 
-      // Page arm: a navigation to the same host is aborted too.
+      // Page arm: a navigation to a listed host is aborted too.
       const page = await guard.context.newPage();
-      await expect(page.goto(prod, { timeout: 10_000 })).rejects.toThrow(/ERR_BLOCKED_BY_CLIENT/);
+      await expect(page.goto(listed, { timeout: 10_000 })).rejects.toThrow(/ERR_BLOCKED_BY_CLIENT/);
       expect(guard.prodHits).toHaveLength(2);
 
       await expect(guard.close()).rejects.toThrow(/invariant 7/);
     } finally {
+      if (previous === undefined) delete process.env.JH_PROD_HOSTS;
+      else process.env.JH_PROD_HOSTS = previous;
       // close() throws again on the second call by design; the cleanup is idempotent.
       await guard.close().catch(() => undefined);
     }

@@ -5,11 +5,11 @@
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1']);
 
 /**
- * The address field's initial value (ui-spec "Options page"). It is never stored: a stored default would make
- * every install-time rules fetch a request to this host, so nothing reaches it unless the user presses Test
- * or edits the field and saves it (invariant 7). A dev server is `http://localhost:4200`.
+ * The address field's initial value (ui-spec "Options page"): empty, which means "not set up". Test then says
+ * "Set the app address in Options" and the user pastes the app's address. A saved address always wins, so an
+ * existing install keeps its own. A dev server is `http://localhost:4200`.
  */
-export const DEFAULT_ADDRESS = 'https://long-aorus-5-se.tailb9450f.ts.net:4200';
+export const DEFAULT_ADDRESS = '';
 
 export type OriginResult = { ok: true; origin: string } | { ok: false };
 

@@ -1,7 +1,7 @@
 // The options page. It is a trusted context, so it reads and writes chrome.storage.local and calls the app
-// itself; the address is only ever set here. The field's initial value is DEFAULT_ADDRESS, never a stored one,
-// so nothing reaches that host unless the user presses Test or edits the field and saves it (invariant 7: saving an
-// address fetches its rules, so plus signs appear without Test; the field's untouched default is still never sent to).
+// itself; the address is only ever set here. The field shows the stored address, or DEFAULT_ADDRESS (empty, "not set
+// up"), so nothing is sent until the user enters an address (saving one fetches its rules, so plus signs appear
+// without Test).
 import { parseLook } from './content/look';
 import { DEFAULT_ADDRESS, normalizeOrigin } from './origin';
 import { acceptRules, storeRulesIfCurrent } from './rules';

@@ -180,6 +180,7 @@ describe('handshake (real Chrome)', () => {
     await page.click('#open');
     await expect.poll(() => opens()).toBe(before + 1);
     await expect.poll(() => optionsPage()).toBeDefined();
+    await expect.poll(() => optionsPage()!.locator('#show-plus').isChecked()).toBe(true); // unchecked in the HTML: init() has read storage
     await expect.poll(() => optionsPage()!.locator('#address').inputValue()).toBe(stored ? a : DEFAULT_ADDRESS); // the page fills the field after load
   });
 

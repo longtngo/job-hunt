@@ -23,13 +23,17 @@ if (!existsSync(join(DIST, 'manifest.json'))) {
   throw new Error(`extension build missing at ${DIST}; run: pnpm nx build extension`);
 }
 
-/** The hosts and ports a real test must never touch (Global Constraints). */
-const PROD_HOSTNAMES = ['long-aorus-5-se.tailb9450f.ts.net'];
+/** Never touched by a test: any `*.ts.net` host, loopback prod ports, and (outside Tailscale) `JH_PROD_HOSTS`. */
 const PROD_PORTS = ['4200', '3340'];
 
+const bareHost = (host: string): string => host.trim().toLowerCase().replace(/\.$/, '');
+
 function isProdUrl(url: URL): boolean {
-  if (PROD_HOSTNAMES.includes(url.hostname)) return true;
-  return (url.hostname === '127.0.0.1' || url.hostname === 'localhost') && PROD_PORTS.includes(url.port);
+  const host = bareHost(url.hostname);
+  if (host.endsWith('.ts.net')) return true;
+  const listed = (process.env.JH_PROD_HOSTS ?? '').split(',').map(bareHost).filter(Boolean);
+  if (listed.includes(host)) return true;
+  return (host === '127.0.0.1' || host === 'localhost') && PROD_PORTS.includes(url.port);
 }
 
 export type ConsoleLine = { text: string; location: string };

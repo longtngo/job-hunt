@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeOrigin } from './origin';
+import { DEFAULT_ADDRESS, normalizeOrigin } from './origin';
 
 describe('normalizeOrigin', () => {
+  it('starts the address field empty (not set up)', () => {
+    expect(DEFAULT_ADDRESS).toBe('');
+  });
+
   it('accepts https origins and drops the path, query and hash', () => {
     expect(normalizeOrigin('https://a.b:4200/x?y#z')).toEqual({ ok: true, origin: 'https://a.b:4200' });
   });

@@ -23,10 +23,9 @@ Developer mode -> Load unpacked.
 For development, load the build directly: `chrome://extensions` -> Developer mode -> Load unpacked -> pick
 `dist/apps/extension`.
 
-The extension's Options open by themselves on install; press Test there. Set the app address if it is not the default.
-The field starts on the default in `apps/extension/src/origin.ts` (`DEFAULT_ADDRESS`), which points at the production
-deployment; for a dev server set `http://localhost:4200`. An empty address means "not set up"; anything else must be an
-`https:` origin, or `http:` on `localhost` / `127.0.0.1`.
+The extension's Options open by themselves on install; enter the app's address and press Test there.
+The field starts empty on a new install; for a dev server set `http://localhost:4200`. An empty address means
+"not set up"; anything else must be an `https:` origin, or `http:` on `localhost` / `127.0.0.1`.
 
 A page that was already open keeps what it had. Across a reload its content script is orphaned and its plus signs
 stay; a page opened before the install has none at all. Reload that page. An orphaned tab says so when you use a

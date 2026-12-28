@@ -1,13 +1,13 @@
 import { buildDiagnostics } from './diagnostics';
 
-const base = { version: '2026.12.0', os: 'linux x64 6.1', health: { ok: true }, shellLog: '', apiLog: '', home: '/home/long' };
+const base = { version: '2026.12.0', os: 'linux x64 6.1', health: { ok: true }, shellLog: '', apiLog: '', home: '/home/alex' };
 const lines = (n: number, p: string) => Array.from({ length: n }, (_, i) => `${p}${i}`).join('\n') + '\n';
 const section = (t: string, a: string, b: string) => t.slice(t.indexOf(a) + a.length, b ? t.indexOf(b) : undefined).split('\n').filter(Boolean);
 
 describe('buildDiagnostics', () => {
   it('replaces home with ~ everywhere, including the health answer', () => {
-    const t = buildDiagnostics({ ...base, health: { dir: '/home/long/x' }, shellLog: 'open /home/long/.job-hunt\n', apiLog: 'at /home/long/a/b.js\n' });
-    expect(t).not.toContain('/home/long');
+    const t = buildDiagnostics({ ...base, health: { dir: '/home/alex/x' }, shellLog: 'open /home/alex/.job-hunt\n', apiLog: 'at /home/alex/a/b.js\n' });
+    expect(t).not.toContain('/home/alex');
     expect(t).toContain('~/.job-hunt');
     expect(t).toContain('"dir":"~/x"');
   });

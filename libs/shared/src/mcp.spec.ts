@@ -2,7 +2,7 @@ import { AddServer, DeleteServer, MCP_FEATURES, PatchServer, ProbeBody, parseCom
 
 describe('parseCommand', () => {
   it('splits plain words', () => {
-    expect(parseCommand('npx -y @acme/notes-mcp --dir /home/long/notes')).toEqual({ ok: true, argv: ['npx', '-y', '@acme/notes-mcp', '--dir', '/home/long/notes'] });
+    expect(parseCommand('npx -y @acme/notes-mcp --dir /home/alex/notes')).toEqual({ ok: true, argv: ['npx', '-y', '@acme/notes-mcp', '--dir', '/home/alex/notes'] });
   });
   it('honours quotes, with spaces as data', () => {
     expect(parseCommand(`node "/a b/s.js" 'x y'`)).toEqual({ ok: true, argv: ['node', '/a b/s.js', 'x y'] });
