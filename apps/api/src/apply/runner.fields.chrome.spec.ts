@@ -579,9 +579,11 @@ describe('the user sends from another page than the list was made on (backlog 11
         if (q) c.runner.answer({ fieldId: q.fieldId, value: q.label.startsWith(HEAR) ? 'Recruiter' : q.label.startsWith('Referee') ? `Ref ${++refs}` : 'Ada' }, () => undefined);
         return false;
       }, label ?? 'review', 30_000);
-    const again = async (c: C, released: boolean, label: string) => {
+    /** `meanwhile`: done at the first load's review, before anything else is. */
+    const again = async (c: C, released: boolean, label: string, meanwhile?: () => void) => {
       void c.runner.run(c.f.url('/real'));
       await upTo(c, null);
+      meanwhile?.();
       if (released) {
         c.runner.approve();
         await until(() => turn(c.h) === 'no-move', 'no-move');
@@ -617,8 +619,7 @@ describe('the user sends from another page than the list was made on (backlog 11
     it('refilled with an answer changed meanwhile: the new value, with its own saved answer', async () => {
       const saved = [city(7)];
       await withAlways(page(full, REVEAL), { saved }, async (c) => {
-        void c.h.until('review', 40_000).then(() => (saved[0] = city(8, { answer: 'Lyon' })), () => undefined);
-        await again(c, false, 'Your nick');
+        await again(c, false, 'Your nick', () => { saved[0] = city(8, { answer: 'Lyon' }); });
         await typeNick(c);
         await send(c);
         expect(c.h.records.at(-1)?.fields?.filter((x) => x.label === 'Your favourite city')).toEqual([{ page: 1, label: 'Your favourite city', value: 'Lyon', source: 'saved', savedId: 8 }]);
