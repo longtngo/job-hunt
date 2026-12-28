@@ -261,6 +261,9 @@ test.describe('on a phone, by touch', () => {
     await send(page).tap();
     await expect(messages(page).getByText('Fake reply about Fern Phone: hello phone')).toHaveCount(1, WAIT);
     await box(page).fill('FAKE-SLOW');
+    // Send takes no finger for 0.5 s after an answer ends (it may have been aimed at Stop, which stood there): a person reads first.
+    await expect(send(page)).toBeEnabled(WAIT);
+    await page.waitForTimeout(600);
     await send(page).tap();
     await expect(stop(page)).toBeVisible(WAIT);
     await chat(page).getByRole('button', { name: 'Back to the job' }).tap();

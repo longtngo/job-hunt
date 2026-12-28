@@ -1,11 +1,12 @@
 import { Profiler } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { EMPTY_TRACE, type ApplyRunDetail, type ChatMessage, type ChatSource, type Question, type ToolCall } from '@jh/shared';
 import { server } from '../../test/setup';
 import { company, detail, testQueryClient } from '../../test/fixtures';
 import { MessageBar } from '@/features/shell/MessageBar';
+import { Shortcuts } from '@/features/shell/Shortcuts';
 import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
 import { addToChat, ASK_PH, chatBlock, takeAdd } from './live';
@@ -229,6 +230,24 @@ describe('SideChat', () => {
       expect(counts['Partial answer']!.at(-1)).toBe(1);
     });
 
+    it('a read that drops while the server is busy: the cursor goes, the draft still counts as arriving', async () => {
+      const s: { st?: ReturnType<typeof serve>['st'] } = {};
+      const { st, reply } = serve({ post: () => { s.st!.busy = true; return reply(['```answer\nBecause'], 'drop')(); } });
+      s.st = st;
+      const { container } = mount();
+      await screen.findByText('Ask anything about this job');
+      typeIn('Why?');
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      const copy = () => screen.getByRole('button', { name: 'Copy draft' });
+      await waitFor(() => expect(copy().getAttribute('aria-disabled')).toBe('true'));
+      await new Promise((r) => setTimeout(r, 150)); // the cut has ended the send
+      expect(container.querySelectorAll('[data-caret], [data-live]')).toHaveLength(0);
+      expect(copy().getAttribute('aria-disabled')).toBe('true');
+      st.busy = false;
+      st.rows = [...st.rows, msg(9, 'assistant', '```answer\nBecause\n```')];
+      await waitFor(() => expect(copy().getAttribute('aria-disabled')).toBeNull(), { timeout: 4000 });
+    });
+
     it('I15: a poll that finds the server done with no saved row drops the partial text', async () => {
       const s: { st?: ReturnType<typeof serve>['st'] } = {};
       const { st, reply } = serve({ post: () => { s.st!.busy = true; return reply(['Lost words'], 'drop')(); } });
@@ -409,11 +428,60 @@ describe('SideChat', () => {
     expect(lastCopy().querySelector('svg.lucide-copy')).toBeTruthy(); // back after a moment
   });
 
+  it('both sides show Markdown; only the answer makes a card of a draft, and each copies its own words', async () => {
+    serve({ rows: [msg(1, 'user', '```answer\n**mine**\n```\n\n**b**'), msg(2, 'assistant', '```answer\n**theirs** here\n```\n\n**c**')] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { container } = mount();
+    const answer = await findCopy();
+    expect(screen.getAllByRole('button', { name: 'Copy draft' })).toHaveLength(1);
+    expect(container.querySelector('[data-answer] [data-draft]')!.textContent).toBe('theirs here');
+    expect([...container.querySelectorAll('strong')].map((s) => s.textContent)).toEqual(['b', 'c']);
+    expect(container.querySelector('pre')!.textContent).toBe('**mine**');
+    await act(async () => { fireEvent.click(answer); });
+    expect(writeText).toHaveBeenLastCalledWith('theirs here\n\nc');
+    await act(async () => { fireEvent.click(document.querySelector('[data-side="user"] button')!); });
+    expect(writeText).toHaveBeenLastCalledWith('**mine**\n\nb');
+  });
+
+  it.each([
+    ['taken', { writeText: () => Promise.resolve() }, 'Copied'],
+    ['refused', { writeText: () => Promise.reject(new Error('no')) }, "Couldn't copy"],
+    ['missing', undefined, "Couldn't copy"],
+  ])('a copy the clipboard has %s says %s', async (_, clipboard, words) => {
+    serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', 'Because')] });
+    Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+    mount();
+    const btn = await findCopy();
+    const status = () => lastCopy().parentElement!.querySelector('[role="status"]')!;
+    expect(status().textContent).toBe(''); // there before it speaks, so that it is heard
+    await act(async () => { fireEvent.click(btn); });
+    expect(status().textContent).toBe(words);
+    expect(status().classList.contains('sr-only')).toBe(words === 'Copied'); // a refusal is also seen
+    expect(lastCopy().parentElement!.classList.contains('opacity-0')).toBe(words === 'Copied'); // and does not fade with the pointer
+    expect(!!lastCopy().querySelector('svg.lucide-check')).toBe(words === 'Copied');
+    await act(async () => { await new Promise((r) => setTimeout(r, 1600)); });
+    expect(status().textContent).toBe('');
+  });
+
+  // jsdom lays nothing out: the classes are what keeps the page from growing, and code from vanishing into the bubble.
+  it('every scrolling box holds its screen-reader lines, and code in your bubble stands out from it', async () => {
+    serve({ rows: [msg(1, 'user', '`x`'), msg(2, 'assistant', 'Because')] });
+    const { container } = mount();
+    await findCopy();
+    const has = (el: Element, c: string) => expect([...el.classList]).toContain(c);
+    has(screen.getByRole('region', { name: 'Chat' }), 'relative');
+    has(screen.getByRole('region', { name: 'Messages' }), 'relative');
+    for (const meta of container.querySelectorAll('[data-side]')) has(meta, 'relative');
+    const bubble = container.querySelector('[data-side="user"]')!.previousElementSibling!;
+    for (const c of ['[&_code]:bg-card', '[&_pre]:bg-card', '[&_th]:bg-card']) has(bubble, c);
+  });
+
   it('C10: an answer renders as text', async () => {
     const t = '![x](https://e.example/?q=secret) <img src=https://e.example/a>';
     serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', t)] });
     const { container } = mount();
-    expect(await screen.findByText(t)).toBeTruthy();
+    await waitFor(() => expect(container.querySelector('[data-answer]')!.textContent).toContain('Image not loaded: x · https://e.example/?q=secret <img src=https://e.example/a>'));
     expect(container.querySelector('img')).toBeNull();
   });
 
@@ -454,7 +522,7 @@ describe('SideChat', () => {
       serve({ rows: [msg(1, 'user', 'Why?'), msg(2, 'assistant', 'Because')] });
       mount();
       await screen.findByText('Because');
-      expect(lastCopy().parentElement!.className).toContain('opacity-0');
+      for (const c of ['opacity-0', 'group-hover/msg:opacity-100', 'focus-within:opacity-100', 'pointer-coarse:opacity-100']) expect([...lastCopy().parentElement!.classList]).toContain(c);
       act(() => setChatMeta('always'));
       expect(lastCopy().parentElement!.className).not.toContain('opacity-0');
     });
@@ -463,8 +531,8 @@ describe('SideChat', () => {
       mount();
       await screen.findByText('Because');
       const order = (side: string) => [...document.querySelector(`[data-side="${side}"]`)!.children].map((c) => c.tagName);
-      expect(order('user')).toEqual(['TIME', 'BUTTON']);
-      expect(order('assistant')).toEqual(['BUTTON', 'TIME']);
+      expect(order('user')).toEqual(['SPAN', 'TIME', 'BUTTON']);
+      expect(order('assistant')).toEqual(['BUTTON', 'TIME', 'SPAN']);
     });
   });
 
@@ -838,5 +906,377 @@ describe('SideChat, Add to chat', () => {
     expect(screen.queryByRole('button', { name: 'Close chat' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Hide chat' }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe('SideChat: the box, its preview and the guards', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  const press = (el: Element) => fireEvent.click(el, { detail: 1 }); // a finger or a mouse: fireEvent.click alone is a key's (detail 0)
+  const button = (name: string) => screen.getByRole('button', { name });
+  const boxEl = () => screen.getByLabelText<HTMLTextAreaElement>('Message'); // previewing hides it from roles
+  const preview = () => screen.queryByRole('region', { name: 'Preview' });
+  const tick = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const wait = (ms: number) => vi.setSystemTime(Date.now() + ms); // only Date is faked: the server's timers run
+  const posts = (hits: Hit[]) => hits.filter((h) => h.path === '/api/jobs/101/chat');
+  const stops = (hits: Hit[]) => hits.filter((h) => h.path.endsWith('/stop'));
+  const ready = async () => { await screen.findByText('Ask anything about this job'); };
+  /** An answer that says 'Part ' and then waits for `end`. */
+  const gated = async (o: Parameters<typeof serve>[0] = {}) => {
+    let out!: ReadableStreamDefaultController<Uint8Array>;
+    const s = serve({ ...o, post: () => new HttpResponse(new ReadableStream<Uint8Array>({ start: (c) => { out = c; c.enqueue(new TextEncoder().encode('Part ')); } }), { headers: { 'content-type': 'text/plain' } }) });
+    const end = () => act(async () => { s.st.rows.push(msg(s.st.rows.length + 1, 'assistant', 'Part ')); s.st.busy = false; out.close(); await new Promise((r) => setTimeout(r, 100)); });
+    return { ...s, end };
+  };
+  const open = async (v: string) => { await ready(); typeIn(v); press(button('Preview')); };
+
+  it('no Preview until there is text; it opens in place, keeps the box, takes focus, and Back to writing returns with the caret', async () => {
+    serve();
+    mount();
+    await ready();
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    typeIn('   ');
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    typeIn('some **bold** words');
+    const el = boxEl();
+    el.setSelectionRange(3, 3);
+    expect(button('Preview').title).toBe('Preview');
+    press(button('Preview'));
+    expect(preview()!.querySelector('strong')!.textContent).toBe('bold');
+    expect(document.activeElement).toBe(button('Back to writing'));
+    expect(button('Back to writing').title).toBe('Back to writing');
+    expect([el.isConnected, el.tabIndex, el.getAttribute('aria-hidden'), el.hasAttribute('data-preview')]).toEqual([true, -1, 'true', true]);
+    press(button('Back to writing'));
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(el);
+    expect([el.value, el.selectionStart, el.selectionEnd, el.getAttribute('aria-hidden'), el.hasAttribute('data-preview'), el.getAttribute('tabindex')]).toEqual(['some **bold** words', 3, 3, null, false, null]);
+  });
+
+  it('Enter or a press on the preview goes back; a link, a button in it or a selection does not', async () => {
+    serve();
+    mount();
+    await open(`see [this](https://example.org/${'p'.repeat(60)})`);
+    const link = () => preview()!.querySelector('a')!;
+    link().addEventListener('click', (e) => e.preventDefault()); // jsdom cannot follow it
+    press(link());
+    fireEvent.keyDown(link(), { key: 'Enter' });
+    press(within(preview()!).getByRole('button', { name: /more character/ }));
+    const spy = vi.spyOn(window, 'getSelection').mockReturnValue('see' as never);
+    press(preview()!);
+    spy.mockRestore();
+    expect(preview()).toBeTruthy();
+    press(preview()!);
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(boxEl());
+    press(button('Preview'));
+    expect(fireEvent.keyDown(preview()!, { key: 'Enter' })).toBe(false); // nor a new line in the box it goes to
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(boxEl());
+  });
+
+  it('a held Enter sends nothing: the icon opens the preview, goes back, and the repeats land in the box', async () => {
+    const { hits } = serve();
+    mount();
+    await open('keep');
+    press(button('Back to writing'));
+    expect(fireEvent.keyDown(boxEl(), { key: 'Enter', repeat: true })).toBe(false); // no new lines either
+    await tick(60);
+    expect(posts(hits)).toEqual([]);
+    expect(boxEl().value).toBe('keep');
+  });
+
+  it('Escape ends the preview, not the chat: from the icon, the preview, and with focus on nothing', async () => {
+    serve();
+    const onClose = vi.fn();
+    render(<QueryClientProvider client={testQueryClient(false)}><Shortcuts /><SideChat jobId={101} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></QueryClientProvider>);
+    await open('draft');
+    for (const from of [() => button('Back to writing'), () => preview()!, () => { (document.activeElement as HTMLElement).blur(); return document.body; }]) {
+      if (!preview()) press(button('Preview'));
+      fireEvent.keyDown(from(), { key: 'Escape' });
+      expect(preview()).toBeNull();
+      expect(document.activeElement).toBe(boxEl());
+    }
+    expect(onClose).not.toHaveBeenCalled();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' }); // no preview now: the chat closes, as before
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('typing from the preview goes back, and the character lands where the caret was', async () => {
+    serve();
+    render(<QueryClientProvider client={testQueryClient(false)}><Shortcuts /><SideChat jobId={101} onAddSource={() => undefined} onManageSources={() => undefined} onClose={() => undefined} /></QueryClientProvider>);
+    await ready();
+    typeIn('helloworld');
+    boxEl().setSelectionRange(5, 5);
+    press(button('Preview'));
+    fireEvent.keyDown(button('Back to writing'), { key: 'x' });
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(boxEl());
+    expect([boxEl().selectionStart, boxEl().selectionEnd]).toEqual([5, 5]);
+    // Not previewing: a character typed elsewhere in the chat goes to the end, as before.
+    button('Send').focus();
+    fireEvent.keyDown(button('Send'), { key: 'x' });
+    expect(boxEl().selectionStart).toBe(10);
+  });
+
+  it('a change to the text, a chip and Add to chat end the preview, also with focus already in the box', async () => {
+    serve();
+    const qc = testQueryClient(false);
+    mount(101, undefined, qc);
+    await ready();
+    typeIn('x');
+    /** A preview over a box that kept the focus: then no focus event says the person is writing again. */
+    const openFocused = () => {
+      boxEl().focus();
+      press(button('Preview'));
+      (button('Back to writing') as HTMLButtonElement).blur();
+      expect(preview()).toBeTruthy();
+    };
+    vi.spyOn(HTMLButtonElement.prototype, 'focus').mockImplementation(() => undefined);
+    openFocused();
+    fireEvent.change(boxEl(), { target: { value: 'xy' } });
+    expect(preview()).toBeNull();
+    openFocused();
+    fireEvent.keyDown(preview()!, { key: 'Enter' });
+    expect(preview()).toBeNull();
+    openFocused();
+    await act(async () => { addToChat(qc, 101, chatBlock('Q?', 'A.')); await new Promise((r) => setTimeout(r, 10)); });
+    expect(preview()).toBeNull();
+    expect(boxEl().value.slice(boxEl().selectionStart, boxEl().selectionEnd)).toBe(ASK_PH);
+    vi.restoreAllMocks();
+    press(button('Preview'));
+    fireEvent.click(await screen.findByRole('button', { name: `Ask about: ${essay.label}` }));
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(boxEl());
+  });
+
+  it('text emptied from elsewhere ends the preview for good', async () => {
+    serve({ rows: [msg(1, 'user', 'Why?')] });
+    let release!: () => void;
+    server.use(http.delete('*/api/jobs/:id/chat', async () => { await new Promise<void>((r) => { release = r; }); return new HttpResponse(null, { status: 204 }); }));
+    mount();
+    await screen.findByText('Why?');
+    typeIn('next');
+    press(button('Preview'));
+    await clearFromMenu();
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear chat' }));
+    const spare = await screen.findByLabelText('Your next question');
+    fireEvent.change(spare, { target: { value: '' } });
+    fireEvent.change(spare, { target: { value: 'more' } });
+    expect(screen.queryByRole('region', { name: 'Preview', hidden: true })).toBeNull();
+    await act(async () => release());
+  });
+
+  it('sends from the preview and returns to writing', async () => {
+    const { hits } = serve();
+    mount();
+    await open('from the preview');
+    press(button('Send'));
+    expect(preview()).toBeNull();
+    await waitFor(() => expect(posts(hits)).toEqual([{ method: 'POST', path: '/api/jobs/101/chat', body: { text: 'from the preview' } }]));
+    expect(boxEl().value).toBe('');
+  });
+
+  it('a pointer press on Stop within 0.5 s of a pointer press on Send is ignored and shows; a later one stops', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { hits } = await gated();
+    mount();
+    await ready();
+    typeIn('why');
+    press(button('Send'));
+    const stop = await screen.findByRole('button', { name: 'Stop' });
+    await screen.findByText('Part');
+    const shown = vi.fn();
+    stop.animate = shown;
+    stop.focus();
+    wait(499);
+    press(stop); // a single press is held too, not only the second of a double click
+    await tick(50);
+    expect(stops(hits)).toEqual([]);
+    expect(shown).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(boxEl()); // the next Space is a character, not Stop
+    wait(1);
+    press(stop);
+    await waitFor(() => expect(stops(hits)).toHaveLength(1));
+  });
+
+  it.each([
+    ['Enter, then a key on Stop at once', 'enter', 0],
+    ['Enter, then a pointer on Stop at once', 'enter', 1],
+    ['a key on Send, then a pointer on Stop at once', 'key', 1],
+    ['a pointer on Send, then a key on Stop at once', 'press', 0],
+  ] as const)('Stop works: %s', async (_, how, detail) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { hits } = await gated();
+    mount();
+    await ready();
+    typeIn('why');
+    if (how === 'enter') fireEvent.keyDown(boxEl(), { key: 'Enter' });
+    else fireEvent.click(button('Send'), { detail: how === 'press' ? 1 : 0 });
+    await screen.findByText('Part');
+    fireEvent.click(button('Stop'), { detail });
+    await waitFor(() => expect(stops(hits)).toHaveLength(1));
+  });
+
+  it('a pointer press on Send within 0.5 s of an answer ending sends nothing and shows; a later one sends; a key always does', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = await gated();
+    mount();
+    await ready();
+    const answer = async (v: string) => {
+      fireEvent.keyDown(boxEl(), { key: 'Enter' });
+      await screen.findByRole('button', { name: 'Stop' });
+      typeIn(v);
+      await s.end();
+      await screen.findByRole('button', { name: 'Send' });
+    };
+    typeIn('one');
+    await answer('two');
+    const shown = vi.fn();
+    button('Send').animate = shown;
+    wait(499);
+    press(button('Send'));
+    await tick(50);
+    expect(posts(s.hits)).toHaveLength(1);
+    expect(boxEl().value).toBe('two');
+    expect(shown).toHaveBeenCalledOnce();
+    wait(1);
+    press(button('Send'));
+    await waitFor(() => expect(posts(s.hits)).toHaveLength(2));
+    await screen.findByRole('button', { name: 'Stop' });
+    typeIn('three');
+    await s.end();
+    fireEvent.click(await screen.findByRole('button', { name: 'Send' })); // a key, at once
+    await waitFor(() => expect(posts(s.hits)).toHaveLength(3));
+  });
+
+  it.each([['on Stop goes to the box', true], ['elsewhere stays there', false]])('when the answer ends, focus %s', async (_, onStop) => {
+    const s = await gated();
+    mount();
+    await ready();
+    typeIn('why');
+    fireEvent.keyDown(boxEl(), { key: 'Enter' });
+    const stop = await screen.findByRole('button', { name: 'Stop' });
+    await screen.findByText('Part');
+    const at = onStop ? stop : button('Chat options');
+    at.focus();
+    await s.end();
+    await screen.findByRole('button', { name: 'Send' });
+    expect(document.activeElement).toBe(onStop ? boxEl() : at);
+  });
+
+  const withShortcuts = (onClose: () => void) => render(<QueryClientProvider client={testQueryClient(false)}><Shortcuts /><button type="button">outside</button><SideChat jobId={101} onAddSource={() => undefined} onManageSources={() => undefined} onClose={onClose} /></QueryClientProvider>);
+
+  it('Escape on a button outside the chat closes it, preview or not', async () => {
+    serve();
+    const onClose = vi.fn();
+    withShortcuts(onClose);
+    await open('draft');
+    button('outside').focus();
+    fireEvent.keyDown(button('outside'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('a held Escape ends the preview and does not go on to close the chat', async () => {
+    serve();
+    const onClose = vi.fn();
+    withShortcuts(onClose);
+    await open('draft');
+    fireEvent.keyDown(preview()!, { key: 'Escape' });
+    expect(preview()).toBeNull();
+    for (let i = 0; i < 3; i++) expect(fireEvent.keyDown(boxEl(), { key: 'Escape', repeat: true })).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(boxEl(), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('the preview draws a draft fence as code, with no card, and code stands out from its grey', async () => {
+    serve();
+    mount();
+    await open('```answer\nBecause\n```');
+    expect(preview()!.textContent).toContain('Because');
+    expect(screen.queryByRole('button', { name: 'Copy draft' })).toBeNull();
+    for (const c of ['[&_code]:bg-card', '[&_pre]:bg-card', '[&_th]:bg-card']) expect([...preview()!.classList]).toContain(c);
+  });
+
+  it('Send gives the box the focus', async () => {
+    serve();
+    mount();
+    await ready();
+    typeIn('why');
+    button('Send').focus();
+    press(button('Send'));
+    expect(document.activeElement).toBe(boxEl());
+  });
+
+  it('focus on Stop at one answer\'s end takes no focus at the next one', async () => {
+    const s = await gated();
+    mount();
+    await ready();
+    const start = async (v: string) => {
+      typeIn(v);
+      fireEvent.keyDown(boxEl(), { key: 'Enter' });
+      await screen.findByRole('button', { name: 'Stop' });
+      await screen.findByText('Part', { selector: '[data-live] *' });
+    };
+    await start('one');
+    button('Stop').focus();
+    await s.end();
+    await screen.findByRole('button', { name: 'Send' });
+    await start('two');
+    button('Chat options').focus();
+    await s.end();
+    await screen.findByRole('button', { name: 'Send' });
+    expect(document.activeElement).toBe(button('Chat options'));
+  });
+
+  it('the pane\'s watcher goes with the pane, and watches the new one when the job is there again', async () => {
+    const watching = new Set<Element>();
+    vi.stubGlobal('ResizeObserver', class { el?: Element; observe(el: Element) { this.el = el; watching.add(el); } unobserve() { /* never asked */ } disconnect() { if (this.el) watching.delete(this.el); } });
+    serve();
+    const panes = () => [...watching].filter((el) => el.getAttribute('aria-label') === 'Messages');
+    const qc = testQueryClient(false);
+    const view = mount(101, undefined, qc);
+    await ready();
+    expect(panes()).toEqual([screen.getByRole('region', { name: 'Messages' })]);
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ message: 'gone' }, { status: 404 }), { once: true }));
+    await act(() => qc.invalidateQueries());
+    await screen.findByRole('heading', { name: "This job isn't here any more" });
+    expect(panes()).toEqual([]);
+    await act(() => qc.resetQueries({ queryKey: ['job', 101] })); // a job not there is not asked for again by itself (useJob)
+    const pane = await screen.findByRole('region', { name: 'Messages' });
+    expect(panes()).toEqual([pane]);
+    view.unmount();
+    expect(panes()).toEqual([]);
+  });
+
+  it('Stop pressed from the preview ends it', async () => {
+    const { hits } = serve({ busy: true });
+    mount();
+    await screen.findByRole('button', { name: 'Stop' });
+    await screen.findByText('Ask about ' + CO);
+    typeIn('meanwhile');
+    press(button('Preview'));
+    press(button('Stop'));
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(boxEl());
+    await waitFor(() => expect(stops(hits)).toHaveLength(1));
+  });
+
+  it('the messages follow to the bottom when their pane changes size, only for a reader who was there', async () => {
+    let resized!: () => void;
+    let watched: Element | undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe(el: Element) { watched = el; } unobserve() { /* never asked */ } disconnect() { /* never asked */ } });
+    serve({ rows: [msg(1, 'user', 'Why?')] });
+    mount();
+    await screen.findByText('Why?');
+    const pane = screen.getByRole('region', { name: 'Messages' });
+    expect(watched).toBe(pane);
+    Object.defineProperties(pane, { scrollHeight: { configurable: true, value: 500 }, clientHeight: { configurable: true, value: 100 } });
+    resized();
+    expect(pane.scrollTop).toBe(500);
+    pane.scrollTop = 0;
+    fireEvent.scroll(pane);
+    resized();
+    expect(pane.scrollTop).toBe(0);
   });
 });

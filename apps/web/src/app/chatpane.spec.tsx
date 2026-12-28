@@ -158,6 +158,8 @@ it('Stop keeps the part written; Clear while an answer is being written is refus
   await has('Half of it');
   fireEvent.click(await within(chatRegion()).findByRole('button', { name: 'Stop' }));
   await has('Stopped.');
+  await within(chatRegion()).findByRole('button', { name: 'Send' });
+  expect(said()).toBe(''); // a stopped answer is not read out
   await has('Half of it');
   await clear();
   await has('Ask anything about this job');
@@ -344,8 +346,10 @@ it.each([
 it('the second press of a double click on Send does not stop the answer', async () => {
   start();
   await openRowChat(1);
-  await ask('why');
-  fireEvent.click(within(chatRegion()).getByRole('button', { name: 'Stop' }), { detail: 2 });
+  fireEvent.change(box(), { target: { value: 'why' } });
+  await waitFor(() => expect(within(chatRegion()).getByRole('button', { name: 'Send' }).getAttribute('aria-disabled')).toBeNull());
+  fireEvent.click(within(chatRegion()).getByRole('button', { name: 'Send' }), { detail: 1 }); // a pointer: Enter holds nothing
+  fireEvent.click(await within(chatRegion()).findByRole('button', { name: 'Stop' }), { detail: 1 });
   await pause(80);
   expect(chat(1).busy).toBe(true);
 });
@@ -397,7 +401,7 @@ it('a half-typed question is there after a reload, and gone once sent', async ()
   expect(sessionStorage.getItem('jh.chatDraft.1')).toBeNull();
 });
 
-it('bold and lists show as such, nothing else; an unfinished ** shows as typed until it ends', async () => {
+it('an answer shows as Markdown and HTML as typed, an unfinished ** until it ends, and is read out in words', async () => {
   start();
   await openRowChat(1);
   await ask('why');
@@ -407,10 +411,33 @@ it('bold and lists show as such, nothing else; an unfinished ** shows as typed u
   const at = () => chatRegion().querySelector('[data-answer]')!;
   expect([...at().querySelectorAll('strong')].map((s) => s.textContent)).toEqual(['pay', 'two']);
   expect([...at().querySelectorAll('ul li')].map((s) => s.textContent)).toEqual(['one', 'two']);
-  expect(at().querySelector('ol')!.getAttribute('start')).toBe('3');
-  expect(at().querySelectorAll('a, b, img')).toHaveLength(0);
-  expect(at().textContent).toContain('[a](http://x.test) <b>no</b>');
+  expect(at().querySelector<HTMLLIElement>('ol li')!.value).toBe(3);
+  const link = at().querySelector('a')!;
+  expect([link.textContent, link.getAttribute('href'), link.target, link.rel]).toEqual(['a', 'http://x.test/', '_blank', 'noopener noreferrer']);
+  expect(at().querySelectorAll('b, img')).toHaveLength(0);
+  expect(at().textContent).toContain('<b>no</b>');
   expect(at().textContent).not.toContain('**');
+  await end(1);
+  await waitFor(() => expect(said()).toBe('The pay is good.\n\n- one\n- two\n\n3. three\n\na (http://x.test/) <b>no</b>'));
+});
+
+it('while a draft arrives its copy waits and the answer carries the cursor; both are done with when it ends', async () => {
+  start();
+  await openRowChat(1);
+  await ask('why');
+  await say(1, 'Here.\n\n```answer\n**Because**');
+  const at = () => chatRegion().querySelector('[data-answer]')!;
+  const copy = () => within(chatRegion()).getByRole('button', { name: 'Copy draft' });
+  await waitFor(() => expect(copy().getAttribute('aria-disabled')).toBe('true'));
+  copy().focus();
+  expect(at().hasAttribute('data-live')).toBe(true);
+  expect(at().querySelectorAll('[data-caret]')).toHaveLength(1);
+  await end(1);
+  await waitFor(() => expect(copy().getAttribute('aria-disabled')).toBeNull()); // its fence never closed
+  expect(document.activeElement).toBe(copy());
+  expect(at().hasAttribute('data-live')).toBe(false);
+  expect(at().querySelectorAll('[data-caret]')).toHaveLength(0);
+  await waitFor(() => expect(said()).toBe('Here.\n\nBecause')); // the draft read as its card shows it
 });
 
 it('after a reload in mid-answer the row is marked, and the message comes when it ends', async () => {

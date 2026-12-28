@@ -98,8 +98,10 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
     typed = Date.now();
     const box = chat?.querySelector('textarea');
     if (!box) return e.preventDefault();
+    const previewing = box.hasAttribute('data-preview'); // asked before focus ends the preview
     box.focus(); // focus moved now, the browser puts the character there
-    box.setSelectionRange(box.value.length, box.value.length);
+    // Behind a preview the box keeps its caret: the character goes where the person left off.
+    if (!previewing) box.setSelectionRange(box.value.length, box.value.length);
     return;
   }
   if (covered() || t?.matches('input, textarea, select')) return;
@@ -166,7 +168,13 @@ export function Shortcuts() {
       const t = e.target as Element;
       if (e.key === 'Escape') chatClose = covered() || typing(t) || t.closest?.('[data-own-escape]') || document.querySelector('[data-held]') ? undefined : all('[data-chat] [data-leave-chat]').find(seen);
     };
-    const close = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) chatClose?.click(); };
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // With focus on nothing, a preview in that chat is what Escape ends first.
+      const previewed = e.target === document.body ? chatClose?.closest('[data-chat]')?.querySelector<HTMLElement>('textarea[data-preview]') : null;
+      if (previewed) previewed.focus();
+      else chatClose?.click();
+    };
     // A select's button picks by the letters typed on it. With a chat on screen they are the chat's, before the select hears them.
     const trigger = (e: KeyboardEvent) => {
       const t = e.target as Element;

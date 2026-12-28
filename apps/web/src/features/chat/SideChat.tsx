@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { justOpened } from '@/lib/too-soon';
-import { ArrowUpIcon, ChevronLeftIcon, ChevronsRightIcon, MoreHorizontal, SquareIcon, TriangleAlert } from 'lucide-react';
+import { justOpened, refused, tooSoon } from '@/lib/too-soon';
+import { ArrowUpIcon, ChevronLeftIcon, ChevronsRightIcon, EyeIcon, MoreHorizontal, PencilIcon, SquareIcon, TriangleAlert } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { CHAT_TEXT_MAX, EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
 import { notFound } from '@/api/client';
@@ -16,19 +16,23 @@ import { useDrafts } from '@/lib/drafts';
 import { focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
+import { plain } from '@/features/shared/markdown';
+import { Markdown } from '@/features/shared/Markdown';
 import { Callout } from '../applying/ApplyPanel';
 import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
 import { noteOf } from './liveTrace';
 import { ASK_PH, askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeAdd, takeBack, useChats, type Chats } from './live';
-import { Rich } from './Rich';
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
 
-const Cursor = () => <span aria-hidden className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px] motion-reduce:animate-none" />;
+/** Where the last block ends in no words (a table, a card): styles.css hides this one and draws the cursor after the words otherwise. */
+const Cursor = () => <span aria-hidden data-caret className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px] motion-reduce:animate-none" />;
+/** On the muted fill (your own bubble, the box's preview) what is muted itself would not show. */
+const ON_MUTED = '[&_code]:bg-card [&_pre]:bg-card [&_th]:bg-card';
 export const Bubble = ({ text, className }: { text: string; className?: string }) => (
-  <div className={cn('max-w-[85%] rounded-xl border bg-muted px-3 py-2 [overflow-wrap:anywhere]', className)}>{text.split(/\n\s*\n/).map((p, i) => <p key={i} className="mb-2 whitespace-pre-wrap last:mb-0">{p}</p>)}</div>
+  <div className={cn('max-w-[85%] rounded-xl border bg-muted px-3 py-2 [overflow-wrap:anywhere]', ON_MUTED, className)}><Markdown text={text} /></div>
 );
 const Mine = memo(({ m }: { m: ChatMessage }) => (
   <div className="group/msg grid justify-items-end gap-1">
@@ -36,9 +40,11 @@ const Mine = memo(({ m }: { m: ChatMessage }) => (
     <MessageMeta at={m.at} text={m.text} side="user" />
   </div>
 ));
+/** The box's preview: parsed again only when the words change, not while an answer arrives beside it. */
+const Previewed = memo(Markdown);
 /** An answer has no bubble; a failure note, when there is one, opens it. */
-const Answer = ({ note, children }: { note: string | null; children: ReactNode }) => (
-  <div data-answer className="[overflow-wrap:anywhere]">
+const Answer = ({ note, live, children }: { note: string | null; live?: boolean; children: ReactNode }) => (
+  <div data-answer data-live={live || undefined} className="[overflow-wrap:anywhere]">
     {note && <p className="mb-1.5 flex items-start gap-1.5 text-xs text-mid"><TriangleAlert className="mt-0.5 size-3.5 shrink-0" /><span>{note}</span></p>}
     {children}
   </div>
@@ -61,7 +67,7 @@ const Reply = memo(function Reply({ m, retry, live }: { m: ChatMessage; retry: (
   return (
     <div className="group/msg grid grid-cols-[minmax(0,1fr)] gap-1.5">
       <WorkLog calls={trace.calls} live={live && (!m.text || running)} />
-      {(!live || m.text) && <Answer note={noteOf(trace)}><Rich text={m.text} />{live?.reading && <Cursor />}</Answer>}
+      {(!live || m.text) && <Answer note={noteOf(trace)} live={live?.reading}><Markdown text={m.text} drafts live={!!live} />{live?.reading && <Cursor />}</Answer>}
       {m.outcome === 'stopped' && <div className="text-xs text-muted-foreground">Stopped.</div>}
       {live ? <Working startedAt={live.startedAt} label={running ? 'Looking things up' : m.text ? 'Writing the answer' : 'Thinking'} />
         : m.text.trim() && <MessageMeta at={m.at} text={m.text} side="assistant" />}
@@ -147,7 +153,9 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
     if (kept) drafts.set(key, kept);
     return kept;
   });
-  const setText = useCallback((v: string) => { if (v) drafts.set(key, v); else drafts.delete(key); draftStore.set(jobId, v); setOwn(v); }, [drafts, key, jobId]);
+  // The box shows its text as it will read. Writing again, or no words left, ends that.
+  const [pv, setPv] = useState(false);
+  const setText = useCallback((v: string) => { if (v) drafts.set(key, v); else drafts.delete(key); draftStore.set(jobId, v); setOwn(v); if (!v.trim()) setPv(false); }, [drafts, key, jobId]);
   // A question that was not sent went back in front of newer words.
   const [putBack, setPutBack] = useState(false);
   const over = text.trim().length - CHAT_TEXT_MAX;
@@ -181,6 +189,22 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const busy = chat.data?.busy ?? false;
   const last = messages?.at(-1);
   const answering = busy || reading;
+
+  // Stop and Send take each other's place, so a pointer press just after is the one meant for the other. Keys are meant.
+  const sentAt = useRef(-Infinity);
+  const endedAt = useRef(-Infinity);
+  const wasAnswering = useRef(answering);
+  const stopHadFocus = useRef(false);
+  // Stop goes with the answer: read before it leaves the page, and the box takes its focus.
+  const stopRef = useCallback((el: HTMLButtonElement | null) => (el ? () => { stopHadFocus.current = document.activeElement === el; } : undefined), []);
+  useLayoutEffect(() => {
+    if (wasAnswering.current && !answering) {
+      endedAt.current = Date.now();
+      if (stopHadFocus.current) input.current?.focus();
+    }
+    wasAnswering.current = answering;
+  }, [answering]);
+  const write = () => { setPv(false); input.current?.focus(); };
 
   // Opened by the person: the box is ready to type in. Following another job, or a link, takes no focus.
   useEffect(() => {
@@ -220,6 +244,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
     const next = `${above}${block}${below}`;
     el.value = next; // now, not at the next draw: the selection needs the words there
     setText(next);
+    setPv(false); // a box that already has focus is told nothing
     el.focus();
     const ph = above.length + block.lastIndexOf(ASK_PH);
     el.setSelectionRange(ph, ph + ASK_PH.length);
@@ -240,7 +265,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const was = useRef(false);
   useEffect(() => {
     const coming = showLive || busy;
-    if (was.current && !coming && last?.role === 'assistant' && !last.outcome?.match(/^(error|stopped)$/)) setSaid(last.text);
+    if (was.current && !coming && last?.role === 'assistant' && !last.outcome?.match(/^(error|stopped)$/)) setSaid(plain(last.text, { drafts: true }));
     else if (coming) setSaid('');
     was.current = coming;
   }, [showLive, busy, last]);
@@ -271,6 +296,14 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   };
 
   const gone = notFound(chat.error) || notFound(jobQ.error);
+  // The box grows and shrinks under the messages: a reader at the bottom stays there.
+  useEffect(() => {
+    const el = msgs.current;
+    if (!el) return;
+    const seen = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [gone]);
   // progress.phase is set on a research run only.
   const researching = job?.progress?.phase === 'researching' || job?.progress?.phase === 'finding';
   const rows: { m: ChatMessage; live?: { startedAt: number; reading: boolean } }[] = shown.map((m) => ({ m }));
@@ -278,14 +311,16 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   if (showLive) rows.push({ m: { id: 0, role: 'assistant', text: live.text, outcome: null, error: null, at: '', trace: { v: 1, calls: live.calls, down: live.down } }, live });
 
   const icon = cn(compact ? 'size-11' : 'size-9', '[@media(height<480px)]:size-[44px]');
+  const boxIcon = cn(icon, 'pointer-coarse:size-11');
   const Heading = page ? 'h1' : 'h2';
   // The phone's job bar is under this page: its two answers are in the menu.
   const press = (k: 'p' | 'a') => document.querySelector<HTMLElement>(`[data-job-view="${jobId}"] [data-key="${k}"]`)?.click();
   return (
     <section
-      aria-label="Chat" data-chat={jobId} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-card text-sm"
+      aria-label="Chat" data-chat={jobId} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-card text-sm"
       // A menu or a box that took Escape has said so.
-      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); onClose(); } }}
+      // A held Escape is one press: the one that ended the preview must not close the chat.
+      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); if (e.repeat) return; if (pv) write(); else onClose(); } }}
     >
       {gone ? <>
         <Gone jobId={jobId} onClose={onClose} />
@@ -329,7 +364,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
             </div>
           );
         })()}
-        <div ref={msgs} onScroll={onScroll} role="region" aria-label="Messages" tabIndex={0} className={cn('grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 overflow-auto p-4 [@media(height<480px)]:py-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset', messages && !rows.length ? 'content-center-safe' : 'content-start')}>
+        <div ref={msgs} onScroll={onScroll} role="region" aria-label="Messages" tabIndex={0} className={cn('relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 overflow-auto p-4 [@media(height<480px)]:py-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset', messages && !rows.length ? 'content-center-safe' : 'content-start')}>
           {chat.error ? (
             <Callout tone="lo">{chat.error.message} <Button size="sm" variant="outline" className="pointer-coarse:h-11" onClick={() => void chat.refetch()}>Retry</Button></Callout>
           ) : !messages ? (
@@ -369,23 +404,50 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           )}
           {putBack && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-mid">The question that wasn&apos;t sent is back in the box, above what you typed.</p>}
           {over > 0 && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-lo">{over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'} over the {CHAT_TEXT_MAX.toLocaleString('en-US')} limit.</p>}
-          <div className="flex shrink-0 items-end gap-2 border-t px-4 py-3 [@media(height<480px)]:py-[4px]">
-            <Textarea
-              ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask, or paste a question from the form"
-              // A block from a draft card is in: more room, so that all of it shows.
-              className={cn('max-h-[min(11.5rem,30dvh)] min-h-13 min-w-0 flex-1 resize-none max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]',
-                /^Question: /m.test(text) && text.includes('\nDraft: ') && 'max-h-[min(440px,55dvh)]')}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(text); } }}
-            />
-            {answering
-              // The second press of a double click on Send does not stop what it started.
-              ? <Button key="stop" variant="outline" className={icon} aria-label="Stop" title="Stop" onClick={(e) => {
-                if (e.detail > 1) return;
-                input.current?.focus();
-                if (live?.reading && !live.text && !live.calls.length && !busy) void stopWhenHeard(qc, jobId, () => stop.mutate());
-                else stop.mutate();
-              }}><SquareIcon /></Button>
-              : <Button key="send" className={icon} aria-label="Send" title="Send" disabled={!canSend || !text.trim() || over > 0} onClick={() => { input.current?.focus(); submit(text); }}><ArrowUpIcon /></Button>}
+          <div className="shrink-0 border-t px-4 py-3 [@media(height<480px)]:py-[4px]">
+            {/* One box: the words, then Preview and Send under them; on a short window all on one row, Preview still the far one from Send. */}
+            <div className={cn('rounded-lg border border-input has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/50 [@media(height<480px)]:flex [@media(height<480px)]:items-end', pv && 'bg-muted')}>
+              <div className="relative min-w-0 flex-1">
+                <Textarea
+                  ref={input} aria-label="Message" rows={2} value={text} onChange={(e) => { setPv(false); setText(e.target.value); }} placeholder="Ask, or paste a question from the form"
+                  // Under a preview it stays in place, unseen: the box keeps its height and the caret its place.
+                  tabIndex={pv ? -1 : undefined} aria-hidden={pv || undefined} data-preview={pv || undefined} onFocus={() => setPv(false)}
+                  // A block from a draft card is in: more room, so that all of it shows.
+                  className={cn('block max-h-[min(11.5rem,30dvh)] min-h-9 min-w-0 resize-none border-0 bg-transparent pb-1 focus-visible:ring-0 dark:bg-transparent max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]',
+                    /^Question: /m.test(text) && text.includes('\nDraft: ') && 'max-h-[min(440px,55dvh)]', pv && 'pointer-events-none opacity-0')}
+                  // A held Enter is one press: the one that left the preview must not send.
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); if (!e.repeat) submit(text); } }}
+                />
+                {pv && (
+                  <div
+                    role="region" aria-label="Preview" tabIndex={0}
+                    className={cn('absolute inset-0 overflow-auto rounded-lg px-2.5 pt-2 pb-1 text-base [overflow-wrap:anywhere] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:text-sm max-[839px]:text-base [@media(height<480px)]:py-[4px] [@media(height<480px)]:text-base', ON_MUTED)}
+                    onClick={(e) => { if (!(e.target as Element).closest('a, button') && !String(getSelection())) write(); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); write(); } }}
+                  ><Previewed text={text} /></div>
+                )}
+              </div>
+              <div className="flex items-center justify-between px-1 pb-1 [@media(height<480px)]:contents">
+                {/* The place is kept with no words, so that nothing beside it moves when the icon comes. */}
+                <span className="flex [@media(height<480px)]:order-first [@media(height<480px)]:w-[44px] [@media(height<480px)]:shrink-0">
+                  {!!text.trim() && <Button variant="ghost" className={boxIcon} aria-label={pv ? 'Back to writing' : 'Preview'} title={pv ? 'Back to writing' : 'Preview'} onClick={(e) => { if (pv) return write(); e.currentTarget.focus(); setPv(true); }}>{pv ? <PencilIcon /> : <EyeIcon />}</Button>}
+                </span>
+                {answering
+                  ? <Button key="stop" ref={stopRef} variant="outline" className={boxIcon} aria-label="Stop" title="Stop" onClick={(e) => {
+                    // Refused, the box still takes the focus: left on Stop, the next Space would stop the answer.
+                    if (tooSoon(e, sentAt.current, 500)) { input.current?.focus(); return refused(e.currentTarget); }
+                    input.current?.focus();
+                    if (live?.reading && !live.text && !live.calls.length && !busy) void stopWhenHeard(qc, jobId, () => stop.mutate());
+                    else stop.mutate();
+                  }}><SquareIcon /></Button>
+                  : <Button key="send" className={boxIcon} aria-label="Send" title="Send" disabled={!canSend || !text.trim() || over > 0} onClick={(e) => {
+                    if (tooSoon(e, endedAt.current, 500)) return refused(e.currentTarget);
+                    if (e.detail > 0) sentAt.current = Date.now();
+                    input.current?.focus();
+                    submit(text);
+                  }}><ArrowUpIcon /></Button>}
+              </div>
+            </div>
           </div>
         </div>
         <p role="status" data-said="" className="sr-only">{said}</p>
