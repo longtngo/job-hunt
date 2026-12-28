@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
-import { launchWithExtension, seedRules, type Harness } from './harness';
+import { holdFrames, launchWithExtension, seedRules, type Harness } from './harness';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url));
 const readFixture = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
@@ -96,46 +96,38 @@ describe('plus security (real Chrome)', () => {
     // not a missed click - the extension stops propagation on a plus host, so the page hears the click only if it
     // missed it.
     //
-    // Measured: whether the click's press/release land before the frame the repoint schedules is a race, and when the
-    // frame wins the batch removes the plus (its href no longer matches) so the click misses the host entirely. Each
-    // attempt therefore re-points the link and retries until the branch is observed; the loop fails loudly if 8
-    // attempts never do, because a silent pass would prove nothing. The control arm below proves a send is visible.
+    // The frame in which the batch would remove the plus (its href no longer matches) is held back, so the click is sure to come first.
     //
-    // Every attempt uses a job URL never sent before. Measured the hard way: with the href re-check mutated away, a
-    // loop that reused one URL passed vacuously - the first lost attempt sent it and marked it sent, so every later
-    // attempt refused on state and the arm read "nothing sent" without invariant 2 ever running.
+    // The job URL was never sent before. Measured the hard way: with the href re-check mutated away, a URL already sent refused on
+    // state, and the arm read "nothing sent" without invariant 2 ever running.
     const EVIL = 'https://evil.example/careers/x';
-    let observed = false;
-    let attempts = 0;
-    for (; attempts < 8 && !observed; attempts += 1) {
-      const job = `https://boards.greenhouse.io/acme/jobs/40${100 + attempts}`;
-      await page.evaluate((href) => {
-        const w = window as unknown as { __race: string };
-        w.__race = '';
-        const t = document.getElementById('target');
-        if (!(t instanceof HTMLAnchorElement)) throw new Error('missing #target');
-        t.href = href;
-      }, job);
-      await waitForPluses(page, 2);
-      // Park the pointer away first, so the click's move re-enters the plus and fires pointerover.
-      await page.mouse.move(2, 2);
-      await page.evaluate((evil) => {
-        const w = window as unknown as { __race: string; __seen: number };
-        w.__race = evil;
-        w.__seen = 0;
-      }, EVIL);
-      const box = await page.locator('span[data-jh-plus]').first().boundingBox();
-      if (!box) throw new Error('plus host has no box');
-      const before = posts().length;
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      const seen = await page.evaluate(() => (window as unknown as { __seen: number }).__seen);
-      // Wait, then count: the send is async (content script -> worker -> fake API), so reading it straight after the
-      // click reports 0 whether or not one happened.
-      await page.waitForTimeout(250);
-      const href = await page.evaluate(() => document.getElementById('target')?.getAttribute('href'));
-      observed = seen === 0 && posts().length === before && href === EVIL;
-    }
-    expect(observed, `no same-frame click observed in ${attempts} attempts`).toBe(true);
+    await page.evaluate((href) => {
+      const w = window as unknown as { __race: string };
+      w.__race = '';
+      const t = document.getElementById('target');
+      if (!(t instanceof HTMLAnchorElement)) throw new Error('missing #target');
+      t.href = href;
+    }, 'https://boards.greenhouse.io/acme/jobs/40100');
+    await waitForPluses(page, 2);
+    // Park the pointer away first, so the click's move re-enters the plus and fires pointerover.
+    await page.mouse.move(2, 2);
+    const box = await page.locator('span[data-jh-plus]').first().boundingBox();
+    if (!box) throw new Error('plus host has no box');
+    await page.evaluate((evil) => {
+      const w = window as unknown as { __race: string; __seen: number };
+      w.__race = evil;
+      w.__seen = 0;
+    }, EVIL);
+    const release = await holdFrames(page);
+    const before = posts().length;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // Wait, then count: the send is async (content script -> worker -> fake API), so reading it straight after the
+    // click reports 0 whether or not one happened.
+    await page.waitForTimeout(250);
+    expect(posts()).toHaveLength(before);
+    expect(await page.evaluate(() => (window as unknown as { __seen: number }).__seen), 'the click missed the plus').toBe(0);
+    expect(await page.evaluate(() => document.getElementById('target')?.getAttribute('href'))).toBe(EVIL);
+    expect(await release(), 'the repoint did not schedule a batch, so nothing was tested').toBe(1);
 
     // Control arm: the same real click on the untouched control plus sends exactly one, proving the spec can see a
     // send. It is the LAST host: the repointed target's plus is gone by now (its href no longer matches), and in DOM

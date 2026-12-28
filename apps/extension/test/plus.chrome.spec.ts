@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import type { Frame, Page, Route } from 'playwright';
-import { launchWithExtension, matchedCount, refuseState, seedRules, type Harness } from './harness';
+import { holdFrames, launchWithExtension, matchedCount, refuseState, seedRules, type Harness } from './harness';
 import { TEXTS } from '../src/texts';
 import { STATE_RETRY_MS, STATE_TRIES } from '../src/content/state';
 
@@ -410,39 +410,26 @@ describe('plus signs (real Chrome)', () => {
     // what makes that mean invariant 2 and not a missed click - the extension stops propagation on a plus host, so
     // the page hears the click only if it missed it.
     //
-    // Measured: whether the click's press/release land before the frame the repoint schedules is a race. When the
-    // frame wins, the batch updates the recorded href and the click sends the NEW href instead. So each attempt
-    // settles on a resolution never sent before and the loop retries until the branch is observed; it fails loudly
-    // if 8 attempts never do, because a silent pass would prove nothing. Every reading is gated on an observable,
-    // not on elapsed time: the X in the accessibility tree, and zero POSTs after the batch has definitely run.
-    let observed = false;
-    let attempts = 0;
-    for (; attempts < 8 && !observed; attempts += 1) {
-      await page.evaluate((n) => {
-        const b = document.querySelector('base');
-        if (!b) throw new Error('missing <base>');
-        b.setAttribute('href', `https://boards.greenhouse.io/settle${n}/`);
-      }, attempts);
-      await waitForPluses(page, 1);
-      const box = await host.boundingBox();
-      if (!box) throw new Error('plus host has no box');
-      await page.mouse.move(2, 2);
-      await page.evaluate((n) => {
-        const w = window as unknown as { __race: string; __seen: number };
-        w.__race = `https://boards.greenhouse.io/race${n}/`;
-        w.__seen = 0;
-      }, attempts);
-      const before = posts().length;
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      const names = await axNames(page);
-      const seen = await page.evaluate(() => (window as unknown as { __seen: number }).__seen);
-      await page.waitForTimeout(250);
-      observed = seen === 0 && posts().length === before && names.some((n) => n === TEXTS.retry);
-    }
-    expect(observed, `no same-frame click observed in ${attempts} attempts`).toBe(true);
+    // The frame in which the batch would update the recorded href is held back, so the click is sure to come first.
+    await page.mouse.move(2, 2);
+    const box = await host.boundingBox();
+    if (!box) throw new Error('plus host has no box');
+    await page.evaluate(() => {
+      const w = window as unknown as { __race: string; __seen: number };
+      w.__race = 'https://boards.greenhouse.io/race/';
+      w.__seen = 0;
+    });
+    const release = await holdFrames(page);
+    const before = posts().length;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    expect(await axNames(page)).toContain(TEXTS.retry);
+    await page.waitForTimeout(250); // a send is async: read straight after the click it is 0 either way
+    expect(posts()).toHaveLength(before);
+    expect(await page.evaluate(() => (window as unknown as { __seen: number }).__seen), 'the click missed the plus').toBe(0);
+    expect(await release(), 'the repoint did not schedule a batch, so nothing was tested').toBe(1);
 
     // Update arm: after the batch settles the plus is kept with its recorded href updated, and the next click sends
-    // the new resolution. That is also the control arm for the loop above - it proves a send is visible at all.
+    // the new resolution. That is also the control arm for the click above - it proves a send is visible at all.
     await page.evaluate((base) => {
       const w = window as unknown as { __race: string };
       w.__race = '';
@@ -479,34 +466,26 @@ describe('plus signs (real Chrome)', () => {
     // is still the old resolution. `currententrychange` is what flags the re-check, and it cannot run before the
     // click. Invariant 2 fires: X, nothing sent, and the page hears the click only if it missed the host.
     //
-    // Measured: whether the click's press/release land before the frame the pushState schedules is a race, and when
-    // the frame wins the click sends the NEW resolution instead. So each attempt settles on a resolution never sent
-    // before and the loop retries until the branch is observed; it fails loudly if 8 attempts never do, because a
-    // silent pass would prove nothing. Every reading is gated on an observable, not on elapsed time.
-    let observed = false;
-    let attempts = 0;
-    for (; attempts < 8 && !observed; attempts += 1) {
-      await page.evaluate((n) => history.pushState({}, '', `/settle${n}/`), attempts);
-      await waitForPluses(page, 1);
-      const box = await host.boundingBox();
-      if (!box) throw new Error('plus host has no box');
-      await page.mouse.move(2, 2);
-      await page.evaluate((n) => {
-        const w = window as unknown as { __race: string; __seen: number };
-        w.__race = `/race${n}/`;
-        w.__seen = 0;
-      }, attempts);
-      const before = posts().length;
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      const names = await axNames(page);
-      const seen = await page.evaluate(() => (window as unknown as { __seen: number }).__seen);
-      await page.waitForTimeout(250);
-      observed = seen === 0 && posts().length === before && names.some((n) => n === TEXTS.retry);
-    }
-    expect(observed, `no same-frame click observed in ${attempts} attempts`).toBe(true);
+    // The frame in which the batch would update the recorded href is held back, so the click is sure to come first.
+    await page.mouse.move(2, 2);
+    const box = await host.boundingBox();
+    if (!box) throw new Error('plus host has no box');
+    await page.evaluate(() => {
+      const w = window as unknown as { __race: string; __seen: number };
+      w.__race = '/race/';
+      w.__seen = 0;
+    });
+    const release = await holdFrames(page);
+    const before = posts().length;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    expect(await axNames(page)).toContain(TEXTS.retry);
+    await page.waitForTimeout(250); // a send is async: read straight after the click it is 0 either way
+    expect(posts()).toHaveLength(before);
+    expect(await page.evaluate(() => (window as unknown as { __seen: number }).__seen), 'the click missed the plus').toBe(0);
+    expect(await release(), 'the pushState did not schedule a batch, so nothing was tested').toBe(1);
 
     // Update arm: after the batch settles the plus is kept with its recorded href updated, and the next click sends
-    // the new resolution. That is also the control arm for the loop above - it proves a send is visible at all.
+    // the new resolution. That is also the control arm for the click above - it proves a send is visible at all.
     await page.evaluate(() => {
       const w = window as unknown as { __race: string };
       w.__race = '';

@@ -18,8 +18,8 @@ customElements.define('jh-plus', class extends HTMLElement {});
 // Repoint arm: hovering a plus repoints its link to a non-job URL. It is driven by the click's OWN pointerover - a
 // type the extension does not capture - so the repoint and the click are one input sequence with no await between
 // them. Empty __race means the spec has not armed the arm yet, so a hover changes nothing.
-// Measured: whether the click's press/release land before the frame the repoint schedules is a race, so the spec
-// retries until it observes the branch.
+// Whether the click's press and release land before the frame the repoint schedules is a race, so the spec holds that
+// frame back (holdFrames).
 const target = document.getElementById('target');
 window.__race = '';
 document.addEventListener('pointerover', (e) => {

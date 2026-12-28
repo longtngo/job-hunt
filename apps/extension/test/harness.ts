@@ -353,3 +353,23 @@ export async function evaluateInContentWorld(
     await cdp.detach();
   }
 }
+
+/**
+ * Holds back the content script's next frame, in which it re-reads the links a page changed, until `release` runs it. What happens in
+ * between, such as a click, is certain to come before that re-read; otherwise the two race, and on a busy machine the frame wins every time.
+ * `release` answers how many re-reads waited: 0 means the page changed nothing it watches.
+ */
+export async function holdFrames(page: Page): Promise<() => Promise<number>> {
+  await evaluateInContentWorld(page, () => {
+    const g = globalThis as unknown as { held: { frames: FrameRequestCallback[]; own: typeof requestAnimationFrame }; requestAnimationFrame: unknown };
+    g.held = { frames: [], own: requestAnimationFrame };
+    g.requestAnimationFrame = (f: FrameRequestCallback) => g.held.frames.push(f);
+  });
+  return async () =>
+    (await evaluateInContentWorld(page, () => {
+      const g = globalThis as unknown as { held: { frames: FrameRequestCallback[]; own: typeof requestAnimationFrame }; requestAnimationFrame: unknown };
+      g.requestAnimationFrame = g.held.own;
+      for (const f of g.held.frames) requestAnimationFrame(f);
+      return g.held.frames.length;
+    })) as number;
+}
