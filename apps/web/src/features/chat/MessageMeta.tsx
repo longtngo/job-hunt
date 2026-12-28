@@ -1,5 +1,5 @@
 import { Check, Copy } from 'lucide-react';
-import { plain } from '@/features/shared/markdown';
+import { plain } from '@/features/shared/markdown-parse';
 import { formatMessageTime } from '@/lib/format';
 import { useCopy } from '@/lib/use-copy';
 import { cn } from '@/lib/utils';

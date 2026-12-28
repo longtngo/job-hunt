@@ -16,7 +16,7 @@ import { useDrafts } from '@/lib/drafts';
 import { focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
-import { plain } from '@/features/shared/markdown';
+import { plain } from '@/features/shared/markdown-parse';
 import { Markdown } from '@/features/shared/Markdown';
 import { Callout } from '../applying/ApplyPanel';
 import { ContextsLine } from './ContextsLine';

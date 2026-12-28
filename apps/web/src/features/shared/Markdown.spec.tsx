@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useCopy } from '@/lib/use-copy';
 import { Markdown } from './Markdown';
-import { lex, linkOf, plain } from './markdown';
+import { lex, linkOf, plain } from './markdown-parse';
 
 const clipboard = (value: unknown) => Object.defineProperty(navigator, 'clipboard', { value, configurable: true });
 const show = (text: string, props: { live?: boolean; drafts?: boolean } = {}) => render(<Markdown text={text} {...props} />).container;

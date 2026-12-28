@@ -3,7 +3,7 @@ import { Check, Copy, ImageOff, TriangleAlert } from 'lucide-react';
 import type { Token, Tokens } from 'marked';
 import { useCopy } from '@/lib/use-copy';
 import { cn } from '@/lib/utils';
-import { blank, chomp, clean, closed, draftOf, hrefOf, isCode, isDraft, lex, linkOf, MAX_DEPTH, numberOf, shownHref, words } from './markdown';
+import { blank, chomp, clean, closed, draftOf, hrefOf, isCode, isDraft, lex, linkOf, MAX_DEPTH, numberOf, shownHref, words } from './markdown-parse';
 
 /** Text that only grows while an answer arrives: what is new is added to the same node, so a selection in it stays. */
 function Grow({ text }: { text: string }) {
