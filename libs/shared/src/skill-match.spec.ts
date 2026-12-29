@@ -89,12 +89,12 @@ const added = (
 describe('replay of the tested replies', () => {
   const EXPECTED: [number, number, number][] = [
     [32, 4, 4],
-    [40, 4, 9.1],
-    [55, 6.4, 5.6],
+    [40, 4, 8.5],
+    [55, 5.8, 4.9],
     [63, 8.3, 7.0],
-    [83, 8.0, 6.9],
+    [83, 7.1, 6.1],
     [85, 4, 4],
-    [86, 7.1, 6.4],
+    [86, 5.7, 5.2],
     [93, 4, 4],
     [165, 9.0, 9.0],
     [251, 10, 10],
@@ -463,7 +463,7 @@ describe('items and gates', () => {
       after.items.map((i) => i.result),
     ]).toEqual([10, null, ['match', 'match']]);
   });
-  it('a result is the best option, and similarOk turns close into a match', () => {
+  it('a result is the best option; close stays close, also where the post accepts something similar', () => {
     const close = opt('Y', 'close', 'X');
     const r = run(
       stored([
@@ -473,10 +473,10 @@ describe('items and gates', () => {
       ]),
       [sk('X')],
     );
-    expect(r.items.map((i) => i.result)).toEqual(['close', 'match', 'missing']);
-    expect(r.required).toEqual({ matched: 1, total: 3 });
+    expect(r.items.map((i) => i.result)).toEqual(['close', 'close', 'missing']);
+    expect(r.required).toEqual({ matched: 0, total: 3 });
   });
-  it('close counts half, and nothing when core', () => {
+  it('close counts half, and nothing when core, unless the post accepts something similar', () => {
     const close = opt('Y', 'close', 'X');
     expect(run(stored([item([close])]), [sk('X')]).score).toBe(5);
     expect(
@@ -486,7 +486,7 @@ describe('items and gates', () => {
       run(stored([item([close], { importance: 'core', similarOk: true })]), [
         sk('X'),
       ]).score,
-    ).toBe(10);
+    ).toBe(5);
   });
   it('weighs importance 3/2/1 and required 0.8 against nice 0.2', () => {
     const yes = [opt('X')];

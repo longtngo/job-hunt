@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import { Check, Contrast, Key, LoaderCircle, Minus } from 'lucide-react';
-import type { JobDetail, JobSkills, SkillResult } from '@jh/shared';
+import { haveAndLack, type JobDetail, type JobSkills, type SkillResult } from '@jh/shared';
 import { useMatchJob } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -13,9 +13,15 @@ export type SkillsState = 'noResume' | 'matching' | 'waiting' | 'failed' | 'none
 export const f1 = (n: number) => n.toFixed(1);
 /** Key skills first. */
 export const ORDER = { core: 0, normal: 1, minor: 2 };
+/** The row of one skill of a group. */
+export const skillRow = (group: string, skill: string) => `${group}: ${skill}`;
 /** The row of a requirement on show, its badge or grid row before the note of the same name: the tab not on show keeps both too. */
 export const rowOf = (name: string) => {
-  const all = [...document.querySelectorAll<HTMLElement>('[data-item]')].filter((x) => x.dataset.item === name && !x.closest('[hidden], [inert]'));
+  const shown = [...document.querySelectorAll<HTMLElement>('[data-item]')].filter((x) => !x.closest('[hidden], [inert]'));
+  const exact = shown.filter((x) => x.dataset.item === name);
+  // A skill of a group has no row of its own in the grid: the group's then.
+  const all = exact.length ? exact : shown.filter((x) => name.startsWith(skillRow(x.dataset.item!, '')))
+    .sort((a, b) => b.dataset.item!.length - a.dataset.item!.length);
   return all.find((x) => x.matches('li, tr')) ?? all[0] ?? null;
 };
 
@@ -48,6 +54,10 @@ export function skillsState(s: JobSkills | undefined, d: JobDetail): SkillsState
 export const afterPress = (from: HTMLElement) => from.closest('li')?.querySelector<HTMLElement>('button') ?? from.closest('tr') ?? from.closest<HTMLElement>('[data-home]');
 
 type Option = Item['options'][number];
+/** Met by one of several skills while you lack another: it says both. */
+export const hidesSome = (i: Item) => { const { have, lack } = haveAndLack(i); return have.length > 0 && lack.length > 0; };
+/** "A, B and C" */
+export const listed = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`);
 const NAME_MAX = 80; // PUT /skills refuses a longer name
 const fits = (name: string) => name.trim().length <= NAME_MAX;
 /** No + for a skill that could not be saved: a name is never cut to fit. A skill you turned off keeps the name it has. */

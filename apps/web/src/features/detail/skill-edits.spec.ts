@@ -92,6 +92,13 @@ describe('turnOff', () => {
   });
 });
 
+it('changes nothing where another button has already added the skill, or turned it off', () => {
+  const plus = (name: string, counts: 'always' | 'never') => [skill(name, { edit: { name, counts } })];
+  expect(haveIt(option('GCP'), plus('GCP', 'always'), null, [])).toEqual({ names: [], edits: {}, undo: {} });
+  expect(haveIt(option('AWS', { off: 'AWS' }), plus('AWS', 'always'), null, [])).toEqual({ names: [], edits: {}, undo: {} });
+  expect(turnOff('AWS', plus('AWS', 'never'), true)).toEqual({ edits: {}, undo: {} });
+});
+
 describe('stillOurs', () => {
   const dropped = (edit: Partial<NonNullable<EffectiveSkill['edit']>>) => [skill('Zig', { added: true, edit: { name: 'Zig', counts: 'half', ...edit } })];
   const back = { edits: { Zig: null } };

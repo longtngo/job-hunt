@@ -740,6 +740,133 @@ describe('the Skills tab', () => {
     expect(within(box).getByRole('button', { name: 'I have CLIs' })).toBeTruthy();
   });
 
+  describe('a group met by one skill while you lack another', () => {
+    const cloud = (o: Partial<Item> = {}) => item('A cloud', 'match', {
+      similarOk: true, options: [option('GCP', { match: 'close', by: 'AWS', year: 2026 }), option('AWS', { match: 'yes', by: 'AWS', year: 2026 }), option('Fly.io')], ...o,
+    });
+    const chips = () => within(badge('A cloud')).getAllByRole('listitem').map((x) => [x.dataset.result, x.textContent, ...within(x).getAllByRole('button').slice(1).map((b) => b.getAttribute('aria-label'))]);
+
+    it('shows a badge a skill, with + on each you lack and X on yours; any other group stays one badge', async () => {
+      s = skills({ result: result([
+        cloud(),
+        item('All yours', 'match', { options: [option('Jest', { match: 'yes', by: 'Jest' }), option('Vitest', { match: 'yes', by: 'Vitest' })] }),
+        item('Only close', 'close', { options: [option('Kafka', { match: 'close', by: 'SQS' }), option('RabbitMQ')] }),
+      ]) });
+      await openSkills();
+      expect(chips()).toEqual([
+        ['close', 'Close: GCP', 'I have GCP'],
+        ['match', 'You have it: AWS 2026', 'Turn off AWS'],
+        ['missing', 'Missing: Fly.io', 'I have Fly.io'],
+      ]);
+      for (const name of ['All yours', 'Only close']) expect(within(badge(name)).queryAllByRole('listitem')).toEqual([]);
+    });
+
+    it('takes a press on one skill right after another, and stays a group once you have them all', async () => {
+      s = skills({ result: result([cloud()]) });
+      onPut = () => {
+        if (puts.length < 2) return;
+        s = skills({ result: result([cloud({ options: ['GCP', 'AWS', 'Fly.io'].map((n) => option(n, { match: 'yes', by: n })) })]) });
+      };
+      await openSkills();
+      tap(button('I have GCP'));
+      expect(document.activeElement).toBe(within(badge('A cloud: GCP')).getAllByRole('button')[0]);
+      tap(button('I have Fly.io'));
+      // The second tap of a double tap opens no box.
+      tap(within(badge('A cloud: Fly.io')).getAllByRole('button')[0]);
+      expect(screen.queryByRole('dialog', { name: 'A cloud' })).toBeNull();
+      await waitFor(() => expect(puts.map((p) => Object.keys(p.edits))).toEqual([['GCP'], ['Fly.io']]));
+      await waitFor(() => expect(chips().map((c) => c[0])).toEqual(['match', 'match', 'match']));
+    });
+
+    it('keeps the size of each skill\'s badge through a press', async () => {
+      const at = layout();
+      list = [skill('AWS')];
+      s = skills({ result: result([cloud()]) });
+      onPut = () => { s = skills({ result: result([cloud({ options: [option('GCP'), option('AWS', { off: 'AWS' }), option('Fly.io')], result: 'missing' })]) }); };
+      await openSkills();
+      at.width = 90;
+      tap(button('Turn off AWS'));
+      await waitFor(() => expect(badge('A cloud: AWS').dataset.result).toBe('missing'));
+      expect(least('A cloud: AWS')).toEqual(FIRST);
+      expect(document.activeElement).toBe(within(badge('A cloud: AWS')).getAllByRole('button')[0]); // not the + that took the X's place
+    });
+
+    it('names every skill of the group in its box: yours first, then the ones you lack', async () => {
+      s = skills({ result: result([cloud({ options: [option('GCP', { match: 'close', by: 'AWS', year: 2026 }), option('Lambdas', { match: 'yes', by: 'AWS', year: 2026 }), option('Fly.io')] })]) });
+      await openSkills();
+      fireEvent.click(within(badge('A cloud: GCP')).getAllByRole('button')[0]);
+      const box = await screen.findByRole('dialog', { name: 'A cloud' });
+      expect(within(box).getByText('You have 1 of 3. One is enough.')).toBeTruthy();
+      expect(within(box).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['LambdasAWS, used 2026Turn off AWS', 'GCPClose: AWSI have this', 'Fly.ioNot on your resumeI have this']);
+    });
+
+    it('after a press in its box, and its Undo, gives focus to the skill pressed, or in the grid to the group', async () => {
+      s = skills({ result: result([cloud()]) });
+      await openSkills();
+      const name = (n: string) => within(badge(`A cloud: ${n}`)).getAllByRole('button')[0];
+      act(() => name('AWS').focus());
+      fireEvent.click(name('AWS'));
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'A cloud' })).getByRole('button', { name: 'I have GCP' }));
+      await waitFor(() => expect(document.activeElement).toBe(name('GCP')));
+      await waitFor(() => expect(said()).toHaveLength(1));
+      await act(() => undoLast());
+      await waitFor(() => expect(document.activeElement).toBe(badge('A cloud: GCP')));
+      fireEvent.click(within(badge('A cloud: Fly.io')).getByRole('button', { name: 'I have Fly.io' }));
+      await waitFor(() => expect(said()).toHaveLength(2));
+      fireEvent.click(button('Grid'));
+      await act(() => undoLast());
+      await waitFor(() => expect(document.activeElement).toBe(document.querySelector('tr[data-item="A cloud"]')));
+    });
+
+    it('offers no + or X for a name longer than a skill may be, and says of an old or turned off skill why it does not count', async () => {
+      const long = 'x'.repeat(81);
+      s = skills({ result: result([cloud({ options: [option('NodeJS', { match: 'yes', by: 'Node.js', year: 2025 }), option(long), option(`${long}y`, { match: 'yes' }), option('PHP', { match: 'close', by: 'PHP', year: 2009 }), option('Go', { off: 'Go' })] })]) });
+      await openSkills();
+      expect(chips().map((c) => c.slice(2))).toEqual([['Turn off Node.js'], [], [], ['I have PHP'], ['I have Go']]);
+      fireEvent.click(within(badge('A cloud: PHP')).getAllByRole('button')[0]);
+      const box = await screen.findByRole('dialog', { name: 'A cloud' });
+      expect(within(box).getByText('Used 2025')).toBeTruthy(); // one skill, spelt two ways
+      expect(within(box).getByText('Close: used 2009')).toBeTruthy();
+      expect(within(box).getByText('Turned off')).toBeTruthy();
+    });
+
+    it('takes a second skill from the grid\'s box while the first is still being saved', async () => {
+      s = skills({ result: result([cloud()]) });
+      let save: () => void = vi.fn();
+      onPut = () => (puts.length === 1 ? new Promise<void>((r) => { save = r; }) : undefined);
+      await openSkills();
+      fireEvent.click(button('Grid'));
+      const grid = document.querySelector<HTMLElement>('tr[data-item="A cloud"]')!;
+      for (const n of ['GCP', 'Fly.io']) {
+        fireEvent.click(within(grid).getByRole('button', { name: 'AWS' }));
+        fireEvent.click(within(await screen.findByRole('dialog', { name: 'A cloud' })).getByRole('button', { name: `I have ${n}` }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'A cloud' })).toBeNull());
+      }
+      await waitFor(() => expect(puts).toHaveLength(1));
+      save();
+      await waitFor(() => expect(puts.map((p) => Object.keys(p.edits))).toEqual([['GCP'], ['Fly.io']]));
+    });
+
+    it('says in the grid what you have and what you lack', async () => {
+      s = skills({ result: result([cloud()]) });
+      await openSkills();
+      fireEvent.click(button('Grid'));
+      expect(document.querySelector('tr[data-item="A cloud"]')!.textContent).toContain('AWS. You lack GCP and Fly.io');
+    });
+  });
+
+  it('where only close skills stand in a group, its box can add the one asked for or turn yours off', async () => {
+    s = skills({ result: result([item('A queue', 'close', { importance: 'core', similarOk: true, options: [option('Kafka', { match: 'close', by: 'SQS' }), option('RabbitMQ')] })]) });
+    await openSkills();
+    fireEvent.click(within(badge('A queue')).getAllByRole('button')[0]);
+    const box = await screen.findByRole('dialog', { name: 'A queue' });
+    expect(within(box).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['KafkaClose: SQSI have thisTurn off SQS', 'RabbitMQNot on your resumeI have this']);
+    // A key skill, but the post accepts something similar.
+    expect(within(box).getByText('Close, counts half')).toBeTruthy();
+    fireEvent.click(button('Grid'));
+    expect(document.querySelector('tr[data-item="A queue"]')!.textContent).toContain('Counts half');
+  });
+
   it('keeps Badges or Grid, and the folds, from one job to the next', async () => {
     const first = await openSkills();
     expect(button('Badges').getAttribute('aria-pressed')).toBe('true');
@@ -999,6 +1126,13 @@ describe('Why and the skills', () => {
     await screen.findByRole('heading', { name: '1 of 1 required skills' });
     expect(within(why()).getByText('Missing:').parentElement!.textContent).toBe('Missing: none');
     expect(within(why()).queryByText('Close:')).toBeNull();
+  });
+
+  it('names once each skill you lack where another one is enough, required groups first', async () => {
+    const group = (name: string, lack: string[], o: Partial<Item> = {}) => item(name, 'match', { options: [option('Mine', { match: 'yes', by: 'Mine' }), ...lack.map((n) => option(n))], ...o });
+    s = skills({ result: result([group('Nice', ['CRDTs', 'GCP'], { need: 'nice', importance: 'core' }), group('Cloud', ['GCP', 'Fly.io']), item('A queue', 'missing', { options: [option('Kafka'), option('RabbitMQ')] })]) });
+    await open();
+    expect((await within(why()).findByText('Also named, you lack:')).parentElement!.textContent).toBe('Also named, you lack: GCP, Fly.io, CRDTs');
   });
 
   it('says none when nothing is missing, with your own rating and the note that holds Skills', async () => {

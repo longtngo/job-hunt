@@ -349,12 +349,24 @@ const WEIGHT: Record<SkillItem['importance'], number> = {
 };
 type StoredGate = NonNullable<StoredMatch['mainLanguage']>;
 type StoredOption = StoredGate['options'][number];
-const resultOf = (g: StoredGate, match: Match): Result =>
-  match === 'yes' || (match === 'close' && g.similarOk)
-    ? 'match'
-    : match === 'close'
-      ? 'close'
-      : 'missing';
+const RESULT: Record<Match, Result> = {
+  yes: 'match',
+  close: 'close',
+  no: 'missing',
+};
+/** A gate that accepts something similar is passed by a close skill; a requirement is not met in full by one. */
+const passes = (g: StoredGate, match: Match) =>
+  match === 'yes' || (match === 'close' && g.similarOk);
+
+type Judged = SkillResult['items'][number];
+/** A close skill counts half; for a key skill only where the post accepts something similar. */
+export const closeCounts = (i: Pick<Judged, 'importance' | 'similarOk'>) =>
+  i.importance !== 'core' || i.similarOk;
+/** What you have in full and what you lack, close ones included, of the skills one requirement names. */
+export const haveAndLack = (i: Pick<Judged, 'options'>) => ({
+  have: i.options.filter((o) => o.match === 'yes'),
+  lack: i.options.filter((o) => o.match !== 'yes'),
+});
 
 /** The list by `skillKey`, built once for however many jobs are scored against it. */
 export type SkillIndex = Map<string, EffectiveSkill[]>;
@@ -388,8 +400,8 @@ export function skillScore(m: StoredMatch, index: SkillIndex): SkillResult {
   };
   const best = <T extends { match: Match }>(all: T[]) =>
     all.reduce((a, b) => (RANK[b.match] > RANK[a.match] ? b : a));
-  const resultIn = (g: StoredGate) =>
-    resultOf(g, best(g.options.map((o) => best(through(o)))).match);
+  const matchIn = (g: StoredGate) =>
+    best(g.options.map((o) => best(through(o)))).match;
 
   const judge = (o: StoredOption): JudgedOption => {
     const all = through(o);
@@ -407,7 +419,7 @@ export function skillScore(m: StoredMatch, index: SkillIndex): SkillResult {
 
   const judged = m.items.map((item) => {
     const options = item.options.map(judge);
-    return { ...item, options, result: resultOf(item, best(options).match) };
+    return { ...item, options, result: RESULT[best(options).match] };
   });
 
   const limited = (
@@ -422,15 +434,15 @@ export function skillScore(m: StoredMatch, index: SkillIndex): SkillResult {
     language &&
     !language.options.some((o) =>
       through(o).some(
-        (t) => t.skill?.ownNow && resultOf(language, t.match) === 'match',
+        (t) => t.skill?.ownNow && passes(language, t.match),
       ),
     )
   )
     limit = limited('language', language);
   else if (kind?.product)
-    limit = resultIn(kind) === 'match' ? null : limited('product', kind, kind.product);
+    limit = passes(kind, matchIn(kind)) ? null : limited('product', kind, kind.product);
   else if (kind)
-    limit = resultIn(kind) === 'missing' ? limited('kind', kind) : null;
+    limit = matchIn(kind) === 'no' ? limited('kind', kind) : null;
 
   const share = (need: SkillItem['need']) => {
     const of = judged.filter((i) => i.need === need);
@@ -438,7 +450,7 @@ export function skillScore(m: StoredMatch, index: SkillIndex): SkillResult {
     const credit = (i: (typeof of)[number]) =>
       i.result === 'match'
         ? 1
-        : i.result === 'close' && i.importance !== 'core'
+        : i.result === 'close' && closeCounts(i)
           ? 0.5
           : 0;
     return (

@@ -33,18 +33,20 @@ const words = (text: string) => ` ${normText(text).replace(/[^a-z0-9+#.]+/g, ' '
 export function haveIt(option: JudgedOption, skills: EffectiveSkill[], gate: SkillResult['limit'], techs: string[]): { names: string[]; edits: Edits; undo: Edits } {
   if (option.off !== undefined) {
     const s = find(skills, option.off);
+    if (s?.edit?.counts !== 'never') return { names: [], edits: {}, undo: {} };
     const { counts: _counts, ...rest } = asEdit(s) ?? {};
     // A skill you added has nothing behind it but its edit, so it stays, counting in full.
     const edit = s?.added ? { ...rest, counts: 'always' as const } : Object.keys(rest).length ? rest : null;
     return { names: [option.off], edits: Object.fromEntries([[option.off, edit]]), undo: Object.fromEntries([[option.off, asEdit(s)]]) };
   }
+  const done = (name: string) => find(skills, name)?.edit?.counts === 'always';
   const language = gate?.by === 'language' ? gate.options.map((o) => o.skill) : [];
   const isGate = language.some((s) => skillKey(s) === skillKey(option.skill));
   const also = isGate ? undefined : language.find((s) => words(option.skill).includes(words(s)));
-  const adds: [string, 'language' | 'tool' | 'practice'][] = [
+  const adds: [string, 'language' | 'tool' | 'practice'][] = ([
     [option.skill, isGate ? 'language' : techs.some((t) => skillKey(t) === skillKey(option.skill)) ? 'tool' : 'practice'],
     ...(also === undefined ? [] : [[also, 'language'] as [string, 'language']]),
-  ];
+  ] as [string, 'language' | 'tool' | 'practice'][]).filter(([name]) => !done(name)); // one already added, by another of its buttons, is not said twice
   return {
     names: adds.map(([name]) => name),
     edits: Object.fromEntries(adds.map(([name, kind]) => {
@@ -61,6 +63,7 @@ export function haveIt(option: JudgedOption, skills: EffectiveSkill[], gate: Ski
 export function turnOff(by: string, skills: EffectiveSkill[], listed = false): { edits: Edits; undo: Edits } {
   const s = find(skills, by);
   if (!s && listed) return { edits: {}, undo: {} };
+  if (s?.edit?.counts === 'never') return { edits: {}, undo: {} }; // two of a group's skills can have the same one of yours behind them
   const name = s?.name ?? by;
   if (s?.added) {
     // With its kind: once removed, the server takes it back only with one.

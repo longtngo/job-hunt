@@ -6,25 +6,32 @@ import { Button } from '@/components/ui/button';
 import { readFold, saveFold } from '@/lib/folds';
 import { cn } from '@/lib/utils';
 import { useSkillActions, type SkillActions } from './skills/actions';
-import { SkillBadge } from './skills/Badge';
+import { SkillBadge, SkillGroup } from './skills/Badge';
 import { SkillGrid } from './skills/Grid';
-import { Bars, f1, Legend, MatchingLine, NO_SKILLS, NO_TECH, ORDER, skillsState, Waits, type Item } from './skills/parts';
+import { Bars, f1, hidesSome, Legend, MatchingLine, NO_SKILLS, NO_TECH, ORDER, skillsState, Waits, type Item } from './skills/parts';
 import { LimitNote } from './skills/Why';
 
 const VIEW = 'jh-skills-view';
 const FOLDS = 'jh-skills-folds';
 const RESULT = { missing: 0, close: 1, match: 2 };
 
+/** `group`: drawn as a badge a skill. */
+type Row = { key: string; item: Item; group: boolean };
 type Sizes = Map<string, { width: number; height: number; list: number }>;
 
+const Requirement = ({ group, ...p }: { group: boolean } & React.ComponentProps<typeof SkillBadge>) => (group ? <SkillGroup {...p} /> : <SkillBadge {...p} />);
+
 /** Each badge stays at least as large as it was first drawn at this width of its list, so a press that takes something from it moves none. */
-function Badges({ items, sizes, actions, onSettings }: { items: { key: string; item: Item }[]; sizes: Sizes; actions: SkillActions; onSettings?: () => void }) {
+function Badges({ items, sizes, actions, onSettings }: { items: Row[]; sizes: Sizes; actions: SkillActions; onSettings?: () => void }) {
   const list = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => {
     const ul = list.current!;
     const hold = () => {
       const wide = ul.clientWidth;
-      const badges = items.map(({ key }, n) => ({ key, li: ul.children[n] as HTMLElement }));
+      const badges = items.flatMap(({ key }, n) => {
+        const li = ul.children[n] as HTMLElement;
+        return [{ key, li }, ...[...li.querySelectorAll('li')].map((one, k) => ({ key: `${key} ${k}`, li: one }))];
+      });
       // A size from another width is let go, all of them before any is measured: a row's badges stretch each other.
       for (const { key, li } of badges) if (sizes.get(key)?.list !== wide) li.style.minWidth = li.style.minHeight = '';
       for (const { key, li } of badges) {
@@ -43,10 +50,10 @@ function Badges({ items, sizes, actions, onSettings }: { items: { key: string; i
     resized.observe(ul);
     return () => resized.disconnect();
   });
-  return <ul ref={list} className="flex flex-wrap gap-2">{items.map((x) => <SkillBadge key={x.key} item={x.item} actions={actions} onSettings={onSettings} />)}</ul>;
+  return <ul ref={list} className="flex flex-wrap gap-2">{items.map(({ key, ...x }) => <Requirement key={key} {...x} actions={actions} onSettings={onSettings} />)}</ul>;
 }
 
-function Group({ id, title, items, grid, sizes, actions, onSettings }: { id: 'required' | 'nice'; title: string; items: { key: string; item: Item }[]; grid: boolean; sizes: Sizes; actions: SkillActions; onSettings?: () => void }) {
+function Group({ id, title, items, grid, sizes, actions, onSettings }: { id: 'required' | 'nice'; title: string; items: Row[]; grid: boolean; sizes: Sizes; actions: SkillActions; onSettings?: () => void }) {
   const [shut, setShut] = useState(() => readFold(FOLDS, id) ?? false);
   if (!items.length) return null;
   const Chevron = shut ? ChevronRight : ChevronDown;
@@ -66,14 +73,14 @@ function Group({ id, title, items, grid, sizes, actions, onSettings }: { id: 're
 
 function Result({ d, result, noTechnology, sizes, actions, onSettings }: { d: JobDetail; result: SkillResult; noTechnology: boolean; sizes: Sizes; actions: SkillActions; onSettings?: () => void }) {
   const [grid, setGrid] = useState(() => readFold(VIEW, 'grid') ?? false);
-  // The order is by what each was when the tab was opened: a press changes a badge where it stands.
-  const first = useRef(new Map<string, Item['result']>());
+  // The order, and whether it shows a badge a skill, are by what each was when the tab was opened: a press changes a badge where it stands.
+  const first = useRef(new Map<string, { result: Item['result']; group: boolean }>());
   const items = result.items.map((item, n) => {
     const key = `${n} ${item.need} ${item.name}`;
-    if (!first.current.has(key)) first.current.set(key, item.result);
-    return { key, item };
+    if (!first.current.has(key)) first.current.set(key, { result: item.result, group: hidesSome(item) });
+    return { key, item, group: first.current.get(key)!.group };
   });
-  items.sort((a, b) => RESULT[first.current.get(a.key)!] - RESULT[first.current.get(b.key)!] || ORDER[a.item.importance] - ORDER[b.item.importance] || a.item.name.length - b.item.name.length);
+  items.sort((a, b) => RESULT[first.current.get(a.key)!.result] - RESULT[first.current.get(b.key)!.result] || ORDER[a.item.importance] - ORDER[b.item.importance] || a.item.name.length - b.item.name.length);
   const of = (need: Item['need']) => items.filter((x) => x.item.need === need);
   const mine = d.yourScores.skills;
   const score = d.skillScore ?? result.score;
