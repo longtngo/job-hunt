@@ -98,9 +98,15 @@ export function otherPostsOf(db: DbHandle['db'], jobId: number): OtherPosts {
   const skip = live.length ? dismissedKeys(db, jobId) : new Set<string>(); // a detail is polled: no pair read for an empty list
   const items = live.filter((p) => !skip.has(p.urlKey))
     .sort((a, b) => Number(b.employer) - Number(a.employer) || a.site.localeCompare(b.site));
-  const r = db.select({ state: runs.state, errorKind: runs.errorKind, finishedAt: runs.finishedAt }).from(runs)
+  const r = db.select({ state: runs.state, errorKind: runs.errorKind, finishedAt: runs.finishedAt, model: runs.model }).from(runs)
     .where(and(eq(runs.jobId, jobId), eq(runs.kind, 'posts'), ne(runs.state, 'superseded'))).orderBy(desc(runs.id)).limit(1).get();
-  if (r?.state === 'done') return { state: 'done', searchedAt: r.finishedAt?.toISOString(), items };
+  if (r?.state === 'done') {
+    // 'done' with nothing to show is not a search that found nothing (backlog 212): either a row stands for this job, taken off
+    // since with × or by a "Different job" answer, or nothing was searched at all, because the job has no known company and the
+    // handler stores no model then. Both are hidden, so they say 'not-searched'.
+    if (!items.length && (r.model === null || db.select({ id: jobPosts.id }).from(jobPosts).where(eq(jobPosts.jobId, jobId)).limit(1).get())) return { state: 'not-searched', items };
+    return { state: 'done', searchedAt: r.finishedAt?.toISOString(), items };
+  }
   if (r?.state === 'queued' || r?.state === 'running') return { state: 'loading', items };
   // blocked: research failed, and its own error shows
   if (r?.state === 'failed' && r.errorKind !== 'blocked') return { state: 'error', items };

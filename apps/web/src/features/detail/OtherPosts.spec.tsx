@@ -223,6 +223,21 @@ it('a removed post the server no longer sends keeps its place; all removed still
   expect(undo('Ashby')).toBeTruthy();
 });
 
+it('the last post taken off: the read says not searched, and the removed row keeps its place and its Undo', async () => {
+  let reads = 0;
+  server.use(http.get('*/api/jobs/:id', ({ params }) => { reads++; return HttpResponse.json({ ...served, id: Number(params.id) }); }));
+  await open(job(done([ITEMS[0]!])));
+  const opened = reads;
+  openRows();
+  served = job({ state: 'not-searched', items: [] } as View); // the × took the only post off, so the next read has nothing to show
+  wait();
+  fireEvent.click(x('Ashby'), { detail: 1 });
+  await waitFor(() => expect(reads).toBeGreaterThan(opened)); // the row is here before the read lands: wait for the read itself
+  expect(screen.queryByText('Other posts of this job')).toBeTruthy(); // the section is still here, with its row
+  expect(rows().map((li) => li.textContent)).toEqual(['Ashby removed.Undo']);
+  expect(fold().textContent).toBe('Other posts of this job0');
+});
+
 it('a press on Undo or × within 350 ms of the one before does nothing, by pointer or key; after 350 ms it works', async () => {
   await open(job(done()));
   openRows();

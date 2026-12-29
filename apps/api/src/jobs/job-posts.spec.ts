@@ -28,8 +28,8 @@ const rows = (jobId: number) => db.select().from(jobPosts).where(eq(jobPosts.job
 const dismiss = (from: number, other: number, legacy = false) =>
   db.update(jobs).set(legacy ? { notDuplicateOf: other } : { notDuplicates: [other] }).where(eq(jobs.id, from)).run();
 const undismiss = (id: number) => db.update(jobs).set({ notDuplicates: null, notDuplicateOf: null }).where(eq(jobs.id, id)).run();
-const run = (jobId: number, state: string, o: { errorKind?: string; finishedAt?: Date; kind?: string } = {}) =>
-  db.insert(runs).values({ jobId, kind: o.kind ?? 'posts', state, errorKind: o.errorKind, finishedAt: o.finishedAt, createdAt: at(1) }).run();
+const run = (jobId: number, state: string, o: { errorKind?: string; finishedAt?: Date; kind?: string; model?: string } = {}) =>
+  db.insert(runs).values({ jobId, kind: o.kind ?? 'posts', state, errorKind: o.errorKind, finishedAt: o.finishedAt, model: o.model, createdAt: at(1) }).run();
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'jh-posts-'));
@@ -225,12 +225,27 @@ describe('otherPostsOf', () => {
     run(A, 'running'); expect(state()).toBe('loading');
     run(A, 'failed', { errorKind: 'unknown' }); expect(state()).toBe('error');
     run(A, 'failed', { errorKind: 'blocked' }); expect(state()).toBe('not-searched');
-    run(A, 'done', { finishedAt: at(9) });
+    run(A, 'done', { finishedAt: at(9), model: 'fake' }); // a model: the run did search, so 'done' stands with no posts
     run(A, 'superseded');
     run(A, 'failed', { kind: 'research' });
     run(job(), 'queued');
     expect(otherPostsOf(db, A)).toEqual({ state: 'done', searchedAt: at(9).toISOString(), items: [] });
     run(A, 'something-new'); expect(state()).toBe('not-searched');
+  });
+
+  it('a done run with no model searched nothing, so it is not-searched and not "no other posts found"', () => {
+    // The posts handler stores no model when the job has no known company, so nothing was searched (backlog 212).
+    run(A, 'done', { finishedAt: at(9) });
+    expect(otherPostsOf(db, A)).toEqual({ state: 'not-searched', items: [] });
+  });
+
+  it('posts all taken off say not-searched, and an Undo puts the section back', () => {
+    storePosts(db, A, [p('x', 80)], at(1));
+    run(A, 'done', { finishedAt: at(9), model: 'fake' });
+    writePostRemoved(db, A, p('x', 0).urlKey, true, at(2)); // its only post, taken off with ×
+    expect(otherPostsOf(db, A)).toEqual({ state: 'not-searched', items: [] });
+    writePostRemoved(db, A, p('x', 0).urlKey, false, at(3));
+    expect(otherPostsOf(db, A)).toEqual({ state: 'done', searchedAt: at(9).toISOString(), items: [{ urlKey: p('x', 0).urlKey, url: link('x'), site: 'Board', title: null, employer: false }] });
   });
 
   it("leaves out the link of a job in a dismissed pair, either way round, and another job keeps it", () => {

@@ -87,9 +87,12 @@ export function OtherPosts({ d }: { d: JobDetail }) {
     }
   }, [folded]);
 
-  if (!view || view.state === 'not-searched') return null;
-  // Posts found before stay through a later search: its line shows with them, above the rows.
+  if (!view) return null;
   const rows = rowsOf(view.items, kept);
+  // Nothing was searched, or every post was taken off since: the section is hidden (backlog 212). A row the person just took off
+  // is kept here with its Undo, so the section stays while one is.
+  if (view.state === 'not-searched' && !rows.length) return null;
+  // Posts found before stay through a later search: its line shows with them, above the rows.
   const line = !rows.length || !folded;
   const fold = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (justFolded(e)) return;
