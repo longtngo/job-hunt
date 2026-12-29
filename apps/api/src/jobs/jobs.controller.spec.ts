@@ -939,6 +939,6 @@ it('I12: PATCH /jobs/:id/posts removes and restores only a post the job has', as
     expect((await patch(A, { urlKey: key, removed: true })).status).toBe(204);
     const r = await patch(A, { urlKey: key, removed: false });
     expect([r.status, r.body.message]).toEqual([409, 'Your Different job answer took this post off. Undo that answer first.']);
-    expect(rows()[0]).toEqual([A, key, by]);
+    expect(rows()[0]).toEqual([A, key, 'both']);
   }
 });

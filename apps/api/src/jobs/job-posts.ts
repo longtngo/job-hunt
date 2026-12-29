@@ -75,11 +75,15 @@ export function clearAnswerRemoved(db: Db, owner: number, key: string): void {
   }).where(and(atPost(owner, key), inArray(jobPosts.removedBy, ['answer', 'both']))).run();
 }
 
-/** The person's × on a post, and its Undo. A row already as asked is `done` with no write. `answered`: only the answer's own Undo brings this
- * one back. */
+/** The person's × on a post, and its Undo. A row already as asked is `done` with no write, except × over the answer's removal, which adds the
+ * person to it (`both`) and keeps the answer's time. `answered`: only the answer's own Undo brings this one back. */
 export function writePostRemoved(db: Db, jobId: number, key: string, removed: boolean, at: Date): 'done' | 'answered' | 'missing' {
   const row = db.select({ removedAt: jobPosts.removedAt, removedBy: jobPosts.removedBy }).from(jobPosts).where(atPost(jobId, key)).get();
   if (!row) return 'missing';
+  if (removed && row.removedBy === 'answer') {
+    db.update(jobPosts).set({ removedBy: 'both' }).where(atPost(jobId, key)).run();
+    return 'done';
+  }
   if ((row.removedAt !== null) === removed) return 'done';
   if (!removed && row.removedBy !== 'person') return 'answered';
   db.update(jobPosts).set({ removedAt: removed ? at : null, removedBy: removed ? 'person' : null }).where(atPost(jobId, key)).run();

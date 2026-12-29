@@ -185,11 +185,13 @@ describe('removal', () => {
     expect(state()[1]).toEqual([A, k('y'), null, null]);
   });
 
-  it("the answer then a stale page's ×: the removal stays the answer's, so its Undo still restores", () => {
+  it("the answer then a stale page's ×: the removal becomes the person's too, so undoing the answer leaves it removed", () => {
     markAnswerRemoved(db, A, k('x'), at(3));
     expect(writePostRemoved(db, A, k('x'), true, at(4))).toBe('done');
-    expect(state()[0]).toEqual([A, k('x'), 'answer', at(3)]);
+    expect(state()[0]).toEqual([A, k('x'), 'both', at(3)]);
     clearAnswerRemoved(db, A, k('x'));
+    expect(state()[0]).toEqual([A, k('x'), 'person', at(3)]);
+    expect(writePostRemoved(db, A, k('x'), false, at(5))).toBe('done');
     expect(state()[0]).toEqual([A, k('x'), null, null]);
   });
 
