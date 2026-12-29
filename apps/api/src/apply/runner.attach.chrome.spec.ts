@@ -322,7 +322,7 @@ describe('fix round 1', () => {
 
   it('(1b) and after the run reaches confirm', run(routes(), async (t) => {
     await asking(t);
-    t.g.gate.onUserSend?.(); // the user's own send the gate saw (the fixture form has no named field to carry a value)
+    t.g.gate.onUserSend?.({ method: 'POST', host: 'x', path: '/', resourceType: 'XHR' }); // the user's own send the gate saw (the fixture form has no named field to carry a value)
     await t.runner.stop();
     expect(t.h.state?.s).toBe('confirm');
     expect(t.runner.snapshot().ask).toBeNull();

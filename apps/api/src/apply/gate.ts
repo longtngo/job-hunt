@@ -26,6 +26,8 @@ export type Pass = {
   respondedAt: number | null;
 };
 export type GateEvent = { verdict: Verdict; method: string; host: string; path: string; resourceType: string; window: GateWindow; at: number };
+/** What the run is told about a request the person may have sent it: `path` is the pathname alone. Nothing else of the request is carried (no query, body or header value: they can hold personal data), so this is all a log line may name. */
+export type UserRequest = { method: string; host: string; path: string; resourceType: string };
 
 /**
  * The gate's rule (design §4, I1). Fails closed: an unknown method or resource type is treated as a non-GET, and only a
@@ -296,13 +298,13 @@ export class Gate {
   /** Request ids passed in the latest release or user window: what inFlight() and waitPending() wait for. */
   private sendIds = new Set<string>();
   /** Set by the run: a non-GET whose body carries a filled value passed in the user window (it may be the application). */
-  onUserSend?: () => void;
+  onUserSend?: (r: UserRequest) => void;
   /**
    * Set by the run: any non-GET passed in the user window that could be a send, flagged at request time (a pass keeps no
    * body when nothing is carried). Not beacons, CSP reports, preflights, GraphQL reads, non-send ops or drafts. Fired
    * before onUserSend for the same request.
    */
-  onUserPost?: (r: { method: string; host: string; path: string; resourceType: string }) => void;
+  onUserPost?: (r: UserRequest) => void;
   /** Set by the run: a POST to Ashby's GraphQL URL from an Ashby page, naming one of Ashby's answer-saving draft ops (not the lookup), was blocked: an answer did not save. `op` is that op. */
   onDraftBlocked?: (op: string) => void;
   /** Every decision (pass, fail, 204), in any window. Nothing is kept here: a spec collects them. */
@@ -480,8 +482,9 @@ export class Gate {
           (request.method === 'OPTIONS' && !request.postData && header(request.headers, 'access-control-request-method') !== undefined) ||
           (request.method === 'POST' && isGraphqlQuery(request.postData, contentType, request.url)) || isNonSendOp(request.postData);
         if (window === 'user' && request.method !== 'GET') {
-          if (!notASend()) this.onUserPost?.({ method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType });
-          if (carrying || afterDraft()) this.onUserSend?.();
+          const r: UserRequest = { method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType };
+          if (!notASend()) this.onUserPost?.(r);
+          if (carrying || afterDraft()) this.onUserSend?.(r);
         }
         return bc.send('Fetch.continueRequest', { requestId });
       })().catch(() => bc.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined));

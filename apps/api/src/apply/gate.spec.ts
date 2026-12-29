@@ -1161,6 +1161,19 @@ describe('Gate: Ashby drafts (fake CDP)', () => {
       expect(await userSubmit(true)).toBe(1);
     });
 
+    it('onUserSend is named the request the send was seen on, and its path has no query', async () => {
+      const { f, g } = await setup();
+      const seen: unknown[] = [];
+      g.onUserSend = (r) => seen.push(r);
+      f.paused('d1', 'P1', 'POST', 'XHR', draftReq()); // the carrying draft
+      await f.answer('d1');
+      g.armUser();
+      g.noteUserAction('click');
+      f.paused('u1', 'P1', 'POST', 'XHR', submit()); // its URL carries ?op=...: the path stays bare
+      expect(await f.answer('u1')).toBe('Fetch.continueRequest');
+      expect(seen).toEqual([{ method: 'POST', host: 'jobs.ashbyhq.com', path: '/api/non-user-graphql', resourceType: 'XHR' }]);
+    });
+
     const opBody = (op: string) => JSON.stringify({ operationName: op, variables: {}, query: `mutation ${op} { x }` });
     it.each(['ApiRecordCookieConsent', 'ApiRemoveFileFromFormValue', 'ApiAddManyFilesToFormValue', 'ApiAutofillApplicationFormWithUploadedResume'])(
       'Ashby\'s own %s mutation after a carrying draft is not a send',

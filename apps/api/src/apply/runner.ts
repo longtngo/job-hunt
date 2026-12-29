@@ -35,7 +35,7 @@ import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
 import { CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
-import type { Gate } from './gate';
+import type { Gate, UserRequest } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
 import { mapLeftover } from './ai-map';
@@ -1117,7 +1117,7 @@ export class ApplyRunner {
     const { stop, reviewAt } = this.o.host.profile();
     this.policy = { stop, reviewAt };
     this.o.gate.reset();
-    const counted = (r?: Parameters<NonNullable<Gate['onUserPost']>>[0]) => {
+    const counted = (r?: UserRequest) => {
       if (this.maybeSent) return;
       this.maybeSent = true;
       this.o.host.record({ maybeSent: true }); // committed now: a restart reads it (I8)
@@ -1126,8 +1126,8 @@ export class ApplyRunner {
     this.o.gate.onUserPost = (r) => {
       if (this.period?.assumed) counted(r);
     };
-    this.o.gate.onUserSend = () => {
-      if (this.period?.formSeen || this.period?.assumed) counted(); // not at a wall before the form was seen: the sign-in carries your email
+    this.o.gate.onUserSend = (r) => {
+      if (this.period?.formSeen || this.period?.assumed) counted(r); // not at a wall before the form was seen: the sign-in carries your email
     };
     const blocked = new Set<string>(); // once per run per op
     this.o.gate.onDraftBlocked = (op) => {

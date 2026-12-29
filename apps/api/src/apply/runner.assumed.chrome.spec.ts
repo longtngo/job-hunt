@@ -87,8 +87,12 @@ describe('the assumed period: a send you make yourself is never lost', () => {
   }), T);
 
   it('(c3) a beacon that carries what you typed counts, as a carrying send does', onPage(`<label for=n>Name</label><input id=n><button id=s onclick="navigator.sendBeacon('/b',document.getElementById('n').value)">Go</button>`, {}, {}, async ({ f, h, runner }) => {
+    const logged = vi.spyOn(Logger.prototype, 'log');
     await type(runner, '#n', 'Ada Lovelace');
     await send(runner, f);
+    // A beacon is not an onUserPost request, so this line is the only one onUserSend can name.
+    expect(logged.mock.calls.map(([m]) => m).filter((m) => (m as { event?: string }).event === 'user-post'))
+      .toEqual([{ event: 'user-post', method: 'POST', host: new URL(f.url('/')).host, path: '/b', resourceType: 'Ping' }]);
     await closes(runner, h);
   }), T);
 
@@ -290,7 +294,7 @@ describe('the assumed period: a send you make yourself is never lost', () => {
 
   it('(n3) a send reported with no control period open counts for nothing', withRunner({ '/start': START }, {}, async ({ f, g, h, runner }) => {
     await runner.run(f.url('/start'));
-    g.gate.onUserSend?.(); // a request paused under your control, judged after Hand back closed the period
+    g.gate.onUserSend?.({ method: 'POST', host: 'x', path: '/', resourceType: 'XHR' }); // a request paused under your control, judged after Hand back closed the period
     g.gate.onUserPost?.({ method: 'POST', host: 'x', path: '/', resourceType: 'XHR' });
     await wait(50);
     expect(sent(h)).toBe(false);
