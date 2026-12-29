@@ -232,6 +232,30 @@ it.each([['goes by itself', true, 0, true], ['goes by itself before a key is typ
   vi.useRealTimers();
 });
 
+it('a press into the box is no turning away from it: the wait runs from when the box went by itself', () => {
+  vi.useFakeTimers();
+  mount();
+  decision();
+  const box = add('<input />').querySelector('input')!;
+  box.focus();
+  act(() => { box.dispatchEvent(new MouseEvent('pointerup', { button: 0, bubbles: true })); });
+  vi.advanceTimersByTime(3000);
+  act(() => { box.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); box.remove(); vi.advanceTimersByTime(1); });
+  key('z', {}, document.body);
+  expect(undone).not.toHaveBeenCalled();
+  vi.useRealTimers();
+});
+
+it('a letter typed in a box that stops the keydown is still heard: the wait runs from it', () => {
+  mount();
+  decision();
+  const box = add('<textarea></textarea>').querySelector('textarea')!;
+  box.addEventListener('keydown', (e) => e.stopPropagation());
+  key('x', {}, box);
+  key('z', {}, document.body);
+  expect(undone).not.toHaveBeenCalled();
+});
+
 it('a picked-up card keeps the keys: no undo, no search', () => {
   mount();
   decision();
