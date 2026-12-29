@@ -69,7 +69,7 @@ export function LiveFrame(p: {
             <Button variant="ghost" size="icon" className={ICON} aria-label={p.toolbar.reloadLabel} title={p.toolbar.reloadLabel} disabled={!(p.toolbar.reloadEnabled ?? p.enabled)} onClick={p.toolbar.onReload ?? (() => send({ type: 'reload' }))}><RotateCw /></Button>
           </>
         )}
-        <span className="min-w-0 flex-1 truncate rounded-full bg-background px-3 py-1">{p.jpeg ? `${p.host}${p.path}` : open ? `${open.host}${open.pathname}${open.search}` : ' '}</span>
+        <span className="min-w-0 flex-1 truncate rounded-full bg-background px-3 py-1">{p.jpeg ? `${p.host}${p.path}` || '\u00A0' : open ? `${open.host}${open.pathname}${open.search}` : '\u00A0'}</span>
         {open && (
           <Button asChild variant="ghost" size="icon" className={ICON}>
             <a href={open.href} target="_blank" rel="noopener noreferrer" aria-label="Open in your browser (its form starts empty)" title="Open in your browser (its form starts empty)"

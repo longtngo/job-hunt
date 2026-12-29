@@ -1094,7 +1094,9 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
           if (this.now() - l.polledAt > CAST_IDLE_MS) return this.unwatch(l); // nobody is polling: no frame is kept or announced
           let u: URL | null = null;
           try {
-            u = new URL(page.url());
+            const parsed = new URL(page.url());
+            // A page that did not load shows Chrome's own error page (`chrome-error://chromewebdata/`): no address a person knows, so none.
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') u = parsed;
           } catch {
             // a page with no URL (crashed) still shows its frame
           }

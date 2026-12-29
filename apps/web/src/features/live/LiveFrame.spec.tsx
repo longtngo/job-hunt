@@ -124,6 +124,15 @@ describe('LiveFrame', () => {
     expect(screen.getByText('wait')).toBeTruthy();
     expect(screen.queryByLabelText('type here')).toBeNull();
   });
+
+  it('the address pill keeps its height with no address: a non-breaking space, not nothing', () => {
+    // textContent, not getByText: both trim a space away, so a collapsed pill reads as passing.
+    const pill = (c: HTMLElement) => c.querySelector('span.rounded-full')?.textContent;
+    const { container, rerender } = render(<LiveFrame {...base} host="" path="" />);
+    expect(pill(container)).toBe('\u00A0'); // a page that did not load: its picture is there, no address
+    rerender(<LiveFrame {...base} jpeg={null} placeholder={<i>wait</i>} />);
+    expect(pill(container)).toBe('\u00A0'); // no picture and no open url either
+  });
 });
 
 it('a click made with no connection behind one still out does not reach the page later', async () => {

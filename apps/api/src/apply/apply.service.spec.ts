@@ -1652,11 +1652,11 @@ describe('sanitize round 1, batch B', () => {
   });
 
   describe('B3: the screencast follows the viewer', () => {
-    /** A page whose CDP sessions are recorded; `frame(n, data)` is Chrome sending one. */
-    const castPage = () => {
+    /** A page whose CDP sessions are recorded; `frame(n, data)` is Chrome sending one. `url` is the address the page reports. */
+    const castPage = (url = 'https://acme.example/apply') => {
       const sessions: { handlers: Record<string, (f: unknown) => void>; detached: boolean; sent: string[] }[] = [];
       const page = {
-        url: () => 'https://acme.example/apply',
+        url: () => url,
         context: () => ({
           newCDPSession: async () => {
             const sess = { handlers: {} as Record<string, (f: unknown) => void>, detached: false, sent: [] as string[] };
@@ -1667,19 +1667,19 @@ describe('sanitize round 1, batch B', () => {
       };
       return { sessions, page, frame: (n: number, data: string) => sessions[n].handlers['Page.screencastFrame']({ sessionId: 1, data }) };
     };
-    const start = async () => {
+    const start = async (url?: string) => {
       svc.onModuleDestroy();
       vi.useFakeTimers({ toFake: ['Date'] });
       svc = build();
       svc.enqueue([job()]);
       await flush();
-      const cast = castPage();
+      const cast = castPage(url);
       (runners[0] as unknown as { page: unknown }).page = cast.page;
       host(1).changed();
       await flush();
       return cast;
     };
-    const live = () => (svc as unknown as { live: { frame?: { jpeg: string }; cast?: unknown } }).live!;
+    const live = () => (svc as unknown as { live: { frame?: { jpeg: string; host?: string; path?: string }; cast?: unknown } }).live!;
 
     it('a viewer that polled within 20 s keeps the cast going', async () => {
       const c = await start();
@@ -1689,8 +1689,14 @@ describe('sanitize round 1, batch B', () => {
       await svc.frame(0); // a poll
       vi.setSystemTime(Date.now() + 15_000); // 25 s since the run started, 15 s since the poll
       c.frame(0, 'A');
-      expect(live().frame?.jpeg).toBe('A');
+      expect(live().frame).toMatchObject({ jpeg: 'A', host: 'acme.example', path: '/apply' });
       expect(c.sessions[0].detached).toBe(false);
+    });
+
+    it('a page that did not load carries no address: the pill is empty, not the browser\'s error page', async () => {
+      const c = await start('chrome-error://chromewebdata/');
+      c.frame(0, 'A');
+      expect(live().frame).toMatchObject({ jpeg: 'A', host: '', path: '' });
     });
 
     it('no poll for 20 s: the cast stops at the next frame; the next poll restarts it and gets a frame', async () => {
