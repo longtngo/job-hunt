@@ -260,11 +260,12 @@ describe('TopBar', () => {
     expect(ab.getAttribute('title')).toBe('1 needs you');
   });
 
-  it('counts above 999 read "999+" and are spoken in full', () => {
+  it('counts above the cap read the cap plus a sign, and are spoken in full', () => {
     inboxBar(1234, 0, 2000);
     expect(screen.getByRole('tab', { name: 'Inbox 1234' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Applying 2000' })).toBeTruthy();
-    expect(screen.getAllByText('999+').map((e) => e.getAttribute('aria-hidden'))).toEqual(['true', 'true']);
+    expect(screen.getByText('99+').getAttribute('aria-hidden')).toBe('true'); // the bar's Inbox bubble caps at 99
+    expect(screen.getByText('999+').getAttribute('aria-hidden')).toBe('true'); // the Applying badge caps at 999
   });
 
   it('0 draws no bubble and no dot; a badge needing nothing is grey and has no title', () => {

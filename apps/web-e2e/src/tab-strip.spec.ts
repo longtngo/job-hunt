@@ -118,7 +118,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
   expect(await places()).toEqual(settled);
 });
 
-// Over a thousand in every section and new jobs among them: every bubble reads its widest, "99+" on a section, "999+" on a bar.
+// Over a thousand in every section and new jobs among them: every bubble reads its widest, "99+" on a section and on the bar.
 const day = '2020-01-01';
 const big = (n: number) => {
   const jobs = Array.from({ length: n * 4 }, (_, i) => job(i + 1, `Co${i + 1}`, [
@@ -179,6 +179,31 @@ const clashes = (page: Page) => page.evaluate(() => {
     const off = t.x + t.width / 2 - (b.x + b.width / 2);
     if (Math.abs(off) > 1) bad.push(`${text.textContent} is ${Math.round(Math.abs(off))} px off centre`);
   }
+  // The desktop's top tabs: the word's line is centred in the tab. The Inbox count bubble and new dot float (absolute), so they are
+  // not the line; a badge or a dot that sits beside the word is. The phone's bottom bar carries no role of tab, so it is not checked.
+  for (const t of document.querySelectorAll('[role="tab"][data-nav]')) {
+    let l = Infinity, r = -Infinity;
+    const add = (a: number, b: number) => { l = Math.min(l, a); r = Math.max(r, b); };
+    const walk = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!n.textContent?.trim() || n.parentElement?.closest('.sr-only, [data-slot="count-bubble"]')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const rect of range.getClientRects()) add(rect.left, rect.right);
+    }
+    for (const e of t.querySelectorAll('*')) {
+      if (e.closest('.sr-only, [data-slot="count-bubble"], span[title$=" new"]')) continue;
+      const cs = getComputedStyle(e);
+      if (cs.position === 'absolute' || cs.position === 'fixed') continue;
+      const rect = e.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      add(rect.left, rect.right);
+    }
+    const nav = t.getAttribute('data-nav') ?? '';
+    const box = t.getBoundingClientRect();
+    const off = (l + r) / 2 - (box.x + box.width / 2);
+    if (Math.abs(off) > 1) bad.push(`${nav.charAt(0).toUpperCase()}${nav.slice(1)} is ${Math.round(Math.abs(off))} px off centre`);
+  }
   const tops = new Set(buttons.map((e) => Math.round(e.getBoundingClientRect().top)));
   // The phone's row is one line; the desktop's wraps, so that every count shows without a scroll.
   if (matchMedia('(width < 840px), (height < 480px)').matches) {
@@ -204,7 +229,7 @@ test('no count bubble or new dot covers a label, at any width or with the narrow
     await page.goto('/');
     await page.evaluate((w) => (w ? localStorage.setItem('jh.widths', JSON.stringify({ list: w })) : localStorage.removeItem('jh.widths')), list ?? 0);
     await page.reload();
-    await expect(main(page, width, height).locator('[data-nav="inbox"]'), at).toContainText('999+', { timeout: 30_000 });
+    await expect(main(page, width, height).locator('[data-nav="inbox"]'), at).toContainText('99+', { timeout: 30_000 });
     await expect(page.getByRole('group', { name: 'Show' }).getByText('99+', { exact: true }), at).toHaveCount(4);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const found = await clashes(page);
