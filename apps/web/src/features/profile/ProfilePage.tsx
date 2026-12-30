@@ -17,6 +17,7 @@ import { focusLost } from '@/lib/return-focus';
 import { useMounted } from '@/lib/use-mounted';
 import { tooSoon, useRowGone } from '@/lib/too-soon';
 import { AutoRead } from './AutoRead';
+import { CareerEntry } from './MyCareer';
 import { useUnsaved, wrongField } from './leave';
 import { BOX, CONTROL, SaveBar, Section, SELECT, SettingRow, SkillsLost, toTitle, Toggle, undoable, enterSaves, undoOf, guarded, useKeepFocus, LINE_DEBOUNCE_MS } from './SettingRow';
 import { StillOpen } from './StillOpen';
@@ -38,7 +39,7 @@ export function useChoice<T>(id: string, label: string, write: (v: T, over?: T) 
   return { change, error: failed ? "Couldn't save. Your choice was undone." : undefined };
 }
 
-function Resume({ p, bar }: { p: ProfileData; bar: boolean }) {
+function Resume({ p, bar, onCareer }: { p: ProfileData; bar: boolean; onCareer: () => void }) {
   const up = useUploadResume();
   const track = useLostSave();
   const file = useRef<HTMLInputElement>(null);
@@ -51,6 +52,7 @@ function Resume({ p, bar }: { p: ProfileData; bar: boolean }) {
         <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) up.mutateAsync(f).catch(track('resume-upload', "Couldn't upload your resume. Nothing was changed.").failed); e.target.value = ''; }} />
         {up.isError && <span role="alert" className="basis-full text-destructive">{errText(up.error)}</span>}
       </div>
+      <CareerEntry onOpen={onCareer} />
     </Section>
   );
 }
@@ -434,12 +436,12 @@ function StaleScores({ p }: { p: ProfileData }) {
   );
 }
 
-export function ProfilePage() {
+export function ProfilePage({ onCareer = () => undefined }: { onCareer?: () => void }) {
   const [bar, setBar] = useState(false); // the preferences' Save bar is up: Save is then the page's filled button
   return useProfilePage((p) => (
     <>
       <StaleScores p={p} />
-      <Resume p={p} bar={bar} />
+      <Resume p={p} bar={bar} onCareer={onCareer} />
       <PrefsForm initial={p.preferences} homeCity={p.homeCity} onBar={setBar} />
     </>
   ));

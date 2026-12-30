@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -309,7 +309,7 @@ export function usePostCheck(on: { started: (of: number) => void; finished: (las
   return q;
 }
 export const useRunPostCheck = () => useApi(() => api<{ started?: number } | undefined>('POST', 'post-check/run'), ['post-check'], { silent: true });
-export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile'], { silent: true }); // ProfilePage shows the error inline
+export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile', 'career'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so two score writes (a save, a note, a move back) never land out of order (I9).
 export const useSetScores = (jobId: number, meta?: { silent: true }) =>
@@ -766,3 +766,22 @@ export function useNewPairing() {
     onSuccess: async (d) => { await qc.cancelQueries({ queryKey: PAIRING }); qc.setQueryData(PAIRING, d); },
   });
 }
+
+/** The career record (Labs, Optimized resumes). Data comes also while it is off: show by `on`. */
+const CAREER = ['career'];
+export const useCareer = () => useQuery({ queryKey: CAREER, queryFn: () => api<CareerView>('GET', 'career'), refetchInterval: (q) => (q.state.data?.state === 'running' ? 2000 : false) });
+export type CareerDone = { view: CareerView; undo: CareerPatch[]; undone?: number };
+/** Every write answers with the record: it is shown at once. One at a time, so each Undo restores the state before its own. */
+function useCareerWrite<V, R>(fn: (v: V) => Promise<R>, view: (r: R) => CareerView, meta?: { silent: true }) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn, meta, scope: { id: 'career' },
+    onMutate: () => qc.cancelQueries({ queryKey: CAREER }),
+    onSuccess: (r) => { qc.setQueryData(CAREER, view(r)); },
+    onError: () => { void qc.invalidateQueries({ queryKey: CAREER }); },
+  });
+}
+export const useCareerEdit = () => useCareerWrite((e: CareerEdit) => api<CareerDone>('POST', 'career/edit', e), (r) => r.view, { silent: true });
+export const useCareerRead = () => useCareerWrite(() => api<CareerView>('POST', 'career/read'), (r) => r);
+export const useCareerStop = () => useCareerWrite(() => api<CareerView>('POST', 'career/stop'), (r) => r);
+export const useCareerOn = () => useCareerWrite((on: boolean) => api<CareerView>('POST', 'career/on', { on }), (r) => r, { silent: true });

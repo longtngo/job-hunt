@@ -1,6 +1,7 @@
-import { ConflictException, Inject, Injectable, InternalServerErrorException, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, InternalServerErrorException, Logger, type OnModuleDestroy, type OnModuleInit, Optional } from '@nestjs/common';
 import { LINKEDIN_MAX, type GreenhouseIntegration, type LinkedinIntegration } from '@jh/shared';
 import { ApplyService } from '../apply/apply.service';
+import { CareerService } from '../career/career.service';
 import { PAGE_READER } from '../pipeline/pipeline.module';
 import { ProfileService } from '../profile/profile.service';
 import { errName, LinkedinBrowser } from '../reader/linkedin-browser';
@@ -16,6 +17,8 @@ const LOGOUT = 'https://www.linkedin.com/m/logout';
 const GREENHOUSE_HOLD_MS = 60_000; // a Chrome launch and one request or cookie call under a login hold; the apply service's own chore bound (above its 37 s worst measured)
 const SIGN_OUT_BOUND_MS = 15_000; // a page and one LinkedIn load: a few seconds on a healthy Chrome
 const PROFILE_PAGES = ['https://www.linkedin.com/in/me/', 'https://www.linkedin.com/in/me/details/experience/'];
+/** Read only for the career record, and only while its switch is on. */
+const CAREER_PAGES = { certifications: 'https://www.linkedin.com/in/me/details/certifications/', education: 'https://www.linkedin.com/in/me/details/education/' };
 export const GREENHOUSE_COPY = {
   viewOpen: 'Close the Greenhouse login first.',
   busy: 'Greenhouse is busy; try again when the current check finishes.',
@@ -58,6 +61,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     private readonly viewer: LinkedinViewer,
     private readonly apply: ApplyService,
     private readonly gh: GreenhouseViewer,
+    @Optional() private readonly career?: CareerService,
   ) {}
 
   // Tasks, Log out and Remove refuse while a view is starting or open; a view login drops a finished task's error.
@@ -131,7 +135,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     return undefined;
   }
 
-  /** Inside the hold. Both pages or nothing (I7). */
+  /** Inside the hold. Both pages or nothing (I7); the career record's pages are each on their own. */
   private async readProfile(): Promise<string | undefined> {
     const texts: string[] = [];
     try {
@@ -139,9 +143,30 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       return e instanceof ReaderError && e.kind === 'linkedin_login' ? COPY.readWall : COPY.readFailed;
     }
+    const extra = this.career?.on() ? await this.readCareerPages() : undefined;
+    // Before the profile's write clears them: a page that failed this time keeps its text.
+    const kept = extra && this.career!.pages();
     // Cut like the 50,000-character limit on upload and paste.
     this.profile.setLinkedinProfile(texts.join('\n\n').slice(0, LINKEDIN_MAX), 'linkedin');
-    return undefined;
+    // After the profile text, whose write clears the pages before.
+    if (extra) this.career!.linkedinRead({ ...kept, ...extra.pages });
+    return extra?.wall ? COPY.readWall : undefined;
+  }
+
+  /** A page that fails is left out; a login wall ends it, and is reported once the profile is stored. */
+  private async readCareerPages(): Promise<{ pages: Record<string, string>; wall: boolean }> {
+    const pages: Record<string, string> = {};
+    for (const [page, url] of Object.entries(CAREER_PAGES)) {
+      try {
+        pages[page] = (await this.reader.read(url, this.stop.signal)).text.slice(0, LINKEDIN_MAX);
+      } catch (e) {
+        this.stop.signal.throwIfAborted();
+        const kind = e instanceof ReaderError ? e.kind : 'unknown';
+        this.log.warn({ event: 'career-page-skipped', page, kind });
+        if (kind === 'linkedin_login') return { pages, wall: true };
+      }
+    }
+    return { pages, wall: false };
   }
 
   /**

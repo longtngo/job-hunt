@@ -915,4 +915,11 @@ describe('onTextChanged', () => {
     svc.addLinkedin();
     expect(seen).toHaveLength(3);
   });
+  it('every listener is called, one that throws stops neither the next nor the write', () => {
+    const seen: string[] = [];
+    svc.onTextChanged(() => { seen.push('first'); throw new Error('boom'); });
+    svc.onTextChanged(() => seen.push('second'));
+    expect(() => svc.update({ resumeText: 'R' })).not.toThrow();
+    expect(seen).toEqual(['first', 'second']);
+  });
 });

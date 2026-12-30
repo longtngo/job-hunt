@@ -38,7 +38,40 @@ const rows = () => within(nav()).getAllByRole('button');
 const rowFor = (name: string) => rows().find((b) => b.querySelector('span span')!.textContent === name)!;
 const current = () => rows().filter((b) => b.getAttribute('aria-current') === 'page').map((b) => b.querySelector('span span')!.textContent);
 
+const career = (on: boolean) => HttpResponse.json({
+  on, state: 'done', error: null, reading: [], resume: { at: null }, linkedin: null, unplaced: [], news: null, added: 0, gone: 0,
+  questions: [{ id: 'c1:title', kind: 'field', field: 'title', open: true, job: { id: 'c1', title: 'Engineer', employer: 'Acme' }, options: [], recommended: 'resume', why: 'x', picked: null, value: null }],
+  career: { jobs: [], education: [], certifications: [], summary: [], lists: [] },
+});
+
 describe('SettingsPage', () => {
+  it('shows My career, its count and the Resume card box only while Optimized resumes is on', async () => {
+    server.use(http.get('*/api/career', () => career(true)));
+    renderWithClient(<SettingsPage />);
+    const row = await screen.findByRole('button', { name: /^My career/ });
+    expect(row.textContent).toContain('1 to settle');
+    expect(rows()[1]).toBe(row);
+    fireEvent.click(await screen.findByRole('button', { name: 'Settle it' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'My career' })).toBeTruthy();
+  });
+
+  it('a link to My career falls back to the first page while off', async () => {
+    let asked = 0;
+    server.use(http.get('*/api/career', () => { asked++; return career(false); }));
+    const onTab = vi.fn();
+    renderWithClient(<SettingsPage tab="career" onTab={onTab} />);
+    await waitFor(() => expect(onTab).toHaveBeenCalledWith('profile'));
+    expect(screen.queryByText('What every resume you make is built from.')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^My career/ })).toBeNull();
+    expect(asked).toBeGreaterThan(0);
+    // Nor the box on the Resume card.
+    renderWithClient(<SettingsPage />);
+    await screen.findByLabelText('Resume file');
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.queryByRole('button', { name: 'Settle it' })).toBeNull();
+  });
+
+
   it('lists the ten pages beside the first one, which is marked current', async () => {
     renderWithClient(<SettingsPage />);
     expect(rows().map((b) => b.querySelector('span span')!.textContent)).toEqual(PAGES);

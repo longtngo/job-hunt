@@ -69,7 +69,7 @@ test('a fresh server has Apply for me off: it is hidden and the API refuses to s
 
   await labs(page);
   await expect(sw(page)).not.toBeChecked();
-  await expect(page.getByText('Off', { exact: true })).toBeVisible();
+  await expect(page.locator('label').filter({ has: sw(page) })).toHaveText('Off');
   // Application answers keeps the saved answers, without anything of Apply for me.
   await settingsPage(page, 'Application answers').click();
   await expect(page.getByRole('heading', { name: 'Saved answers' })).toBeVisible();
@@ -81,7 +81,7 @@ test('turning it on in Labs shows the Applying tab, Select on the Inbox and Appl
   await labs(page);
   await sw(page).click();
   await expect(sw(page)).toBeChecked(WAIT);
-  await expect(page.getByText('On', { exact: true })).toBeVisible();
+  await expect(page.locator('label').filter({ has: sw(page) })).toHaveText('On');
   await settingsPage(page, 'Application answers').click();
   await expect(page.getByRole('heading', { name: 'Apply for me' })).toBeVisible();
   await expect(page.getByRole('tab', { name: /^Applying/ })).toBeVisible();

@@ -714,6 +714,8 @@ describe('outside text is data', () => {
     skillList: [prompts.skillList(about, 2026)],
     skillMatch: [prompts.skillMatch('post', about, [])],
     reportSkills: [prompts.reportSkills([], [{ id: 'r1', text: 't' }])],
+    careerRead: [prompts.careerRead('resume', ['a']), prompts.careerRead('linkedin', ['a', null])],
+    careerCompare: [prompts.careerCompare({}, {})],
   };
 
   it('covers every prompt', () => {

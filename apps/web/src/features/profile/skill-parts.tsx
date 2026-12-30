@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react';
 import type { SkillKind } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { readFold, saveFold } from '@/lib/folds';
+import { cn } from '@/lib/utils';
 
 /* What the parts of My skills share. */
 
@@ -84,8 +85,8 @@ export function useBoxPress(box: RefObject<HTMLElement | null>) {
 }
 
 /** The box of one source of skills: what it says, a spinner while it reads, then its buttons. */
-export const SourceBox = ({ ref, words, busy, children }: { ref: React.Ref<HTMLDivElement>; words: React.ReactNode; busy: boolean; children: React.ReactNode }) => (
-  <div ref={ref} data-source tabIndex={-1} onKeyDown={onceAKey} className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3.5 py-2.5 text-sm outline-none">
+export const SourceBox = ({ ref, words, busy, className, children }: { ref: React.Ref<HTMLDivElement>; words: React.ReactNode; busy: boolean; className?: string; children: React.ReactNode }) => (
+  <div ref={ref} data-source tabIndex={-1} onKeyDown={onceAKey} className={cn('mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3.5 py-2.5 text-sm outline-none', className)}>
     <div className="min-w-0 flex-1 basis-40 wrap-anywhere">{words}</div>
     {busy && <LoaderCircle aria-hidden className="size-5 shrink-0 animate-spin motion-reduce:animate-none" />}
     {children}

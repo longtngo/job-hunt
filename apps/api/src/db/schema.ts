@@ -538,3 +538,23 @@ export const jobPosts = sqliteTable(
   },
   (t) => [uniqueIndex('job_posts_job_id_url_key').on(t.jobId, t.urlKey), index('job_posts_url_key').on(t.urlKey)],
 );
+
+/** The career record and its reading (backlog 245), one row (id 1). */
+export const career = sqliteTable('career', {
+  id: integer('id').primaryKey(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
+  state: text('state', { enum: ['none', 'running', 'done', 'failed', 'stopped'] }).notNull().default('none'),
+  error: text('error'),
+  careerJson: text('career_json'),
+  /** LinkedIn's certifications and education pages, text by page: kept here only, never in the profile text. */
+  pagesJson: text('pages_json'),
+  /** The texts merged into the record; LinkedIn's is the profile text and the pages. */
+  resumeHash: text('resume_hash'),
+  linkedinHash: text('linkedin_hash'),
+  resumeReadAt: ts('resume_read_at'),
+  linkedinReadAt: ts('linkedin_read_at'),
+  /** Set by Stop: these texts are not read again by themselves. */
+  heldKey: text('held_key'),
+  /** +1 on each change of `careerJson`. */
+  version: integer('version').notNull().default(0),
+});

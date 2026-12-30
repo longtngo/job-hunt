@@ -39,8 +39,8 @@ interface Seg {
   upTo: boolean;
 }
 
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const PHRASES = HOME_CITIES.flatMap((c) => c.words).map(esc).join('|');
+export const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PHRASES = HOME_CITIES.flatMap((c) => c.words).map(escapeRegExp).join('|');
 const JOIN = String.raw`\s*(?:/|,|&|\bor\b|\band\b)\s*`;
 const JOIN_RE = new RegExp(JOIN, 'i');
 const CITY_LIST = new RegExp(`^(?:${PHRASES})(?:${JOIN}(?:${PHRASES}))*$`, 'i');

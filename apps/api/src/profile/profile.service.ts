@@ -4,7 +4,7 @@ import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
-import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
+import { career, duplicateAnswers, jobs, profile, runs } from '../db/schema';
 import { copyOfOutput, lookOf, newestAnswers } from '../jobs/duplicates';
 import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
@@ -227,11 +227,22 @@ export class ProfileService {
     this.store({ greenhouseAdded: null, greenhouseLogin: null, greenhouseLoginAt: null });
   }
 
-  private textChanged: () => void = () => undefined;
+  private readonly textListeners: (() => void)[] = [];
 
   /** Called after a write that changed the resume or the LinkedIn text. An outer transaction may still be open, so defer any work. */
   onTextChanged(fn: () => void): void {
-    this.textChanged = fn;
+    this.textListeners.push(fn);
+  }
+
+  /** One that throws neither stops the next nor fails the write. */
+  private textChanged(): void {
+    for (const fn of this.textListeners) {
+      try {
+        fn();
+      } catch (e) {
+        this.log.error({ event: 'text-listener-failed', kind: e instanceof Error ? e.name : typeof e });
+      }
+    }
   }
 
   /** Bumps the profile version once, and only if `set` changes stored content (I11). */
@@ -244,6 +255,8 @@ export class ProfileService {
       texts = differs('resumeText') || differs('linkedinText');
       const changed = differs('prefsJson') || texts;
       tx.update(profile).set({ ...set, ...(changed && { version: sql`${profile.version} + 1` }) }).where(eq(profile.id, 1)).run();
+      // LinkedIn's extra pages (the career record's) belong to the text they were read with: any new write of it clears them.
+      if ('linkedinText' in set) tx.update(career).set({ pagesJson: null }).run();
     });
     if (texts) this.textChanged();
   }

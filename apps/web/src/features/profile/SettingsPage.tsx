@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ClaudeAccount } from '@/features/firstrun/FirstRun';
-import { useAiAuth, useApplyEnabled, useExtensionPairing, useHealth } from '@/api/hooks';
+import { useAiAuth, useApplyEnabled, useCareer, useExtensionPairing, useHealth } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { byPress, justOpened, useOwnRedraw } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
@@ -15,6 +15,7 @@ import { ExtensionSettings } from './ExtensionSettings';
 import { focusLost } from '@/lib/return-focus';
 import { LabsSettings } from './LabsSettings';
 import { Learning } from './Learning';
+import { careerCount, MyCareer } from './MyCareer';
 import { MySkills } from './MySkills';
 import { ProfilePage, ScoringPage, useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
@@ -22,11 +23,12 @@ import { Section } from './SettingRow';
 import { useExtension } from './useExtension';
 
 /** `list`: no page chosen. A phone shows the list of pages; wider, the first page. */
-export type SettingsTab = 'list' | 'profile' | 'skills' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
+export type SettingsTab = 'list' | 'profile' | 'career' | 'skills' | 'scoring' | 'learned' | 'apply' | 'integrations' | 'ai-tools' | 'app' | 'extension' | 'labs';
 
 type PageId = Exclude<SettingsTab, 'list'>;
 const PAGES: [PageId, string, string][] = [
   ['profile', 'Resume and preferences', 'What you want in a job'],
+  ['career', 'My career', 'Jobs, dates, certifications'],
   ['skills', 'My skills', 'What counts in the match'],
   ['scoring', 'Scoring', 'Weights and the filter line'],
   ['learned', 'What it learned', 'Rules from your choices'],
@@ -54,6 +56,11 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
   const at = tab ?? picked;
   const page: PageId = at === 'list' ? 'profile' : at;
   const open = !compact || at !== 'list';
+  // Only while Optimized resumes is on. Off, a link to it falls back to the first page; not known yet, the page stays.
+  const career = useCareer().data;
+  const careerOff = career?.on === false;
+  const count = career?.on ? careerCount(career) : 0;
+  useEffect(() => { if (careerOff && at === 'career') go('profile'); }, [careerOff, at]);
   const go = (t: SettingsTab) => { setPicked(t); onTab?.(t); };
   // A double press on a "Sign in" lands on what it opened: the list from the Inbox's, the page from the Scoring row's. Opened any other
   // way, the list takes a press at once.
@@ -109,10 +116,10 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
       <div ref={list} className={cn(compact ? (open ? 'hidden' : '') : 'w-70 max-w-[40%] shrink-0 overflow-auto border-r')}>
         <h2 tabIndex={-1} data-focus-home={(compact && !open) || undefined} className={cn(compact ? 'sr-only' : 'border-b px-4 py-4 text-xl font-semibold outline-none')}>Settings</h2>
         <nav aria-label="Settings pages">
-          {PAGES.map(([id, name, hint]) => (
+          {PAGES.filter(([id]) => id !== 'career' || career?.on).map(([id, name, hint]) => (
             <button key={id} ref={held ? justOpened : undefined} type="button" data-page={id} aria-current={!compact && id === page ? 'page' : undefined} onClick={() => pick(id)}
               className={cn('flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm wrap-anywhere', !compact && id === page ? 'bg-accent' : 'hover:bg-muted')}>
-              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : id === 'extension' && shell ? pairNote : id === 'integrations' && claude ? `${hint}, Claude` : hint}</span></span>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">{name}{id === 'career' && count > 0 && <span className="ml-1.5 rounded-full bg-mid-soft px-2 py-px text-xs text-mid">{count}<span className="sr-only"> to settle</span></span>}</span><span className={cn('block', id === 'extension' && extNote ? 'text-mid' : 'text-muted-foreground')}>{id === 'extension' && extNote ? extNote : id === 'extension' && shell ? pairNote : id === 'integrations' && claude ? `${hint}, Claude` : hint}</span></span>
               {compact && <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
             </button>
           ))}
@@ -129,7 +136,8 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
               {page === 'learned' && <Learning onInbox={onInbox} />}
             </div>}
             {page === 'skills' && <MySkills onResume={onResume ?? (() => go('profile'))} />}
-            {page === 'profile' && <ProfilePage />}
+            {page === 'profile' && <ProfilePage onCareer={() => { signedIn(); pick('career'); }} />}
+            {page === 'career' && !careerOff && <MyCareer onAccounts={() => { signedIn(); pick('integrations'); }} />}
             {page === 'scoring' && <ScoringPage onSignIn={() => { signedIn(); pick('integrations'); }} />}
             {page === 'apply' && <Answers />}
             {page === 'integrations' && <><IntegrationsPage /><div className={WRAP}><ClaudeAccount /></div></>}

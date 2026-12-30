@@ -11,6 +11,8 @@ import type { CheckResult, LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError, type PageReader } from '../reader/page-reader';
 import type { ApplyService } from '../apply/apply.service';
+import type { CareerService } from '../career/career.service';
+import { putCareer, readCareer } from '../career/state';
 import type { GreenhouseViewer } from './greenhouse-viewer';
 import { COPY, GREENHOUSE_COPY, IntegrationsService } from './integrations.service';
 import type { LinkedinViewer } from './linkedin-viewer';
@@ -299,6 +301,86 @@ describe('profile read', () => {
     expect(version()).toBe(v);
     expect(li().task).toEqual({ kind: 'profile', running: false, error: copy });
     expect(lane.busy).toBe(false);
+  });
+});
+
+describe('the career record pages', () => {
+  const MAIN = ['https://www.linkedin.com/in/me/', 'https://www.linkedin.com/in/me/details/experience/'];
+  const CERTS = 'https://www.linkedin.com/in/me/details/certifications/';
+  const EDUCATION = 'https://www.linkedin.com/in/me/details/education/';
+  const read = () => log.flatMap((l) => (l.startsWith('read ') ? [l.split(' ')[1]] : []));
+  /** The pages as the career row holds them, which a write of the profile text clears. */
+  const storedPages = () => JSON.parse(readCareer(handle).pagesJson ?? '{}') as Record<string, string>;
+  const run = async (on: boolean) => {
+    const pages: Record<string, string>[] = [];
+    const career = { on: () => on, pages: storedPages, linkedinRead: (p: Record<string, string>) => void (pages.push(p), putCareer(handle, { pagesJson: JSON.stringify(p) })) };
+    svc = new IntegrationsService(profile, lane, browser, { read: async (url) => (log.push(`read ${url} busy=${lane.busy}`), readPage(url)) }, viewer as unknown as LinkedinViewer, applyFake as unknown as ApplyService, gh as unknown as GreenhouseViewer, career as unknown as CareerService);
+    profile.addLinkedin();
+    await runTask('profile');
+    return pages;
+  };
+
+  it('off: only the two pages of today are read, and nothing is handed over (I8)', async () => {
+    expect(await run(false)).toEqual([]);
+    expect(read()).toEqual(MAIN);
+  });
+
+  it('on: the two more pages are handed over, and the profile text and version are as with it off (I13)', async () => {
+    const pages = await run(true);
+    expect(read()).toEqual([...MAIN, CERTS, EDUCATION]);
+    expect(pages).toEqual([{ certifications: `text of ${CERTS}`, education: `text of ${EDUCATION}` }]);
+    expect(profile.linkedinText().text).toBe(`text of ${MAIN[0]}\n\ntext of ${MAIN[1]}`);
+    expect(version()).toBe(2); // one bump, as a read of the two pages
+  });
+
+  it('a further page is cut at the length limit of the profile text', async () => {
+    readPage = async (url) => ({ text: url === CERTS ? 'x'.repeat(50_001) : 'short' });
+    const [pages] = await run(true);
+    expect(pages.certifications).toHaveLength(50_000);
+  });
+
+  it('a page that fails is left out and the other is still read; the task has no error', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    readPage = async (url) => {
+      if (url === CERTS) throw new ReaderError('too_little_text');
+      return { text: `text of ${url}` };
+    };
+    expect(await run(true)).toEqual([{ education: `text of ${EDUCATION}` }]);
+    expect(li().task?.error).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith({ event: 'career-page-skipped', page: 'certifications', kind: 'too_little_text' });
+  });
+
+  it('a page that fails keeps the text stored for it before (the other is replaced)', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await run(true);
+    readPage = async (url) => {
+      if (url === CERTS) throw new ReaderError('too_little_text');
+      return { text: `new ${url}` };
+    };
+    await runTask('profile');
+    expect(storedPages()).toEqual({ certifications: `text of ${CERTS}`, education: `new ${EDUCATION}` });
+  });
+
+  it('a login wall on a further page: the profile is stored as today, then the wall is reported, and no further page is opened', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    readPage = async (url) => {
+      if (url === CERTS) throw new ReaderError('linkedin_login');
+      return { text: `text of ${url}` };
+    };
+    await run(true);
+    expect(read()).toEqual([...MAIN, CERTS]);
+    expect(profile.linkedinText().text).toContain(MAIN[1]);
+    expect(li().task?.error).toBe(COPY.readWall);
+  });
+
+  it('a shutdown during a further page stores nothing', async () => {
+    readPage = async (url) => {
+      if (url !== CERTS) return { text: `text of ${url}` };
+      svc.onModuleDestroy();
+      throw new Error('aborted');
+    };
+    expect(await run(true)).toEqual([]);
+    expect(profile.linkedinText().text).toBeNull();
   });
 });
 

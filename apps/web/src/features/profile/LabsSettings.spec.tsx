@@ -25,11 +25,26 @@ function serve(get: () => ApplyData, post: () => Response = () => HttpResponse.j
 const renderWithClient = (ui: React.ReactElement) => render0(ui, false);
 /** The status regions that say something: the empty always-mounted Saving ones are not a notice. */
 const spoken = () => screen.queryAllByRole('status').map((n) => n.textContent).filter(Boolean);
-const sw = () => screen.findByRole('switch');
+const sw = () => screen.findByRole('switch', { name: /Apply for me/ });
+/** The On or Off beside the Apply for me switch: the other row has its own. */
+const word = (w: string) => within(screen.getByRole('switch', { name: /Apply for me/ }).closest('label')!).getByText(w);
+const applyRow = () => screen.getByRole('heading', { name: /Apply for me/ }).closest<HTMLElement>('.grid')!;
 const refuse = () => HttpResponse.json({ message: 'Runs are open.', queued: 2, live: 1, ids: [9, 4, 5] }, { status: 409 });
 
 let gone = false;
 describe('LabsSettings', () => {
+  it('saves Optimized resumes on change', async () => {
+    serve(() => data());
+    const posts: unknown[] = [];
+    const view = (on: boolean) => HttpResponse.json({ on, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 });
+    server.use(http.post('*/api/career/on', async ({ request }) => { const b = (await request.json()) as { on: boolean }; posts.push(b); return view(b.on); }));
+    renderWithClient(<LabsSettings />);
+    const career = await screen.findByRole('switch', { name: /Optimized resumes/ });
+    fireEvent.click(career);
+    await waitFor(() => expect(career.getAttribute('aria-checked')).toBe('true'));
+    expect(posts).toEqual([{ on: true }]);
+  });
+
   it('shows the Labs copy, the Beta badge and the switch', async () => {
     serve(() => data({ enabled: false }));
     renderWithClient(<LabsSettings />);
@@ -37,7 +52,7 @@ describe('LabsSettings', () => {
     expect(screen.getByRole('heading', { name: /Apply for me/ }).textContent).toContain('Beta');
     expect(screen.getByText('Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.')).toBeTruthy();
     expect((await sw()).getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByText('Off')).toBeTruthy();
+    expect(word('Off')).toBeTruthy();
   });
 
   it.each([
@@ -363,7 +378,7 @@ describe('LabsSettings', () => {
     renderWithClient(<LabsSettings />);
     fireEvent.click(await sw());
     await waitFor(() => expect(sv.posts).toEqual([{ enabled: false }]));
-    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-disabled')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('switch', { name: /Apply for me/ }).getAttribute('aria-disabled')).toBeNull());
     expect(spoken()).toEqual([]);
   });
 
@@ -427,7 +442,7 @@ describe('LabsSettings', () => {
     expect(alert.textContent).not.toContain('Your choice was undone');
     expect(alert.textContent).toContain('Your choice may or may not have been saved.');
     await waitFor(() => expect(s.reads()).toBe(2));
-    await waitFor(() => expect(screen.getByText('Off')).toBeTruthy());
+    await waitFor(() => expect(word('Off')).toBeTruthy());
     expect((await sw()).getAttribute('aria-checked')).toBe('false');
   });
 
@@ -458,24 +473,24 @@ describe('LabsSettings', () => {
     );
     renderWithClient(<LabsSettings />);
     fireEvent.click(await sw());
-    const control = screen.getByRole('switch') as HTMLButtonElement;
+    const control = screen.getByRole('switch', { name: /Apply for me/ }) as HTMLButtonElement;
     await waitFor(() => expect(control.getAttribute('aria-disabled')).toBe('true'));
     expect(control.disabled).toBe(false); // it keeps focus
     fireEvent.click(control); // ignored: the choice shown stays
-    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('On')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: /Apply for me/ }).getAttribute('aria-checked')).toBe('true');
+    expect(word('On')).toBeTruthy();
     expect(spoken()).toEqual(['Saving']);
     release();
-    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-disabled')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('switch', { name: /Apply for me/ }).getAttribute('aria-disabled')).toBeNull());
     expect(spoken()).toEqual([]);
-    expect(screen.getAllByRole('status')).toHaveLength(2); // Saving and the notice stay mounted, so a screen reader hears the change
+    expect(within(applyRow()).getAllByRole('status')).toHaveLength(2); // Saving and the notice stay mounted, so a screen reader hears the change
   });
 
   it('the card has its two status regions mounted and empty before anything is said', async () => {
     serve(() => data());
     renderWithClient(<LabsSettings />);
     await sw();
-    expect(screen.getAllByRole('status').map((n) => n.textContent)).toEqual(['', '']); // Saving, then the turned-off notice
+    expect(within(applyRow()).getAllByRole('status').map((n) => n.textContent)).toEqual(['', '']); // Saving, then the turned-off notice
   });
 
   it('while Stop saves the dialog says Saving, the card behind it does not', async () => {

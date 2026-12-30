@@ -1,5 +1,6 @@
 import { Module, type OnModuleDestroy } from '@nestjs/common';
 import { ApplyModule } from '../apply/apply.module';
+import { CareerModule } from '../career/career.module';
 import { PipelineModule } from '../pipeline/pipeline.module';
 import { ProfileModule } from '../profile/profile.module';
 import { IntegrationsController } from './integrations.controller';
@@ -8,7 +9,7 @@ import { GreenhouseViewer } from './greenhouse-viewer';
 import { LinkedinViewer } from './linkedin-viewer';
 
 @Module({
-  imports: [PipelineModule, ProfileModule, ApplyModule],
+  imports: [PipelineModule, ProfileModule, ApplyModule, CareerModule],
   controllers: [IntegrationsController],
   providers: [IntegrationsService, LinkedinViewer, GreenhouseViewer],
 })

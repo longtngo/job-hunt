@@ -14,6 +14,8 @@ export const server = setupServer(
   // My skills asks about the reports: by default no Reports tool is linked.
   http.get('*/api/report-skills', () => HttpResponse.json(null)),
   http.get('*/api/report-skills/found', () => HttpResponse.json([])),
+  // Optimized resumes is off by default, so Settings shows nothing of My career.
+  http.get('*/api/career', () => HttpResponse.json({ on: false, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 })),
   // A job whose match is on asks for its skills: by default there is nothing to show.
   http.get('*/api/jobs/:id/skills', () => HttpResponse.json({ reason: 'off', error: null, result: null, waiting: null })),
 );
