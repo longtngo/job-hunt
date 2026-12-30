@@ -379,7 +379,15 @@ describe('Hand back on a reopened later page', () => {
     ['the run never read a form', PAGE2, {}],
     ['the page has no way forward', `<form>${CITY}</form>`, { formBefore: true }],
     ['the page has no field', '<h1>Gone</h1><button>Continue</button>', { formBefore: true }],
+    ['the page is a search box with a Search button', '<div><input aria-label="Search jobs"><button>Search</button></div>', { formBefore: true }],
+    ['the page is a job search whose button says Find jobs', '<div><input aria-label="Job title"><input aria-label="City"><button>Find jobs</button></div>', { formBefore: true }],
+    ['the page has one search field and a Continue button', '<div><input aria-label="Search by keyword"><button>Continue</button></div>', { formBefore: true }],
   ])('looks for Apply when %s', (_n, html, o) => handBack(html, o, 'stopped')(), T);
+
+  it.each([
+    ['a City field and a Continue button', `<div>${CITY}<button>Continue</button></div>`],
+    ['a search-like label beside a City field', `<div><input aria-label="Search tools you have used">${CITY}<button>Continue</button></div>`],
+  ])('reads %s as the form, not as a search page', (_n, html) => handBack(html, { formBefore: true }, 'review')(), T);
 
   it('clicks an Apply entry first', withRunner(later(`<a href=/form>Apply</a>${PAGE2}`), { stop: 'always' }, async ({ f, h, runner }) => {
     await runner.run(f.url('/p2'), { reopen: true, formBefore: true });

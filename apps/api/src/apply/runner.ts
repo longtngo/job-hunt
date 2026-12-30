@@ -35,7 +35,7 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { atSignInWall, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
+import { atSignInWall, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Control, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
 import type { Gate, UserRequest } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
@@ -147,6 +147,9 @@ const notFinal = (text: string): boolean =>
   /\b(next|continue|proceed)\b/i.test(text) && !/\b(submit|send|apply|finish|complete|review|done|confirm)\b/i.test(text);
 /** A control just moves on only when every name it has does (an input "Submit application" labelled "Continue" is final). */
 const movesOn = (names: string[]): boolean => names.length > 0 && names.every(notFinal);
+/** A job board's search page: its way forward says search or find, or every field of it is a search box. */
+const isSearchPage = (forward: Control, fields: Field[]): boolean =>
+  /\b(search|find)\b/i.test(`${forward.text} ${forward.names.join(' ')}`) || fields.every((f) => /\bsearch\b/i.test(f.label));
 
 /**
  * Whether this release stops for the user's OK, and the reason `end` carries to the page that looks final.
@@ -1000,7 +1003,7 @@ export class ApplyRunner {
           const known = await this.bounded(true, false);
           signal.throwIfAborted();
           this.nextId = known.nextId;
-          if (known.fields.length && known.forward) {
+          if (known.fields.length && known.forward && !isSearchPage(known.forward, known.fields)) {
             this.reachedByRelease = true;
             this.policy = { stop: 'always', reviewAt: 'page' };
           }
