@@ -1349,6 +1349,117 @@ describe('R6/R7 probe mode ends unless the probe settled with a pause kind, a re
   });
 });
 
+describe('the usage-limit reset resumes the app by itself (backlog 237)', () => {
+  /** What Claude sends when the weekly limit is reached: it names the reset clock and its zone. */
+  const LIMIT = 'You\'ve hit your weekly limit · resets 12am (America/Chicago)';
+  /** 05:00Z is 23:00 in Chicago (UTC-6 in December), so 12am is an hour away and the retry is 06:02Z. */
+  const T0 = Date.parse('2026-12-30T05:00:00Z');
+  const RETRY = Date.parse('2026-12-30T06:02:00Z');
+  const SEVEN_H = 7 * 3_600_000;
+
+  /** Date faked and set, as the lane test above does: only Date is faked, so `flush`'s setImmediate still runs, and the pipeline's own
+   * interval stays real. It cannot claim on its own: a pause stops the claim loop, and probe mode holds one call. */
+  async function withClock(now: number, fn: () => Promise<void>): Promise<void> {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      await fn();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('a quota pause claims nothing a minute before the reset, and exactly one run at it', async () => {
+    await withClock(T0, async () => {
+      const f = fakes((r) => (r.kind === 'research' ? 'hold' : 'ok'));
+      const s = system(f);
+      mkJobs(s.svc, 2);
+      s.start();
+      await flush();
+      expect(f.held()).toHaveLength(2); // two calls in flight, and both meet the limit: two runs wait for the reset
+      for (const c of f.held()) c.reject(err('ai_quota', LIMIT));
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_quota', message: LIMIT });
+      const before = f.calls.length;
+      vi.setSystemTime(RETRY - 60_000);
+      s.pipe.tick();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_quota' });
+      expect(f.calls.length).toBe(before); // nothing is claimed before the reset
+      vi.setSystemTime(RETRY);
+      s.pipe.tick();
+      await flush();
+      expect(s.pipe.state().aiPaused).toBeUndefined();
+      expect(f.calls.length).toBe(before + 1); // probe mode: one of the two goes alone
+      expect(f.held()).toHaveLength(1);
+    });
+  });
+
+  /** The four pause kinds that must never resume by themselves, whatever the message names. */
+  const OTHER_PAUSE: ErrorKind[] = ['ai_auth', 'ai_billing', 'ai_config', 'ai_cli_missing'];
+  it.each(OTHER_PAUSE)('%s stays paused 7 hours on, whatever the message says', async (kind) => {
+    await withClock(T0, async () => {
+      const f = fakes(() => 'hold');
+      const s = system(f);
+      mkJobs(s.svc, 1);
+      s.pipe.pauseAi(kind, LIMIT); // the message names a reset clock; only the kind may set a retry time
+      s.start();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind });
+      vi.setSystemTime(T0 + SEVEN_H);
+      s.pipe.tick();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind });
+      expect(f.calls).toHaveLength(0); // nothing claimed: the pause stands
+    });
+  });
+
+  it('a quota pause then a sign-out pause keeps no retry time', async () => {
+    await withClock(T0, async () => {
+      const f = fakes(() => 'hold');
+      const s = system(f);
+      mkJobs(s.svc, 1);
+      s.pipe.pauseAi('ai_quota', LIMIT);
+      s.pipe.pauseAi('ai_auth', LIMIT); // the later pause replaces the kind, so the retry time must go with it
+      s.start();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_auth' });
+      vi.setSystemTime(T0 + SEVEN_H);
+      s.pipe.tick();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_auth' });
+      expect(f.calls).toHaveLength(0);
+    });
+  });
+
+  it('a limit that still holds pauses again, and its next retry time is set', async () => {
+    await withClock(T0, async () => {
+      const f = fakes((r) => (r.kind === 'research' ? err('ai_quota', LIMIT) : 'ok'));
+      const s = system(f);
+      const [A] = mkJobs(s.svc, 1);
+      s.start();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_quota' });
+      const before = f.calls.length;
+      vi.setSystemTime(RETRY);
+      s.pipe.tick();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_quota' }); // the one call failed with the limit again
+      expect(f.calls.length).toBe(before + 1); // exactly one call was made
+      // The clock the message names has just passed, so the new retry time is an hour on. Nothing a minute before it.
+      vi.setSystemTime(RETRY + 3_600_000 - 60_000);
+      s.pipe.tick();
+      await flush();
+      expect(f.calls.length).toBe(before + 1);
+      vi.setSystemTime(RETRY + 3_600_000);
+      s.pipe.tick();
+      await flush();
+      expect(s.pipe.state().aiPaused).toMatchObject({ kind: 'ai_quota' });
+      expect(f.calls.length).toBe(before + 2); // it resumes again
+    });
+  });
+});
+
 describe('R4 stored error text', () => {
   it('a reader error stores its formatted message as line 1, the stack after; list() shows line 1', async () => {
     const f = fakes((r) => (r.kind === 'read' ? new ReaderError('too_little_text', { chars: 120 }) : 'ok'));

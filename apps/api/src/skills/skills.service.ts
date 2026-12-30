@@ -61,7 +61,7 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     this.pipeline.onRunEnded(() => this.kick());
     this.pipeline.onAiResumed(() => {
-      this.notBefore = 0; // the user forcing a try
+      this.notBefore = 0; // a try now: a Resume, a sign-in, or the usage limit's own reset
       this.kick();
     });
     this.jobs.onIngested(() => this.kick());

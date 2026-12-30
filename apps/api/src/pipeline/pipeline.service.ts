@@ -15,6 +15,7 @@ import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
 import { AI_PAUSE } from '../ai/classify';
+import { retryAt } from '../ai/reset-time';
 import { queueMatch } from '../skills/state';
 import { needsLinkedinLane, type MatchPass } from './handlers';
 
@@ -78,6 +79,8 @@ export class MatchProgress {
 export class PipelineService implements Enqueuer {
   private readonly log = new Logger('pipeline');
   private aiPaused?: { kind: ErrorKind; message: string };
+  /** When a usage-limit pause may be lifted by itself (backlog 237): only `ai_quota` sets it, and every other pause clears it. */
+  private aiRetryAt?: number;
   private inFlightAi = 0;
   private headlessBusy = false;
   /** Posts searches are the slowest and least urgent AI work: one at a time, so the other slot stays for the chain. */
@@ -119,7 +122,7 @@ export class PipelineService implements Enqueuer {
     this.runEnded.push(fn);
   }
 
-  /** Runs at each Resume and each sign-in, once any pause is over; also with none, since the skills worker has a hold of its own. */
+  /** Runs at each Resume (the person's, or by itself after a usage limit) and each sign-in, once any pause is over; also with none, since the skills worker has a hold of its own. */
   onAiResumed(fn: () => void): void {
     this.aiResumed.push(fn);
   }
@@ -286,6 +289,8 @@ export class PipelineService implements Enqueuer {
     if (kind === 'ai_auth' && startedEpoch !== undefined && startedEpoch < this.authEpoch) return;
     this.log.log(`ai paused: ${kind}`);
     this.aiPaused = { kind, message };
+    // Only the usage limit names a clock it resets at. Every other pause waits for the user, so it carries no retry time.
+    this.aiRetryAt = kind === 'ai_quota' ? retryAt(message, Date.now()) : undefined;
   }
   resumeAi(opts?: { signedIn?: boolean }): void {
     // Before the early return: a sign-in while nothing is paused still outdates every call already in flight.
@@ -296,6 +301,7 @@ export class PipelineService implements Enqueuer {
     if (!this.aiPaused) return;
     this.log.log('ai resumed');
     this.aiPaused = undefined;
+    this.aiRetryAt = undefined;
     this.probe = 'waiting';
     this.tick();
   }
@@ -349,6 +355,13 @@ export class PipelineService implements Enqueuer {
    * probe only when nothing else is claimable). */
   tick(): void {
     if (!this.running) return;
+    // A usage limit that has reset lifts the pause by itself (backlog 237). resumeAi ticks again, and is already in probe mode: one
+    // call alone, so a limit that still holds pauses again. No timer of its own: the 250 ms tick runs anyway, and a wall-clock
+    // compare survives a computer that slept.
+    if (this.aiPaused && this.aiRetryAt !== undefined && this.aiRetryAt <= Date.now()) {
+      this.log.log('ai resumed by itself at the usage-limit reset');
+      return this.resumeAi();
+    }
     for (const r of this.db.select().from(runs).where(eq(runs.state, 'queued')).orderBy(sql`${runs.kind} = 'posts'`, runs.id).all()) {
       const kind = r.kind as RunKind;
       const states = PREREQ[kind].map((k) => [k, this.prereqState(r.jobId, k)] as const);
