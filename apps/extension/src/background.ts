@@ -1,15 +1,18 @@
 /* eslint-disable no-restricted-properties -- an extension has no log file: the worker's console is where these are read */
 // Service worker: the extension's only network caller (design "API"). A content-script fetch preflights and
 // fails, so every request goes through here; content scripts get state by message because storage is
-// trusted-only. It asks only for `/api/jobs` and `/api/job-link-rules` (send.ts). In web mode they go to the stored
-// address, never page input. In desktop mode they go to 127.0.0.1 on the pairing port, the ten fixed ports or the
-// `found` port, and the key goes out only after a proof on that port.
+// trusted-only. It asks only for `/api/jobs`, `/api/job-link-rules` and `/api/fill`, all sent by send.ts. In web mode
+// they go to the stored address, never page input. In desktop mode no fill goes out; the other two go to 127.0.0.1 on
+// the pairing port, the ten fixed ports or the `found` port, and the key goes out only after a proof on that port.
 import { TEXTS } from './texts';
 import { isHttpUrl, parseMessage, type Msg } from './messages';
 import { refreshFrom, storeFound, type StoredRule } from './rules';
 import { asFound, asPairing, isDesktop, sendLink, type Found, type SendResult } from './send';
 import { stripTracking } from '@jh/shared';
 import { parseLook, type Look } from './content/look';
+import { dropQuestions, forgetTab, onFillMessage, startFill, targetChanged } from './fill/runs';
+import { onAskConnect, tabSwitched } from './fill/question';
+import { notify } from './notify';
 
 /** A `state` request with no cached rules fetches again only after this long (the manifest has no alarms). */
 const RETRY_MS = 5 * 60 * 1000;
@@ -139,20 +142,7 @@ async function sendFrom({ url, mark }: { url: string; mark?: true }, sender: chr
   return result;
 }
 
-async function notify(result: SendResult): Promise<void> {
-  try {
-    await chrome.notifications.create(`jh-${Date.now()}`, {
-      type: 'basic',
-      iconUrl: 'icons/icon-128.png',
-      title: TEXTS.appName,
-      message: result.ok ? TEXTS.sent : result.reason,
-    });
-  } catch (e) {
-    console.log('[jh] notification failed', String(e));
-  }
-}
-
-/** The context-menu click. Exported because a real menu click is browser chrome and a test cannot produce one. */
+/** The `jh-send` item: sends the right-clicked link and reports back to the tab. */
 export async function menuClick(info: { linkUrl?: string }, tab?: { id?: number }): Promise<void> {
   const linkUrl = typeof info.linkUrl === 'string' ? info.linkUrl : '';
   if (linkUrl === '') return;
@@ -171,7 +161,7 @@ export async function menuClick(info: { linkUrl?: string }, tab?: { id?: number 
       // No content script in that tab: fall through to the notification.
     }
   }
-  await notify(result);
+  await notify(result.ok ? TEXTS.sent : result.reason);
 }
 
 async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
@@ -259,6 +249,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return { ok: true };
     case 'open':
       return openFor(msg.page);
+    default:
+      return onFillMessage(msg, sender);
   }
 }
 
@@ -278,6 +270,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true; // keep the channel open for the async reply
 });
 
+// Registered at top level: Chrome only delivers a click that wakes the worker to a listener added synchronously.
+function onMenu(info: { menuItemId: string | number; linkUrl?: string; frameId?: number }, tab?: { id?: number }): Promise<void> | void {
+  if (info.menuItemId === 'jh-send') return menuClick(info, tab);
+  if (info.menuItemId === 'jh-fill' && tab?.id !== undefined) return startFill(tab.id, { frameId: info.frameId });
+}
+chrome.contextMenus.onClicked.addListener(onMenu);
+
+// Alt+Shift+F. The browser's own shortcut: a page cannot make it.
+function onCommand(command: string, tab?: { id?: number }): Promise<void> | void {
+  if (command === 'fill-form' && tab?.id !== undefined) return startFill(tab.id, {}); // as the menu: the browser's own press
+}
+chrome.commands.onCommand.addListener(onCommand);
+
+// The toolbar icon. While a question is open the tab has a popup set, and a click on the icon opens that instead.
+function onAction(tab: { id?: number }): Promise<void> | void {
+  if (tab.id !== undefined) return startFill(tab.id, {});
+}
+chrome.action.onClicked.addListener(onAction);
+
+// The question's own page, and what takes a question away.
+chrome.runtime.onConnect.addListener(onAskConnect);
+chrome.tabs.onActivated.addListener(tabSwitched);
+void dropQuestions();
+
+chrome.tabs.onRemoved.addListener((tabId) => void forgetTab(tabId));
+
 /** Adds or removes the right-click item; lastError (a duplicate id, or one already gone) is read and dropped. */
 function setMenu(on: boolean): void {
   const done = (): void => void chrome.runtime.lastError;
@@ -289,6 +307,7 @@ function setMenu(on: boolean): void {
 // frame with no listener rejects, and asks `state` itself on load.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
+  if (changes.address || changes.pairing) void targetChanged(changes);
   if (changes.showMenu) setMenu(changes.showMenu.newValue !== false);
   if (changes.showPlus) {
     void chrome.tabs.query({}).then((tabs) => {
@@ -301,6 +320,8 @@ chrome.runtime.onInstalled.addListener((details) => {
   console.log('[jh] installed: ' + details.reason);
   // An update re-fires onInstalled, so the item is only created while its Options switch is not off.
   chrome.contextMenus.removeAll(() => {
+    // Not under the Options switch, which is about sending links.
+    chrome.contextMenus.create({ id: 'jh-fill', title: TEXTS.fillMenu, contexts: ['page', 'frame', 'editable'] }, () => void chrome.runtime.lastError);
     void chrome.storage.local.get('showMenu').then((s) => {
       if (s.showMenu !== false) setMenu(true);
     });
@@ -317,9 +338,13 @@ chrome.runtime.onStartup.addListener(() => {
 // its entry points cannot be produced by a real event in a test: a context-menu click is browser chrome, and the
 // install-time rules fetch runs before a test can seed an address. Two more cannot be produced by any worker state at
 // all: a `state` request that gets no answer, and a `send` that gets none - which is what a content script's
-// `lastError` branch needs (A-F6). These four are exposed, and nothing else.
+// `lastError` branch needs (A-F6). The menu click is exposed twice: the registered listener, and the send it makes.
+// The hotkey's and the toolbar icon's listeners are browser chrome too. These seven are exposed, and nothing else.
 const g = globalThis as Record<string, unknown>;
 g.jhMenuClick = menuClick;
+g.jhOnMenu = onMenu;
+g.jhOnCommand = onCommand;
+g.jhOnAction = onAction;
 g.jhRefreshRules = refreshRules;
 g.jhRefuseState = setRefuseState;
 g.jhRefuseSend = setRefuseSend;

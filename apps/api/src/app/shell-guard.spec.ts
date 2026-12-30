@@ -190,6 +190,18 @@ it('pairing: a key reaches nothing else - every registered route, the web files 
   }
 });
 
+it('pairing: a key is refused the fill routes, reason route (item 95)', async () => {
+  await boot(true);
+  const key = keyOf((await pairing()).code);
+  const headers = { 'x-job-hunt': '1', 'content-type': 'application/json' };
+  for (const [method, path] of [['POST', '/api/fill'], ['GET', '/api/fill/x'], ['DELETE', '/api/fill/x']]) {
+    const r = await send(method, path, { [P]: key, ...headers }, method === 'POST' ? '{}' : undefined);
+    expect([method, r.status, JSON.parse(r.body).message]).toEqual([method, 403, 'pairing: route']);
+    // The route is there: the shell is let through to it.
+    expect((await send(method, path, { ...auth, ...headers }, method === 'POST' ? '{}' : undefined)).status).not.toBe(403);
+  }
+});
+
 it('pairing: Host, Sec-Fetch-Site and Origin are checked on key and challenge (I2, I3, I15)', async () => {
   await boot(true);
   const key = keyOf((await pairing()).code);

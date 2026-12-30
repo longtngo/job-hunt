@@ -10,7 +10,7 @@ export const MENU = {
   gap: 12,
   /** Every menu item is this tall. */
   itemHeight: 32,
-  items: 3,
+  items: 4,
 } as const;
 
 /** The menu's rendered height, border included: its items plus one pixel on each side. */

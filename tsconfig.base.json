@@ -15,7 +15,8 @@
     "skipDefaultLibCheck": true,
     "strict": false,
     "paths": {
-      "@jh/shared": ["./libs/shared/src/index.ts"]
+      "@jh/shared": ["./libs/shared/src/index.ts"],
+      "@jh/shared/form-scan": ["./libs/shared/src/form-scan.ts"]
     }
   },
   "exclude": ["node_modules", "tmp"]

@@ -7,6 +7,7 @@ import { registerSheet } from './look';
 const CSS = `
 :host{display:inline-block;width:18px;height:18px;box-sizing:border-box;margin-left:8px;vertical-align:middle;
   line-height:1;position:relative}
+@media print{:host{display:none!important}}
 .badge{display:inline-grid;place-items:center;box-sizing:border-box;width:100%;height:100%;padding:0;margin:0;
   font:inherit;border:1px solid #c9d1ce;border-radius:8px;background:#e6eae8;color:#5f6d73;cursor:pointer;
   transition:background .12s,transform .12s}

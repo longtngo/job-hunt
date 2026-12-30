@@ -1,0 +1,1036 @@
+// The form reader (design §4.2, I10, I13, I14): finds the visible, enabled fields of the application form, stamps them
+// with data-jh-f (controls with data-jh-c), and reads the page's forward control, Apply controls, wall, confirmation
+// phrases and step indicator. Shared by the API (Playwright's page.evaluate) and the extension (quietScan). No imports,
+// and not in index.ts: a content script takes it without zod.
+
+export type FieldKind =
+  | 'text'
+  | 'email'
+  | 'tel'
+  | 'url'
+  | 'number'
+  | 'date'
+  | 'textarea'
+  | 'select'
+  | 'radio'
+  | 'checkbox'
+  | 'file'
+  | 'buttons' /* Ashby's Yes/No pair: 2-4 aria-pressed buttons beside an input the page hides */
+  | 'combobox' /* a text input with a suggestion list (role=combobox, aria-autocomplete=list): typed into, the option picked from the list */;
+export type Field = {
+  id: string /* data-jh-f value */;
+  kind: FieldKind;
+  label: string;
+  name: string | null;
+  required: boolean;
+  options: string[];
+  /** An Ashby checkbox group (grouped by its fieldset): the input name of each option, aligned with `options`. */
+  optionNames?: string[];
+  /** With `optionNames`: each input's value attribute (`on` by default) and whether it was ticked as read. */
+  optionValues?: string[];
+  optionTicked?: boolean[];
+  value: string;
+  /** The option texts a select (not a multiple one), radio group or checkbox group has selected or ticked as read, defaults included (`value` reads a default as empty), and the values a react-select box shows. Absent for any other kind. */
+  chosen?: string[];
+  /** A checkbox group of 2+ inputs sharing one name: every ticked input's value attribute, as sent. */
+  formValues?: string[];
+  /** The id this question had before the page relabelled its node (only on the read that restamps it). */
+  was?: string;
+  stamped: boolean /* had data-jh-f before this read */;
+  userValue: boolean /* non-empty and not what the agent wrote */;
+  formValue: string /* what the form sends for it as read: the control's value, a group's checked one, '' for none */;
+  attrs: string /* the element's id, autocomplete, placeholder, aria-label, title and nearby text (300 characters), then, under Ashby's question title, the field's own text: with name and label, how a secret or voluntary field is told */;
+  placeholder: string | null /* a select's own empty choice (an option with an empty value, or disabled), still among options */;
+  section: string /* its fieldset's legend, else the nearest heading before it in its form; '' for none */;
+  maxLength?: number /* a text input's or textarea's maxlength, when it has one */;
+};
+/** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
+// Letter-bounded where a word is short or common ("pin" in opinion, "code" in zip code, "tax" in tax status).
+const SECRET =
+  /captcha|password|passwd|personnummer|geburtsdatum|date de naissance|fecha de nacimiento|codice fiscale|sozialversicherungsnummer|num[eé]ro de s[eé]curit[eé] sociale|(?<![a-z])(?:birth|passport|secret(?!ar)|maiden|aadhaa?r|medicare|routing|iban|swift[- _]?(?:code|bic|number|no)|cvv|cvc)|(?<![a-z])(?:pwd?|dni|nie|nif|passcode|otp|one[- _]?time|(?:verification|security|access|auth|sms|sort)[- _]?code|security[- _]?question|token|[cx]srf|pin|ssn|social[- _]?(?:security|insurance)|national[- _]?(?:id|insurance)|ni[- _]?(?:number|no)|tax[- _]?(?:id|number|file[- _]?number|identification)|tax[- _]?payer[- _]?(?:id|number)|tfn|steuer[- _]?id|cpf|pesel|bsn|government[- _]?id|id[- _]?(?:number|no)|alien[- _]?reg(?:istration)?|a[-_]number|(?:visa|work[- _]?permit|health[- _]?insurance|medical[- _]?aid)[- _]?(?:number|no)|security[- _]?answer|sin(?!-)|tin|card[- _]?expir(?:y|ation)|expir(?:y|ation)[- _]?date[- _]?of[- _]?(?:the[- _]?)?card|bday|dob|driver(?:['’]?s)?[- _]?licen[cs]e|licen[cs]e[- _]?(?:number|no)|(?:bank[- _]?)?account[- _]?(?:number|no)|bank[- _]?account|bic|(?:credit|debit)[- _]?card|card[- _]?(?:number|no)|pan(?!-)|nric|nhs(?:[- _]?(?:number|no))?|personal[- _]?(?:id|number|identity))(?![a-z])/i;
+export const isSecret = (f: Pick<Field, 'name' | 'attrs' | 'label'>): boolean => SECRET.test(`${f.name} ${f.attrs} ${f.label}`);
+export type Control = { id: string /* data-jh-c value */; text: string; names: string[] /* every name it has: visible text, aria-label, value; or its text */ };
+export type PageRead = {
+  url: string;
+  doc: string /* per-document token */;
+  formSeen: boolean;
+  fields: Field[];
+  forward: Control | null;
+  apply: Control[];
+  wall: 'password' | 'captcha' | 'code' | null;
+  phrases: number;
+  stepOf: { n: number; m: number } | null;
+  text: string /* body innerText, first 4000 chars */;
+  /** No application fields, but a visible 300x200 iframe (not a CAPTCHA) or an open shadow root with 2+ visible inputs. */
+  embedded: boolean;
+  /** Labels of required custom controls (a radiogroup, a Yes/No button pair) the agent cannot read: reviewed whatever the policy. */
+  unread: string[];
+  /** Greenhouse's upload groups that hold a chip and no input (the file went up: the input is gone): their label and the file's name. Never unread. */
+  chips: { label: string; name: string }[];
+};
+
+/** Tested after trimming non-letters at both ends. */
+const APPLY_TEXT =
+  /^(apply|apply now|apply for this job|easy apply|start (your )?application)\b/i;
+/** Not an Apply control whatever it starts with: a sign-in method, a filter or a coupon. */
+const APPLY_NOT = /^apply\s+(with|using|via)\b|^apply\s+filters?\b|^apply\s+(coupon|code|promo)/i;
+/** An exact Apply ranks before "Easy Apply" and the rest. */
+const APPLY_EXACT = /^(apply|apply now|apply for this job)$/i;
+const FORWARD_TEXT =
+  /\b(next|continue|review|submit|send|apply|finish)\b/i;
+export const CONFIRMATION =
+  /application (was |has been )?(received|submitted)|thank(s| you) for (applying|your application)|we('ve| have) received your application/gi;
+const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
+/** A required mark ("*", "✱", "(required)") at the end of a label, with the space before it. */
+export const REQUIRED_MARK = /(?:\s*(?:[*✱]|\(required\)))+\s*$/i;
+
+export type Known = {
+  /** Hosts whose upload chip is a file's value (default: Greenhouse's two; a spec points it at its fixture). */
+  chipHosts?: string[];
+  formKnown: boolean;
+  written: Record<string, string>;
+  nextId: number;
+};
+type Re = { s: string; f: string };
+const re = (r: RegExp): Re => ({ s: r.source, f: r.flags });
+
+/** What "shown" means for an element: the one rule the page read and the review watch both use. */
+export const SHOWN = { checkVisibilityCSS: true, visibilityProperty: true };
+
+export const GREENHOUSE_HOSTS = ['job-boards.greenhouse.io', 'boards.greenhouse.io'];
+export const scanArgs = (known: Known, probe?: Probe) => ({
+  ...known,
+  chipHosts: known.chipHosts ?? GREENHOUSE_HOSTS,
+  shown: SHOWN,
+  res: [re(APPLY_TEXT), re(FORWARD_TEXT), re(CONFIRMATION), re(STEP_OF), re(APPLY_NOT), re(APPLY_EXACT), re(REQUIRED_MARK)],
+  probe,
+});
+
+/** Which pair to probe: the one under its input's name, else the one stamped with its id. `rs`: the react-select box stamped `id` instead. */
+export type Probe = { name: string | null; id: string; rs?: true };
+
+/** Runs in the page: self-contained, no closures over module scope. */
+export function scan(
+  a: Known & { chipHosts: string[]; res: Re[]; shown: typeof SHOWN; probe?: Probe },
+): Omit<PageRead, 'url'> & { nextId: number } {
+  const [APPLY, FORWARD, CONFIRM, STEP, NOT_APPLY, EXACT_APPLY, MARK] = a.res.map(
+    (r) => new RegExp(r.s, r.f),
+  );
+  let nextId = a.nextId;
+  /** Text read off the page: no control or bidi-override characters (a newline and a tab stay). */
+  const strip = (t: string) => t.replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, '');
+  const norm = (t: string | null | undefined) => strip((t ?? '').replace(/\s+/g, ' ')).trim();
+  const NOT_TEXT = 'select, option, textarea, script, style, noscript';
+  const CAPTCHA = /recaptcha|hcaptcha|turnstile|captcha/i;
+  const cssShown = (el: Element) => el.checkVisibility(a.shown as CheckVisibilityOptions);
+
+  /** Text nodes under `root` in order: none inside select/option/textarea, none the page hides. */
+  const textOf = (root: Node, upTo?: Node, skipIn: Element[] = []) => {
+    const out: string[] = [];
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (
+        upTo &&
+        !(n.compareDocumentPosition(upTo) & Node.DOCUMENT_POSITION_FOLLOWING)
+      )
+        break;
+      const p = n.parentElement;
+      if (
+        !p ||
+        p.closest(NOT_TEXT) ||
+        !cssShown(p) ||
+        skipIn.some((s) => s.contains(n))
+      )
+        continue;
+      const t = norm(n.textContent);
+      if (t) out.push(t);
+    }
+    return out;
+  };
+  const joined = (root: Node) => textOf(root).join(' ');
+  /** The text of the elements an aria-labelledby names (its ids), '' for none. */
+  const labelledBy = (el: Element) =>
+    norm(
+      (el.getAttribute('aria-labelledby') ?? '')
+        .split(/\s+/)
+        .map((id) => document.getElementById(id))
+        .map((n) => (n ? joined(n) : ''))
+        .join(' '),
+    );
+  /** A required marker on its own ("*", "✱", "required", "(required)") is no text a label can be. */
+  const MARKER = /^(?:[*✱]+|\(?required\)?)$/i;
+  /** The nearest text before `el` inside `box`, marker-only text skipped. */
+  const before = (box: Element | null, el: Node, skipIn: Element[] = []) =>
+    box ? (textOf(box, el, skipIn).filter((t) => !MARKER.test(t)).pop() ?? '') : '';
+
+  /** The box after scrolling `el` into view, and whether it misses the viewport. */
+  const place = (el: Element) => {
+    // 'instant': a page's CSS scroll-behavior: smooth would leave the box below read before the scroll lands.
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    const b = el.getBoundingClientRect();
+    const off =
+      b.right <= 0 ||
+      b.bottom <= 0 ||
+      b.left >= innerWidth ||
+      b.top >= innerHeight;
+    return { b, off };
+  };
+  const visible = (el: Element) => {
+    if (!cssShown(el)) return false;
+    const { b, off } = place(el);
+    if (b.width <= 4 || b.height <= 4 || off) return false;
+    let o = 1;
+    for (let e: Element | null = el; e; e = e.parentElement)
+      o *= Number(getComputedStyle(e).opacity);
+    return o > 0.1;
+  };
+  const enabled = (el: Element) => !el.matches(':disabled');
+
+  type Input = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  /** A field's element: an input, or one button of a `buttons` pair. */
+  type Own = Input | HTMLButtonElement;
+  const KIND: Record<string, FieldKind> = {
+    text: 'text',
+    search: 'text',
+    email: 'email',
+    tel: 'tel',
+    url: 'url',
+    number: 'number',
+    date: 'date',
+    radio: 'radio',
+    checkbox: 'checkbox',
+    file: 'file',
+  };
+  /** A react-select box (keyed on react-select's own live region, a child of its container): that container, within 6 ancestors. */
+  // ponytail: keyed on react-select v5's live-region id (v3/v4 have none and read as before). Upgrade path: another key per
+  // version or library once a live page needs it.
+  const rsBox = (el: Element) => {
+    let p = el.parentElement;
+    for (let i = 0; p && i < 6; i++, p = p.parentElement)
+      if ([...p.children].some((c) => c.id.startsWith('react-select-') && c.id.endsWith('-live-region'))) return p;
+    return null;
+  };
+  /** What a react-select box shows (its input is left ''): the text of each child of its value container, its placeholder
+   *  (react-select's own id) and empty ones skipped. A child of another shape counts as a value, so a box is never read empty
+   *  while it shows something. */
+  const rsValues = (el: Element, box: Element) => {
+    const live = [...box.children].find((c) => c.id.startsWith('react-select-') && c.id.endsWith('-live-region'));
+    const ph = live ? live.id.replace(/-live-region$/, '-placeholder') : null;
+    return [...(el.parentElement?.parentElement?.children ?? [])].filter((c) => c.id !== ph).map(joined).filter(Boolean);
+  };
+  // ponytail: time, month, week, datetime-local, range and color inputs are not read (an unread required one stops the
+  // form moving on, a waiting turn). Upgrade path: a kind per type once the fill step can set them.
+  const kindOf = (el: Input): FieldKind | null =>
+    el instanceof HTMLTextAreaElement
+      ? 'textarea'
+      : el instanceof HTMLSelectElement
+        ? 'select'
+        : (el.type === 'text' || el.type === 'search') && el.matches('[role=combobox][aria-autocomplete=list]') && (el.matches('[data-field-path] *') || rsBox(el) !== null)
+          ? 'combobox'
+          : (KIND[el.type] ?? null);
+
+  /** The field's own names, in order: label, aria-labelledby, aria-label; '' for none. Nearby text, title and placeholder come after. */
+  const named = (el: Own) => {
+    const ls = [...(el.labels ?? [])];
+    for (const l of [
+      ls.find((x) => x.htmlFor !== '' && x.htmlFor === el.id),
+      ls.find((x) => x.contains(el)),
+    ]) {
+      const t = l ? joined(l) : '';
+      if (t) return t;
+    }
+    return labelledBy(el) || norm(el.getAttribute('aria-label'));
+  };
+  /** What the page says only in attributes: title, then placeholder (a placeholder never wins over nearby text). */
+  const attrLabel = (el: Own) => norm(el.getAttribute('title')) || norm(el.getAttribute('placeholder'));
+  const labelOf = (el: Input) => named(el) || before(el.parentElement, el) || attrLabel(el);
+  const checkable = (el: Input): el is HTMLInputElement =>
+    el instanceof HTMLInputElement &&
+    (el.type === 'radio' || el.type === 'checkbox');
+  // A radio, checkbox or file input styled away (Ashby's 1 px resume input) is shown through a visible label of its own; an
+  // unlabeled hidden file input (Ashby's "Autofill from resume") is not a field. A Lever question's file input (opacity 0, laid
+  // under the visible link of its own) is shown when that link is.
+  const LEVER_Q = 'form#application-form .application-question';
+  const isFile = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'file';
+  /** Greenhouse's upload: a file input (labelled only "Attach", visually hidden) in a labelled group holding no other file input. */
+  const fileGroup = (el: Element) => {
+    const g = isFile(el) ? el.closest('[role=group][aria-labelledby]') : null;
+    return g && g.querySelectorAll('input[type=file]').length === 1 ? g : null;
+  };
+  // A react-select's input is a few px wide when empty: shown when CSS shows it and its box is visible.
+  const rsShown = (el: Input) => {
+    const box = kindOf(el) === 'combobox' ? rsBox(el) : null;
+    return box !== null && cssShown(el) && visible(box);
+  };
+  const shownField = (el: Input) =>
+    visible(el) ||
+    ((checkable(el) || isFile(el)) && [...(el.labels ?? [])].some(visible)) ||
+    (isFile(el) && el.closest(LEVER_Q) !== null && el.parentElement !== null && visible(el.parentElement)) ||
+    rsShown(el) ||
+    (fileGroup(el) !== null && visible(fileGroup(el) as Element));
+  const optionOf = (el: HTMLInputElement) => {
+    const next = el.nextSibling;
+    return (
+      (el.labels?.[0] && joined(el.labels[0])) ||
+      (next?.nodeType === Node.TEXT_NODE ? norm(next.textContent) : '') ||
+      el.value
+    );
+  };
+
+  // One unit per field; radios and checkboxes grouped by (form, name), except an Ashby checkbox inside its question's own fieldset (grouped by that fieldset).
+  type Unit = {
+    els: Own[];
+    kind: FieldKind;
+    /** A `buttons` unit's hidden input: read for its name and required flag, never stamped. */
+    input?: HTMLInputElement;
+    label: string;
+    form: HTMLFormElement | null;
+    /** In Ashby's question: a field's own label, its legend or its title carries a shown CSS star, or its title a text one. */
+    marked?: boolean;
+    /** In Ashby's question, the field's own text as main read it when the title replaced it (a group's question text, a
+     *  text field's title or placeholder): its voluntary words, and a group's personal-detail text. */
+    plain?: string;
+    /** Grouped by its own fieldset: each option is an input of its own name. */
+    byFieldset?: boolean;
+  };
+  // Ashby draws its required star as CSS content on a label's ::after, which no text read sees. It counts only when it
+  // can be seen: shown, not see-through, not zero-sized, not clipped or moved off the page.
+  // ponytail: a left or top past minus the viewport covers the -9999px idiom; a large negative right or bottom, or a
+  // star covered by another element, is not detected.
+  // Upgrade path: hit-test a real element given the ::after's computed style.
+  const cssMarked = (l: Element | null) => {
+    if (!l || !cssShown(l)) return false;
+    const s = getComputedStyle(l, '::after');
+    const far = Math.max(innerWidth, innerHeight);
+    return (
+      s.display !== 'none' &&
+      s.visibility === 'visible' &&
+      Number(s.opacity) > 0 &&
+      !/^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(s.color) &&
+      parseFloat(s.fontSize) > 0 &&
+      s.clipPath === 'none' &&
+      s.clip === 'auto' &&
+      // A placed star resolves its offsets to page positions (a large top far down a long form), so only a large
+      // negative left or top moves it off the page.
+      [s.left, s.top].every((v) => !(parseFloat(v) <= -far)) &&
+      MARK.test(s.content.replace(/^(["'])(.*)\1$/, '$2'))
+    );
+  };
+  // Every rule below that main lacks (Ashby's title, the CSS star, the consent join) applies only inside Ashby's
+  // per-question container; everywhere else the reader computes what main does.
+  const inAshby = (u: Unit) => u.els[0].closest('[data-field-path]') !== null;
+  // Ashby's Yes/No pair, inside its question container only: an input it hides (hidden or tabindex=-1) whose box (its
+  // parent, else the element before it) holds 2-4 shown buttons that each say whether they are pressed, and no other
+  // control. A toolbar's pressed buttons have no such input.
+  const PAIR_OTHER =
+    'input, select, textarea, button, a[href], [role=button], [role=combobox], [contenteditable]';
+  const pairOf = (el: HTMLInputElement): HTMLButtonElement[] | null => {
+    if (
+      !el.closest('[data-field-path]') ||
+      !(el.type === 'hidden' || el.getAttribute('tabindex')?.trim() === '-1')
+    )
+      return null;
+    for (const box of [el.parentElement, el.previousElementSibling]) {
+      const bs = box ? [...box.querySelectorAll('button')] : [];
+      if (
+        box &&
+        bs.length >= 2 &&
+        bs.length <= 4 &&
+        bs.every((b) => b.hasAttribute('aria-pressed') && cssShown(b)) &&
+        [...box.querySelectorAll(PAIR_OTHER)].every(
+          (e) => e === el || bs.includes(e as HTMLButtonElement),
+        )
+      )
+        return bs;
+    }
+    return null;
+  };
+  const pairIn = (el: Element) =>
+    el instanceof HTMLInputElement && !shownField(el) && enabled(el) ? pairOf(el) : null;
+  if (a.probe?.rs) {
+    const el = [...document.querySelectorAll('[data-jh-f]')].find((e) => e.getAttribute('data-jh-f') === a.probe?.id);
+    const box = el ? rsBox(el) : null;
+    return { shows: el && box ? rsValues(el, box) : [] } as never;
+  }
+  if (a.probe) {
+    const { name, id } = a.probe;
+    let bs: Element[] = [];
+    if (name === null) bs = [...document.querySelectorAll('[data-jh-f]')].filter((e) => e.getAttribute('data-jh-f') === id);
+    else {
+      // The reader's rule scrolls each input into view to place it; the user is reading review, so every box it may have
+      // scrolled goes back where it was within this same task (no frame is painted in between), and the decision stays the reader's.
+      const ins = [...document.querySelectorAll('[data-field-path] input')].filter((e) => e.getAttribute('name') === name);
+      const boxes = [document.scrollingElement, ...ins.flatMap((e) => { const up: Element[] = []; for (let p = e.parentElement; p; p = p.parentElement) up.push(p); return up; })];
+      const at = [...new Set(boxes)].filter((b) => b !== null).map((b) => [b, b.scrollLeft, b.scrollTop] as const);
+      const ps = ins.map(pairIn).filter((p) => p !== null);
+      // Unconditional: on a smooth-scrolling page the scroll has only started, and an instant scroll cancels it.
+      for (const [b, l, t] of at) b.scrollTo({ left: l, top: t, behavior: 'instant' });
+      if (ps.length === 1) bs = ps[0];
+    }
+    return { pressed: bs.map((b) => b.getAttribute('aria-pressed') === 'true') } as never;
+  }
+  const units: Unit[] = [];
+  const groups = new Map<string | Element, Unit>();
+  for (const el of document.querySelectorAll<Input>(
+    'input, textarea, select',
+  )) {
+    const pair = pairIn(el);
+    if (pair) {
+      units.push({ els: pair, kind: 'buttons', input: el as HTMLInputElement, label: '', form: el.form });
+      continue;
+    }
+    const kind = kindOf(el);
+    if (!kind || !enabled(el) || !shownField(el)) continue;
+    // Ashby names each checkbox of a group by its option text: one inside its question's own fieldset is grouped by that
+    // fieldset (the element itself, so no name string can collide), else by name as everywhere.
+    const ashbyQ = kind === 'checkbox' ? el.closest('[data-field-path]') : null;
+    const fs = ashbyQ && el.closest('fieldset');
+    // Checkbox only: Lever's radio questions share one name already. Lever's checkboxes of one question (the nameless "Custom" among them) are grouped by the question's own element.
+    const leverQ = kind === 'checkbox' && !ashbyQ ? el.closest(LEVER_Q) : null;
+    const byFs = fs && ashbyQ?.contains(fs) ? fs : null;
+    const key = byFs ?? leverQ ?? (checkable(el) && el.name ? `${kind}\n${el.name}` : null);
+    const g = key ? groups.get(key) : undefined;
+    if (g && g.form === el.form) {
+      g.els.push(el);
+      continue;
+    }
+    const u: Unit = { els: [el], kind, label: '', form: el.form, ...(byFs ? { byFieldset: true } : {}) };
+    units.push(u);
+    if (key) groups.set(key, u);
+  }
+  const all = units.flatMap((u) => u.els);
+  // Ashby's question title (a label whose `for=` names no element, only its own [data-field-path] container) names the
+  // field it sits over, found by walking up from the field until an ancestor holds a label before it; any other control
+  // on the way means the label may be that control's, and any other label is no title, so there is none.
+  const STOP =
+    'input:not([type=hidden]), select, textarea, button, [role=combobox], [aria-required]';
+  const questionLabel = (el: Element, own: Element[]) => {
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      if ([...a.querySelectorAll(STOP)].some((s) => !own.includes(s)))
+        return null;
+      const ls = [...a.querySelectorAll('label')].filter(
+        (l) =>
+          l.control === null &&
+          l.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      if (!ls.length) continue;
+      const l = ls[ls.length - 1];
+      return l.htmlFor !== '' &&
+        document.getElementById(l.htmlFor) === null &&
+        l.closest('[data-field-path]')?.getAttribute('data-field-path') ===
+          l.htmlFor &&
+        l.closest('[data-field-path]') === el.closest('[data-field-path]')
+        ? l
+        : null;
+    }
+    return null;
+  };
+  // A typeahead's popup toggle (Ashby: <div><input role=combobox><button>) is the field's own, not another control.
+  // A pair's input is its own too (the walk would stop at it).
+  const ownOf = (u: Unit): Element[] =>
+    u.input
+      ? [...u.els, u.input]
+      : u.els[0].matches('input[role=combobox]')
+        ? [
+            ...u.els,
+            ...(u.els[0].parentElement?.querySelectorAll(':scope > button') ??
+              []),
+          ]
+        : u.els;
+  /** The unit's Ashby title's text, '' for none or outside Ashby; a CSS or text star on it marks the unit required. */
+  const orphanOf = (u: Unit) => {
+    const l = inAshby(u) ? questionLabel(u.els[0], ownOf(u)) : null;
+    const t = l ? joined(l) : '';
+    u.marked ||= cssMarked(l) || MARK.test(t);
+    return t.replace(MARK, '');
+  };
+  for (const u of units) {
+    const [first] = u.els;
+    if (!(u.kind === 'radio' || u.kind === 'checkbox' || u.kind === 'buttons')) {
+      // An option's label is no question's: only a text field's own label marks it.
+      u.marked = inAshby(u) && [...(first.labels ?? [])].some(cssMarked);
+      const fg = fileGroup(first);
+      u.label = (fg && labelledBy(fg)) || named(first);
+      continue;
+    }
+    // The question: the fieldset's legend when the fieldset holds only this group, else the group's labelling text.
+    const fs = first.closest('fieldset');
+    const legend =
+      fs && (!inAshby(u) || first.closest('[data-field-path]')?.contains(fs)) && all.every((e) => !fs.contains(e) || u.els.includes(e))
+        ? fs.querySelector(':scope > legend')
+        : null;
+    u.marked ||= inAshby(u) && cssMarked(legend);
+    const group = first.closest('[role=radiogroup], [role=group]');
+    const byRg = group ? labelledBy(group) : '';
+    let box = first.parentElement;
+    while (box && !u.els.every((e) => box?.contains(e)))
+      box = box.parentElement;
+    const optionLabels = u.els.flatMap((e) => [...(e.labels ?? [])]);
+    u.label =
+      (legend && joined(legend)) ||
+      byRg ||
+      (u.els.length === 1 ? optionOf(first as HTMLInputElement) : '') ||
+      before(box, first, optionLabels) ||
+      (box ? before(box.parentElement, box) : '');
+    // Ashby's title names the group over its own text, which stays as `plain`; a lone consent checkbox reads the title
+    // and the option agreed to as one label.
+    const q = legend || byRg ? '' : orphanOf(u);
+    if (!q) continue;
+    u.plain = u.label;
+    u.label =
+      u.kind === 'checkbox' && u.els.length === 1
+        ? `${q}${/[?:]$/.test(q) ? ' ' : ': '}${optionOf(first as HTMLInputElement)}`
+        : q;
+  }
+
+  // A field with no name of its own takes the text before it, unless another field already has that text as its label;
+  // then a text field Ashby's title over it (its own title or placeholder kept as `plain`), then its title, then its
+  // placeholder.
+  const taken = new Set(units.map((u) => u.plain ?? u.label));
+  for (const u of units) {
+    if (u.label) continue;
+    const t = before(u.els[0].parentElement, u.els[0]);
+    if (t && !taken.has(t)) {
+      u.label = t;
+      taken.add(t);
+      continue;
+    }
+    const q = orphanOf(u);
+    const own = attrLabel(u.els[0]);
+    u.label = q || own;
+    if (q && own) u.plain = own;
+  }
+
+  // Lever's question text (.application-label, in the same .application-question) is the label of the question's first field,
+  // over whatever was read before (a placeholder, an option's text, the whole wrapping label); its star marks it required.
+  // A later field of the question (Pronouns' "Custom" text box) keeps its own label but carries the question text in `plain`,
+  // so its attrs name the topic (voluntary, secret). Ashby's containers are not Lever's.
+  // ponytail: keyed on Lever's class names; a markup rename reverts to main's reading. Upgrade path: a re-capture and a new selector.
+  const leverTitled = new Set<Element>();
+  for (const u of units) {
+    const q = inAshby(u) ? null : u.els[0].closest(LEVER_Q);
+    if (!q) continue;
+    const l = q.querySelector('.application-label');
+    const t = l ? joined(l) : '';
+    if (!t) continue;
+    if (leverTitled.has(q)) u.plain = t;
+    else u.label = t;
+    leverTitled.add(q);
+  }
+
+  // The application form (I13). A form whose only field is a search or email box is never it.
+  const isEmail = (u: Unit) => u.kind === 'email' || /e-?mail/i.test(u.label);
+  const isSearch = (u: Unit) => {
+    const el = u.els[0];
+    return (
+      u.kind === 'text' &&
+      ((el as HTMLInputElement).type === 'search' ||
+        el.matches('[role=searchbox], [role=search] *') ||
+        /search/i.test(
+          `${u.label} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('placeholder') ?? ''}`,
+        ))
+    );
+  };
+  const CONTROLS =
+    'button, a, [role=button], input[type=button], input[type=submit]';
+  /** What the control says: its visible text, else aria-label, else an input's value, else Chrome's "Submit" for a submit. */
+  const textOfControl = (el: Element) =>
+    (el instanceof HTMLInputElement ? '' : joined(el)) ||
+    norm(el.getAttribute('aria-label')) ||
+    (el instanceof HTMLInputElement ? norm(el.value) : '') ||
+    (isSubmit(el) ? 'Submit' : '');
+  /** Every name the control has: visible text, aria-label, aria-labelledby text, title, an input's value (none: its text, so a blank submit is "Submit"). */
+  const namesOfControl = (el: Element) => {
+    const labelledBy = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map((id) => norm(document.getElementById(id)?.textContent)).filter(Boolean).join(' ');
+    const all = [el instanceof HTMLInputElement ? '' : joined(el), norm(el.getAttribute('aria-label')), labelledBy, norm(el.getAttribute('title')), el instanceof HTMLInputElement ? norm(el.value) : ''].filter(Boolean);
+    return all.length ? all : [textOfControl(el)];
+  };
+  const usable = (el: Element) => enabled(el) && visible(el);
+  const trimmed = (el: Element) => textOfControl(el).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+  const isApply = (el: Element) => {
+    const t = trimmed(el);
+    return APPLY.test(t) && !NOT_APPLY.test(t) && usable(el);
+  };
+  /** Controls that may move a page-scoped read forward: never a link (nav "Apply"). */
+  const BUTTONS =
+    'button, [role=button], input[type=button], input[type=submit]';
+  const isSubmit = (el: Element) =>
+    (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+    el.type === 'submit';
+  /** Some usable control of `els` has a forward word for its text ("apply" not counted with `ignoreApply`), or with `submit` is a submit control. */
+  const forwardIn = (els: Iterable<Element>, o: { ignoreApply?: boolean; submit?: boolean } = {}) =>
+    [...els].some(
+      (el) =>
+        usable(el) &&
+        ((o.submit === true && isSubmit(el)) || FORWARD.test(o.ignoreApply ? textOfControl(el).replace(/\bapply\b/gi, '') : textOfControl(el))),
+    );
+  const goesForward = (f: HTMLFormElement, submit = false) => forwardIn(f.querySelectorAll(CONTROLS), { submit });
+
+  const excluded = new Set<HTMLFormElement>();
+  // Counted over every readable field, shown or not, so hidden voluntary fields keep an Email-only page a form. A
+  // honeypot is not counted: an input inside aria-hidden, or one not shown that is tabindex=-1 or off-screen. A
+  // shown input is never a honeypot, whatever its tabindex.
+  const honeypot = (el: Input) =>
+    el.closest('[aria-hidden=true]') !== null ||
+    (!shownField(el) &&
+      (el.getAttribute('tabindex')?.trim() === '-1' ||
+        (cssShown(el) && place(el).off)));
+  for (const form of document.forms) {
+    const els = [
+      ...form.querySelectorAll<Input>('input, textarea, select'),
+    ].flatMap((el) => {
+      if (honeypot(el)) return [];
+      const kind = kindOf(el);
+      return kind ? [{ els: [el], kind, label: labelOf(el), form }] : [];
+    });
+    // A lone select with no submit or forward-word control is a picker (language), never the application form.
+    const picker = els[0]?.kind === 'select' && !goesForward(form, true);
+    if (els.length === 1 && (isSearch(els[0]) || isEmail(els[0]) || picker))
+      excluded.add(form);
+  }
+  // A role=search form is always a search; a GET form is one unless spared.
+  // A GET form is spared when it looks like an application a script submits (Greenhouse): a file input and two required
+  // questions (a thank-you page's search or talent form has not both). ponytail: a GET application under that bar still reads 0 fields warm; upgrade path: a stronger shape rule.
+  const isGet = (f: HTMLFormElement) => f.getAttribute('method')?.trim().toLowerCase() === 'get';
+  // Required QUESTIONS, not elements: hidden inputs are skipped, a radio or checkbox group counts once by name, and an
+  // aria-required wrapper counts only when it holds no counted control. aria-hidden helpers (Greenhouse's requiredInput) are skipped;
+  // unnamed radios and checkboxes count once per fieldset.
+  const REQ = '[required], [aria-required=true i]';
+  const requiredQuestions = (f: HTMLFormElement) => {
+    const ctl = [...f.querySelectorAll<HTMLInputElement>('input, select, textarea')].filter((e) => e.matches(REQ) && e.type !== 'hidden' && !e.closest('[aria-hidden=true]'));
+    const keys = new Set(ctl.map((e) => ((e.type === 'radio' || e.type === 'checkbox') ? (e.name ? `${e.type}:${e.name}` : e.closest('fieldset') ?? e) : e)));
+    const wrappers = [...f.querySelectorAll(REQ)].filter((e) => !e.matches('input, select, textarea') && !ctl.some((c) => e.contains(c)));
+    return keys.size + wrappers.length;
+  };
+  const spared = (f: HTMLFormElement) => f.querySelector('input[type=file]') !== null && requiredQuestions(f) >= 2;
+  const dropped = (f: HTMLFormElement) =>
+    excluded.has(f) || f.matches('[role=search]') || (isGet(f) && !spared(f));
+  // 'page': whatever is outside every form, for loose fields or a page with no form left to be the application form.
+  let scope: HTMLFormElement | 'page' | null = null;
+  const inScope = (el: Element) =>
+    scope === 'page'
+      ? !el.closest('form')
+      : scope !== null && scope.contains(el);
+  let formSeen = false;
+  if (a.formKnown) {
+    formSeen = true;
+    // The first non-GET form holding a visible non-search, non-select field; else a spared GET form with one (a script-submitted
+    // application: it beats a picker, a cookie box or a review step, which the cold read ignores too); else loose fields; else a fieldless form whose
+    // button is a forward word (a review step); else a form of selects only (a sort form loses to all of these), but
+    // beside a usable forward button outside every form only when its own control says next, continue, review,
+    // submit, send or finish ("Go", "Sort", "OK" and "Apply" are what a language or sort picker says); else the page.
+    const kept = [...document.forms].filter((f) => !dropped(f));
+    // Spared GET forms rank right after the first non-GET form with a field, ahead of loose fields and the fallbacks; the spare rule (file input and two required) already drops searches, alerts and filters.
+    const forms = kept.filter((f) => !isGet(f));
+    const getForms = kept.filter(isGet);
+    const asks = (u: Unit) => !isSearch(u);
+    const has = (f: HTMLFormElement, p: (u: Unit) => boolean) =>
+      units.some((u) => u.form === f && asks(u) && p(u));
+    const pageForward = () =>
+      forwardIn(
+        [...document.querySelectorAll(BUTTONS)].filter(
+          (el) => !el.closest('form'),
+        ),
+      );
+    const stepWord = (f: HTMLFormElement) => forwardIn(f.querySelectorAll(CONTROLS), { ignoreApply: true });
+    scope =
+      forms.find((f) => has(f, (u) => u.kind !== 'select')) ??
+      getForms.find((f) => has(f, (u) => u.kind !== 'select')) ??
+      (units.some((u) => u.form === null && asks(u)) ? 'page' : null) ??
+      forms.find((f) => !units.some((u) => u.form === f) && goesForward(f)) ??
+      forms.find(
+        (f) => has(f, () => true) && (stepWord(f) || !pageForward()),
+      ) ??
+      'page';
+  } else {
+    const boxes: Element[] = document.forms.length
+      ? [...document.forms]
+      : [document.body];
+    // ponytail: "name" is a text field labelled with the word name. Upgrade path: autocomplete=name tokens.
+    // A form with neither is the form only on a page with no Apply control: 3 fillable fields (no select, no search box), 2 of
+    // them personal details (name, phone, address, city, birth, SSN), and a forward word on a control (not a bare submit).
+    const SIGNUP = /\b(?:subscribe|join|sign\s*up|notify|get updates|create alert)\b/i;
+    const PERSONAL = /\b(?:(?:first|last|given|family|full|legal|middle)\s*names?|surname|phone|mobile|cell|address|city|birth|dob|ssn|social security)\b/i;
+    // A group under Ashby's title is a personal detail, an email field or a newsletter part by its own text, as main read
+    // it, never by the title (a consent box's question names the email address and phone it agrees to).
+    const ownText = (u: Unit): Unit =>
+      u.kind === 'radio' || u.kind === 'checkbox' || u.kind === 'buttons' ? { ...u, label: u.plain ?? u.label } : u;
+    const unitsIn = (box: Element) => units.filter((u) => box.contains(u.els[0])).map(ownText);
+    // A newsletter: a form with no file input and nothing but name parts, an email and a consent box, that says
+    // subscribe, join or alert on its own submit button or sits in a footer, nav or header. A real form is never one.
+    const isNewsletter = (box: Element, us: Unit[]) =>
+      box instanceof HTMLFormElement &&
+      us.every((u) => u.kind !== 'file' && (isEmail(u) || u.kind === 'checkbox' || (u.kind === 'text' && /\bname\b|^(?:first|last|given|family|full|surname)/i.test(u.label)))) &&
+      ([...box.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')].filter(usable).some((el) => SIGNUP.test(textOfControl(el))) ||
+        box.closest('footer, nav, header, [role=contentinfo], [role=navigation]') !== null);
+    const looksLikeForm = (box: Element) => {
+      const ctl = [...box.querySelectorAll(box instanceof HTMLFormElement ? CONTROLS : BUTTONS)].filter(usable);
+      const us = unitsIn(box);
+      if (isNewsletter(box, us)) return false;
+      const fillable = us.filter((u) => u.kind !== 'select' && !isSearch(u));
+      const forward = () => forwardIn(ctl, { ignoreApply: true });
+      const applies = [...document.querySelectorAll(CONTROLS)].filter(isApply);
+      // An Apply control beside the form (not its own button, not a sort or search picker's) says the form is something else.
+      const hasApply = applies.some((el) => !box.contains(el) && el.closest('form')?.method !== 'get');
+      const hasName = us.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label));
+      // With an Apply control on the page, a file input or name + email + one more personal detail; without, the lighter rules.
+      if (hasApply)
+        return us.some((u) => u.kind === 'file') || (us.some(isEmail) && hasName && us.filter((u) => PERSONAL.test(u.label) || isEmail(u)).length >= 3);
+      return (
+        us.some((u) => u.kind === 'file') ||
+        (us.some(isEmail) && hasName) ||
+        (fillable.length >= 3 && fillable.filter((u) => PERSONAL.test(u.label)).length >= 2 && forward() && !applies.length)
+      );
+    };
+    const box = boxes.find(looksLikeForm);
+    if (box) {
+      formSeen = true;
+      scope = box instanceof HTMLFormElement ? box : 'page';
+    }
+  }
+
+  // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
+  const ours = (v: string | null) =>
+    v !== null && /^[1-9]\d*$/.test(v) && Number(v) < nextId;
+  // A page that clones a stamped row copies its attribute but not a property: the stamp stays on the element that
+  // was given it (the property says so), wherever the clone sits in the DOM, and the clone is stamped anew. A stamped
+  // field whose label changed is another question on the same node: it is stamped anew too (`was`: the id it had).
+  const stamp = (els: Element[], attr: 'jhF' | 'jhC', label?: string) => {
+    const prop = `__${attr}`;
+    const props = (e: Element) => e as unknown as Record<string, unknown>;
+    const own = els.flatMap((e) => {
+      const v = (e as HTMLElement).dataset[attr] ?? null;
+      return ours(v) && props(e)[prop] === v ? [{ v, same: props(e)[`${prop}L`] === label }] : [];
+    });
+    const had = own.find((o) => o.same)?.v ?? null;
+    const id = had ?? String(nextId++);
+    for (const e of els) {
+      (e as HTMLElement).dataset[attr] = id;
+      props(e)[prop] = id;
+      props(e)[`${prop}L`] = label;
+    }
+    return { id, stamped: had !== null, was: had === null ? (own[0]?.v ?? null) : null };
+  };
+
+  const valueOf = (u: Unit): string => {
+    const el = u.els[0];
+    // ponytail: a page's default selection (a select's first or `selected` option, a `checked` box) is nobody's value,
+    // so it is never kept as the user's; picking the default back reads as empty. Upgrade path: record the read value.
+    if (el instanceof HTMLSelectElement) {
+      const def =
+        [...el.options].filter((o) => o.defaultSelected).pop() ?? el.options[0];
+      return [...el.selectedOptions]
+        .filter(
+          (o) =>
+            (el.multiple ? !o.defaultSelected : o !== def) && o.value !== '',
+        )
+        .map((o) => norm(o.text))
+        .join(', ');
+    }
+    // ponytail: exactly one aria-pressed="true" button is an answer; none, several, or "mixed" read as none. Upgrade path: a tri-state kind if a site uses it.
+    if (u.kind === 'buttons') {
+      const on = u.els.filter((b) => b.getAttribute('aria-pressed') === 'true');
+      return on.length === 1 ? textOfControl(on[0]) : '';
+    }
+    if (u.kind === 'radio' || u.kind === 'checkbox') {
+      return (u.els as HTMLInputElement[])
+        .filter((e) => e.checked && !e.defaultChecked)
+        .map(optionOf)
+        .join(', ');
+    }
+    if (u.kind === 'file') {
+      const names = [...((el as HTMLInputElement).files ?? [])].map((f) => f.name).join(', ');
+      // A resume Greenhouse attached from the signed-in account shows as a chip (name + "Remove file") and leaves the input empty: the chip is the value (I10).
+      const chip = names === '' && a.chipHosts.includes(location.hostname) ? fileGroup(el)?.querySelector('.file-upload__filename') : null;
+      if (!chip) return names;
+      const c = chip.cloneNode(true) as Element;
+      c.querySelectorAll('button, svg').forEach((e) => e.remove());
+      return norm(c.textContent);
+    }
+    const box = u.kind === 'combobox' ? rsBox(el) : null;
+    // A react-select box's value is what it shows; text typed into it is never sent (blur drops it).
+    return box ? rsValues(el, box).join(', ') : el.value;
+  };
+
+  /** The fieldset legend, else the nearest heading before `el` inside its form (a page heading is the job's, not a section). */
+  const sectionOf = (el: Own): string => {
+    const legend = el.closest('fieldset')?.querySelector(':scope > legend');
+    const t = legend ? joined(legend) : '';
+    if (t || !el.form) return t;
+    const heads = [...el.form.querySelectorAll('h1, h2, h3, h4, h5, h6, [role=heading]')].filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const h = heads.at(-1);
+    return h ? joined(h) : '';
+  };
+  const fields: Field[] = units
+    .filter((u) => inScope(u.els[0]))
+    .map((u) => {
+      const el = u.els[0];
+      // A live counter ("(12/500)", "12/500 characters") is no part of the question.
+      // A counter that ends the label and matches the field's maxlength (when it has one).
+      const ctr = /\s*\(?\b(\d+)\s*\/\s*(\d+)(?:\s*characters)?\)?\s*(?=[*✱]?\s*$)/i.exec(u.label);
+      const max = (el as HTMLInputElement).maxLength;
+      const counted = ctr !== null && (u.kind === 'text' || u.kind === 'textarea') && (max < 0 || max === Number(ctr[2]));
+      const whole = norm(counted ? u.label.replace(ctr[0], ' ') : u.label);
+      const label = whole.length > 300 ? `${whole.slice(0, 299)}…` : whole;
+      // The same question with a required mark added or dropped is the same node's field.
+      const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(MARK, ''));
+      const value = strip(valueOf(u));
+      const box = u.kind === 'combobox' ? rsBox(el) : null;
+      const chosen =
+        el instanceof HTMLSelectElement && !el.multiple
+          ? [...el.selectedOptions].map((o) => norm(o.text))
+          : (u.kind === 'radio' || u.kind === 'checkbox') && checkable(el as Input)
+            ? (u.els as HTMLInputElement[]).filter((e) => e.checked).map(optionOf)
+            : box
+              ? rsValues(el, box)
+              : undefined;
+      return {
+        id,
+        kind: u.kind,
+        label,
+        // A fieldset group's inputs are named by their options (a first option "Passport" is no secret question): the group is its container's path.
+        name: u.byFieldset ? (el.closest('[data-field-path]')?.getAttribute('data-field-path') ?? null) : (u.input ?? el).getAttribute('name'),
+        required:
+          [...u.els, ...(u.input ? [u.input] : []), ...[fileGroup(el)].filter((g) => g !== null)].some((e) => ('required' in e && e.required) || e.getAttribute('aria-required') === 'true') ||
+          MARK.test(u.label) ||
+          !!u.marked,
+        options:
+          u.kind === 'buttons'
+            ? u.els.map(textOfControl)
+            : el instanceof HTMLSelectElement
+              ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
+              : checkable(el as Input)
+                ? (u.els as HTMLInputElement[]).map(optionOf)
+                : [],
+        ...(u.byFieldset
+          ? {
+              optionNames: (u.els as HTMLInputElement[]).map((e) => e.name),
+              optionValues: (u.els as HTMLInputElement[]).map((e) => e.value),
+              optionTicked: (u.els as HTMLInputElement[]).map((e) => e.checked),
+            }
+          : {}),
+        value,
+        stamped,
+        ...(u.kind === 'checkbox' && u.els.length > 1 && { formValues: (u.els as HTMLInputElement[]).filter((e) => e.checked).map((e) => e.value) }),
+        ...(chosen ? { chosen } : {}),
+        ...(was ? { was } : {}),
+        // What the agent wrote for the question this node had before its relabel is nobody's value.
+        // An option field the agent wrote to stays the agent's whatever the page does to it afterwards (a handler that resets a list is not the user): it is the user's only after the user changes it under Take control (hand-back forgets what the agent wrote).
+        userValue:
+          value !== '' &&
+          (chosen !== undefined
+            ? a.written[id] === undefined && a.written[was ?? ''] === undefined
+            : value !== strip(a.written[id] ?? '') && value !== strip(a.written[was ?? ''] ?? '')),
+        formValue:
+          u.kind === 'buttons'
+            ? value
+            : u.kind === 'radio' || u.kind === 'checkbox'
+              ? ((u.els as HTMLInputElement[]).find((e) => e.checked)?.value ?? '')
+              : u.kind === 'file'
+                ? ''
+                : box
+                  ? value
+                  : (el as HTMLInputElement).value,
+        // Nearby text only when the field has no label of its own: it is the neighbour's otherwise. Main's attrs, then past
+        // their 300-character cut the field's own text when Ashby's title replaced it, so neither a long id nor a long
+        // question can push the other's words (secret, voluntary) out.
+        attrs:
+          [el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), named(el) ? '' : before(el.parentElement, el)].map(norm).join(' ').slice(0, 300) +
+          (u.plain ? ` ${norm(u.plain)}` : ''),
+        section: sectionOf(el),
+        placeholder:
+          el instanceof HTMLSelectElement
+            ? ([...el.options].map((o) => (o.value === '' || o.disabled ? norm(o.text) : '')).find(Boolean) ?? null)
+            : null,
+        ...((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0 ? { maxLength: el.maxLength } : {}),
+      };
+    });
+
+  const asControl = (el: Element | undefined): Control | null =>
+    el ? { id: stamp([el], 'jhC').id, text: textOfControl(el), names: namesOfControl(el) } : null;
+  const controls = [...document.querySelectorAll(CONTROLS)];
+  const scoped = controls.filter((el) => inScope(el) && usable(el));
+  const submits = scoped.filter(isSubmit);
+  const last = <T>(xs: T[]) => xs[xs.length - 1];
+  // By text: any control inside the form, but only a button when the scope is the page (never a nav link).
+  const byText = scoped.filter(
+    (el) =>
+      (scope !== 'page' || el.matches(BUTTONS)) &&
+      FORWARD.test(textOfControl(el)),
+  );
+  const forward = asControl(last(submits) ?? last(byText));
+  const applies = controls.filter(isApply);
+  const exactApply = (el: Element) => Number(EXACT_APPLY.test(trimmed(el)));
+  const apply = applies.sort((a, b) => exactApply(b) - exactApply(a)).map((el) => asControl(el) as Control); // an exact Apply first, the page's order kept
+
+  // An option this read did not list (disabled, hidden since) of a group it did read loses its stamp: a group's locator is
+  // this read's options. A field's own stamp stays whatever it is for one read: it returns with its id and its answer.
+  const read = new Set(fields.map((f) => f.id));
+  for (const e of document.querySelectorAll<HTMLElement>('input[type=radio][data-jh-f], input[type=checkbox][data-jh-f], button[data-jh-f]'))
+    // A button is stamped only as part of a pair this read took (only an Ashby pair has one), so one outside every pair
+    // drops its stamp whether or not its question is read now.
+    if (!all.includes(e as Input) && (e.localName === 'button' || read.has(e.dataset['jhF'] ?? ''))) delete e.dataset['jhF'];
+
+  // Required custom controls with no readable input: any aria-required element this read did not list (a radiogroup, a
+  // react-select's 2 px input), a button pair with its own label beside a hidden input (Ashby; a pager has none).
+  const unread: string[] = [];
+  // Greenhouse (signed out) replaces an uploaded resume's group with a chip and no input: the chip is the field, so the group is no unread control.
+  const chipGroups = new Map<Element, string>();
+  if (a.chipHosts.includes(location.hostname))
+    for (const g of document.querySelectorAll('[role=group][aria-labelledby]')) {
+      const chip = g.querySelector('.file-upload__filename');
+      if (!chip || g.querySelector('input[type=file]') || !visible(g)) continue;
+      const c = chip.cloneNode(true) as Element;
+      c.querySelectorAll('button, svg').forEach((e) => e.remove());
+      if (norm(c.textContent)) chipGroups.set(g, norm(c.textContent));
+    }
+  if (formSeen) {
+    const nameOf = (g: Element) => {
+      const forLabel = g.id ? document.querySelector(`label[for="${CSS.escape(g.id)}"]`) : null;
+      return labelledBy(g) || norm(g.getAttribute('aria-label')) || (forLabel ? joined(forLabel) : '');
+    };
+    const hiddenPairs = [...document.querySelectorAll('input[type=hidden][required]')].flatMap((h) => {
+      const g = h.previousElementSibling;
+      return g && g.querySelectorAll('button').length >= 2 && nameOf(g) ? [g] : [];
+    });
+    // Ashby only: a pair the reader did not take (a button lost its aria-pressed) beside the input it hides with
+    // tabindex=-1 is listed by its question, with no aria-pressed or required condition.
+    const titled = new Map<Element, string>();
+    for (const h of document.querySelectorAll('[data-field-path] input[tabindex="-1"]'))
+      for (const g of [h.previousElementSibling, h.parentElement]) {
+        const bs = g ? [...g.querySelectorAll('button')] : [];
+        if (!g || bs.length < 2) continue;
+        const q = questionLabel(bs[0], [...bs, h]);
+        const name = nameOf(g) || (q ? joined(q).replace(MARK, '').trim() : '');
+        if (name) {
+          titled.set(g, name);
+          break;
+        }
+      }
+    const groups = [...document.querySelectorAll('[aria-required=true]'), ...hiddenPairs, ...titled.keys()];
+    for (const g of groups) {
+      const own = g.matches('input, textarea, select');
+      // An input is judged by CSS alone (a react-select's is 2 px wide); a honeypot or disabled one is not asked.
+      if (!inScope(g) || chipGroups.has(g) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
+      const label = (nameOf(g) || titled.get(g) || before(g.parentElement, g) || 'a required control').slice(0, 300);
+      if (!unread.includes(label)) unread.push(label);
+    }
+  }
+
+  const inputs = [...document.querySelectorAll('input')];
+  const wall: PageRead['wall'] = inputs.some(
+    (i) => i.type === 'password' && visible(i),
+  )
+    ? 'password'
+    : [...document.querySelectorAll('iframe')].some(
+          (f) =>
+            CAPTCHA.test(f.src) &&
+            // An invisible reCAPTCHA's badge is not a challenge.
+            !f.closest('.grecaptcha-badge') &&
+            !/[?&]size=invisible(&|$)/i.test(f.src) &&
+            visible(f),
+        )
+      ? 'captcha'
+      : inputs.some(
+            (i) =>
+              visible(i) &&
+              (/\bone-time-code\b/i.test(
+                i.getAttribute('autocomplete') ?? '',
+              ) ||
+                /verification code|one-time code/i.test(labelOf(i))),
+          )
+        ? 'code'
+        : null;
+
+  /** An open shadow root (nested ones included) holding 2+ visible inputs. */
+  const shadowForm = () => {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (let i = 0; i < roots.length; i++) {
+      const r = roots[i];
+      for (const e of r.querySelectorAll('*'))
+        if (e.shadowRoot) roots.push(e.shadowRoot);
+      if (
+        i > 0 &&
+        [...r.querySelectorAll('input, textarea, select')].filter(visible)
+          .length >= 2
+      )
+        return true;
+    }
+    return false;
+  };
+  const embedded =
+    fields.length === 0 &&
+    ([...document.querySelectorAll('iframe')].some((f) => {
+      const b = f.getBoundingClientRect();
+      return (
+        !CAPTCHA.test(f.src) && visible(f) && b.width >= 300 && b.height >= 200
+      );
+    }) ||
+      shadowForm());
+
+  const body = strip(document.body?.innerText ?? '');
+  const step = STEP.exec(body);
+  const root = document.documentElement;
+  if (!root.dataset['jhDoc'])
+    root.dataset['jhDoc'] = [...crypto.getRandomValues(new Uint8Array(16))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  return {
+    doc: root.dataset['jhDoc'],
+    formSeen,
+    fields,
+    forward,
+    apply,
+    wall,
+    phrases: body.match(CONFIRM)?.length ?? 0,
+    stepOf: step ? { n: Number(step[1]), m: Number(step[2]) } : null,
+    text: body.slice(0, 4000),
+    embedded,
+    unread,
+    chips: [...chipGroups].map(([g, name]) => ({ label: labelledBy(g), name })),
+    nextId,
+  };
+}
+
+type ScanArgs = Parameters<typeof scan>[0];
+
+/**
+ * For a content script (the isolated world: the page's own calls are untouched). Inside `run`, `scrollIntoView` moves
+ * only this document's scrollers, never a page around the frame, and every one is put back before the task ends, so no
+ * other scroll position is painted. `run` must be synchronous.
+ */
+export function quietly<T>(run: () => T): T {
+  const real = Element.prototype.scrollIntoView;
+  const was = new Map<Element, [number, number]>();
+  // ponytail: centres on each ancestor's border box and ignores transforms and scroll-margin: the read only asks
+  // whether the element can be brought on screen.
+  Element.prototype.scrollIntoView = function (this: Element) {
+    const top = document.scrollingElement;
+    // The flat tree, as the browser scrolls it: a slot, else the parent, else the shadow root's host.
+    const up = (e: Element): Element | undefined => e.assignedSlot ?? e.parentElement ?? (e.getRootNode() as ShadowRoot).host;
+    // An element that is no scroll container ignores scrollBy, so none is asked for its style.
+    const move = (box: Element, x: number, y: number) => {
+      if (!was.has(box)) was.set(box, [box.scrollLeft, box.scrollTop]);
+      const b = this.getBoundingClientRect();
+      box.scrollBy({ left: b.left + b.width / 2 - x, top: b.top + b.height / 2 - y, behavior: 'instant' });
+    };
+    for (let p = up(this); p && p !== top; p = up(p)) {
+      const r = p.getBoundingClientRect();
+      move(p, r.left + r.width / 2, r.top + r.height / 2);
+    }
+    // The scrolling element scrolls the window: its centre is the viewport's.
+    if (top) move(top, innerWidth / 2, innerHeight / 2);
+  };
+  try {
+    return run();
+  } finally {
+    Element.prototype.scrollIntoView = real;
+    // 'instant': a page's CSS scroll-behavior: smooth would otherwise paint the way back.
+    for (const [box, [left, top]] of was) box.scrollTo({ left, top, behavior: 'instant' });
+  }
+}
+
+/** `scan` scrolls each field into view to place it: in a content script it does so quietly. */
+export function quietScan(args: ScanArgs): ReturnType<typeof scan> {
+  return quietly(() => scan(args));
+}

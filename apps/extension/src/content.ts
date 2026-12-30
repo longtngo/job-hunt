@@ -4,15 +4,43 @@
 // The capture listeners go in first, before any state is known: they only ever act on a host that exists, and
 // there are none until the rules arrive. State comes from the worker by message, never from storage, which is
 // TRUSTED_CONTEXTS (the content script cannot read or rewrite it).
+// First: its submit listener is to be on the window before anything else.
+import { quietNow } from './content/submit-guard';
 import { compileRules, makeMatcher } from '@jh/shared';
 import { installCapture, installDragCapture } from './content/capture';
-import { applyState, setDraggedHref, startCorner } from './content/corner';
+import { installFrameAnswers } from './content/frame-answers';
+import { applyState, setCanFill, setDraggedHref, startCorner } from './content/corner';
+import { barState, fillBar } from './content/fill-bar';
+import { hasForm, watchForm } from './content/form-check';
 import { handleFor, matchedCount, plusStarts, setState, startPlus, stopPlus } from './content/plus';
 import { startHandshake } from './content/handshake';
 import { isWatching, parseLook, setLook, sheetCount, stopLook } from './content/look';
 import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
 import { isHttpUrl } from './messages';
 
+// The top frame only: it is asked whether its iframes can be seen, and it draws the pill and the fill bar.
+if (window === window.top) {
+  installFrameAnswers();
+  // Back from the browser's page cache: the worker has dropped the run, so a wait of it goes.
+  addEventListener('pageshow', (e) => {
+    if (e.isTrusted && e.persisted) fillBar.show({ name: 'ready' });
+  });
+  chrome.runtime.onMessage.addListener((message: unknown, _sender, reply) => {
+    const m = message as { type?: unknown; state?: unknown; on?: unknown } | null;
+    if (m?.type === 'fill-quiet') reply({ quiet: quietNow() });
+    else if (m?.type === 'fill-pill') setCanFill(m.on === true);
+    else if (m?.type === 'fill-ui') {
+      fillBar.show(barState(m.state));
+      // Without this the worker says it by notification.
+      reply({ shown: true });
+    }
+    else if (m?.type === 'fill-rects') fillBar.places(m as never);
+  });
+}
+// Every frame says how many questions its application shows, 0 included: the worker picks the frame from that.
+const stopForm = watchForm((n) => {
+  chrome.runtime.sendMessage({ type: 'fill-form', n }, () => void chrome.runtime.lastError);
+}, () => chrome.runtime?.id !== undefined);
 installCapture(handleFor);
 installDragCapture(setDraggedHref);
 startCorner();
@@ -27,6 +55,7 @@ g.jhMatchedCount = matchedCount;
 g.jhLookWatching = isWatching;
 g.jhPlusStarts = plusStarts;
 g.jhLookSheets = sheetCount;
+g.jhHasForm = () => hasForm(document);
 
 // A page loaded before the rules exist is the normal first-run shape, and asking once left it with no plus signs
 // until a reload (finding 7). So `state` is asked again until rules is an array, bounded by STATE_TRIES.
@@ -70,6 +99,7 @@ function askState(attempt: number): void {
       });
       // A hidden site shows nothing, so nothing is resolved or watched there (no look observers).
       if (s.hidden !== true) setLook(parseLook(s.look));
+      else stopForm();
     }
     const rules = s?.rules;
     // Rules unavailable means no plus signs at all, not plus signs that match nothing (operator-path table).
@@ -102,6 +132,7 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
   if (type !== 'hidden') return;
   stopPlus();
   stopLook();
+  stopForm();
 });
 
 askState(0);

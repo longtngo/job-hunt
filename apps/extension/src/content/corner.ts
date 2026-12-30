@@ -17,6 +17,7 @@ import { isHttpUrl, type Msg } from '../messages';
 import { MENU, MENU_ABOVE } from './corner-geometry';
 import { TEXTS } from '../texts';
 import { registerSheet } from './look';
+import { keepFromPage, raise, trusted, unwatch, watch } from './press-guard';
 
 const MARKER = 'data-jh-corner';
 /** ui-spec: the check or the X stays about 2 s, then idle. The same window the plus badges use. */
@@ -26,6 +27,10 @@ const DRAG_PX = 4;
 /** ui-spec: 44 px round, bottom-right with a 16 px inset. */
 const SIZE = 44;
 const INSET = 16;
+/** The room the pill and the chevron take beside the button: nearer the left edge than this, they go on its right. */
+const PILL_ROOM = 170;
+/** How long a pressed control's place stays ours: longer than a double-click. */
+const SHIELD_MS = 800;
 
 // The app icon, inlined as static markup. A page cannot load an extension resource - measured: an
 // `<img src="chrome-extension://...">` in a page does not load, and the manifest declares no
@@ -33,7 +38,7 @@ const INSET = 16;
 // ids are namespaced because an SVG fragment reference resolves against the document, where the page may own `tile`.
 // ponytail: the ceiling is that this art is duplicated from public/icons/icon.svg, so re-rendering the icons will not
 // reach it. Upgrade path: declare the icon in web_accessible_resources and use an <img src>, which drops this block.
-const ICON = `<svg class="icon" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><defs><clipPath id="jh-tile"><rect width="100" height="100" rx="22"/></clipPath><linearGradient id="jh-storm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2340"/><stop offset="1" stop-color="#2c385a"/></linearGradient></defs><g clip-path="url(#jh-tile)"><rect width="100" height="100" fill="url(#jh-storm)"/><circle cx="20" cy="20" r="18" fill="#4f5a78"/><circle cx="8" cy="32" r="14" fill="#4f5a78"/><circle cx="36" cy="28" r="14" fill="#4f5a78"/><circle cx="82" cy="66" r="19" fill="#4f5a78"/><circle cx="66" cy="72" r="14" fill="#4f5a78"/><circle cx="97" cy="70" r="15" fill="#4f5a78"/><circle cx="28" cy="86" r="18" fill="#4f5a78"/><circle cx="46" cy="90" r="13" fill="#4f5a78"/><circle cx="74" cy="14" r="15" fill="#68769a"/><circle cx="90" cy="24" r="12" fill="#68769a"/><circle cx="10" cy="58" r="16" fill="#68769a"/><circle cx="26" cy="62" r="12" fill="#68769a"/><circle cx="90" cy="94" r="14" fill="#68769a"/><polygon points="108,-6 76,-6 0,106 38,106" fill="#ffc43d"/><polygon points="104,-4 88,-4 14,106 28,106" fill="#fffbea"/></g></svg>`;
+export const ICON = `<svg class="icon" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><defs><clipPath id="jh-tile"><rect width="100" height="100" rx="22"/></clipPath><linearGradient id="jh-storm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2340"/><stop offset="1" stop-color="#2c385a"/></linearGradient></defs><g clip-path="url(#jh-tile)"><rect width="100" height="100" fill="url(#jh-storm)"/><circle cx="20" cy="20" r="18" fill="#4f5a78"/><circle cx="8" cy="32" r="14" fill="#4f5a78"/><circle cx="36" cy="28" r="14" fill="#4f5a78"/><circle cx="82" cy="66" r="19" fill="#4f5a78"/><circle cx="66" cy="72" r="14" fill="#4f5a78"/><circle cx="97" cy="70" r="15" fill="#4f5a78"/><circle cx="28" cy="86" r="18" fill="#4f5a78"/><circle cx="46" cy="90" r="13" fill="#4f5a78"/><circle cx="74" cy="14" r="15" fill="#68769a"/><circle cx="90" cy="24" r="12" fill="#68769a"/><circle cx="10" cy="58" r="16" fill="#68769a"/><circle cx="26" cy="62" r="12" fill="#68769a"/><circle cx="90" cy="94" r="14" fill="#68769a"/><polygon points="108,-6 76,-6 0,106 38,106" fill="#ffc43d"/><polygon points="104,-4 88,-4 14,106 28,106" fill="#fffbea"/></g></svg>`;
 const CHECK = '<svg class="check" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.3 6.3l2.4 2.4 5-5.4"/></svg>';
 const CROSS = '<svg class="cross" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
 const CHEVRON = '<svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M3 4.5l3 3 3-3"/></svg>';
@@ -42,10 +47,18 @@ const CHEVRON = '<svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><
 // setup ring and warning dot, solid green check, solid red X, and the OS theme via prefers-color-scheme. The menu's
 // own numbers come from MENU, so the CSS below and the spec's click points cannot drift apart.
 const CSS = `
-:host{position:fixed;z-index:2147483000;display:block;width:44px;height:44px;box-sizing:border-box;
-  font:13px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1f2a2e;cursor:grab;touch-action:none;
-  user-select:none}
+/* The host takes nothing from the page's styles. Where it stands is in a second sheet of its own (geometry). */
+:host{all:initial!important;position:fixed!important;z-index:2147483000!important;display:block!important;
+  box-sizing:border-box!important;width:44px!important;height:44px!important;direction:ltr!important;zoom:1!important;
+  font:13px/1.35 system-ui,sans-serif!important;color:#1f2a2e!important;cursor:grab!important;
+  touch-action:none!important;user-select:none!important}
+@media print{:host{display:none!important}}
 .spot{position:relative;width:100%;height:100%}
+/* The pill, the menu, the bar and the shield are opened in the top layer, where the page's styles do not cut them.
+   They take their places from the window there, not from the host: geometry() writes them in pixels. No custom
+   property: a page can register a name of ours and so draw the pill in one place while it is pressed in another. */
+[popover]{position:fixed;inset:auto;margin:0;overflow:visible;color:inherit}
+[popover]::backdrop{display:none}
 .btn{display:grid;place-items:center;width:100%;height:100%;padding:0;margin:0;font:inherit;color:inherit;
   border:1px solid #d8dfdc;border-radius:50%;background:#fff;cursor:inherit;box-shadow:0 4px 14px rgba(15,25,30,.28)}
 .btn:focus-visible{outline:2px solid #2f6b5e;outline-offset:3px}
@@ -74,21 +87,36 @@ const CSS = `
 .spot:hover .chev{opacity:1}
 .chev svg{display:block;width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;
   stroke-linejoin:round}
-.menu{display:none;position:absolute;bottom:calc(100% + ${MENU.gap}px);right:0;width:${MENU.width}px;padding:0;overflow:hidden;
+.menu{display:none;width:${MENU.width}px;padding:0;overflow:hidden;
   border:${MENU.border}px solid #d8dfdc;border-radius:10px;background:#fff;box-shadow:0 8px 24px rgba(15,25,30,.22)}
 .menu.open{display:block}
-.menu button{display:block;width:100%;height:${MENU.itemHeight}px;padding:0 10px;font:inherit;color:inherit;text-align:left;
+.menu button{display:block;position:relative;width:100%;height:${MENU.itemHeight}px;padding:0 10px;font:inherit;color:inherit;text-align:left;
   border:0;background:none;cursor:pointer}
 .menu button:hover{background:#eef2f0}
+.menu kbd{float:right;font:inherit;font-size:12px;color:#5f6d73}
+/* "Fill the form", shown when the worker says there is a form. The chevron then stands between it and the button. */
+.pill{display:none;height:36px;padding:0 16px;white-space:nowrap;font:inherit;
+  font-weight:600;color:#fff;border:1px solid #2f6b5e;border-radius:18px;background:#2f6b5e;cursor:pointer;
+  box-shadow:0 4px 14px rgba(15,25,30,.28)}
+.pill:focus-visible{outline:2px solid #2f6b5e;outline-offset:2px}
+.can-fill .pill{display:block}
+/* While the fill bar is up it speaks for the fill, and on a narrow window it would lie over the pill. */
+.spot:has(~ .jh-bar) .pill{display:none}
+/* The menu takes the pill's place and may reach the question: both step aside while it is open. */
+.menu-open .pill{display:none}
+.menu-open ~ .jh-bar{visibility:hidden}
+.jh-shield{border:0;padding:0;background:none;cursor:default}
+.can-fill .chev{top:7px;left:-38px;width:30px;height:30px;opacity:1}
+.can-fill.lead-right .chev{left:52px}
 .bub{display:none;position:absolute;bottom:calc(100% + ${MENU.gap}px);right:0;z-index:2;width:max-content;max-width:230px;
   padding:5px 9px;border:1px solid #ab4137;border-radius:8px;background:#f7e1de;color:#ab4137;
   font:500 12px/1.3 system-ui,sans-serif;text-align:left}
 .bub.show{display:block}
 /* Not enough room above the button and enough below it: both open below instead, so a spot near the top of the
    viewport keeps them on screen. place() weighs the room on each side; see MENU_ABOVE. */
-.below .menu,.below .bub{top:calc(100% + ${MENU.gap}px);bottom:auto}
+.below .bub{top:calc(100% + ${MENU.gap}px);bottom:auto}
 @media (prefers-color-scheme:dark){
-  :host{color:#e2e8e6}
+  :host{color:#e2e8e6!important}
   .btn{background:#1a201f;border-color:#34423f;box-shadow:0 4px 14px rgba(0,0,0,.5)}
   .busy{color:#5fa693}
   .ok{color:#7ccf9a}
@@ -99,6 +127,8 @@ const CSS = `
   .chev{background:#1a201f;border-color:#34423f;color:#93a19d}
   .menu{background:#1a201f;border-color:#34423f;box-shadow:0 8px 24px rgba(0,0,0,.5)}
   .menu button:hover{background:#232c2a}
+  .menu kbd{color:#93a19d}
+  .pill{background:#5fa693;border-color:#5fa693;color:#0f1a17}
   .bub{background:#3b2321;color:#f0948b;border-color:#f0948b}
 }
 `;
@@ -112,10 +142,16 @@ type CornerState = {
 };
 type Reply = { ok?: boolean; reason?: string };
 type Kind = 'idle' | 'busy' | 'ok' | 'err';
-type Ui = { host: HTMLElement; spot: HTMLElement; btn: HTMLButtonElement; bub: HTMLElement; menu: HTMLElement };
+type Ui = { host: HTMLElement; spot: HTMLElement; btn: HTMLButtonElement; chev: HTMLElement; bub: HTMLElement; menu: HTMLElement; guarded: Element[] };
 type Drag = { id: number; x0: number; y0: number; dx: number; dy: number; moved: boolean };
 
 let ui: Ui | null = null;
+/** The host and its closed root: the button's, and the fill bar's, which a hidden site shows without a button. */
+let shell: { host: HTMLElement; root: ShadowRoot; geo: CSSStyleSheet } | null = null;
+/** Where the host stands, once a button has been placed. */
+let spotAt: { left: number; top: number } | null = null;
+/** The worker's word that there is a form to fill; kept for a button built after it. */
+let canFill = false;
 let state: CornerState | null = null;
 /** Top frame only: one button per page, and a framed copy would put a second drop spot over the host page's UI. */
 const TOP_FRAME = window === window.top;
@@ -143,6 +179,94 @@ export function startCorner(): void {
   window.addEventListener('resize', () => {
     if (ui !== null && drag === null) place(pos?.x ?? null, pos?.y ?? null);
   });
+}
+
+/** Shows or hides the "Fill the form" pill. */
+export function setCanFill(on: boolean): void {
+  canFill = on;
+  ui?.spot.classList.toggle('can-fill', on);
+}
+
+function shellOf(): { host: HTMLElement; root: ShadowRoot } {
+  if (shell === null) {
+    const host = document.createElement('span');
+    host.setAttribute(MARKER, '');
+    keepFromPage(host);
+    const root = host.attachShadow({ mode: 'closed' });
+    const geo = new CSSStyleSheet();
+    root.adoptedStyleSheets = [sheet ?? (sheet = makeSheet()), geo];
+    document.documentElement.appendChild(host);
+    shell = { host, root, geo };
+  } else if (!shell.host.isConnected) {
+    // The page took it out: a new press brings it back. press-guard.ts opens its popovers again.
+    document.documentElement.appendChild(shell.host);
+  }
+  return shell;
+}
+
+/** A sheet and not the host's style attribute: the reset above beats that, and the page can write it. */
+function geometry(): void {
+  // Without a button the host takes no room, so it covers nothing of the page.
+  if (ui === null || spotAt === null) return shell?.geo.replaceSync(ui === null ? ':host{width:0!important;height:0!important}' : ':host{}');
+  const { left: x, top: y } = spotAt;
+  shell?.geo.replaceSync(`:host{left:${x}px!important;top:${y}px!important}
+.menu{bottom:calc(100% - ${y - MENU.gap}px);right:calc(100% - ${x + SIZE}px)}
+.pill{top:${y + 4}px;right:calc(100% - ${x - 90 + SIZE}px)}
+.lead-right .pill{right:auto;left:${x + 90}px}
+.below .menu{top:${y + SIZE + MENU.gap}px;bottom:auto}`);
+}
+
+/** Where the fill bar goes. */
+export function barRoot(): ShadowRoot {
+  const { root } = shellOf();
+  geometry();
+  return root;
+}
+
+/** The host goes once it holds nothing: no button, bar or shield. */
+export function releaseBar(): void {
+  if (shell === null) return;
+  if (shell.root.childElementCount > 0) return geometry();
+  shell.host.remove();
+  shell = null;
+}
+
+/** The corner was placed again, which puts the bar back: what placed it for the page's sake does so once more. */
+let replaced: (() => void) | undefined;
+export function onCornerPlaced(then: () => void): void {
+  replaced = then;
+}
+
+/** The question moves to the top of the window while it would lie on the round button or its chevron. */
+export function keepBarClear(): void {
+  const bar = shell?.root.querySelector<HTMLElement>('.jh-bar');
+  if (!bar) return;
+  bar.classList.remove('jh-up');
+  if (ui === null) return;
+  const b = bar.getBoundingClientRect();
+  const meets = (r: DOMRect) => r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom;
+  if ([ui.host, ui.chev].some((el) => meets(el.getBoundingClientRect()))) bar.classList.add('jh-up');
+}
+
+/** Holds a pressed control's place for a moment, so the second click of a double-click does not reach the page. */
+export function shield(at: DOMRect): void {
+  const el = document.createElement('div');
+  el.className = 'jh-shield';
+  el.style.cssText = `left:${at.left}px;top:${at.top}px;width:${at.width}px;height:${at.height}px`;
+  // Nor does it move the focus.
+  el.addEventListener('mousedown', (e) => e.preventDefault());
+  barRoot().append(el);
+  raise(el);
+  setTimeout(() => {
+    el.remove();
+    releaseBar();
+  }, SHIELD_MS);
+}
+
+/** False when there is no round button to take the focus. */
+export function focusSpot(): boolean {
+  ui?.btn.focus({ preventScroll: true });
+  return ui !== null;
 }
 
 /** The drag capture hands the link it saw to this; null clears it (see installDragCapture in content/capture.ts). */
@@ -195,10 +319,7 @@ function reasonOf(reply: Reply | undefined): string {
 }
 
 function build(): void {
-  const host = document.createElement('span');
-  host.setAttribute(MARKER, '');
-  const root = host.attachShadow({ mode: 'closed' });
-  root.adoptedStyleSheets = [sheet ?? (sheet = makeSheet())];
+  const { host, root } = shellOf();
 
   const spot = document.createElement('div');
   spot.className = 'spot';
@@ -241,13 +362,44 @@ function build(): void {
     menu.appendChild(item);
   }
 
+  const fill = document.createElement('button');
+  fill.type = 'button';
+  const keys = document.createElement('kbd');
+  keys.textContent = TEXTS.fillKeys;
+  keys.setAttribute('aria-hidden', 'true');
+  fill.append(TEXTS.fillMenu, keys);
+  fill.addEventListener('click', (e) => {
+    if (!trusted(e, [fill], sayCovered)) return;
+    shield(fill.getBoundingClientRect());
+    toggleMenu(false);
+    startFill();
+  });
+  menu.prepend(fill);
+
+  const pill = document.createElement('button');
+  pill.type = 'button';
+  pill.className = 'pill';
+  pill.textContent = TEXTS.fillMenu;
+  pill.title = TEXTS.fillKeys;
+  pill.addEventListener('click', (e) => {
+    if (!trusted(e, [pill], sayCovered)) return;
+    shield(pill.getBoundingClientRect());
+    startFill();
+  });
+
   const bub = document.createElement('div');
   bub.className = 'bub';
   bub.setAttribute('role', 'status');
 
-  spot.append(btn, dot, chev, menu, bub);
-  root.appendChild(spot);
-  document.documentElement.appendChild(host);
+  // The pill last: nothing of ours is painted over it.
+  spot.append(btn, dot, chev, menu, bub, pill);
+  spot.classList.toggle('can-fill', canFill);
+  // First: the sheet's rules for the bar are about what follows the spot.
+  root.prepend(spot);
+  raise(pill);
+  raise(menu);
+  watch(pill);
+  watch(fill);
 
   btn.addEventListener('pointerdown', onPointerDown);
   btn.addEventListener('pointermove', onPointerMove);
@@ -263,7 +415,7 @@ function build(): void {
   host.addEventListener('drop', onDrop);
   document.addEventListener('pointerdown', onOutsidePointerDown, true);
 
-  ui = { host, spot, btn, bub, menu };
+  ui = { host, spot, btn, chev, bub, menu, guarded: [pill, fill] };
   place(pos?.x ?? null, pos?.y ?? null);
 }
 
@@ -273,10 +425,12 @@ function removeCorner(): void {
     feedbackTimer = null;
   }
   if (ui === null) return;
-  ui.host.remove();
+  ui.guarded.forEach(unwatch);
+  ui.spot.remove();
   ui = null;
   menuOpen = false;
   drag = null;
+  releaseBar();
 }
 
 function makeSheet(): CSSStyleSheet {
@@ -300,9 +454,12 @@ function place(x: number | null, y: number | null): void {
   // so a window shorter than MENU_ABOVE + SIZE clips the menu instead of pushing it off-screen entirely.
   const below = top < MENU_ABOVE && window.innerHeight - top - SIZE >= MENU_ABOVE;
   if (!below && top < MENU_ABOVE) top = Math.min(MENU_ABOVE, maxY);
-  ui.host.style.left = `${Math.round(left)}px`;
-  ui.host.style.top = `${Math.round(top)}px`;
+  spotAt = { left: Math.round(left), top: Math.round(top) };
+  geometry();
   ui.spot.classList.toggle('below', below);
+  ui.spot.classList.toggle('lead-right', left < PILL_ROOM);
+  keepBarClear();
+  replaced?.();
 }
 
 function onDragOver(event: DragEvent): void {
@@ -370,6 +527,16 @@ function sendLink(url: string): void {
   });
 }
 
+function sayCovered(): void {
+  show('err', TEXTS.covered);
+}
+
+function startFill(): void {
+  sendMessage({ type: 'fill-start' }, (_reply, failed) => {
+    if (failed) show('err', TEXTS.unconfirmed);
+  });
+}
+
 function openApp(): void {
   sendMessage({ type: 'open' }, (reply, failed) => {
     if (failed) {
@@ -408,7 +575,7 @@ function hideOnThisSite(): void {
   });
 }
 
-function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed: boolean) => void): void {
+export function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed: boolean) => void): void {
   // The orphaned tab: `chrome.runtime.id` is gone and `sendMessage` throws SYNCHRONOUSLY, so `onReply` below would
   // never run and the button would stay in whatever look it had. Every one of the five callers goes through here, so
   // the check is here; the corner renders its own X its own way, through `show`, which is the only renderer of this
@@ -500,6 +667,7 @@ function toggleMenu(open?: boolean): void {
   if (ui === null) return;
   menuOpen = open ?? !menuOpen;
   ui.menu.classList.toggle('open', menuOpen);
+  ui.spot.classList.toggle('menu-open', menuOpen);
 }
 
 function show(kind: Kind, reason?: string): void {

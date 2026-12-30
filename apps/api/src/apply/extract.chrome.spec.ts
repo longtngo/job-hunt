@@ -1,5 +1,5 @@
 // readPage on real headless Chrome (port 0, offline but loopback): one page per catalog row (correctness, then the
-// safety catalog's hidden EEO fields), then the rules each guard in extract.ts enforces.
+// safety catalog's hidden EEO fields), then the rules each guard in libs/shared/src/form-scan.ts enforces.
 import { describe, expect, it } from 'vitest';
 import { ind, NE, OK_PAGE, on, withGated } from './test/forms';
 import { CONFIRMATION, control, field, readPage } from './extract';

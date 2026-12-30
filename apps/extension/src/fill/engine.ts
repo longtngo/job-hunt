@@ -1,0 +1,944 @@
+// One fill run in one document, as logic only (design §4 "Extension", I7, I8, I11, I14, I15, I16). The page, the app and
+// the worker are all behind `io`. No value of the user goes into a report.
+import type { FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
+import type { Field } from '@jh/shared/form-scan';
+import type { AskResult } from './api';
+import type { held } from '../content/submit-guard';
+import type { idle, listOptions, TopIdle } from './dropdown';
+import type { PollReply } from './runs';
+import type { gave, gestureSince, locate, readBack, readFields, restore, Target, touched, writeField } from './write';
+
+const POLL_MS = 2_000;
+const MAX_FAILED = 5;
+/** After the last item landed: above the app's own 240 s. */
+const WAIT_MS = 300_000;
+/** A timer that came back this late slept: what failed before it says nothing now. */
+const SLEPT_MS = 5 * POLL_MS;
+/** How long a write that is `busy` is tried again, and how far apart. All dropdowns share one such clock. */
+const BUSY_MS = 60_000;
+const BUSY_GAP_MS = 1_000;
+const RESCAN_MS = 500;
+/** Revealed questions sent without a press: at most this many asks and fields. */
+const AUTO_ASKS = 3;
+const AUTO_FIELDS = 10;
+/** A restore that failed may have met the person in the field: each further try waits for `idle` first. */
+const TRIES = 3;
+/** Questions gone from the page that are still known. */
+const GONE_KEPT = 100;
+/** The app takes 2 MB. */
+const MAX_BODY = 1_800_000;
+
+export type EntryState = 'yours' | 'ai' | 'checked' | 'edited' | 'typed' | 'left' | 'writing' | 'cleared' | 'stuck';
+/** Why an ask was not taken, as said under its fields. */
+type Unsent = 'unreached' | 'app-busy' | 'app-old' | 'app-failed';
+const UNSENT: Record<string, Unsent> = { busy: 'app-busy', 'old-app': 'app-old', failed: 'app-failed' };
+export type Entry = {
+  id: string;
+  label: string;
+  required: boolean;
+  state: EntryState;
+  /** A `LeftWhy`, or 'stopped', 'more' (waits for `more`), 'new' (not looked at yet). */
+  why?: LeftWhy | 'stopped' | 'more' | 'new' | Unsent;
+  quote?: string;
+  long: boolean;
+  /** A `stuck` AI answer the user has not checked. */
+  unchecked?: boolean;
+  /** A draft written from the resume and the job post. */
+  essay?: boolean;
+};
+
+/** What we wrote into an element, as its run left it, for a later run in the same document. */
+export type Kept = Pick<Rec, 'wrote' | 'was' | 'item' | 'at' | 'doubt'> & { entry: Entry; page: string };
+
+export type EngineIo = {
+  /** Runs a reading of many fields that changes nothing, with one search of the page for all of them. */
+  once?: <T>(read: () => T) => T;
+  /** By element, for the life of the document: a later run takes its own writes up again. */
+  memory?: Pick<WeakMap<Element, Kept>, 'get' | 'set' | 'delete'>;
+  readFields: typeof readFields;
+  /** The first element of the field that carries this id. */
+  element: (id: string) => Element | undefined;
+  /** Which element a question is, for one whose element is gone. */
+  locate: typeof locate;
+  /** The 5 s after the person's press on a button of the page. */
+  held: typeof held;
+  listOptions: typeof listOptions;
+  writeField: typeof writeField;
+  readBack: typeof readBack;
+  /** The person's own key or click in the field since a moment (`performance.now`). */
+  touched: typeof touched;
+  /** The person entered or picked a value in the field since then. */
+  gave: typeof gave;
+  /** The person did anything on the page since then. */
+  gestureSince: typeof gestureSince;
+  restore: typeof restore;
+  idle: typeof idle;
+  topIdle?: TopIdle;
+  ask: (fields: FillField[]) => Promise<AskResult | undefined>;
+  poll: () => Promise<PollReply | undefined>;
+  stop: () => unknown;
+  report: (state: Record<string, unknown>) => unknown;
+  wait: (ms: number) => Promise<void>;
+  clock: () => number;
+  /** The page's posting, or its urlKey. */
+  page: () => string;
+  /** A submit of the person's own went through since this run began. */
+  sent?: () => boolean;
+};
+
+/** The states in which a field holds what we wrote. */
+const OURS = new Set<EntryState>(['yours', 'ai', 'checked', 'stuck']);
+const isOpen = (e: Entry) => e.state === 'left' || e.state === 'cleared';
+const toCheck = (e: Entry) => e.state === 'ai' || !!e.unchecked;
+
+export function counts(entries: Entry[]) {
+  const n = (test: (e: Entry) => boolean) => entries.filter(test).length;
+  return {
+    check: n(toCheck),
+    left: n((e) => e.required && isOpen(e)),
+    optional: n((e) => !e.required && isOpen(e)),
+    writing: n((e) => e.state === 'writing'),
+  };
+}
+
+export const allChecked = (entries: Entry[]): boolean => {
+  const c = counts(entries);
+  return c.check + c.left + c.writing === 0;
+};
+
+type Rec = {
+  entry: Entry;
+  t: Target;
+  /** Vanished from the page: not listed, kept so the same element is never a new question. */
+  gone?: boolean;
+  /** The run that holds it, and the id it was sent under. */
+  run?: string;
+  sentId?: string;
+  /** Its answer is here and on its way into the page. */
+  queued?: boolean;
+  item?: FillItem;
+  /** What the page showed after our write, and before it. */
+  wrote?: string;
+  was?: string;
+  /** Its state when it was cleared. */
+  before?: EntryState;
+  /** The element of our last write: what the person did to it counts after a redraw too. */
+  on?: Element;
+  /**
+   * What the person does after this moment (`performance.now`) is after our last write: its start for a plain field,
+   * whose read-back they can type into; its end for a dropdown, which may have waited long; the end of a take-out.
+   */
+  at?: number;
+  /** It shows other words than ours, and whose they are cannot be told: stays to check, and is not taken out. */
+  doubt?: boolean;
+  /** The form it stood in when it was first seen. */
+  form?: Element | null;
+  /** A dropdown that waits to be listed or picked. */
+  waits?: boolean;
+  /** When the write that is under way began (`performance.now`). */
+  under?: number;
+  /** How many writes it has had: a Clear from before the last one is over. */
+  writes?: number;
+  /** Clears and Undos on their way: each says whether it is still wanted. */
+  taking?: (() => boolean)[];
+};
+
+export type Whose = 'ours' | 'theirs' | 'doubt';
+/**
+ * Whose the value of a field is, the one rule for every kind of field, also after a redraw (ruling O4b). `same`: our
+ * very words. `gave`: the person entered or picked a value in the field since our write. `inField`: they did anything in
+ * it, a key too. `acted`: they did anything anywhere on the page since. In doubt nothing is deleted and nothing hidden.
+ */
+export function whose({ same, gave, inField, acted }: { same: boolean; gave: boolean; inField: boolean; acted: boolean }): Whose {
+  if (gave || (!same && inField)) return 'theirs';
+  return same || !acted ? 'ours' : 'doubt';
+}
+
+/**
+ * The kinds the person cannot change without a key or a click we hear on the element: what a write that is still under
+ * way shows is taken for ours only there, or when it is our very words.
+ */
+const HEARD = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox', 'buttons']);
+/** The mark our answer gets. */
+const markOf = (r: Pick<Rec, 'item'>): EntryState => (r.item?.state === 'fill' && r.item.from === 'ai' ? 'ai' : 'yours');
+/** A react-select: the reader gives it no options until it is opened. */
+const needsList = (r: Rec) => r.t.field.kind === 'combobox' && r.t.field.chosen !== undefined;
+/** A label the reader cut, and lists dropped largest first until the body fits, are marked `cut`. */
+function fit(fields: Field[]): FillField[] {
+  const out: FillField[] = fields.map((f) => (f.label.length >= 300 ? { ...f, cut: true } : f));
+  const size = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+  while (size(out) > MAX_BODY) {
+    const sizes = out.map((f) => (f.options.length ? size(f.options) : 0));
+    const i = sizes.indexOf(Math.max(...sizes));
+    if (!sizes[i]) break;
+    out[i] = { ...out[i], options: [], cut: true };
+  }
+  return out;
+}
+
+export function createEngine(io: EngineIo) {
+  const recs: Rec[] = [];
+  const once = io.once ?? (<T>(read: () => T) => read());
+  /** Ends what waits to take a value out, once this run is left behind. */
+  let takeStop = new AbortController();
+  let page: string | undefined;
+  /** Changes on Stop, Undo and a new page: what was on its way then is dropped. */
+  let gen = 0;
+  let over: 'stopped' | 'undone' | 'next-page' | 'no-form' | 'sent' | undefined;
+  /** Why the open answers have none: nothing is sent by itself. */
+  let failure: 'ai-failed' | Unsent | undefined;
+  /** The person's send went through and what was asked about cannot be seen: the bar goes, until it can. */
+  let away = false;
+  /** The app was not reached, or would not take the ask: what it said. It names the run only while nothing of ours is in. */
+  let down: string | undefined;
+  /** The job's post is being read and the app does not answer just now. */
+  let silent = false;
+  const live = new Set<string>();
+  let asking = 0;
+  /** When the app last answered; 0: never. */
+  let landed = 0;
+  let undoing = 0;
+  /** Ends the waits in dropdown.ts: on Stop, at the end of the run, and when the dropdowns' clock runs out. */
+  let boxStop = new AbortController();
+  let due = 0;
+  let watching = false;
+  let polling = -1;
+  let autoAsks = 0;
+  let autoFields = 0;
+  let job: FillReply['job'] = null;
+  let maybe: FillReply['maybe'];
+  /** The job post a press asked the app to read: under way, or given up on. */
+  let post: 'reading' | 'failed' | undefined;
+  const inflight = new Set<Promise<unknown>>();
+  let queue: Promise<unknown> = Promise.resolve();
+
+  /** An entry that waits for its Clear says so. */
+  const entries = (): Entry[] =>
+    recs
+      .filter((r) => !r.gone)
+      .map((r) => (r.taking?.some((wanted) => wanted()) ? { ...r.entry, state: 'writing' as const, unchecked: undefined } : { ...r.entry }));
+  const moved = () => io.page() !== page;
+  const rec = (id: string) => recs.find((r) => !r.gone && r.entry.id === id);
+
+  /** Ours is remembered for the next run; what the user made theirs is forgotten. */
+  function remember(): void {
+    for (const r of recs) {
+      const { state } = r.entry;
+      if (r.wrote && OURS.has(state))
+        io.memory?.set(r.t.el, { entry: { ...r.entry }, wrote: r.wrote, was: r.was, item: r.item, at: r.at, doubt: r.doubt, page: page! });
+      else if (state !== 'writing') io.memory?.delete(r.t.el);
+    }
+  }
+
+  /** An element that still shows what an earlier run wrote keeps its state: not asked again, and ours to take out. */
+  function takeUp(f: Field, el: Element, { entry, page: at, ...ours }: Kept): void {
+    const taken: Entry = { ...entry, id: f.id, label: f.label, required: f.required };
+    // "Checked" holds only for the job and the question it was checked for.
+    if ((at !== page || entry.label !== f.label) && markOf(ours) === 'ai') {
+      if (taken.state === 'checked') taken.state = 'ai';
+      if (taken.state === 'stuck') taken.unchecked = true;
+    }
+    recs.push({ entry: taken, t: { el, field: f }, on: el, form: el.closest?.('form'), ...ours });
+  }
+
+  function emit(): void {
+    remember();
+    const list = entries();
+    const left = (why: Entry['why']) => list.some((e) => e.why === why);
+    // What stands in the fields, not how the last ask went: with an answer of ours in, the bar stays.
+    const holds = recs.some((r) => !r.gone && r.wrote !== undefined && (OURS.has(r.entry.state) || r.entry.state === 'edited'));
+    const ended = (!landed && !holds && down) || (left('stopped') ? 'stopped' : left('ai-failed') ? 'ai-failed' : 'done');
+    const writing = list.some((e) => e.state === 'writing');
+    // The form is no longer there: nothing to check, and nothing to send.
+    const vanished = recs.length > 0 && !writing && over !== 'next-page' && (!list.length || recs.every((r) => !r.t.el.isConnected));
+    const running = over === 'undone' && undoing ? 'undoing' : (over ?? (writing ? 'working' : ended));
+    const name = vanished || away || over === 'sent' ? 'gone' : running;
+    io.report({
+      name,
+      ...(down && { down }),
+      ...(silent && { away: silent }),
+      took: recs.some((r) => r.before !== undefined),
+      counts: counts(list),
+      more: list.filter((e) => e.why === 'more').length,
+      entries: list.map(({ id, label, required, state, why, long, unchecked }) => ({ id, label, required, state, why, long, unchecked })),
+      ...(job && { job }),
+      ...(maybe && { maybe }),
+      ...(post && { post }),
+    });
+  }
+
+  function set(r: Rec, state: EntryState, why?: Entry['why']): void {
+    r.entry.state = state;
+    r.entry.why = why;
+    r.entry.unchecked = undefined;
+  }
+
+  /** An answer given up on: one on its way back stays cleared, so Put back is still there. */
+  function giveUp(r: Rec, why: Entry['why']): void {
+    if (r.before === undefined) set(r, 'left', why);
+    else set(r, 'cleared');
+  }
+
+  /** The run is over: nothing more is asked or written. */
+  function halt(name: NonNullable<typeof over>): void {
+    const running = live.size > 0 || asking > 0;
+    over = name;
+    gen++;
+    live.clear();
+    post = down = undefined;
+    silent = false;
+    dropBoxes();
+    for (const r of recs) if (r.entry.state === 'writing') giveUp(r, 'stopped');
+    if (running) io.stop();
+    emit();
+  }
+  // After the person's own send, a new address is where the send led.
+  const newPage = () => halt(io.sent?.() ? 'sent' : 'next-page');
+
+  function dropBoxes(): void {
+    boxStop.abort();
+    boxStop = new AbortController();
+  }
+
+  const waiting = () => recs.filter((r) => r.waits && r.entry.state === 'writing');
+
+  /** All dropdowns that wait share one clock, started by the first and again by each pick that was tried. */
+  function waitBox(r: Rec): void {
+    if (!waiting().some((o) => o !== r)) due = io.clock() + BUSY_MS;
+    r.waits = true;
+    void watch();
+  }
+
+  async function watch(): Promise<void> {
+    if (watching) return;
+    watching = true;
+    while (waiting().length) {
+      await io.wait(BUSY_GAP_MS);
+      expire();
+    }
+    watching = false;
+  }
+
+  /** The clock ran out: they are left together. */
+  function expire(): void {
+    const late = waiting();
+    if (!late.length || io.clock() < due) return;
+    dropBoxes();
+    for (const r of late) giveUp(r, 'busy');
+    emit();
+  }
+
+  /** The AI part is over, or the app is gone: what has no answer yet is left. */
+  function failAi(why: NonNullable<typeof failure> = 'ai-failed'): void {
+    failure = why;
+    live.clear();
+    for (const r of recs) if (r.entry.state === 'writing' && !r.queued) set(r, 'left', why);
+  }
+
+  function add(f: Field, el: Element, state: EntryState, why?: Entry['why']): void {
+    recs.push({ entry: { id: f.id, label: f.label, required: f.required, state, why, long: f.kind === 'textarea' }, t: { el, field: f }, form: el.closest?.('form') });
+  }
+
+  /**
+   * Whose what the field shows is now. Unless it is the person's, it becomes `wrote`, and `doubt` says whether it may be
+   * taken out. After a Clear only our very words are ours again.
+   */
+  function judge(r: Rec): Whose {
+    const now = io.readBack(r.t);
+    if (r.at === undefined || (!now && now !== r.wrote)) return 'theirs';
+    const answer = r.item?.state === 'fill' ? r.item.value : r.item?.state === 'file' ? r.item.name : undefined;
+    const same = now === r.wrote || now === answer;
+    if (!same && (answer === undefined || r.before !== undefined || r.entry.state === 'cleared')) return 'theirs';
+    // The element we wrote too: a redraw leaves the record of what they did on the old one.
+    const ats = r.on && r.on !== r.t.el ? [r.t, { ...r.t, el: r.on }] : [r.t];
+    const at = r.at;
+    const found = whose({ same, gave: ats.some((t) => io.gave(t, at)), inField: ats.some((t) => io.touched(t, at)), acted: io.gestureSince(at) });
+    if (found === 'theirs') return found;
+    // What they checked is not what it shows now.
+    if (now !== r.wrote) {
+      if (r.entry.state === 'checked') r.entry.state = 'ai';
+      else if (r.entry.state === 'stuck' && markOf(r) === 'ai') r.entry.unchecked = true;
+    }
+    r.wrote = now;
+    if (now === answer) r.doubt = undefined;
+    else if (!same) {
+      r.doubt = found === 'doubt';
+    }
+    return r.doubt ? 'doubt' : 'ours';
+  }
+
+  /** What the field holds now says what the entry is, for what the user does without leaving a field. */
+  function settle(r: Rec, f: Field): void {
+    const s = r.entry.state;
+    const value = r.wrote === undefined ? f.value : io.readBack(r.t);
+    if (s === 'left' || s === 'cleared') {
+      if (f.value === '' && (r.at === undefined || value === '')) return;
+      set(r, judge(r) === 'theirs' ? 'typed' : markOf(r));
+    } else if (s === 'yours' || s === 'ai' || s === 'checked' || s === 'edited' || s === 'typed' || s === 'stuck') {
+      if (value === '') set(r, 'left');
+      else if (OURS.has(s)) judge(r);
+    }
+  }
+
+  /** The page as it is now against what is listed: the same element, else the one write.ts finds for it, else gone. */
+  const reconcile = () => once(redraw);
+  function redraw(): void {
+    const all = io.readFields();
+    const read = all.flatMap((f) => {
+      const el = io.element(f.id);
+      return el ? [{ f, el }] : [];
+    });
+    const holder = (el: Element) => recs.find((r) => r.t.el === el);
+    for (const r of recs) {
+      if (r.t.el.isConnected) continue;
+      const t = { ...r.t };
+      if (typeof io.locate(t, all) !== 'string' && !holder(t.el)) r.t.el = t.el;
+    }
+    // An answer the user has not checked, on a new element we cannot tell: it stays to be checked.
+    for (const { f, el } of read) {
+      if (holder(el)) continue;
+      const r = recs.find(
+        (o) =>
+          !o.t.el.isConnected &&
+          toCheck(o.entry) &&
+          o.t.field.kind === f.kind &&
+          (o.t.field.label === f.label || (!!f.name && o.t.field.name === f.name)) &&
+          io.readBack({ el, field: f }) === o.wrote,
+      );
+      if (r) r.t = { el, field: f };
+    }
+    const unknown = read.filter((x) => !holder(x.el));
+    for (const r of recs) {
+      const x = read.find((o) => o.el === r.t.el);
+      if (!x) {
+        // A file the page took away still shows its name: that one stays listed.
+        r.gone = !(r.wrote !== undefined && io.readBack(r.t) === r.wrote);
+        continue;
+      }
+      r.gone = false;
+      Object.assign(r.entry, { id: x.f.id, label: x.f.label, required: x.f.required });
+      // A pending answer stays with the question it was asked for (I14).
+      if (r.entry.state !== 'writing' && (r.wrote === undefined || io.readBack(r.t) === r.wrote)) r.t.field = x.f;
+      settle(r, x.f);
+    }
+    // A gone question is kept, so that the same one back (a form in steps) is not asked again. The oldest beyond
+    // GONE_KEPT leave, or a page that keeps replacing its questions grows the list for ever.
+    let spare = recs.filter((r) => r.gone).length - GONE_KEPT;
+    for (let i = 0; spare > 0 && i < recs.length; i++) {
+      const r = recs[i];
+      if (!r.gone || r.wrote !== undefined || r.t.el.isConnected || r.entry.state === 'writing') continue;
+      recs.splice(i--, 1);
+      spare--;
+    }
+    for (const x of unknown) if (x.f.required) add(x.f, x.el, x.f.value ? 'typed' : 'left', x.f.value ? undefined : 'new');
+  }
+
+  function apply(reply: FillReply): void {
+    job = reply.job;
+    maybe = reply.maybe;
+    const done = !reply.items.some((i) => i.state === 'pending');
+    for (const r of recs) {
+      if (r.run !== reply.id || r.entry.state !== 'writing' || r.queued) continue;
+      const item = reply.items.find((i) => i.id === r.sentId);
+      if (item?.state === 'pending') {
+        if (item.essay) r.entry.long = r.entry.essay = true;
+        continue;
+      }
+      landed = io.clock();
+      if (!item) set(r, 'left', 'ai-failed');
+      else if (item.state === 'left') set(r, 'left', item.why);
+      else if (item.state === 'keep') set(r, 'typed');
+      else {
+        r.queued = true;
+        r.item = item;
+        if (item.state === 'fill') r.entry.quote = item.quote;
+        void write(r, item, gen);
+      }
+    }
+    if (done) live.delete(reply.id);
+    // A job the app had not read yet when the fill started: waited for as one just added.
+    if (post === undefined && job?.read === 'reading' && recs.some((r) => !r.gone && r.entry.why === 'needs-job')) void readPost();
+  }
+
+  /** Plain fields one at a time; dropdowns wait in dropdown.ts. */
+  function inTurn<T>(box: boolean, run: () => Promise<T>): Promise<T> {
+    if (box) return run();
+    const turn = queue.then(run);
+    queue = turn;
+    return turn;
+  }
+
+  /**
+   * One write, tried again while `busy`. Dropdowns wait for quiet in their own queue (dropdown.ts) so they are not in
+   * ours: a box that waits for the user holds back no other field.
+   */
+  async function write(r: Rec, item: FillItem, g: number): Promise<void> {
+    const box = r.t.field.kind === 'combobox';
+    r.writes = (r.writes ?? 0) + 1;
+    const { signal } = boxStop;
+    const dropped = () => g !== gen || (box && signal.aborted);
+    if (box) waitBox(r);
+    const deadline = io.clock() + BUSY_MS;
+    const attempt = async () => {
+      if (dropped() || r.entry.state !== 'writing') return undefined;
+      // No await between this check and the write.
+      if (moved()) return void newPage();
+      try {
+        const was = r.was;
+        r.was = io.readBack(r.t);
+        r.under = performance.now();
+        const result = await io.writeField(r.t, item, io.topIdle, signal);
+        // Nothing touched, and after a write of ours: what stood there before that one still counts, not our own text.
+        if (result === 'busy' && r.at !== undefined) r.was = was;
+        const stays = result === 'ok' || result === 'doubt';
+        if (stays) r.wrote = io.readBack(r.t);
+        // The others touched nothing of the field.
+        if (stays || result === 'refused' || result === 'gone')
+          [r.at, r.on, r.doubt] = [box ? performance.now() : r.under, r.t.el, result === 'doubt' || undefined];
+        return result;
+      } catch {
+        return 'refused' as const;
+      }
+    };
+    for (;;) {
+      const turn = inTurn(box, attempt);
+      inflight.add(turn);
+      const result = await turn;
+      r.under = undefined;
+      inflight.delete(turn);
+      // From before a Stop or Undo: only that it did write still counts. The field may be in a new ask by now.
+      if (dropped() && result !== 'ok' && result !== 'doubt') return;
+      if (result === undefined) break;
+      // N4: it was tried, through or not. `busy` was not, or the person's presence would restart it for ever.
+      if (box && result !== 'busy') due = io.clock() + BUSY_MS;
+      if (result === 'ok' || result === 'doubt') {
+        set(r, result === 'ok' && r.before === 'checked' ? 'checked' : markOf(r));
+        r.before = undefined;
+        break;
+      }
+      if (result !== 'busy') {
+        set(r, 'left', result === 'refused' ? 'refused' : 'not-seen');
+        break;
+      }
+      const value = r.wrote === undefined ? io.readFields().find((f) => f.id === r.entry.id)?.value : io.readBack(r.t);
+      if (value) {
+        // What we wrote ourselves is not the user's.
+        set(r, judge(r) === 'theirs' ? 'typed' : markOf(r));
+        break;
+      }
+      if (!box && io.clock() >= deadline) {
+        giveUp(r, 'busy');
+        break;
+      }
+      // A plain field put back waits for no quiet: `writeField` itself says busy under the hold.
+      if (box || r.before === undefined) await Promise.race([io.idle(io.topIdle), io.wait((box ? due : deadline) - io.clock())]);
+      await io.wait(BUSY_GAP_MS);
+    }
+    r.queued = false;
+    emit();
+    if (inflight.size || g !== gen) return;
+    // Not awaited: `putBack` is done when its writes are.
+    void io.wait(RESCAN_MS).then(() => {
+      if (!inflight.size && g === gen) refresh();
+    });
+  }
+
+  async function poll(): Promise<void> {
+    if (polling === gen) return;
+    const g = (polling = gen);
+    let failed = 0;
+    let slept = false;
+    while (live.size && g === gen) {
+      const from = io.clock();
+      await io.wait(POLL_MS);
+      if (g !== gen) return;
+      if (io.clock() - from > SLEPT_MS) {
+        failed = 0;
+        slept = true;
+      }
+      if (moved()) return newPage();
+      const got = await io.poll().catch(() => undefined);
+      if (g !== gen) return;
+      // The worker may still hold runs we are done with: only ours count.
+      const ours = new Set(live);
+      const mine = (id: string) => ours.has(id);
+      failed = !got || got.failed.some(mine) ? failed + 1 : 0;
+      if (!failed) slept = false;
+      for (const reply of got?.replies ?? []) if (mine(reply.id)) apply(reply);
+      // After the replies: what this poll brought counts, however long the machine slept.
+      if (failed === MAX_FAILED) {
+        down = 'offline';
+        failAi('unreached');
+      } else if (got?.gone.some(mine) || (live.size && !slept && io.clock() - landed >= WAIT_MS)) failAi();
+      emit();
+    }
+    if (polling === g) polling = -1;
+  }
+
+  async function ask(asked: Rec[], g: number): Promise<void> {
+    if (!asked.length || g !== gen) return;
+    if (moved()) return newPage();
+    const sent = asked.map((r) => r.t.field);
+    asking++;
+    const res = await io.ask(fit(sent)).catch(() => undefined);
+    asking--;
+    if (g !== gen) return;
+    if (!res?.ok) {
+      down = res?.why ?? 'failed';
+      const why = (failure = UNSENT[down] ?? 'unreached');
+      for (const r of asked) if (r.entry.state === 'writing') set(r, 'left', why);
+      return emit();
+    }
+    landed = io.clock();
+    asked.forEach((r, i) => Object.assign(r, { run: res.reply.id, sentId: sent[i].id }));
+    live.add(res.reply.id);
+    apply(res.reply);
+    emit();
+    void poll();
+  }
+
+  /** The fields that need no listing go at once; the dropdown boxes follow in their own ask. */
+  async function send(chosen: Rec[]): Promise<void> {
+    const g = gen;
+    for (const r of chosen) {
+      set(r, 'writing');
+      // What we know of an earlier write stays: the page may show it late.
+      Object.assign(r, { run: undefined, queued: false, waits: false });
+    }
+    const boxes = chosen.filter(needsList);
+    boxes.forEach(waitBox);
+    emit();
+    const { signal } = boxStop;
+    const first = ask(chosen.filter((r) => !needsList(r)), g);
+    const listed: Rec[] = [];
+    for (const r of boxes) {
+      if (r.entry.state !== 'writing') continue;
+      if (moved()) return newPage();
+      const options = await io.listOptions(r.t, io.topIdle, signal).catch(() => null);
+      expire();
+      if (signal.aborted) break;
+      r.waits = false;
+      if (options) r.t.field = { ...r.t.field, options };
+      listed.push(r);
+    }
+    await Promise.all([first, ask(listed.filter((r) => r.entry.state === 'writing'), g)]);
+  }
+
+  const dead = () => page === undefined || over === 'next-page' || over === 'no-form' || over === 'sent';
+
+  /** Asks again for the listed fields left for one of `whys` that are still open. */
+  async function again(...whys: NonNullable<Entry['why']>[]): Promise<void> {
+    // A run that is over says so again: the worker took this for a run that goes on.
+    if (dead()) return void (page !== undefined && emit());
+    if (moved()) return newPage();
+    over = failure = down = undefined;
+    reconcile();
+    await send(recs.filter((r) => !r.gone && r.entry.state === 'left' && whys.includes(r.entry.why!)));
+  }
+
+  /**
+   * Asks the app about the job until its post is read, or for WAIT_MS; then the answers that needed it. An ask of no
+   * fields is the reading of the job. A Stop, an Undo or a new page ends it.
+   */
+  async function readPost(): Promise<void> {
+    if (dead() || post === 'reading') return;
+    const g = gen;
+    post = 'reading';
+    emit();
+    const from = io.clock();
+    while (io.clock() - from < WAIT_MS) {
+      const res = await io.ask([]).catch(() => undefined);
+      if (g !== gen) return;
+      if (res?.ok) job = res.reply.job;
+      if (silent === !!res?.ok) {
+        silent = !res?.ok;
+        emit();
+      }
+      if (job?.read === 'ready' || job?.read === 'failed') break;
+      await io.wait(POLL_MS);
+      if (g !== gen) return;
+      if (moved()) return newPage();
+    }
+    const read = job?.read === 'ready';
+    post = read ? undefined : 'failed';
+    silent = false;
+    if (read) await again('needs-job');
+    else emit();
+  }
+
+  /** A form that cannot be seen. `el`: a field of it, for a form drawn as no box of its own (display: contents). */
+  function hiddenForm(form: Element, el: Element): boolean {
+    const seen = (x: Element) => x.checkVisibility?.({ visibilityProperty: true });
+    return !form.isConnected || (seen(form) === false && seen(el) !== true);
+  }
+
+  /**
+   * After the person's send. 'away': the form of every question that was asked about is gone or hidden (a thank-you, or
+   * a send under way). 'next': and another form asks something, a step that is offered and never filled by itself.
+   * A form that only moved on a step stays. Not final: a send the site refuses brings the form back.
+   */
+  function afterSend(): 'away' | 'next' | undefined {
+    if (!io.sent?.()) return;
+    const goneFor = (r: Rec) => {
+      const form = r.t.el.isConnected ? r.t.el.closest?.('form') : r.form;
+      return !!form && hiddenForm(form, r.t.el);
+    };
+    const known = recs.filter((r) => r.entry.why !== 'new');
+    if (!known.length || !known.every(goneFor)) return;
+    return recs.some((r) => !r.gone && r.entry.why === 'new' && !!r.form && !goneFor(r)) ? 'next' : 'away';
+  }
+
+  /** Reads the page again: after our writes, and on the caller's word that it changed. */
+  function refresh(): void {
+    // After a send on to a new address, the next step may be drawn late.
+    if (over === 'sent') {
+      reconcile();
+      if (afterSend() === 'next') halt('next-page');
+      return;
+    }
+    if (dead()) return;
+    if (moved()) {
+      newPage();
+      return refresh();
+    }
+    reconcile();
+    const sent = afterSend();
+    if (sent === 'next') return halt('next-page');
+    away = sent === 'away';
+    // Nothing is asked or said of the page a send led to.
+    if (away) return emit();
+    const fresh = recs.filter((r) => !r.gone && r.entry.why === 'new');
+    if (over || failure) {
+      for (const r of fresh) r.entry.why = over ? 'stopped' : failure;
+    } else if (fresh.length) {
+      const take = autoAsks < AUTO_ASKS ? fresh.slice(0, AUTO_FIELDS - autoFields) : [];
+      for (const r of fresh) r.entry.why = 'more';
+      if (take.length) {
+        autoAsks++;
+        autoFields += take.length;
+        void send(take);
+        return;
+      }
+    }
+    emit();
+  }
+
+  /**
+   * Takes our value out of one field, unless `wanted` says no by then. A plain field at once, or after the hold; a
+   * dropdown, and a field whose restore failed, after quiet.
+   */
+  async function takeOut(r: Rec, wanted = () => true): Promise<void> {
+    const state = r.entry.state;
+    let unchecked = toCheck(r.entry);
+    const { writes } = r;
+    const { signal } = takeStop;
+    const still = () => !signal.aborted && r.writes === writes && wanted();
+    const box = r.t.field.kind === 'combobox';
+    /** True: nothing more to do. */
+    const attempt = async (): Promise<boolean> => {
+      if (!still()) return true;
+      if (moved()) {
+        newPage();
+        return true;
+      }
+      reconcile();
+      // Another press may have taken it out while we waited.
+      if (!ours(r)) return true;
+      // Only what is surely ours is taken out (I11): the person's stays theirs, and in doubt it stays as it is.
+      const now = io.readBack(r.t);
+      const same = now === r.wrote;
+      const found = judge(r);
+      unchecked = toCheck(r.entry);
+      if (found === 'theirs') set(r, !now ? 'left' : same ? 'typed' : 'edited');
+      else if (found === 'doubt') return true;
+      else if (await io.restore(r.t, r.was!, io.topIdle, r.wrote, signal).catch(() => false)) {
+        r.before = state;
+        r.at = performance.now();
+        set(r, 'cleared');
+      } else return false;
+      return true;
+    };
+    (r.taking ??= []).push(still);
+    let done = false;
+    for (let failed = 0; !done && failed < TRIES; ) {
+      if (box || failed) await io.idle(io.topIdle, signal);
+      else while (io.held()) await io.wait(BUSY_GAP_MS);
+      done = await inTurn(box, attempt);
+      if (!done) failed++;
+    }
+    r.taking.splice(r.taking.indexOf(still), 1);
+    if (!done) {
+      set(r, 'stuck');
+      r.entry.unchecked = unchecked;
+    }
+    emit();
+  }
+
+  const ours = (r: Rec) => r.wrote !== undefined && OURS.has(r.entry.state);
+
+  return {
+    entries,
+    refresh,
+
+    /**
+     * A Clear would take it out: ours, and not in doubt (O4b). Asked for one field at a time: it searches the page, which
+     * a list of all of them, read at every draw, must not.
+     */
+    clearable(id: string): boolean {
+      const r = rec(id);
+      return !!r && ours(r) && !r.doubt && !io.gave(r.t, r.at!);
+    },
+
+    async start(): Promise<void> {
+      if (page !== undefined) return;
+      page = io.page();
+      once(() => {
+        for (const f of io.readFields()) {
+          const el = io.element(f.id);
+          if (!el) continue;
+          const kept = io.memory?.get(el);
+          if (kept && io.readBack({ el, field: f }) === kept.wrote) takeUp(f, el, kept);
+          else add(f, el, f.value ? 'typed' : 'writing');
+        }
+      });
+      if (!recs.length) return halt('no-form');
+      await send(recs.filter((r) => r.entry.state === 'writing'));
+    },
+
+    stop(): void {
+      // A second Stop, or the worker's echo of ours, does nothing.
+      if (page !== undefined && !over) halt('stopped');
+    },
+
+    /**
+     * Before another run takes over: the page may have been redrawn since this one last looked, and a write may still be
+     * under way. What it wrote is remembered where it is now; only the user's own key or click makes it theirs.
+     */
+    keep(): void {
+      if (page === undefined) return;
+      reconcile();
+      for (const r of recs) {
+        if (r.under === undefined || io.touched(r.t, r.under)) continue;
+        const now = io.readBack(r.t);
+        // A dropdown still waits for quiet here, and can be picked in unheard: there only our very answer is ours.
+        const answer = r.item?.state === 'fill' ? r.item.value : r.item?.state === 'file' ? r.item.name : undefined;
+        if (!now || now === r.was || (now !== answer && !HEARD.has(r.t.field.kind))) continue;
+        [r.wrote, r.at, r.on, r.doubt] = [now, performance.now(), r.t.el, now !== answer && io.gestureSince(r.under)];
+        set(r, markOf(r));
+      }
+      remember();
+    },
+
+    /** This run is left behind (the page came back from the browser's cache, or a new press): nothing of it waits on. */
+    leave(): void {
+      const waiting = live.size > 0 || asking > 0 || recs.some((r) => r.entry.state === 'writing');
+      takeStop.abort();
+      takeStop = new AbortController();
+      if (waiting) return halt(over ?? 'stopped');
+      gen++;
+      emit();
+    },
+
+    retry: () => again('ai-failed', 'stopped', 'busy', 'unreached', 'app-busy', 'app-old', 'app-failed'),
+    more: () => again('more', 'new'),
+    /** After the job is confirmed: the long answers that needed it. */
+    askLong: () => again('needs-job'),
+    /** After the job is added. */
+    readPost,
+
+    /** What the field shows now: what a strip drawn now is about. */
+    words(id: string): string | undefined {
+      const r = rec(id);
+      return r && io.readBack(r.t);
+    },
+
+    /**
+     * Looks right. `drawn`: what the field showed when the button was drawn. Other words since, and not the user's: they
+     * were not looked at, so it stays to check and this answers false.
+     * ponytail: a page can also lie about its own field, by covering or fading its words (known limit, review M2).
+     */
+    check(id: string, drawn?: string): boolean {
+      const r = rec(id);
+      if (!r || !toCheck(r.entry)) return true;
+      const now = io.readBack(r.t);
+      const theirs = !!now && judge(r) === 'theirs';
+      const unseen = !theirs && drawn !== undefined && now !== drawn;
+      if (!unseen) {
+        if (r.entry.state === 'stuck') r.entry.unchecked = undefined;
+        else set(r, !now ? 'left' : theirs ? 'edited' : 'checked');
+      }
+      emit();
+      return !unseen;
+    },
+
+    /** The next one to look at after `after`, round the form. */
+    next(after?: string): string | undefined {
+      const list = entries();
+      const from = list.findIndex((e) => e.id === after) + 1;
+      return [...list.slice(from), ...list.slice(0, from)].find((e) => toCheck(e) || (e.required && isOpen(e)))?.id;
+    },
+
+    /** The user left a field: an edit counts here, and only with a changed text. */
+    blur(id: string): void {
+      const r = rec(id);
+      const f = r && io.readFields().find((x) => x.id === id);
+      if (!r || !f) return;
+      const value = r.wrote === undefined ? f.value : io.readBack(r.t);
+      if (r.entry.state === 'writing') {
+        // A write of ours under way is no typing: only an answer still awaited is dropped.
+        if (r.queued || value === '') return;
+        // An earlier write of ours that shows only now keeps its mark.
+        set(r, judge(r) === 'theirs' ? 'typed' : markOf(r));
+      } else if (value === '') {
+        if (r.entry.state === 'left' || r.entry.state === 'cleared') return;
+        set(r, 'left');
+      } else if (isOpen(r.entry)) {
+        // Ours shown late, or the very words we had taken out, typed again by the user.
+        set(r, judge(r) === 'theirs' ? 'typed' : markOf(r));
+      } else if (r.wrote === undefined) set(r, 'typed');
+      else {
+        const changed = value !== r.wrote;
+        if ((changed || OURS.has(r.entry.state)) && judge(r) === 'theirs') set(r, changed ? 'edited' : 'typed');
+        else if (!changed) return;
+      }
+      emit();
+    },
+
+    async clear(id: string): Promise<void> {
+      const r = rec(id);
+      if (!r || !ours(r)) return;
+      const out = takeOut(r);
+      emit();
+      await out;
+    },
+
+    async undo(): Promise<void> {
+      if (page === undefined || over === 'next-page' || over === 'sent') return;
+      undoing++;
+      const { signal } = takeStop;
+      halt('undone');
+      await Promise.all(inflight);
+      const still = () => over === 'undone' && !signal.aborted;
+      const out = recs.filter((r) => ours(r) && still()).map((r) => takeOut(r, still));
+      emit();
+      await Promise.all(out);
+      undoing--;
+      emit();
+    },
+
+    /** Writes again what was cleared, one or all, with no new ask. */
+    async putBack(id?: string): Promise<void> {
+      const chosen = recs.filter((r) => !r.gone && r.entry.state === 'cleared' && (id === undefined || r.entry.id === id));
+      if (!chosen.length || over === 'next-page' || over === 'sent') return;
+      over = undefined;
+      const g = gen;
+      const back = chosen.map((r) => {
+        set(r, 'writing');
+        r.queued = true;
+        return write(r, r.item!, g);
+      });
+      emit();
+      await Promise.all(back);
+    },
+  };
+}

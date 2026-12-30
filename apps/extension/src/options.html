@@ -62,6 +62,7 @@
       details[open] > summary svg { rotate: 90deg; }
       details > div { padding-top: 8px; }
       @media (width < 840px) { #connection :is(input, button, summary) { min-height: 44px; } }
+      .said { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
       ul { margin: 0; padding: 0; list-style: none; }
       li {
         display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -115,6 +116,13 @@
       <section>
         <label class="check"><input id="show-plus" type="checkbox" /> <span id="show-plus-label"></span></label>
         <label class="check"><input id="show-menu" type="checkbox" /> <span id="show-menu-label"></span></label>
+      </section>
+      <section>
+        <h2 id="fill-heading"></h2>
+        <div class="said">
+          <span id="said-yes" tabindex="-1"></span>
+          <button id="forget-sites" type="button" aria-describedby="said-yes" hidden></button>
+        </div>
       </section>
       <section>
         <h2 id="hidden-heading"></h2>

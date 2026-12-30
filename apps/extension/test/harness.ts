@@ -189,7 +189,7 @@ export type Harness = {
   close: () => Promise<void>;
 };
 
-export async function launchWithExtension(opts: { address?: string } = {}): Promise<Harness> {
+export async function launchWithExtension(opts: { address?: string; bfcache?: boolean } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'jh-ext-'));
   const own = new Set<string>();
   const api = await startFakeApi(own);
@@ -198,6 +198,8 @@ export async function launchWithExtension(opts: { address?: string } = {}): Prom
     // headless:false plus --headless=new: Playwright's old headless mode stops an MV3 extension from loading
     // at all (measured). No `channel` is set, and the executable is Playwright's bundled Chromium.
     headless: false,
+    // Playwright turns the back and forward cache off; a person's Chrome has it on.
+    ...(opts.bfcache && { ignoreDefaultArgs: ['--disable-back-forward-cache'] }),
     args: ['--headless=new', `--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`],
   });
 

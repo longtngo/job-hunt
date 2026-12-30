@@ -31,6 +31,8 @@ it('the real AppModule boots (every module wired) and serves profile and jobs ov
   expect(profile.status).toBe(200);
   expect(await profile.json()).toMatchObject({ version: 1, staleCount: 0 });
   const jobs = await fetch(`${base}/jobs`);
+  const fill = await fetch(`${base}/fill`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-job-hunt': '1' }, body: JSON.stringify({ pageUrl: 'https://acme.test/x', fields: [] }) });
+  expect([fill.status, (await fill.json()).items]).toEqual([200, []]);
   expect(jobs.status).toBe(200);
   expect(await jobs.json()).toMatchObject({ jobs: [] });
   // A 50,000-character LinkedIn paste of 3-byte characters is a ~150 KB body: over the 100 KB default, under the 1 MB limit.

@@ -108,7 +108,7 @@ async function dropOnCorner(page: Page, mimeType: string, data: string): Promise
   }
 }
 
-/** The centre of menu item `index` (0 Open, 1 Options, 2 Hide) once the menu is open above the corner button. Same
+/** The centre of menu item `index` (0 Fill, 1 Open, 2 Options, 3 Hide) once the menu is open above the corner button. Same
  *  arithmetic as corner.chrome.spec.ts's `menuItemAt`; the closed shadow root cannot be queried, so it is a position. */
 async function menuItemAt(page: Page, index: number): Promise<{ x: number; y: number }> {
   const box = await page.locator(CORNER).boundingBox();
@@ -285,7 +285,7 @@ describe('the orphaned content script (real Chrome)', () => {
 
       // Control: the same menu item opens the options page before the reload.
       expect(optionsPages(h)).toBe(0);
-      await clickMenuItem(page, 1);
+      await clickMenuItem(page, 2);
       await expect.poll(() => optionsPages(h), { message: 'the control Options click opened no options page' }).toBe(1);
       await page.bringToFront();
       await waitCorner(page, 1, 'the corner button went away');
@@ -295,7 +295,7 @@ describe('the orphaned content script (real Chrome)', () => {
       // The reload closes the control's options page, so the count is read now rather than assumed.
       const optionsBefore = optionsPages(h);
       const seen = errors.length;
-      await clickMenuItem(page, 1);
+      await clickMenuItem(page, 2);
       expect(await waitAx(page, TEXTS.updated, true), 'the orphaned Options click showed no reload message').toBe(true);
       expect(optionsPages(h), 'the orphaned Options click opened an options page').toBe(optionsBefore);
       expect(errors.slice(seen), 'an uncaught exception escaped the orphaned Options click').toEqual([]);
@@ -313,7 +313,7 @@ describe('the orphaned content script (real Chrome)', () => {
       const controlPage = await control.context.newPage();
       await controlPage.goto(await control.serveFixture(FIXTURE), { waitUntil: 'load' });
       await waitCorner(controlPage, 1, 'the control page never got its corner button');
-      await clickMenuItem(controlPage, 2);
+      await clickMenuItem(controlPage, 3);
       await waitCorner(controlPage, 0, 'the control Hide click did not take the button away');
     } finally {
       await control.close().catch(() => undefined);
@@ -330,7 +330,7 @@ describe('the orphaned content script (real Chrome)', () => {
       await reloadExtension(h.worker, page);
 
       const seen = errors.length;
-      await clickMenuItem(page, 2);
+      await clickMenuItem(page, 3);
       expect(await waitAx(page, TEXTS.updated, true), 'the orphaned Hide click showed no reload message').toBe(true);
       // A hide that could not store the site must keep the button, so the user can retry after a reload.
       await waitCorner(page, 1, 'the orphaned Hide click took the button away although nothing was stored', 2_000);

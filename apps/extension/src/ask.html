@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title></title>
+    <style>
+      /* The bar's look (content/fill-bar.ts), following the OS theme. */
+      :root { color-scheme: light dark; --card: #fff; --ink: #1f2a2e; --line: #d8dfdc; --soft: #5f6d73; --pine: #2f6b5e; --on: #fff; }
+      @media (prefers-color-scheme: dark) {
+        :root { --card: #1a201f; --ink: #e2e8e6; --line: #34423f; --soft: #9aa8a4; --pine: #5fa693; --on: #0f1a17; }
+      }
+      body { width: 320px; margin: 0; padding: 14px; background: var(--card); color: var(--ink); font: 13px/1.35 system-ui, sans-serif; overflow-wrap: anywhere; }
+      h1 { margin: 0; font-size: 15px; }
+      p { margin: 8px 0 0; }
+      [hidden] { display: none; }
+      #board, #site { font-size: 12px; color: var(--soft); }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+      button { font: inherit; color: inherit; min-height: 30px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; }
+      button:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+      #yes { background: var(--pine); border-color: var(--pine); color: var(--on); font-weight: 600; }
+      #yes:disabled { opacity: 0.6; cursor: default; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="question"></h1>
+      <p id="board" hidden></p>
+      <p id="site"></p>
+      <p id="sees"></p>
+      <div class="row">
+        <button id="yes" type="button" disabled></button>
+        <button id="no" type="button"></button>
+      </div>
+    </main>
+    <script type="module" src="./ask.ts"></script>
+  </body>
+</html>

@@ -41,6 +41,8 @@ The pictures show the real app with made-up jobs and people.
   <img src="site/public/img/form-light.webp" alt="Every answer in an application and where it came from" width="640">
 </picture>
 
+**Fills a form you have open.** The Chrome extension fills your details, your resume and drafted answers into an application page in your own browser, and asks before the first fill on each site, in Chrome's own popup and never inside the page. It never sends the form, never gives voluntary questions to the AI (it knows them by their wording) and never guesses pay. It works with the web app only for now. A page that sends itself some time after a change will do so with our answers in it, Undo also removes text a password manager put over ours, and it cannot take back a Yes/No button pair or a radio button that had no choice before. A dishonest company page around the form can trick a click into marking an answer checked; it cannot send the form or read the answers. See [the extension's README](apps/extension/README.md#fill-the-form).
+
 **Keeps track until the offer.** Stages, follow-ups due and interview dates.
 
 <picture>

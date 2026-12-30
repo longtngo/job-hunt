@@ -554,7 +554,8 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     return file ? join(this.opts.cfg.home, 'resume', basename(file)) : null;
   }
 
-  private savedResume(): { name: string; mimeType: string; buffer: Buffer } {
+  /** The profile's saved resume; 409 when there is none. */
+  savedResume(): { name: string; mimeType: string; buffer: Buffer } {
     const path = this.resumePath(this.prof().resumeFile);
     try {
       if (!path) throw new Error('none');

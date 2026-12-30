@@ -14,7 +14,9 @@ export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' 
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
-export type Models = Record<Exclude<Task, 'chat'>, () => LanguageModel> & { chat: (o?: ChatModelOpts) => LanguageModel };
+/** `mcp: false`: an essay model with no MCP server attached, for a draft that goes into an employer's page unseen. */
+type EssayModelOpts = { mcp?: false };
+export type Models = Record<Exclude<Task, 'chat' | 'applyEssay'>, () => LanguageModel> & { applyEssay: (o?: EssayModelOpts) => LanguageModel; chat: (o?: ChatModelOpts) => LanguageModel };
 
 export const TOOLS: Record<Task, string[]> = {
   parse: [],
@@ -69,13 +71,14 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
 /** Pinned: the bundled Agent SDK resolves the `sonnet` alias to claude-sonnet-5. */
 const SONNET = 'claude-sonnet-5-6';
 
-/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; Sonnet 5.6 for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built, so a changed table applies to the next call. */
+/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; Sonnet 5.6 for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built (but an essay model asked with no server), so a changed table applies to the next call. */
 export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () => []): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
-  const make = (task: Exclude<Task, 'chat'>) => () => {
-    const feature = FEATURE_OF[task];
+  const make = (task: Exclude<Task, 'chat'>) => (o?: EssayModelOpts) => {
+    // Attached only when nothing was said about it: any value given for `mcp` gets none.
+    const feature = o?.mcp === undefined ? FEATURE_OF[task] : undefined;
     return provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, feature ? mcpFor(feature) : [], cwd));
   };
   const chat = (o?: ChatModelOpts) => {
@@ -331,5 +334,5 @@ export function fakeModels(): Models {
       };
     },
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
 }

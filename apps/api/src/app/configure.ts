@@ -1,4 +1,4 @@
-import { ForbiddenException, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -76,6 +76,11 @@ export function configureApp(app: NestExpressApplication) {
       res.sendFile(resolve(webDir, 'index.html'));
     });
   }
+  // A whole form can pass 1 MB. This parser takes /api/fill's JSON; the next one skips a body already read.
+  app.useBodyParser('json', { limit: '2mb', type: (req: IncomingMessage) => /^\/api\/fill\/?(\?|$)/i.test(req.url ?? '') && /^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '') });
+  // The parser's own message quotes the body, which here is the form's answers. Only the parser above can reach this: the next one is after it.
+  app.use((err: Error & { type?: string }, _req: IncomingMessage, _res: ServerResponse, next: (e: Error) => void) =>
+    next(err.type === 'entity.parse.failed' ? new BadRequestException('The form could not be read.') : err));
   app.useBodyParser('json', { limit: '1mb' });
   app.setGlobalPrefix('api');
 }

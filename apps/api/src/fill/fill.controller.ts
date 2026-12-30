@@ -1,0 +1,35 @@
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post } from '@nestjs/common';
+import { z } from 'zod';
+import { parse } from '../parse';
+import { FillService } from './fill.service';
+
+const text = z.string();
+const texts = z.array(text);
+// Shapes only: the service cuts long texts and lists, and never refuses a form for its size (the body limit does, at 2 MB).
+const FillField = z.object({
+  id: z.string().min(1).max(100),
+  kind: z.enum(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox', 'file', 'buttons', 'combobox']),
+  label: text, name: text.nullable(), required: z.boolean(), options: texts, value: text, stamped: z.boolean(), userValue: z.boolean(),
+  formValue: text, attrs: text, placeholder: text.nullable(), section: text,
+  optionNames: texts.optional(), optionValues: texts.optional(), optionTicked: z.array(z.boolean()).optional(), chosen: texts.optional(),
+  formValues: texts.optional(), was: text.optional(), maxLength: z.number().int().positive().optional(), cut: z.literal(true).optional(),
+});
+const FillBody = z.object({ pageUrl: z.string().max(8000), frameUrl: z.string().max(8000).optional(), jobId: z.number().int().positive().optional(), fields: z.array(FillField) });
+
+/** Every write is behind requestGuard (x-job-hunt). A reply can hold the resume and the user's details: never cached. */
+@Controller('fill')
+export class FillController {
+  constructor(private readonly fill: FillService) {}
+
+  @Post() @HttpCode(200) @Header('Cache-Control', 'no-store') start(@Body() body: unknown) {
+    return this.fill.start(parse(FillBody, body));
+  }
+
+  @Get(':id') @Header('Cache-Control', 'no-store') get(@Param('id') id: string) {
+    return this.fill.get(id);
+  }
+
+  @Delete(':id') @HttpCode(204) stop(@Param('id') id: string) {
+    this.fill.stop(id);
+  }
+}

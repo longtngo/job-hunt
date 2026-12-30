@@ -7,7 +7,27 @@ export type Msg =
   | { type: 'hello' }
   | { type: 'hide' }
   | { type: 'pos'; x: number; y: number }
-  | { type: 'open'; page?: 'options' };
+  | { type: 'open'; page?: 'options' }
+  // Fill the form (fill/runs.ts says which document of which tab may send each).
+  | { type: 'fill-form'; n: number }
+  | { type: 'fill-start' }
+  | { type: 'fill-ask'; fields: Record<string, unknown>[] }
+  | { type: 'fill-poll' }
+  | { type: 'fill-stop' }
+  | { type: 'fill-state'; state: Record<string, unknown> }
+  // From a frame being filled: is the page around it quiet?
+  | { type: 'fill-quiet' }
+  | { type: 'fill-do'; what: FillDo; id?: string }
+  // From a frame being filled: where its focused field (with a number naming it) and its send buttons stand.
+  | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
+
+export type FillMsg = Extract<Msg, { type: `fill-${string}` }>;
+const FILL_DO = ['undo', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check'] as const;
+export type FillDo = (typeof FILL_DO)[number];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export function isHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -22,6 +42,8 @@ export function isHttpUrl(value: unknown): value is string {
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
+
+const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every(isFiniteNumber);
 
 export function parseMessage(m: unknown): Msg | null {
   if (typeof m !== 'object' || m === null) return null;
@@ -40,6 +62,27 @@ export function parseMessage(m: unknown): Msg | null {
     case 'open':
       if (o.page === undefined) return { type: 'open' };
       return o.page === 'options' ? { type: 'open', page: 'options' } : null;
+    case 'fill-form':
+      return Number.isInteger(o.n) && (o.n as number) >= 0 ? { type: 'fill-form', n: o.n as number } : null;
+    case 'fill-start':
+    case 'fill-poll':
+    case 'fill-stop':
+    case 'fill-quiet':
+      return { type: o.type };
+    case 'fill-rects':
+      return (o.field === null || numbers(o.field, 5)) && Array.isArray(o.submits) && o.submits.length <= 8 && o.submits.every((r) => numbers(r, 4))
+        ? { type: 'fill-rects', field: o.field, submits: o.submits as number[][] }
+        : null;
+    case 'fill-ask':
+      // The app checks each field's shape.
+      return Array.isArray(o.fields) && o.fields.every(isPlainObject) ? { type: 'fill-ask', fields: o.fields } : null;
+    case 'fill-state':
+      return isPlainObject(o.state) ? { type: 'fill-state', state: o.state } : null;
+    case 'fill-do': {
+      const what = FILL_DO.find((w) => w === o.what);
+      if (what === undefined || (o.id !== undefined && typeof o.id !== 'string')) return null;
+      return { type: 'fill-do', what, ...(o.id !== undefined && { id: o.id }) };
+    }
     default:
       return null;
   }

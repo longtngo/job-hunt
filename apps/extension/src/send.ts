@@ -256,6 +256,14 @@ export async function fetchRules(origin: string, f: FetchLike = fetch): Promise<
   return (await fetchRulesWith({ address: origin }, f)).rules;
 }
 
+/**
+ * The fill's three calls (fill/api.ts, which also says when none may go out); `rest` follows /api/fill. null: the app
+ * was not reached.
+ */
+export async function fillFetch(target: Target, rest: string, init: RequestInit, f?: FetchLike): Promise<Response | null> {
+  return (await apiFetch(target, `/api/fill${rest}`, init, f)).res;
+}
+
 // The rules come back with the result so the options page can store them from this one GET (Task 6).
 export async function testApp(target: Target, f: FetchLike = fetch): Promise<TestResult & { found?: Found }> {
   if (target.address === '') return { ok: false, reason: TEXTS.setAddress, rules: null };

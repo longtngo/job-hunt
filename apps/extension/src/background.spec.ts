@@ -15,8 +15,13 @@ describe('service worker storage lock', () => {
     let listener: Listener | undefined;
     const none = { addListener: () => undefined };
     vi.stubGlobal('chrome', {
-      runtime: { id: 'jh', onMessage: { addListener: (l: Listener) => (listener = l) }, onInstalled: none, onStartup: none },
+      runtime: { id: 'jh', onMessage: { addListener: (l: Listener) => (listener = l) }, onInstalled: none, onStartup: none, onConnect: none },
+      contextMenus: { onClicked: none },
+      commands: { onCommand: none },
+      action: { onClicked: none },
+      tabs: { onRemoved: none, onActivated: none },
       storage: {
+        session: { get: async () => ({}) },
         onChanged: none,
         local: {
           setAccessLevel: () => new Promise<void>((resolve) => (lock = resolve)),

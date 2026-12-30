@@ -1,0 +1,831 @@
+// The fill's bar and its list: a fixed element of its own in the corner's closed root (design §4, I9, I10).
+// User and page text (labels, the job's title) is in CSS generated content (attr) and aria-label only, so window.find()
+// and the page cannot read it. No answer comes here: the fill's report has ids, states, labels and counts.
+import type { FillDo, Msg } from '../messages';
+import { TEXTS } from '../texts';
+import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
+import { registerSheet } from './look';
+import { holdEnter, OUR_HOSTS } from './submit-guard';
+import { raise, trusted, unwatch, watch } from './press-guard';
+import { submitButtons } from './submits';
+
+type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean };
+type Job = { id: number; title: string; company: string; read?: string };
+/** One report of a run (fill/engine.ts), and the site the worker says it fills. */
+export type FillView = {
+  name: 'fill';
+  run: number;
+  run_name: RunName;
+  counts: { check: number; left: number; optional: number; writing: number };
+  more: number;
+  entries: BarEntry[];
+  job?: Job;
+  maybe?: Job;
+  post?: 'reading' | 'failed';
+  /** While the post is read: the app does not answer. */
+  away?: boolean;
+  /** The app was not reached, or would not take an ask: what it said. */
+  down?: string;
+  /** The run has taken answers out. */
+  took?: boolean;
+  site?: string;
+  /** The form is in a vendor's frame. */
+  framed?: boolean;
+};
+export type BarState =
+  | { name: 'error'; text: string; retry?: boolean; run?: number }
+  | { name: 'starting' }
+  | { name: 'ready' }
+  | FillView;
+/** The names of a report that the bar with its counts shows; every other name is a card with one line. */
+const RUN_NAMES = ['working', 'done', 'ai-failed', 'stopped', 'undoing', 'undone', 'next-page'] as const;
+type RunName = (typeof RUN_NAMES)[number];
+
+const CSS = `
+.jh-bar{left:8px;bottom:12px;width:min(312px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto;
+  box-sizing:border-box;padding:10px;display:flex;flex-direction:column;gap:8px;cursor:auto;text-align:left;
+  font:13px/1.35 system-ui,sans-serif;color:#1f2a2e;background:#fff;border:1px solid #d8dfdc;
+  border-radius:10px;box-shadow:0 8px 24px rgba(15,25,30,.22)}
+.jh-h::before,.jh-t::before,.jh-s::before,.jh-l::before,.jh-w::before{content:attr(data-t);overflow-wrap:anywhere}
+.jh-one::before{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jh-three::before{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.jh-h{font-size:15px;font-weight:700}
+.jh-t{margin-top:8px}
+.jh-s{margin-top:6px;font-size:12px;color:#5f6d73}
+.jh-err::before{display:block;padding:8px 10px;border-radius:8px;color:#ab4137;background:#f7e1de}
+.jh-row{display:flex;gap:8px;flex-wrap:wrap}
+.jh-row button{font:inherit;color:inherit;min-height:30px;padding:4px 10px;border:1px solid #d8dfdc;border-radius:10px;background:#fff;cursor:pointer}
+.jh-row button:focus-visible{outline:2px solid #2f6b5e;outline-offset:2px}
+.jh-row button.jh-pri{background:#2f6b5e;border-color:#2f6b5e;color:#fff;font-weight:600}
+.jh-bar.jh-up{top:12px;bottom:auto}
+/* Minimise stays in reach however far a long list scrolls. */
+.jh-head{display:flex;align-items:center;gap:8px;position:sticky;top:-10px;z-index:1;margin:-10px -10px 0;padding:10px 10px 0;background:inherit}
+.jh-row button[aria-disabled=true]{opacity:.6;cursor:default}
+.jh-head .icon{width:20px;height:20px;flex:none}
+.jh-title{flex:1;font-weight:700}
+.jh-group{display:flex;flex-direction:column;gap:8px}
+.jh-sum{margin:0;font-weight:600}
+.jh-sum:focus-visible,.jh-bar summary:focus-visible,.jh-item:focus-visible{outline:2px solid #2f6b5e;outline-offset:2px}
+.jh-bar button,.jh-bar summary{font:inherit;color:inherit;cursor:pointer}
+.jh-bar summary{font-size:12px;color:#5f6d73}
+.jh-item{display:flex;gap:8px;align-items:baseline;width:100%;min-height:30px;padding:4px 6px;border:0;border-radius:6px;background:none;text-align:left}
+.jh-item:hover{background:#eef2f0}
+.jh-item .jh-l{flex:1;min-width:0}
+.jh-item .jh-l::before{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jh-w{flex:none;max-width:55%;font-size:12px;color:#5f6d73}
+.jh-ai .jh-w{color:#6a45b8}
+.jh-left .jh-w{color:#845200}
+.jh-say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* Out of the way of what it would cover: the head and the counts only. */
+.jh-bar.jh-tight>:not(.jh-head,.jh-sum,.jh-say){display:none}
+.jh-bar.jh-small{left:8px;right:auto;margin:0;width:auto;padding:0;border-radius:18px}
+.jh-small button{display:flex;align-items:center;gap:6px;min-height:36px;padding:4px 12px;border:0;border-radius:18px;background:none}
+.jh-small .icon{width:20px;height:20px}
+@media (max-width:1023px){.jh-bar{left:0;right:0;margin:0 auto;width:min(520px,calc(100% - 24px))}}
+@media (prefers-color-scheme:dark){
+  .jh-bar{color:#e2e8e6;background:#1a201f;border-color:#34423f;box-shadow:0 8px 24px rgba(0,0,0,.55)}
+  .jh-s{color:#9aa8a4}
+  .jh-err::before{color:#f0948b;background:#3b2321}
+  .jh-row button{background:#1a201f;border-color:#34423f}
+  .jh-row button.jh-pri{background:#5fa693;border-color:#5fa693;color:#0f1a17}
+  .jh-bar summary,.jh-w{color:#9aa8a4}
+  .jh-item:hover{background:#232c2a}
+  .jh-ai .jh-w{color:#bda6f2}
+  .jh-left .jh-w{color:#eeb765}
+}
+`;
+
+let sheet: CSSStyleSheet | undefined;
+let bar: HTMLElement | null = null;
+let shownState = '';
+let parts: Element[] = [];
+let orphan: ReturnType<typeof setInterval> | undefined;
+/** The page's element that last had the focus: where it goes back to once the question is answered. */
+let pageFocus: Element | undefined;
+/** Where the focus goes back to when our bar closes. */
+let back: Element | undefined;
+
+const ours = (el: Element) => el.matches(OUR_HOSTS);
+document.addEventListener('focusin', (e) => {
+  const el = e.target as Element;
+  if (!ours(el)) pageFocus = el;
+}, true);
+// Focus let go of altogether is not somewhere to return to.
+document.addEventListener('focusout', (e) => {
+  if (!e.relatedTarget) pageFocus = undefined;
+}, true);
+
+function text(cls: string, value: string, attrs: Record<string, string> = {}): HTMLElement {
+  const el = document.createElement('div');
+  el.className = cls;
+  el.dataset['t'] = value;
+  el.setAttribute('aria-label', value);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+function button(label: string, cls: string, onPress: (e: Event) => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.textContent = label;
+  b.addEventListener('click', onPress);
+  return b;
+}
+
+function row(...buttons: HTMLButtonElement[]): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'jh-row';
+  el.append(...buttons);
+  return el;
+}
+
+function close(): void {
+  parts.forEach(unwatch);
+  if (view) bar?.querySelectorAll('*').forEach(unwatch);
+  parts = [];
+  shownState = '';
+  view = undefined;
+  listening?.abort();
+  listening = undefined;
+  clearInterval(orphan);
+  bar?.remove();
+  bar = null;
+  releaseBar();
+}
+
+/** Never to the page's body: the pressed button is gone, and with it the keyboard's place. */
+function giveFocusBack(): void {
+  if (back?.isConnected) return (back as HTMLElement).focus({ preventScroll: true });
+  if (!focusSpot()) bar?.focus({ preventScroll: true });
+}
+
+/* ---------- the bar of a run ---------- */
+
+/** One thing the bar holds. `k` keeps its element from draw to draw: a button that is rebuilt starts its 700 ms again. */
+type Spec = {
+  k: string;
+  tag?: 'div' | 'button' | 'details' | 'summary' | 'span';
+  cls?: string;
+  /** Words drawn by the sheet and named for a screen reader. */
+  t?: string;
+  /** Our own words, as text. */
+  own?: string;
+  /** Our own icon, before the words. */
+  icon?: true;
+  attrs?: Record<string, string>;
+  kids?: (Spec | false | undefined)[];
+  press?: () => void;
+  /** It sends or writes: seen, still and not just come up, with the words of these (press-guard). */
+  guard?: string[];
+};
+
+/**
+ * What the bar keeps of one run. `away`: nothing was free of the field with this key, so it is small until the field is
+ * left; `keep`: the person opened it there all the same.
+ */
+type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string };
+let own: Own = { run: 0, small: false, list: undefined };
+let view: FillView | undefined;
+/** The run whose card the person closed: it stays closed until the next press. */
+let shut: number | undefined;
+/** The run of the card that is up. */
+let cardRun: number | undefined;
+/** Where a vendor frame's field and send buttons stand, in the frame's own window (fill/main.ts). */
+let frame: { field: number[] | null; submits: number[][] } | undefined;
+let listening: AbortController | undefined;
+const presses = new WeakMap<Element, { press: () => void; guard?: string[] }>();
+const g = globalThis as { jhRaiseBar?: () => void; jhStripAt?: number; jhFrameEl?: Element };
+
+const byKey = (k: string) => [...(bar?.querySelectorAll<HTMLElement>('[data-k]') ?? [])].find((x) => x.dataset['k'] === k);
+
+function fillDo(what: FillDo, id?: string): void {
+  send({ type: 'fill-do', what, ...(id !== undefined && { id }) });
+}
+
+/** A press to the worker: one that was not taken says so in the bar, in the worker's words where it has them. */
+function send(msg: Msg, done?: (ok: boolean) => void): void {
+  const run = own.run;
+  own.said = undefined;
+  // Nothing would ever answer.
+  if (!chrome.runtime?.id) return fillBar.show({ name: 'error', text: TEXTS.updated });
+  sendMessage(msg, (reply, failed) => {
+    if (run !== own.run) return;
+    const ok = !failed && reply?.ok === true;
+    done?.(ok);
+    if (!ok) own.said = (!failed && reply?.reason) || TEXTS.unconfirmed;
+    paint();
+  });
+}
+
+function make(spec: Spec): HTMLElement {
+  const el = document.createElement(spec.tag ?? 'div');
+  el.dataset['k'] = spec.k;
+  if (spec.tag === 'button') (el as HTMLButtonElement).type = 'button';
+  if (spec.press) el.addEventListener('click', onPress);
+  return el;
+}
+
+function onPress(e: Event): void {
+  const el = e.currentTarget as HTMLElement;
+  const act = presses.get(el);
+  // A button that is at work takes no press and says nothing: faded, the guard would call it covered.
+  if (!act || el.getAttribute('aria-disabled') === 'true') return;
+  // Without a guard: a press that only shows or moves. In a closed root the page has nothing to press it with.
+  if (act.guard) {
+    const words = act.guard.map(byKey).filter((x): x is HTMLElement => !!x);
+    const covered = () => {
+      own.said = TEXTS.tagCovered;
+      paint();
+    };
+    if (!trusted(e, [el, ...words], covered)) return;
+    // The extension was reloaded or updated: nothing would ever answer.
+    if (!chrome.runtime?.id) return fillBar.show({ name: 'error', text: TEXTS.updated });
+  }
+  act.press();
+}
+
+/** Makes `parent` hold exactly `specs`, keeping the elements of the keys it had. */
+function patch(parent: Element, specs: (Spec | false | undefined)[]): void {
+  const want = specs.filter((s): s is Spec => !!s);
+  const had = new Map([...parent.children].map((c) => [(c as HTMLElement).dataset['k'], c as HTMLElement]));
+  for (const [k, el] of had) {
+    if (want.some((s) => s.k === k)) continue;
+    for (const x of [el, ...el.querySelectorAll('*')]) unwatch(x);
+    el.remove();
+  }
+  want.forEach((spec, i) => {
+    const el = had.get(spec.k) ?? make(spec);
+    if (el.className !== (spec.cls ?? '')) el.className = spec.cls ?? '';
+    for (const [k, v] of Object.entries(spec.attrs ?? {})) if (el.getAttribute(k) !== v) el.setAttribute(k, v);
+    if (spec.t !== undefined && el.dataset['t'] !== spec.t) {
+      el.dataset['t'] = spec.t;
+      // A part of a row is silent: the row's button names it all.
+      if (!el.hasAttribute('aria-hidden')) {
+        el.setAttribute('aria-label', spec.t);
+        el.setAttribute('role', 'note');
+      }
+    }
+    if (spec.own !== undefined && el.dataset['own'] !== spec.own) {
+      el.dataset['own'] = spec.own;
+      el.textContent = spec.own;
+      if (spec.icon) el.insertAdjacentHTML('afterbegin', ICON);
+    }
+    if (spec.press) presses.set(el, { press: spec.press, guard: spec.guard });
+    if (parent.children[i] !== el) parent.insertBefore(el, parent.children[i] ?? null);
+    if (spec.kids) patch(el, spec.kids);
+    // The button and the words it answers, all from the moment they stand.
+    if (spec.guard) [el, ...spec.guard.map(byKey)].forEach((x) => x && watch(x));
+  });
+}
+
+const toCheck = (e: BarEntry) => e.state === 'ai' || !!e.unchecked;
+const isOpen = (e: BarEntry) => e.required && (e.state === 'left' || e.state === 'cleared');
+/** What the list has at its top, in the order of the form. */
+const needs = (e: BarEntry) => toCheck(e) || isOpen(e) || e.state === 'writing' || e.state === 'stuck';
+const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : (TEXTS.why as Record<string, string>)[e.why]);
+/** The word of a list row. */
+function word(e: BarEntry): { word: string; tone: string } {
+  if (e.state === 'stuck') return { word: TEXTS.tagStuck, tone: 'jh-left' };
+  if (toCheck(e)) return { word: TEXTS.tagAi, tone: 'jh-ai' };
+  if (e.state === 'writing') return { word: TEXTS.starting, tone: 'jh-ai' };
+  return { word: whyOf(e) ?? (e.required ? TEXTS.tagLeft : TEXTS.tagEmpty), tone: 'jh-left' };
+}
+
+/** A question with no answer because something stopped us: not "all checked". */
+const unanswered = (e: BarEntry) => ['stopped', 'ai-failed', 'busy', 'unreached', 'app-busy', 'app-old', 'app-failed'].includes(e.why ?? '');
+
+/** The counts, or what the run came to. */
+function summary(v: FillView): string {
+  const c = v.counts;
+  const stuck = v.entries.filter((e) => e.state === 'stuck').length;
+  switch (v.run_name) {
+    case 'undoing':
+      return TEXTS.takingOut;
+    case 'undone':
+      return stuck ? TEXTS.takenExcept(stuck) : v.took ? TEXTS.takenOut : TEXTS.nothingOut;
+    case 'next-page':
+      return '';
+    case 'working':
+      return TEXTS.onTheWay(v.entries.filter((e) => ['yours', 'ai', 'checked', 'edited'].includes(e.state)).length, c.writing);
+    default:
+      if (c.check + c.left + c.writing > 0) return TEXTS.toCheck(c.check, c.left);
+      return v.entries.some(unanswered) ? '' : TEXTS.allChecked;
+  }
+}
+
+/** The run's own line of what went wrong or was stopped, and the button that takes it up again. */
+function trouble(v: FillView): { text: string; again?: string; err?: true } | undefined {
+  if (v.down) return { text: DOWN[v.down] ?? TEXTS.fillFailed, ...(RETRY.has(v.down) && { again: TEXTS.tryAgain }), err: true };
+  if (v.run_name === 'ai-failed') return { text: TEXTS.aiFailedIn(v.counts.left), again: TEXTS.tryAgain, err: true };
+  if (v.run_name === 'stopped') {
+    // Stopped with nothing left unwritten is nothing to say.
+    const n = v.entries.filter((e) => e.why === 'stopped').length;
+    if (n) return { text: TEXTS.stoppedSome(n), again: TEXTS.writeThem };
+    if (v.counts.check + v.counts.left > 0) return { text: TEXTS.stopped };
+  }
+  // Dropdowns the person's own typing kept waiting.
+  if (v.run_name === 'done' && v.entries.some((e) => e.why === 'busy')) return { text: TEXTS.listsLate, again: TEXTS.tryAgain };
+  return undefined;
+}
+
+/** Scrolls to a field and puts the cursor in it: the tags do that, in the field's own document. */
+function go(e: BarEntry): void {
+  own.last = e.id;
+  // Still the Enter that pressed us, until the cursor is there.
+  holdEnter();
+  fillDo('go', e.id);
+  // The list is in the way of what it led to (v1.html).
+  if (own.list !== undefined) {
+    own.list = undefined;
+    paint();
+  }
+}
+
+function nextOne(v: FillView): void {
+  const from = v.entries.findIndex((e) => e.id === own.last) + 1;
+  const next = [...v.entries.slice(from), ...v.entries.slice(0, from)].find((e) => toCheck(e) || isOpen(e));
+  if (next) go(next);
+}
+
+function item(e: BarEntry, plain = false): Spec {
+  const w = plain ? undefined : word(e);
+  return {
+    k: `go:${e.id}`, tag: 'button', cls: `jh-item ${w?.tone ?? ''}`.trim(),
+    // The label is the page's own text: one line, drawn and never read as markup.
+    attrs: { 'aria-label': w ? `${e.label}: ${w.word}` : e.label, title: e.label },
+    press: () => go(e),
+    kids: [{ k: 'l', tag: 'span', cls: 'jh-l', t: e.label, attrs: { 'aria-hidden': 'true' } },
+      !!w && { k: 'w', tag: 'span', cls: 'jh-w', t: w.word, attrs: { 'aria-hidden': 'true' } }],
+  };
+}
+
+const fold = (k: string, title: string, rows: BarEntry[], plain = false): Spec | false =>
+  rows.length > 0 && { k, tag: 'details', kids: [{ k: 's', tag: 'summary', own: title }, ...rows.map((e) => item(e, plain))] };
+
+const line = (k: string, t: string, cls = 'jh-s', attrs?: Record<string, string>): Spec => ({ k, cls, t, attrs });
+const btn = (k: string, label: string, press: () => void, more: Partial<Spec> = {}): Spec => ({ k, tag: 'button', own: label, press, ...more });
+const buttons = (k: string, ...kids: (Spec | false | undefined)[]): Spec | false => kids.some(Boolean) && { k, cls: 'jh-row', kids };
+
+function specs(v: FillView): (Spec | false | undefined)[] {
+  const name = v.run_name;
+  const settled = name !== 'undoing' && name !== 'undone' && name !== 'next-page';
+  const start = () => send({ type: 'fill-start' });
+  const title = { k: 'h', cls: 'jh-title', tag: 'span' as const, own: TEXTS.appName };
+  const minimise = btn('min', '−', () => {
+    own.small = true;
+    paint();
+    byKey('show')?.focus({ preventScroll: true });
+  }, { attrs: { 'aria-label': TEXTS.minimise, title: TEXTS.minimise } });
+  const list = settled && v.entries.length > 0 && btn('list', TEXTS.list, () => {
+    own.list = own.list === undefined ? performance.now() : undefined;
+    paint();
+  }, { attrs: { 'aria-expanded': String(own.list !== undefined) } });
+  const head: Spec = { k: 'head', cls: 'jh-head jh-row', kids: [{ k: 'icon', tag: 'span', own: '', icon: true }, title, list, minimise] };
+  if (name === 'next-page') return [head, buttons('acts', btn('start', TEXTS.fillThisPage, start, { cls: 'jh-pri', guard: [] }))];
+
+  const bad = trouble(v);
+  // A job the app is only nearly sure of is used only after a yes.
+  const ask = settled && v.maybe && own.answered !== v.maybe.id ? v.maybe : undefined;
+  // Named once the app has used it.
+  const job = v.job;
+  // "Reading" only while we are asking about it.
+  const read = v.post ?? (v.job?.read === 'failed' ? 'failed' : undefined);
+  const needsJob = v.entries.some((e) => e.state === 'left' && e.why === 'needs-job');
+  const open = v.entries.filter(needs);
+  const optional = v.entries.filter((e) => !e.required && (e.state === 'left' || e.state === 'cleared'));
+  const details = v.entries.filter((e) => e.state === 'yours');
+  // Not said while the app is being asked about it, or is reading it.
+  const notInApp = needsJob && !job && !ask && !read;
+  const sum = summary(v);
+  return [
+    head,
+    !!bad && line('bad', bad.text, bad.err ? 'jh-t jh-err' : 'jh-t'),
+    !!bad?.again && buttons('again', btn('retry', bad.again, () => fillDo('retry'), { cls: 'jh-pri', guard: ['bad'] })),
+    own.said !== undefined && line('said', own.said, 'jh-t jh-err'),
+    !!ask && line('ask', TEXTS.isThis(ask.title, ask.company), 'jh-t jh-three', { title: TEXTS.isThis(ask.title, ask.company) }),
+    !!ask && buttons(
+      'answer',
+      btn('yes', TEXTS.yes, () => {
+        own.answered = ask.id;
+        send({ type: 'fill-do', what: 'job', id: String(ask.id) }, (ok) => {
+          // Not taken: asked again.
+          if (!ok) own.answered = undefined;
+        });
+        paint();
+      }, { cls: 'jh-pri', guard: ['ask'] }),
+      btn('no', TEXTS.no, () => {
+        own.answered = ask.id;
+        paint();
+      }, { guard: ['ask'] }),
+    ),
+    !!sum && { k: 'sum', cls: 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
+    buttons(
+      'acts',
+      name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
+      settled && name !== 'working' && v.counts.check + v.counts.left > 0 &&
+        btn('next', TEXTS.nextCheck, () => nextOne(view!), { cls: bad ? '' : 'jh-pri' }),
+      settled && v.entries.length > 0 &&
+        btn('undo', TEXTS.undo, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.undoLabel }, guard: [] }),
+      name === 'undone' && v.entries.some((e) => e.state === 'cleared') && btn('back', TEXTS.putBack, () => fillDo('put-back'), { cls: 'jh-pri', guard: [] }),
+      name === 'undone' && btn('start', TEXTS.fillMenu, start, { guard: [] }),
+    ),
+    settled && v.more > 0 && buttons('more', btn('fresh', TEXTS.fillNew(v.more), () => fillDo('more'), { guard: [] })),
+    settled && read === 'reading' && line('reading', v.away ? TEXTS.stillTrying : TEXTS.reading),
+    settled && read === 'failed' && needsJob && line('unread', TEXTS.cantRead),
+    settled && read === 'failed' && needsJob && buttons('app', btn('open', TEXTS.menuOpen, () => send({ type: 'open' }), { guard: ['unread'] }),
+      name !== 'working' && btn('start', TEXTS.tryAgain, start, { guard: ['unread'] })),
+    settled && notInApp && line('draft', TEXTS.why['needs-job']),
+    settled && notInApp && buttons('add', btn('job', own.adding ? TEXTS.adding : TEXTS.addJob, () => {
+      // Once: the app may take its time.
+      if (own.adding) return;
+      own.adding = true;
+      send({ type: 'fill-do', what: 'add-job' }, (ok) => {
+        if (!ok) own.adding = false;
+      });
+      paint();
+    }, { guard: ['draft'], attrs: { 'aria-disabled': String(!!own.adding) } })),
+    own.list !== undefined && settled && {
+      k: 'rows', cls: 'jh-group', kids: [...open.map((e) => item(e)), fold('optional', TEXTS.optionalEmpty(optional.length), optional),
+        fold('details', TEXTS.detailsIn(details.length), details, true)],
+    },
+    own.list === undefined && settled && fold('optional', TEXTS.optionalEmpty(optional.length), optional),
+    !!(job?.title || job?.company) && line('for', TEXTS.forJob(job.title, job.company), 'jh-s jh-one', { title: TEXTS.forJob(job.title, job.company) }),
+    v.site !== undefined && line('site', notInApp ? `${TEXTS.site(v.site)}. ${TEXTS.notInApp}` : TEXTS.site(v.site)),
+  ];
+}
+
+/** What a screen reader is told: our words and counts, never the page's or the job's. */
+function spoken(v: FillView): string {
+  if (v.run_name === 'next-page') return TEXTS.fillThisPage;
+  const resume = v.entries.some((e) => e.state === 'left' && e.why === 'no-file');
+  return [own.said, trouble(v)?.text, resume ? TEXTS.why['no-file'] : undefined, summary(v)].filter(Boolean).join(' ');
+}
+
+function paint(): void {
+  const v = view;
+  if (!v || !bar) return;
+  const root = bar.getRootNode() as ShadowRoot;
+  const held = root.activeElement !== null && bar.contains(root.activeElement);
+  const small = own.small || own.away !== undefined;
+  bar.classList.toggle('jh-small', small);
+  const open = v.counts.check + v.counts.left;
+  const shown: (Spec | false | undefined)[] = small
+    ? [btn('show', open ? `${TEXTS.appName} ${open}` : TEXTS.appName, () => {
+        own.small = false;
+        if (own.away !== undefined) [own.keep, own.away] = [own.away, undefined];
+        paint();
+        byKey('sum')?.focus({ preventScroll: true });
+      }, { icon: true, attrs: { 'aria-label': TEXTS.showBar(summary(v)) } })]
+    : specs(v);
+  // The live region stays first and is never rebuilt.
+  patch(bar, [{ k: 'say', cls: 'jh-say', attrs: { 'aria-live': 'polite' } }, ...shown]);
+  const say = byKey('say')!;
+  const text = spoken(v);
+  if (say.textContent !== text) say.textContent = text;
+  // The pressed button is gone: never to the page's body.
+  if (held && !(root.activeElement && bar.contains(root.activeElement))) (byKey('sum') ?? byKey('show') ?? bar).focus({ preventScroll: true });
+  settle();
+}
+
+type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+const meets = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+const keys = new WeakMap<Element, string>();
+let keyed = 0;
+const keyOf = (el: Element) => keys.get(el) ?? (keys.set(el, `t${++keyed}`), `t${keyed}`);
+
+/** A rect of the frame's window, where the top document has it: inside the iframe's own box. Scales are not followed. */
+function fromFrame(el: Element, [x, y, w, h]: number[]): Box {
+  const r = el.getBoundingClientRect();
+  const s = getComputedStyle(el);
+  const [ox, oy] = [r.left + el.clientLeft + (parseFloat(s.paddingLeft) || 0), r.top + el.clientTop + (parseFloat(s.paddingTop) || 0)];
+  const [left, top] = [Math.max(ox + x, r.left), Math.max(oy + y, r.top)];
+  const [right, bottom] = [Math.min(ox + x + w, r.right), Math.min(oy + y + h, r.bottom)];
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+/**
+ * What the bar must not lie on: the field the person is in (or was in before they came to us), with a key naming it, and
+ * the buttons that send. In a vendor's frame these come from the frame.
+ */
+function inTheWay(): { field: string | undefined; avoid: Box[] } {
+  const now = document.activeElement;
+  // Focus that goes into another site's frame raises no focus event here.
+  if (now?.localName === 'iframe') pageFocus = now;
+  const at = !now || now === document.body || ours(now) ? pageFocus : now;
+  const avoid: Box[] = submitButtons().map((el) => el.getBoundingClientRect());
+  let field: string | undefined;
+  const iframe = view?.framed && g.jhFrameEl?.isConnected ? g.jhFrameEl : undefined;
+  if (iframe && frame) avoid.push(...frame.submits.map((r) => fromFrame(iframe, r)));
+  if (at && at !== document.body && at.localName !== 'iframe') {
+    avoid.push(at.getBoundingClientRect());
+    field = keyOf(at);
+  } else if (iframe && frame?.field) {
+    avoid.push(fromFrame(iframe, frame.field));
+    field = `f${frame.field[4]}`;
+  }
+  return { field, avoid: avoid.filter((r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) };
+}
+
+/** Whether something of the page's that stays on screen (a cookie bar, a chat button) is under this place. */
+function onFixed(b: Box): boolean {
+  if (!document.elementsFromPoint) return false;
+  for (const x of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+    for (const y of [0.15, 0.5, 0.85]) {
+      const hit = document.elementsFromPoint(b.left + b.width * x, b.top + b.height * y).find((el) => !ours(el));
+      for (let e = hit ?? null; e; e = e.parentElement) {
+        const at = getComputedStyle(e).position;
+        if (at !== 'fixed' && at !== 'sticky') continue;
+        const r = e.getBoundingClientRect();
+        // A whole app in a fixed box is no such thing: there only its controls count.
+        if (r.width * r.height < (innerWidth * innerHeight) / 2 || hit!.closest('button, a, input, select, textarea, [role=button]')) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The bar lies on neither the field the person is in nor a button that sends the form, and off what stays on screen of
+ * the page's where there is room: at the bottom, else at the top, else as its head and counts only, else small until the
+ * field is left. A dialog of the page's makes all of ours dead: neither the bar nor a card is then drawn.
+ */
+function settle(): void {
+  if (!bar) return;
+  if (view || bar.dataset['card'] !== undefined) bar.style.display = document.querySelector('dialog:modal') ? 'none' : '';
+  // Never from under the pointer.
+  if (bar.style.display === 'none' || bar.matches(':hover')) return;
+  const { field, avoid } = inTheWay();
+  if (own.away !== undefined && own.away !== field) {
+    own.away = undefined;
+    if (view) return paint();
+  }
+  const small = own.small || own.away !== undefined;
+  /** `strict`: off what stays on screen too, at full size. */
+  const place = (strict: boolean): boolean =>
+    // A card with one line keeps its line: only the bar of a run has less to show.
+    [[false, false], [true, false], ...(view && !small && !strict ? [[false, true], [true, true]] : [])].some(([up, tight]) => {
+      bar!.classList.remove('jh-up');
+      bar!.classList.toggle('jh-tight', tight);
+      // Off the round button first (corner.ts).
+      keepBarClear();
+      if (up) bar!.classList.add('jh-up');
+      const b = bar!.getBoundingClientRect();
+      return !avoid.some((r) => meets(r, b)) && !(strict && onFixed(b));
+    });
+  if (place(true) || place(false)) return;
+  if (view && !small && field !== undefined && own.keep !== field) {
+    own.away = field;
+    paint();
+  }
+}
+
+function watchPage(): void {
+  listening = new AbortController();
+  const { signal } = listening;
+  let due: number | undefined;
+  let checked = false;
+  const soon = () => {
+    due ??= requestAnimationFrame(() => {
+      due = undefined;
+      settle();
+    });
+  };
+  for (const type of ['focusin', 'scroll', 'resize', 'close']) addEventListener(type, soon, { signal, capture: true });
+  onCornerPlaced(() => void (signal.aborted || soon()));
+  // A page may change at every frame: placing reads its layout, so for its changes at most every 250 ms (M8).
+  let waits: ReturnType<typeof setTimeout> | undefined;
+  signal.addEventListener('abort', () => clearTimeout(waits));
+  const dialogs = new MutationObserver((records) => {
+    // A dialog that opens is not waited for: all of ours is dead under it.
+    if (records.some((r) => r.attributeName === 'open')) soon();
+    else waits ??= setTimeout(() => {
+      waits = undefined;
+      settle();
+    }, 250);
+    // The form's iframe left the page: nothing in it can say so.
+    if (!checked && view?.framed && g.jhFrameEl && !g.jhFrameEl.isConnected) {
+      checked = true;
+      fillDo('check');
+    }
+  });
+  dialogs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+  signal.addEventListener('abort', () => dialogs.disconnect());
+  // The first Escape closes what was opened last: the list, unless a strip was opened after it. A card closes by it
+  // wherever the cursor is.
+  addEventListener('keydown', (e) => {
+    // A page's own made-up Escape could only close our list or card.
+    if (e.key !== 'Escape') return;
+    if (!view) {
+      if (bar?.dataset['card'] !== 'error' || bar.style.display === 'none' || g.jhStripAt !== undefined) return;
+      return dismiss();
+    }
+    if (own.list === undefined || own.list < (g.jhStripAt ?? 0)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const root = bar!.getRootNode() as ShadowRoot;
+    const inBar = root.activeElement !== null && bar!.contains(root.activeElement);
+    own.list = undefined;
+    paint();
+    if (inBar) byKey('list')?.focus({ preventScroll: true });
+  }, { signal, capture: true });
+}
+
+/** The tags were just opened in the top layer: the bar goes above them, with the cursor where it was. */
+g.jhRaiseBar = () => {
+  if (!bar?.isConnected) return;
+  const at = (bar.getRootNode() as ShadowRoot).activeElement as HTMLElement | null;
+  const held = at !== null && bar.contains(at);
+  bar.hidePopover();
+  bar.showPopover();
+  if (held) at.focus({ preventScroll: true });
+};
+
+/** The element of a new bar, in the closed root and open in the top layer. */
+function open(): HTMLElement {
+  const root = barRoot();
+  if (!sheet) {
+    sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS);
+    registerSheet(sheet);
+  }
+  if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  bar = document.createElement('aside');
+  bar.className = 'jh-bar';
+  bar.setAttribute('aria-label', TEXTS.appName);
+  bar.tabIndex = -1;
+  // In the page before its parts are built into it, so the live region is there to announce them.
+  root.append(bar);
+  raise(bar);
+  return bar;
+}
+
+/** Whether the cursor is in our bar. */
+const holds = () => {
+  const at = (bar?.getRootNode() as ShadowRoot | undefined)?.activeElement;
+  return !!at && bar!.contains(at);
+};
+
+function showRun(v: FillView): void {
+  const fresh = v.run !== own.run;
+  if (fresh) own = { run: v.run, small: false, list: undefined };
+  if (v.post || v.job) own.adding = false;
+  // A new press brings back a bar the page took away.
+  if (!view || (fresh && !bar?.isConnected)) {
+    const held = holds();
+    close();
+    open();
+    watchPage();
+    view = v;
+    paint();
+    // I8: the cursor was on the card that this replaces.
+    if (held) (byKey('sum') ?? bar!).focus({ preventScroll: true });
+    return;
+  }
+  view = v;
+  paint();
+}
+
+/** Closed by the person: the cursor goes back to the page, unless it is in it already. */
+function dismiss(): void {
+  shut = cardRun;
+  const now = document.activeElement;
+  const away = !now || now === document.body || ours(now);
+  back = pageFocus;
+  close();
+  if (away) giveFocusBack();
+}
+
+export const fillBar = {
+  /** From fill.js in a vendor's frame: where its field and its send buttons stand. */
+  places(at: { field: number[] | null; submits: number[][] }): void {
+    frame = at;
+    settle();
+  },
+  show(s: BarState): void {
+    if (s.name === 'fill') return showRun(s);
+    const next = JSON.stringify(s);
+    // The worker says "working" at every poll: the same state is left as it stands.
+    if (next === shownState) return;
+    const held = holds();
+    if (s.name === 'ready') {
+      back = pageFocus;
+      close();
+      if (held) giveFocusBack();
+      return;
+    }
+    if (s.name === 'error') {
+      if (s.run !== undefined && s.run === shut) return;
+      // The worker's own word over a run is a line in its bar, not in its place: over answers that are still to check,
+      // and its "stopped" (the address changed), which ends the run however young it is.
+      const stopped = s.text === TEXTS.stopped;
+      if (s.run === undefined && s.text !== TEXTS.noForm && s.text !== TEXTS.updated && view && (stopped || view.entries.some(toCheck))) {
+        own.said = stopped ? TEXTS.runOver : s.text;
+        // What was on its way will not come: it is left.
+        const entries = view.entries.map((e) => (e.state === 'writing' ? { ...e, state: 'left', why: 'stopped' } : e));
+        view = { ...view, run_name: 'done', entries, counts: { ...view.counts, left: entries.filter(isOpen).length, writing: 0 } };
+        return paint();
+      }
+    }
+    close();
+    cardRun = s.name === 'error' ? s.run : undefined;
+    const el = open();
+    el.setAttribute('aria-live', 'polite');
+    shownState = next;
+    el.dataset['card'] = s.name;
+    watchPage();
+    if (s.name === 'starting') {
+      el.append(text('jh-t', TEXTS.starting));
+      // A reloaded extension leaves this page with no one to send the next state.
+      orphan = setInterval(() => {
+        if (!chrome.runtime?.id) fillBar.show({ name: 'error', text: TEXTS.updated });
+      }, 1_000);
+    } else {
+      const words = text('jh-t jh-err', s.text);
+      const shut = button(TEXTS.close, '', dismiss);
+      if (!s.retry) el.append(words, row(shut));
+      else {
+        const again = button(TEXTS.tryAgain, 'jh-pri', (e) => {
+          if (!trusted(e, [again, words])) return;
+          fillBar.show({ name: 'starting' });
+          sendMessage({ type: 'fill-do', what: 'retry' }, (reply, failed) => {
+            if (failed || reply?.ok !== true) fillBar.show({ name: 'error', text: TEXTS.unconfirmed });
+          });
+        });
+        el.append(words, row(again, shut));
+        parts = [words, again];
+      }
+    }
+    settle();
+    parts.forEach(watch);
+    // I8: the cursor was on what this replaces.
+    if (held) (el.querySelector('button') ?? el).focus({ preventScroll: true });
+  },
+};
+
+const FAILED: Record<string, string> = {
+  'no-form': TEXTS.noForm,
+  'not-allowed': TEXTS.notAllowed,
+  offline: TEXTS.offline,
+  'no-ask': TEXTS.couldNotAsk,
+  'old-app': TEXTS.oldApp,
+  busy: TEXTS.busy,
+  'no-address': TEXTS.setAddress,
+  desktop: TEXTS.fillDesktop,
+};
+
+/** The line in the bar of a run for an ask the app did not take. "Nothing was filled" is not said there. */
+const DOWN: Record<string, string> = {
+  offline: TEXTS.unreached,
+  busy: TEXTS.busy,
+  'old-app': TEXTS.oldApp,
+  'no-address': TEXTS.setAddress,
+  desktop: TEXTS.fillDesktop,
+};
+
+/** Lines that end in a try: the app may be there, or free, the next time. */
+const RETRY = new Set(['offline', 'busy', 'failed']);
+
+/** A report with entries as the bar draws it: our own fill.js's words, taken field by field. */
+function report(s: Record<string, unknown>, name: RunName): FillView {
+  const o = s as Partial<FillView> & { entries: BarEntry[] };
+  return {
+    name: 'fill',
+    run_name: name,
+    run: typeof o.run === 'number' ? o.run : 0,
+    counts: o.counts ?? { check: 0, left: 0, optional: 0, writing: 0 },
+    more: typeof o.more === 'number' ? o.more : 0,
+    entries: o.entries,
+    ...(o.job && { job: o.job }),
+    ...(o.maybe && { maybe: o.maybe }),
+    ...(o.post && { post: o.post }),
+    ...(o.away && { away: true }),
+    ...(typeof o.down === 'string' && { down: o.down }),
+    ...(o.took && { took: true }),
+    ...(o.framed && { framed: true }),
+    ...(typeof o.site === 'string' && { site: o.site }),
+  };
+}
+
+/** The worker's `fill-ui` state (its own, or fill.js's relayed) as the bar draws it. An unknown name reads as a failure. */
+export function barState(raw: unknown): BarState {
+  const s = (raw ?? {}) as Record<string, unknown>;
+  // The form is gone: sent, or its frame left.
+  if (s['name'] === 'gone') return { name: 'ready' };
+  const run = RUN_NAMES.find((n) => n === s['name']);
+  const reported = Array.isArray(s['entries']);
+  if (run && reported) return report(s, run);
+  if (run === 'working') return { name: 'starting' };
+  if (run === 'done') return { name: 'ready' };
+  // Said by the worker itself when the address changes under a run.
+  if (run === 'stopped') return { name: 'error', text: TEXTS.stopped };
+  const name = typeof s['name'] === 'string' ? s['name'] : '';
+  const known = Object.hasOwn(FAILED, name) ? FAILED[name] : undefined;
+  // A try again needs the run, which a report has and the worker's own word does not.
+  return {
+    name: 'error', text: known ?? TEXTS.fillFailed, ...(reported && RETRY.has(name) && { retry: true }),
+    ...(typeof s['run'] === 'number' && { run: s['run'] }),
+  };
+}

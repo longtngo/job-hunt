@@ -55,8 +55,12 @@ for (const [value, label] of [['page', TEXTS.lookPage], ['light', TEXTS.lookLigh
 el<HTMLSpanElement>('#show-plus-label').textContent = TEXTS.showPlusLabel;
 el<HTMLSpanElement>('#show-menu-label').textContent = TEXTS.showMenuLabel;
 el<HTMLHeadingElement>('#hidden-heading').textContent = TEXTS.hiddenHeading;
+el<HTMLHeadingElement>('#fill-heading').textContent = TEXTS.fillMenu;
+const saidYes = el<HTMLSpanElement>('#said-yes');
+const forgetButton = el<HTMLButtonElement>('#forget-sites');
+forgetButton.textContent = TEXTS.forgetSites;
 
-type Stored = { pairing?: unknown; found?: unknown; address?: string; hidden?: string[]; look?: string; showPlus?: boolean; showMenu?: boolean };
+type Stored = { pairing?: unknown; found?: unknown; address?: string; hidden?: string[]; look?: string; showPlus?: boolean; showMenu?: boolean; fillSites?: unknown };
 
 async function read(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
   return (await chrome.storage.local.get(keys)) as Partial<Stored>;
@@ -327,6 +331,20 @@ async function runTest(): Promise<void> {
   }
 }
 
+/** How many sites have a "yes" to a fill. Forgetting them touches no run: the next press asks again. */
+async function renderSites(): Promise<void> {
+  const n = hostnames((await read(['fillSites'])).fillSites).length;
+  saidYes.textContent = n === 0 ? TEXTS.noSites : TEXTS.saidYes(n);
+  forgetButton.hidden = n === 0;
+}
+
+async function forgetSites(): Promise<void> {
+  await chrome.storage.local.remove('fillSites');
+  await renderSites();
+  saidYes.focus(); // the button is gone
+  announce(TEXTS.noSites, sayStatus);
+}
+
 async function renderHidden(): Promise<void> {
   const list = hostnames((await read(['hidden'])).hidden);
   hiddenList.replaceChildren();
@@ -394,6 +412,7 @@ async function init(): Promise<void> {
   chrome.storage.local.onChanged.addListener((changes) => {
     const moved = asFound(changes['found']?.newValue);
     if (moved) void showMoved(moved);
+    if (changes['fillSites']) void renderSites();
   });
   // Placed from the first read and after its handlers: no other view flashes first, and nothing shown is dead.
   const connection = { address: stored, pairing: asPairing(pairing), found: asFound(found) };
@@ -415,6 +434,10 @@ async function init(): Promise<void> {
       void chrome.storage.local.set({ [key]: box.checked });
     });
   }
+  forgetButton.addEventListener('click', () => {
+    void forgetSites();
+  });
+  await renderSites();
   await renderHidden();
   document.body.dataset.ready = '';
 }

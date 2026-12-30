@@ -147,7 +147,8 @@ describe('options page (real Chrome)', () => {
     await seed({ address: h.api.origin, hidden: [] });
     await page.locator('#address').fill('');
     await page.locator('#address').blur();
-    await expect.poll(() => stored('address')).toBe('');
+    // The page saves after the event: on a loaded machine the default second is not always enough.
+    await expect.poll(() => stored('address'), { timeout: 10_000 }).toBe('');
   });
 
   it('lists every hidden site and shows one again', async () => {

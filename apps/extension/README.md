@@ -1,6 +1,32 @@
 # Job hunt Chrome extension
 
-Sends a job link to Job hunt. Built as an unpacked Manifest V3 extension.
+Sends a job link to Job hunt, and fills in an application form you have open. Built as an unpacked Manifest V3 extension.
+
+## Fill the form
+
+Press **Fill the form** on an application page, click the toolbar icon, use the same item in the right-click menu, or
+press Alt+Shift+F. It
+fills your details, attaches your resume, fills answers you saved and has the AI write the rest. What the AI wrote is
+marked until you check or change it. A list shows what is left for you, and Undo takes the answers out again, except
+a Yes/No button pair or a radio button that had no choice before: those stay.
+
+- It never sends the form. You press Submit.
+- It never gives voluntary questions (gender, race, disability, veteran status and the like) to the AI.
+- It never guesses pay, agrees to anything or signs for you.
+- It asks before the first fill on each site (on Greenhouse, Ashby and Lever: each company), in Chrome's own popup
+  under the toolbar icon, never inside the page. Anything but a press on **Fill the form** there is a no. In full
+  screen it asks in a small window. Options shows how many sites have your yes, and **Forget them** clears it.
+
+It works with the web app only for now, not with the desktop app. It recognizes these questions by their wording, in
+English, so check the form before you send it.
+
+Known limits:
+
+- One yes on a shared host (docs.google.com) covers every form there.
+- A page that sends itself some time after a field changes will do so with our answers in it.
+- If a password manager writes its own text over ours, Undo removes that text too.
+- Where the form sits inside a company's own page, a dishonest page around it can trick a click into marking an
+  answer checked. It cannot send the form or read the answers.
 
 ## Build
 
@@ -35,11 +61,12 @@ with no plus signs.
 ## Test
 
 ```sh
-pnpm nx test extension         # unit specs plus the real-Chrome specs (*.chrome.spec.ts)
+pnpm nx test extension         # unit specs plus the real-Chrome specs (*.chrome.spec.ts), side by side; the timing specs last, alone
 ```
 
 The real-Chrome specs launch Playwright's bundled Chromium with `--headless=new`. `headless: false` plus that
 flag is required: Playwright's old headless mode stops an MV3 extension from loading at all.
 
-Every spec runs against a fake API on a loopback port and seeds that address into the extension, and the harness
-aborts and fails on any request to a prod host. No test ever sends to a real deployment.
+Most specs run against a fake API on a loopback port and seed that address into the extension. `fill-forms` starts the
+built API with its fake AI instead, so run `pnpm nx build api` first. The harness aborts and fails on any request to a
+prod host. No test ever sends to a real deployment.

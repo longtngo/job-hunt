@@ -4,7 +4,7 @@
   "sourceRoot": "apps/extension/src",
   "projectType": "application",
   "tags": [],
-  "// targets": "build runs two Vite configs: ES modules for the worker and the options page, IIFE for the content script (a content script cannot import, so @jh/shared must be bundled, not copied). test depends on build because the real-Chrome specs load dist/apps/extension.",
+  "// targets": "build runs three Vite configs: ES modules for the worker and the options page, IIFE for the content script and the injected fill script (a content script cannot import, so @jh/shared must be bundled, not copied). test depends on build because the real-Chrome specs load dist/apps/extension.",
   "targets": {
     "build": {
       "executor": "nx:run-commands",
@@ -13,7 +13,7 @@
       "outputs": ["{workspaceRoot}/dist/apps/extension"],
       "options": {
         "cwd": "apps/extension",
-        "command": "vite build -c vite.config.mts && vite build -c vite.content.config.mts && node scripts/stamp.mjs"
+        "command": "vite build -c vite.config.mts && vite build -c vite.content.config.mts && vite build -c vite.content.config.mts --mode fill && node scripts/stamp.mjs"
       }
     },
     "test": {

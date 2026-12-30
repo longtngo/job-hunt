@@ -691,6 +691,6 @@ describe('discovery and outcomes', () => {
   });
   it('the manifest asks for a Chrome that has AbortSignal.any', () => {
     const manifest = JSON.parse(readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8')) as Record<string, unknown>;
-    expect(manifest['minimum_chrome_version']).toBe('116');
+    expect(Number(manifest['minimum_chrome_version'])).toBeGreaterThanOrEqual(116);
   });
 });

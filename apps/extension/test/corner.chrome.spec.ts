@@ -773,12 +773,12 @@ describe('corner drop button (real Chrome)', () => {
     }
   });
 
-  // A window too short for the menu on either side, at the smallest size in which the whole menu still fits: 154 px
-  // is MENU_ABOVE (110) plus the button's 44 px. Its own harness, because the shared one's storage carries a spot an
+  // A window too short for the menu on either side, at the smallest size in which the whole menu still fits: 186 px
+  // is MENU_ABOVE (142) plus the button's 44 px. Its own harness, because the shared one's storage carries a spot an
   // earlier arm dragged to the TOP - and a button at the top of a short window opens its menu below into room that
   // fits, so on the shared harness this arm passed at the baseline without testing anything (measured). At the default
   // corner the baseline flipped into 16 px of room below and clipped the menu to a 4 px sliver; measured at 160 px it
-  // clipped to 4 of 98 rows, where the same menu fits above. 154 rather than 160 also separates two MENU_ABOVE
+  // clipped to 4 of 98 rows, where the same menu fits above. 186 rather than 192 also separates two MENU_ABOVE
   // mutations that give the same answer at 160 (measured in the battery).
   it('a window too short for the menu on either side keeps the menu on the screen', async () => {
     const guard = await launchWithExtension();
@@ -786,17 +786,17 @@ describe('corner drop button (real Chrome)', () => {
     try {
       await seedRules(guard.worker);
       const origin = await guard.serveFixture(BLANK);
-      await page.setViewportSize({ width: 640, height: 154 });
+      await page.setViewportSize({ width: 640, height: 186 });
       await page.goto(origin, { waitUntil: 'load' });
       await waitForCorner(page, 1, 'the short window never got its corner button');
       const innerH = await page.evaluate(() => window.innerHeight);
-      expect(innerH, 'the arm did not get the short window it asked for').toBe(154);
+      expect(innerH, 'the arm did not get the short window it asked for').toBe(186);
       await page.mouse.click(...(await cornerCentre(page)), { button: 'right' });
       expect(await waitAx(page, TEXTS.menuHide, true), 'a right-click on the button did not open the menu').toBe(true);
       const box = await page.locator(CORNER).boundingBox();
       if (!box) throw new Error('the corner host has no box');
       const span = await cornerSpan(page, box.x - 60, 0, innerH - 1);
-      expect(span.bottom - span.top + 1, 'the menu is clipped by a 154 px window').toBe(MENU_HEIGHT);
+      expect(span.bottom - span.top + 1, 'the menu is clipped by a 186 px window').toBe(MENU_HEIGHT);
       expect(box.y + box.height, 'the button itself hangs off the bottom of the screen').toBeLessThanOrEqual(innerH);
       const control = await cornerSpan(page, 100, 0, innerH - 1);
       expect(control.bottom, 'the control column hit the corner host, so the check cannot report a miss').toBe(-1);
@@ -805,25 +805,25 @@ describe('corner drop button (real Chrome)', () => {
     }
   });
 
-  // The 154 px arm above carries no separate top-edge assertion: its scan starts at row 0, so a menu pushed off the
+  // The 186 px arm above carries no separate top-edge assertion: its scan starts at row 0, so a menu pushed off the
   // top is simply not hit and the height check is the one that fires (measured: dropping the clamp gives 82 of 98
   // rows, not a negative top). An assertion that cannot fail is not a check, so it was dropped rather than kept.
   // The band below is the same one, reached through a STORED spot instead of the default corner, which is the only way
   // to get there: at the default corner top is H - 60, so H - top is 60 and both room-below formulas agree at every
-  // height. Here top is 40 in a 170 px window, so H - top - SIZE is 86 (no room below, the shipped `- SIZE`) while
-  // H - top is 130 (room below, without it) - measured: the mutant opens the menu below and clips it to 74 of 98 rows.
+  // height. Here top is 40 in a 202 px window, so H - top - SIZE is 118 (no room below, the shipped `- SIZE`) while
+  // H - top is 162 (room below, without it) - measured: the mutant opens the menu below and clips it to 74 of 98 rows.
   it('a stored spot near the top of a short window opens its menu above it, unclipped', async () => {
     const guard = await launchWithExtension();
     const page = await guard.context.newPage();
     try {
       await seedRules(guard.worker);
-      await page.setViewportSize({ width: 640, height: 170 });
+      await page.setViewportSize({ width: 640, height: 202 });
       await guard.worker.evaluate(() => chrome.storage.local.set({ pos: { x: 300, y: 40 } }));
       const origin = await guard.serveFixture(BLANK);
       await page.goto(origin, { waitUntil: 'load' });
-      await waitForCorner(page, 1, 'the 170 px window never got its corner button');
+      await waitForCorner(page, 1, 'the 202 px window never got its corner button');
       const innerH = await page.evaluate(() => window.innerHeight);
-      expect(innerH, 'the arm did not get the short window it asked for').toBe(170);
+      expect(innerH, 'the arm did not get the short window it asked for').toBe(202);
       await page.mouse.click(...(await cornerCentre(page)), { button: 'right' });
       expect(await waitAx(page, TEXTS.menuHide, true), 'a right-click on the button did not open the menu').toBe(true);
       const box = await page.locator(CORNER).boundingBox();
@@ -831,7 +831,7 @@ describe('corner drop button (real Chrome)', () => {
       // The stored spot is what puts the button in the band, so prove it was adopted: the default corner would be x 580.
       expect(box.x, 'the stored spot was not adopted, so this arm proves nothing').toBe(300);
       const span = await cornerSpan(page, box.x - 60, 0, innerH - 1);
-      expect(span.bottom - span.top + 1, 'the menu is clipped by a 170 px window holding a stored spot').toBe(MENU_HEIGHT);
+      expect(span.bottom - span.top + 1, 'the menu is clipped by a 202 px window holding a stored spot').toBe(MENU_HEIGHT);
       const control = await cornerSpan(page, 100, 0, innerH - 1);
       expect(control.bottom, 'the control column hit the corner host, so the check cannot report a miss').toBe(-1);
     } finally {
@@ -839,7 +839,7 @@ describe('corner drop button (real Chrome)', () => {
     }
   });
 
-  // The clamp's maxY term, at the only heights where it binds: innerHeight < MENU_ABOVE + SIZE (154). The 154 px arm
+  // The clamp's maxY term, at the only heights where it binds: innerHeight < MENU_ABOVE + SIZE (186). The 186 px arm
   // sits exactly on that boundary, where maxY IS MENU_ABOVE and the two forms coincide, so dropping maxY reddens
   // nothing there (measured). Below 154 there is not MENU_ABOVE of room for the button, so it takes maxY or hangs off.
   // The menu does open here, but clipped: at this arm's own 120 px it renders 64 rows of 98 (measured), so this arm
@@ -950,7 +950,7 @@ describe('corner drop button (real Chrome)', () => {
       expect(await waitAx(page, TEXTS.menuHide, true), 'a right-click on the button did not open the menu').toBe(true);
       expect((await axNames(page)).includes(TEXTS.menuOpen), 'the menu is missing Open Job hunt').toBe(true);
       expect((await axNames(page)).includes(TEXTS.menuOptions), 'the menu is missing Options').toBe(true);
-      const item = await menuItemAt(page, 2);
+      const item = await menuItemAt(page, 3);
       await page.mouse.click(item.x, item.y);
       expect(await waitAx(page, TEXTS.menuHide, false, 3_000), 'the menu stayed open').toBe(true);
       await waitForCorner(page, 0, 'hiding the site did not take the button away', 3_000);
@@ -992,7 +992,7 @@ describe('corner drop button (real Chrome)', () => {
       if (!box) throw new Error('the corner host has no box');
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
       expect(await waitAx(page, TEXTS.menuHide, true), 'the menu did not open').toBe(true);
-      const item = await menuItemAt(page, 2);
+      const item = await menuItemAt(page, 3);
       await page.mouse.click(item.x, item.y);
       const t0 = Date.now();
       while (Date.now() - t0 < 3_000 && (await plusCounts(page, frames)).some((n) => n > 0)) await page.waitForTimeout(100);
@@ -1055,7 +1055,7 @@ describe('corner drop button (real Chrome)', () => {
       if (!box) throw new Error('the corner host has no box');
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
       expect(await waitAx(page, TEXTS.menuHide, true), 'the menu did not open').toBe(true);
-      const item = await menuItemAt(page, 2);
+      const item = await menuItemAt(page, 3);
       await page.mouse.click(item.x, item.y);
       await waitForCorner(page, 0, 'the button survived the hide, so the reload check below proves nothing', 3_000);
       await page.reload({ waitUntil: 'load' });

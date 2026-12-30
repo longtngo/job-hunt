@@ -30,7 +30,7 @@ async function readStore(worker: Harness['worker'], key: string): Promise<unknow
   return (all as Record<string, unknown>)[key];
 }
 
-/** Calls one of the worker's two exposed entry points (see the comment at the bottom of background.ts). */
+/** Calls one of the worker's exposed entry points (see the comment at the bottom of background.ts). */
 async function callWorker(worker: Harness['worker'], name: string, ...args: unknown[]): Promise<unknown> {
   // Playwright allows one argument per evaluate, so the call is wrapped.
   return worker.evaluate(
@@ -318,6 +318,25 @@ describe('service worker (real Chrome)', () => {
     } finally {
       await h.worker.evaluate(() => chrome.storage.local.remove('pairing'));
     }
+  });
+
+  // A real click on the browser's own menu cannot be produced: this proves the registration, and the next test calls
+  // the registered function by hand.
+  it('a click on the menu item is listened for', async () => {
+    expect(await h.worker.evaluate(() => chrome.contextMenus.onClicked.hasListeners())).toBe(true);
+    // The one the next test calls by hand, not just any listener.
+    expect(await h.worker.evaluate(() => chrome.contextMenus.onClicked.hasListener((globalThis as never as { jhOnMenu: () => void }).jhOnMenu))).toBe(true);
+  });
+
+  it('the item sends its link, and an unknown item sends nothing', async () => {
+    const tabId = await h.worker.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.id !== undefined)?.id);
+    const before = posts().length;
+    await callWorker(h.worker, 'jhOnMenu', { menuItemId: 'jh-send', linkUrl: JOB }, { id: tabId });
+    expect(posts()).toHaveLength(before + 1);
+    expect(posts().at(-1)?.body).toBe(JSON.stringify({ urls: [JOB] }));
+
+    await callWorker(h.worker, 'jhOnMenu', { menuItemId: 'jh-other', linkUrl: JOB }, { id: tabId });
+    expect(posts(), 'an unknown menu item sent its link').toHaveLength(before + 1);
   });
 
   it('a context-menu send on a tab with no content script falls back to a notification', async () => {

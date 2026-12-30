@@ -1,0 +1,634 @@
+// @vitest-environment jsdom
+// What the bar draws and sends. The closed root is corner.ts's; here it is opened by a stand-in.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEXTS } from '../texts';
+
+let root: ShadowRoot;
+const corner = {
+  barRoot: () => root, releaseBar: vi.fn(), sendMessage: vi.fn(), keepBarClear: vi.fn(),
+  focusSpot: vi.fn(() => true), ICON: '<svg></svg>',
+  onCornerPlaced: vi.fn<(then: () => void) => void>(),
+};
+const runtime: { id?: string } = { id: 'x' };
+const press = { trusted: vi.fn(), watch: vi.fn(), unwatch: vi.fn(), raise: vi.fn(), keepFromPage: vi.fn(), SETTLE_MS: 700 };
+vi.mock('./corner', () => corner);
+vi.mock('./press-guard', () => press);
+vi.mock('./look', () => ({ registerSheet: vi.fn() }));
+const holdEnter = vi.fn();
+vi.mock('./submit-guard', () => ({ holdEnter, OUR_HOSTS: '[data-jh-corner]' }));
+let m: typeof import('./fill-bar');
+
+beforeEach(async () => {
+  vi.stubGlobal('CSSStyleSheet', class { replaceSync() { /* jsdom has no constructable sheets */ } });
+  runtime.id = 'x';
+  vi.stubGlobal('chrome', { runtime });
+  document.body.innerHTML = '<input id="a"><input id="b">';
+  const host = document.createElement('span');
+  host.setAttribute('data-jh-corner', '');
+  host.tabIndex = 0;
+  document.documentElement.append(host);
+  root = host.attachShadow({ mode: 'open' });
+  root.adoptedStyleSheets = [];
+  press.trusted.mockReturnValue(true);
+  vi.stubGlobal('requestAnimationFrame', (f: () => void) => setTimeout(f, 0));
+  vi.resetModules();
+  m = await import('./fill-bar');
+});
+afterEach(() => {
+  // Its listeners on the window go with the bar.
+  m.fillBar.show({ name: 'ready' });
+  vi.clearAllMocks();
+  vi.useRealTimers();
+  corner.focusSpot.mockReturnValue(true);
+  document.querySelectorAll('[data-jh-corner]').forEach((e) => e.remove());
+  vi.unstubAllGlobals();
+});
+
+const bars = () => root.querySelectorAll('aside');
+const words = () => [...root.querySelectorAll<HTMLElement>('[data-t]')].map((e) => e.dataset['t']);
+const buttons = () => [...root.querySelectorAll('button')];
+const labels = () => buttons().map((b) => b.textContent);
+const click = (label: string) => buttons().find((b) => b.textContent === label)!.click();
+const card = () => m.fillBar.show({ name: 'error', text: 'x' });
+
+describe('after a press, "Writing..."', () => {
+  it('a reload under it says so within a second, and a closed bar is not looked after', () => {
+    vi.useFakeTimers();
+    m.fillBar.show({ name: 'starting' });
+    vi.advanceTimersByTime(5_000);
+    expect(words()).toEqual([TEXTS.starting]);
+    delete runtime.id;
+    vi.advanceTimersByTime(1_000);
+    expect(words()).toEqual([TEXTS.updated]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('the bar', () => {
+  it('is one, and the same state again leaves it as it stands', () => {
+    card();
+    const first = bars()[0];
+    card();
+    expect(bars()[0]).toBe(first);
+    m.fillBar.show({ name: 'starting' });
+    expect(bars()).toHaveLength(1);
+    expect(words()).toEqual([TEXTS.starting]);
+    expect(root.adoptedStyleSheets).toHaveLength(1);
+  });
+
+  it('an error can be closed, and shown again', () => {
+    m.fillBar.show({ name: 'error', text: 'x' });
+    expect(labels()).toEqual([TEXTS.close]);
+    click(TEXTS.close);
+    expect(bars()).toHaveLength(0);
+    expect(corner.releaseBar).toHaveBeenCalled();
+    m.fillBar.show({ name: 'error', text: 'x' });
+    expect(words()).toEqual(['x']);
+  });
+
+  it('"ready" closes it', () => {
+    m.fillBar.show({ name: 'starting' });
+    m.fillBar.show({ name: 'ready' });
+    expect(bars()).toHaveLength(0);
+  });
+});
+
+it.each([
+  [{ name: 'consent', token: 't', host: 'h' }, { name: 'error', text: TEXTS.fillFailed }],
+  [{ name: 'no-ask' }, { name: 'error', text: TEXTS.couldNotAsk }],
+  [{ name: 'working' }, { name: 'starting' }],
+  [{ name: 'done' }, { name: 'ready' }],
+  [{ name: 'no-form' }, { name: 'error', text: TEXTS.noForm }],
+  [{ name: 'not-allowed' }, { name: 'error', text: TEXTS.notAllowed }],
+  [{ name: 'offline' }, { name: 'error', text: TEXTS.offline }],
+  [{ name: 'ai-failed' }, { name: 'error', text: TEXTS.fillFailed }],
+  [{ name: 'old-app' }, { name: 'error', text: TEXTS.oldApp }],
+  [{ name: 'busy' }, { name: 'error', text: TEXTS.busy }],
+  [{ name: 'no-address' }, { name: 'error', text: TEXTS.setAddress }],
+  [{ name: 'desktop' }, { name: 'error', text: TEXTS.fillDesktop }],
+  [{ name: 'failed' }, { name: 'error', text: TEXTS.fillFailed }],
+  [{ name: 'toString' }, { name: 'error', text: TEXTS.fillFailed }],
+  [null, { name: 'error', text: TEXTS.fillFailed }],
+])('the worker\'s %o', (raw, state) => {
+  expect(m.barState(raw)).toEqual(state);
+});
+
+describe('the bar of a run', () => {
+  type E = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean };
+  const e = (id: string, state: string, more: Partial<E> = {}): E => ({ id, label: `Q ${id}`, required: true, state, ...more });
+  const counts = (entries: E[]) => ({
+    check: entries.filter((x) => x.state === 'ai' || x.unchecked).length,
+    left: entries.filter((x) => x.required && (x.state === 'left' || x.state === 'cleared')).length,
+    optional: 0,
+    writing: entries.filter((x) => x.state === 'writing').length,
+  });
+  const FORM = [e('1', 'yours'), e('2', 'ai'), e('3', 'left', { why: 'pay' }), e('4', 'left', { required: false, why: 'voluntary' }), e('5', 'yours')];
+  const state = (name: string, entries: E[] = FORM, more: Record<string, unknown> = {}) =>
+    m.barState({ name, entries, counts: counts(entries), more: 0, run: 1, site: 'jobs.example', ...more });
+  const show = (name: string, entries?: E[], more?: Record<string, unknown>) => m.fillBar.show(state(name, entries, more));
+  const q = <T extends HTMLElement = HTMLElement>(k: string) => root.querySelector<T>(`aside [data-k="${k}"]`);
+  const drawnWords = () => words().filter(Boolean);
+  const shownButtons = () => [...root.querySelectorAll<HTMLElement>('aside button')].map((b) => b.dataset['k']);
+  const sent = () => corner.sendMessage.mock.calls.map((c) => c[0]);
+  const press1 = (k: string) => q(k)!.click();
+  const say = () => q('say')!.textContent;
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['done', FORM, {}, '1 to check, 1 left for you', ['list', 'min', 'next', 'undo']],
+    ['done', [e('1', 'yours'), e('2', 'checked')], {}, 'All checked. Submit it yourself when ready.', ['list', 'min', 'undo']],
+    ['working', [e('1', 'yours'), e('2', 'writing'), e('3', 'writing')], {}, '1 filled. 2 more on their way', ['list', 'min', 'stop', 'undo']],
+    ['undoing', FORM, {}, 'Taking out...', ['min']],
+    ['undone', [e('1', 'left'), e('2', 'cleared')], { took: true }, 'Taken out. What you typed stays.', ['min', 'back', 'start']],
+    ['undone', [e('1', 'stuck'), e('2', 'stuck')], {}, 'Taken out, except 2.', ['min', 'start']],
+    ['undone', [e('1', 'typed'), e('2', 'left')], {}, TEXTS.nothingOut, ['min', 'start']],
+    ['working', [e('1', 'typed'), e('2', 'typed'), e('3', 'writing')], {}, '0 filled. 1 more on their way', ['list', 'min', 'stop', 'undo']],
+    ['next-page', FORM, {}, undefined, ['min', 'start']],
+  ])('%s of %j says %s', (name, entries, more, sum, keys) => {
+    show(name, entries, more);
+    expect(q('sum')?.dataset['t']).toBe(sum);
+    expect(shownButtons().filter((k) => !k!.startsWith('go:'))).toEqual(keys);
+    expect(words()).not.toContain(TEXTS.fillFailed);
+  });
+
+  it.each([
+    ['ai-failed', FORM, TEXTS.aiFailedIn(1), TEXTS.tryAgain],
+    ['stopped', [e('1', 'left', { why: 'stopped' }), e('2', 'left', { why: 'stopped' })], 'Stopped. 2 answers not written.', TEXTS.writeThem],
+    ['stopped', [e('1', 'left', { why: 'stopped' })], 'Stopped. 1 answer not written.', TEXTS.writeThem],
+    ['stopped', FORM, TEXTS.stopped, undefined],
+    ['done', [e('1', 'left', { why: 'busy' }), e('2', 'yours')], 'Some lists were not filled.', TEXTS.tryAgain],
+  ])('%s: its line, and %s takes it up', (name, entries, line, again) => {
+    show(name, entries);
+    expect(q('bad')!.dataset['t']).toBe(line);
+    expect(q('retry')?.textContent).toBe(again);
+    if (!again) return;
+    press1('retry');
+    expect(sent()).toEqual([{ type: 'fill-do', what: 'retry' }]);
+  });
+
+  // Only optional ones are left, so no count says it.
+  it.each(['busy', 'app-busy', 'app-old', 'app-failed'])('a question left as %s is not "All checked"', (why) => {
+    show('done', [e('1', 'yours'), e('2', 'left', { required: false, why })]);
+    expect(q('sum')).toBeNull();
+  });
+
+  it('a question the app could not answer says that in the list', () => {
+    show('done', [e('1', 'left', { why: 'app-failed' })]);
+    press1('list');
+    expect(q('go:1')!.getAttribute('aria-label')).toBe("Q 1: Job hunt couldn't answer");
+  });
+
+  it.each([
+    ['', '', undefined],
+    ['', 'Acme', 'For: Acme'],
+    ['Engineer', '', 'For: Engineer'],
+  ])('a job titled "%s" at "%s" is named as %s', (title, company, named) => {
+    show('done', FORM, { job: { id: 1, title, company } });
+    expect(q('for')?.dataset['t']).toBe(named);
+  });
+
+  it.each([
+    ['stop', 'working', { type: 'fill-stop' }],
+    ['undo', 'done', { type: 'fill-do', what: 'undo' }],
+    ['back', 'undone', { type: 'fill-do', what: 'put-back' }],
+    ['start', 'undone', { type: 'fill-start' }],
+    ['start', 'next-page', { type: 'fill-start' }],
+  ])('%s of %s is a guarded press', (k, name, msg) => {
+    show(name, name === 'working' ? [e('1', 'writing')] : k === 'back' ? [e('1', 'cleared')] : FORM);
+    const b = q(k)!;
+    expect(press.watch.mock.calls.map((c) => c[0])).toContain(b);
+    press.trusted.mockReturnValue(false);
+    press1(k);
+    expect(sent()).toEqual([]);
+    press.trusted.mockReturnValue(true);
+    press1(k);
+    expect(sent()).toEqual([msg]);
+    expect(press.trusted.mock.calls.at(-1)![1]).toEqual([b]);
+  });
+
+  it('a press on a covered control says so', () => {
+    show('done');
+    press.trusted.mockImplementation((_e, _p, covered) => (covered?.(), false));
+    press1('undo');
+    expect(q('said')!.dataset['t']).toBe(TEXTS.tagCovered);
+  });
+
+  it('a press the extension can no longer carry says to reload', () => {
+    show('done');
+    delete runtime.id;
+    press1('undo');
+    expect(words()).toEqual([TEXTS.updated]);
+    expect(sent()).toEqual([]);
+  });
+
+  it('a button stays the same element from report to report, so its 700 ms are not started again', () => {
+    show('working', [e('1', 'writing'), e('2', 'writing')]);
+    const stop = q('stop')!;
+    const undo = q('undo')!;
+    show('working', [e('1', 'ai'), e('2', 'writing')]);
+    expect(q('stop')).toBe(stop);
+    expect(q('undo')).toBe(undo);
+    expect(press.unwatch).not.toHaveBeenCalledWith(stop);
+    show('done', [e('1', 'ai'), e('2', 'ai')]);
+    expect(press.unwatch).toHaveBeenCalledWith(stop);
+    expect(q('undo')).toBe(undo);
+  });
+
+  describe('the list', () => {
+    const rows = () => [...root.querySelectorAll<HTMLElement>('[data-k="rows"] > button')].map((b) => b.getAttribute('aria-label'));
+    const open = (entries?: E[]) => {
+      show('done', entries);
+      press1('list');
+    };
+
+    it('has the open items first, then the optional ones and the details folded', () => {
+      open([e('1', 'yours'), e('2', 'ai'), e('3', 'left', { why: 'pay' }), e('4', 'left', { required: false, why: 'voluntary' }),
+        e('5', 'checked'), e('6', 'stuck'), e('7', 'writing'), e('8', 'cleared'), e('9', 'typed'), e('10', 'edited')]);
+      expect(rows()).toEqual([
+        `Q 2: ${TEXTS.tagAi}`, 'Q 3: Pay is never guessed', `Q 6: ${TEXTS.tagStuck}`, `Q 7: ${TEXTS.starting}`, `Q 8: ${TEXTS.tagLeft}`,
+      ]);
+      const folded = [...root.querySelectorAll('[data-k="rows"] > details')].map((d) =>
+        [d.querySelector('summary')!.textContent, [...d.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))]);
+      expect(folded).toEqual([['1 optional left empty', ['Q 4: Never sent to the AI']], ['1 from your details', ['Q 1']]]);
+    });
+
+    it('draws a label as the page wrote it, never as markup or as text a find could read', () => {
+      const label = '<img src=x onerror=alert(1)> -$|[* \n second line';
+      open([e('1', 'left', { label, why: 'you' })]);
+      const row = q('go:1')!;
+      expect(row.querySelector<HTMLElement>('.jh-l')!.dataset['t']).toBe(label);
+      expect(root.querySelector('img')).toBeNull();
+      expect(row.textContent).toBe('');
+      // The row's own name says it all: its parts are silent.
+      expect([...row.children].map((c) => [c.getAttribute('aria-hidden'), c.getAttribute('aria-label')])).toEqual([['true', null], ['true', null]]);
+      expect(row.getAttribute('title')).toBe(label);
+    });
+
+    it('a row scrolls to its field, with the Enter that pressed it kept off the page', () => {
+      open();
+      press1('go:3');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'go', id: '3' }]);
+      expect(holdEnter).toHaveBeenCalled();
+      // The list gives way to the field.
+      expect(q('rows')).toBeNull();
+    });
+
+    it('has neither Looks right nor Clear', () => {
+      open();
+      expect(labels()).not.toContain(TEXTS.looksRight);
+      expect(labels()).not.toContain(TEXTS.clear);
+    });
+
+    it('is closed again by List, and by Escape, which the page does not then get', () => {
+      open();
+      press1('list');
+      expect(q('rows')).toBeNull();
+      press1('list');
+      const page = vi.fn();
+      document.addEventListener('keydown', page);
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.getElementById('a')!.dispatchEvent(esc);
+      expect([q('rows'), esc.defaultPrevented, page.mock.calls.length]).toEqual([null, true, 0]);
+      // Nothing of ours open: the page's own.
+      const again = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.getElementById('a')!.dispatchEvent(again);
+      expect(again.defaultPrevented).toBe(false);
+      document.removeEventListener('keydown', page);
+    });
+
+    it('leaves the Escape to a strip opened after it', () => {
+      open();
+      (globalThis as { jhStripAt?: number }).jhStripAt = performance.now() + 1;
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.getElementById('a')!.dispatchEvent(esc);
+      expect([!!q('rows'), esc.defaultPrevented]).toEqual([true, false]);
+      delete (globalThis as { jhStripAt?: number }).jhStripAt;
+    });
+  });
+
+  it('Next to check goes round what is open, from where it went last', () => {
+    show('done', [e('1', 'ai'), e('2', 'yours'), e('3', 'left'), e('4', 'ai')]);
+    for (let i = 0; i < 4; i++) press1('next');
+    expect(sent().map((x) => (x as { id: string }).id)).toEqual(['1', '3', '4', '1']);
+  });
+
+  it('minimised stays for the run, and a new run opens again', () => {
+    show('done');
+    press1('min');
+    expect(shownButtons()).toEqual(['show']);
+    expect(q('show')!.getAttribute('aria-label')).toBe('Job hunt: 1 to check, 1 left for you. Show');
+    expect(root.activeElement).toBe(q('show'));
+    show('done', [e('1', 'ai')]);
+    expect(shownButtons()).toEqual(['show']);
+    press1('show');
+    expect(root.activeElement).toBe(q('sum'));
+    press1('min');
+    show('done', FORM, { run: 2 });
+    expect(shownButtons()).toContain('undo');
+  });
+
+  it('a pressed button that goes leaves the cursor in the bar, not on the body', () => {
+    show('working', [e('1', 'writing')]);
+    q('stop')!.focus();
+    show('done', [e('1', 'ai')]);
+    expect(root.activeElement).toBe(q('sum'));
+  });
+
+  describe('a job the app is nearly sure of', () => {
+    const maybe = { id: 7, title: 'Engineer', company: 'Acme' };
+    const entries = [e('1', 'left', { why: 'needs-job' })];
+    it('asks, and neither names the job nor offers to add it before the answer', () => {
+      show('done', entries, { maybe });
+      expect(q('ask')!.dataset['t']).toBe('Is this Engineer at Acme?');
+      expect(q('site')!.dataset['t']).toBe('Site: jobs.example');
+      expect([q('for'), q('job')]).toEqual([null, null]);
+      expect(root.querySelector('aside')!.textContent).not.toContain('Engineer');
+    });
+    it('Yes sends the job, and it is named once the app has used it', () => {
+      show('done', entries, { maybe });
+      press1('yes');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'job', id: '7' }]);
+      corner.sendMessage.mock.calls[0][1]({ ok: true }, false);
+      expect([q('ask'), q('for')]).toEqual([null, null]);
+      show('done', entries, { maybe, job: maybe });
+      expect(q('for')!.dataset['t']).toBe('For: Engineer, Acme');
+      expect(q('job')).toBeNull();
+    });
+    it.each([['refused in words', { ok: false, reason: 'why' }, false, 'why'], ['not taken', undefined, false, TEXTS.unconfirmed], ['not delivered', undefined, true, TEXTS.unconfirmed]])(
+      'a Yes that is %s says so and asks again', (_n, reply, failed, words) => {
+        show('done', entries, { maybe });
+        press1('yes');
+        corner.sendMessage.mock.calls[0][1](reply, failed);
+        expect([q('said')!.dataset['t'], q('ask') !== null, q('for')]).toEqual([words, true, null]);
+      });
+    it('No sends nothing and then offers to add it', () => {
+      show('done', entries, { maybe });
+      press1('no');
+      expect(sent()).toEqual([]);
+      expect([q('ask'), q('for')]).toEqual([null, null]);
+      expect(q('job')!.textContent).toBe(TEXTS.addJob);
+    });
+    it('both answers are presses on what the question says', () => {
+      show('done', entries, { maybe });
+      press1('no');
+      expect(press.trusted.mock.calls[0][1].map((x: unknown) => (x as HTMLElement).dataset['k'])).toEqual(['no', 'ask']);
+      expect(press.watch.mock.calls.map((c) => (c[0] as HTMLElement).dataset['k'])).toContain('ask');
+    });
+  });
+
+  describe('a job that is not in the app', () => {
+    const entries = [e('1', 'left', { why: 'needs-job' }), e('2', 'yours')];
+    it('says so, and Add to Job hunt is sent', () => {
+      show('done', entries);
+      expect(q('draft')!.dataset['t']).toBe('Add this job to get a draft');
+      expect(q('site')!.dataset['t']).toBe('Site: jobs.example. Not in Job hunt yet.');
+      press1('job');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'add-job' }]);
+    });
+    it('a refusal is said', () => {
+      show('done', entries);
+      press1('job');
+      corner.sendMessage.mock.calls[0][1]({ ok: false, reason: 'Job hunt refused the link (HTTP 500)' }, false);
+      expect(q('said')!.dataset['t']).toBe('Job hunt refused the link (HTTP 500)');
+    });
+    it('a refusal that comes back after a new run is not said in it', () => {
+      show('done', entries);
+      press1('job');
+      show('done', entries, { run: 2 });
+      corner.sendMessage.mock.calls[0][1]({ ok: false, reason: 'refused' }, false);
+      show('done', entries, { run: 2, more: 1 });
+      expect(q('said')).toBeNull();
+    });
+    it('reading the post, then could not', () => {
+      show('done', entries, { post: 'reading' });
+      expect([q('reading')!.dataset['t'], q('job')]).toEqual([TEXTS.reading, null]);
+      expect(q('site')!.dataset['t']).toBe('Site: jobs.example');
+      show('done', entries, { post: 'failed' });
+      expect([q('unread')!.dataset['t'], q('job')]).toEqual([TEXTS.cantRead, null]);
+      press1('open');
+      expect(sent()).toEqual([{ type: 'open' }]);
+      // Pasted in the app since: a new fill reads it.
+      expect(q('start')!.textContent).toBe(TEXTS.tryAgain);
+      press1('start');
+      expect(sent()).toEqual([{ type: 'open' }, { type: 'fill-start' }]);
+      show('working', [...entries, e('3', 'writing')], { post: 'failed' });
+      expect(q('start')).toBeNull();
+    });
+    it('a job being read is said to be read only while we ask about it', () => {
+      show('done', entries, { job: { id: 1, title: 'T', company: 'C', read: 'reading' } });
+      expect(q('reading')).toBeNull();
+      show('done', entries, { job: { id: 1, title: 'T', company: 'C', read: 'reading' }, post: 'reading' });
+      expect(q('reading')!.dataset['t']).toBe(TEXTS.reading);
+      expect(q('for')!.dataset['t']).toBe('For: T, C');
+    });
+  });
+
+  it('new questions wait behind Fill N new questions', () => {
+    show('done', FORM, { more: 3 });
+    expect(q('fresh')!.textContent).toBe('Fill 3 new questions');
+    press1('fresh');
+    expect(sent()).toEqual([{ type: 'fill-do', what: 'more' }]);
+  });
+
+  it('is placed again after the corner is, which puts it back at the bottom', async () => {
+    document.body.innerHTML = '<input id="a">';
+    const field = document.getElementById('a')!;
+    const box = (top: number) => ({ left: 0, right: 100, top, bottom: top + 100, width: 100, height: 100 }) as DOMRect;
+    field.getBoundingClientRect = () => box(600);
+    field.focus();
+    show('done');
+    const aside = root.querySelector('aside')!;
+    // At the bottom it lies on the field; at the top it does not.
+    aside.getBoundingClientRect = () => box(aside.classList.contains('jh-up') ? 0 : 600);
+    const placed = corner.onCornerPlaced.mock.calls.at(-1)![0];
+    placed();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(aside.classList.contains('jh-up')).toBe(true);
+    // As the corner's own look does.
+    aside.classList.remove('jh-up');
+    placed();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(aside.classList.contains('jh-up')).toBe(true);
+  });
+
+  it('announces the counts and what went wrong in our words only', () => {
+    show('done', FORM, { job: { id: 1, title: 'Secret title', company: 'C' } });
+    expect(say()).toBe('1 to check, 1 left for you');
+    show('ai-failed', [e('1', 'left', { label: 'Resume/CV', why: 'no-file' })]);
+    expect(say()).toBe(`${TEXTS.aiFailedIn(1)} Attach your resume yourself. 0 to check, 1 left for you`);
+  });
+
+  it('a page that opens a dialog of its own hides the bar, and gets it back', async () => {
+    const modal = vi.spyOn(document, 'querySelector').mockImplementation((s) => (s === 'dialog:modal' ? document.body : null));
+    show('done');
+    expect(root.querySelector<HTMLElement>('aside')!.style.display).toBe('none');
+    modal.mockRestore();
+    show('done', FORM, { more: 1 });
+    expect(root.querySelector<HTMLElement>('aside')!.style.display).toBe('');
+  });
+
+  it.each([
+    ['offline', true], ['busy', true], ['failed', true], ['old-app', false], ['no-address', false], ['desktop', false], ['no-form', false],
+  ])('%s with a report offers a try again: %s', (name, retry) => {
+    show(name as string, FORM);
+    expect(labels()).toEqual(retry ? [TEXTS.tryAgain, TEXTS.close] : [TEXTS.close]);
+    if (!retry) return;
+    click(TEXTS.tryAgain);
+    expect(sent()).toEqual([{ type: 'fill-do', what: 'retry' }]);
+    expect(words()).toEqual([TEXTS.starting]);
+  });
+
+  it('the worker\'s own word has no run to try again, and a stop of its own is no failure', () => {
+    m.fillBar.show(m.barState({ name: 'failed' }));
+    expect(labels()).toEqual([TEXTS.close]);
+    m.fillBar.show(m.barState({ name: 'stopped' }));
+    expect(words()).toEqual([TEXTS.stopped]);
+  });
+
+  it.each([
+    ['offline', TEXTS.unreached, TEXTS.tryAgain],
+    ['busy', TEXTS.busy, TEXTS.tryAgain],
+    ['failed', TEXTS.fillFailed, TEXTS.tryAgain],
+    ['old-app', TEXTS.oldApp, undefined],
+  ])('C1: %s over answers is a line in their bar, with no word that nothing was filled', (down, line, again) => {
+    show('done', FORM, { down });
+    expect([q('bad')!.dataset['t'], q('retry')?.textContent, q('undo') !== null, q('sum')!.dataset['t']]).toEqual([line, again, true, '1 to check, 1 left for you']);
+    expect(words().join()).not.toContain('Nothing was filled');
+  });
+
+  it.each(['offline', 'desktop', 'stopped', 'failed'])('C1: the worker\'s %s does not take the bar away from answers to check', (name) => {
+    show('working', [e('1', 'ai'), e('2', 'writing')]);
+    m.fillBar.show(m.barState({ name }));
+    expect([q('undo') !== null, q('said') !== null, q('stop')]).toEqual([true, true, null]);
+  });
+
+  it('M2: no "All checked" over questions something stopped', () => {
+    show('ai-failed', [e('1', 'yours'), e('2', 'left', { required: false, why: 'ai-failed' })]);
+    expect([q('sum'), q('bad')!.dataset['t']]).toEqual([null, "The AI didn't answer. Your details are in. Try again."]);
+  });
+
+  it('M5: while the app is away from a reading, it is said', () => {
+    show('done', [e('1', 'left', { why: 'needs-job' })], { post: 'reading', away: true });
+    expect(q('reading')!.dataset['t']).toBe(TEXTS.stillTrying);
+  });
+
+  it('I2: "gone" closes the bar', () => {
+    expect(m.barState({ name: 'gone', entries: [], run: 1 })).toEqual({ name: 'ready' });
+    show('done');
+    m.fillBar.show(m.barState({ name: 'gone' }));
+    expect(bars()).toHaveLength(0);
+  });
+
+  it('M3: Add to Job hunt says it is adding, keeps the cursor, and is taken once', () => {
+    show('done', [e('1', 'left', { why: 'needs-job' })]);
+    press1('job');
+    press1('job');
+    expect([q('job')!.textContent, q('job')!.getAttribute('aria-disabled'), sent().length]).toEqual([TEXTS.adding, 'true', 1]);
+    corner.sendMessage.mock.calls[0][1]({ ok: false, reason: 'no' }, false);
+    expect([q('job')!.textContent, q('job')!.getAttribute('aria-disabled')]).toEqual([TEXTS.addJob, 'false']);
+    press1('job');
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('N3: a press on the button that is adding says nothing', () => {
+    show('done', [e('1', 'left', { why: 'needs-job' })]);
+    press1('job');
+    press.trusted.mockImplementation((_e, _parts, covered) => (covered?.(), false));
+    press1('job');
+    expect([q('said'), sent().length]).toEqual([null, 1]);
+  });
+
+  it('N6: an address changed while a run is young leaves the bar with its counts, and says the fill ended', () => {
+    show('working', [e('1', 'yours'), e('2', 'writing'), e('3', 'writing')]);
+    m.fillBar.show(m.barState({ name: 'stopped' }));
+    expect([q('said')!.dataset['t'], q('sum')!.dataset['t'], q('stop'), q('undo') !== null])
+      .toEqual([TEXTS.runOver, '0 to check, 2 left for you', null, true]);
+  });
+
+  it.each([
+    ['not delivered', undefined, true],
+    ['nobody took it', undefined, false],
+  ])('I3: an Undo that is %s says so', (_n, reply, failed) => {
+    show('done');
+    press1('undo');
+    corner.sendMessage.mock.calls[0][1](reply, failed);
+    expect(q('said')!.dataset['t']).toBe(TEXTS.unconfirmed);
+  });
+
+  it('I5: a closed card stays closed until the next press', () => {
+    const card = (run: number) => m.fillBar.show(m.barState({ name: 'offline', entries: [], run }));
+    card(5);
+    click(TEXTS.close);
+    card(5);
+    expect(bars()).toHaveLength(0);
+    card(6);
+    expect(bars()).toHaveLength(1);
+  });
+
+  it('I8: a card that replaces what had the cursor takes it', () => {
+    show('undone', [e('1', 'left')]);
+    q('start')!.focus();
+    m.fillBar.show(m.barState({ name: 'offline', entries: [], run: 2 }));
+    expect(root.activeElement?.textContent).toBe(TEXTS.tryAgain);
+    m.fillBar.show({ name: 'starting' });
+    expect(root.activeElement).toBe(bars()[0]);
+    show('done', FORM, { run: 3 });
+    expect((root.activeElement as HTMLElement).dataset['k']).toBe('sum');
+  });
+
+  it('I9: a card is not drawn over a dialog of the page\'s own', async () => {
+    // jsdom knows no ":modal".
+    const real = document.querySelector.bind(document);
+    vi.spyOn(document, 'querySelector').mockImplementation((s: string) => real(s === 'dialog:modal' ? 'dialog[open]' : s));
+    document.body.insertAdjacentHTML('beforeend', '<dialog open></dialog>');
+    m.fillBar.show(m.barState({ name: 'offline', entries: [], run: 1 }));
+    expect((bars()[0] as HTMLElement).style.display).toBe('none');
+    document.querySelectorAll('dialog').forEach((d) => d.remove());
+    await vi.waitFor(() => expect((bars()[0] as HTMLElement).style.display).toBe(''));
+  });
+
+  it('M9: a new press brings back a bar the page took away', () => {
+    show('done');
+    bars()[0].remove();
+    show('done', FORM, { run: 1, more: 1 });
+    expect(bars()).toHaveLength(0);
+    show('done', FORM, { run: 2 });
+    expect(bars()).toHaveLength(1);
+  });
+
+  it('M10: Escape closes a card with the cursor in the page, and leaves it there', () => {
+    const field = document.getElementById('b') as HTMLElement;
+    m.fillBar.show({ name: 'error', text: TEXTS.noForm });
+    field.focus();
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect([bars().length, document.activeElement]).toEqual([0, field]);
+  });
+
+  it('M8: a page that changes without end has the bar placed again at most every 250 ms', async () => {
+    show('done');
+    await new Promise((r) => setTimeout(r, 300));
+    vi.useFakeTimers();
+    corner.keepBarClear.mockClear();
+    let places = 0;
+    corner.keepBarClear.mockImplementation(() => void places++);
+    for (let i = 0; i < 20; i++) {
+      document.body.append(document.createElement('i'));
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    // One place tries at most eight spots; twenty changes in a second are placed about four times, not twenty.
+    expect(places).toBeGreaterThan(0);
+    expect(places).toBeLessThanOrEqual(5);
+  });
+
+  it('Close gives the cursor back to the page, and Escape in the card does the same', () => {
+    const field = document.getElementById('a') as HTMLElement;
+    field.focus();
+    for (const shut of [() => click(TEXTS.close), () => buttons()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }))]) {
+      m.fillBar.show(m.barState({ name: 'no-form' }));
+      buttons()[0].focus();
+      shut();
+      expect(bars()).toHaveLength(0);
+      expect(document.activeElement).toBe(field);
+    }
+  });
+});

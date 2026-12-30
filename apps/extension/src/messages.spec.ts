@@ -51,3 +51,59 @@ describe('parseMessage', () => {
     expect(parseMessage({ type: 'open', page: 42 })).toBeNull();
   });
 });
+describe('parseMessage: fill', () => {
+  const fields = [{ id: 'f1', label: 'Name' }];
+  it.each([
+    [{ type: 'fill-form', n: 0 }],
+    [{ type: 'fill-form', n: 12 }],
+    [{ type: 'fill-start' }],
+    [{ type: 'fill-do', what: 'job', id: '4' }],
+    [{ type: 'fill-ask', fields }],
+    [{ type: 'fill-ask', fields: [] }],
+    [{ type: 'fill-poll' }],
+    [{ type: 'fill-stop' }],
+    [{ type: 'fill-quiet' }],
+    [{ type: 'fill-state', state: { name: 'done' } }],
+    [{ type: 'fill-do', what: 'undo' }],
+    [{ type: 'fill-do', what: 'put-back', id: 'f1' }],
+    [{ type: 'fill-do', what: 'go' }],
+    [{ type: 'fill-do', what: 'retry' }],
+    [{ type: 'fill-do', what: 'more' }],
+    [{ type: 'fill-do', what: 'add-job' }],
+    [{ type: 'fill-do', what: 'check' }],
+    [{ type: 'fill-rects', field: null, submits: [] }],
+    [{ type: 'fill-rects', field: [1, 2, 3, 4, 5], submits: [[1, 2, 3, 4]] }],
+  ])('%j is accepted, extra keys dropped', (m) => {
+    expect(parseMessage(m)).toStrictEqual(m);
+    expect(parseMessage({ ...m, evil: 'https://evil.test', url: 'https://evil.test' })).toStrictEqual(m);
+  });
+
+  it.each([
+    [{ type: 'fill' }],
+    // Only our own ask page answers the question, on its own port.
+    [{ type: 'fill-consent', yes: true, token: 't' }],
+    [{ type: 'fill-ui', state: {} }],
+    [{ type: 'fill-form' }],
+    [{ type: 'fill-form', n: -1 }],
+    [{ type: 'fill-form', n: 1.5 }],
+    [{ type: 'fill-form', n: '3' }],
+    [{ type: 'fill-ask' }],
+    [{ type: 'fill-ask', fields: {} }],
+    [{ type: 'fill-ask', fields: [null] }],
+    [{ type: 'fill-ask', fields: [['f1']] }],
+    [{ type: 'fill-ask', fields: [{ id: 'a' }, 'b'] }],
+    [{ type: 'fill-state' }],
+    [{ type: 'fill-state', state: 'done' }],
+    [{ type: 'fill-state', state: null }],
+    [{ type: 'fill-state', state: [] }],
+    [{ type: 'fill-do' }],
+    [{ type: 'fill-do', what: 'submit' }],
+    // The bar and the tags find the next one themselves.
+    [{ type: 'fill-do', what: 'next' }],
+    [{ type: 'fill-do', what: 'undo', id: 4 }],
+    [{ type: 'fill-rects', field: [1, 2, 3, 4], submits: [] }],
+    [{ type: 'fill-rects', field: ['a', 2, 3, 4, 5], submits: [] }],
+    [{ type: 'fill-rects', field: null, submits: [[1, 2, 3, 'x']] }],
+    [{ type: 'fill-rects', field: null, submits: Array(9).fill([1, 2, 3, 4]) }],
+  ])('%j is null', (m) => expect(parseMessage(m)).toBeNull());
+});

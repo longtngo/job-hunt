@@ -4,6 +4,7 @@ import { AiToolsModule } from '../ai-tools/ai-tools.module';
 import { ApplyModule } from '../apply/apply.module';
 import { ChatModule } from '../chat/chat.module';
 import { DbModule } from '../db/db.module';
+import { FillModule } from '../fill/fill.module';
 import { IntegrationsModule } from '../integrations/integrations.module';
 import { JobsModule } from '../jobs/jobs.module';
 import { LearningModule } from '../learning/learning.module';
@@ -19,7 +20,7 @@ import { HealthController } from './health.controller';
 import { PairingModule } from './pairing.controller';
 
 @Module({
-  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule, PairingModule] : [])],
+  imports: [ActivityModule, AiToolsModule, ApplyModule, ChatModule, DbModule, FillModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule, PairingModule] : [])],
   controllers: [HealthController],
 })
 export class AppModule {}

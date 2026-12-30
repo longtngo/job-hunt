@@ -124,6 +124,24 @@ describe('mcpAttached', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+  it('an essay draft asked with no MCP server has none, and never asks for the list', () => {
+    const home = mkdtempSync(join(tmpdir(), 'jh-models-'));
+    try {
+      const mcpFor = vi.fn(() => [{ ...server, argv: ['x'], env: {}, tools: ['t'] }]);
+      const models = aiModels(home, mcpFor);
+      const none = models.applyEssay({ mcp: false });
+      expect(mcpAttached(none)).toBe(false);
+      // A value the type does not allow gets no server either.
+      expect(mcpAttached(models.applyEssay({ mcp: null as never }))).toBe(false);
+      expect(mcpFor).not.toHaveBeenCalled();
+      expect((none as unknown as { settings: unknown }).settings).toStrictEqual(settingsFor('applyEssay', [], join(home, 'ai-cwd')));
+      // Nothing sticks: the next callers, with no option or an empty one, get the ticked server as before.
+      expect([mcpAttached(models.applyEssay()), mcpAttached(models.applyEssay({}))]).toEqual([true, true]);
+      expect(mcpFor.mock.calls).toEqual([['essay'], ['essay']]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 

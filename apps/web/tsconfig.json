@@ -6,7 +6,8 @@
     "strict": true,
     "paths": {
       "@/*": ["./src/*"],
-      "@jh/shared": ["../../libs/shared/src/index.ts"]
+      "@jh/shared": ["../../libs/shared/src/index.ts"],
+      "@jh/shared/form-scan": ["../../libs/shared/src/form-scan.ts"]
     },
     "types": ["vite/client", "vitest"]
   },

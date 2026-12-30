@@ -1,0 +1,150 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { urlKey } from '@jh/shared';
+import { openDb, type DbHandle } from '../db/db';
+import { jobs } from '../db/schema';
+import { jobForPage } from './job-for-page';
+
+const U = '0b6c9a1e-1111-4222-8333-944455556666';
+let home: string;
+let h: DbHandle;
+beforeEach(async () => { home = mkdtempSync(join(tmpdir(), 'jh-fill-')); h = await openDb(home); });
+afterEach(() => { h.close(); rmSync(home, { recursive: true, force: true }); });
+
+let n = 0;
+const add = (url: string) => {
+  const k = url ? urlKey(url) : { key: `#hand:${n++}`, canonicalUrl: '' };
+  if ('invalid' in k) throw new Error(url);
+  return h.db.insert(jobs).values({ url: k.canonicalUrl, urlKey: k.key, status: 'ingested', statusChangedAt: new Date(), createdAt: new Date() }).returning({ id: jobs.id }).get().id;
+};
+const find = (pageUrl: string, frameUrl?: string) => jobForPage(h.db, { pageUrl, frameUrl });
+const frame = 'https://job-boards.greenhouse.io/embed/job_app?for=acme&token=4455';
+
+describe('jobForPage with a frame', () => {
+  it('finds the stored job by the frame\'s board and id, over the page\'s own job', () => {
+    add('https://acme.test/careers/x');
+    add('https://job-boards.greenhouse.io/other/jobs/4455');
+    add(`https://jobs.lever.co/acme/${U}`);
+    const id = add('https://boards.greenhouse.io/Acme/jobs/4455');
+    expect(find('https://acme.test/careers/x', frame)).toEqual({ job: id });
+  });
+  it('the vendor is part of the match', () => {
+    add(`https://jobs.lever.co/acme/${U}`);
+    expect(find('https://acme.test/a', `https://jobs.ashbyhq.com/acme/${U}?embed=js`)).toBeNull();
+  });
+  it('the board is part of the match', () => {
+    add('https://job-boards.greenhouse.io/other/jobs/4455');
+    expect(find('https://acme.test/a', frame)).toBeNull();
+  });
+  it('the newest of two links to one posting', () => {
+    add('https://boards.greenhouse.io/acme/jobs/4455');
+    const b = add('https://job-boards.greenhouse.io/acme/jobs/4455');
+    expect(find('https://acme.test/a', frame)).toEqual({ job: b });
+  });
+  it('on a miss only a job stored under exactly this page\'s key', () => {
+    const id = add('https://acme.test/careers/x');
+    expect(find('https://www.acme.test/careers/x/?utm_source=a', frame)).toEqual({ job: id });
+  });
+  it('on a miss nothing else: not gh_jid on the same site or under a vendor link, not the page\'s own posting', () => {
+    add('https://acme.test/careers?gh_jid=999');
+    add('https://job-boards.greenhouse.io/acme/jobs/999');
+    expect(find('https://acme.test/apply?gh_jid=999', frame)).toBeNull();
+    expect(find('https://boards.greenhouse.io/acme/jobs/999/?x=1', frame)).toBeNull();
+  });
+  it('a frame with no readable posting gets the same narrow rule', () => {
+    add('https://job-boards.greenhouse.io/acme/jobs/999');
+    expect(find('https://acme.test/apply?gh_jid=999', 'https://evil.test/f')).toBeNull();
+    expect(find('https://acme.test/apply?gh_jid=999', '')).toBeNull();
+    // A board page has no id: it must not match a stored board page as "the same posting".
+    add('https://job-boards.greenhouse.io/acme');
+    expect(find('https://acme.test/a', 'https://job-boards.greenhouse.io/acme')).toBeNull();
+  });
+});
+
+describe('jobForPage without a frame', () => {
+  it('the page\'s own key, over gh_jid', () => {
+    add('https://acme.test/other?gh_jid=4455');
+    const id = add('https://acme.test/apply?gh_jid=4455&x=1');
+    expect(find('https://acme.test/apply?x=1&gh_jid=4455')).toEqual({ job: id });
+  });
+  it('the page\'s own posting; a page with no id matches no board link', () => {
+    add('https://job-boards.greenhouse.io/acme?a=1');
+    const id = add(`https://jobs.lever.co/acme/${U}`);
+    expect(find(`https://jobs.lever.co/ACME/${U}/apply`)).toEqual({ job: id });
+    expect(find('https://job-boards.greenhouse.io/acme')).toBeNull();
+  });
+  it('gh_jid against stored links on the same site, www aside; before any vendor link', () => {
+    add('https://job-boards.greenhouse.io/acme/jobs/4455');
+    add('https://acme.test/careers?gh_jid=1');
+    add('https://other.test/careers?gh_jid=4455');
+    const id = add('https://www.acme.test/careers?gh_jid=4455');
+    expect(find('https://acme.test/apply?gh_jid=4455')).toEqual({ maybe: id });
+    expect(find('http://www.acme.test/apply?gh_jid=4455')).toEqual({ maybe: id });
+  });
+  it('ashby_jid on the same site; the two parameters are not mixed', () => {
+    const id = add(`https://acme.test/careers?ashby_jid=${U.toUpperCase()}`);
+    add('https://acme.test/careers?gh_jid=77');
+    expect(find(`https://acme.test/apply?ashby_jid=${U}`)).toEqual({ maybe: id });
+    expect(find('https://acme.test/apply?gh_jid=78')).toBeNull();
+  });
+  it('two same-site links with the id: none of them; the one vendor link is asked about, else null', () => {
+    add('https://acme.test/a?gh_jid=4455');
+    add('https://acme.test/b?gh_jid=4455');
+    expect(find('https://acme.test/apply?gh_jid=4455')).toBeNull();
+    const id = add('https://job-boards.greenhouse.io/acme/jobs/4455');
+    expect(find('https://acme.test/apply?gh_jid=4455')).toEqual({ maybe: id });
+  });
+  // A host many companies share says nothing about the company: a job number alone is only ever a question.
+  it.each([
+    ['greenhouse', 'https://boards.greenhouse.io/acme/jobs/4455?gh_jid=4455', 'https://boards.greenhouse.io/evil/jobs/1?gh_jid=4455'],
+    ['greenhouse board page', 'https://boards.greenhouse.io/acme/jobs/4455?gh_jid=4455', 'https://boards.greenhouse.io/evil?gh_jid=4455'],
+    ['greenhouse embed', 'https://boards.greenhouse.io/acme/jobs/4455?gh_jid=4455', 'https://boards.greenhouse.io/embed/job_app?for=evil&token=1&gh_jid=4455'],
+    ['greenhouse http link', 'http://boards.greenhouse.io/acme/jobs/4455?gh_jid=4455', 'https://boards.greenhouse.io/evil/jobs/1?gh_jid=4455'],
+    ['EU greenhouse', 'https://job-boards.eu.greenhouse.io/acme/jobs/4455?gh_jid=4455', 'https://job-boards.eu.greenhouse.io/evil/jobs/1?gh_jid=4455'],
+    ['ashby', `https://jobs.ashbyhq.com/acme/x?ashby_jid=${U}`, `https://jobs.ashbyhq.com/evil/y?ashby_jid=${U}`],
+    ['lever', 'https://jobs.lever.co/acme/x?gh_jid=4455', 'https://jobs.lever.co/evil/y?gh_jid=4455'],
+    ['shared host', 'https://sites.google.com/acme/jobs?gh_jid=4455', 'https://sites.google.com/evil/jobs?gh_jid=4455'],
+  ])('another company on one host is a maybe: %s', (_l, stored, page) => {
+    const id = add(stored);
+    expect(find(page)).toEqual({ maybe: id });
+  });
+  it('a company page stored at this exact address is the job', () => {
+    const id = add('https://acme.test/careers?gh_jid=4455');
+    expect(find('https://acme.test/careers?gh_jid=4455')).toEqual({ job: id });
+  });
+  it('one vendor link with the id is only a maybe, from any site', () => {
+    add('');
+    add('https://acme.test/unrelated');
+    add('https://job-boards.greenhouse.io/acme/jobs/1');
+    const id = add('https://job-boards.greenhouse.io/acme/jobs/4455');
+    expect(find('https://evil.test/apply?gh_jid=4455')).toEqual({ maybe: id });
+    const a = add(`https://jobs.ashbyhq.com/acme/${U}`);
+    add(`https://jobs.lever.co/acme/${U}`);
+    expect(find(`https://evil.test/apply?ashby_jid=${U}`)).toEqual({ maybe: a });
+  });
+  it('two vendor links with the id: null', () => {
+    add('https://job-boards.greenhouse.io/acme/jobs/4455');
+    add('https://job-boards.greenhouse.io/other/jobs/4455');
+    expect(find('https://acme.test/apply?gh_jid=4455')).toBeNull();
+  });
+  it.each([
+    ['two gh_jid', 'https://acme.test/apply?gh_jid=4455&gh_jid=1'],
+    ['both parameters', `https://acme.test/apply?gh_jid=4455&ashby_jid=${U}`],
+    ['another parameter', 'https://acme.test/apply?jid=4455'],
+    ['id as text in the path', 'https://acme.test/gh_jid=4455'],
+    ['junk after the id', 'https://acme.test/apply?gh_jid=4455x'],
+    ['not http', 'ftp://acme.test/apply?gh_jid=4455'],
+    ['not a URL', 'acme.test/apply?gh_jid=4455'],
+  ])('null: %s', (_l, page) => {
+    add('https://job-boards.greenhouse.io/acme/jobs/4455');
+    add('https://acme.test/careers?gh_jid=4455');
+    add('https://acme.test/careers?jid=4455&gh_jid=4455x');
+    expect(find(page)).toBeNull();
+  });
+  it('a port is another site', () => {
+    add('https://acme.test:8443/careers?gh_jid=4455');
+    expect(find('https://acme.test/apply?gh_jid=4455')).toBeNull();
+  });
+});
