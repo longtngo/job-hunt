@@ -7,6 +7,7 @@
 // which mutates an href attribute) has to flag a full re-check.
 import { TEXTS } from '../texts';
 import { type PlusHandle } from './capture';
+import { failText } from './corner';
 import { placePlus, type Placement } from './placement';
 import { sentState, type Sent } from './state';
 import { makeStyleSheet } from './styles';
@@ -690,9 +691,10 @@ function send(p: Plus, href: string): void {
     const error = chrome.runtime.lastError;
     if (error) {
       // Every channel failure - "message channel closed" included - is a send that cannot be confirmed, and the X
-      // the user can retry. There is no orphan branch here: measured, a real reload landing mid-send still arrives
-      // with the id present, because once the id is gone there is no callback to arrive in (probe-midsend.log).
-      fail(p, href, TEXTS.unconfirmed);
+      // the user can retry; only one that nothing received says to reload the extension. There is no orphan branch
+      // here: measured, a real reload landing mid-send still arrives with the id present, because once the id is gone
+      // there is no callback to arrive in (probe-midsend.log).
+      fail(p, href, failText(error));
       return;
     }
     const result = reply as { ok?: boolean; reason?: string } | undefined;

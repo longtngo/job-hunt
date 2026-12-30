@@ -151,6 +151,7 @@ export const TEXTS = {
   openingTab: 'Opening Job hunt in a new tab',
   notALink: 'Not a link',
   updated: 'Job hunt was updated - reload this page',
+  reloadExtension: 'Reload the Job hunt extension',
   setAddress: 'Set the app address in Options',
   openDesktop: 'Open the Job hunt desktop app.',
   unconfirmed: "Couldn't confirm - try again",

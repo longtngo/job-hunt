@@ -19,8 +19,10 @@ const RETRY_MS = 5 * 60 * 1000;
 
 /**
  * TEST-ONLY. When true the listener refuses to answer a `state` request, which is the only way to make a content
- * script see `chrome.runtime.lastError`: no real worker state produces it (measured - three harness mechanisms were
- * tried and none does). Production never sets this, so the branch below is dead outside a test.
+ * script see `chrome.runtime.lastError` from a test (measured - three harness mechanisms were tried and none does).
+ * A real worker that never got the message (stale registration, backlog 241) gives "Receiving end does not exist",
+ * which content-script sends show as TEXTS.reloadExtension; these hooks give "message port closed". Production never
+ * sets this, so the branch below is dead outside a test.
  */
 let refuseState = false;
 

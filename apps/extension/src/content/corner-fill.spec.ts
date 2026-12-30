@@ -60,6 +60,24 @@ describe.each([['the pill', () => $('.pill')], ['the menu item', fillItem]])('%s
   });
 });
 
+// The worker's registration can go stale: every send then fails at once, and only reloading the extension helps.
+const NOBODY = 'Could not establish connection. Receiving end does not exist.';
+const item = (label: string) => [...root!.querySelectorAll<HTMLElement>('.menu button')].find((b) => b.textContent === label)!;
+it.each([
+  ['Fill', () => $('.pill'), NOBODY, TEXTS.reloadExtension],
+  ['Fill, the answer lost', () => $('.pill'), 'The message port closed before a response was received.', TEXTS.unconfirmed],
+  ['Open', () => item(TEXTS.menuOpen), NOBODY, TEXTS.reloadExtension],
+  ['Options', () => item(TEXTS.menuOptions), NOBODY, TEXTS.reloadExtension],
+])('a send that fails says why: %s', (_name, control, message, said) => {
+  sendMessage.mockImplementationOnce((_msg, reply: () => void) => {
+    Object.assign(chrome.runtime, { lastError: { message } });
+    reply();
+  });
+  state();
+  control().click();
+  expect($('.bub').textContent).toBe(said);
+});
+
 it('the menu item is first, is named without its keys, and closes the menu only when it acts', () => {
   state();
   expect(fillItem().firstChild!.textContent).toBe(TEXTS.fillMenu);

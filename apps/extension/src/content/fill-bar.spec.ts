@@ -354,7 +354,7 @@ describe('the bar of a run', () => {
       expect(q('for')!.dataset['t']).toBe('For: Engineer, Acme');
       expect(q('job')).toBeNull();
     });
-    it.each([['refused in words', { ok: false, reason: 'why' }, false, 'why'], ['not taken', undefined, false, TEXTS.unconfirmed], ['not delivered', undefined, true, TEXTS.unconfirmed]])(
+    it.each([['refused in words', { ok: false, reason: 'why' }, false, 'why'], ['not taken', undefined, false, TEXTS.unconfirmed], ['not delivered', undefined, TEXTS.unconfirmed, TEXTS.unconfirmed]])(
       'a Yes that is %s says so and asks again', (_n, reply, failed, words) => {
         show('done', entries, { maybe });
         press1('yes');
@@ -546,13 +546,26 @@ describe('the bar of a run', () => {
   });
 
   it.each([
-    ['not delivered', undefined, true],
+    ['not delivered', undefined, TEXTS.unconfirmed],
     ['nobody took it', undefined, false],
   ])('I3: an Undo that is %s says so', (_n, reply, failed) => {
     show('done');
     press1('undo');
     corner.sendMessage.mock.calls[0][1](reply, failed);
     expect(q('said')!.dataset['t']).toBe(TEXTS.unconfirmed);
+  });
+
+  // Through corner.ts's real sendMessage, so the error the browser gives is what the bar answers.
+  it.each([
+    ['Undo', () => (show('done'), press1('undo'))],
+    ['Try again', () => (m.fillBar.show({ name: 'error', text: 'x', retry: true }), click(TEXTS.tryAgain))],
+  ])('%s with nothing receiving it says to reload the extension', async (_n, act) => {
+    const real = await vi.importActual<typeof import('./corner')>('./corner');
+    corner.sendMessage.mockImplementationOnce(real.sendMessage);
+    const lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+    vi.stubGlobal('chrome', { runtime: { id: 'x', lastError, sendMessage: (_msg: unknown, reply: () => void) => reply() } });
+    act();
+    expect(words()).toContain(TEXTS.reloadExtension);
   });
 
   it('I5: a closed card stays closed until the next press', () => {

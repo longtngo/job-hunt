@@ -22,6 +22,7 @@ describe('TEXTS', () => {
     // The four [new] texts, built to the defaults.
     expect(TEXTS.notALink).toBe('Not a link');
     expect(TEXTS.updated).toBe('Job hunt was updated - reload this page');
+    expect(TEXTS.reloadExtension).toBe('Reload the Job hunt extension');
     expect(TEXTS.setAddress).toBe('Set the app address in Options');
     expect(TEXTS.unconfirmed).toBe("Couldn't confirm - try again");
   });

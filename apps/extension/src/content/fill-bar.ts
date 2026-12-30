@@ -213,7 +213,7 @@ function send(msg: Msg, done?: (ok: boolean) => void): void {
     if (run !== own.run) return;
     const ok = !failed && reply?.ok === true;
     done?.(ok);
-    if (!ok) own.said = (!failed && reply?.reason) || TEXTS.unconfirmed;
+    if (!ok) own.said = failed || reply?.reason || TEXTS.unconfirmed;
     paint();
   });
 }
@@ -751,7 +751,7 @@ export const fillBar = {
           if (!trusted(e, [again, words])) return;
           fillBar.show({ name: 'starting' });
           sendMessage({ type: 'fill-do', what: 'retry' }, (reply, failed) => {
-            if (failed || reply?.ok !== true) fillBar.show({ name: 'error', text: TEXTS.unconfirmed });
+            if (failed || reply?.ok !== true) fillBar.show({ name: 'error', text: failed || TEXTS.unconfirmed });
           });
         });
         el.append(words, row(again, shut));

@@ -515,7 +515,7 @@ function sendLink(url: string): void {
   show('busy');
   sendMessage({ type: 'send', url }, (reply, failed) => {
     if (failed) {
-      show('err', TEXTS.unconfirmed);
+      show('err', failed);
       return;
     }
     if (reply?.ok === true) {
@@ -533,14 +533,14 @@ function sayCovered(): void {
 
 function startFill(): void {
   sendMessage({ type: 'fill-start' }, (_reply, failed) => {
-    if (failed) show('err', TEXTS.unconfirmed);
+    if (failed) show('err', failed);
   });
 }
 
 function openApp(): void {
   sendMessage({ type: 'open' }, (reply, failed) => {
     if (failed) {
-      show('err', TEXTS.unconfirmed);
+      show('err', failed);
       return;
     }
     // openFor gives a reason in desktop mode and none when no address is stored; it opens the stored origin only.
@@ -555,7 +555,7 @@ function openApp(): void {
 function openOptions(): void {
   sendMessage({ type: 'open', page: 'options' }, (reply, failed) => {
     if (failed) {
-      show('err', TEXTS.unconfirmed);
+      show('err', failed);
       return;
     }
     if (reply?.ok !== true) {
@@ -575,7 +575,13 @@ function hideOnThisSite(): void {
   });
 }
 
-export function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed: boolean) => void): void {
+/** What a send that hit `lastError` says. Nothing receiving is a dead worker, where trying again can never help. */
+export function failText(error: { message?: string }): string {
+  return error.message?.includes('Receiving end does not exist') ? TEXTS.reloadExtension : TEXTS.unconfirmed;
+}
+
+/** `failed` is the text to show when the channel failed, else false. */
+export function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed: string | false) => void): void {
   // The orphaned tab: `chrome.runtime.id` is gone and `sendMessage` throws SYNCHRONOUSLY, so `onReply` below would
   // never run and the button would stay in whatever look it had. Every one of the five callers goes through here, so
   // the check is here; the corner renders its own X its own way, through `show`, which is the only renderer of this
@@ -585,9 +591,9 @@ export function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed
     return;
   }
   chrome.runtime.sendMessage(msg, (reply) => {
-    // Read it, and pass a boolean: an unchecked lastError logs to the page's console, and the callers only need to
-    // know the channel failed.
-    const failed = chrome.runtime.lastError !== undefined;
+    // Read it: an unchecked lastError logs to the page's console.
+    const error = chrome.runtime.lastError;
+    const failed = error !== undefined && failText(error);
     onReply(failed ? undefined : (reply as Reply | undefined), failed);
   });
 }
