@@ -28,6 +28,9 @@ export const isWeb = (u: string) => /^https?:\/\//i.test(u);
 
 export const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
+/** `shortDate`, with the year when it is not this year. */
+export const shortDateYear = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+
 /** A day gone by in a few words: its date, or `today`. */
 export const dayOrToday = (iso: string) => (daysSince(iso) > 0 ? shortDate(iso) : 'today');
 

@@ -356,7 +356,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
           </DropdownMenu>
           {!page && <Button variant="ghost" data-leave-chat className={icon} aria-label="Hide chat" title="Hide chat" onClick={onClose}><ChevronsRightIcon /></Button>}
         </div>
-        <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} onAdd={onAddSource} onManage={onManageSources} />
+        <ContextsLine job={job} resumeFile={resumeFile} sources={chat.data?.sources ?? []} earlier={chat.data?.earlier ?? []} onAdd={onAddSource} onManage={onManageSources} />
         {other && (() => {
           const [id, mark] = other.split(' ');
           return (

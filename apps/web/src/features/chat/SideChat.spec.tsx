@@ -2,7 +2,7 @@ import { Profiler } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import { EMPTY_TRACE, type ApplyRunDetail, type ChatMessage, type ChatSource, type Question, type ToolCall } from '@jh/shared';
+import { EMPTY_TRACE, type ApplyRunDetail, type ChatData, type ChatMessage, type ChatSource, type Question, type ToolCall } from '@jh/shared';
 import { server } from '../../test/setup';
 import { company, detail, testQueryClient } from '../../test/fixtures';
 import { MessageBar } from '@/features/shell/MessageBar';
@@ -28,7 +28,7 @@ const saved = (calls: ToolCall[], down: { key: string; name: string }[] = []) =>
 
 type Hit = { method: string; path: string; body: unknown };
 /** `reply`: the POST's chunks (20 ms apart); a thrown 'drop' cuts the body after them. The GET answers after 30 ms. */
-function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]; job?: Parameters<typeof detail>[1]; resume?: string | null; run?: Partial<ApplyRunDetail> | null; chatStatus?: number; post?: () => Response | Promise<Response> } = {}) {
+function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]; earlier?: ChatData['earlier']; job?: Parameters<typeof detail>[1]; resume?: string | null; run?: Partial<ApplyRunDetail> | null; chatStatus?: number; post?: () => Response | Promise<Response> } = {}) {
   const hits: Hit[] = [];
   const st = { rows: o.rows ?? [], busy: o.busy ?? false };
   const reply = (chunks: string[], end: 'done' | 'drop', saved: Partial<ChatMessage> = {}, type = 'text/plain') => async () => {
@@ -48,7 +48,7 @@ function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]
   server.use(
     http.get('*/api/jobs/:id/chat', async () => {
       await new Promise((r) => setTimeout(r, 30));
-      return o.chatStatus ? HttpResponse.json({ message: 'gone' }, { status: o.chatStatus }) : HttpResponse.json({ messages: st.rows, busy: st.busy, sources: o.sources ?? [{ key: 'reports', name: 'Reports', scope: [] }] });
+      return o.chatStatus ? HttpResponse.json({ message: 'gone' }, { status: o.chatStatus }) : HttpResponse.json({ messages: st.rows, busy: st.busy, sources: o.sources ?? [{ key: 'reports', name: 'Reports', scope: [] }], earlier: o.earlier });
     }),
     http.delete('*/api/jobs/:id/chat', ({ request }) => { hits.push({ method: 'DELETE', path: new URL(request.url).pathname, body: null }); st.rows = []; return new HttpResponse(null, { status: 204 }); }),
     http.get('*/api/jobs/:id', () => HttpResponse.json(detail(101, { company: CO, title: 'Senior Engineer', ...(o.run !== null && { applying: { runId: 9, state: o.run?.state ?? 'waiting' } }), ...o.job }))),
@@ -103,6 +103,13 @@ describe('SideChat', () => {
     const names = (await screen.findAllByRole('button')).map((b) => b.textContent).filter((t) => /\?$|bullets$/.test(t ?? '') && !t!.startsWith('Ask about'));
     expect(names).toEqual([`Why do you want to work at ${CO}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets']);
     expect(box().placeholder).toBe('Ask, or paste a question from the form');
+  });
+
+  it('the context line lists the earlier applications the chat data carries', async () => {
+    serve({ earlier: [{ title: 'Staff Engineer', at: new Date(new Date().getFullYear(), 0, 20, 12).toISOString() }] });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
+    expect(await screen.findByText('Staff Engineer, Jan 20', { exact: false })).toBeTruthy();
   });
 
   it('shows skeleton bubbles while loading', () => {

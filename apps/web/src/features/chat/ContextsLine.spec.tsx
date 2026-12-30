@@ -6,7 +6,7 @@ import { ContextsLine } from './ContextsLine';
 const job = detail(1, { title: 'Senior Engineer', score: 7, companyResearch: { research: { facts: [{ key: 'k', value: 'v', asOf: null, sources: [] }] } } as never });
 const show = (sources: ChatSource[], over: Partial<Parameters<typeof ContextsLine>[0]> = {}) => {
   const onAdd = vi.fn(); const onManage = vi.fn();
-  render(<ContextsLine job={job} resumeFile="cv.pdf" sources={sources} onAdd={onAdd} onManage={onManage} {...over} />);
+  render(<ContextsLine job={job} resumeFile="cv.pdf" sources={sources} earlier={[]} onAdd={onAdd} onManage={onManage} {...over} />);
   return { onAdd, onManage, head: () => screen.getByRole('button', { name: /^Uses the post/ }) };
 };
 
@@ -69,6 +69,14 @@ describe('ContextsLine', () => {
     expect(head().textContent).toBe('Uses the post, research, your resume and 3 more');
     fireEvent.click(head());
     expect(screen.getByText('Your notes')).toBeTruthy();
+  });
+  it('earlier applications: one counted row, a line per run, the date alone when the title is unknown, the year only when not this one', () => {
+    const y = new Date().getFullYear();
+    const { head } = show([], { earlier: [{ title: 'Staff Engineer', at: new Date(y, 0, 20, 12).toISOString() }, { title: '', at: new Date(y - 1, 10, 2, 12).toISOString() }] });
+    expect(head().textContent).toBe('Uses the post, research, your resume and 3 more');
+    fireEvent.click(head());
+    const lines = [...screen.getByText('Earlier applications').parentElement!.querySelectorAll(':scope > span > span')].map((l) => l.textContent);
+    expect(lines).toEqual(['Staff Engineer, Jan 20', `Nov 2, ${y - 1}`]);
   });
   it('no notes row for blank notes, and it is not counted', () => {
     const { head } = show([], { job: { ...job, notes: '  ' } });

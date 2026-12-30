@@ -15,7 +15,12 @@ export const EMPTY_TRACE: Trace = { v: 1, calls: [], down: [] };
 export type ChatSource = { key: string; name: string; scope: string[]; roots?: string[]; why?: 'off' | 'test-failed' | 'custom-off' | 'refused' };
 export type ChatEvent = { type: 'text'; text: string } | { type: 'call'; call: ToolCall } | { type: 'down'; down: { key: string; name: string } };
 export interface ChatMessage { id: number; role: ChatRole; text: string; outcome: ChatOutcome | null; error: string | null; at: string; trace: Trace }
-export interface ChatData { messages: ChatMessage[]; busy: boolean; sources: ChatSource[] }
+/** `earlier`: the candidate's submitted applications to this company that the chat is told about. */
+export interface ChatData { messages: ChatMessage[]; busy: boolean; sources: ChatSource[]; earlier: { title: string; at: string }[] }
+/** One earlier application as the chat prompt is given it: the essay answers that were sent. */
+export type EarlierApplication = { title: string; at: string; answers: { question: string; answer: string }[] };
+export const EARLIER_RUNS_MAX = 3;
+export const EARLIER_ANSWER_MAX = 1500;
 
 export const CHAT_TEXT_MAX = 8000;
 /** The history budget in characters, including the new question. */

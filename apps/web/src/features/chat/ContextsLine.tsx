@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
-import { BookOpen, Briefcase, Folder, Gauge, Globe, Plus, StickyNote, TriangleAlert, User, Wrench, type LucideIcon } from 'lucide-react';
-import type { ChatSource, JobDetail } from '@jh/shared';
-import { plural } from '@/lib/format';
+import { BookOpen, Briefcase, Folder, Gauge, Globe, History, Plus, StickyNote, TriangleAlert, User, Wrench, type LucideIcon } from 'lucide-react';
+import type { ChatData, ChatSource, JobDetail } from '@jh/shared';
+import { plural, shortDateYear } from '@/lib/format';
 
 const WHY = { off: 'Off in Settings → Chat and AI tools.', 'test-failed': 'Its last test failed. Test it in Settings → Chat and AI tools.', 'custom-off': 'Custom servers are turned off on this server.', refused: "A report folder can't be used. Fix it in Settings → Chat and AI tools." } as const;
 const KEY = 'chat-contexts-open';
@@ -34,7 +34,7 @@ function usesOf(items: number, research: boolean, resume: boolean): string {
 }
 
 /** What the chat can read, as one collapsed line; open, one line per source and the two ways into Settings. */
-export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { job: JobDetail | undefined; resumeFile: string | null; sources: ChatSource[]; onAdd: () => void; onManage: () => void }) {
+export function ContextsLine({ job, resumeFile, sources, earlier, onAdd, onManage }: { job: JobDetail | undefined; resumeFile: string | null; sources: ChatSource[]; earlier: ChatData['earlier']; onAdd: () => void; onManage: () => void }) {
   const [open, setOpen] = useState(wasOpen);
   const facts = job?.companyResearch?.research?.facts.length;
   const items: Parameters<typeof Item>[0][] = [
@@ -43,6 +43,7 @@ export function ContextsLine({ job, resumeFile, sources, onAdd, onManage }: { jo
     ...(job?.score != null ? [{ Icon: Gauge, name: 'Score', note: `${job.score}/10` }] : []),
     ...(resumeFile ? [{ Icon: User, name: 'Your resume', note: resumeFile }] : []),
     ...(job?.notes.trim() ? [{ Icon: StickyNote, name: 'Your notes' }] : []),
+    ...(earlier.length ? [{ Icon: History, name: 'Earlier applications', note: earlier.map((e, n) => <span key={n} className="block">{e.title ? `${e.title}, ` : ''}{shortDateYear(e.at)}</span>) }] : []),
     ...sources.map((s) => ({
       Icon: s.key === 'reports' ? Folder : Wrench, name: s.name, kind: 'MCP server',
       note: s.why ? WHY[s.why] : s.key === 'reports' ? reportsNote(s.scope, s.roots) : s.scope.join(', '),

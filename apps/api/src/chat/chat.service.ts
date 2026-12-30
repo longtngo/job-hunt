@@ -1,17 +1,18 @@
 import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
-import { CHAT_HISTORY_MAX, CHAT_TEXT_MAX, ChatInput, errorMessage, prompts, type ChatData, type ChatEvent, type ChatSource, type ChatJob, type ChatRole, type JobDetail, type ToolCall } from '@jh/shared';
+import { CHAT_HISTORY_MAX, CHAT_TEXT_MAX, ChatInput, companyKey, EARLIER_ANSWER_MAX, EARLIER_RUNS_MAX, errorMessage, prompts, type ChatData, type EarlierApplication, type FieldSource, type ChatEvent, type ChatSource, type ChatJob, type ChatRole, type JobDetail, type ToolCall } from '@jh/shared';
 import { streamText } from 'ai';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
 import type { ServerResponse } from 'node:http';
 import { classify as classifyError } from '../ai/classify';
 import type { Models, Server } from '../ai/models';
 import { searchGuard } from '../ai/search-guard';
 import { AiTimeout, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
-import { chatMessages } from '../db/schema';
+import { applyRuns, chatMessages } from '../db/schema';
 import { DB } from '../db/tokens';
-import { JobsService } from '../jobs/jobs.service';
+import { JobsService, originalLabel } from '../jobs/jobs.service';
 import { parse } from '../parse';
+import { safeExtract, storedRun } from '../stored-json';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { ProfileService } from '../profile/profile.service';
 import { callOf, classify, parseTrace, resultOf } from './chat-trace';
@@ -25,6 +26,9 @@ export const CHAT_TIMEOUT_DEFAULT = TIMEOUT_MS.chat;
 const TIMED_OUT = "The AI didn't answer within 3 minutes.";
 /** A run can end with no text (its turns spent on tools): saved as an error so the user gets Try again, not an empty bubble. */
 const NO_ANSWER = 'The AI came back empty.';
+
+/** The only answers the chat is shown from an earlier application. An allowlist: every other source (self-ID, contact details) stays out. */
+const ESSAY_SOURCES: ReadonlySet<string> = new Set<FieldSource>(['essay', 'essay-edited', 'drafted']);
 
 export type ChatRow = typeof chatMessages.$inferSelect;
 /** A cut at `n` UTF-16 units that never leaves half a surrogate pair. */
@@ -85,6 +89,28 @@ export class ChatService {
     return this.db.select().from(chatMessages).where(eq(chatMessages.jobId, jobId)).orderBy(asc(chatMessages.id)).all();
   }
 
+  /** The newest submitted applications to this job or company that carry an essay answer. Never throws: a chat without them still works. */
+  private earlier(jobId: number): EarlierApplication[] {
+    try {
+      const key = companyKey(originalLabel(this.db, jobId)?.company ?? '');
+      const same = key ? or(eq(applyRuns.jobId, jobId), sql`${safeExtract(applyRuns.fieldsJson, '$.companyKey')} = ${key}`) : eq(applyRuns.jobId, jobId);
+      const out: EarlierApplication[] = [];
+      // ponytail: reads every matching run (one company's applications); page it if that ever grows large.
+      for (const r of this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), same)).orderBy(desc(applyRuns.id)).all()) {
+        const answers = (storedRun(r.fieldsJson)?.fields ?? [])
+          .filter((f) => ESSAY_SOURCES.has(f.source) && f.value.trim())
+          .map((f) => ({ question: f.label, answer: cut(f.value, EARLIER_ANSWER_MAX) }));
+        if (!answers.length) continue;
+        out.push({ title: originalLabel(this.db, r.jobId)?.title ?? '', at: (r.endedAt ?? r.createdAt).toISOString(), answers });
+        if (out.length === EARLIER_RUNS_MAX) break;
+      }
+      return out;
+    } catch {
+      this.log.warn(`chat-earlier-unreadable ${JSON.stringify({ jobId })}`); // code only
+      return [];
+    }
+  }
+
   get(jobId: number): ChatData {
     this.jobs.job(jobId); // 404
     const messages = this.rows(jobId).map((r) => ({ id: r.id, role: r.role, text: r.text, outcome: r.outcome, error: r.error, at: r.createdAt.toISOString(), trace: parseTrace(r.traceJson, () => this.log.warn(`chat-trace-unreadable ${JSON.stringify({ jobId, id: r.id })}`)) }));
@@ -94,7 +120,8 @@ export class ChatService {
     } catch {
       this.log.warn(`chat-sources-unreadable ${JSON.stringify({ jobId })}`); // code only; a bad servers row never fails the read
     }
-    return { messages, busy: this.live.has(jobId), sources };
+    const earlier = this.earlier(jobId).map(({ title, at }) => ({ title, at }));
+    return { messages, busy: this.live.has(jobId), sources, earlier };
   }
 
   stop(jobId: number): void {
@@ -158,7 +185,8 @@ export class ChatService {
       res.writeHead(200, { 'content-type': ndjson ? 'application/x-ndjson; charset=utf-8' : 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-accel-buffering': 'no' });
       servers = this.servers.enabled(); // inside the try: a throw ends the send as an error row, never leaves the chat live
       const profile = this.profiles.chatProfile();
-      const system = prompts.chat(chatJobOf(detail), profile, { tools: servers.length > 0, reports: servers.some((s) => s.key === 'reports'), calls: profile.toolCalls });
+      const earlier = this.earlier(jobId);
+      const system = prompts.chat(chatJobOf(detail), profile, { tools: servers.length > 0, reports: servers.some((s) => s.key === 'reports'), calls: profile.toolCalls }, earlier);
       promptChars = system.length + history.reduce((n, m) => n + m.content.length, 0);
       this.log.log(`chat-start ${JSON.stringify({ jobId, promptChars, historyRows })}`);
       const contact = this.profiles.contact();
@@ -166,7 +194,7 @@ export class ChatService {
         servers,
         guard: searchGuard({
           ...contact,
-          texts: [profile.resumeText, profile.linkedinText, profile.preferences.note, ...profile.preferences.dealbreakers, detail.notes].map((t) => t ?? ''),
+          texts: [profile.resumeText, profile.linkedinText, profile.preferences.note, ...profile.preferences.dealbreakers, detail.notes, ...earlier.flatMap((e) => e.answers.map((a) => a.answer))].map((t) => t ?? ''),
           // The role and the employer are searched together, in either order.
           publicTexts: [detail.title, detail.company, detail.parse?.description, `${detail.title ?? ''} ${detail.company ?? ''}`, `${detail.company ?? ''} ${detail.title ?? ''}`].map((t) => t ?? ''),
         }),
