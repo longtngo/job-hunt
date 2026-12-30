@@ -106,8 +106,9 @@ export const scanArgs = (known: Known, probe?: Probe) => ({
   probe,
 });
 
-/** Which pair to probe: the one under its input's name, else the one stamped with its id. `rs`: the react-select box stamped `id` instead. */
-export type Probe = { name: string | null; id: string; rs?: true };
+/** Which pair to probe: the one under its input's name, else the one stamped with its id. `rs`: the react-select box stamped `id` instead.
+ * `wall`: neither, but whether the page is a sign-in wall. */
+export type Probe = { name: string | null; id: string; rs?: true; wall?: true };
 
 /** Runs in the page: self-contained, no closures over module scope. */
 export function scan(
@@ -166,8 +167,25 @@ export function scan(
   /** The box after scrolling `el` into view, and whether it misses the viewport. */
   const place = (el: Element) => {
     // 'instant': a page's CSS scroll-behavior: smooth would leave the box below read before the scroll lands.
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    // The wall look never scrolls: a scroll event closes menus on some pages.
+    if (!a.probe?.wall) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const b = el.getBoundingClientRect();
+    // Unscrolled, a box is off only past the left or top edge of everything it scrolls in, or, fixed (a closed drawer),
+    // outside the window.
+    // ponytail: a box clipped, or right of or below a scroller, reads as shown; an IntersectionObserver would tell.
+    if (a.probe?.wall) {
+      let [x, y] = [b.right, b.bottom];
+      for (let e: Element | null = el; e; e = e.parentElement) {
+        if (getComputedStyle(e).position === 'fixed') {
+          const f = e.getBoundingClientRect();
+          return { b, off: x <= 0 || y <= 0 || f.left >= innerWidth || f.top >= innerHeight };
+        }
+        // The page's own scroll is its root element's (the body's in quirks mode).
+        x += e.parentElement?.scrollLeft ?? 0;
+        y += e.parentElement?.scrollTop ?? 0;
+      }
+      return { b, off: x <= 0 || y <= 0 };
+    }
     const off =
       b.right <= 0 ||
       b.bottom <= 0 ||
@@ -352,7 +370,7 @@ export function scan(
     const box = el ? rsBox(el) : null;
     return { shows: el && box ? rsValues(el, box) : [] } as never;
   }
-  if (a.probe) {
+  if (a.probe && !a.probe.wall) {
     const { name, id } = a.probe;
     let bs: Element[] = [];
     if (name === null) bs = [...document.querySelectorAll('[data-jh-f]')].filter((e) => e.getAttribute('data-jh-f') === id);
@@ -689,6 +707,53 @@ export function scan(
     }
   }
 
+  /** What stands in the way of the form: a password, CAPTCHA or code step. */
+  const wallOf = (): PageRead['wall'] => {
+    const inputs = [...document.querySelectorAll('input')];
+    return inputs.some(
+      (i) => i.type === 'password' && visible(i),
+    )
+      ? 'password'
+      : [...document.querySelectorAll('iframe')].some(
+            (f) =>
+              CAPTCHA.test(f.src) &&
+              // An invisible reCAPTCHA's badge is not a challenge.
+              !f.closest('.grecaptcha-badge') &&
+              !/[?&]size=invisible(&|$)/i.test(f.src) &&
+              visible(f),
+          )
+        ? 'captcha'
+        : inputs.some(
+              (i) =>
+                visible(i) &&
+                (/\bone-time-code\b/i.test(
+                  i.getAttribute('autocomplete') ?? '',
+                ) ||
+                  /verification code|one-time code/i.test(labelOf(i))),
+            )
+          ? 'code'
+          : null;
+  };
+
+  // A sign-in wall: a wall on a page that is not the application by the cold rule, and that embeds no other form. A field
+  // that asks (no search box, select, checkbox or field of a dropped form) may be a later step's, and a textarea, radio or
+  // file field is never a user name. A button that says submit, send, finish or complete and later application may
+  // send one, unless it begins as a sign-in ("Sign in to submit your application"); beside a CAPTCHA frame, which
+  // stays once solved, so may any button saying submit, send, apply or application. Returns before the stamps: the page is not changed.
+  if (a.probe?.wall) {
+    const w = wallOf();
+    const asked = units.filter((u) => !isSearch(u) && u.kind !== 'select' && u.kind !== 'checkbox' && !(u.form && dropped(u.form)));
+    const named = (re: RegExp) => [...document.querySelectorAll(BUTTONS)].some((el) => re.test(textOfControl(el)) && usable(el));
+    const signIn =
+      !formSeen &&
+      !embeds() &&
+      !named(/^(?!\W*(?:sign|log)[\s-]*in\b).*\b(?:submit|send|finish|complete)\b.*\bapplication\b/i) &&
+      (w === 'code' ||
+        (w === 'password' && asked.length <= 1 && !asked.some((u) => u.kind === 'textarea' || u.kind === 'radio' || u.kind === 'file')) ||
+        (w === 'captcha' && asked.length === 0 && !named(/\b(?:appl(?:y|ication)|submit|send)\b/i)));
+    return { signIn } as never;
+  }
+
   // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
   const ours = (v: string | null) =>
     v !== null && /^[1-9]\d*$/.test(v) && Number(v) < nextId;
@@ -917,33 +982,10 @@ export function scan(
     }
   }
 
-  const inputs = [...document.querySelectorAll('input')];
-  const wall: PageRead['wall'] = inputs.some(
-    (i) => i.type === 'password' && visible(i),
-  )
-    ? 'password'
-    : [...document.querySelectorAll('iframe')].some(
-          (f) =>
-            CAPTCHA.test(f.src) &&
-            // An invisible reCAPTCHA's badge is not a challenge.
-            !f.closest('.grecaptcha-badge') &&
-            !/[?&]size=invisible(&|$)/i.test(f.src) &&
-            visible(f),
-        )
-      ? 'captcha'
-      : inputs.some(
-            (i) =>
-              visible(i) &&
-              (/\bone-time-code\b/i.test(
-                i.getAttribute('autocomplete') ?? '',
-              ) ||
-                /verification code|one-time code/i.test(labelOf(i))),
-          )
-        ? 'code'
-        : null;
+  const wall = wallOf();
 
   /** An open shadow root (nested ones included) holding 2+ visible inputs. */
-  const shadowForm = () => {
+  function shadowForm() {
     const roots: (Document | ShadowRoot)[] = [document];
     for (let i = 0; i < roots.length; i++) {
       const r = roots[i];
@@ -957,16 +999,19 @@ export function scan(
         return true;
     }
     return false;
-  };
-  const embedded =
-    fields.length === 0 &&
-    ([...document.querySelectorAll('iframe')].some((f) => {
-      const b = f.getBoundingClientRect();
-      return (
-        !CAPTCHA.test(f.src) && visible(f) && b.width >= 300 && b.height >= 200
-      );
-    }) ||
-      shadowForm());
+  }
+  /** Another form may be inside the page: a large iframe or a shadow root (a declaration: the wall look calls it too). */
+  function embeds() {
+    return (
+      [...document.querySelectorAll('iframe')].some((f) => {
+        const b = f.getBoundingClientRect();
+        return (
+          !CAPTCHA.test(f.src) && visible(f) && b.width >= 300 && b.height >= 200
+        );
+      }) || shadowForm()
+    );
+  }
+  const embedded = fields.length === 0 && embeds();
 
   const body = strip(document.body?.innerText ?? '');
   const step = STEP.exec(body);

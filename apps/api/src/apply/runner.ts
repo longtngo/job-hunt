@@ -34,7 +34,7 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
+import { atSignInWall, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
 import type { Gate, UserRequest } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
@@ -70,6 +70,8 @@ export type RunnerOpts = {
   timing?: Partial<Timing>;
   /** The signed-in check Greenhouse's form makes on load (default MyGreenhouse's /users/self); a spec points it at its fixture. */
   selfUrl?: RegExp;
+  /** Pages that are always a sign-in (default the big identity providers); a spec points it at its fixture. */
+  signInUrl?: RegExp;
   /** Hosts whose upload chip is a file's value (default Greenhouse's two); a spec points it at its fixture. */
   chipHosts?: string[];
 };
@@ -79,6 +81,8 @@ export type RunnerOpts = {
 const TIMING: Timing = { settleMs: 2000, pollMs: 15_000, actionMs: 1000, quietSettleMs: 5000, pendingCapMs: 15_000, gotoMs: 30_000, settleCapMs: 15_000, upload: UPLOAD_MS };
 /** MyGreenhouse's signed-in check: a 200 means the form fills itself from the account (on the first focus of a profile field). */
 const SELF_URL = /^https:\/\/my\.greenhouse\.io\/users\/self/;
+/** Single sign-on pages: nothing sent there can be an application, with or without a password field. */
+export const SIGN_IN_URL = /^https:\/\/(?:(?:accounts\.google|appleid\.apple|login\.microsoftonline|login\.live)\.com\/|www\.linkedin\.com\/(?:oauth\/|uas\/|login|checkpoint\/))/;
 /** E0: the form is stable once two reads this far apart are equal, within the cap. */
 const SELF_STABLE_MS = 300;
 const SELF_CAP_MS = 5000;
@@ -536,7 +540,8 @@ export class ApplyRunner {
   /**
    * The user may have sent under control: every end of the run is `confirm` (S1). After the form was seen, a carrying
    * non-GET counts; in an assumed period (control taken before it was seen), any send the gate's onUserPost names too.
-   * A takeover at a wall turn before the form was seen opens neither: nothing sent in it counts.
+   * That period begins at your first click, key or text on a page that is not a sign-in wall (input()), so a sign-in
+   * is not counted.
    */
   private maybeSent = false;
   /** The stop policy and review scope, fixed when the run starts (a Settings change applies to the next run). */
@@ -578,8 +583,6 @@ export class ApplyRunner {
   private latest: PageRead | null = null;
   private tookControl = 0;
   private cdp?: { page: Page; s: Promise<CDPSession> };
-  /** The waiting turn the host was last given; null in every other state. */
-  private turn: ApplyTurn | null = null;
   /** Cookies when a wall turn began; with those at the next hand-back, one entry of `walls` (Task 15 keeps logins). */
   private wallStart: Cookie[] | null = null;
   readonly walls: { start: Cookie[]; end: Cookie[] }[] = [];
@@ -836,10 +839,10 @@ export class ApplyRunner {
     if (this.releasing) return void this.toConfirm(); // the forward click may have sent: never back to a form
     this.ac.abort(new Error('took control'));
     this.handing = null;
-    // A sign-in, CAPTCHA or code turn is expected to send: not an assumed period, so a sign-in is never the application.
-    const atWall = Object.values(WALL_TURN).some((w) => w.turn === this.turn);
     // A period whose hand-back was not decided (a hand-back interrupted) keeps its start: its sends still count.
-    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null, assumed: this.formDoc === null && !atWall };
+    // Assumed from the start only when the form was read before a reopen (any page of it may be this one) or you may have
+    // sent already; else from your first input past a sign-in wall (input()).
+    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null, assumed: this.formDoc === null && (this.formBefore || this.maybeSent) };
     this.ctl = 'user';
     // The essay drafts asked so far stay readable while you type (the questions go: nothing is asked under your control).
     for (const q of this.questions) if (q.kind === 'essay' && q.draft) this.drafts.set(q.label, q.draft);
@@ -913,9 +916,13 @@ export class ApplyRunner {
 
   /** One forwarded input (I3): only under user control, re-checked before each CDP send. */
   async input(e: ViewInput): Promise<void> {
-    const page = this.page;
-    if (this.closing || this.ctl !== 'user' || !page) throw new ConflictException('Take control first.');
-    if (this.reloading) throw new ConflictException(RELOADING);
+    const page = this.inputPage();
+    const period = this.period;
+    if (period && !period.formSeen && !period.assumed && (e.type === 'click' || e.type === 'key' || e.type === 'text')) {
+      // Looked at before the input goes to the page: a send it makes is judged in an assumed period.
+      if (!(await this.signInPage(page))) period.assumed = true;
+      this.inputPage(); // a hand-back, a reload or a close may have begun during the look
+    }
     this.o.gate.noteUserAction(e.type);
     if (e.type !== 'wheel') {
       this.inputs++;
@@ -928,6 +935,21 @@ export class ApplyRunner {
       this.cdp = { page, s: (this.ctx as BrowserContext).newCDPSession(page) };
     }
     await dispatchInput(await this.cdp.s, page, e, () => this.ctl === 'user' && !this.reloading);
+  }
+
+  /** The run page, for an input of yours; refused while it is not yours to use. */
+  private inputPage(): Page {
+    if (this.closing || this.ctl !== 'user' || !this.page) throw new ConflictException('Take control first.');
+    if (this.reloading) throw new ConflictException(RELOADING);
+    return this.page;
+  }
+
+  /** Whether `page` is a sign-in. One that does not answer is not: then your send counts (the safe side). */
+  private async signInPage(page: Page): Promise<boolean> {
+    if ((this.o.signInUrl ?? SIGN_IN_URL).test(page.url())) return true;
+    // A navigation cuts a look off (a double click on Sign in): taken once more, within the same bound.
+    const wall = atSignInWall(page).catch(() => atSignInWall(page));
+    return (await within(wall, READ_MS)) && (await wall.catch(() => false));
   }
 
   /**
@@ -1127,7 +1149,7 @@ export class ApplyRunner {
       if (this.period?.assumed) counted(r);
     };
     this.o.gate.onUserSend = (r) => {
-      if (this.period?.formSeen || this.period?.assumed) counted(r); // not at a wall before the form was seen: the sign-in carries your email
+      if (this.period?.formSeen || this.period?.assumed) counted(r); // not before your first input past a wall: the sign-in carries your email
     };
     const blocked = new Set<string>(); // once per run per op
     this.o.gate.onDraftBlocked = (op) => {
@@ -2373,7 +2395,6 @@ export class ApplyRunner {
     if (s === 'confirm') this.o.gate.forget();
     else if (s === 'stopped') this.o.gate.dropBodies();
     this.state = s;
-    this.turn = o?.turn ?? null;
     this.stopAsk = this.chosen = null;
     this.clearAttach?.(); // an attach in flight ends with Stop or confirm
 

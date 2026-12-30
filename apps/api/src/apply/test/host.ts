@@ -101,13 +101,13 @@ export const TIMING = { pollMs: 4000, upload: { window: 2500, quiet: 1000, pendi
 /** Serves `routes`, starts a gated Chrome and a runner over a fake host, runs `body`, and always closes all three. */
 export function withRunner(
   routes: Record<string, FormRoute>,
-  o: Parameters<typeof fakeHost>[0] & { b2?: boolean } & Partial<Pick<RunnerOpts, 'beforeRelease' | 'models' | 'timing' | 'selfUrl' | 'chipHosts'>>,
+  o: Parameters<typeof fakeHost>[0] & { b2?: boolean } & Partial<Pick<RunnerOpts, 'beforeRelease' | 'models' | 'timing' | 'selfUrl' | 'signInUrl' | 'chipHosts'>>,
   body: (t: { f: Forms; g: Gated; h: FakeHost; runner: ApplyRunner }) => Promise<void>,
 ): () => Promise<void> {
   return () =>
     withGated(routes, { b2: o.b2 }, async (f, g) => {
       const h = fakeHost(o);
-      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? essaysAsked(), host: h.host, beforeRelease: o.beforeRelease, timing: { ...TIMING, ...o.timing }, selfUrl: o.selfUrl, chipHosts: o.chipHosts });
+      const runner = new ApplyRunner({ context: async () => g.ctx, gate: g.gate, models: o.models ?? essaysAsked(), host: h.host, beforeRelease: o.beforeRelease, timing: { ...TIMING, ...o.timing }, selfUrl: o.selfUrl, signInUrl: o.signInUrl, chipHosts: o.chipHosts });
       try {
         await body({ f, g, h, runner });
       } finally {

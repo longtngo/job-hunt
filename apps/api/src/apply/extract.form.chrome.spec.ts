@@ -1,9 +1,9 @@
 // readPage: which page is the application form (formSeen), its Apply controls, and the required custom controls it cannot
 // read (unread). Real headless Chrome behind port 0; the pages are the reviewers' ATS shapes and fixtures.
 import { describe, expect, it } from 'vitest';
-import { readPage } from './extract';
+import { atSignInWall, readPage } from './extract';
 import { ATS_PAGES } from './test/ats-pages';
-import { cold, form, on, withGated } from './test/forms';
+import { cold, form, NE, on, withGated } from './test/forms';
 
 const T = 30_000;
 const unknown = { formKnown: false, written: {}, nextId: 1 };
@@ -318,5 +318,46 @@ describe('a GET form under the application bar', () => {
   it('one required field and no file input is dropped: no fields warm', () =>
     on(`<form method=get><label for=n>Name</label><input id=n name=n required><label for=e>Email</label><input id=e name=e><button type=submit>Submit application</button></form>`, async (page) => {
       expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+});
+
+const CAPTCHA = '<iframe src=/recaptcha width=300 height=100></iframe>';
+const PASSWORD = '<label for=pw>Password</label><input id=pw type=password>';
+const CODE = '<label for=otp>Code</label><input id=otp autocomplete=one-time-code>';
+const EMAIL = '<label for=u>Email</label><input id=u>';
+const LOGIN = `<form method=post>${EMAIL}${PASSWORD}<button>Sign in</button></form>`;
+
+describe('atSignInWall', () => {
+  it.each([
+    // No search box, select, checkbox or field of a dropped form asks anything; neither a disabled button nor a link names an application.
+    ['a bot check', `${CAPTCHA}<input type=search aria-label=Jobs><select aria-label=Lang><option>en</option></select><label><input type=checkbox> I am human</label><form method=get><input aria-label=Keywords><button>Go</button></form><a href=#>Apply</a><button disabled>Submit application</button><button>Verify</button>`, true],
+    ['a later step beside a bot check', `${CAPTCHA}<label for=c>City</label><input id=c>`, false],
+    ['a one-click application beside a bot check', `${CAPTCHA}<button>Apply now</button>`, false],
+    ['a last step beside a bot check, with a plain Submit', `${CAPTCHA}<label><input type=checkbox> I agree</label><button>Submit</button>`, false],
+    ['a last step beside a bot check, with a Send button', `${CAPTCHA}<button>Send</button>`, false],
+    ['a last step that asks for a code', `${CODE}<button>✓ Review and send application</button>`, false],
+    ['a login box beside a question', `${LOGIN}<form><textarea aria-label=Why></textarea></form>`, false],
+    ['a login box beside a yes-or-no question', `${LOGIN}<form><label><input type=radio name=visa> Yes</label></form>`, false],
+    ['a login box beside an upload outside any form', `${LOGIN}<input type=file aria-label=Resume>`, false],
+    ['a login box beside an iframe', `${LOGIN}<iframe width=600 height=400></iframe>`, false],
+    ['a login box beside a shadow root', `${LOGIN}<div><template shadowrootmode=open><input><input></template></div>`, false],
+    ['a password left of the page or above it', '<input type=password style=position:absolute;left:-9999px><input type=password style=position:absolute;top:-9999px>', false],
+    ['passwords in closed fixed drawers on every side', `${['right:-400px;top:0', 'bottom:-400px', 'left:-400px;top:0', 'top:-400px'].map((at) => `<div style=position:fixed;width:300px;${at}><input type=password></div>`).join('')}<button>Submit</button>`, false],
+    // The name is scrolled off above its scroller, the email off to the left of its own.
+    ['a new password under fields scrolled away in inner scrollers', '<div style=height:60px;overflow:auto><input aria-label=Name><div style=height:1000px></div></div><div style=width:200px;overflow:auto;white-space:nowrap><input aria-label=Email><span style=display:inline-block;width:2000px></span></div><input type=password><script>for (const d of document.querySelectorAll("div[style*=auto]")) d.scrollTo(9999, 9999)</script>', false],
+    ['a password with two fields beside it', `${EMAIL}<label for=c>City</label><input id=c>${PASSWORD}`, false],
+    ['a code, whatever else is asked', `${EMAIL}<label for=ph>Phone</label><input id=ph>${CODE}<button>Apply</button><button>Sign in to submit your application</button><button>Send code</button>`, true],
+    ['an application that asks for a code', form(NE + CODE), false],
+  ])('%s', (_n, html, wall) => on(html, async (page) => expect(await atSignInWall(page)).toBe(wall)), T);
+
+  it('leaves no trace: no stamp and no scroll event, with fields above and below the viewport', () =>
+    on(`<div style=width:3000px;height:200px></div>${EMAIL}${PASSWORD}<div style=height:3000px></div><input type=search aria-label=Jobs><div style=height:3000px></div>`, async (page) => {
+      const scrolls = () => page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([window.scrolls, scrollX, scrollY]))))');
+      await page.evaluate("scrollTo(1000, 1000); addEventListener('scroll', () => window.scrolls++, true)");
+      await scrolls(); // the set-up's own scroll event has fired
+      await page.evaluate('window.scrolls = 0');
+      expect(await atSignInWall(page)).toBe(true);
+      expect(await scrolls()).toEqual([0, 1000, 1000]);
+      expect(await page.locator('[data-jh-f], [data-jh-c], [data-jh-doc]').count()).toBe(0);
     }), T);
 });

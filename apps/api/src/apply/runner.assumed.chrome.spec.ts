@@ -3,7 +3,7 @@
 // the gate; each run starts stopped (no-apply, or a page with no Apply at all) with its page open.
 import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ApplyRunner } from './runner';
+import { type ApplyRunner, SIGN_IN_URL } from './runner';
 import { NE, OK_PAGE, until, wait } from './test/forms';
 import { answering, type FakeHost, posts, withQuickRunner as withRunner } from './test/host';
 
@@ -41,6 +41,7 @@ const FETCHFORM = `<h1>Engineer at Acme</h1><form id=f onsubmit="event.preventDe
 const PAGE1 = '<h1>Engineer at Acme</h1><p>Step 1 of 2</p><form method=post action=/p2><label for=e>Email address</label><input id=e name=e><label for=n>Full name</label><input id=n name=n><button id=s type=submit>Next</button></form>';
 const PAGE2 = (button: string) => '<p>Step 2 of 2</p>' + form('/p3', '<label for=c>City</label><input id=c name=c>', button);
 const PAGE3 = form('/done', '<label for=ln>LinkedIn profile</label><input id=ln name=ln>');
+const SIGNIN = '<h1>Sign in to apply</h1><form method=post action=/login><label for=u>Email</label><input id=u name=u><label for=pw>Password</label><input id=pw name=pw type=password><button id=s type=submit>Sign in</button></form>';
 const APPLY_POST = '<h1>Engineer at Acme</h1><label for=q>Search jobs</label><input id=q name=q><p><a href=/single>Apply</a></p>';
 
 /** `body` on a run whose stopped page links (#go) to `/x`, the person's page. */
@@ -254,6 +255,150 @@ describe('the assumed period: a send you make yourself is never lost', () => {
       expect(h.state?.s).toBe('confirm');
     },
   ), T);
+
+  /** A run waiting at the sign-in wall of /x, whose sign-in leads to `next`. */
+  const atSignIn = (next: string, body: Parameters<typeof withRunner>[2]) =>
+    withRunner({ '/x': { html: SIGNIN }, '/login': { html: next }, '/done': { html: OK_PAGE } }, {}, async (t) => {
+      void t.runner.run(t.f.url('/x'));
+      await t.h.until('waiting');
+      expect(t.h.state?.turn).toBe('sign-in');
+      await body(t);
+    });
+  const signIn = async (runner: ApplyRunner, f: Parameters<typeof send>[1]) => {
+    await type(runner, '#u', 'ada@x.io');
+    await type(runner, '#pw', 'hunter2');
+    await send(runner, f);
+    await runner.page!.waitForURL('**/login');
+  };
+
+  it('(222) a form you send after signing in at a wall is counted', atSignIn(form('/done'), async ({ f, h, runner }) => {
+    runner.takeControl();
+    await signIn(runner, f);
+    expect(sent(h)).toBe(false); // the sign-in is not the application
+    await type(runner, '#fn', 'Ada Lovelace');
+    await send(runner, f);
+    await closes(runner, h);
+  }), T);
+
+  it('(221) a sign-in after Stop is not counted', atSignIn(APPLY_POST, async ({ f, h, runner }) => {
+    await runner.stop();
+    runner.takeControl();
+    await signIn(runner, f);
+    expect(sent(h)).toBe(false);
+    await runner.close('timed-out');
+    expect(h.closed).toBe('timed-out');
+  }), T);
+
+  it('(s1) a sign-in that removes the wall by script, then Enter as the first input after it: counted', withRunner(
+    {
+      '/x': { html: `<div id=w><label for=pw>Password</label><input id=pw type=password><button id=in onclick="w.remove();f.hidden=false;fn.focus()">Sign in</button></div><form id=f hidden method=post action=/done>${PREFILLED}<button type=submit>Submit application</button></form>` },
+      '/done': { html: OK_PAGE },
+    },
+    {},
+    async ({ f, h, runner }) => {
+      void runner.run(f.url('/x'));
+      await h.until('waiting');
+      runner.takeControl();
+      await click(runner, '#in');
+      await runner.page!.locator('#fn:focus').waitFor();
+      await runner.input({ type: 'key', key: 'Enter' });
+      await until(() => posts(f).length > 0, 'the send');
+      await closes(runner, h);
+    },
+  ), T);
+
+  it.each([false, true])('(s2) a reopened sign-in page is counted only when the form had been read (%s)', (formBefore) => withRunner(
+    { '/x': { html: SIGNIN }, '/login': { html: APPLY_POST } },
+    {},
+    async ({ f, h, runner }) => {
+      await runner.run(f.url('/x'), { reopen: true, formBefore });
+      await signIn(runner, f);
+      expect(sent(h)).toBe(formBefore);
+    },
+  )(), T);
+
+  it('(s2b) once a reopened run has read the form, only a send that carries your values counts again', withRunner(
+    { '/x': { html: form('/done', NE + '<label for=c>Cover letter</label><textarea id=c name=c required></textarea>') + `<button id=a onclick="fetch('/g/collect',{method:'POST',body:'en=click'})">Details</button>` } },
+    {},
+    async ({ f, h, runner }) => {
+      await runner.run(f.url('/x'), { reopen: true, formBefore: true });
+      void runner.handBack();
+      await h.until('waiting', 30_000);
+      runner.takeControl();
+      await send(runner, f, '#a');
+      expect(sent(h)).toBe(false);
+    },
+  ), T);
+
+  it('(s3) after a send of yours, a later control period counts from the start', onPage(
+    form('/processing'),
+    // The Apply link keeps the hand-back from reading this page as the form: the run still has read none.
+    { '/processing': { html: '<p>Processing</p><a href=/processing>Apply</a>' } },
+    {},
+    async ({ f, h, runner }) => {
+      await send(runner, f);
+      await runner.page!.waitForURL('**/processing');
+      await runner.handBack(); // ends with the run yours to take: no confirmation yet
+      expect(h.submitted).toBeNull();
+      runner.takeControl();
+      await runner.page!.evaluate((html) => (document.body.innerHTML = html), OK_PAGE);
+      await runner.handBack();
+      expect(h.submitted).not.toBeNull();
+    },
+  ), T);
+
+  it.each([
+    ['throws', () => Promise.reject(new Error('gone'))],
+    ['never answers', () => new Promise(() => undefined)],
+  ])('(s4) a page that %s at the look is no wall: your send counts', (_n, look) => atSignIn(APPLY_POST, async ({ f, h, runner }) => {
+    runner.takeControl();
+    const spy = vi.spyOn(runner.page!, 'evaluate').mockImplementation(look);
+    await click(runner, '#s'); // the only input: one look
+    spy.mockRestore();
+    await until(() => posts(f).length > 0, 'the send', 20_000);
+    expect(sent(h)).toBe(true);
+  })(), T);
+
+  it('(s4b) a look cut off once is taken again: the sign-in is not counted', atSignIn(APPLY_POST, async ({ f, h, runner }) => {
+    runner.takeControl();
+    vi.spyOn(runner.page!, 'evaluate').mockRejectedValueOnce(new Error('navigated'));
+    await signIn(runner, f);
+    expect(sent(h)).toBe(false);
+  }), T);
+
+  it('(s5) a reload begun during the look refuses the input, which opens no user window; a scroll looks at nothing', atSignIn(APPLY_POST, async ({ g, runner }) => {
+    runner.takeControl();
+    let answer!: () => void;
+    const held = new Promise<{ signIn: boolean }>((r) => (answer = () => r({ signIn: false })));
+    const look = vi.spyOn(runner.page!, 'evaluate').mockImplementationOnce(() => held);
+    const noted = vi.spyOn(g.gate, 'noteUserAction');
+    await runner.input({ type: 'wheel', x: 10, y: 10, dx: 0, dy: 10 });
+    expect(look).not.toHaveBeenCalled();
+    noted.mockClear();
+    const input = runner.input({ type: 'key', key: 'Enter' });
+    const reload = runner.reload();
+    answer();
+    await expect(input).rejects.toThrow('Reloading…');
+    expect(noted).not.toHaveBeenCalled();
+    await reload;
+  }), T);
+
+  it('(s6) a send on an identity provider page is not counted, with no password on it', withRunner(
+    { '/idp': { html: '<form method=post action=/next><label for=u>Email</label><input id=u name=u><button id=s type=submit>Next</button></form>' } },
+    { b2: true, signInUrl: /^http:\/\/127\.0\.0\.2:/ },
+    async ({ f, h, runner }) => {
+      await takeOver(runner, h, f.b2url('/idp'));
+      await type(runner, '#u', 'ada@x.io');
+      await send(runner, f);
+      expect(sent(h)).toBe(false);
+    },
+  ), T);
+
+  it('(s7) the default identity providers: https, from the start of the URL, and only LinkedIn\'s sign-in paths', () => {
+    expect(SIGN_IN_URL.test('https://accounts.google.com/signin/oauth/consent')).toBe(true);
+    for (const url of ['https://www.linkedin.com/jobs/view/1', 'https://accounts.google.com.evil.test/', 'https://evil.test/?u=https://accounts.google.com/'])
+      expect(SIGN_IN_URL.test(url), url).toBe(false);
+  });
 
   it('(w) a sign-in at a wall turn is not counted: the agent goes on under the normal policy', withRunner(
     {
