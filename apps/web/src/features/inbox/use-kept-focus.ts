@@ -27,6 +27,8 @@ export function useKeptFocus() {
       const all = rows();
       const to = all.find((r) => r.dataset.jobId === h.job) ?? (h.at < 0 ? undefined : all[Math.min(h.at, all.length - 1)]);
       (to ?? root.current?.querySelector<HTMLElement>('[data-focus-home]'))?.focus({ preventScroll: !to });
+      // Start's button can go a render before the rows it started: this first row may be one of them, so it is held too.
+      if (to && !h.job) held.current = { el: to, at: h.at };
     }, () => false);
   });
   return { ref: root, onFocusCapture: hold, onClickCapture: hold, onBlurCapture: blur };
