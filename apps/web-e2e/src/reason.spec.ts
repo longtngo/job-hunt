@@ -884,8 +884,12 @@ test.describe('a Save by the keyboard', () => {
     test(`${key} on Save, reached by Tab, counts as typing: words typed on decide nothing`, async ({ page, request }) => {
       const ids = [await seed(request, `Reason tab ${key} A`), await seed(request, `Reason tab ${key} B`)];
       await only(page, ids);
-      const quiet = async () => {
-        await page.waitForTimeout(200);
+      /** The Save pressed, then words typed on: nothing is decided by them. The Save's own request has left before the counting starts,
+       * or a slow machine has it counted as one of the writes the words cause. */
+      const quiet = async (press: () => Promise<void>) => {
+        const sent = page.waitForRequest((r) => r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith('/status/note'));
+        await press();
+        await sent;
         const after = writes(page);
         await page.keyboard.type('a pay jk so cz? /', { delay: 40 });
         await page.waitForTimeout(600);
@@ -901,8 +905,7 @@ test.describe('a Save by the keyboard', () => {
       await page.keyboard.type('why A');
       await page.keyboard.press('Tab');
       await expect(bar(page).getByRole('button', { name: 'Save' })).toBeFocused();
-      await page.keyboard.press(key);
-      await quiet();
+      await quiet(() => page.keyboard.press(key));
       // The reason box, from the header.
       await page.waitForTimeout(1600);
       await page.goto(`/?job=${ids[0]}`);
@@ -911,9 +914,10 @@ test.describe('a Save by the keyboard', () => {
       await page.keyboard.type(' more');
       const save = page.getByRole('dialog').getByRole('button', { name: 'Save' });
       for (let i = 0; i < 3 && !(await save.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press('Tab');
-      await page.keyboard.press(key);
-      await expect(page.getByRole('dialog')).toHaveCount(0);
-      await quiet();
+      await quiet(async () => {
+        await page.keyboard.press(key);
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+      });
       expect(await held(request, ids)).toEqual(['done:why A more', 'ingested:']);
     });
   }
@@ -921,11 +925,13 @@ test.describe('a Save by the keyboard', () => {
 
 test.describe('a save that fails, with more decisions after it', () => {
   test.use({ viewport: DESK });
-  const failFirst = async (page: Page, ms: number) => {
+  /** The first save is refused: after `ms` milliseconds, or when `gate` settles — a promise the test settles at the step it means, so
+   * the refusal lands there however fast the machine is. */
+  const failFirst = async (page: Page, ms: number | Promise<unknown>) => {
     let n = 0;
     await page.route('**/status/note', async (route) => {
       if (n++) return route.continue();
-      await new Promise((r) => setTimeout(r, ms));
+      await (typeof ms === 'number' ? new Promise((r) => setTimeout(r, ms)) : ms);
       return route.fulfill({ status: 500, json: { message: 'No room on the disk.' } });
     });
   };
@@ -942,8 +948,10 @@ test.describe('a save that fails, with more decisions after it', () => {
   test('the failure waits while another job holds the box: each word stays on its own job', async ({ page, request }) => {
     const ids = [await seed(request, 'Reason fails A'), await seed(request, 'Reason fails B'), await seed(request, 'Reason fails C'), await seed(request, 'Reason fails D')];
     await only(page, ids);
-    // Slow enough for the next job to be passed before it is refused.
-    await failFirst(page, 7000);
+    // Refused when the third job's box is open: the failure then waits behind that message, at any speed.
+    let refuse!: () => void;
+    const gate = new Promise<void>((done) => { refuse = done; });
+    await failFirst(page, gate);
     await page.goto(`/?job=${ids[0]}`);
     await pressed(page, ids[0]);
     const passed = [await passNext(page, request)];
@@ -959,6 +967,10 @@ test.describe('a save that fails, with more decisions after it', () => {
     await expect(bar(page)).not.toContainText("Couldn't save");
     await page.waitForTimeout(1600);
     passed.push(await passNext(page, request));
+    // Answered before the next words are typed, so the failure is already waiting behind that message when they are sent.
+    const refused = page.waitForResponse((r) => r.status() === 500 && new URL(r.url()).pathname.endsWith('/status/note'));
+    refuse();
+    await refused;
     await page.keyboard.press('r');
     await page.keyboard.type('why C');
     await page.keyboard.press('Enter');
