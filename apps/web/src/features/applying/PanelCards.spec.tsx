@@ -66,7 +66,7 @@ const mount = (ui: React.ReactElement) => {
   const qc = testQueryClient();
   return { qc, ...render(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> }) };
 };
-const cbs = () => ({ onOpenJob: vi.fn(), onClose: vi.fn(), onSettings: vi.fn() });
+const cbs = () => ({ onOpenJob: vi.fn(), onSettings: vi.fn() });
 const btn = (name: string | RegExp) => screen.getByRole('button', { name });
 const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
 /** A button that sends or decides is off for a moment after it appears. */
@@ -551,7 +551,7 @@ describe('PanelCards: submitted', () => {
   const done = (o: Partial<ApplyRunDetail> = {}) => run({ state: 'submitted', undoableForMs: 60_000, turn: null, endedAt: AT, record: { host: 'h', pages: 3, fields: [], answered: 2, tookControl: 0, confirmation: 'Thank you for applying!', sent: [] }, ...o });
   const hhmm = new Date(AT).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
-  it("Submitted at <hh:mm>, the page's words, Applied with the follow-up day; See what was sent, Close", async () => {
+  it("Submitted at <hh:mm>, the page's words, Applied with the follow-up day; See what was sent", async () => {
     serve();
     const c = cbs();
     mount(<PanelCards run={done()} {...c} />);
@@ -561,17 +561,6 @@ describe('PanelCards: submitted', () => {
     expect(screen.getByRole('button', { name: 'Undo the move to Applied' }).compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under its button, not above
     fireEvent.click(btn('See what was sent'));
     expect(c.onOpenJob).toHaveBeenCalledWith(101);
-    const close = btn('Close');
-    expect([close.title, close.textContent, !!close.querySelector('svg')]).toEqual(['Close', '', true]);
-    fireEvent.click(close);
-    expect(c.onClose).toHaveBeenCalledOnce();
-  });
-
-  it('no onClose (the panel header has Close): no Close of its own', () => {
-    serve();
-    mount(<PanelCards run={done()} {...cbs()} onClose={undefined} />);
-    expect(btn('See what was sent')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
   });
 
   it("a company ending in s takes only the apostrophe: Northwind Robotics' page said", async () => {

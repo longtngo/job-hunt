@@ -71,9 +71,9 @@ export function Actions({ children }: { children: React.ReactNode }) {
   return bar ? createPortal(children, bar) : <Row>{children}</Row>;
 }
 
-/** The panel's Close: in its top bar, or in a card where the layout has none there. */
-export const CloseButton = ({ variant = 'ghost', ...props }: React.ComponentProps<typeof Button>) => (
-  <Button variant={variant} size="icon-lg" aria-label="Close" title="Close" {...props}><XIcon /></Button>
+/** The panel's Close, in its top bar only: no card draws its own. */
+const CloseButton = (props: React.ComponentProps<typeof Button>) => (
+  <Button variant="ghost" size="icon-lg" aria-label="Close" title="Close" {...props}><XIcon /></Button>
 );
 
 /** A long button wraps inside the panel, at 320 px and at 200% text too. */
@@ -163,7 +163,7 @@ function HandBack({ r }: { r: ApplyRunDetail }) {
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
-function StateCard({ r, loaded, closingIn, onClose, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; /** This run's own live frame is a web page. */ loaded: boolean; closingIn: string | null; onClose?: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
+function StateCard({ r, loaded, closingIn, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; /** This run's own live frame is a web page. */ loaded: boolean; closingIn: string | null; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
   const keep = useKeepOpen(r.id);
@@ -303,7 +303,7 @@ function StateCard({ r, loaded, closingIn, onClose, onSettings, onOpenJob, onPro
     return (
       <>
         <Callout tone="muted"><b>{bold}</b> {rest}</Callout>
-        <Actions>{onClose && <CloseButton onClick={onClose} />}{takeAgain()}{startOver()}</Actions>
+        <Actions>{takeAgain()}{startOver()}</Actions>
         <Note>Change the {plural(r.keepOpenMin, 'minute')} in <Button variant="link" className="h-auto p-0 text-xs underline" onClick={onSettings}>Settings, Apply for me</Button>.</Note>
       </>
     );
@@ -429,10 +429,8 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const live = <RunLive key={r.id} runId={r.id} jobId={r.jobId} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} pageUrl={r.pageUrl} reloadable={r.state === 'stopped'} endedAt={r.endedAt} reopenOf={r.reopenOf} opening={r.opening} onLoaded={setLoaded} caption={(pictured, peeking, loadedPage) => caption(r, apply, pictured, peeking, reopening, loadedPage)} />;
   // What the run's buttons act on: a change of it is a new meaning for each of them (press.ts).
   const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
-  // One Close per screen: a card draws its own only where the header has none (the phone's back, the full-screen run).
-  const headerClose = !compact && mode !== 'expanded';
-  const cardClose = headerClose ? undefined : onClose;
-  const cards = <><StateCard r={r} loaded={loaded} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
+  // One way out per screen, in the top bar: Close beside the list, Show the list on the full screen, Back to Applying on a phone.
+  const cards = <><StateCard r={r} loaded={loaded} closingIn={closingIn} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
   const chat = onChat && <Button variant="ghost" data-key="c" data-run-chat="" size="icon-lg" aria-label="Ask chat" title="Ask chat" onClick={() => onChat(r.jobId)}><MessageCircleIcon /></Button>;
   const toExpand = <Button ref={expand} variant="ghost" size="icon-lg" aria-label="Expand" title="Expand" onClick={() => onMode('expanded')}><Maximize2Icon /></Button>;

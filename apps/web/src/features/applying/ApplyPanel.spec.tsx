@@ -1060,8 +1060,11 @@ describe('ApplyPanel', () => {
   describe.each<[string, Partial<ApplyRunDetail>, string]>([
     ['submitted', { state: 'submitted', endedAt: AT, record: { host: 'h', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] } }, 'See what was sent'],
     ['timed-out', { state: 'closed', reason: 'timed-out', endedAt: AT }, 'Start over'],
-  ])('one Close on a %s run', (_, o, card) => {
-    it.each([['side', false], ['expanded', false], ['side', true]] as const)('%s, phone %s', async (mode, phone) => {
+  ])('one way out on a %s run', (_, o, card) => {
+    it.each([
+      ['side', false, 'Close'], ['expanded', false, 'Show the list'],
+      ['side', true, 'Back to Applying'], ['expanded', true, 'Show the list'],
+    ] as const)('%s, phone %s: %s', async (mode, phone, out) => {
       if (phone) {
         const media = vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
         onTestFinished(() => media.mockRestore());
@@ -1070,9 +1073,11 @@ describe('ApplyPanel', () => {
       const p = props(mode);
       renderWithClient(<ApplyPanel {...p} />);
       await screen.findByRole('button', { name: card });
-      iconOnly('Close'); // getByRole: throws on a second one
-      fireEvent.click(btn('Close'));
-      expect(p.onClose).toHaveBeenCalledOnce();
+      const ways = screen.getAllByRole('button', { name: /^(Close|Show the list|Back to Applying)$/ });
+      expect(ways.map((b) => b.getAttribute('aria-label'))).toEqual([out]);
+      fireEvent.click(ways[0]!);
+      if (out === 'Show the list') expect(p.onMode).toHaveBeenCalledExactlyOnceWith('side');
+      else expect(p.onClose).toHaveBeenCalledOnce();
     });
   });
 
