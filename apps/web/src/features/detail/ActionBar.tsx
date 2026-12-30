@@ -101,22 +101,6 @@ const Post = ({ d, compact, icon, roomy, className }: { d: JobDetail; compact: b
   );
 };
 
-/** The bell and the date: opens the follow-up menu. `word`: the words beside it on a wide bar. */
-function Bell({ d, compact, act, followUp, word }: BarProps & { word: boolean }) {
-  const day = d.followUpOn && dayLabel(d.followUpOn, false);
-  return (
-    <ActionMenu label={`Follow up with ${jobInSentence(d)}`} align="start" items={followItems(d, followUp, act.followDialog)}
-      trigger={(
-        <Button variant="outline" className={cn(H(compact), compact && !day && 'w-11')} aria-label={day ? `Follow up ${day}. Change` : 'Set a follow-up'} title={day ? `Follow up ${day}${d.followUpReason ? `: ${d.followUpReason}` : ''}` : 'Set a follow-up'} data-act="bell">
-          <BellIcon />
-          {word && !compact && <span className="@max-[700px]:hidden">{day ? 'Follow up' : 'Set a follow-up'}</span>}
-          {day && <span>{day}</span>}
-          {word && <ChevronDownIcon />}
-        </Button>
-      )} />
-  );
-}
-
 const change = (compact: boolean) => (p: TriggerProps) => <Button variant="outline" className={H(compact)} data-snooze-from="change" data-act="delay" {...p}><AlarmClockIcon className="@max-[400px]:hidden" />Change date</Button>;
 
 const STOPS = 'button:not([disabled]), a[href]';
@@ -168,7 +152,7 @@ export function PlaceButtons(p: BarProps) {
           {SNOOZABLE.includes(d.status) && (compact
             ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" data-key="s" {...t}><AlarmClockIcon /></Button>} />
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
-          {!(compact && canApply) && <>{!d.archived && <Bell key="bell" {...p} word={false} />}<Post key="post" d={d} compact={compact} icon={compact || canApply} roomy /></>}
+          {!(compact && canApply) && <Post key="post" d={d} compact={compact} icon={compact || canApply} roomy />}
           {run}
           {d.status === 'ingested' && applied(!canApply && !runOpen)}
           {canApply && <Button key="apply" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applyForMe}>Apply for me</Button>}
@@ -202,7 +186,6 @@ export function PlaceButtons(p: BarProps) {
         <>
           <ActionMenu key="stage" label={`Move ${name} to`} align="start" items={stageItems(d, act)}
             trigger={<Button variant="outline" className={cn(h, compact && 'flex-1')} aria-label={`Stage: ${statusLabel(d.status)}. Change`} data-act="stage">{statusLabel(d.status)}<ChevronDownIcon /></Button>} />
-          {!d.archived && <Bell key="bell" {...p} word />}
           <Post key="post" d={d} compact={compact} />
           {run}
         </>
@@ -272,10 +255,10 @@ export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): 
   const post = hidPost ? openPostOf(d, removed) : null;
   if (post) items.push({ label: 'Open post', href: post.href, title: post.label });
   items.push({ label: 'Ask about this job', key: 'C', onSelect: act.ask });
-  const hasFollow = !d.archived && (place === 'stage' || (first && !(compact && canApply)) || (place === 'follow' && !compact));
+  const hasFollow = !d.archived && place === 'follow' && !compact;
   if (!hasFollow) {
     // Up next leaves out Done and archived jobs, so there a date the job already has can only be cleared.
-    if (d.status !== 'done' && !d.archived) items.push({ label: d.followUpOn ? `Follow up ${dayLabel(d.followUpOn, false)}` : 'Set a follow-up', sub: followItems(d, followUp, act.followDialog) });
+    if (d.status !== 'done' && !d.archived) items.push({ label: d.followUpOn ? `Follow up ${dayLabel(d.followUpOn, false)}` : 'Set follow-up', sub: followItems(d, followUp, act.followDialog) });
     else if (d.followUpOn) items.push({ label: 'Clear follow-up', onSelect: () => followUp.save(null) });
   }
   if (SNOOZABLE.includes(d.status) && (place === 'follow' || place === 'stage')) items.push({ label: 'Snooze', sub: snoozeItems(act) });

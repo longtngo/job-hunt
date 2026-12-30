@@ -5,7 +5,7 @@ import { toast } from '@/lib/messages';
 import { DAY, type ClosedEntry, type JobDetail } from '@jh/shared';
 import { clock, shortDate } from '@/lib/format';
 import { server } from '../../test/setup';
-import { detail, openTab, testQueryClient } from '../../test/fixtures';
+import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import type { Lists } from './ActionBar';
 
@@ -146,7 +146,7 @@ describe('a job read as done while the list still has it to decide', () => {
 describe('a post that closed while the job was open', () => {
   it.each([['before', waiting()], ['after', closedDetail({ statusChangedAt: new Date().toISOString() })]])('keeps To decide\'s buttons and facts, %s the job is read again', async (_n, d) => {
     await under({}, d);
-    expect(names()).toEqual(['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Set a follow-up', 'Open post', 'I applied', 'Apply for me']);
+    expect(names()).toEqual(['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied', 'Apply for me']);
     expect(lines()[0]).toBe('Post closed.');
     expect(facts().textContent).toContain('Added ');
     expect(facts().textContent).not.toMatch(/Filtered|Set aside|Post open/);
@@ -222,9 +222,7 @@ describe('a post that closed while the job was open', () => {
   ])('a follow-up set on a job %s says from where only when it shows in To decide', async (_n, open, from) => {
     server.use(http.patch('*/api/jobs/:id', async ({ request }) => { calls.push({ method: 'PATCH', url: 'jobs/1', body: await request.json() }); return HttpResponse.json({}); }));
     await open();
-    const bell = within(bar()).getByRole('button', { name: 'Set a follow-up' });
-    fireEvent.pointerDown(bell, { button: 0, ctrlKey: false });
-    fireEvent.click(bell);
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Set follow-up' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /^In 3 days/ }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect((calls[0].body as { from?: string }).from).toBe(from);

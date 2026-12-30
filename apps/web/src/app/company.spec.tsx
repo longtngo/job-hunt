@@ -1245,7 +1245,8 @@ describe('the open job\'s row, and the focus', () => {
     start('?company=nvidia&job=11');
     await shows(11);
     await wait(); // as act_: a press on a job just drawn is not taken
-    fireEvent.keyDown(within(pane()).getByRole('button', { name: 'Set a follow-up' }), { key: 'Enter' });
+    fireEvent.keyDown(within(pane()).getByRole('button', { name: /^More actions/ }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Set follow-up' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /^In 3 days/ }));
     const undo = await screen.findByRole('button', { name: 'Undo' });
     await open(12);

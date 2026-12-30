@@ -165,18 +165,19 @@ test('a refetch after a click on the job moves no focus, so Space snoozes nothin
 });
 
 for (const how of ['Cancel', 'Escape']) {
-  test(`the follow-up date box closed by ${how} gives focus back to the bell, and Enter snoozes nothing`, async ({ page }) => {
+  test(`the follow-up date box closed by ${how} gives focus back to "...", and Enter snoozes nothing`, async ({ page }) => {
     const s = await one(page, {});
-    const bell = page.getByRole('button', { name: 'Set a follow-up' });
-    await bell.click();
+    const more = page.getByRole('button', { name: /^More actions/ });
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Set follow-up' }).click();
     await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
     const box = page.getByRole('dialog', { name: /^Follow up with/ });
     await expect(box).toBeVisible();
     if (how === 'Cancel') { await box.getByRole('button', { name: 'Cancel' }).focus(); await page.keyboard.press('Enter'); } else await page.keyboard.press('Escape');
     await expect(box).toHaveCount(0);
-    await expect(bell).toBeFocused();
+    await expect(more).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('menuitem', { name: 'Pick a date…' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Set follow-up' })).toBeVisible();
     expect(s.writes).toEqual([]);
   });
 }
@@ -242,7 +243,7 @@ const atRest = (menu: Locator) => menu.evaluate((el) => Promise.all(el.getAnimat
 test.describe('by touch', () => {
   test.use({ hasTouch: true });
   const due = { status: 'applied', followUpOn: '2000-01-01' };
-  const BARS: [RegExp, object][] = [[/^Stage/, { status: 'applied', followUpOn: '2030-01-01' }], [/^Follow up .*Change/, { status: 'applied', followUpOn: '2030-01-01' }], [/^More actions/, { status: 'applied' }], [/^They replied/, due]];
+  const BARS: [RegExp, object][] = [[/^Stage/, { status: 'applied', followUpOn: '2030-01-01' }], [/^More actions/, { status: 'applied' }], [/^They replied/, due]];
   for (const [size, width, height] of PHONES) {
     for (const [opener, o] of BARS) {
       // On its side the bar of a due follow-up has the same buttons; every opener is on screen at both sizes.

@@ -1533,7 +1533,7 @@ describe('App shell', () => {
       await waitFor(() => expect(spoken()).toBeTruthy());
     });
 
-    it('"Set a follow-up" after the closing puts the job back in To decide, and its Undo clears the day', async () => {
+    it('"Set follow-up" after the closing puts the job back in To decide, and its Undo clears the day', async () => {
       const patched: unknown[] = [];
       let day: string | null = null;
       server.use(
@@ -1547,9 +1547,9 @@ describe('App shell', () => {
       await open('/?job=2', 2);
       await check(2);
       await waitFor(() => expect(document.querySelector('[data-closed-note]')).toBeTruthy());
-      const set = within(bar(2)).getByRole('button', { name: 'Set a follow-up' });
-      fireEvent.pointerDown(set, { button: 0, ctrlKey: false });
-      fireEvent.click(set);
+      const more = within(bar(2)).getByRole('button', { name: /^More actions/ });
+      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Set follow-up' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
       await waitFor(() => expect(rows()).toEqual([1, 2, 3]));
       await waitFor(() => expect(document.querySelector('[data-closed-note]')).toBeNull());
@@ -1577,9 +1577,9 @@ describe('App shell', () => {
       return stored;
     };
     const inAWeek = async () => {
-      const set = within(bar(2)).getByRole('button', { name: /^(Set a follow-up$|Follow up )/ });
-      fireEvent.pointerDown(set, { button: 0, ctrlKey: false });
-      fireEvent.click(set);
+      const more = within(bar(2)).getByRole('button', { name: /^More actions/ });
+      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: /^(Set follow-up$|Follow up )/ }));
       fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
     };
 

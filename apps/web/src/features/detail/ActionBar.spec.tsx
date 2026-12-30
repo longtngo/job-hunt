@@ -96,9 +96,9 @@ interface Row {
 const ROWS: Row[] = [
   {
     name: 'to decide', d: detail(1),
-    wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Set a follow-up', 'Open post', 'I applied'], narrow: ['Pass', 'Snooze', 'Set a follow-up', 'Open post', 'I applied'], main: 'I applied',
-    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Archive'],
-    on: { wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Set a follow-up', 'Open post', 'I applied', 'Apply for me'], narrow: ['Pass', 'Snooze', 'I applied', 'Apply for me'], main: 'Apply for me', narrowMenu: ['Open post', 'Ask about this job', 'Set a follow-up', 'Change stage or finish', ...RUNS, 'Archive'] },
+    wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied'], narrow: ['Pass', 'Snooze', 'Open post', 'I applied'], main: 'I applied',
+    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Archive'],
+    on: { wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied', 'Apply for me'], narrow: ['Pass', 'Snooze', 'I applied', 'Apply for me'], main: 'Apply for me', narrowMenu: ['Open post', 'Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Archive'] },
   },
   {
     name: 'follow-up due', d: detail(1, { status: 'applied', followUpOn: '2000-01-02' }),
@@ -108,13 +108,13 @@ const ROWS: Row[] = [
   },
   {
     name: 'in a stage', d: detail(1, { status: 'screening' }),
-    wide: ['Stage: Screening. Change', 'Set a follow-up', 'Open post'], narrow: ['Stage: Screening. Change', 'Set a follow-up', 'Open post'], main: null,
-    menu: ['Ask about this job', 'Snooze', ...RUNS, 'Archive'],
+    wide: ['Stage: Screening. Change', 'Open post'], narrow: ['Stage: Screening. Change', 'Open post'], main: null,
+    menu: ['Ask about this job', 'Set follow-up', 'Snooze', ...RUNS, 'Archive'],
   },
   {
     name: 'snoozed', d: detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2099-01-01T10:00:00Z' }),
     wide: ['Change date', 'Open post', 'Move back to Applied'], narrow: ['Change date', 'Open post', 'Move back to Applied'], main: 'Move back to Applied',
-    menu: ['Ask about this job', 'Set a follow-up', 'Change stage or finish', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Archive'],
   },
   {
     name: 'filtered, low score', d: detail(1, { status: 'done', outcome: 'Abandoned', appMoved: true, score: 2 }), lists: { rejected: [LOW] },
@@ -124,7 +124,7 @@ const ROWS: Row[] = [
   {
     name: 'a waiting copy', d: detail(1, { status: 'initialized', duplicateOf: other, stopped: true, score: null, scoreDetail: null }),
     wide: ['Same job', 'Open post', 'Different job'], narrow: ['Same job', 'Open post', 'Different job'], main: 'Different job',
-    menu: ['Ask about this job', 'Set a follow-up', 'Change stage or finish', 'Archive'],
+    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', 'Archive'],
   },
   {
     name: 'a copy the app filtered', d: detail(1, { status: 'done', outcome: 'Abandoned', appMoved: true, duplicateOf: other, moved: { eventId: 6, confidence: 94 }, score: null, scoreDetail: null }), lists: { rejected: [], duplicates: [COPY] },
@@ -158,7 +158,7 @@ describe('the submenus hold what the old header held', () => {
   it.each([
     ['to decide', detail(1), { 'Change stage or finish': STAGES }],
     ['follow-up due', detail(1, { status: 'applied', followUpOn: '2000-01-02' }), { Snooze: SNOOZE, 'Change stage or finish': [...STAGES.slice(1), ...ENDS] }],
-    ['snoozed', detail(1, { status: 'snoozed', snoozedFrom: 'applied' }), { 'Set a follow-up': FOLLOW, 'Change stage or finish': ['Appliedwhere it was', ...STAGES.slice(1), 'Back to Inbox', ...ENDS] }],
+    ['snoozed', detail(1, { status: 'snoozed', snoozedFrom: 'applied' }), { 'Set follow-up': FOLLOW, 'Change stage or finish': ['Appliedwhere it was', ...STAGES.slice(1), 'Back to Inbox', ...ENDS] }],
     ['finished', detail(1, { status: 'done', outcome: 'Rejected' }), { 'Change stage or finish': [...STAGES, 'Back to Inboxclears the outcome'] }],
   ] as const)('%s', async (_n, d, subs) => {
     await mount(d);
@@ -329,6 +329,9 @@ const undoToast = () => act(async () => { lastToast()[1].undo!.run(); });
 const named = (name: string | RegExp) => screen.getByRole('button', { name });
 const focused = (el: () => Element) => waitFor(() => expect(document.activeElement).toBe(el()));
 const menuItem = async (opener: HTMLElement, name: string | RegExp) => { press(opener); fireEvent.click(await screen.findByRole('menuitem', { name })); };
+/** The "..." menu's follow-up entry, then the choice in it. */
+const FOLLOW_ENTRY = /^(Set follow-up|Follow up )/;
+const followItem = async (name: string | RegExp) => { await menuItem(named(/^More actions/), FOLLOW_ENTRY); fireEvent.click(screen.getByRole('menuitem', { name })); };
 
 describe('focus moves only for a control that went away while it had it', () => {
   it('a refetch after the user left the bar moves nothing', async () => {
@@ -349,19 +352,19 @@ describe('focus moves only for a control that went away while it had it', () => 
     await focused(() => screen.getByRole('heading', { level: 2 }));
   });
 
-  it.each(['Cancel', 'Escape'])('the follow-up date dialog closed by %s gives focus back to the bell', async (how) => {
+  it.each(['Cancel', 'Escape'])('the follow-up date dialog closed by %s gives focus back to "..."', async (how) => {
     await serve(detail(1));
-    named('Set a follow-up').focus();
-    await menuItem(named('Set a follow-up'), 'Pick a date…');
+    named(/^More actions/).focus();
+    await followItem('Pick a date…');
     const box = await screen.findByRole('dialog', { name: /^Follow up with/ });
     if (how === 'Cancel') fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
     else fireEvent.keyDown(box, { key: 'Escape' });
-    await focused(() => named('Set a follow-up'));
+    await focused(() => named(/^More actions/));
   });
 
   it('Undo of a follow-up puts the day and the reason back, and focus on the heading', async () => {
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
-    await menuItem(named(/^Follow up .*Change$/), 'No follow-up');
+    await followItem('No follow-up');
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     act(() => panel().focus());
     await undoToast();
@@ -371,7 +374,7 @@ describe('focus moves only for a control that went away while it had it', () => 
 
   it('a follow-up date picked in the dialog says so, with an Undo to the old one', async () => {
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
-    await menuItem(named(/^Follow up .*Change$/), 'Pick a date…');
+    await followItem('Pick a date…');
     fireEvent.change(await screen.findByLabelText('Date'), { target: { value: '2099-02-03' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(lastToast()?.[0]).toBe('Follow up with Co1 on Tue, Feb 3.'));
@@ -434,7 +437,7 @@ describe('focus moves only for a control that went away while it had it', () => 
 
   it('Undo of a follow-up writes nothing once it was changed since', async () => {
     const s = await serve(detail(1, { followUpOn: '2099-01-02' }));
-    await menuItem(named(/^Follow up .*Change$/), 'No follow-up');
+    await followItem('No follow-up');
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     s.set({ followUpOn: '2099-03-03' });
     const before = calls.length;
@@ -527,7 +530,17 @@ describe('what the bar offers', () => {
   it.each([['to decide', detail(1, { archived: true })], ['in a stage', detail(1, { status: 'applied', archived: true })], ['follow-up due', detail(1, { status: 'applied', archived: true, followUpOn: '2000-01-02' })]])('an archived job %s is offered no follow-up to set', async (_n, d) => {
     await mount(d);
     expect(controls().map(nameOf).filter((n) => /follow[- ]up/i.test(n))).toEqual([]);
-    expect(Object.keys(await menuTree()).filter((n) => /Set a follow|^Follow up/.test(n))).toEqual([]);
+    expect(Object.keys(await menuTree()).filter((n) => /Set follow-up|^Follow up/.test(n))).toEqual([]);
+  });
+
+  it.each([['to decide', 'wide', detail(1)], ['in a stage', 'narrow', detail(1, { status: 'screening' })]] as const)('%s (%s): no follow-up button on the bar; "..." has Pick a date, with the date and the words', async (_n, size, d) => {
+    phone(size === 'narrow');
+    await mount(d);
+    expect(controls().map(nameOf).filter((n) => /follow[- ]up/i.test(n))).toEqual([]);
+    await followItem('Pick a date…');
+    const box = within(await screen.findByRole('dialog', { name: /^Follow up with/ }));
+    expect(box.getByLabelText('Date')).toBeTruthy();
+    expect(box.getByLabelText('What to follow up on (optional)')).toBeTruthy();
   });
 
   it('an archived copy takes neither answer', async () => {
@@ -563,7 +576,7 @@ describe('what the bar offers', () => {
     expect(fireEvent.keyDown(applied, { key: 'Enter', repeat: true })).toBe(false); // the browser's click is cancelled
     expect(fireEvent.keyDown(applied, { key: ' ', repeat: true })).toBe(false);
     expect(fireEvent.keyDown(applied, { key: 'Enter' })).toBe(true);
-    fireEvent.keyDown(named('Set a follow-up'), { key: 'Enter', repeat: true });
+    fireEvent.keyDown(named(/^More actions/), { key: 'Enter', repeat: true });
     expect(screen.queryByRole('menu')).toBeNull();
   });
 

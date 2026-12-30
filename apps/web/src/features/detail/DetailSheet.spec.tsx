@@ -775,12 +775,12 @@ describe('DetailSheet', () => {
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 20, 8, 30).toISOString(), from: 'ingested' }]));
       });
 
-      it('the main part says Snooze and the short time; its title and name say for how long', async () => {
+      it('the main part shows only the short time; its title and name say for how long', async () => {
         await open(detail(1, { status: 'ingested' }));
         const main = screen.getByRole('button', { name: 'Snooze for 1 day' });
-        expect(main.textContent).toBe('Snooze1d');
+        expect(main.textContent).toBe('1d');
         expect(main.querySelector('svg')).toBeTruthy();
-        expect(main.getAttribute('title')).toBe('Snooze · 1 day');
+        expect(main.getAttribute('title')).toBe('Snooze for 1 day');
       });
 
       it('Cancel sends nothing', async () => {
@@ -2061,8 +2061,8 @@ describe('DetailSheet', () => {
     });
     afterEach(() => vi.useRealTimers());
     const patches = () => calls.filter((c) => c.url === '/api/jobs/1').map((c) => c.body);
-    const bell = () => screen.getByRole('button', { name: /^(Set a follow-up|Follow up .*\. Change)$/ });
-    const item = async (name: string | RegExp) => { press(bell()); fireEvent.click(await screen.findByRole('menuitem', { name })); };
+    const followMenu = async () => fireEvent.click(within(await openActions()).getByRole('menuitem', { name: /^(Set follow-up|Follow up )/ }));
+    const item = async (name: string | RegExp) => { await followMenu(); fireEvent.click(screen.getByRole('menuitem', { name })); };
     const box = () => screen.getByRole('dialog', { name: /^Follow up with/ });
     const row = () => within(box());
     const open = async (d: JobDetail) => { await openSheet(d); };
@@ -2070,8 +2070,8 @@ describe('DetailSheet', () => {
 
     it('with none set: the menu offers three days and a date, no reason and no way to clear', async () => {
       await open(detail(1, { status: 'applied' }));
-      press(screen.getByRole('button', { name: 'Set a follow-up' }));
-      expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent)).toEqual(['In 3 daysDec 1', 'In 1 weekDec 5', 'In 2 weeksDec 12', 'Pick a date…']);
+      await followMenu();
+      expect(screen.getAllByRole('menuitem').map((i) => i.textContent).filter((t) => t !== 'Back')).toEqual(['In 3 daysDec 1', 'In 1 weekDec 5', 'In 2 weeksDec 12', 'Pick a date…']);
     });
 
     it('the three quick days count from today across the month and year; each saves at once, with an Undo', async () => {
@@ -2087,9 +2087,11 @@ describe('DetailSheet', () => {
       await waitFor(() => expect(patches().at(-1)).toEqual({ followUpOn: null }));
     });
 
-    it('with a date: the bell and the heading say it; one Save writes the date and the reason together; No follow-up takes both', async () => {
+    it('with a date: the menu and the heading say it; one Save writes the date and the reason together; No follow-up takes both', async () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
-      expect(screen.getByRole('button', { name: 'Follow up Dec 1. Change' })).toBeTruthy();
+      const more = await openActions();
+      expect(within(more).getByRole('menuitem', { name: 'Follow up Dec 1' })).toBeTruthy();
+      fireEvent.keyDown(more, { key: 'Escape' });
       expect(screen.getByText('Follow up on Tue, Dec 1: No reply yet?')).toBeTruthy();
       await item('Change the reason');
       const reason = (await screen.findByLabelText('What to follow up on (optional)')) as HTMLInputElement;

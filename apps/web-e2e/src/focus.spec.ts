@@ -155,7 +155,7 @@ test.describe('focus returns', () => {
     await expectFocus(page, page.getByRole('heading', { name: 'Every job has a decision' }));
   });
 
-  test("in the panel: the stage menu and the bell's menu return focus to their buttons", async ({ page }) => {
+  test('in the panel: the stage menu and the "..." menu return focus to their buttons', async ({ page }) => {
     await serve(page, [job(1, 'Acme', { status: 'applied', followUpOn: '2099-12-02' })]);
     await page.goto('/');
     await page.getByRole('tab', { name: 'Board' }).click();
@@ -168,12 +168,16 @@ test.describe('focus returns', () => {
       await expect(page.getByRole('menu')).toHaveCount(0);
       await expectFocus(page, stage);
     });
-    await page.getByRole('button', { name: /^Follow up .*Change$/ }).focus();
+    const more = page.getByRole('button', { name: /^More actions/ });
+    await more.focus();
+    await page.keyboard.press('Enter');
+    const follow = page.getByRole('menuitem', { name: /^Follow up / });
+    await follow.focus();
     await page.keyboard.press('Enter');
     const none = page.getByRole('menuitem', { name: 'No follow-up' });
     await none.focus();
     await page.keyboard.press('Enter');
-    await expectFocus(page, page.getByRole('button', { name: 'Set a follow-up' }));
+    await expectFocus(page, more);
   });
 
   test('a keyboard drop on the Board keeps focus on the moved card', async ({ page }) => {

@@ -377,6 +377,13 @@ const due = async (request: APIRequestContext, company: string, reason?: string)
 };
 const inWeek = (page: Page) => jobBox(page).getByRole('button', { name: /^Follow up in 1 ?w/ });
 const words = (page: Page) => box(page, 'Follow-up reason');
+/** The follow-up menu: the chevron of a due follow-up's bar, else its entry in "...". */
+const followMenu = async (page: Page) => {
+  const opener = jobBox(page).locator('button[aria-label="Follow up at another time"], button[data-act="more"]').first();
+  const more = (await opener.getAttribute('data-act')) === 'more';
+  await opener.click();
+  if (more) await page.getByRole('menuitem', { name: /^(Set follow-up|Follow up )/ }).click();
+};
 /** A day `n` from the browser's today, as the database keeps it. */
 const day = (page: Page, n: number) => page.evaluate((n) => { const d = new Date(); d.setDate(d.getDate() + n); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10); }, n);
 const open = async (page: Page, id: number) => { await page.goto(`/?job=${id}`); await pressed(page, id); };
@@ -384,7 +391,7 @@ const open = async (page: Page, id: number) => { await page.goto(`/?job=${id}`);
 test.describe('a follow-up, at 1440', () => {
   test.use({ viewport: DESK });
 
-  test('a quick day holds the box: R, words, Enter; seen in the row, the header and the bell; Undo twice puts both back', async ({ page, request }) => {
+  test('a quick day holds the box: R, words, Enter; seen in the row, the header and the menu; Undo twice puts both back', async ({ page, request }) => {
     const a = await due(request, 'Follow quick');
     await only(page, [a]);
     await open(page, a);
@@ -406,7 +413,9 @@ test.describe('a follow-up, at 1440', () => {
     await typeOn(page);
     expect(await follow(request, a)).toBe(`${on}|ask for the salary band`);
     await expect(jobBox(page).getByText(/Follow up on .*: ask for the salary band/)).toBeVisible();
-    await expect(jobBox(page).locator('[data-act="bell"]').first()).toHaveAttribute('title', /another time|ask for the salary band/);
+    await jobBox(page).getByRole('button', { name: /^More actions/ }).click();
+    await expect(page.getByRole('menuitem', { name: /^Follow up / })).toBeVisible();
+    await page.keyboard.press('Escape');
     // The row in Follow up lists it once the day has come.
     expect((await request.patch(`/api/jobs/${a}`, { headers: H, data: { followUpOn: '2026-01-05' } })).ok()).toBe(true);
     await page.goto('/?list=follow');
@@ -453,7 +462,7 @@ test.describe('a follow-up, at 1440', () => {
       await page.keyboard.press('Escape');
     };
     const menu = async (name: string | RegExp) => {
-      await jobBox(page).locator('[data-act="bell"]').first().click();
+      await followMenu(page);
       await page.getByRole('menuitem', { name }).click();
     };
     await inWeek(page).click();
@@ -545,9 +554,9 @@ test.describe('a follow-up, at 1440', () => {
     });
     await open(page, a);
     const send = async (text: string) => {
-      // Due: the bar's own button; after that the day is ahead, and the bell's menu has the quick days.
+      // Due: the bar's own button; after that the day is ahead, and the follow-up menu has the quick days.
       if (await inWeek(page).count()) await inWeek(page).click();
-      else { await jobBox(page).locator('[data-act="bell"]').first().click(); await page.getByRole('menuitem', { name: /^In 2 weeks/ }).click(); }
+      else { await followMenu(page); await page.getByRole('menuitem', { name: /^In 2 weeks/ }).click(); }
       await expect(words(page)).toBeVisible();
       await barReady(page);
       await words(page).click();
@@ -576,7 +585,7 @@ test.describe('a follow-up, at 1440', () => {
     const before = await follow(request, a);
     const sent = writes(page);
     const pick = async () => {
-      await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
+      await followMenu(page);
       await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
     };
     const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
@@ -598,7 +607,7 @@ test.describe('a follow-up, at 1440', () => {
     await expect.poll(() => follow(request, a)).toBe(`${on}|send the portfolio`);
     expect(sent).toEqual([`PATCH /api/jobs/${a}`]);
     // Change the reason: the same box, the cursor in the text.
-    await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
+    await followMenu(page);
     await page.getByRole('menuitem', { name: 'Change the reason' }).click();
     await expect(dialog.getByLabel('What to follow up on (optional)')).toBeFocused();
     await page.keyboard.press('Escape');
@@ -697,7 +706,7 @@ test.describe('a click that saves', () => {
     const a = await due(request, 'Follow click');
     await only(page, [a]);
     await open(page, a);
-    await jobBox(page).locator('[data-act="bell"], button[aria-label="Follow up at another time"]').first().click();
+    await followMenu(page);
     await page.getByRole('menuitem', { name: 'Pick a date…' }).click();
     const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
     for (const label of ['Date', 'What to follow up on (optional)']) await expect(dialog.getByText(label, { exact: true })).toBeVisible();
@@ -1015,7 +1024,7 @@ test.describe('the words saved last for a job win', () => {
       await holdFirst(page, `**/api/jobs/${a}`, ms, refused);
       await inWeek(page).click();
       await sayMine(page, words(page));
-      await jobBox(page).locator('[data-act="bell"]').first().click();
+      await followMenu(page);
       await page.getByRole('menuitem', { name: 'Change the reason' }).click();
       const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
       await dialog.getByLabel('What to follow up on (optional)').fill('later');
@@ -1075,7 +1084,7 @@ for (const change of ['left as it is', 'with another day'] as const) {
     await words(page).fill('mine');
     await words(page).press('Enter');
     await expect(bar(page)).toContainText("Couldn't save the follow-up reason", WAIT);
-    await jobBox(page).locator('[data-act="bell"]').first().click();
+    await followMenu(page);
     await page.getByRole('menuitem', { name: 'Change the reason' }).click();
     const dialog = page.getByRole('dialog', { name: /^Follow up with/ });
     await expect(dialog.getByLabel('What to follow up on (optional)')).toHaveValue('ring Sam');

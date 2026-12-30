@@ -714,7 +714,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       {compact && (!working || d.url !== '') && <Toolbar on={!working} label={toolbar} className="flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] @max-[400px]:gap-1 @max-[400px]:px-2 @max-[400px]:[&_a]:px-2 @max-[400px]:[&_button]:px-2"><PlaceButtons {...bar} /></Toolbar>}
       {!compact && jobBar && <MessageBar />}
       {followAt && <FollowUpDialog d={d} focus={followAt} onSave={follow.save} onClose={() => setFollowAt(null)}
-        // Opened from the bell, or from "..." where the bar has none.
+        // Opened from the Follow up list's chevron, or from "..." everywhere else.
         onCloseAutoFocus={(e) => { e.preventDefault(); jobControl('[data-act="bell"]', '[data-act="more"]')?.focus(); }} />}
       {specify && <SpecifyDialog company={jobInSentence(d)} initial={specify.initial} onSnooze={(until) => snoozeAt(until, specify.from)} onCancel={() => setSpecify(null)}
         // Radix would return focus to the menu item that opened it, which is gone.

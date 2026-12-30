@@ -64,14 +64,14 @@ export function SnoozeMenu({ company, trigger, onPick, onSpecify, defaultOpen = 
 }
 
 /** The split snooze control: a clock button that snoozes for the last-used time, and a chevron that opens the time menu. The title and
- * name say for how long. `labelled` adds the word and the short time (the job's action bar, where the word goes under 700 px).
+ * name say for how long. `labelled` adds the short time (the job's action bar).
  * `data-snooze-from` marks the two parts for the caller's refocus. */
 export function SnoozeSplit({ company, last, onPick, onSpecify, labelled = false }: { company: string; last: TimedKey; onPick: (key: SnoozeKey) => void; onSpecify: () => void; labelled?: boolean }) {
   const size = labelled ? 'h-9' : 'max-sm:min-h-10';
   return (
     <span role="group" aria-label="Snooze" className="inline-flex gap-px">
-      <Button variant="outline" size={labelled ? 'default' : 'icon-sm'} className={cn('rounded-r-none', size)} title={`Snooze · ${snoozeLabel(last)}`} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" data-act={labelled ? 'delay' : undefined} onClick={() => onPick(last)}>
-        <AlarmClockIcon />{labelled && <><span className="@max-[700px]:hidden">Snooze</span><span className="text-muted-foreground">{last}</span></>}
+      <Button variant="outline" size={labelled ? 'default' : 'icon-sm'} className={cn('rounded-r-none', size)} title={`Snooze for ${snoozeLabel(last)}`} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" data-act={labelled ? 'delay' : undefined} onClick={() => onPick(last)}>
+        <AlarmClockIcon />{labelled && <span className="text-muted-foreground">{last}</span>}
       </Button>
       <SnoozeMenu company={company} onPick={onPick} onSpecify={onSpecify} trigger={(p) => <Button variant="outline" size={labelled ? 'icon-lg' : 'icon-sm'} className={cn('rounded-l-none', size)} aria-label="Choose snooze time" title="Snooze for another time" data-snooze-from="chevron" data-key="s" {...p}><ChevronDownIcon /></Button>} />
     </span>

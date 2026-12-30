@@ -73,15 +73,15 @@ describe('focus return', () => {
     await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'Every job has a decision' })));
   });
 
-  it('No follow-up from the bell\'s menu: focus goes back to the bell', async () => {
+  it('No follow-up from the "..." menu: focus goes back to its button', async () => {
     jobs = [job(1, { company: 'Acme', status: 'applied', followUpOn: '2099-12-01' })];
     details[1] = detail(1, jobs[0]);
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     fireEvent.click(await screen.findByText('Acme'));
-    fireEvent.pointerDown(await screen.findByRole('button', { name: /^Follow up .*Change$/ }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
-    await waitFor(() => expect(focused()).toBe(screen.getByRole('button', { name: 'Set a follow-up' })));
+    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: /^Follow up / }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'No follow-up' }));
+    await waitFor(() => expect(focused()).toBe(screen.getByRole('button', { name: /^More actions/ })));
   });
 
   it('a finished job\'s Clear follow-up, in the menu: focus goes back to the menu\'s button', async () => {
