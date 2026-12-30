@@ -280,9 +280,8 @@ describe('a GET form that is the application (script-submitted)', () => {
     labels('<form method=post><label for=lg>Language</label><select id=lg name=lg><option>en</option><option>fr</option></select><button type=submit>Go</button></form>' + APP, APPF), T);
   it('a spared GET form beats a loose Accept cookies checkbox', () =>
     labels('<label><input type=checkbox name=ck>Accept cookies</label>' + APP, APPF), T);
-  // Known gap, filed as a non-blocking suggestion: a POST footer newsletter with fields still wins over a spared GET form.
-  it('a POST footer newsletter after a spared GET form wins today (known gap)', () =>
-    labels(APP + '<footer><form method=post><label for=nf>First name</label><input id=nf name=nf><label for=ne>Email</label><input id=ne name=ne type=email><button type=submit>Subscribe</button></form></footer>', ['First name', 'Email']), T);
+  it('a spared GET application beats a POST footer newsletter after it', () =>
+    labels(APP + '<footer><form method=post><label for=nf>First name</label><input id=nf name=nf><label for=ne>Email</label><input id=ne name=ne type=email><button type=submit>Subscribe</button></form></footer>', APPF), T);
   it('a plain GET job search (two required, no file) above a review step, a selects-only step or loose fields loses: it is dropped', async () => {
     await on(SEARCH + REVIEW, async (page) => expect((await readPage(page, cold)).fields).toEqual([]));
     await labels(SEARCH + STEP, ['Gender', 'Veteran']);
@@ -318,6 +317,99 @@ describe('a GET form under the application bar', () => {
   it('one required field and no file input is dropped: no fields warm', () =>
     on(`<form method=get><label for=n>Name</label><input id=n name=n required><label for=e>Email</label><input id=e name=e><button type=submit>Submit application</button></form>`, async (page) => {
       expect((await readPage(page, cold)).fields).toEqual([]);
+    }), T);
+});
+
+describe('a job-alert form above the application', () => {
+  const inp = (id: string, label: string, type = 'text') => `<label for=${id}>${label}</label><input id=${id} name=${id} type=${type}>`;
+  const WHO = inp('f', 'First name') + inp('l', 'Last name') + inp('m', 'Email', 'email') + inp('d', 'Department') + inp('o', 'Location');
+  const ALERT = post(WHO);
+  const ME = inp('n', 'Name') + inp('p', 'Phone', 'tel') + inp('e', 'Email', 'email');
+  const CV = inp('r', 'Resume', 'file');
+  const APP = post(ME + CV, 'Submit application');
+  const APPF = ['Name', 'Phone', 'Email', 'Resume'];
+  const read = async (page: Parameters<typeof readPage>[0], known = cold) => {
+    const r = await readPage(page, known);
+    return [r.fields.map((f) => f.label), r.forward?.text];
+  };
+  const picks = (html: string, labels: string[], forward = 'Submit application') =>
+    on(html, async (page) => expect(await read(page)).toEqual([labels, forward]));
+
+  const both = (html: string, labels: string[], forward = 'Submit application') =>
+    on(html, async (page) => {
+      expect(await read(page)).toEqual([labels, forward]);
+      expect(await read(page, unknown)).toEqual([labels, forward]);
+    });
+  const ALERTF = ['First name', 'Last name', 'Email', 'Department', 'Location'];
+  const STEPF = ['Phone', 'Address', 'City'];
+  const STEP = inp('ph', 'Phone') + inp('ad', 'Address') + inp('ci', 'City');
+  const TALENT = post(inp('tn', 'Talent name') + inp('te', 'Talent email', 'email') + inp('tr', 'Resume', 'file'), 'Join');
+
+  it('the application is read, warm and cold', () => both(ALERT + APP, APPF), T);
+  it('a Greenhouse chip in place of the input still marks the application', () =>
+    picks(ALERT + post(ME + '<span class=file-upload__filename>cv.pdf</span>', 'Submit application'), ['Name', 'Phone', 'Email']), T);
+  it('a hidden input still marks the application', () =>
+    picks(ALERT + post(ME + '<input type=file name=resume hidden>', 'Submit application'), ['Name', 'Phone', 'Email']), T);
+  it('a resume (candidate_cv) beats another upload above it, "cv" inside a word included', () =>
+    picks(post(WHO + inp('mycvphoto', 'Photo', 'file')) + post(ME + inp('candidate_cv', 'Attach', 'file'), 'Submit application'), ['Name', 'Phone', 'Email', 'Attach']), T);
+  it("Greenhouse's group label says which upload is the resume", () =>
+    picks(
+      post(WHO + inp('ph', 'Photo', 'file')) + post(ME + '<div role=group aria-labelledby=gl><div id=gl>Résumé</div>' + inp('u', 'Attach', 'file') + '</div>', 'Submit application'),
+      ['Name', 'Phone', 'Email', 'Résumé'],
+    ), T);
+  it('of two resume forms the first is read', () => picks(post(ME + CV) + post(inp('n2', 'Other name') + inp('r2', 'Resume', 'file')), APPF, 'Submit'), T);
+  it('an application outside every form is read, warm and cold', () => both(ALERT + ME + CV + '<button>Submit application</button>', APPF), T);
+  it('a loose upload and a loose email with no name are no application', () =>
+    both(ALERT + inp('au', 'Autofill from resume', 'file') + inp('ne', 'News email', 'email'), ALERTF, 'Submit'), T);
+  it('a first step that says Next is kept over a talent form with a resume upload', () => both(post(STEP, 'Next') + TALENT, STEPF, 'Next'), T);
+  const NOUP = ME + inp('w', 'Why us');
+  const NOUPF = ['Name', 'Phone', 'Email', 'Why us'];
+  it('an application stays read while it sends: its button disabled, reading "Submitting..."', () =>
+    on(post(NOUP, 'Submit application') + TALENT, async (page) => {
+      expect((await read(page))[0]).toEqual(NOUPF);
+      await page.locator('button').first().evaluate((b: HTMLButtonElement) => ((b.disabled = true), (b.textContent = 'Submitting...')));
+      expect((await read(page))[0]).toEqual(NOUPF);
+    }), T);
+  it('an "Apply now" button disabled until the form is valid keeps its form', () =>
+    on(`<form method=post>${NOUP}<button disabled>Apply now</button></form>` + TALENT, async (page) => expect((await read(page))[0]).toEqual(NOUPF)), T);
+  it('an application whose button is outside it, with form=, is kept', () =>
+    on(`<form method=post id=ap>${NOUP}</form><button form=ap>Submit application</button>` + TALENT, async (page) => expect((await read(page))[0]).toEqual(NOUPF)), T);
+  it('beside an Apply control, a form keeps its place in the cold read after its upload input is removed', () =>
+    on('<a href=#a>Apply now</a>' + ALERT + APP, async (page) => {
+      expect((await read(page, unknown))[0]).toEqual(APPF);
+      await page.locator('#r').evaluate((e) => e.remove());
+      expect((await read(page, unknown))[0]).toEqual(['Name', 'Phone', 'Email']);
+    }), T);
+  it('a password step in the form that had the upload is still a sign-in wall', () =>
+    on(APP, async (page) => {
+      await read(page);
+      await page.evaluate((html) => (document.forms[0].innerHTML = html), '<label for=u>Email</label><input id=u><label for=pw>Password</label><input id=pw type=password><button>Sign in</button>');
+      expect(await atSignInWall(page)).toBe(true);
+    }), T);
+  it('loose autofill and newsletter fields do not beat a form with an upload', () =>
+    both(post(ME + inp('at', 'Attach', 'file')) + inp('au', 'Autofill from resume', 'file') + inp('fi', 'First name') + inp('ne', 'News email', 'email'), ['Name', 'Phone', 'Email', 'Attach'], 'Submit'), T);
+  it('a GET search with a resume upload does not beat the first form, read cold', () =>
+    on(post(NOUP) + '<form method=get>' + inp('k', 'Keywords') + inp('gr', 'Resume', 'file') + '<button>Search</button></form>', async (page) =>
+      expect(await read(page, unknown)).toEqual([NOUPF, 'Submit'])), T);
+  it('a loose name and resume upload with no loose email are no application', () => both(ALERT + inp('n', 'Name') + CV, ALERTF, 'Submit'), T);
+  it('any other upload counts, in a form with a control named querySelector', () =>
+    picks(ALERT + post(ME + inp('querySelector', 'Query') + inp('at', 'Attach', 'file'), 'Submit application'), ['Name', 'Phone', 'Email', 'Query', 'Attach']), T);
+  it('a hidden application leaves the alert form read', () => both(ALERT + `<div style=display:none>${APP}</div>`, ALERTF, 'Submit'), T);
+  it('loose name and email beside an unshown file input do not beat the form', () =>
+    picks(ALERT + ME + '<input type=file name=resume hidden>', ['First name', 'Last name', 'Email', 'Department', 'Location'], 'Submit'), T);
+  it.each([
+    ['a form', APP],
+    ['a loose application', ME + CV + '<button>Submit application</button>'],
+  ])('%s keeps its place after its upload input is removed', (_n, html) =>
+    on(ALERT + html, async (page) => {
+      expect(await read(page)).toEqual([APPF, 'Submit application']);
+      await page.locator('#r').evaluate((e) => e.remove());
+      expect(await read(page)).toEqual([['Name', 'Phone', 'Email'], 'Submit application']);
+    }), T);
+  it('the sign-in wall look remembers nothing on the page', () =>
+    on(APP, async (page) => {
+      await atSignInWall(page);
+      expect(await page.evaluate(() => Object.keys(document.forms[0]).filter((k) => k.startsWith('__jh')))).toEqual([]);
     }), T);
 });
 

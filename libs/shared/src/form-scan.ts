@@ -629,11 +629,54 @@ export function scan(
     scope === 'page'
       ? !el.closest('form')
       : scope !== null && scope.contains(el);
+  // A job-alert form often sits above the application, so the box with an upload wins: 2 a resume, 1 another file, 0 none.
+  const uploadRank = (el: HTMLInputElement) => {
+    const g = fileGroup(el);
+    return /r[ée]sum[ée]|(?<![a-z])cv(?![a-z])/i.test(`${el.name} ${el.id} ${(g && labelledBy(g)) || labelOf(el)}`) ? 2 : 1;
+  };
+  /** `now`, or the higher rank `on` had before (many sites remove the input after an upload); the wall look writes none. */
+  const keptRank = (on: Element, ...now: number[]) => {
+    const p = on as unknown as { __jhRank?: number };
+    const rank = Math.max(p.__jhRank ?? 0, ...now);
+    if (rank && !a.probe?.wall) p.__jhRank = rank;
+    return rank;
+  };
+  /** The highest-ranked of `forms` (the first of a tie); with every form at 0, the fields outside every form that have an email,
+   *  a name field and a rank; else null. The first of `forms` wins whatever the ranks once its own button has said application,
+   *  apply or a step of one. */
+  const withUpload = (forms: HTMLFormElement[]) => {
+    let best: HTMLFormElement | 'page' | null = null;
+    let top = 0;
+    const offer = (box: HTMLFormElement | 'page', rank: number) => {
+      if (rank > top) [best, top] = [box, rank];
+    };
+    // The DOM's inputs, hidden ones too (a page hides it once a file is attached); Greenhouse's chip stands for a removed one.
+    // One querySelectorAll: a control named `querySelector` hides that method of its form.
+    for (const f of forms)
+      offer(f, keptRank(f, ...[...f.querySelectorAll('.file-upload__filename, input[type=file]')].map((e) => (isFile(e) ? uploadRank(e) : 2))));
+    // Read fields only: a chat widget leaves hidden file inputs on a page.
+    const loose = units.filter((u) => !u.els[0].closest('form'));
+    const email = loose.find(isEmail)?.els[0];
+    if (!top && email && loose.some((u) => u.kind === 'text' && /\bname\b/i.test(u.label))) offer('page', keptRank(email, ...loose.filter((u) => u.kind === 'file').map((u) => uploadRank(u.els[0] as HTMLInputElement))));
+    // Asked after every rank is read and kept. A button disabled until the form is valid or while it sends still counts, and
+    // the form stays kept when the text changes ("Submitting...", a last step's "Submit").
+    // ponytail: English words. Upgrade path: another word once a live form needs it.
+    const step = (el: Element) => visible(el) && /\b(?:apply|application|next|continue|review)\b/i.test(textOfControl(el));
+    const first = forms[0] as (HTMLFormElement & { __jhStep?: boolean }) | undefined;
+    // Its own buttons, one outside it with `form=` too.
+    const own = (el: Element) => el.closest('form') === first || (el as HTMLButtonElement).form === first;
+    if (first && (first.__jhStep || [...document.querySelectorAll(BUTTONS)].some((el) => own(el) && step(el)))) {
+      if (!a.probe?.wall) first.__jhStep = true;
+      return first;
+    }
+    return best as HTMLFormElement | 'page' | null;
+  };
   let formSeen = false;
   if (a.formKnown) {
     formSeen = true;
-    // The first non-GET form holding a visible non-search, non-select field; else a spared GET form with one (a script-submitted
-    // application: it beats a picker, a cookie box or a review step, which the cold read ignores too); else loose fields; else a fieldless form whose
+    // A form or the loose fields with an upload (withUpload), over the non-GET forms, then the spared GET ones, that hold a
+    // non-select field. With no upload anywhere: the first non-GET form holding a visible non-search, non-select field;
+    // else a spared GET form with one (a script-submitted application: it beats a picker, a cookie box or a review step, which the cold read ignores too); else loose fields; else a fieldless form whose
     // button is a forward word (a review step); else a form of selects only (a sort form loses to all of these), but
     // beside a usable forward button outside every form only when its own control says next, continue, review,
     // submit, send or finish ("Go", "Sort", "OK" and "Apply" are what a language or sort picker says); else the page.
@@ -651,9 +694,11 @@ export function scan(
         ),
       );
     const stepWord = (f: HTMLFormElement) => forwardIn(f.querySelectorAll(CONTROLS), { ignoreApply: true });
+    const typed = (f: HTMLFormElement) => has(f, (u) => u.kind !== 'select');
     scope =
-      forms.find((f) => has(f, (u) => u.kind !== 'select')) ??
-      getForms.find((f) => has(f, (u) => u.kind !== 'select')) ??
+      withUpload([...forms.filter(typed), ...getForms.filter(typed)]) ??
+      forms.find(typed) ??
+      getForms.find(typed) ??
       (units.some((u) => u.form === null && asks(u)) ? 'page' : null) ??
       forms.find((f) => !units.some((u) => u.form === f) && goesForward(f)) ??
       forms.find(
@@ -700,7 +745,12 @@ export function scan(
         (fillable.length >= 3 && fillable.filter((u) => PERSONAL.test(u.label)).length >= 2 && forward() && !applies.length)
       );
     };
-    const box = boxes.find(looksLikeForm);
+    // Beside an Apply control an application stops passing once its upload input is gone: a remembered rank still passes it.
+    // Not for the wall look, whose answer must not change.
+    const hadUpload = (box: Element) =>
+      !a.probe?.wall && '__jhRank' in box && units.some((u) => u.kind !== 'select' && box.contains(u.els[0]));
+    const passing = boxes.filter((b) => looksLikeForm(b) || hadUpload(b));
+    const box = withUpload(passing.filter((b): b is HTMLFormElement => b instanceof HTMLFormElement && !dropped(b))) ?? passing[0];
     if (box) {
       formSeen = true;
       scope = box instanceof HTMLFormElement ? box : 'page';
