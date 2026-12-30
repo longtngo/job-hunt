@@ -17,7 +17,7 @@ describe('TEXTS', () => {
     expect(TEXTS.answered).toBe('Job hunt answered');
     expect(TEXTS.reloadAppTab).toBe('If Job hunt was open before you installed, reload that tab.');
     expect(TEXTS.noHiddenSites).toBe('No hidden sites');
-    expect(TEXTS.hiddenHint).toBe('Use Hide on this site in the drop spot menu to add one.');
+    expect(TEXTS.hiddenHint).toBe('Use Hide on this site in the Job hunt button\'s menu to add one.');
     expect(TEXTS.openingTab).toBe('Opening Job hunt in a new tab');
     // The four [new] texts, built to the defaults.
     expect(TEXTS.notALink).toBe('Not a link');
@@ -47,11 +47,16 @@ describe('TEXTS', () => {
     expect(TEXTS.menuOpen).toBe('Open Job hunt');
     expect(TEXTS.menuOptions).toBe('Options');
     expect(TEXTS.menuHide).toBe('Hide on this site');
-    expect(TEXTS.menuChevron).toBe('Drop spot menu');
+    expect(TEXTS.menuShow).toBe('Show on this site');
+    expect(TEXTS.menuHideFill).toBe('Hide the Fill button');
+    expect(TEXTS.menuShowFill).toBe('Show the Fill button');
+    expect(TEXTS.fillHidden).toBe('Hidden on all sites. This menu can show it again.');
+    expect(TEXTS.cornerTip).toBe('Job hunt menu. Drag to move.');
   });
 
-  it('holds the two switch labels exactly', () => {
+  it('holds the switch labels exactly', () => {
     expect(TEXTS.showPlusLabel).toBe('Show a plus beside job links');
+    expect(TEXTS.showFillLabel).toBe('Show the "Fill the form" button on pages with a form');
     expect(TEXTS.showMenuLabel).toBe('Show "Send link to Job hunt" when right-clicking a link');
   });
 

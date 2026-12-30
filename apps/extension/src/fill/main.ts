@@ -199,6 +199,7 @@ function boot(): Fill {
     if (m?.type !== 'fill-do') return;
     const id = typeof m.id === 'string' ? m.id : undefined;
     if (m.what === 'undo') void engine.undo();
+    else if (m.what === 'clear-changed') void engine.clearChanged();
     else if (m.what === 'put-back') void engine.putBack(id);
     else if (m.what === 'go') {
       if (id !== undefined) tags?.open(id);

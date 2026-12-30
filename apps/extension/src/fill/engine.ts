@@ -90,6 +90,8 @@ export type EngineIo = {
 const OURS = new Set<EntryState>(['yours', 'ai', 'checked', 'stuck']);
 const isOpen = (e: Entry) => e.state === 'left' || e.state === 'cleared';
 const toCheck = (e: Entry) => e.state === 'ai' || !!e.unchecked;
+/** The kinds whose words can be written again; a checkbox or a dropdown only when they are one of its options. */
+const AGAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea']);
 
 export function counts(entries: Entry[]) {
   const n = (test: (e: Entry) => boolean) => entries.filter(test).length;
@@ -120,8 +122,9 @@ type Rec = {
   /** What the page showed after our write, and before it. */
   wrote?: string;
   was?: string;
-  /** Its state when it was cleared. */
+  /** Its state when it was cleared: 'edited' means the words taken out are the person's (`theirs`). */
   before?: EntryState;
+  theirs?: string;
   /** The element of our last write: what the person did to it counts after a redraw too. */
   on?: Element;
   /**
@@ -219,6 +222,14 @@ export function createEngine(io: EngineIo) {
       .map((r) => (r.taking?.some((wanted) => wanted()) ? { ...r.entry, state: 'writing' as const, unchecked: undefined } : { ...r.entry }));
   const moved = () => io.page() !== page;
   const rec = (id: string) => recs.find((r) => !r.gone && r.entry.id === id);
+  /** The person's words stand there, and could be put back once taken out. */
+  function changed(r: Rec): boolean {
+    if (r.gone || r.entry.state !== 'edited') return false;
+    const { kind, options } = r.t.field;
+    const now = io.readBack(r.t);
+    // A list is written by its options only: other words could not be put back.
+    return !!now && (AGAIN.has(kind) || ((kind === 'select' || kind === 'checkbox' || kind === 'combobox') && options.filter((o) => o === now).length === 1));
+  }
 
   /** Ours is remembered for the next run; what the user made theirs is forgotten. */
   function remember(): void {
@@ -258,6 +269,7 @@ export function createEngine(io: EngineIo) {
       ...(down && { down }),
       ...(silent && { away: silent }),
       took: recs.some((r) => r.before !== undefined),
+      changed: over === 'undone' ? recs.filter(changed).length : 0,
       counts: counts(list),
       more: list.filter((e) => e.why === 'more').length,
       entries: list.map(({ id, label, required, state, why, long, unchecked }) => ({ id, label, required, state, why, long, unchecked })),
@@ -271,6 +283,14 @@ export function createEngine(io: EngineIo) {
     r.entry.state = state;
     r.entry.why = why;
     r.entry.unchecked = undefined;
+  }
+
+  /** Taken out of the field. `words`: the person's own (`before` is then 'edited'), for Put back. */
+  function cleared(r: Rec, before: EntryState, words?: string): void {
+    if (words !== undefined) r.theirs = words;
+    r.before = before;
+    r.at = performance.now();
+    set(r, 'cleared');
   }
 
   /** An answer given up on: one on its way back stays cleared, so Put back is still there. */
@@ -418,7 +438,9 @@ export function createEngine(io: EngineIo) {
       r.gone = false;
       Object.assign(r.entry, { id: x.f.id, label: x.f.label, required: x.f.required });
       // A pending answer stays with the question it was asked for (I14).
-      if (r.entry.state !== 'writing' && (r.wrote === undefined || io.readBack(r.t) === r.wrote)) r.t.field = x.f;
+      if (r.entry.state !== 'writing' && (r.wrote === undefined || (r.entry.state === 'edited' && x.f.value) || io.readBack(r.t) === r.wrote))
+        // A dropdown read again brings no options: those we had listed stay.
+        r.t.field = x.f.kind === 'combobox' && !x.f.options.length ? { ...x.f, options: r.t.field.options } : x.f;
       settle(r, x.f);
     }
     // A gone question is kept, so that the same one back (a form in steps) is not asked again. The oldest beyond
@@ -475,6 +497,8 @@ export function createEngine(io: EngineIo) {
   async function write(r: Rec, item: FillItem, g: number): Promise<void> {
     const box = r.t.field.kind === 'combobox';
     r.writes = (r.writes ?? 0) + 1;
+    // Put back of the person's own words: they stay theirs, and are kept until they stand in the field.
+    const theirs = r.before === 'edited';
     const { signal } = boxStop;
     const dropped = () => g !== gen || (box && signal.aborted);
     if (box) waitBox(r);
@@ -491,7 +515,7 @@ export function createEngine(io: EngineIo) {
         // Nothing touched, and after a write of ours: what stood there before that one still counts, not our own text.
         if (result === 'busy' && r.at !== undefined) r.was = was;
         const stays = result === 'ok' || result === 'doubt';
-        if (stays) r.wrote = io.readBack(r.t);
+        if (stays && !theirs) r.wrote = io.readBack(r.t);
         // The others touched nothing of the field.
         if (stays || result === 'refused' || result === 'gone')
           [r.at, r.on, r.doubt] = [box ? performance.now() : r.under, r.t.el, result === 'doubt' || undefined];
@@ -512,12 +536,13 @@ export function createEngine(io: EngineIo) {
       // N4: it was tried, through or not. `busy` was not, or the person's presence would restart it for ever.
       if (box && result !== 'busy') due = io.clock() + BUSY_MS;
       if (result === 'ok' || result === 'doubt') {
-        set(r, result === 'ok' && r.before === 'checked' ? 'checked' : markOf(r));
+        set(r, theirs ? 'edited' : result === 'ok' && r.before === 'checked' ? 'checked' : markOf(r));
         r.before = undefined;
         break;
       }
       if (result !== 'busy') {
-        set(r, 'left', result === 'refused' ? 'refused' : 'not-seen');
+        if (theirs) set(r, 'cleared');
+        else set(r, 'left', result === 'refused' ? 'refused' : 'not-seen');
         break;
       }
       const value = r.wrote === undefined ? io.readFields().find((f) => f.id === r.entry.id)?.value : io.readBack(r.t);
@@ -618,7 +643,7 @@ export function createEngine(io: EngineIo) {
       expire();
       if (signal.aborted) break;
       r.waits = false;
-      if (options) r.t.field = { ...r.t.field, options };
+      r.t.field = { ...r.t.field, options: options ?? [] };
       listed.push(r);
     }
     await Promise.all([first, ask(listed.filter((r) => r.entry.state === 'writing'), g)]);
@@ -725,15 +750,23 @@ export function createEngine(io: EngineIo) {
 
   /**
    * Takes our value out of one field, unless `wanted` says no by then. A plain field at once, or after the hold; a
-   * dropdown, and a field whose restore failed, after quiet.
+   * dropdown, and a field whose restore failed, after quiet. `words`: the person's own, as read at their press.
    */
-  async function takeOut(r: Rec, wanted = () => true): Promise<void> {
+  async function takeOut(r: Rec, wanted = () => true, words?: string): Promise<void> {
     const state = r.entry.state;
     let unchecked = toCheck(r.entry);
     const { writes } = r;
     const { signal } = takeStop;
     const still = () => !signal.aborted && r.writes === writes && wanted();
     const box = r.t.field.kind === 'combobox';
+    /** What the page put where `words` were taken out, and when that try began. */
+    let refill: { text: string; began: number } | undefined;
+    const giveBack = async () => {
+      await io.restore(r.t, words!, io.topIdle, refill!.text, signal).catch(() => false);
+      const now = io.readBack(r.t);
+      if (!now) cleared(r, 'edited', words);
+      return now !== refill!.text;
+    };
     /** True: nothing more to do. */
     const attempt = async (): Promise<boolean> => {
       if (!still()) return true;
@@ -742,6 +775,25 @@ export function createEngine(io: EngineIo) {
         return true;
       }
       reconcile();
+      if (words !== undefined) {
+        const now = io.readBack(r.t);
+        if (refill && now === refill.text && !io.gave(r.t, refill.began)) return giveBack();
+        if (now !== words) {
+          // Empty: our try, or the page, took it out. Other words came since the press: those stay.
+          if (!now) cleared(r, 'edited', words);
+          return true;
+        }
+        const began = performance.now();
+        if (await io.restore(r.t, r.was!, io.topIdle, now, signal).catch(() => false)) {
+          cleared(r, 'edited', words);
+          return true;
+        }
+        const left = io.readBack(r.t);
+        if (!left || left === words || io.gave(r.t, began)) return false;
+        // The page will not have it empty: their words go back over what it put there.
+        refill = { text: left, began };
+        return giveBack();
+      }
       // Another press may have taken it out while we waited.
       if (!ours(r)) return true;
       // Only what is surely ours is taken out (I11): the person's stays theirs, and in doubt it stays as it is.
@@ -751,11 +803,8 @@ export function createEngine(io: EngineIo) {
       unchecked = toCheck(r.entry);
       if (found === 'theirs') set(r, !now ? 'left' : same ? 'typed' : 'edited');
       else if (found === 'doubt') return true;
-      else if (await io.restore(r.t, r.was!, io.topIdle, r.wrote, signal).catch(() => false)) {
-        r.before = state;
-        r.at = performance.now();
-        set(r, 'cleared');
-      } else return false;
+      else if (await io.restore(r.t, r.was!, io.topIdle, r.wrote, signal).catch(() => false)) cleared(r, state);
+      else return false;
       return true;
     };
     (r.taking ??= []).push(still);
@@ -767,7 +816,10 @@ export function createEngine(io: EngineIo) {
       if (!done) failed++;
     }
     r.taking.splice(r.taking.indexOf(still), 1);
-    if (!done) {
+    if (!done && words !== undefined) {
+      // What could not be taken out stays as theirs.
+      if (!io.readBack(r.t)) cleared(r, 'edited', words);
+    } else if (!done) {
       set(r, 'stuck');
       r.entry.unchecked = unchecked;
     }
@@ -775,6 +827,33 @@ export function createEngine(io: EngineIo) {
   }
 
   const ours = (r: Rec) => r.wrote !== undefined && OURS.has(r.entry.state);
+
+  /**
+   * Writes again what was cleared. Writing one can make the page empty another: the person's own words that are gone
+   * again go in once more (`more`), and what will not stay is `cleared`, with its Put back.
+   */
+  async function writeBack(chosen: Rec[], more: boolean): Promise<void> {
+    over = undefined;
+    const g = gen;
+    const theirs = chosen.filter((r) => r.before === 'edited');
+    const from = io.clock();
+    const back = chosen.map((r) => {
+      set(r, 'writing');
+      r.queued = true;
+      const item: FillItem = r.before === 'edited' ? { id: r.entry.id, required: r.entry.required, state: 'fill', value: r.theirs!, from: 'details' } : r.item!;
+      return write(r, item, g);
+    });
+    emit();
+    await Promise.all(back);
+    if (theirs.length && g === gen && !moved()) reconcile();
+    const lost = theirs.filter((r) => ['edited', 'left', 'cleared'].includes(r.entry.state) && !io.readBack(r.t) && !io.gave(r.t, r.at!));
+    if (!lost.length) return;
+    for (const r of lost) cleared(r, 'edited', r.theirs);
+    // All of them lost: nothing else was written that could have done it, and another try would meet the same.
+    // Nor after a wait that ran out: the person is in the field.
+    if (more && g === gen && lost.length < chosen.length && io.clock() - from < BUSY_MS) return writeBack(lost, false);
+    emit();
+  }
 
   return {
     entries,
@@ -818,7 +897,8 @@ export function createEngine(io: EngineIo) {
       if (page === undefined) return;
       reconcile();
       for (const r of recs) {
-        if (r.under === undefined || io.touched(r.t, r.under)) continue;
+        // The person's own words on their way back are never ours.
+        if (r.under === undefined || r.before === 'edited' || io.touched(r.t, r.under)) continue;
         const now = io.readBack(r.t);
         // A dropdown still waits for quiet here, and can be picked in unheard: there only our very answer is ours.
         const answer = r.item?.state === 'fill' ? r.item.value : r.item?.state === 'file' ? r.item.name : undefined;
@@ -916,10 +996,29 @@ export function createEngine(io: EngineIo) {
       if (page === undefined || over === 'next-page' || over === 'sent') return;
       undoing++;
       const { signal } = takeStop;
+      // Read at the press: taking our answers out can make the page empty theirs.
+      const theirs = recs.filter(changed).map((r) => [r, io.readBack(r.t)] as const);
       halt('undone');
       await Promise.all(inflight);
       const still = () => over === 'undone' && !signal.aborted;
       const out = recs.filter((r) => ours(r) && still()).map((r) => takeOut(r, still));
+      emit();
+      await Promise.all(out);
+      if (theirs.length && still() && !moved()) {
+        reconcile();
+        for (const [r, words] of theirs) if (!io.readBack(r.t)) cleared(r, 'edited', words);
+      }
+      undoing--;
+      emit();
+    },
+
+    /** After a Reset, on the person's press: what they changed is taken out too, and Put back gives it back. */
+    async clearChanged(): Promise<void> {
+      undoing++;
+      const { signal } = takeStop;
+      const still = () => over === 'undone' && !signal.aborted;
+      // All read now: clearing one can make the page empty another.
+      const out = recs.filter(changed).map((r) => takeOut(r, still, io.readBack(r.t)));
       emit();
       await Promise.all(out);
       undoing--;
@@ -930,15 +1029,7 @@ export function createEngine(io: EngineIo) {
     async putBack(id?: string): Promise<void> {
       const chosen = recs.filter((r) => !r.gone && r.entry.state === 'cleared' && (id === undefined || r.entry.id === id));
       if (!chosen.length || over === 'next-page' || over === 'sent') return;
-      over = undefined;
-      const g = gen;
-      const back = chosen.map((r) => {
-        set(r, 'writing');
-        r.queued = true;
-        return write(r, r.item!, g);
-      });
-      emit();
-      await Promise.all(back);
+      await writeBack(chosen, true);
     },
   };
 }

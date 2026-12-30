@@ -1,22 +1,21 @@
-// stopPlus is the hidden-site switch. The real-Chrome arms prove the end state; this one pins the ordering a
-// browser cannot reach on demand: a `state` reply that lands after the `hidden` message must build nothing.
+// stopPlus is the hidden-site switch and the plus switch going off: it takes down all that startPlus set up, and a
+// site shown again starts it anew.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 describe('startPlus after stopPlus', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('builds nothing: no observer, no sheet, no listener', async () => {
+  it('watches again', async () => {
     const observers: unknown[] = [];
     vi.stubGlobal('MutationObserver', class { constructor() { observers.push(this); } observe = vi.fn(); disconnect = vi.fn(); });
-    const listen = vi.fn();
-    vi.stubGlobal('document', { readyState: 'complete', addEventListener: listen, removeEventListener: vi.fn() });
-    vi.stubGlobal('window', { addEventListener: listen, removeEventListener: vi.fn() });
+    vi.stubGlobal('document', { readyState: 'complete', addEventListener: vi.fn(), removeEventListener: vi.fn(), querySelectorAll: () => [] });
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal('CSSStyleSheet', class { replaceSync = vi.fn(); cssRules = []; });
     vi.resetModules();
     const { startPlus, stopPlus } = await import('./plus');
     stopPlus();
     startPlus(() => true);
-    expect(observers, 'startPlus built an observer after stopPlus').toHaveLength(0);
-    expect(listen, 'startPlus added a listener after stopPlus').not.toHaveBeenCalled();
+    expect(observers, 'startPlus did not start after stopPlus').toHaveLength(1);
   });
 
   it('tears down what a running startPlus set up: observer, navigation listener, load listeners', async () => {

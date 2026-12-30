@@ -215,7 +215,7 @@ describe('the tags on the fields (real Chrome)', () => {
     await until(() => stateOf('Relocate'), (s) => s === 'ai');
     await content('undo');
     await until(() => stateOf('Relocate'), (s) => s === 'stuck');
-    await until(kinds, (k) => k.join() === "Couldn't undo. Change it yourself.");
+    await until(kinds, (k) => k.join() === "Couldn't clear. Change it yourself.");
     await until(drawn, (all) => all.filter((d) => d.cls.startsWith('box') || d.cls === 'mini').length === 1);
     await shot('stuck');
   });

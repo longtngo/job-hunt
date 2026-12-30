@@ -1391,11 +1391,11 @@ describe('an ended run, and only an ended one, gives way to a new press (rulings
     expect(states().at(-1)).toEqual({ name: 'no-form' });
     expect(run()).toBeUndefined();
   });
-  it('undo ends it, another action does not', async () => {
+  it.each(['undo', 'clear-changed'] as const)('%s ends it, another action does not', async (what) => {
     const { top } = await going();
     await send({ type: 'fill-do', what: 'go' }, top);
     expect(await pressedAgain()).toBe(false);
-    await send({ type: 'fill-do', what: 'undo' }, top);
+    await send({ type: 'fill-do', what }, top);
     expect(await pressedAgain()).toBe(true);
   });
   it('a stopped run asks and polls no more, and a late "working" does not revive it', async () => {

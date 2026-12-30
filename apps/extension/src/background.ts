@@ -66,6 +66,7 @@ type Stored = {
   pos?: { x: number; y: number } | null;
   look?: string;
   showPlus?: boolean;
+  showFill?: boolean;
   showMenu?: boolean;
   pairing?: unknown;
   found?: unknown;
@@ -173,11 +174,12 @@ async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
   pos: { x: number; y: number } | null;
   look: Look;
   plus: boolean;
+  fill: boolean;
 }> {
   const hostname = hostnameOf(sender.tab?.url);
   // `pos` rides along with the state because the content script cannot read storage itself: `case 'pos'` stores where
   // the user dragged the button, and this is the only way it gets back to the frame that has to place it.
-  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos', 'look', 'showPlus']);
+  const s = await stored(['address', 'rules', 'rulesTriedAt', 'hidden', 'pos', 'look', 'showPlus', 'showFill']);
   let rules = Array.isArray(s.rules) ? s.rules : null;
   if (rules === null && rulesInFlight !== null) {
     // A refresh is already on the wire and has stamped `rulesTriedAt`, so waiting for it is the only way this
@@ -194,19 +196,29 @@ async function stateFor(sender: chrome.runtime.MessageSender): Promise<{
     pos: s.pos ?? null,
     look: parseLook(s.look),
     plus: s.showPlus !== false,
+    fill: s.showFill !== false,
   };
+}
+
+async function hiddenSites(): Promise<string[]> {
+  const { hidden } = await stored(['hidden']);
+  return Array.isArray(hidden) ? hidden.filter((h): h is string => typeof h === 'string') : [];
+}
+
+/** Stores the site as hidden and tells the tab it was done in. */
+async function hide(hostname: string, tabId: number | undefined): Promise<void> {
+  const hidden = await hiddenSites();
+  if (!hidden.includes(hostname)) hidden.push(hostname);
+  await chrome.storage.local.set({ hidden });
+  // No frameId: every frame of the tab hears it and stops its plus signs. A frame with no listener yet rejects
+  // ("Receiving end does not exist"); it asks `state` on load and sees `hidden` itself.
+  if (tabId !== undefined) chrome.tabs.sendMessage(tabId, { type: 'hidden' }).catch(() => undefined);
 }
 
 async function hideFor(sender: chrome.runtime.MessageSender): Promise<{ ok: boolean }> {
   const hostname = hostnameOf(sender.tab?.url);
   if (hostname === null) return { ok: false };
-  const s = await stored(['hidden']);
-  const hidden = Array.isArray(s.hidden) ? s.hidden.filter((h): h is string => typeof h === 'string') : [];
-  if (!hidden.includes(hostname)) hidden.push(hostname);
-  await chrome.storage.local.set({ hidden });
-  // No frameId: every frame of the tab hears it and stops its plus signs. A frame with no listener yet rejects
-  // ("Receiving end does not exist"); it asks `state` on load and sees `hidden` itself.
-  if (sender.tab?.id !== undefined) chrome.tabs.sendMessage(sender.tab.id, { type: 'hidden' }).catch(() => undefined);
+  await hide(hostname, sender.tab?.id);
   return { ok: true };
 }
 
@@ -235,10 +247,52 @@ async function openFor(page: 'options' | undefined): Promise<{ ok: boolean; reas
   return { ok: true };
 }
 
+// The toolbar icon's right-click menu.
+
+async function openFromToolbar(): Promise<void> {
+  const result = await openFor(undefined);
+  if (!result.ok) await notify(result.reason ?? TEXTS.setAddress);
+}
+
+async function flipPill(): Promise<void> {
+  const { showFill } = await stored(['showFill']);
+  await chrome.storage.local.set({ showFill: showFill === false });
+}
+
+async function flipSite(tab: { id?: number; url?: string }): Promise<void> {
+  if (!isHttpUrl(tab.url)) return;
+  const site = new URL(tab.url).hostname;
+  const hidden = await hiddenSites();
+  if (hidden.includes(site)) await chrome.storage.local.set({ hidden: hidden.filter((h) => h !== site) });
+  else await hide(site, tab.id);
+}
+
+async function pillTitle(): Promise<void> {
+  const { showFill } = await stored(['showFill']);
+  await chrome.contextMenus.update('jh-pill', { title: showFill === false ? TEXTS.menuShowFill : TEXTS.menuHideFill });
+}
+
+/** One run after the other, so the last one asked for is the one that stays. */
+let titled: Promise<void> = Promise.resolve();
+
+/** The menu belongs to the icon, not to a tab: its site item follows the tab the person is looking at. */
+function siteTitle(): Promise<void> {
+  titled = titled.then(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const site = isHttpUrl(tab?.url) ? new URL(tab.url).hostname : null;
+    const shown = site === null || !(await hiddenSites()).includes(site);
+    await chrome.contextMenus.update('jh-site', { title: shown ? TEXTS.menuHide : TEXTS.menuShow, enabled: site !== null });
+    // Not there before the install's create: the next run sets it.
+  }).catch((e: unknown) => console.log('[jh] menu title failed', String(e)));
+  return titled;
+}
+
 async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   await accessLevel;
   switch (msg.type) {
     case 'state':
+      // The tab the person is on has a new page.
+      if (sender.frameId === 0 && sender.tab?.active) void siteTitle();
       return stateFor(sender);
     case 'send':
       return sendFrom(msg, sender);
@@ -246,6 +300,9 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return helloFor(sender);
     case 'hide':
       return hideFor(sender);
+    case 'show-fill':
+      await chrome.storage.local.set({ showFill: msg.on });
+      return { ok: true };
     case 'pos':
       await chrome.storage.local.set({ pos: { x: msg.x, y: msg.y } });
       return { ok: true };
@@ -273,8 +330,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // Registered at top level: Chrome only delivers a click that wakes the worker to a listener added synchronously.
-function onMenu(info: { menuItemId: string | number; linkUrl?: string; frameId?: number }, tab?: { id?: number }): Promise<void> | void {
+function onMenu(info: { menuItemId: string | number; linkUrl?: string; frameId?: number }, tab?: { id?: number; url?: string }): Promise<void> | void {
   if (info.menuItemId === 'jh-send') return menuClick(info, tab);
+  if (info.menuItemId === 'jh-open') return openFromToolbar();
+  if (info.menuItemId === 'jh-pill') return flipPill();
+  if (info.menuItemId === 'jh-site' && tab) return flipSite(tab);
   if (info.menuItemId === 'jh-fill' && tab?.id !== undefined) return startFill(tab.id, { frameId: info.frameId });
 }
 chrome.contextMenus.onClicked.addListener(onMenu);
@@ -294,6 +354,14 @@ chrome.action.onClicked.addListener(onAction);
 // The question's own page, and what takes a question away.
 chrome.runtime.onConnect.addListener(onAskConnect);
 chrome.tabs.onActivated.addListener(tabSwitched);
+chrome.tabs.onActivated.addListener(() => void siteTitle());
+// A page with no content script of ours sends no `state`.
+chrome.tabs.onUpdated.addListener((_id, change, tab) => {
+  if (change.status && tab.active) void siteTitle();
+});
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE) void siteTitle();
+});
 void dropQuestions();
 
 chrome.tabs.onRemoved.addListener((tabId) => void forgetTab(tabId));
@@ -305,13 +373,15 @@ function setMenu(on: boolean): void {
   else chrome.contextMenus.remove('jh-send', done);
 }
 
-// The two Options switches (design: both default on). Plus: every frame of every tab is told to ask `state` again; a
-// frame with no listener rejects, and asks `state` itself on load.
+// The switches (all default on) and the hidden sites. For what a page shows, every frame of every tab is told to ask
+// `state` again; a frame with no listener rejects, and asks `state` itself on load.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.address || changes.pairing) void targetChanged(changes);
   if (changes.showMenu) setMenu(changes.showMenu.newValue !== false);
-  if (changes.showPlus) {
+  if (changes.showFill) void pillTitle();
+  if (changes.hidden) void siteTitle();
+  if (changes.showPlus || changes.showFill || changes.hidden) {
     void chrome.tabs.query({}).then((tabs) => {
       for (const tab of tabs) if (tab.id !== undefined) chrome.tabs.sendMessage(tab.id, { type: 'plus' }).catch(() => undefined);
     });
@@ -324,6 +394,11 @@ chrome.runtime.onInstalled.addListener((details) => {
   chrome.contextMenus.removeAll(() => {
     // Not under the Options switch, which is about sending links.
     chrome.contextMenus.create({ id: 'jh-fill', title: TEXTS.fillMenu, contexts: ['page', 'frame', 'editable'] }, () => void chrome.runtime.lastError);
+    for (const [id, title] of [['jh-open', TEXTS.menuOpen], ['jh-pill', TEXTS.menuHideFill], ['jh-site', TEXTS.menuHide]]) {
+      chrome.contextMenus.create({ id, title, contexts: ['action'] }, () => void chrome.runtime.lastError);
+    }
+    void pillTitle();
+    void siteTitle();
     void chrome.storage.local.get('showMenu').then((s) => {
       if (s.showMenu !== false) setMenu(true);
     });

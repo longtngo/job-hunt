@@ -1,7 +1,8 @@
-// The two Options switches (showPlus, showMenu): absent reads as on; plus signs follow the switch in an already-open
-// tab; the right-click item follows its switch, including across an extension update. Real Chrome.
+// The switches (showPlus, showFill, showMenu) and the hidden sites: absent reads as on; an already-open tab follows the
+// switch and a site shown again; the right-click item follows its switch, including across an extension update. Real Chrome.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Page, Worker } from 'playwright';
+import { boxOf, FORM } from './fill-press';
 import { evaluateInContentWorld, launchWithExtension, seedRules, type Harness } from './harness';
 import { TEXTS } from '../src/texts';
 
@@ -109,6 +110,37 @@ describe('Options switches (real Chrome)', () => {
     expect(await pluses(q)).toBe(0);
     await q.close();
     await set({ hidden: [] });
+  });
+
+  it('the Fill button follows showFill in the same open tab', async () => {
+    const p = await h.context.newPage();
+    await p.goto(await h.serveFixture(FORM), { waitUntil: 'load' });
+    const pill = () => boxOf(p, 'pill');
+    await expect.poll(pill).not.toBeNull();
+    await set({ showFill: false });
+    await expect.poll(pill).toBeNull();
+    expect(await corner(p)).toBe(1);
+    await set({ showFill: true });
+    await expect.poll(pill).not.toBeNull();
+    await p.close();
+  });
+
+  it('a hidden site shown again gets the pill, the plus and the corner without a reload', async () => {
+    const p = await h.context.newPage();
+    await p.goto(await h.serveFixture(`${FORM}<ul><li><a href="${JOB}">Engineer</a></li></ul>`), { waitUntil: 'load' });
+    const pill = () => boxOf(p, 'pill');
+    await expect.poll(pill).not.toBeNull();
+    await expect.poll(() => pluses(p)).toBe(1);
+    await p.fill('[name=name]', 'Ada');
+    await set({ hidden: ['127.0.0.1', 'localhost'] });
+    await expect.poll(() => corner(p)).toBe(0);
+    await expect.poll(() => pluses(p)).toBe(0);
+    await set({ hidden: [] });
+    await expect.poll(() => corner(p)).toBe(1);
+    await expect.poll(() => pluses(p)).toBe(1);
+    await expect.poll(pill).not.toBeNull();
+    expect(await p.inputValue('[name=name]'), 'the page was reloaded').toBe('Ada');
+    await p.close();
   });
 
   it('the right-click item follows showMenu', async () => {

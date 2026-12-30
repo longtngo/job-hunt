@@ -24,7 +24,6 @@ const DARK_BELOW = 0.179;
 const sheets = new Map<CSSStyleSheet, CSSMediaRule[]>();
 let current: Look = 'page';
 let applied: 'light' | 'dark' | null = null;
-let stopped = false;
 let watching = false;
 let observer: MutationObserver | null = null;
 let scheme: MediaQueryList | null = null;
@@ -83,7 +82,7 @@ function resolve(): 'light' | 'dark' {
 }
 
 function refresh(): void {
-  if (stopped || current !== 'page') return;
+  if (current !== 'page') return;
   watchBody();
   apply(resolve());
 }
@@ -136,7 +135,6 @@ export function sheetCount(): number {
 
 /** Resolves the look and applies it to every registered sheet; observers run only while the look is `page`. */
 export function setLook(look: Look): void {
-  if (stopped) return;
   current = look;
   if (look === 'page') {
     watch();
@@ -147,9 +145,7 @@ export function setLook(look: Look): void {
   apply(look);
 }
 
-/** Hide on this site: nothing watches the page any more. A reload is the only way back, as for stopPlus. */
+/** Hide on this site: nothing watches the page any more. The sheets stay, for a site that is shown again. */
 export function stopLook(): void {
-  stopped = true;
   unwatch();
-  sheets.clear();
 }

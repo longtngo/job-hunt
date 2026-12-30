@@ -590,7 +590,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
           ...(again && { ended: false }),
           // Put back asks nothing, but a question it reveals will.
           ...((again || msg.what === 'put-back') && { stopped: false }),
-          ...(msg.what === 'undo' && { ended: true }),
+          ...((msg.what === 'undo' || msg.what === 'clear-changed') && { ended: true }),
         }));
         if (going) tell(tabId, run.documentId, msg); // not: Stop came during the check
       });

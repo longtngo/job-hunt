@@ -17,9 +17,10 @@ describe('service worker storage lock', () => {
     vi.stubGlobal('chrome', {
       runtime: { id: 'jh', onMessage: { addListener: (l: Listener) => (listener = l) }, onInstalled: none, onStartup: none, onConnect: none },
       contextMenus: { onClicked: none },
+      windows: { onFocusChanged: none },
       commands: { onCommand: none },
       action: { onClicked: none },
-      tabs: { onRemoved: none, onActivated: none },
+      tabs: { onRemoved: none, onActivated: none, onUpdated: none },
       storage: {
         session: { get: async () => ({}) },
         onChanged: none,

@@ -81,7 +81,7 @@ describe('the fill bar (real Chrome)', () => {
     expect((await onFields()).filter((x) => x.startsWith('Written by AI'))).toHaveLength(2);
     await shot(`c1-app-away`);
     await click('undo');
-    await sum('Taken out. What you typed stays.');
+    await sum('Cleared. What you typed stays.');
     expect(await vals(['name', 'years'])).toEqual(['', '']);
   });
 

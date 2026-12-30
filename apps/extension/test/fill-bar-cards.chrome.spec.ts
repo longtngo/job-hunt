@@ -10,7 +10,7 @@ describe('the fill bar (real Chrome)', () => {
   it('I8: a card that replaces the bar takes the cursor with it', async () => {
     await filled();
     await click('undo');
-    await sum('Taken out. What you typed stays.');
+    await sum('Cleared. What you typed stays.');
     app.state.status = 0;
     await click('start');
     await find((d) => d.tag === 'button' && d.text === 'Try again' && d.focused);

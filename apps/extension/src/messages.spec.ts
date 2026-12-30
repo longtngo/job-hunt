@@ -65,12 +65,14 @@ describe('parseMessage: fill', () => {
     [{ type: 'fill-quiet' }],
     [{ type: 'fill-state', state: { name: 'done' } }],
     [{ type: 'fill-do', what: 'undo' }],
+    [{ type: 'fill-do', what: 'clear-changed' }],
     [{ type: 'fill-do', what: 'put-back', id: 'f1' }],
     [{ type: 'fill-do', what: 'go' }],
     [{ type: 'fill-do', what: 'retry' }],
     [{ type: 'fill-do', what: 'more' }],
     [{ type: 'fill-do', what: 'add-job' }],
     [{ type: 'fill-do', what: 'check' }],
+    [{ type: 'show-fill', on: false }],
     [{ type: 'fill-rects', field: null, submits: [] }],
     [{ type: 'fill-rects', field: [1, 2, 3, 4, 5], submits: [[1, 2, 3, 4]] }],
   ])('%j is accepted, extra keys dropped', (m) => {
@@ -80,6 +82,8 @@ describe('parseMessage: fill', () => {
 
   it.each([
     [{ type: 'fill' }],
+    [{ type: 'show-fill' }],
+    [{ type: 'show-fill', on: 'false' }],
     // Only our own ask page answers the question, on its own port.
     [{ type: 'fill-consent', yes: true, token: 't' }],
     [{ type: 'fill-ui', state: {} }],

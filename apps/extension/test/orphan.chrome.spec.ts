@@ -22,7 +22,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Page, Worker } from 'playwright';
 import { evaluateInContentWorld, launchWithExtension, refuseSend, seedRules, type Harness } from './harness';
-import { MENU, MENU_HEIGHT } from '../src/content/corner-geometry';
+import { MENU, menuHeight } from '../src/content/corner-geometry';
 import { STATE_RETRY_MS, STATE_TRIES } from '../src/content/state';
 import { TEXTS } from '../src/texts';
 
@@ -108,14 +108,14 @@ async function dropOnCorner(page: Page, mimeType: string, data: string): Promise
   }
 }
 
-/** The centre of menu item `index` (0 Fill, 1 Open, 2 Options, 3 Hide) once the menu is open above the corner button. Same
+/** The centre of menu item `index` (0 Fill, 1 Open, 2 Options, 3 Hide the Fill button, 4 Hide on this site) once the menu is open above the corner button. Same
  *  arithmetic as corner.chrome.spec.ts's `menuItemAt`; the closed shadow root cannot be queried, so it is a position. */
 async function menuItemAt(page: Page, index: number): Promise<{ x: number; y: number }> {
   const box = await page.locator(CORNER).boundingBox();
   if (!box) throw new Error('the corner host has no box');
   return {
     x: box.x + box.width - (MENU.width + 2 * MENU.border) / 2,
-    y: box.y - MENU.gap - MENU_HEIGHT + MENU.border + index * MENU.itemHeight + MENU.itemHeight / 2,
+    y: box.y - MENU.gap - menuHeight(MENU.narrow) + MENU.border + index * MENU.itemHeight + MENU.itemHeight / 2,
   };
 }
 
@@ -313,7 +313,7 @@ describe('the orphaned content script (real Chrome)', () => {
       const controlPage = await control.context.newPage();
       await controlPage.goto(await control.serveFixture(FIXTURE), { waitUntil: 'load' });
       await waitCorner(controlPage, 1, 'the control page never got its corner button');
-      await clickMenuItem(controlPage, 3);
+      await clickMenuItem(controlPage, 4);
       await waitCorner(controlPage, 0, 'the control Hide click did not take the button away');
     } finally {
       await control.close().catch(() => undefined);
@@ -330,7 +330,7 @@ describe('the orphaned content script (real Chrome)', () => {
       await reloadExtension(h.worker, page);
 
       const seen = errors.length;
-      await clickMenuItem(page, 3);
+      await clickMenuItem(page, 4);
       expect(await waitAx(page, TEXTS.updated, true), 'the orphaned Hide click showed no reload message').toBe(true);
       // A hide that could not store the site must keep the button, so the user can retry after a reload.
       await waitCorner(page, 1, 'the orphaned Hide click took the button away although nothing was stored', 2_000);

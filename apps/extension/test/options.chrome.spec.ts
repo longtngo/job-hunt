@@ -168,7 +168,7 @@ describe('options page (real Chrome)', () => {
     await seed({ address: h.api.origin, hidden: [] });
     const text = await nonEmpty(() => page.locator('#hidden').textContent(), '#hidden');
     expect(text).toContain('No hidden sites');
-    expect(text).toContain('Use Hide on this site in the drop spot menu to add one.');
+    expect(text).toContain('Use Hide on this site in the Job hunt button\'s menu to add one.');
   });
 
   it('saving a valid address fetches the rules, so plus signs appear without pressing Test', async () => {

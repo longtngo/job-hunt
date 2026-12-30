@@ -1,6 +1,6 @@
 // The bar never covers a sticky Submit or a focused field.
 import { describe, expect, it } from 'vitest';
-import { wait, doc, FORM, app, page, by, shot, filled, overlaps, framedForm, sticky, LONG, longForm, setup } from './fill-bar';
+import { wait, doc, FORM, app, page, by, click, drawn, shot, filled, overlaps, framedForm, sticky, LONG, longForm, setup } from './fill-bar';
 
 describe('the fill bar (real Chrome)', () => {
   setup();
@@ -47,6 +47,16 @@ describe('the fill bar (real Chrome)', () => {
     }
     expect(covered).toEqual([]);
   }, 120_000);
+
+  it('under 640 px every button, row and fold of the bar is a 44 px target', async () => {
+    await page.setViewportSize({ width: 390, height: 700 });
+    await filled();
+    await click('list');
+    await by('rows');
+    const targets = (await drawn()).filter((d) => !d.hidden && (d.tag === 'button' || d.tag === 'summary'));
+    expect(targets.map((d) => d.tag)).toContain('summary');
+    expect(targets.filter((d) => d.w < 44 || d.h < 44).map((d) => `${d.k} ${d.w}x${d.h}`)).toEqual([]);
+  });
 
   it('I7: with nothing free the bar is small until the field is left', async () => {
     await page.setViewportSize({ width: 800, height: 600 });

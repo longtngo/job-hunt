@@ -7,8 +7,12 @@ Sends a job link to Job hunt, and fills in an application form you have open. Bu
 Press **Fill the form** on an application page, click the toolbar icon, use the same item in the right-click menu, or
 press Alt+Shift+F. It
 fills your details, attaches your resume, fills answers you saved and has the AI write the rest. What the AI wrote is
-marked until you check or change it. A list shows what is left for you, and Undo takes the answers out again, except
+marked until you check or change it. A list shows what is left for you, and Reset takes the answers out again, except
 a Yes/No button pair or a radio button that had no choice before: those stay.
+An answer you changed stays too, until you press **Clear that too**; **Put back** then returns your words.
+
+The **Fill the form** button beside the round Job hunt button can be hidden on all sites from that button's menu or
+the toolbar icon's right-click menu; the same two places, and Options, show it again.
 
 - It never sends the form. You press Submit.
 - It never gives voluntary questions (gender, race, disability, veteran status and the like) to the AI.
@@ -24,7 +28,7 @@ Known limits:
 
 - One yes on a shared host (docs.google.com) covers every form there.
 - A page that sends itself some time after a field changes will do so with our answers in it.
-- If a password manager writes its own text over ours, Undo removes that text too.
+- If a password manager writes its own text over ours, Reset removes that text too.
 - Where the form sits inside a company's own page, a dishonest page around it can trick a click into marking an
   answer checked. It cannot send the form or read the answers.
 

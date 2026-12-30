@@ -53,6 +53,7 @@ for (const [value, label] of [['page', TEXTS.lookPage], ['light', TEXTS.lookLigh
   el<HTMLOptionElement>(`#look option[value="${value}"]`).textContent = label;
 }
 el<HTMLSpanElement>('#show-plus-label').textContent = TEXTS.showPlusLabel;
+el<HTMLSpanElement>('#show-fill-label').textContent = TEXTS.showFillLabel;
 el<HTMLSpanElement>('#show-menu-label').textContent = TEXTS.showMenuLabel;
 el<HTMLHeadingElement>('#hidden-heading').textContent = TEXTS.hiddenHeading;
 el<HTMLHeadingElement>('#fill-heading').textContent = TEXTS.fillMenu;
@@ -60,7 +61,7 @@ const saidYes = el<HTMLSpanElement>('#said-yes');
 const forgetButton = el<HTMLButtonElement>('#forget-sites');
 forgetButton.textContent = TEXTS.forgetSites;
 
-type Stored = { pairing?: unknown; found?: unknown; address?: string; hidden?: string[]; look?: string; showPlus?: boolean; showMenu?: boolean; fillSites?: unknown };
+type Stored = { pairing?: unknown; found?: unknown; address?: string; hidden?: string[]; look?: string; showPlus?: boolean; showFill?: boolean; showMenu?: boolean; fillSites?: unknown };
 
 async function read(keys: (keyof Stored)[]): Promise<Partial<Stored>> {
   return (await chrome.storage.local.get(keys)) as Partial<Stored>;
@@ -426,9 +427,9 @@ async function init(): Promise<void> {
   lookSelect.addEventListener('change', () => {
     void chrome.storage.local.set({ look: parseLook(lookSelect.value) });
   });
-  // Both switches read as on unless stored `false` (absent = on); a change writes the checkbox's value.
-  for (const key of ['showPlus', 'showMenu'] as const) {
-    const box = el<HTMLInputElement>(key === 'showPlus' ? '#show-plus' : '#show-menu');
+  // The switches read as on unless stored `false` (absent = on); a change writes the checkbox's value.
+  for (const [key, id] of [['showPlus', '#show-plus'], ['showFill', '#show-fill'], ['showMenu', '#show-menu']] as const) {
+    const box = el<HTMLInputElement>(id);
     box.checked = (await read([key]))[key] !== false;
     box.addEventListener('change', () => {
       void chrome.storage.local.set({ [key]: box.checked });

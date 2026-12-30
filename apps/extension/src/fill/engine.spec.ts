@@ -70,6 +70,8 @@ function world(...qs: Q[]) {
   const field = (q: Q & { el: El }): Field => ({
     kind: 'text', label: `Q ${q.id}`, name: q.id, required: true, options: [], stamped: false, userValue: false, formValue: '',
     attrs: '', placeholder: null, section: '', ...q, value: q.el.value,
+    // A react-select read off the page has no options until it is opened.
+    ...(q.kind === 'combobox' && q.chosen !== undefined && { options: [] }),
   });
   const write = async (t: Target, item: FillItem): Promise<Result> => {
     w.writes.push(t.field.id);
@@ -945,6 +947,320 @@ describe('presses that come too late, too early or twice', () => {
     await w.start();
     await Promise.all([w.engine.undo(), w.engine.undo()]);
     expect(w.states()).toEqual({ a: 'cleared', b: 'cleared' });
+  });
+});
+
+describe('clearing what they changed, after a Reset', () => {
+  /** Their words in a text, a radio and a file of ours, then Reset. */
+  const reset = async (...more: Q[]) => {
+    const w = world({ id: 'a' }, { id: 'b', kind: 'radio' }, { id: 'c', kind: 'file' }, ...more);
+    await w.start();
+    for (const q of w.list) w.set(q.id, `mine-${q.id}`);
+    await w.engine.undo();
+    return w;
+  };
+  const changed = (w: ReturnType<typeof world>) => (w.reports.at(-1) as { changed?: number }).changed;
+  const values = (w: ReturnType<typeof world>) => w.list.map((q) => q.el.value);
+
+  it('takes out only what can be written again, Put back gives their words, and a second Reset leaves them', async () => {
+    const w = await reset();
+    expect(changed(w)).toBe(1);
+    await w.engine.clearChanged();
+    expect([values(w), w.states(), changed(w), w.last()]).toEqual([['', 'mine-b', 'mine-c'], { a: 'cleared', b: 'edited', c: 'edited' }, 0, 'undone']);
+    await w.engine.putBack('a');
+    expect([w.value('a'), w.state('a')]).toEqual(['mine-a', 'edited']);
+    await w.engine.undo();
+    expect([w.value('a'), w.state('a')]).toEqual(['mine-a', 'edited']);
+  });
+
+  it.each([['its option', 'Yes', ''], ['other words', 'Maybe', 'Maybe']])('a dropdown that shows %s', async (_n, shows, left) => {
+    const w = world({ id: 'a', kind: 'combobox', options: ['Yes', 'No'] }, { id: 'b' });
+    await w.start();
+    w.set('a', shows);
+    await w.engine.undo();
+    await w.engine.clearChanged();
+    expect(w.value('a')).toBe(left);
+  });
+
+  it('a Put back the page refuses keeps the words for the next one', async () => {
+    const w = await reset();
+    await w.engine.clearChanged();
+    w.io.writeField.mockImplementationOnce(async () => 'refused');
+    await w.engine.putBack('a');
+    expect(w.state('a')).toBe('cleared');
+    await w.engine.putBack('a');
+    expect(w.value('a')).toBe('mine-a');
+  });
+
+  it('a value typed after the clear is not written over', async () => {
+    const w = await reset();
+    await w.engine.clearChanged();
+    w.set('a', 'newer');
+    await w.engine.putBack('a');
+    expect([w.value('a'), w.state('a')]).toEqual(['newer', 'typed']);
+  });
+
+  it('before a Reset it does nothing', async () => {
+    const w = world({ id: 'a' }, { id: 'b' });
+    await w.start();
+    w.set('a', 'mine');
+    w.engine.blur('a');
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.restores]).toEqual(['mine', []]);
+  });
+
+  it.each([
+    ['what they type while it waits stays, and is not taken out', 'newer', 'newer', 'edited'],
+    ['a try that emptied it late keeps the words', '', 'mine-a', 'edited'],
+  ])('%s', async (_n, typed, after, state) => {
+    const w = await reset();
+    w.io.restore.mockImplementationOnce(async () => false);
+    w.io.idle.mockImplementationOnce(async () => void w.page_('a', typed));
+    await w.engine.clearChanged();
+    if (!typed) await w.engine.putBack('a');
+    expect([w.value('a'), w.state('a')]).toEqual([after, state]);
+  });
+
+  it('a restore that keeps failing leaves it theirs, not stuck', async () => {
+    const w = await reset();
+    w.io.restore.mockImplementation(async () => false);
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.state('a'), changed(w)]).toEqual(['mine-a', 'edited', 1]);
+  });
+
+  it.each([
+    ['their words go back over what it put there', false, 'mine-a'],
+    ['what they typed during the try stays', true, 'x'],
+  ])('a page that will not have the field empty: %s', async (_n, typing, shows) => {
+    const w = await reset();
+    await w.run(10);
+    w.io.restore.mockImplementationOnce(async (t) => {
+      if (typing) w.set('a', 'x');
+      else at(t).value = '+1';
+      return false;
+    });
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.state('a')]).toEqual([shows, 'edited']);
+  });
+
+  /** Two of their words; taking `first` out makes the page empty b. */
+  const dependent = async (first: string) => {
+    const w = world({ id: 'a' }, { id: 'b' });
+    await w.start();
+    w.set('b', 'mine-b');
+    w.engine.blur('b');
+    if (first === 'theirs') {
+      w.set('a', 'mine-a');
+      w.engine.blur('a');
+    }
+    w.io.restore.mockImplementation(async (t, was) => {
+      if (t.field.id === 'a') w.page_('b', '');
+      return w.restore(t, was);
+    });
+    await w.engine.undo();
+    return w;
+  };
+
+  it('two changed answers, the first emptying the second: Put back returns both', async () => {
+    const w = await dependent('theirs');
+    await w.engine.clearChanged();
+    await w.engine.putBack();
+    expect([w.value('a'), w.value('b')]).toEqual(['mine-a', 'mine-b']);
+  });
+
+  it('a changed answer the page empties as Reset takes ours out is kept for Put back', async () => {
+    const w = await dependent('ours');
+    expect(w.state('b')).toBe('cleared');
+    await w.engine.putBack('b');
+    expect(w.value('b')).toBe('mine-b');
+  });
+
+  it('a list text that two options have is not taken out: it could not be put back', async () => {
+    const w = world({ id: 'a', kind: 'select', options: ['v-a', 'Other', 'Other'] });
+    await w.start();
+    w.set('a', 'Other');
+    await w.engine.undo();
+    await w.engine.clearChanged();
+    expect(w.value('a')).toBe('Other');
+  });
+
+  it('a react-select read again after our write can still be cleared', async () => {
+    const w = world({ id: 'a', kind: 'combobox', chosen: [] });
+    await w.start();
+    await w.run();
+    w.set('a', 'opt-a');
+    await w.engine.undo();
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.state('a')]).toEqual(['', 'cleared']);
+  });
+
+  it('a list the page rebuilt has their choice among its new options: cleared and put back', async () => {
+    const w = world({ id: 'a', kind: 'select', options: ['v-a', 'BC'] });
+    await w.start();
+    w.set('a', 'BC');
+    w.engine.blur('a');
+    w.list[0].options = ['Texas'];
+    w.set('a', 'Texas');
+    w.engine.refresh();
+    await w.engine.undo();
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.state('a')]).toEqual(['', 'cleared']);
+  });
+
+  it('a list the page emptied is put back against the options their choice was among', async () => {
+    const w = world({ id: 'a' }, { id: 'b', kind: 'select', options: ['mine-b'] });
+    await w.start();
+    w.set('b', 'mine-b');
+    w.engine.blur('b');
+    w.io.restore.mockImplementation(async (t, was) => {
+      w.page_('b', '');
+      w.list[1].options = [];
+      return w.restore(t, was);
+    });
+    await w.engine.undo();
+    let among: string[] = [];
+    w.io.writeField.mockImplementation((t, item) => {
+      if (t.field.id === 'b') among = t.field.options;
+      return w.write(t, item);
+    });
+    await w.engine.putBack('b');
+    expect(among).toEqual(['mine-b']);
+  });
+
+  /** Their words in a, b and c, all cleared; then writing a field named in `empties` empties those listed. */
+  const allCleared = async (empties: Record<string, string[]>, by: 'page' | 'person' = 'page') => {
+    const w = world({ id: 'a' }, { id: 'b' }, { id: 'c' });
+    await w.start();
+    for (const q of w.list) w.set(q.id, `mine-${q.id}`);
+    await w.engine.undo();
+    await w.engine.clearChanged();
+    await w.run(10);
+    w.writes.length = 0;
+    w.io.writeField.mockImplementation(async (t, item) => {
+      const result = await w.write(t, item);
+      for (const id of empties[t.field.id] ?? []) (by === 'page' ? w.page_ : w.set)(id, '');
+      return result;
+    });
+    await w.engine.putBack();
+    return w;
+  };
+
+  it('Put back writes once more what writing another emptied', async () => {
+    const w = await allCleared({ b: ['a'] });
+    expect([values(w), w.writes]).toEqual([['mine-a', 'mine-b', 'mine-c'], ['a', 'b', 'c', 'a']]);
+  });
+
+  it('what the person emptied during the Put back stays empty', async () => {
+    const w = await allCleared({ b: ['a'] }, 'person');
+    expect([w.value('a'), w.writes]).toEqual(['', ['a', 'b', 'c']]);
+  });
+
+  it('what will not stay is written once more only, and keeps its Put back', async () => {
+    const w = await allCleared({ b: ['a'], c: ['a', 'b'] });
+    expect([w.writes, w.state('a')]).toEqual([['a', 'b', 'c', 'a', 'b'], 'cleared']);
+  });
+
+  it('a Put back with the cursor kept in one field gives up once, not twice over', async () => {
+    const w = world({ id: 'a' }, { id: 'b' });
+    await w.start();
+    for (const q of w.list) w.set(q.id, `mine-${q.id}`);
+    await w.engine.undo();
+    // After their typing, so that it does not read as given since the words were cleared.
+    await w.run(10);
+    await w.engine.clearChanged();
+    w.io.writeField.mockImplementation(async (t, item) => (t.field.id === 'a' ? 'busy' : w.write(t, item)));
+    void w.engine.putBack();
+    await w.run(65_000);
+    expect([w.state('a'), w.value('b')]).toEqual(['cleared', 'mine-b']);
+  });
+
+  it('a Reset pressed while a Put back is under way writes nothing after it', async () => {
+    const w = await allCleared({});
+    await w.engine.undo();
+    await w.engine.clearChanged();
+    w.writes.length = 0;
+    let land!: () => void;
+    w.io.writeField.mockImplementation(async (t, item) => {
+      if (t.field.id === 'b') await new Promise<void>((r) => (land = r));
+      const result = await w.write(t, item);
+      if (t.field.id === 'b') w.page_('a', '');
+      return result;
+    });
+    void w.engine.putBack();
+    await w.run(0);
+    void w.engine.undo();
+    land();
+    await w.run();
+    expect(w.writes).toEqual(['a', 'b']);
+  });
+
+  it('a write-back that leaves the field empty keeps the words for Put back', async () => {
+    const w = await reset();
+    await w.run(10);
+    w.io.restore.mockImplementationOnce(async (t) => {
+      at(t).value = '+1';
+      return false;
+    });
+    w.io.restore.mockImplementationOnce(async (t) => {
+      at(t).value = '';
+      return false;
+    });
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.state('a')]).toEqual(['', 'cleared']);
+  });
+
+  it.each([
+    ['is tried again', false, 'mine-a'],
+    ['is not, once they have given something', true, '+1'],
+  ])('a write-back over what the page put there that fails %s', async (_n, gives, shows) => {
+    const w = await reset();
+    await w.run(10);
+    w.io.restore.mockImplementationOnce(async (t) => {
+      at(t).value = '+1';
+      return false;
+    });
+    w.io.restore.mockImplementationOnce(async () => {
+      if (gives) w.pick('a');
+      return false;
+    });
+    await w.engine.clearChanged();
+    expect(w.value('a')).toBe(shows);
+  });
+
+  it('a last try that empties the field and says it failed keeps the words', async () => {
+    const w = await reset();
+    const no = async () => false;
+    w.io.restore.mockImplementationOnce(no).mockImplementationOnce(no).mockImplementationOnce(async (t) => {
+      at(t).value = '';
+      return false;
+    });
+    await w.engine.clearChanged();
+    expect([w.value('a'), w.state('a')]).toEqual(['', 'cleared']);
+  });
+
+  it('a listing that returns nothing leaves no options from before', async () => {
+    const w = world({ id: 'a', kind: 'combobox', chosen: [] });
+    w.io.ask.mockImplementationOnce(async () => ({ ok: false, why: 'offline' }) as never);
+    await w.start();
+    w.io.listOptions.mockImplementationOnce(async () => null);
+    void w.engine.retry();
+    await w.run(0);
+    expect(w.asks.at(-1)![0].options).toEqual([]);
+  });
+
+  it('a new press while their words are on the way back does not take them for ours', async () => {
+    const w = await reset();
+    await w.engine.clearChanged();
+    w.io.writeField.mockImplementationOnce(async (t) => {
+      (t.el as unknown as El).value = 'mine-a';
+      return new Promise<Result>(() => undefined);
+    });
+    // After their typing, so keep() finds no key of theirs since this write began.
+    await w.run(10);
+    void w.engine.putBack('a');
+    await w.run(0);
+    w.engine.keep();
+    expect(w.state('a')).toBe('writing');
   });
 });
 

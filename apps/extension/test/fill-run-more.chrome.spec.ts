@@ -169,6 +169,89 @@ describe('one fill from start to undo (real Chrome)', () => {
     expect(await values()).toEqual({ name: 'Augusta', email: '' });
   });
 
+  it('after Undo, changed answers are cleared on request from a framework form, and put back as theirs', async () => {
+    app.state.answers = { 'Full name': 'Ada', Country: 'Canada' };
+    const run = await start(`${DOC}<div id="root"></div><script>${react.replace(/<\/script/g, '<\\/script')}</script><script>App.mount(document.getElementById('root'), (s) => (window.__state = s))</script>`);
+    await named(run, 'done', 40_000);
+    await page.fill('[name=name]', 'Augusta');
+    // Keys, so the choice is the person's own: selectOption raises untrusted events.
+    await page.focus('[name=country]');
+    await page.keyboard.type('United');
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    const theirs = { name: 'Augusta', country: 'us' };
+    expect(await reactState()).toMatchObject(theirs);
+
+    await tell(run, 'undo');
+    await named(run, 'undone', 40_000);
+    expect(await reactState()).toMatchObject(theirs);
+    await tell(run, 'clear-changed');
+    await when(run, (s) => s.name === 'undone' && ['Full name', 'Country'].every((l) => entry(s, l).state === 'cleared'), 40_000);
+    expect(await reactState()).toMatchObject({ name: '', country: '' });
+    await tell(run, 'put-back');
+    await when(run, (s) => s.name === 'done' && ['Full name', 'Country'].every((l) => entry(s, l).state === 'edited'), 40_000);
+    expect(await reactState()).toMatchObject(theirs);
+  }, 120_000);
+
+  it('clearing changed answers: a box that will not be empty keeps their words, and a list the page rebuilds gets both back', async () => {
+    app.state.answers = { 'Full name': 'Ada', Phone: '+1 604 555 0100', State: 'BC', Country: 'Canada' };
+    const list = (label: string, name: string, options: string[]) =>
+      `<label>${label}<select name="${name}" required><option value="">-</option>${options.map((o) => `<option>${o}</option>`).join('')}</select></label>`;
+    const run = await start(form(NAME + PHONE + list('State', 'state', ['BC', 'Ontario']) + list('Country', 'country', ['Canada', 'USA']), `<script>
+      const q = (n) => document.querySelector('[name=' + n + ']');
+      q('phone').addEventListener('input', () => { if (q('phone').value === '') q('phone').value = '+1' });
+      const states = { Canada: ['BC', 'Ontario'], USA: ['Texas', 'Ohio'] };
+      let was = 'Canada';
+      q('country').addEventListener('change', () => {
+        const now = q('country').value;
+        if (now === was) return;
+        was = now;
+        q('state').innerHTML = '<option value="">-</option>' + (states[now] || []).map((x) => '<option>' + x + '</option>').join('');
+      });</script>`));
+    await named(run, 'done', 40_000);
+    await page.fill('[name=phone]', '+1 778 111 2222');
+    await page.focus('[name=country]');
+    await page.keyboard.type('USA');
+    await page.focus('[name=state]');
+    await page.keyboard.type('Texas');
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    const theirs = { phone: '+1 778 111 2222', country: 'USA', state: 'Texas' };
+    expect(await values()).toMatchObject(theirs);
+
+    await tell(run, 'undo');
+    await named(run, 'undone', 40_000);
+    await tell(run, 'clear-changed');
+    await when(run, (s) => s.name === 'undone' && ['Country', 'State'].every((l) => entry(s, l).state === 'cleared'), 40_000);
+    expect(await values()).toMatchObject({ phone: theirs.phone, country: '', state: '' });
+    await tell(run, 'put-back');
+    await when(run, (s) => s.name === 'done', 40_000);
+    expect(await values()).toMatchObject(theirs);
+  }, 120_000);
+
+  it('a dropdown choice they changed is cleared on request and put back', async () => {
+    app.state.answers = { Country: 'Canada' };
+    const boxes: RsBox[] = [{ id: 'country', label: 'Country', options: ['Canada', 'Chile', 'China'], clearable: true }];
+    const run = await start(DOC + ghPage(boxes.map((b) => rsBox(b)).join(''), { form: (i) => `<form id="f">${NAME}${EMAIL}${i}</form>` }));
+    await when(run, (s) => s.name === 'done' && entry(s, 'Country').state === 'yours', 30_000);
+    const shows = () => page.locator('.rs-single').allTextContents();
+    // Past the run's own reread after its write, which brings no options.
+    await wait(1_500);
+    await page.click('#country');
+    await page.keyboard.type('Chi');
+    await wait(300);
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    const theirs = await shows();
+    expect(theirs).not.toEqual(['Canada']);
+    await tell(run, 'undo');
+    await named(run, 'undone', 30_000);
+    await tell(run, 'clear-changed');
+    await when(run, (s) => s.name === 'undone' && entry(s, 'Country').state === 'cleared', 30_000);
+    expect(await shows()).toEqual([]);
+    await tell(run, 'put-back');
+    await when(run, (s) => s.name === 'done' && entry(s, 'Country').state === 'edited', 30_000);
+    expect(await shows()).toEqual(theirs);
+  }, 90_000);
+
   it('Undo of dropdowns: the clearable one is emptied, the other stays and says so', async () => {
     const boxes: RsBox[] = [
       { id: 'country', label: 'Country', options: ['Canada', 'Chile'], clearable: true },

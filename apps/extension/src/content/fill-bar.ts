@@ -28,6 +28,8 @@ export type FillView = {
   down?: string;
   /** The run has taken answers out. */
   took?: boolean;
+  /** After a Reset: the answers the person changed that could be cleared too. */
+  changed?: number;
   site?: string;
   /** The form is in a vendor's frame. */
   framed?: boolean;
@@ -81,6 +83,7 @@ const CSS = `
 .jh-bar.jh-small{left:8px;right:auto;margin:0;width:auto;padding:0;border-radius:18px}
 .jh-small button{display:flex;align-items:center;gap:6px;min-height:36px;padding:4px 12px;border:0;border-radius:18px;background:none}
 .jh-small .icon{width:20px;height:20px}
+@media (max-width:639px){.jh-bar button,.jh-bar summary{min-width:44px;min-height:44px}.jh-bar summary{box-sizing:border-box;padding:14px 0}}
 @media (max-width:1023px){.jh-bar{left:0;right:0;margin:0 auto;width:min(520px,calc(100% - 24px))}}
 @media (prefers-color-scheme:dark){
   .jh-bar{color:#e2e8e6;background:#1a201f;border-color:#34423f;box-shadow:0 8px 24px rgba(0,0,0,.55)}
@@ -302,8 +305,12 @@ function summary(v: FillView): string {
   switch (v.run_name) {
     case 'undoing':
       return TEXTS.takingOut;
-    case 'undone':
-      return stuck ? TEXTS.takenExcept(stuck) : v.took ? TEXTS.takenOut : TEXTS.nothingOut;
+    case 'undone': {
+      const taken = stuck ? TEXTS.takenExcept(stuck) : v.took ? TEXTS.cleared : '';
+      const edited = v.entries.filter((e) => e.state === 'edited').length;
+      if (!taken && !edited) return TEXTS.nothingOut;
+      return [taken, edited ? TEXTS.changedStay(edited) : TEXTS.typedStays].filter(Boolean).join(' ');
+    }
     case 'next-page':
       return '';
     case 'working':
@@ -426,9 +433,10 @@ function specs(v: FillView): (Spec | false | undefined)[] {
       settled && name !== 'working' && v.counts.check + v.counts.left > 0 &&
         btn('next', TEXTS.nextCheck, () => nextOne(view!), { cls: bad ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
-        btn('undo', TEXTS.undo, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.undoLabel }, guard: [] }),
-      name === 'undone' && v.entries.some((e) => e.state === 'cleared') && btn('back', TEXTS.putBack, () => fillDo('put-back'), { cls: 'jh-pri', guard: [] }),
-      name === 'undone' && btn('start', TEXTS.fillMenu, start, { guard: [] }),
+        btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
+      name === 'undone' && btn('start', TEXTS.fillMenu, start, { cls: 'jh-pri', guard: [] }),
+      name === 'undone' && v.entries.some((e) => e.state === 'cleared') && btn('back', TEXTS.putBack, () => fillDo('put-back'), { guard: [] }),
+      name === 'undone' && !!v.changed && btn('theirs', TEXTS.clearChanged(v.changed), () => fillDo('clear-changed'), { guard: ['sum'] }),
     ),
     settled && v.more > 0 && buttons('more', btn('fresh', TEXTS.fillNew(v.more), () => fillDo('more'), { guard: [] })),
     settled && read === 'reading' && line('reading', v.away ? TEXTS.stillTrying : TEXTS.reading),
@@ -804,6 +812,7 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(o.away && { away: true }),
     ...(typeof o.down === 'string' && { down: o.down }),
     ...(o.took && { took: true }),
+    ...(typeof o.changed === 'number' && { changed: o.changed }),
     ...(o.framed && { framed: true }),
     ...(typeof o.site === 'string' && { site: o.site }),
   };

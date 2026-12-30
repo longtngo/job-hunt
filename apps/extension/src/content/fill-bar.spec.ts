@@ -138,9 +138,11 @@ describe('the bar of a run', () => {
     ['done', FORM, {}, '1 to check, 1 left for you', ['list', 'min', 'next', 'undo']],
     ['done', [e('1', 'yours'), e('2', 'checked')], {}, 'All checked. Submit it yourself when ready.', ['list', 'min', 'undo']],
     ['working', [e('1', 'yours'), e('2', 'writing'), e('3', 'writing')], {}, '1 filled. 2 more on their way', ['list', 'min', 'stop', 'undo']],
-    ['undoing', FORM, {}, 'Taking out...', ['min']],
-    ['undone', [e('1', 'left'), e('2', 'cleared')], { took: true }, 'Taken out. What you typed stays.', ['min', 'back', 'start']],
-    ['undone', [e('1', 'stuck'), e('2', 'stuck')], {}, 'Taken out, except 2.', ['min', 'start']],
+    ['undoing', FORM, {}, 'Clearing...', ['min']],
+    ['undone', [e('1', 'left'), e('2', 'cleared')], { took: true }, 'Cleared. What you typed stays.', ['min', 'start', 'back']],
+    ['undone', [e('1', 'stuck'), e('2', 'stuck')], {}, 'Cleared, except 2. What you typed stays.', ['min', 'start']],
+    ['undone', [e('1', 'cleared'), e('2', 'edited')], { took: true, changed: 1 }, 'Cleared. The answer you changed stays.', ['min', 'start', 'back', 'theirs']],
+    ['undone', [e('1', 'edited'), e('2', 'edited')], { changed: 2 }, 'The 2 answers you changed stay.', ['min', 'start', 'theirs']],
     ['undone', [e('1', 'typed'), e('2', 'left')], {}, TEXTS.nothingOut, ['min', 'start']],
     ['working', [e('1', 'typed'), e('2', 'typed'), e('3', 'writing')], {}, '0 filled. 1 more on their way', ['list', 'min', 'stop', 'undo']],
     ['next-page', FORM, {}, undefined, ['min', 'start']],
@@ -191,10 +193,11 @@ describe('the bar of a run', () => {
     ['stop', 'working', { type: 'fill-stop' }],
     ['undo', 'done', { type: 'fill-do', what: 'undo' }],
     ['back', 'undone', { type: 'fill-do', what: 'put-back' }],
+    ['theirs', 'undone', { type: 'fill-do', what: 'clear-changed' }],
     ['start', 'undone', { type: 'fill-start' }],
     ['start', 'next-page', { type: 'fill-start' }],
   ])('%s of %s is a guarded press', (k, name, msg) => {
-    show(name, name === 'working' ? [e('1', 'writing')] : k === 'back' ? [e('1', 'cleared')] : FORM);
+    show(name, name === 'working' ? [e('1', 'writing')] : k === 'back' ? [e('1', 'cleared')] : FORM, { changed: 1 });
     const b = q(k)!;
     expect(press.watch.mock.calls.map((c) => c[0])).toContain(b);
     press.trusted.mockReturnValue(false);
@@ -203,7 +206,7 @@ describe('the bar of a run', () => {
     press.trusted.mockReturnValue(true);
     press1(k);
     expect(sent()).toEqual([msg]);
-    expect(press.trusted.mock.calls.at(-1)![1]).toEqual([b]);
+    expect(press.trusted.mock.calls.at(-1)![1]).toEqual(k === 'theirs' ? [b, q('sum')] : [b]);
   });
 
   it('a press on a covered control says so', () => {

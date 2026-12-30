@@ -24,7 +24,7 @@ vi.mock('./engine', () => ({
         io.stop();
       },
       next: (after?: string) => (calls.push(`next ${after}`), 'none'),
-      refresh: rec('refresh'), blur: rec('blur'), undo: rec('undo'), putBack: rec('putBack'), retry: rec('retry'), more: rec('more'), askLong: rec('askLong'), readPost: rec('readPost'), leave: rec('leave'),
+      refresh: rec('refresh'), blur: rec('blur'), undo: rec('undo'), clearChanged: rec('clearChanged'), putBack: rec('putBack'), retry: rec('retry'), more: rec('more'), askLong: rec('askLong'), readPost: rec('readPost'), leave: rec('leave'),
     };
   },
 }));
@@ -196,10 +196,10 @@ describe('what reaches the engine', () => {
 
   it('each fill-do, and nothing for another message', async () => {
     await inject();
-    for (const what of ['undo', 'put-back', 'go', 'retry', 'more', 'job', 'add-job', 'submit']) toPage({ type: 'fill-do', what, id: 'jh-2' });
+    for (const what of ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'job', 'add-job', 'submit']) toPage({ type: 'fill-do', what, id: 'jh-2' });
     toPage({ type: 'fill-ui' });
     toPage(null);
-    expect(run().calls).toEqual(['start', 'undo', 'putBack jh-2', 'retry', 'more', 'askLong', 'readPost']);
+    expect(run().calls).toEqual(['start', 'undo', 'clearChanged', 'putBack jh-2', 'retry', 'more', 'askLong', 'readPost']);
     // `go` goes where the list says.
     expect(drawn).toEqual([['open jh-2']]);
   });

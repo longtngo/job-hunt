@@ -19,8 +19,7 @@ describe('relativeLuminance', () => {
   });
 });
 
-// stopLook is the hidden-site switch: a `state` reply landing after it must start no observer, and a running look
-// must stop watching. The real-Chrome arms cannot order those two on demand.
+// stopLook is the hidden-site switch: a running look stops watching, and a site shown again watches anew.
 describe('setLook after stopLook', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -40,14 +39,13 @@ describe('setLook after stopLook', () => {
     return { observed, disconnect, mq };
   }
 
-  it('starts no observer or listener once stopped', async () => {
-    const { observed, mq } = stubDom();
+  it('watches again when the site is shown again', async () => {
+    const { observed } = stubDom();
     vi.resetModules();
     const { setLook, stopLook } = await import('./content/look');
     stopLook();
     setLook('page');
-    expect(observed, 'setLook built an observer after stopLook').toHaveLength(0);
-    expect(mq.addEventListener, 'setLook listened after stopLook').not.toHaveBeenCalled();
+    expect(observed, 'setLook did not watch after stopLook').toHaveLength(1);
   });
 
   it('watches only while the look is page, and stopLook ends it', async () => {

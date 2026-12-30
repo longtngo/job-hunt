@@ -6,6 +6,8 @@ export type Msg =
   | { type: 'state' }
   | { type: 'hello' }
   | { type: 'hide' }
+  // The corner menu's Hide / Show the Fill button.
+  | { type: 'show-fill'; on: boolean }
   | { type: 'pos'; x: number; y: number }
   | { type: 'open'; page?: 'options' }
   // Fill the form (fill/runs.ts says which document of which tab may send each).
@@ -22,7 +24,7 @@ export type Msg =
   | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
 
 export type FillMsg = Extract<Msg, { type: `fill-${string}` }>;
-const FILL_DO = ['undo', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check'] as const;
+const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check'] as const;
 export type FillDo = (typeof FILL_DO)[number];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -57,6 +59,8 @@ export function parseMessage(m: unknown): Msg | null {
       return { type: 'hello' };
     case 'hide':
       return { type: 'hide' };
+    case 'show-fill':
+      return typeof o.on === 'boolean' ? { type: 'show-fill', on: o.on } : null;
     case 'pos':
       return isFiniteNumber(o.x) && isFiniteNumber(o.y) ? { type: 'pos', x: o.x, y: o.y } : null;
     case 'open':

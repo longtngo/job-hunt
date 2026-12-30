@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// What the fill adds to the corner: the pill, the menu item and the room for the bar. The guard is a stand-in (its
+// The corner's button and menu, what the fill adds to it (the pill, the menu item) and the room for the bar. The guard is a stand-in (its
 // own spec and test/fill-press*.chrome.spec.ts hold it); the closed root is opened so it can be read.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEXTS } from '../texts';
@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 const state = (more: Partial<Parameters<typeof corner.applyState>[0]> = {}) =>
-  corner.applyState({ configured: true, rules: [], hidden: false, pos: null, ...more });
+  corner.applyState({ configured: true, rules: [], hidden: false, pos: null, fill: true, ...more });
 const hosts = () => document.querySelectorAll<HTMLElement>('[data-jh-corner]');
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => root!.querySelector<T>(s)!;
 const fillItem = () => $<HTMLButtonElement>('.menu button');
@@ -82,7 +82,7 @@ it('the menu item is first, is named without its keys, and closes the menu only 
   state();
   expect(fillItem().firstChild!.textContent).toBe(TEXTS.fillMenu);
   expect(fillItem().querySelector('kbd[aria-hidden=true]')!.textContent).toBe(TEXTS.fillKeys);
-  $('.chev').click();
+  $('.btn').click();
   press.trusted.mockReturnValue(false);
   fillItem().click();
   expect($('.menu').classList.contains('open')).toBe(true);
@@ -101,7 +101,7 @@ it('the pill shows when the worker says so, before or after the button is built'
   expect(shows()).toBe(true);
 });
 
-it.each([[169, true], [170, false]])('at x %i the pill leads to the right: %s', (x, right) => {
+it.each([[129, true], [130, false]])('at x %i the pill leads to the right: %s', (x, right) => {
   state({ pos: { x, y: 100 } });
   expect($('.spot').classList.contains('lead-right')).toBe(right);
 });
@@ -127,11 +127,16 @@ it('each menu item is positioned, so its own key hint does not cover it', () => 
   expect(text(0)).toContain('.menu button{display:block;position:relative;');
 });
 
+it('near the left edge the menu, the bubble and the tooltip open inside the window', () => {
+  state({ pos: { x: 20, y: 400 } });
+  expect(geo()).toContain('right:calc(100% - 240px)}\n.bub,.btn::after{right:-176px}');
+});
+
 it('stands where its own sheet says, which the page cannot write', () => {
   state({ pos: { x: 300, y: 200 } });
   expect(geo()).toContain(':host{left:300px!important;top:200px!important}');
   // Pixel numbers, and no custom property: a page can register any name of ours.
-  expect(geo()).toContain('.pill{top:204px;right:calc(100% - 254px)}');
+  expect(geo()).toContain('.pill{top:204px;right:calc(100% - 292px)}');
   expect(geo()).not.toContain('--');
   expect(hosts()[0].getAttribute('style')).toBeNull();
 });
@@ -140,9 +145,9 @@ it('the pill steps aside while the menu is open, and the bar\'s rules follow the
   corner.barRoot().append(document.createElement('aside'));
   state();
   expect(root!.firstElementChild!.className).toContain('spot');
-  $('.chev').click();
+  $('.btn').click();
   expect($('.spot').classList.contains('menu-open')).toBe(true);
-  $('.chev').click();
+  $('.btn').click();
   expect($('.spot').classList.contains('menu-open')).toBe(false);
   expect(text(0)).toContain('.menu-open .pill{display:none}');
   expect(text(0)).toContain('.menu-open ~ .jh-bar{visibility:hidden}');
@@ -193,15 +198,13 @@ describe('the question and the round button', () => {
   const up = (el: Element) => el.classList.contains('jh-up');
 
   it.each([
-    ['the button on it', '.btn', 380, 550, true], ['the chevron on it', '.chev', 90, 490, true],
-    ['left of it', '.btn', 56, 550, false], ['right of it', '.btn', 400, 550, false],
-    ['above it', '.btn', 200, 456, false], ['below it', '.btn', 200, 600, false],
-  ])('%s: the question moves %s', (_n, which, left, top, moves) => {
+    ['the button on it', 380, 550, true],
+    ['left of it', 56, 550, false], ['right of it', 400, 550, false],
+    ['above it', 200, 456, false], ['below it', 200, 600, false],
+  ])('%s: the question moves %s', (_n, left, top, moves) => {
     state();
     const el = bar();
-    rect(hosts()[0], 900, 900, 44, 44);
-    rect($('.chev'), 900, 900, 30, 30);
-    rect(which === '.btn' ? hosts()[0] : $('.chev'), left, top, 44, 44);
+    rect(hosts()[0], left, top, 44, 44);
     corner.keepBarClear();
     expect(up(el)).toBe(moves);
   });
@@ -261,5 +264,174 @@ describe('the bar\'s room', () => {
     expect(press.unwatch).toHaveBeenCalledTimes(2);
     removeBar();
     expect(hosts()).toHaveLength(0);
+  });
+});
+
+describe('the round button and its menu', () => {
+  const open = () => $('.menu').classList.contains('open');
+  const items = () => [...root!.querySelectorAll<HTMLButtonElement>('.menu button')];
+  const focused = () => root!.activeElement;
+  const sent = () => sendMessage.mock.calls.map((c) => c[0]);
+  const click = (detail: number) => $('.btn').dispatchEvent(new MouseEvent('click', { detail }));
+  const key = (name: string, more: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...more });
+    (focused() ?? $('.btn')).dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const answers = (reply: unknown) => sendMessage.mockImplementation((_m, then: (r: unknown) => void) => then(reply));
+  afterEach(() => {
+    sendMessage.mockReset();
+    vi.useRealTimers();
+  });
+
+  it('a click opens and closes the menu when set up, and opens Options when not', () => {
+    state();
+    click(1);
+    expect([open(), $('.btn').getAttribute('aria-expanded'), focused()]).toEqual([true, 'true', items()[0]]);
+    click(1);
+    expect([open(), $('.btn').getAttribute('aria-expanded'), sent()]).toEqual([false, 'false', []]);
+    state({ configured: false });
+    click(1);
+    expect([open(), sent()]).toEqual([false, [{ type: 'open', page: 'options' }]]);
+  });
+
+  it('the click that ends a drag opens nothing; a click by key after it does', () => {
+    state();
+    const btn = $('.btn');
+    Object.assign(btn, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
+    for (const [type, x] of [['pointerdown', 0], ['pointermove', 40], ['pointerup', 40]] as const) {
+      btn.dispatchEvent(new MouseEvent(type, { clientX: x }));
+    }
+    click(1);
+    expect(open()).toBe(false);
+    click(0);
+    expect(open()).toBe(true);
+  });
+
+  const pointer = (type: string, x = 0) => $('.btn').dispatchEvent(new MouseEvent(type, { clientX: x }));
+
+  it('a drag whose click never came does not eat the next click', () => {
+    state();
+    Object.assign($('.btn'), { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
+    pointer('pointerdown');
+    pointer('pointermove', 40);
+    pointer('pointerup', 40);
+    pointer('pointerdown');
+    pointer('pointerup');
+    click(1);
+    expect(open()).toBe(true);
+  });
+
+  it('a right-click opens the menu, and closes it again', () => {
+    state();
+    pointer('contextmenu');
+    expect(open()).toBe(true);
+    pointer('contextmenu');
+    expect([open(), focused()]).toEqual([false, $('.btn')]);
+  });
+
+  it('after a hide with the menu open, the next click opens it', () => {
+    state();
+    click(1);
+    state({ hidden: true });
+    state();
+    click(1);
+    expect(open()).toBe(true);
+  });
+
+  it('a press outside closes it and does not take the focus', () => {
+    const add = vi.spyOn(document, 'addEventListener');
+    state();
+    const outside = add.mock.calls.find((c) => c[0] === 'pointerdown')![1] as (e: unknown) => void;
+    click(1);
+    // Called as the browser would: a made-up event of the test's is not trusted.
+    outside({ isTrusted: true, composedPath: () => [] });
+    expect([open(), focused() === $('.btn')]).toEqual([false, false]);
+  });
+
+  it('a double-click opens the app once and leaves the menu closed', () => {
+    state();
+    click(1);
+    click(2);
+    expect(open(), 'the second click closed the menu itself').toBe(true);
+    $('.btn').dispatchEvent(new MouseEvent('dblclick'));
+    expect([open(), sent()]).toEqual([false, [{ type: 'open' }]]);
+  });
+
+  it('is a menu of five items in the agreed order, and the arrows go round it', () => {
+    state();
+    click(1);
+    expect([$('.menu').getAttribute('role'), $('.menu').getAttribute('aria-label'), $('.btn').getAttribute('aria-haspopup')])
+      .toEqual(['menu', TEXTS.appName, 'menu']);
+    expect(items().map((i) => [i.getAttribute('role'), i.firstChild!.textContent])).toEqual(
+      [TEXTS.fillMenu, TEXTS.menuOpen, TEXTS.menuOptions, TEXTS.menuHideFill, TEXTS.menuHide].map((t) => ['menuitem', t]));
+    expect(key('ArrowUp'), 'the page would scroll').toBe(true);
+    expect(focused()).toBe(items()[4]);
+    key('ArrowDown');
+    expect(focused()).toBe(items()[0]);
+    key('ArrowDown');
+    expect(focused()).toBe(items()[1]);
+  });
+
+  it.each([['Escape', true], ['Tab', false]])('%s closes it and gives the focus to the button; prevented: %s', (name, prevented) => {
+    state();
+    click(1);
+    expect(key(name)).toBe(prevented);
+    expect([open(), focused()]).toEqual([false, $('.btn')]);
+  });
+
+  it('a held Enter does not press on', () => {
+    state();
+    expect([key('Enter'), key('Enter', { repeat: true })]).toEqual([false, true]);
+  });
+
+  it('an item closes the menu and focuses the button before it acts', () => {
+    let at: unknown;
+    sendMessage.mockImplementation(() => { at = [open(), focused() === $('.btn')]; });
+    state();
+    click(1);
+    items()[1].click();
+    expect(at).toEqual([false, true]);
+  });
+
+  it('Hide the Fill button asks the worker, says where to show it again for 6 s, and the reply takes the pill', () => {
+    vi.useFakeTimers();
+    answers({ ok: true });
+    corner.setCanFill(true);
+    state();
+    click(1);
+    items()[3].click();
+    expect(sent()).toEqual([{ type: 'show-fill', on: false }]);
+    expect([$('.bub').textContent, focused()]).toEqual([TEXTS.fillHidden, $('.btn')]);
+    state({ fill: false });
+    expect([shows(), items()[3].textContent]).toEqual([false, TEXTS.menuShowFill]);
+    vi.advanceTimersByTime(5_999);
+    expect($('.bub').textContent).toBe(TEXTS.fillHidden);
+    vi.advanceTimersByTime(1);
+    expect($('.bub').textContent).toBe('');
+    items()[3].click();
+    expect(sent().at(-1)).toEqual({ type: 'show-fill', on: true });
+    expect($('.bub').textContent, 'showing it again says nothing').toBe('');
+  });
+
+  it('a refused Hide the Fill button says why', () => {
+    answers({ ok: false, reason: 'because' });
+    state();
+    items()[3].click();
+    expect($('.bub').textContent).toBe('because');
+  });
+
+  it('the tooltip says how to use the button, or to set the address', () => {
+    state();
+    expect($('.btn').dataset.tip).toBe(TEXTS.cornerTip);
+    state({ configured: false });
+    expect($('.btn').dataset.tip).toBe(TEXTS.setAddress);
+  });
+
+  it('a narrow window makes room for the taller menu and pill', () => {
+    vi.stubGlobal('innerWidth', 639);
+    state({ pos: { x: 300, y: 200 } });
+    expect($('.spot').classList.contains('below')).toBe(true);
+    expect(geo()).toContain('.pill{top:200px;');
   });
 });

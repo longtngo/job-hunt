@@ -61,7 +61,7 @@ describe('a press that is the person\'s (real Chrome)', () => {
   it('Tab goes from the button to the pill, Escape in the page closes neither, and Enter asks', async () => {
     await open();
     await page.focus('form button');
-    expect(await tabs(3)).toEqual([TEXTS.appName, TEXTS.menuChevron, TEXTS.fillMenu]);
+    expect(await tabs(2)).toEqual([TEXTS.appName, TEXTS.fillMenu]);
     await page.keyboard.press('Escape');
     expect(await pill()).not.toBeNull();
     await wait(SETTLED);
@@ -91,9 +91,8 @@ describe('a press that is the person\'s (real Chrome)', () => {
   it.each([['above', 1220, 740], ['below', 1220, 0]])('the menu item starts from a menu opened %s, and is guarded like the pill', async (side, x, y) => {
     await h.worker.evaluate((pos) => chrome.storage.local.set({ pos }), { x, y });
     await open();
-    const chev = (await boxOf(page, 'chev'))!;
     const button = (await boxOf(page, 'btn'))!;
-    await page.mouse.click(...centre(chev));
+    await page.mouse.click(...centre(button));
     await until(async () => (await boxOf(page, 'menu'))?.height, 'no menu');
     const menu = (await boxOf(page, 'menu'))!;
     expect(menu.y > button.y, 'the menu did not open on the side this arm is about').toBe(side === 'below');

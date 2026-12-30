@@ -168,7 +168,7 @@ export const TARGETS: Array<[string, () => Promise<Target>]> = [
   }],
   ['the menu item', async () => {
     await open();
-    await page.mouse.click(...centre((await boxOf(page, 'chev'))!));
+    await page.mouse.click(...centre((await boxOf(page, 'btn'))!));
     await until(async () => (await boxOf(page, 'menu'))?.height, 'no menu');
     await wait(SETTLED);
     const menu = (await boxOf(page, 'menu'))!;

@@ -9,7 +9,7 @@ import { quietNow } from './content/submit-guard';
 import { compileRules, makeMatcher } from '@jh/shared';
 import { installCapture, installDragCapture } from './content/capture';
 import { installFrameAnswers } from './content/frame-answers';
-import { applyState, setCanFill, setDraggedHref, startCorner } from './content/corner';
+import { applyState, removeCorner, setCanFill, setDraggedHref, startCorner } from './content/corner';
 import { barState, fillBar } from './content/fill-bar';
 import { hasForm, watchForm } from './content/form-check';
 import { handleFor, matchedCount, plusStarts, setState, startPlus, stopPlus } from './content/plus';
@@ -38,9 +38,13 @@ if (window === window.top) {
   });
 }
 // Every frame says how many questions its application shows, 0 included: the worker picks the frame from that.
-const stopForm = watchForm((n) => {
-  chrome.runtime.sendMessage({ type: 'fill-form', n }, () => void chrome.runtime.lastError);
-}, () => chrome.runtime?.id !== undefined);
+let stopForm: (() => void) | null = null;
+function startForm(): void {
+  stopForm ??= watchForm((n) => {
+    chrome.runtime.sendMessage({ type: 'fill-form', n }, () => void chrome.runtime.lastError);
+  }, () => chrome.runtime?.id !== undefined);
+}
+startForm();
 installCapture(handleFor);
 installDragCapture(setDraggedHref);
 startCorner();
@@ -60,6 +64,16 @@ g.jhHasForm = () => hasForm(document);
 // A page loaded before the rules exist is the normal first-run shape, and asking once left it with no plus signs
 // until a reload (finding 7). So `state` is asked again until rules is an array, bounded by STATE_TRIES.
 let lastErrorLogged = false;
+/** Numbers the asks. A reply to an older one is dropped: it was written before what made us ask again, or hide. */
+let asked = 0;
+
+/** The site is hidden: nothing of ours reads or marks the page until a reply says otherwise. */
+function hide(): void {
+  stopPlus();
+  stopLook();
+  stopForm?.();
+  stopForm = null;
+}
 
 /**
  * A spot coordinate the host can be given: finite, not merely a number. NaN and Infinity would render as "NaNpx" and
@@ -70,12 +84,13 @@ function isFiniteCoord(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function askState(attempt: number): void {
+function askState(attempt = 0, ask = ++asked): void {
   // The orphaned tab: `chrome.runtime.id` is gone and `sendMessage` throws SYNCHRONOUSLY, which would escape this
   // retry as an uncaught error (measured: it reaches the page's pageerror). There is no X to render here - no plus
   // exists and no reply would answer - so the only thing to do is stop asking.
   if (!chrome.runtime?.id) return;
   chrome.runtime.sendMessage({ type: 'state' }, (reply) => {
+    if (ask !== asked) return void chrome.runtime.lastError;
     // Read it, and say so once: a worker that does not answer would otherwise be silent (A-Q2). Cost if wrong: one
     // console line.
     const error = chrome.runtime.lastError;
@@ -84,7 +99,7 @@ function askState(attempt: number): void {
       // eslint-disable-next-line no-restricted-properties -- an extension has no log file: its console is where this is read
       console.warn('[jh] the worker answered no state:', error.message);
     }
-    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown; look?: unknown; plus?: unknown } | undefined;
+    const s = reply as { configured?: unknown; rules?: unknown; hidden?: unknown; pos?: unknown; look?: unknown; plus?: unknown; fill?: unknown } | undefined;
     // The corner button is built on the first real reply, and every later reply re-sets its two looks. It is built
     // here rather than at startup so a site the user hid never flashes one, and a worker that answers nothing leaves
     // no button rather than a dead one.
@@ -96,43 +111,47 @@ function askState(attempt: number): void {
         hidden: s.hidden === true,
         // A malformed spot would put an invalid left/top on the host, so it reads as the default corner instead.
         pos: p !== null && p !== undefined && isFiniteCoord(p.x) && isFiniteCoord(p.y) ? { x: p.x, y: p.y } : null,
+        fill: s.fill !== false,
       });
       // A hidden site shows nothing, so nothing is resolved or watched there (no look observers).
-      if (s.hidden !== true) setLook(parseLook(s.look));
-      else stopForm();
+      if (s.hidden !== true) {
+        setLook(parseLook(s.look));
+        startForm();
+      } else hide();
     }
     const rules = s?.rules;
     // Rules unavailable means no plus signs at all, not plus signs that match nothing (operator-path table).
     if (!Array.isArray(rules)) {
-      if (attempt + 1 < STATE_TRIES) setTimeout(() => askState(attempt + 1), STATE_RETRY_MS);
+      if (attempt + 1 < STATE_TRIES) setTimeout(() => askState(attempt + 1, ask), STATE_RETRY_MS);
       return;
     }
     if (s?.hidden === true) return;
     // The Options switch for plus signs. It sits after the rules retry above on purpose: the corner's rules warning
     // clears only on a reply carrying rules, so the retry has to run with plus off too. Absent reads as on.
     if (s?.plus === false) {
-      stopPlus(false);
+      stopPlus();
       return;
     }
     startPlus(makeMatcher(compileRules(rules)));
   });
 }
 
-// The worker broadcasts to every frame of the tab: `hidden` when the site is hidden, `sent` when a link was sent from
-// one of them (the corner's own listener is the top frame's and answers other types).
+// The worker broadcasts to every frame of the tab: `hidden` when the site is hidden, `plus` when a switch or the
+// hidden sites changed, `sent` when a link was sent from one of them (the corner's own listener is the top frame's and
+// answers other types).
 chrome.runtime.onMessage.addListener((message: unknown) => {
   const type = (message as { type?: unknown } | null)?.type;
-  // The plus switch changed: ask again. `hidden` in the reply keeps a hidden site plus-free; the latch covers a frame
-  // that was hidden in this page's life.
-  if (type === 'plus') askState(0);
+  // Ask again: the reply says what this frame shows now.
+  if (type === 'plus') askState();
   if (type === 'sent') {
     const url = (message as { url?: unknown }).url;
     if (isHttpUrl(url)) setState(url, 'ok');
   }
   if (type !== 'hidden') return;
-  stopPlus();
-  stopLook();
-  stopForm();
+  asked += 1;
+  hide();
+  // The reply that would have removed it may be the one just made old (a hide from the toolbar menu).
+  removeCorner();
 });
 
-askState(0);
+askState();

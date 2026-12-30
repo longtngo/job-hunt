@@ -8,13 +8,13 @@ export const MENU = {
   border: 1,
   /** The clear between the button and the menu, on whichever side the menu opens. The bubble uses the same clear. */
   gap: 12,
-  /** Every menu item is this tall. */
+  /** Every menu item is this tall, and this tall in a window narrower than `narrow`. */
   itemHeight: 32,
-  items: 4,
+  narrowItemHeight: 44,
+  narrow: 640,
+  items: 5,
 } as const;
 
-/** The menu's rendered height, border included: its items plus one pixel on each side. */
-export const MENU_HEIGHT = MENU.items * MENU.itemHeight + 2 * MENU.border;
-
-/** The room the menu needs on the side it opens: its own height plus the clear of the button. */
-export const MENU_ABOVE = MENU_HEIGHT + MENU.gap;
+/** The menu's rendered height in a window that wide, border included: its items plus one pixel on each side. */
+export const menuHeight = (windowWidth: number): number =>
+  MENU.items * (windowWidth < MENU.narrow ? MENU.narrowItemHeight : MENU.itemHeight) + 2 * MENU.border;

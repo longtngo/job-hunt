@@ -8,7 +8,7 @@ describe('the fill bar (real Chrome)', () => {
   it('undo: taking out, then taken out, and Put back', async () => {
     await filled();
     await click('undo');
-    await sum('Taken out. What you typed stays.');
+    await sum('Cleared. What you typed stays.');
     expect(await page.inputValue('[name=name]')).toBe('');
     await notOnBody();
     await everywhere('undone');

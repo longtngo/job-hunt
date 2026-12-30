@@ -17,10 +17,11 @@ beforeAll(async () => {
   vi.stubGlobal('chrome', {
     storage: { local: { setAccessLevel: async () => undefined, get: async () => ({ showMenu: false }), set: async () => undefined }, onChanged: event('storage') },
     runtime: { id: 'me', onConnect: event('connect'), onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup'), lastError: undefined },
-    contextMenus: { onClicked: event('menu'), create: (item: (typeof created)[number]) => created.push(item), remove: () => undefined, removeAll: (done: () => void) => done() },
+    contextMenus: { onClicked: event('menu'), create: (item: (typeof created)[number]) => created.push(item), update: async () => undefined, remove: () => undefined, removeAll: (done: () => void) => done() },
     commands: { onCommand: event('command') },
     action: { onClicked: event('action') },
-    tabs: { onRemoved: event('removed'), onActivated: event('activated') },
+    tabs: { onRemoved: event('removed'), onActivated: event('activated'), onUpdated: event('updated'), query: async () => [] },
+    windows: { onFocusChanged: event('focus') },
   });
   await import('./background');
   droppedAtStart = runs.dropQuestions.mock.calls.length;
@@ -31,7 +32,8 @@ describe('the fill in the worker', () => {
     listeners['installed']({ reason: 'update' });
     expect(created).toContainEqual({ id: 'jh-fill', title: 'Fill the form', contexts: ['page', 'frame', 'editable'] });
     await new Promise((r) => setTimeout(r, 0));
-    expect(created.map((c) => c.id)).toEqual(['jh-fill']);
+    // No `jh-send`: its switch is off.
+    expect(created.map((c) => c.id)).toEqual(['jh-fill', 'jh-open', 'jh-pill', 'jh-site']);
   });
 
   it('the menu item starts a fill in the clicked frame', () => {

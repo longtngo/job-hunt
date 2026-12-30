@@ -1,6 +1,6 @@
 // The corner drop button, top frame only: a `span` host with a closed shadow root holding a 44 px round button that
 // carries the app icon. Drag it to move it, drop a link on it to send that link, double-click to open the app, and
-// right-click - or the chevron that appears on hover - for the menu: open, Options, hide on this site.
+// click or right-click for the menu: fill, open, Options, hide the Fill button, hide on this site.
 //
 // Three shapes it shares with the plus signs in content/plus.ts, which this task does not touch: hosts are plain
 // `span`s, because a page can pre-register a custom element to block attachShadow on a tag it chose; the state lives
@@ -14,7 +14,7 @@
 // measured). A page can dispatch a synthetic event at any of those three. It cannot reach inside a closed root, so
 // every other handler is unreachable to it, and gating those would be a guard no test can fail.
 import { isHttpUrl, type Msg } from '../messages';
-import { MENU, MENU_ABOVE } from './corner-geometry';
+import { MENU, menuHeight } from './corner-geometry';
 import { TEXTS } from '../texts';
 import { registerSheet } from './look';
 import { keepFromPage, raise, trusted, unwatch, watch } from './press-guard';
@@ -27,8 +27,12 @@ const DRAG_PX = 4;
 /** ui-spec: 44 px round, bottom-right with a 16 px inset. */
 const SIZE = 44;
 const INSET = 16;
-/** The room the pill and the chevron take beside the button: nearer the left edge than this, they go on its right. */
-const PILL_ROOM = 170;
+/** The room the pill takes beside the button: nearer the left edge than this, it goes on its right. */
+const PILL_ROOM = 130;
+/** The widest of the menu, the bubble and the tooltip, with a clear edge: a button nearer the left edge moves them right. */
+const WIDEST = 240;
+/** How long the bubble that says where the Fill button can be shown again stays. */
+const HIDDEN_SAID_MS = 6_000;
 /** How long a pressed control's place stays ours: longer than a double-click. */
 const SHIELD_MS = 800;
 
@@ -41,7 +45,6 @@ const SHIELD_MS = 800;
 export const ICON = `<svg class="icon" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><defs><clipPath id="jh-tile"><rect width="100" height="100" rx="22"/></clipPath><linearGradient id="jh-storm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2340"/><stop offset="1" stop-color="#2c385a"/></linearGradient></defs><g clip-path="url(#jh-tile)"><rect width="100" height="100" fill="url(#jh-storm)"/><circle cx="20" cy="20" r="18" fill="#4f5a78"/><circle cx="8" cy="32" r="14" fill="#4f5a78"/><circle cx="36" cy="28" r="14" fill="#4f5a78"/><circle cx="82" cy="66" r="19" fill="#4f5a78"/><circle cx="66" cy="72" r="14" fill="#4f5a78"/><circle cx="97" cy="70" r="15" fill="#4f5a78"/><circle cx="28" cy="86" r="18" fill="#4f5a78"/><circle cx="46" cy="90" r="13" fill="#4f5a78"/><circle cx="74" cy="14" r="15" fill="#68769a"/><circle cx="90" cy="24" r="12" fill="#68769a"/><circle cx="10" cy="58" r="16" fill="#68769a"/><circle cx="26" cy="62" r="12" fill="#68769a"/><circle cx="90" cy="94" r="14" fill="#68769a"/><polygon points="108,-6 76,-6 0,106 38,106" fill="#ffc43d"/><polygon points="104,-4 88,-4 14,106 28,106" fill="#fffbea"/></g></svg>`;
 const CHECK = '<svg class="check" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.3 6.3l2.4 2.4 5-5.4"/></svg>';
 const CROSS = '<svg class="cross" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
-const CHEVRON = '<svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M3 4.5l3 3 3-3"/></svg>';
 
 // Geometry and colours are ui-spec v3 and the prototype's `.spot1`: grey ring, pine hover and drag-over ring, amber
 // setup ring and warning dot, solid green check, solid red X, and the OS theme via prefers-color-scheme. The menu's
@@ -59,9 +62,15 @@ const CSS = `
    property: a page can register a name of ours and so draw the pill in one place while it is pressed in another. */
 [popover]{position:fixed;inset:auto;margin:0;overflow:visible;color:inherit}
 [popover]::backdrop{display:none}
-.btn{display:grid;place-items:center;width:100%;height:100%;padding:0;margin:0;font:inherit;color:inherit;
+.btn{position:relative;display:grid;place-items:center;width:100%;height:100%;padding:0;margin:0;font:inherit;color:inherit;
   border:1px solid #d8dfdc;border-radius:50%;background:#fff;cursor:inherit;box-shadow:0 4px 14px rgba(15,25,30,.28)}
 .btn:focus-visible{outline:2px solid #2f6b5e;outline-offset:3px}
+.btn::after{content:attr(data-tip);display:none;position:absolute;bottom:calc(100% + 8px);right:0;z-index:2;width:max-content;
+  padding:4px 8px;border-radius:6px;background:#1f2a2e;color:#fff;font:12px/1.3 system-ui,sans-serif;white-space:nowrap;
+  pointer-events:none}
+.btn:hover::after,.btn:focus-visible::after{display:block}
+.below .btn::after{top:calc(100% + 8px);bottom:auto}
+.menu-open .btn::after,.spot:has(.bub.show) .btn::after,.btn:active::after{display:none}
 .art{display:grid;place-items:center;width:28px;height:28px}
 .icon{display:block;width:28px;height:28px}
 .check,.cross{display:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -80,21 +89,16 @@ const CSS = `
 .dot{display:none;position:absolute;top:-3px;right:-3px;width:13px;height:13px;border-radius:50%;background:#d9902b;
   border:2px solid #fff}
 .warn .dot{display:block}
-.chev{position:absolute;top:-9px;left:-9px;display:grid;place-items:center;width:20px;height:20px;padding:0;
-  font:inherit;color:#5f6d73;border:1px solid #d8dfdc;border-radius:50%;background:#fff;cursor:pointer;opacity:0;
-  transition:opacity .12s}
-.chev:focus-visible{opacity:1;outline:2px solid #2f6b5e;outline-offset:2px}
-.spot:hover .chev{opacity:1}
-.chev svg{display:block;width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;
-  stroke-linejoin:round}
-.menu{display:none;width:${MENU.width}px;padding:0;overflow:hidden;
+.menu{display:none;width:${MENU.width}px;max-height:calc(100% - ${SIZE + MENU.gap + 2 * MENU.border}px);padding:0;overflow-y:auto;
   border:${MENU.border}px solid #d8dfdc;border-radius:10px;background:#fff;box-shadow:0 8px 24px rgba(15,25,30,.22)}
 .menu.open{display:block}
 .menu button{display:block;position:relative;width:100%;height:${MENU.itemHeight}px;padding:0 10px;font:inherit;color:inherit;text-align:left;
   border:0;background:none;cursor:pointer}
-.menu button:hover{background:#eef2f0}
+.menu button:hover,.menu button:focus-visible{background:#eef2f0}
+.menu button:focus-visible{outline:2px solid #2f6b5e;outline-offset:-2px}
+.menu button:nth-child(2),.menu button:nth-child(4){border-top:1px solid #d8dfdc}
 .menu kbd{float:right;font:inherit;font-size:12px;color:#5f6d73}
-/* "Fill the form", shown when the worker says there is a form. The chevron then stands between it and the button. */
+/* "Fill the form", shown beside the button when the worker says there is a form. */
 .pill{display:none;height:36px;padding:0 16px;white-space:nowrap;font:inherit;
   font-weight:600;color:#fff;border:1px solid #2f6b5e;border-radius:18px;background:#2f6b5e;cursor:pointer;
   box-shadow:0 4px 14px rgba(15,25,30,.28)}
@@ -106,15 +110,16 @@ const CSS = `
 .menu-open .pill{display:none}
 .menu-open ~ .jh-bar{visibility:hidden}
 .jh-shield{border:0;padding:0;background:none;cursor:default}
-.can-fill .chev{top:7px;left:-38px;width:30px;height:30px;opacity:1}
-.can-fill.lead-right .chev{left:52px}
-.bub{display:none;position:absolute;bottom:calc(100% + ${MENU.gap}px);right:0;z-index:2;width:max-content;max-width:230px;
-  padding:5px 9px;border:1px solid #ab4137;border-radius:8px;background:#f7e1de;color:#ab4137;
+.bub{display:none;position:absolute;bottom:calc(100% + ${MENU.gap}px);right:0;z-index:2;box-sizing:border-box;width:max-content;max-width:230px;
+  padding:5px 9px;border:1px solid #d8dfdc;border-radius:8px;background:#fff;color:#1f2a2e;
   font:500 12px/1.3 system-ui,sans-serif;text-align:left}
+.err .bub{border-color:#ab4137;background:#f7e1de;color:#ab4137}
 .bub.show{display:block}
 /* Not enough room above the button and enough below it: both open below instead, so a spot near the top of the
-   viewport keeps them on screen. place() weighs the room on each side; see MENU_ABOVE. */
+   viewport keeps them on screen. place() weighs the room on each side. */
 .below .bub{top:calc(100% + ${MENU.gap}px);bottom:auto}
+/* A phone-sized window: targets a finger can hit. menuHeight() is told the same width. */
+@media (max-width:${MENU.narrow - 1}px){.menu button{height:${MENU.narrowItemHeight}px}.pill{height:${MENU.narrowItemHeight}px}}
 @media (prefers-color-scheme:dark){
   :host{color:#e2e8e6!important}
   .btn{background:#1a201f;border-color:#34423f;box-shadow:0 4px 14px rgba(0,0,0,.5)}
@@ -124,12 +129,13 @@ const CSS = `
   .spin{border-color:color-mix(in srgb,#5fa693 25%,transparent);border-top-color:#5fa693}
   .over .btn{border-color:#5fa693;box-shadow:0 0 0 6px color-mix(in srgb,#5fa693 30%,transparent),0 4px 14px rgba(0,0,0,.5)}
   .dot{border-color:#1a201f}
-  .chev{background:#1a201f;border-color:#34423f;color:#93a19d}
   .menu{background:#1a201f;border-color:#34423f;box-shadow:0 8px 24px rgba(0,0,0,.5)}
-  .menu button:hover{background:#232c2a}
+  .menu button:hover,.menu button:focus-visible{background:#232c2a}
+  .menu button:nth-child(2),.menu button:nth-child(4){border-top-color:#34423f}
   .menu kbd{color:#93a19d}
   .pill{background:#5fa693;border-color:#5fa693;color:#0f1a17}
-  .bub{background:#3b2321;color:#f0948b;border-color:#f0948b}
+  .bub{background:#1a201f;color:#e2e8e6;border-color:#34423f}
+  .err .bub{background:#3b2321;color:#f0948b;border-color:#f0948b}
 }
 `;
 
@@ -139,11 +145,13 @@ type CornerState = {
   hidden: boolean;
   /** Where the user last dragged the button, or null for the default bottom-right corner. */
   pos: { x: number; y: number } | null;
+  /** False while the user has hidden the "Fill the form" pill. */
+  fill: boolean;
 };
 type Reply = { ok?: boolean; reason?: string };
 type Kind = 'idle' | 'busy' | 'ok' | 'err';
-type Ui = { host: HTMLElement; spot: HTMLElement; btn: HTMLButtonElement; chev: HTMLElement; bub: HTMLElement; menu: HTMLElement; guarded: Element[] };
-type Drag = { id: number; x0: number; y0: number; dx: number; dy: number; moved: boolean };
+type Ui = { host: HTMLElement; spot: HTMLElement; btn: HTMLButtonElement; bub: HTMLElement; menu: HTMLElement; showFill: HTMLElement; guarded: Element[] };
+type Drag = { id: number; x0: number; y0: number; dx: number; dy: number };
 
 let ui: Ui | null = null;
 /** The host and its closed root: the button's, and the fill bar's, which a hidden site shows without a button. */
@@ -161,6 +169,8 @@ let pos: { x: number; y: number } | null = null;
 let draggedHref: string | null = null;
 let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 let drag: Drag | null = null;
+/** The press that is ending, or the last one, moved the button: its click is not a click. */
+let dragged = false;
 let menuOpen = false;
 
 /** Installs the worker's feedback listener. The button itself is built on the first state reply, so a site the user
@@ -184,7 +194,11 @@ export function startCorner(): void {
 /** Shows or hides the "Fill the form" pill. */
 export function setCanFill(on: boolean): void {
   canFill = on;
-  ui?.spot.classList.toggle('can-fill', on);
+  showPill();
+}
+
+function showPill(): void {
+  ui?.spot.classList.toggle('can-fill', canFill && state?.fill !== false);
 }
 
 function shellOf(): { host: HTMLElement; root: ShadowRoot } {
@@ -210,9 +224,10 @@ function geometry(): void {
   if (ui === null || spotAt === null) return shell?.geo.replaceSync(ui === null ? ':host{width:0!important;height:0!important}' : ':host{}');
   const { left: x, top: y } = spotAt;
   shell?.geo.replaceSync(`:host{left:${x}px!important;top:${y}px!important}
-.menu{bottom:calc(100% - ${y - MENU.gap}px);right:calc(100% - ${x + SIZE}px)}
-.pill{top:${y + 4}px;right:calc(100% - ${x - 90 + SIZE}px)}
-.lead-right .pill{right:auto;left:${x + 90}px}
+.menu{bottom:calc(100% - ${y - MENU.gap}px);right:calc(100% - ${Math.max(x + SIZE, WIDEST)}px)}
+.bub,.btn::after{right:${Math.min(x + SIZE - WIDEST, 0)}px}
+.pill{top:${window.innerWidth < MENU.narrow ? y : y + 4}px;right:calc(100% - ${x - 8}px)}
+.lead-right .pill{right:auto;left:${x + SIZE + 8}px}
 .below .menu{top:${y + SIZE + MENU.gap}px;bottom:auto}`);
 }
 
@@ -237,7 +252,7 @@ export function onCornerPlaced(then: () => void): void {
   replaced = then;
 }
 
-/** The question moves to the top of the window while it would lie on the round button or its chevron. */
+/** The question moves to the top of the window while it would lie on the round button. */
 export function keepBarClear(): void {
   const bar = shell?.root.querySelector<HTMLElement>('.jh-bar');
   if (!bar) return;
@@ -245,7 +260,7 @@ export function keepBarClear(): void {
   if (ui === null) return;
   const b = bar.getBoundingClientRect();
   const meets = (r: DOMRect) => r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom;
-  if ([ui.host, ui.chev].some((el) => meets(el.getBoundingClientRect()))) bar.classList.add('jh-up');
+  if (meets(ui.host.getBoundingClientRect())) bar.classList.add('jh-up');
 }
 
 /** Holds a pressed control's place for a moment, so the second click of a double-click does not reach the page. */
@@ -294,6 +309,9 @@ export function applyState(next: CornerState): void {
   ui.spot.classList.toggle('setup', !next.configured);
   // Rules unavailable is the warning dot, not a missing button: the drop still works (TEXTS says so).
   ui.spot.classList.toggle('warn', next.rules === null);
+  ui.btn.dataset.tip = next.configured ? TEXTS.cornerTip : TEXTS.setAddress;
+  ui.showFill.textContent = next.fill ? TEXTS.menuHideFill : TEXTS.menuShowFill;
+  showPill();
   // Not mid-drag either: a reply landing during one re-places the button at the stored or default spot, pointerup then
   // records WHERE THE REPLY PUT IT and persists that. With rules unavailable a page load gets STATE_TRIES replies
   // (state.ts), so this is the normal first-run shape, not a race to be won.
@@ -327,6 +345,8 @@ function build(): void {
   btn.type = 'button';
   btn.className = 'btn';
   btn.setAttribute('aria-label', TEXTS.appName);
+  btn.setAttribute('aria-haspopup', 'menu');
+  btn.setAttribute('aria-expanded', 'false');
   const art = document.createElement('span');
   art.className = 'art';
   art.innerHTML = ICON + CHECK + CROSS + '<i class="spin"></i>';
@@ -339,28 +359,26 @@ function build(): void {
   dot.setAttribute('role', 'img');
   dot.title = TEXTS.rulesUnavailable;
 
-  const chev = document.createElement('button');
-  chev.type = 'button';
-  chev.className = 'chev';
-  chev.setAttribute('aria-label', TEXTS.menuChevron);
-  chev.innerHTML = CHEVRON;
-
   const menu = document.createElement('div');
   menu.className = 'menu';
-  for (const [label, act] of [
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', TEXTS.appName);
+  const items = ([
     [TEXTS.menuOpen, openApp],
     [TEXTS.menuOptions, openOptions],
+    [TEXTS.menuHideFill, toggleFillButton],
     [TEXTS.menuHide, hideOnThisSite],
-  ] as Array<[string, () => void]>) {
+  ] as Array<[string, () => void]>).map(([label, act]) => {
     const item = document.createElement('button');
     item.type = 'button';
     item.textContent = label;
     item.addEventListener('click', () => {
-      toggleMenu(false);
+      closeToButton();
       act();
     });
     menu.appendChild(item);
-  }
+    return item;
+  });
 
   const fill = document.createElement('button');
   fill.type = 'button';
@@ -371,10 +389,11 @@ function build(): void {
   fill.addEventListener('click', (e) => {
     if (!trusted(e, [fill], sayCovered)) return;
     shield(fill.getBoundingClientRect());
-    toggleMenu(false);
+    closeToButton();
     startFill();
   });
   menu.prepend(fill);
+  for (const item of menu.children) item.setAttribute('role', 'menuitem');
 
   const pill = document.createElement('button');
   pill.type = 'button';
@@ -392,8 +411,7 @@ function build(): void {
   bub.setAttribute('role', 'status');
 
   // The pill last: nothing of ours is painted over it.
-  spot.append(btn, dot, chev, menu, bub, pill);
-  spot.classList.toggle('can-fill', canFill);
+  spot.append(btn, dot, menu, bub, pill);
   // First: the sheet's rules for the bar are about what follows the spot.
   root.prepend(spot);
   raise(pill);
@@ -405,21 +423,22 @@ function build(): void {
   btn.addEventListener('pointermove', onPointerMove);
   btn.addEventListener('pointerup', onPointerUp);
   btn.addEventListener('pointercancel', onPointerUp);
+  btn.addEventListener('click', onClick);
   btn.addEventListener('dblclick', onDblClick);
   btn.addEventListener('contextmenu', onContextMenu);
   btn.addEventListener('dragover', onDragOver);
   btn.addEventListener('dragleave', onDragLeave);
-  chev.addEventListener('click', () => toggleMenu());
   spot.addEventListener('keydown', onKeyDown);
   // The host is in the page's DOM, so `drop` is the one handler a page can dispatch at. See the file header.
   host.addEventListener('drop', onDrop);
   document.addEventListener('pointerdown', onOutsidePointerDown, true);
 
-  ui = { host, spot, btn, chev, bub, menu, guarded: [pill, fill] };
+  ui = { host, spot, btn, bub, menu, showFill: items[2], guarded: [pill, fill] };
   place(pos?.x ?? null, pos?.y ?? null);
 }
 
-function removeCorner(): void {
+/** Takes the button off the page: the site was hidden. */
+export function removeCorner(): void {
   if (feedbackTimer !== null) {
     clearTimeout(feedbackTimer);
     feedbackTimer = null;
@@ -448,12 +467,13 @@ function place(x: number | null, y: number | null): void {
   const left = x === null ? window.innerWidth - SIZE - INSET : Math.min(Math.max(x, 0), maxX);
   let top = y === null ? window.innerHeight - SIZE - INSET : Math.min(Math.max(y, 0), maxY);
   // Which side the menu opens is decided by the room on each side, not by the top edge alone: the menu and the bubble
-  // both need MENU_ABOVE px measured from the button's near edge. Checking only the room above opened the menu below
+  // both need `above` px measured from the button's near edge. Checking only the room above opened the menu below
   // in a short window, where there is less room there - measured: a 160 px window clipped 94 px of a 98 px menu that
   // would have fitted above. When neither side has the room, the button drops to the lowest spot that comes closest,
-  // so a window shorter than MENU_ABOVE + SIZE clips the menu instead of pushing it off-screen entirely.
-  const below = top < MENU_ABOVE && window.innerHeight - top - SIZE >= MENU_ABOVE;
-  if (!below && top < MENU_ABOVE) top = Math.min(MENU_ABOVE, maxY);
+  // so in a window shorter than `above` + SIZE the menu scrolls instead of being pushed off-screen.
+  const above = menuHeight(window.innerWidth) + MENU.gap;
+  const below = top < above && window.innerHeight - top - SIZE >= above;
+  if (!below && top < above) top = Math.min(above, maxY);
   spotAt = { left: Math.round(left), top: Math.round(top) };
   geometry();
   ui.spot.classList.toggle('below', below);
@@ -552,6 +572,18 @@ function openApp(): void {
   });
 }
 
+function toggleFillButton(): void {
+  const on = state?.fill === false;
+  sendMessage({ type: 'show-fill', on }, (reply, failed) => {
+    if (failed || reply?.ok !== true) {
+      show('err', failed || reasonOf(reply));
+      return;
+    }
+    // The pill and the label follow the next state reply. The focus is on the button already (the item press).
+    if (!on) show('idle', TEXTS.fillHidden, HIDDEN_SAID_MS);
+  });
+}
+
 function openOptions(): void {
   sendMessage({ type: 'open', page: 'options' }, (reply, failed) => {
     if (failed) {
@@ -583,7 +615,7 @@ export function failText(error: { message?: string }): string {
 /** `failed` is the text to show when the channel failed, else false. */
 export function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed: string | false) => void): void {
   // The orphaned tab: `chrome.runtime.id` is gone and `sendMessage` throws SYNCHRONOUSLY, so `onReply` below would
-  // never run and the button would stay in whatever look it had. Every one of the five callers goes through here, so
+  // never run and the button would stay in whatever look it had. Every one of its callers goes through here, so
   // the check is here; the corner renders its own X its own way, through `show`, which is the only renderer of this
   // state. `hideOnThisSite` keeps its button, which is right - it could not have stored the hide.
   if (!chrome.runtime?.id) {
@@ -600,6 +632,7 @@ export function sendMessage(msg: Msg, onReply: (reply: Reply | undefined, failed
 
 function onPointerDown(event: PointerEvent): void {
   if (ui === null || event.button !== 0) return;
+  dragged = false;
   const box = ui.host.getBoundingClientRect();
   drag = {
     id: event.pointerId,
@@ -607,7 +640,6 @@ function onPointerDown(event: PointerEvent): void {
     y0: event.clientY,
     dx: event.clientX - box.left,
     dy: event.clientY - box.top,
-    moved: false,
   };
   // Capture, so the move keeps coming to the button once the pointer has left it.
   ui.btn.setPointerCapture(event.pointerId);
@@ -616,21 +648,16 @@ function onPointerDown(event: PointerEvent): void {
 function onPointerMove(event: PointerEvent): void {
   if (ui === null || drag === null || event.pointerId !== drag.id) return;
   // The brief: a move under 4 px is a click, not a drag.
-  if (!drag.moved && Math.hypot(event.clientX - drag.x0, event.clientY - drag.y0) < DRAG_PX) return;
-  drag.moved = true;
+  if (!dragged && Math.hypot(event.clientX - drag.x0, event.clientY - drag.y0) < DRAG_PX) return;
+  dragged = true;
   place(event.clientX - drag.dx, event.clientY - drag.dy);
 }
 
 function onPointerUp(event: PointerEvent): void {
   if (ui === null || drag === null || event.pointerId !== drag.id) return;
-  const moved = drag.moved;
   drag = null;
   if (ui.btn.hasPointerCapture(event.pointerId)) ui.btn.releasePointerCapture(event.pointerId);
-  if (!moved) {
-    // The not-set-up look: a click offers Options, because there is nothing to send to yet.
-    if (state !== null && !state.configured) openOptions();
-    return;
-  }
+  if (!dragged) return;
   // A shrink landing after the last pointermove and before the let-go leaves the box off-screen, and the resize guard
   // is what leaves it there; nothing brings it back, because with rules available content.ts stops retrying after the
   // first reply. Re-place at the spot the drag reached.
@@ -644,21 +671,48 @@ function onPointerUp(event: PointerEvent): void {
   sendMessage({ type: 'pos', x: pos.x, y: pos.y }, () => undefined);
 }
 
+function onClick(event: MouseEvent): void {
+  // The second click of a double-click is onDblClick's. A click by key has no press behind it, so it is never a drag's.
+  if (event.detail > 1 || (event.detail !== 0 && dragged)) return;
+  // The not-set-up look: a click offers Options, because there is nothing to send to yet.
+  if (state !== null && !state.configured) openOptions();
+  else toggleMenu();
+}
+
 function onDblClick(): void {
   // The setup look's click already opened Options; a double-click there would open a second one.
   if (state !== null && !state.configured) return;
+  toggleMenu(false);
   openApp();
 }
 
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault();
-  toggleMenu(true);
+  if (menuOpen) closeToButton();
+  else toggleMenu(true);
 }
 
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || !menuOpen) return;
+  // A held Enter would open the menu and then press its first item.
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+  if (!menuOpen || ui === null) return;
+  // Tab is not prevented: it goes on from the button.
+  if (event.key === 'Tab') closeToButton();
+  else if (event.key === 'Escape') {
+    closeToButton();
+    event.preventDefault();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const items = [...ui.menu.querySelectorAll('button')];
+    const at = items.indexOf((ui.spot.getRootNode() as ShadowRoot).activeElement as HTMLButtonElement);
+    items[(at + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    event.preventDefault();
+  }
+}
+
+/** Closes the menu and gives the focus back to the round button. */
+function closeToButton(): void {
   toggleMenu(false);
-  event.preventDefault();
+  focusSpot();
 }
 
 function onOutsidePointerDown(event: PointerEvent): void {
@@ -674,9 +728,13 @@ function toggleMenu(open?: boolean): void {
   menuOpen = open ?? !menuOpen;
   ui.menu.classList.toggle('open', menuOpen);
   ui.spot.classList.toggle('menu-open', menuOpen);
+  ui.btn.setAttribute('aria-expanded', String(menuOpen));
+  if (!menuOpen) return;
+  ui.menu.scrollTop = 0;
+  ui.menu.querySelector('button')?.focus({ preventScroll: true });
 }
 
-function show(kind: Kind, reason?: string): void {
+function show(kind: Kind, reason?: string, ms = FEEDBACK_MS): void {
   if (ui === null) return;
   ui.spot.classList.remove('idle', 'busy', 'ok', 'err');
   ui.spot.classList.add(kind);
@@ -694,7 +752,7 @@ function show(kind: Kind, reason?: string): void {
   feedbackTimer = setTimeout(() => {
     feedbackTimer = null;
     toIdle();
-  }, FEEDBACK_MS);
+  }, ms);
 }
 
 function toIdle(): void {
