@@ -364,7 +364,11 @@ describe('Hand back on a reopened later page', () => {
       await runner.run(f.url('/p2'), { reopen: true, ...o });
       // The reopen itself left the run stopped, so that answer is waited for on the call; review holds the call open.
       const back = runner.handBack().catch(() => undefined);
-      await (state === 'review' ? h.until(state) : back);
+      // A run read as the form goes to review and holds `back` open, so review is waited for beside it: the wrong read
+      // fails at once, and the wait ends with the run instead of outliving it.
+      let ended = false;
+      void back.finally(() => (ended = true));
+      await until(() => ended || h.state?.s === 'review', 'hand back to end, or review', 20_000);
       expect(h.state).toMatchObject(state === 'review' ? { s: 'review' } : { s: 'stopped', reason: 'no-apply' });
       expect(posts(f)).toEqual([]);
     });
