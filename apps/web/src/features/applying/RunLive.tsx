@@ -30,12 +30,14 @@ const tag = (at: string | null | undefined) => `Last picture${at ? `, ${clock(at
  * another run, or of none, never replaces what this run showed). Input goes to this run's own route, only while `enabled`.
  * `ended`: the run has left the slot, so no frame can come; the last one stays, grey and tagged with `endedAt`. The panel keys it
  * by run, so a new run starts blank. `reloadable`: the run is stopped and its page can be reloaded without taking control.
- * `caption` is the line above the page; it is told whether there is a picture and whether the earlier one is up. When `you`
- * get control the page takes focus. After a reopen, a link under the page shows the earlier picture until any other press.
+ * `caption` is the line above the page; it is told whether there is a picture, whether the earlier one is up, and whether this
+ * run's own page has loaded. When `you` get control the page takes focus. After a reopen, a link under the page shows the
+ * earlier picture until any other press.
  */
-export function RunLive({ runId, jobId, enabled, you, ended = false, pageUrl, reloadable, endedAt, reopenOf, opening, caption }: {
+export function RunLive({ runId, jobId, enabled, you, ended = false, pageUrl, reloadable, endedAt, reopenOf, opening, caption, onLoaded }: {
   runId: number; jobId: number; enabled: boolean; you: boolean; ended?: boolean; pageUrl: string | null; reloadable: boolean; endedAt: string | null; reopenOf: number | null; /** A reopen's page is loading. */ opening?: boolean;
-  caption?: (pictured: boolean, peeking: boolean) => React.ReactNode;
+  caption?: (pictured: boolean, peeking: boolean, loaded: boolean) => React.ReactNode;
+  /** Whether this run's own frame is a web page, as it changes. */ onLoaded?: (loaded: boolean) => void;
 }) {
   const [shown, setShown] = useState<Shown | null>(() => lastFrames.get(runId) ?? null);
   const reload = useReload(runId);
@@ -66,6 +68,11 @@ export function RunLive({ runId, jobId, enabled, you, ended = false, pageUrl, re
     })();
     return () => ac.abort();
   }, [runId, ended]);
+
+  // A frame of THIS run whose host is not '' is a web page; Chrome's error page has none (item 219). `shown` alone is read:
+  // a reopened run's earlier picture (`picture`) is not this run's page.
+  const loaded = !!shown && shown.host !== '';
+  useEffect(() => { onLoaded?.(loaded); }, [loaded, onLoaded]);
 
   const [peek, setPeek] = useState(false);
   const before = you && reopenOf != null ? beforeFrames.get(runId) : undefined;
@@ -129,7 +136,7 @@ export function RunLive({ runId, jobId, enabled, you, ended = false, pageUrl, re
   return (
     <div ref={box} className="grid grid-cols-[minmax(0,1fr)] gap-1">
       {ended && post}
-      {caption?.(!!shown, peeking)}
+      {caption?.(!!shown, peeking, loaded)}
       {frame}
       {before && (
         <button ref={link} type="button" aria-pressed={peeking} onClick={() => setPeek((p) => !p)}

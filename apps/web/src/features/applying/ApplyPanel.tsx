@@ -93,8 +93,8 @@ const browserUser = (r: ApplyRunDetail, a: ApplyData | undefined) => (a?.now && 
 /** A reopened run whose page did not load: the line above the page says so, and nothing else does. */
 const failedReopen = (r: ApplyRunDetail) => r.reopenOf != null && r.state === 'stopped' && r.reason === 'unreachable';
 
-/** The one line above the page: what the page is, and whether it is yours. */
-function caption(r: ApplyRunDetail, a: ApplyData | undefined, pictured: boolean, peeking: boolean, reopening: boolean) {
+/** The one line above the page: what the page is, and whether it is yours. `loaded`: this run's own frame is a web page. */
+function caption(r: ApplyRunDetail, a: ApplyData | undefined, pictured: boolean, peeking: boolean, reopening: boolean, loaded: boolean) {
   const line = (bold: string, rest: string, you = false) => (
     <p className={cn('text-sm [overflow-wrap:anywhere]', you ? 'text-blue-700 dark:text-blue-300' : 'text-muted-foreground')}><b className={you ? undefined : 'text-foreground'}>{bold}</b>{rest && ` ${rest}`}</p>
   );
@@ -103,7 +103,8 @@ function caption(r: ApplyRunDetail, a: ApplyData | undefined, pictured: boolean,
     const empty = r.reopenOf != null && r.state === 'stopped' && r.reason === 'by-you' && !r.filled;
     return line('You have control.', peeking ? 'Back to the live page to type.' : empty ? `Opened again, empty.${r.closeAt ? ` Closes ${clock(r.closeAt)} if left.` : ''}` : 'Type in the page; the agent waits.', true);
   }
-  if (failedReopen(r)) {
+  // Once the page has loaded the line goes and the stopped run's own line takes its place: no new words here.
+  if (failedReopen(r) && !loaded) {
     // No form was read on a page that did not load, so the run has no host of its own: the address it tried has one.
     const host = r.host ?? (r.pageUrl ? new URL(r.pageUrl).host : 'the site');
     return <p role="alert" className="text-sm text-lo [overflow-wrap:anywhere]">Couldn&apos;t open the page again: {host} did not answer.</p>;
@@ -162,7 +163,7 @@ function HandBack({ r }: { r: ApplyRunDetail }) {
 }
 
 /** The cards this panel owns (PanelCards add the rest): closing, control, submitting, stopped, error, timed out, closed. */
-function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; closingIn: string | null; onClose?: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
+function StateCard({ r, loaded, closingIn, onClose, onSettings, onOpenJob, onProfile, onRun }: { r: ApplyRunDetail; /** This run's own live frame is a web page. */ loaded: boolean; closingIn: string | null; onClose?: () => void; onSettings: () => void; onOpenJob: (id: number) => void; onProfile?: () => void; onRun?: (runId: number) => void }) {
   const ctl = useControl(r.id);
   const act = useApplyAction();
   const keep = useKeepOpen(r.id);
@@ -221,7 +222,10 @@ function StateCard({ r, closingIn, onClose, onSettings, onOpenJob, onProfile, on
     const file = r.reason === 'needs-file' && r.ask !== undefined;
     return (
     <>
-      {r.ask ? <FileAskCard r={r} onProfile={onProfile} /> : file || failedReopen(r) ? null : <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>}
+      {/* A post that did not open is there now: the card says so, in the middle tone. Nothing else on it changes. */}
+      {r.ask ? <FileAskCard r={r} onProfile={onProfile} /> : file || failedReopen(r) ? null : loaded && r.reason === 'unreachable'
+        ? <Callout tone="mid"><b>{applyCopy.loaded}</b></Callout>
+        : <Callout tone="lo"><b>{applyCopy.couldnt[r.reason as 'no-apply' | 'unreachable' | 'needs-file']}</b></Callout>}
       <Actions>
         {/* The file card's own way forward is the primary one. */}
         {retrying ? openingButton : takeButton(take, false, r.reason === 'needs-file' ? 'outline' : 'default')}
@@ -374,6 +378,9 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
     if (inside.current && (!document.activeElement || document.activeElement === document.body)) heading.current?.focus({ preventScroll: true });
   }, [r?.state, r?.control, r?.turn, r?.questions.map((q) => q.fieldId).join(), r?.review?.page]);
 
+  // Whether this run's own live frame is a web page (item 218). RunLive says it as it mounts too, so another run starts anew.
+  const [loaded, setLoaded] = useState(false);
+
   // The same elements as the loaded panel around it, so what holds the panel holds it still once the run is read.
   const retried = useRef(false); // a Try again that works takes its own button away
   useEffect(() => {
@@ -419,13 +426,13 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   const left = r.state === 'stopped' && r.closeAt ? Date.parse(r.closeAt) - now : Infinity;
   const closingIn = left <= 60_000 ? mmss(left) : null;
   const company = r.company ?? '';
-  const live = <RunLive key={r.id} runId={r.id} jobId={r.jobId} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} pageUrl={r.pageUrl} reloadable={r.state === 'stopped'} endedAt={r.endedAt} reopenOf={r.reopenOf} opening={r.opening} caption={(pictured, peeking) => caption(r, apply, pictured, peeking, reopening)} />;
+  const live = <RunLive key={r.id} runId={r.id} jobId={r.jobId} enabled={youHave(r)} you={youHave(r)} ended={ENDED.includes(r.state)} pageUrl={r.pageUrl} reloadable={r.state === 'stopped'} endedAt={r.endedAt} reopenOf={r.reopenOf} opening={r.opening} onLoaded={setLoaded} caption={(pictured, peeking, loadedPage) => caption(r, apply, pictured, peeking, reopening, loadedPage)} />;
   // What the run's buttons act on: a change of it is a new meaning for each of them (press.ts).
   const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
   // One Close per screen: a card draws its own only where the header has none (the phone's back, the full-screen run).
   const headerClose = !compact && mode !== 'expanded';
   const cardClose = headerClose ? undefined : onClose;
-  const cards = <><StateCard r={r} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
+  const cards = <><StateCard r={r} loaded={loaded} closingIn={closingIn} onClose={cardClose} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onClose={cardClose} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
   const chat = onChat && <Button variant="ghost" data-key="c" data-run-chat="" size="icon-lg" aria-label="Ask chat" title="Ask chat" onClick={() => onChat(r.jobId)}><MessageCircleIcon /></Button>;
   const toExpand = <Button ref={expand} variant="ghost" size="icon-lg" aria-label="Expand" title="Expand" onClick={() => onMode('expanded')}><Maximize2Icon /></Button>;

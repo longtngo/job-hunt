@@ -663,6 +663,68 @@ describe('ApplyPanel', () => {
       expect(screen.queryByText(/open the page again/)).toBeNull();
     });
 
+    /** Chrome's error page: a frame of this run with no host (item 219). */
+    const ERROR: ApplyFrame = { seq: 1, runId: 1, jpeg: 'ERR', path: '', host: '' };
+    const LOADED: ApplyFrame = { seq: 2, runId: 1, jpeg: 'POST', path: '/apply', host: 'jobs.example' };
+    const POST_LOADED = 'The job post has loaded now. Take control or try again.';
+    /** Waits until the frame with this jpeg is the one on screen. */
+    const showing = async (jpeg: string) => {
+      await waitFor(() => expect(screen.getByRole<HTMLImageElement>('img', { name: 'Live view of the application page' }).src).toContain(jpeg), { timeout: 5000 });
+    };
+    /** The card's line is set in the commit AFTER the frame's own (RunLive reports it up from an effect), so give that commit time to land. */
+    const settled = () => act(async () => { await wait(250); });
+
+    it.each([
+      ['unreachable', "Couldn't open the job post.", POST_LOADED],
+      ['no-apply', "Couldn't find an Apply button on this page.", "Couldn't find an Apply button on this page."],
+    ] as ['unreachable' | 'no-apply', string, string][])('%s: the card says %s while the page did not load, and %s once it has', async (reason, before, after) => {
+      const frames: ApplyFrame[] = [ERROR];
+      serve(() => detail({ state: 'stopped', reason }), { frames });
+      renderWithClient(<ApplyPanel {...props()} />);
+      // This run's own frame is Chrome's error page: no host, so the card keeps its own line.
+      await showing('ERR');
+      expect(screen.getByText(before)).toBeTruthy();
+      expect(screen.queryByText(POST_LOADED)).toBeNull();
+      frames.push(LOADED);
+      await showing('POST');
+      if (after !== before) await screen.findByText(after, undefined, { timeout: 5000 });
+      else await settled(); // nothing is to change
+      expect(screen.getByText(after)).toBeTruthy();
+      expect(screen.queryByText(reason === 'unreachable' ? before : POST_LOADED)).toBeNull();
+      // Nothing else on the card changes: the same buttons and the same note.
+      expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      expect(screen.getByText(/^Nothing was sent\. If you apply/)).toBeTruthy();
+    });
+
+    it('a frame of another run with a host does not make this run say the post has loaded', async () => {
+      const frames: ApplyFrame[] = [ERROR, { seq: 2, runId: 2, jpeg: 'OTHER', path: '/x', host: 'other.test' }];
+      serve(() => detail({ state: 'stopped', reason: 'unreachable' }), { frames });
+      renderWithClient(<ApplyPanel {...props()} />);
+      await showing('ERR');
+      frames.push({ seq: 3, runId: 2, jpeg: 'OTHER2', path: '/y', host: 'other.test' });
+      await wait(400);
+      expect(screen.queryByText(POST_LOADED)).toBeNull();
+      expect(screen.getByText("Couldn't open the job post.")).toBeTruthy();
+      expect(screen.getByRole<HTMLImageElement>('img', { name: 'Live view of the application page' }).src).toContain('ERR');
+    });
+
+    it('a reopened run that did not load: once its page has loaded the alert line goes, the stopped line takes its place, and no card text appears', async () => {
+      const closeAt = later();
+      const frames: ApplyFrame[] = [ERROR];
+      serve(() => detail({ state: 'stopped', reason: 'unreachable', reopenOf: 7, host: 'ats.example', pageUrl: 'https://ats.example/form', closeAt }), { frames });
+      renderWithClient(<ApplyPanel {...props()} />);
+      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't open the page again: ats.example did not answer.");
+      frames.push(LOADED);
+      await showing('POST');
+      await settled(); // the card's turn, which must stay empty
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(line()).toBe(`Page open. Closes at ${clock(closeAt)} unless you use it.`);
+      expect(screen.queryByText(POST_LOADED)).toBeNull();
+      expect(screen.queryByText("Couldn't open the job post.")).toBeNull();
+      expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
+    });
+
     it.each([['yours', 'user', false], ['not yours', 'agent', true]] as const)('a stopped page that is %s: the grey line shows %s', async (_n, control, grey) => {
       serve(() => detail({ state: 'stopped', reason: 'by-you', control }));
       renderWithClient(<ApplyPanel {...props()} />);

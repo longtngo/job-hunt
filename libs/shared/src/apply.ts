@@ -169,6 +169,8 @@ export const applyCopy = {
   },
   /** The error card's line for a stopped run that cannot go on (noUsableApply). */
   couldnt: { 'no-apply': "Couldn't find an Apply button on this page.", unreachable: "Couldn't open the job post.", 'needs-file': "This form asks for a file the agent can't attach." },
+  /** The card's line once a post that did not open is there: the live frame has the site's host, not Chrome's error page. */
+  loaded: 'The job post has loaded now. Take control or try again.',
   /** The Applying page's line on a queued run held by a copy's pending answer. */
   heldBy: (company: string | null) => `Waiting: did your ${company ?? 'other'} application go through? Answer that first.`,
   confirm: { title: 'Did it go through?', note: 'The agent pressed a button that may have sent your application, but it saw no confirmation page.', yours: YOU_SENT, yes: 'Yes, it was sent', no: 'No' },
