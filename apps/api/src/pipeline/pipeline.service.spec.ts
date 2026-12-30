@@ -226,6 +226,28 @@ describe('I4 prerequisites', () => {
     expect(f.held().length).toBeGreaterThan(0); // the one tick still claimed the batch
   });
 
+  it('a queued posts search reads no prerequisites while one posts run is in flight, and is claimed when that one ends (backlog 214)', async () => {
+    // A tick reads every queued run's prerequisites before the one-posts-in-flight skip; with 300 queued posts runs that is ~39 ms a
+    // tick. The skip belongs before the reads. Accepted effect: a waiting posts run whose prerequisite failed is marked blocked only
+    // once the in-flight one has ended.
+    const f = fakes((r) => (r.kind === 'posts' ? 'hold' : 'ok'));
+    const s = system(f);
+    s.start();
+    const ids = mkJobs(s.svc, 3);
+    await flush(); // every chain done: each research queued its posts search, prerequisites done
+    const held = f.held().filter((c) => c.run.kind === 'posts');
+    expect(held).toHaveLength(1); // claim raises postsInFlight, so the other two wait
+    expect(held[0].run.jobId).toBe(ids[0]);
+    for (const id of ids.slice(1)) expect(runsOf(id, 'posts')).toMatchObject([{ state: 'queued' }]);
+    const spy = vi.spyOn(s.pipe as unknown as { prereqState: (jobId: number, kind: RunKind) => string | undefined }, 'prereqState');
+    s.pipe.tick();
+    expect(spy.mock.calls.filter(([jobId]) => ids.slice(1).includes(jobId))).toHaveLength(0); // no reads for the waiting searches
+    spy.mockRestore();
+    held[0].resolve();
+    await flush();
+    expect(runsOf(ids[1], 'posts')).toMatchObject([{ state: 'running' }]); // the next one is claimed when the held one ends
+  });
+
   it('a score asked for while the quick check runs waits (research has no run yet, but the check leads to it)', async () => {
     let hold = true;
     const f = fakes((r) => (hold && r.kind === 'screen' ? 'hold' : 'ok'));

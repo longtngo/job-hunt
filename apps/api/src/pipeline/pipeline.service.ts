@@ -364,6 +364,10 @@ export class PipelineService implements Enqueuer {
     }
     for (const r of this.db.select().from(runs).where(eq(runs.state, 'queued')).orderBy(sql`${runs.kind} = 'posts'`, runs.id).all()) {
       const kind = r.kind as RunKind;
+      // One posts run in flight: the rest wait here, before any prerequisite read (a tick reads every queued run, so with 300 queued
+      // posts runs the reads cost ~39 ms a tick). Accepted: a waiting posts run whose prerequisite failed is marked blocked only once
+      // the in-flight one has ended. Claim raises postsInFlight, so the runs after the claimed one skip here too.
+      if (kind === 'posts' && this.postsInFlight > 0) continue;
       const states = PREREQ[kind].map((k) => [k, this.prereqState(r.jobId, k)] as const);
       // A failed prerequisite blocks at once; one that never ran (or archive cut it) blocks once nothing of the job is live to lead to
       // it, so no run waits forever.
@@ -380,7 +384,6 @@ export class PipelineService implements Enqueuer {
         continue;
       }
       if (this.inFlightAi >= MAX_AI || this.aiPaused || this.probe instanceof AbortController) continue;
-      if (kind === 'posts' && this.postsInFlight > 0) continue;
       if (!PREREQ[kind].every((k) => this.prereqState(r.jobId, k) === 'done')) continue;
       const round = this.roundOf(r);
       if (kind === 'round' && !round) continue;
