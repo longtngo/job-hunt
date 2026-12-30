@@ -52,6 +52,21 @@ test('at 1440px beside the list the job bar with "Apply for me" is one row', asy
   expect(new Set(tops).size).toBe(1);
 });
 
+// Where the bar stands: its row lives in the job's text column, so both ends are on that column's edges. Only a layout engine says so,
+// and at 1440px the pane is wider than the column, so an edge measured off the pane is far past it.
+test('at 1440px beside the list the job bar stands on the job text column\'s edges', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await serve(page);
+  await page.goto('/?job=1');
+  await barReady(page);
+  const view = page.locator('[data-job-view]:visible');
+  const tabs = view.getByRole('tablist', { name: 'About this job' }); // w-full: its box is the column
+  await expect(tabs).toBeVisible();
+  const col = (await tabs.boundingBox())!, row = (await view.locator('[data-bar-row]').boundingBox())!, end = (await view.locator('[data-bar-end]').boundingBox())!;
+  expect(Math.abs(row.x - col.x), 'the buttons start on the column\'s left edge').toBeLessThanOrEqual(1);
+  expect(Math.abs(end.x + end.width - (col.x + col.width)), 'the right end stands on the column\'s right edge').toBeLessThanOrEqual(1);
+});
+
 // Next is pressed again and again where it stands: nothing at the bar's right end may move with the job's own buttons.
 for (const apply of [true, false]) test(`Next stays under the pointer from job to job, Apply for me ${apply ? 'on' : 'off'}`, async ({ page }) => {
   // A follow-up date on every other job; a stopped application (its bar has "Open run", no "Apply for me") on two; a job with no link on one.
