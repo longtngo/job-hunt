@@ -352,6 +352,27 @@ describe('a typeahead', () => {
     expect(document.activeElement).toBe(document.body);
   }, 10_000);
 
+  it("picks the user's place from a list that writes it its own way", async () => {
+    const options = [
+      'Houston, Texas, United States',
+      'Houston, Mississippi, United States',
+      'Houston, Missouri, United States',
+      'Houston, British Columbia, Canada',
+      'Houston, Alaska, United States',
+    ];
+    const t = box({ options });
+    expect(await writeField(t, fill('Houston, TX'))).toBe('ok');
+    expect(value()).toBe(options[0]);
+  });
+
+  it('takes no place from a list still changing', async () => {
+    const t = box({ options: ['Houston, Texas, United States'], staleList: 150 });
+    // The list shown first names the country only.
+    $('#ta').addEventListener('input', () => ($<HTMLElement>('[role=option]').textContent = 'United States'));
+    expect(await writeField(t, fill('Houston, TX'))).toBe('ok');
+    expect(value()).toBe('Houston, Texas, United States');
+  });
+
   it('waits while its options are disabled', async () => {
     const t = box({ options: ['Canada', 'Chile'], resort: true });
     const at: number[] = [];

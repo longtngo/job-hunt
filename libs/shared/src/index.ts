@@ -22,3 +22,4 @@ export * from './ai-text';
 export * from './pairing';
 export * from './fill';
 export * from './posting';
+export * from './place';

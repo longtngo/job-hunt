@@ -16,6 +16,22 @@ const one = (field: Field, c: ResolveCtx = ctx()) => {
   return { plan: r.plans[0], leftover: r.leftover };
 };
 
+describe('a location', () => {
+  const houston = ctx({ details: { ...details, city: 'Houston, TX' } });
+
+  it('a listed one takes the country the list has', () => {
+    const field = f('Location', { kind: 'select', options: ['Austria', 'United States'] });
+    expect(one(field, houston).plan).toMatchObject({ action: 'select', value: 'United States', source: 'profile' });
+  });
+
+  it('a free text one keeps the city', () => {
+    for (const field of [f('Location'), f('Current location')]) expect(one(field, houston).plan).toMatchObject({ action: 'fill', value: 'Houston, TX' });
+    // Greenhouse's box is no profile label: left to the AI, as before.
+    const box = f('Location (City)', { kind: 'combobox' });
+    expect(one(box, houston).leftover).toEqual([box]);
+  });
+});
+
 describe('matchOption', () => {
   it('options exact', () => {
     expect(matchOption(['Canada', 'United States'], ' united states ')).toEqual({ option: 'United States', loose: false });

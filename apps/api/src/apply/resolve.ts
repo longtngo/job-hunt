@@ -5,7 +5,7 @@
 // that is no option is asked, with none goes to the AI; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
-import { type ApplyDetails, type ApplyMapOutput, asksAiUse, type FieldSource, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { type ApplyDetails, type ApplyMapOutput, asksAiUse, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { longNumber, PHONE, savedKey } from './saved-answers';
@@ -29,13 +29,15 @@ const name = (d: ApplyDetails) => (d.fullName ?? '').split(/\s+/);
 // Profile rules match the whole label (lowercase, no punctuation; only the "(required)", "(optional)" and "(e.g. ...)"
 // parentheticals dropped, since any other one may name someone else): a rule's value is sent unreviewed, so "Referrer
 // email" or "Phone (emergency contact)" must miss and fall through to saved answers, the AI or a question.
+/** The one profile rule whose value is a place, which a list may write its own way. */
+const PLACE = /^(city|location|current location|city of residence)$/;
 const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
   [/^(full |legal |your )?name$/, (d) => d.fullName],
   [/^(legal |your )?(name )?(first|given) names?$/, (d) => name(d)[0]],
   [/^(legal |your )?(name )?(last|family) names?$|^surname$/, (d) => name(d).slice(1).join(' ')],
   [/^(your )?email( address)?$/, (d) => d.email],
   [PHONE, (d) => d.phone],
-  [/^(city|location|current location|city of residence)$/, (d) => d.city],
+  [PLACE, (d) => d.city],
   [/^linkedin( profile| url| profile url)?$/, (d) => d.linkedin],
   [/^(website|portfolio|personal website|portfolio url)$/, (d) => d.website],
   [/^(are you )?(legally )?(currently )?authori[sz]ed to work in (the )?(us|usa|united states( of america)?)$/, (d) => d.authorizedUs],
@@ -257,7 +259,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   }
   const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
-  const byProfile = p && put(f, p[1](c.details), 'profile');
+  const byProfile = p && (put(f, p[1](c.details), 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, p[1](c.details) ?? '') ?? undefined, 'profile') : null));
   if (byProfile) return byProfile;
   // The class picks the detail (label first); option texts alone only make a field voluntary, so it is always asked.
   if (isVoluntary(texts(f))) {

@@ -2,6 +2,7 @@
 // run one at a time and only while the user is not typing or sending, the task that picks checks everything again, and
 // the menu is closed and focus and scroll are given back on every way out. No key is ever sent to close a menu: it would reach the
 // page around the widget.
+import { placeOption } from '@jh/shared';
 import {
   allSeen,
   clickPlanned,
@@ -211,7 +212,7 @@ function check(t: Target, href: string, typed: string, signal?: AbortSignal): Re
   return allSeen(now.els, 'combobox') ? null : 'not-seen';
 }
 
-/** Picks the option that reads exactly `value`. In the caller's turn of the queue. */
+/** Picks the option that reads exactly `value`, else the one naming that place. In the caller's turn of the queue. */
 async function choose(t: Target, value: string, href: string, topIdle: TopIdle, signal?: AbortSignal): Promise<Result> {
   const el = t.el as HTMLInputElement;
   const first = check(t, href, '', signal);
@@ -220,9 +221,22 @@ async function choose(t: Target, value: string, href: string, topIdle: TopIdle, 
     el,
     async (typed, pin, focus, chose) => {
       /** Two options that read the same and are not the same to the page: neither. */
-      const exact = () => {
-        const hits = options(el).filter((o) => norm(o.textContent) === value);
+      const named = (want: string) => {
+        const hits = options(el).filter((o) => norm(o.textContent) === want);
         return new Set(hits.map((o) => o.textContent)).size === 1 ? hits[0] : undefined;
+      };
+      let listed = '';
+      let same = 0;
+      /** The exact option; else, once the list has settled, the one `value` names as a place. */
+      const find = () => {
+        const exact = named(value);
+        if (exact) return exact;
+        const texts = options(el).map((o) => norm(o.textContent));
+        const sign = texts.join('\n');
+        same = sign === listed ? same + 1 : 1;
+        listed = sign;
+        const place = same < SETTLED ? null : placeOption(texts, value);
+        return place === null ? undefined : named(place);
       };
       let text = '';
       const type = async () => {
@@ -238,11 +252,11 @@ async function choose(t: Target, value: string, href: string, topIdle: TopIdle, 
         await pin();
       } else if (!(await type())) return 'refused';
       const started = performance.now();
-      let option = exact();
+      let option = find();
       // Their wish to send ends the wait (`around` has taken the text out at the press).
       while (!option && !held() && !signal?.aborted && performance.now() - started < PICK_MS) {
         await sleep(POLL_MS);
-        option = exact();
+        option = find();
         // A box that lists only what is typed (Location): type once the plain list has had its turn.
         if (!option && !text && isRs(t) && performance.now() - started >= LIST_MS / 2) {
           if (!(await topIdle())) return 'busy';
@@ -251,7 +265,10 @@ async function choose(t: Target, value: string, href: string, topIdle: TopIdle, 
       }
       const stop = check(t, href, text, signal);
       if (stop) return stop;
-      if (!option || !clickPlanned(option, t)) return 'refused';
+      if (!option) return 'refused';
+      // Read before the click: a typeahead empties its list.
+      const clicked = norm(option.textContent);
+      if (!clickPlanned(option, t)) return 'refused';
       chose();
       await sleep(READ_BACK_MS);
       // Which question the box is now: the page heard the pick.
@@ -260,7 +277,7 @@ async function choose(t: Target, value: string, href: string, topIdle: TopIdle, 
         take(t);
         return after;
       }
-      return picked(t, value) && (isRs(t) || took(el, option)) ? 'ok' : 'refused';
+      return picked(t, clicked) && (isRs(t) || took(el, option)) ? 'ok' : 'refused';
     },
     (r: Result) => r === 'ok',
   );

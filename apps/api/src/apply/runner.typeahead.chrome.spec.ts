@@ -55,6 +55,23 @@ describe('pick()', () => {
   );
 
   it(
+    "picks the user's place from a list that writes it its own way",
+    async () => {
+      const list = [
+        'Houston, Texas, United States',
+        'Houston, Mississippi, United States',
+        'Houston, Missouri, United States',
+        'Houston, British Columbia, Canada',
+        'Houston, Alaska, United States',
+      ];
+      await run(typeahead({ options: list }), 'Houston, TX');
+      expect(out.r).toEqual({ got: list[0], seen: list, why: null });
+      expect(out.value).toBe(list[0]);
+    },
+    T,
+  );
+
+  it(
     'an option list without a match leaves the box empty',
     async () => {
       await run(typeahead({ options: ['Canada'] }), 'United States of America');
@@ -441,17 +458,18 @@ describe('the runner fills a typeahead', () => {
   );
 
   it.each([
-    ['a list that never settles', { options: UK, churn: true }, `Country: the options kept changing for "${USA}"`],
-    ['a click the page ignores', { options: UK, inertClick: true }, 'Country: picked "United States" but the page did not take it'],
+    ['a list that never settles', { options: UK, churn: true }, `Country: the options kept changing for "${USA}"`, USA],
+    ['a click the page ignores', { options: UK, inertClick: true }, 'Country: picked "United States" but the page did not take it', USA],
+    ['an ignored click on a place', { options: ['Houston, Texas, United States'], inertClick: true }, 'Country: picked "Houston, Texas, United States" but the page did not take it', 'Houston, TX'],
   ] as const)(
     '%s: the step says why, not that no option was listed',
-    (_n, opts, step) =>
+    (_n, opts, step, answer) =>
       withRunner(
         { '/p': country({ ...opts, options: [...opts.options] }), '/done': { html: OK_PAGE } },
         { stop: 'always' },
         async ({ f, h, runner }) => {
           void runner.run(f.url('/p'));
-          await answerThen(h, runner, USA, () => h.state?.turn === 'not-ready');
+          await answerThen(h, runner, answer, () => h.state?.turn === 'not-ready');
           expect(texts(h)).toContain(step);
           expect(h.steps.find((x) => x.text === step)?.kind).toBe('bad');
           expect(texts(h).filter((t) => t.includes('no option'))).toEqual([]);

@@ -15,6 +15,7 @@ import {
   type FieldSource,
   type FileAsk,
   MARKED,
+  placeOption,
   prompts,
   type Question,
   type ReviewInfo,
@@ -223,6 +224,9 @@ export type PickMiss = 'no-list' | 'no-match' | 'unsettled' | 'not-taken';
 const clean = (s: string) => s.trim().replace(/\s+/g, ' ');
 type Opts = { timeout: number; signal: AbortSignal };
 
+/** The option pick() clicks for `value`: a matching one, else the one naming that place. */
+const optionFor = (seen: string[], value: string) => matchOption(seen, value)?.option ?? placeOption(seen, value);
+
 /**
  * The box's option list once it settled: aria-controls names a listbox (portalled anywhere on the page). The first list
  * gets its own timeout; it then counts as shown once its visible texts are the same on `reads` reads in a row, `gap` ms
@@ -270,17 +274,17 @@ export async function pick(input: Locator, value: string, o: Opts): Promise<{ go
     const l = await listOf(input, o);
     seen = l.seen;
     const { list } = l;
-    const m = l.settled && list && matchOption(seen, value);
+    const m = l.settled && list && optionFor(seen, value);
     why = !seen.length ? 'no-list' : !l.settled ? 'unsettled' : m ? 'not-taken' : 'no-match';
     if (list && m) {
-      await list.getByRole('option', { name: m.option, exact: true }).first().click(o);
+      await list.getByRole('option', { name: m, exact: true }).first().click(o);
       // The page may act a moment after the click: wait out the same timeout for the box to read the option and the
       // box or its list to close (a click that did nothing leaves a typed value that already equals the option).
       const until = Date.now() + o.timeout;
       for (;;) {
         const closed = (await input.getAttribute('aria-expanded', o)) !== 'true' || !(await list.isVisible());
-        if (closed && clean(await input.inputValue(o)) === m.option) {
-          got = m.option;
+        if (closed && clean(await input.inputValue(o)) === m) {
+          got = m;
           why = null;
           break;
         }
@@ -1956,7 +1960,7 @@ export class ApplyRunner {
             why === 'unsettled'
               ? `${label}: the options kept changing for "${said(value)}"`
               : why === 'not-taken'
-                ? `${label}: picked "${said(matchOption(seen, value)?.option)}" but the page did not take it`
+                ? `${label}: picked "${said(optionFor(seen, value) ?? undefined)}" but the page did not take it`
                 : `${label}: no option for "${said(value)}" (options: ${seen.join(', ') || 'none'})`;
           this.o.host.step({ kind: 'bad', text });
           return null;
