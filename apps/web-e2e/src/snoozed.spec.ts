@@ -228,7 +228,8 @@ for (const [width, h] of [[1280, 36], [390, 44]] as const) test.describe(`at ${w
     const bar = page.getByRole('toolbar', { name: `Actions for ${company}` });
     await expect(bar).toBeVisible(WAIT);
     const got = await Promise.all((await bar.locator('button, a').all()).map(async (l) => (await l.boundingBox())!.height));
-    expect(got.length).toBeGreaterThan(3);
+    // On a phone the follow-up is in the ⋯ menu, not a button of its own.
+    expect(got.length).toBeGreaterThan(width < 840 ? 2 : 3);
     expect([...new Set(got)]).toEqual([h]);
     expect(await bar.evaluate((e) => e.scrollWidth <= e.clientWidth), 'the bar is one line that fits').toBe(true);
   });
