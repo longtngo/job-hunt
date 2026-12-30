@@ -84,7 +84,7 @@ function saidSaved(qc: QueryClient, kept: Map<string, HandDraft>, keep: (d: Hand
 const TAB = 'add-tab';
 const TAB_LOOK = cn(CONTROL, 'data-active:bg-accent! data-active:shadow-none!');
 // The whole screen on a phone.
-const FULL = 'max-[839px]:top-0 max-[839px]:left-0 max-[839px]:h-dvh max-[839px]:max-h-dvh max-[839px]:max-w-full max-[839px]:translate-x-0 max-[839px]:translate-y-0 max-[839px]:content-start max-[839px]:rounded-none [@media(height<480px)]:top-0 [@media(height<480px)]:left-0 [@media(height<480px)]:h-dvh [@media(height<480px)]:max-h-dvh [@media(height<480px)]:max-w-full [@media(height<480px)]:translate-x-0 [@media(height<480px)]:translate-y-0 [@media(height<480px)]:content-start [@media(height<480px)]:rounded-none';
+const FULL = 'max-[840px]:top-0 max-[840px]:left-0 max-[840px]:h-dvh max-[840px]:max-h-dvh max-[840px]:max-w-full max-[840px]:translate-x-0 max-[840px]:translate-y-0 max-[840px]:content-start max-[840px]:rounded-none [@media(height<480px)]:top-0 [@media(height<480px)]:left-0 [@media(height<480px)]:h-dvh [@media(height<480px)]:max-h-dvh [@media(height<480px)]:max-w-full [@media(height<480px)]:translate-x-0 [@media(height<480px)]:translate-y-0 [@media(height<480px)]:content-start [@media(height<480px)]:rounded-none';
 
 export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft: keep, homeCity }: AddJobsDialogProps) {
   const qc = useQueryClient();
@@ -197,7 +197,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
         </DialogHeader>
         {/* The dialog's own X is 28 px: too small to tap. */}
         <DialogClose asChild>
-          <Button variant="ghost" aria-label="Close" title="Close" className="absolute top-2 right-2 size-9 max-[839px]:size-11 [@media(height<480px)]:size-11"><XIcon aria-hidden /></Button>
+          <Button variant="ghost" aria-label="Close" title="Close" className="absolute top-2 right-2 size-9 max-[840px]:size-11 [@media(height<480px)]:size-11"><XIcon aria-hidden /></Button>
         </DialogClose>
         <Tabs value={tab} onValueChange={pick} className="gap-3">
           <TabsList className="w-full border bg-transparent group-data-horizontal/tabs:h-auto">

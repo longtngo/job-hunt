@@ -37,7 +37,7 @@ export function AutoRead({ field }: { field: keyof typeof WORDS }) {
   };
   return (
     <div>
-      <label className="flex min-h-9 w-fit max-w-full items-center gap-2 text-sm max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
+      <label className="flex min-h-9 w-fit max-w-full items-center gap-2 text-sm max-[840px]:min-h-11 [@media(height<480px)]:min-h-11">
         <input id={id} type="checkbox" className="size-4.5 shrink-0 accent-primary" checked={picked ?? data.settings[field]} aria-describedby={failed ? `${id}-m` : undefined} onChange={(e) => change(e.target.checked)} />
         {WORDS[field]}
       </label>

@@ -103,7 +103,7 @@ const listedPay = (x?: JobSummary): string | null => (x?.salaryShort && x.salary
 /** Where a job is done, in a few words: its work mode and place. */
 const placeOf = (x?: Pick<JobSummary, 'workMode' | 'location'>) => [...new Set([x?.workMode, x?.location === copy.notListed ? null : x?.location].filter(Boolean))].join(', ') || 'Not listed';
 
-const PHONE_44 = 'max-[839px]:h-11 [@media(height<480px)]:h-11';
+const PHONE_44 = 'max-[840px]:h-11 [@media(height<480px)]:h-11';
 
 /** What a card's one "Different job" names: what "Different from all" would, so every job compared is recorded. Undefined, never an empty
  * list, with no flag (the server takes the blocking job) or no look that takes a Different. */
@@ -426,7 +426,7 @@ const shortState = (o: JobRef) => where(o).replace(/^you set it aside/, 'set asi
 const chipName = (o: JobRef) => [o.title, shortState(o)].filter(Boolean).join(' · ');
 
 const CELL = 'border-b px-1.5 py-2 text-left align-top';
-const CHIP = 'inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-md border border-primary bg-accent px-2.5 font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-[839px]:min-h-11';
+const CHIP = 'inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-md border border-primary bg-accent px-2.5 font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-[840px]:min-h-11';
 
 type CompareProps = {
   job: JobSummary;
@@ -503,11 +503,11 @@ export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen
   const head = (title: string, state: string | undefined, url: string, which: string, col?: number) => (
     <th key={col ?? 'this'} scope="col" data-th={col} className={cn(CELL, 'font-semibold', col === undefined && pin(1))}>
       {many && !one && col !== undefined && (
-        <Button size="icon-sm" variant="ghost" className="float-right max-[839px]:size-11" aria-label={copy.looks.removeCol(which)} onClick={() => remove(col)}><XIcon aria-hidden /></Button>
+        <Button size="icon-sm" variant="ghost" className="float-right max-[840px]:size-11" aria-label={copy.looks.removeCol(which)} onClick={() => remove(col)}><XIcon aria-hidden /></Button>
       )}
       {title}
       {state && <span className="block font-normal text-muted-foreground">{state}</span>}
-      {isWeb(url) && <a href={url} target="_blank" rel="noopener noreferrer" className="flex min-h-9 w-fit items-center font-normal text-primary underline max-[839px]:min-h-11">Open post<span className="sr-only"> ({which})</span></a>}
+      {isWeb(url) && <a href={url} target="_blank" rel="noopener noreferrer" className="flex min-h-9 w-fit items-center font-normal text-primary underline max-[840px]:min-h-11">Open post<span className="sr-only"> ({which})</span></a>}
     </th>
   );
 
@@ -537,7 +537,7 @@ export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen
           ))}
           {rest.length > 0 && (
             <span className="flex max-w-full items-center gap-1.5">
-              <select aria-label={copy.looks.addJob} value={choice} className="h-9 max-w-full min-w-0 rounded-lg border border-input bg-background px-2 max-[839px]:h-11"
+              <select aria-label={copy.looks.addJob} value={choice} className="h-9 max-w-full min-w-0 rounded-lg border border-input bg-background px-2 max-[840px]:h-11"
                 onChange={(e) => setChoice(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); swap(); } }}>
                 <option value="">{full ? copy.looks.swapInto : copy.looks.addTo}</option>
                 {rest.map((o) => <option key={o.id} value={o.id}>{chipName(o)}{full && copy.looks.replaces(shortState(names[0]) || names[0].title)}</option>)}

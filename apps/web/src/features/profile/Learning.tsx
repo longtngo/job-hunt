@@ -51,7 +51,7 @@ function Signals({ s, lessons }: { s: LearningData['signals']; lessons: number }
   return (
     <>
       <details className="mt-3">
-      <summary className="cursor-pointer py-1 text-sm font-semibold max-[839px]:py-3 [@media(height<480px)]:py-3">{L.signalsTitle}</summary>
+      <summary className="cursor-pointer py-1 text-sm font-semibold max-[840px]:py-3 [@media(height<480px)]:py-3">{L.signalsTitle}</summary>
       <p className="mb-1.5 text-sm">{L.learnedFrom(s.rated, s.applied, s.pass, s.ok, s.movedBack)} {lessons >= LEARN_MIN ? L.weighted(s.weight) : L.notYet}</p>
       <table className="my-2 w-full border-collapse text-[13px]">
         <thead><tr><th className={th}>{L.signalHead.signal}</th><th className={`${th} text-right`}>{L.signalHead.counts}</th><th className={`${th} text-right`}>{L.signalHead.soFar}</th><th className={th}>{L.signalHead.why}</th></tr></thead>
@@ -72,7 +72,7 @@ const reason = (e: unknown) => (e instanceof Error ? e.message.replace(/^text: /
 const withReason = (line: string, e: unknown) => (e instanceof ApiError && e.status < 500 ? `${line} ${reason(e)}` : line);
 const textProps = { className: cn('min-w-0 flex-[1_1_240px]', CONTROL, BOX), required: true, maxLength: PREF_TEXT_MAX };
 const rowBox = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b py-2.5 text-sm';
-const iconBox = 'size-9 max-[839px]:size-11 [@media(height<480px)]:size-11';
+const iconBox = 'size-9 max-[840px]:size-11 [@media(height<480px)]:size-11';
 /** A delete that asks "Confirm?": the row keeps the icon's room, and the word grows leftward over the row, so no line of it moves. */
 function Trash({ name, ...rest }: { name: string; describedBy: string; disabled: boolean; onConfirm: () => void }) {
   return (
@@ -237,7 +237,7 @@ function BringBack({ r }: { r: LearnedRule }) {
   if (!mine.length) return null;
   return (
     <p className="basis-full text-muted-foreground">
-      It filtered {plural(mine.length, 'job')} still in Filtered. <Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:min-h-11" aria-disabled={move.isPending || undefined} onClick={bring}>Bring {mine.length > 1 ? 'them' : 'it'} back</Button>
+      It filtered {plural(mine.length, 'job')} still in Filtered. <Button variant="link" className="h-auto p-0 align-baseline underline max-[840px]:min-h-11" aria-disabled={move.isPending || undefined} onClick={bring}>Bring {mine.length > 1 ? 'them' : 'it'} back</Button>
     </p>
   );
 }
@@ -245,7 +245,7 @@ function BringBack({ r }: { r: LearnedRule }) {
 /** "From n comments": opens the jobs that back a rule (the list itself sits under the row, see SourceList). */
 function Sources({ r, open, controls, onToggle }: { r: LearnedRule; open: boolean; controls: string; onToggle: () => void }) {
   return (
-    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="inline-flex items-center gap-0.5 text-muted-foreground underline-offset-2 hover:underline max-[839px]:min-h-11 pointer-coarse:min-h-11 [@media(height<480px)]:min-h-11">
+    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="inline-flex items-center gap-0.5 text-muted-foreground underline-offset-2 hover:underline max-[840px]:min-h-11 pointer-coarse:min-h-11 [@media(height<480px)]:min-h-11">
       {L.fromComments(r.support)}<ChevronDown className={`size-3.5 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
     </button>
   );
@@ -400,10 +400,10 @@ function Learned({ d }: { d: LearningData }) {
       <AddPref />
       <div ref={runningLine} data-run-line tabIndex={-1} role="status" className={status ? `${muted} mt-3 outline-none` : 'outline-none'}>{status}</div>
       {run?.state === 'running' ? null
-        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" className="max-[839px]:min-h-11 [@media(height<480px)]:min-h-11" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
+        : run?.state === 'failed' ? <div className={`${callout} mt-3 flex flex-wrap items-center gap-2.5 bg-lo-soft text-lo`}>{L.failed(run.error ?? '')}<Button key="learn" data-learn size="sm" variant="outline" className="max-[840px]:min-h-11 [@media(height<480px)]:min-h-11" aria-disabled={busy} onClick={() => run1()}>{L.tryAgain}</Button></div>
         // Learning is on demand (design section 2): Learn now whenever no run runs; the ready line only before the first run.
         // One key for Try again and Learn now: a run done before the page looks again turns one into the other in place, keeping focus.
-        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" className="max-[839px]:min-h-11 [@media(height<480px)]:min-h-11" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
+        : <div className={`${muted} mt-3 flex flex-wrap items-center gap-2.5`}>{run === null && L.ready}<Button key="learn" size="sm" variant="outline" className="max-[840px]:min-h-11 [@media(height<480px)]:min-h-11" aria-disabled={busy} onClick={() => run1()}>{L.learnNow}</Button></div>}
       {learn.isError && <div className="mt-2"><Alert>{learn.error instanceof ApiError && learn.error.status === 409 ? reason(learn.error) : L.learnError}</Alert></div>}
     </>
   );

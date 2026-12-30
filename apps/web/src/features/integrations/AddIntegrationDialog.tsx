@@ -13,8 +13,8 @@ const SERVICES = [
   { site: 'greenhouse', name: 'Greenhouse', blurb: 'Log in to Greenhouse so it fills in your details and resume on its forms.' },
 ] as const;
 // The whole screen on a phone.
-const PHONE = 'max-[839px]:top-0 max-[839px]:left-0 max-[839px]:h-dvh max-[839px]:max-h-none max-[839px]:max-w-full max-[839px]:translate-x-0 max-[839px]:translate-y-0 max-[839px]:content-start max-[839px]:rounded-none [@media(height<480px)]:top-0 [@media(height<480px)]:left-0 [@media(height<480px)]:h-dvh [@media(height<480px)]:max-h-none [@media(height<480px)]:max-w-full [@media(height<480px)]:translate-x-0 [@media(height<480px)]:translate-y-0 [@media(height<480px)]:content-start [@media(height<480px)]:rounded-none';
-const CLOSE_X = '[&_[data-slot=dialog-close]]:max-[839px]:size-11';
+const PHONE = 'max-[840px]:top-0 max-[840px]:left-0 max-[840px]:h-dvh max-[840px]:max-h-none max-[840px]:max-w-full max-[840px]:translate-x-0 max-[840px]:translate-y-0 max-[840px]:content-start max-[840px]:rounded-none [@media(height<480px)]:top-0 [@media(height<480px)]:left-0 [@media(height<480px)]:h-dvh [@media(height<480px)]:max-h-none [@media(height<480px)]:max-w-full [@media(height<480px)]:translate-x-0 [@media(height<480px)]:translate-y-0 [@media(height<480px)]:content-start [@media(height<480px)]:rounded-none';
+const CLOSE_X = '[&_[data-slot=dialog-close]]:max-[840px]:size-11';
 
 /** The Add account wizard: 1 choose a service, 2 log in through the live view, then the optional profile read. */
 export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenhouseAdded = false, onClose }: { start: 1 | 2; site?: Site; linkedinAdded: boolean; greenhouseAdded?: boolean; onClose: () => void }) {
@@ -89,7 +89,7 @@ export function AddIntegrationDialog({ start, site: first, linkedinAdded, greenh
             <div className="min-w-0"><LiveLogin site={site} onLoggedIn={(who) => (site === 'linkedin' ? setStep({ name: who }) : close())} /></div>
             <p className="text-sm text-muted-foreground">{site === 'linkedin' ? 'When LinkedIn shows your feed, this closes by itself.' : 'When you are logged in to Greenhouse, this closes by itself.'}</p>
             {err && <p role="alert" className="text-sm text-destructive">{err.message}</p>}
-            {site === 'linkedin' && <div><Act variant="link" className="h-auto min-h-9 px-0 text-left whitespace-normal underline max-[839px]:min-h-11" busy={add.isPending} onClick={() => { const s = track('linkedin-add', "Couldn't add LinkedIn."); add.mutateAsync().then(() => s.alive() && close(), s.failed); }}>Skip, and add my profile as a PDF or text</Act></div>}
+            {site === 'linkedin' && <div><Act variant="link" className="h-auto min-h-9 px-0 text-left whitespace-normal underline max-[840px]:min-h-11" busy={add.isPending} onClick={() => { const s = track('linkedin-add', "Couldn't add LinkedIn."); add.mutateAsync().then(() => s.alive() && close(), s.failed); }}>Skip, and add my profile as a PDF or text</Act></div>}
             <DialogFooter className="flex-row justify-end">
               {/* Opened from an added account (Log in), step 1 has nothing to choose: no Back. */}
               {!added[site] && <Button variant="outline" className={CONTROL} onClick={() => setStep(1)}>Back</Button>}

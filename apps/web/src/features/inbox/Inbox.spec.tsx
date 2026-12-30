@@ -948,7 +948,7 @@ describe('closed posts in Filtered', () => {
 
   it('the headers are 44 px in the phone layout', async () => {
     await live({ start: 'filtered' });
-    expect(head(/^Post closed/).className).toContain('max-[839px]:h-11');
+    expect(head(/^Post closed/).className).toContain('max-[840px]:h-11');
     expect(head(/^Post closed/).className).toContain('[@media(height<480px)]:h-11');
   });
 

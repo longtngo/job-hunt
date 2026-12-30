@@ -120,8 +120,8 @@ function Profile({ li, filled, up, put }: { li: LinkedinIntegration; /** A Log i
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button ref={menu} variant="outline" className={CONTROL}>{up.isPending ? 'Uploading…' : p ? 'Replace' : 'Add it another way'}<ChevronDownIcon aria-hidden /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="start" onCloseAutoFocus={(e) => { if (picked.current) { e.preventDefault(); into(); } picked.current = false; }}>
-            <DropdownMenuItem className="max-[839px]:min-h-11" disabled={busy} onSelect={() => choose('pdf')}>Upload a PDF</DropdownMenuItem>
-            <DropdownMenuItem className="max-[839px]:min-h-11" disabled={busy} onSelect={() => choose('paste')}>Paste text</DropdownMenuItem>
+            <DropdownMenuItem className="max-[840px]:min-h-11" disabled={busy} onSelect={() => choose('pdf')}>Upload a PDF</DropdownMenuItem>
+            <DropdownMenuItem className="max-[840px]:min-h-11" disabled={busy} onSelect={() => choose('paste')}>Paste text</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="LinkedIn PDF" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) { clear(); up.mutateAsync(f).then(() => moveTo(draft ? 'paste' : null), track('linkedin-upload', "Couldn't add your LinkedIn PDF. Nothing was changed.").failed); } e.target.value = ''; }} />

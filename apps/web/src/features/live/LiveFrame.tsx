@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 const W = 1366; // the view page's pixels (the API's viewport)
 const H = 900;
 const lim = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const ICON = 'size-9 max-[839px]:size-11 [@media(height<480px)]:size-11';
+const ICON = 'size-9 max-[840px]:size-11 [@media(height<480px)]:size-11';
 /** A link out of the app: http(s) only, never `javascript:`, `data:` or an address that does not parse. */
 const webUrl = (s: string | null | undefined) => {
   const u = s && URL.canParse(s) ? new URL(s) : null;

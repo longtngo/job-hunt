@@ -5,10 +5,10 @@ import { focusAfterUndo, focusLost } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
 
 /** Heights and text size of a settings control: taller, and 16 px text, in the phone layout. */
-export const CONTROL = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+export const CONTROL = 'h-9 max-[840px]:h-11 [@media(height<480px)]:h-11';
 /** A choice in a list saves once, this long after the last change. */
 export const LINE_DEBOUNCE_MS = 300;
-export const BOX = 'text-sm max-[839px]:text-base md:text-sm max-[839px]:md:text-base';
+export const BOX = 'text-sm max-[840px]:text-base md:text-sm max-[840px]:md:text-base';
 export const SELECT = cn('max-w-full min-w-0 rounded-lg border border-input bg-card px-2 aria-disabled:opacity-50', CONTROL, BOX);
 
 /** `data-mark`: what a link into Settings marks for a moment. Its heading is an h2: links look for `#<id> h2` and focus it. */
@@ -21,10 +21,10 @@ export const Section = ({ id, title, hint, children }: { id?: string; title?: st
 );
 
 /** One setting on one line: name and hint on the left, control on the right. Too narrow, the control takes the next line. */
-export function SettingRow({ id, label, hint, error, below, width = 'w-70 max-[839px]:w-44', text, children }: { id: string; label: React.ReactNode; hint?: React.ReactNode; error?: React.ReactNode; below?: React.ReactNode; width?: string; text?: string; children: React.ReactNode }) {
+export function SettingRow({ id, label, hint, error, below, width = 'w-70 max-[840px]:w-44', text, children }: { id: string; label: React.ReactNode; hint?: React.ReactNode; error?: React.ReactNode; below?: React.ReactNode; width?: string; text?: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b py-2.5 text-sm">
-      <div className={cn('min-w-0 flex-1 basis-40 wrap-anywhere max-[839px]:basis-32', text)}>
+      <div className={cn('min-w-0 flex-1 basis-40 wrap-anywhere max-[840px]:basis-32', text)}>
         <label id={`${id}-l`} htmlFor={id}>{label}</label>
         {hint && <p id={`${id}-h`} className="text-muted-foreground">{hint}</p>}
         {error && <p id={`${id}-m`} role="alert" className="text-destructive">{error}</p>}
@@ -43,7 +43,7 @@ export const TRACK = 'border border-muted-foreground bg-card after:bg-muted-fore
 export function Toggle({ id, on, label, disabled, title, describedBy, onFlip }: { id?: string; on: boolean; label: string; disabled?: boolean; title?: string; describedBy?: string; onFlip: () => void }) {
   return (
     <button id={id} type="button" role="switch" aria-checked={on} aria-label={label} title={title} aria-disabled={disabled} aria-describedby={describedBy} onClick={() => { if (!disabled) onFlip(); }}
-      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[0.1875rem] after:left-[0.1875rem] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[1.4375rem] aria-checked:after:bg-white aria-disabled:opacity-50 max-[839px]:before:absolute max-[839px]:before:-inset-x-0 max-[839px]:before:-inset-y-[11px] [@media(height<480px)]:before:absolute [@media(height<480px)]:before:inset-x-0 [@media(height<480px)]:before:-inset-y-[11px]')} />
+      className={cn(TRACK, 'relative h-6 w-11 flex-none rounded-full transition-colors after:absolute after:top-[0.1875rem] after:left-[0.1875rem] after:size-4 after:rounded-full after:transition-[left] aria-checked:border-primary aria-checked:bg-primary aria-checked:after:left-[1.4375rem] aria-checked:after:bg-white aria-disabled:opacity-50 max-[840px]:before:absolute max-[840px]:before:-inset-x-0 max-[840px]:before:-inset-y-[11px] [@media(height<480px)]:before:absolute [@media(height<480px)]:before:inset-x-0 [@media(height<480px)]:before:-inset-y-[11px]')} />
   );
 }
 

@@ -157,7 +157,7 @@ function PrefsForm({ initial, homeCity, onBar }: { initial: Partial<Preferences>
         <div className="flex flex-wrap gap-2 py-1">
           {chips.map((c) => (
             <span key={c} data-testid="chip" className="inline-flex min-w-0 items-center gap-1 rounded-full border pl-3 text-sm wrap-anywhere">{c}
-              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[839px]:size-11 [@media(height<480px)]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={(e) => { if (rowGone(e)) return; remove(c); addBox.current?.focus(); }}>×</Button>
+              <Button type="button" variant="ghost" size="icon" className="size-9 rounded-full max-[840px]:size-11 [@media(height<480px)]:size-11" disabled={flow.busy} aria-label={`Remove ${c}`} title={`Remove ${c}`} onClick={(e) => { if (rowGone(e)) return; remove(c); addBox.current?.focus(); }}>×</Button>
             </span>
           ))}
         </div>
@@ -321,7 +321,7 @@ function Scoring({ p, share, retry: reload, onSignIn }: { p: ProfileData; share:
             <div key={k} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-sm">
               <Label htmlFor={`weight-${k}`} className="w-32 max-w-full">{SCORE_LABEL[k]}</Label>
               <input id={`weight-${k}`} type="range" min={0} max={own ? 100 : 5} step={own ? 5 : 0.5} value={f[field]} aria-disabled={flow.busy || undefined} aria-valuetext={own ? `${f.share}%` : `${f[k]} of 5`}
-                className="h-9 min-w-24 flex-1 accent-primary max-[839px]:h-11 [@media(height<480px)]:h-11" onChange={(e) => { if (!flow.busy) set(field, Number(e.target.value)); }} />
+                className="h-9 min-w-24 flex-1 accent-primary max-[840px]:h-11 [@media(height<480px)]:h-11" onChange={(e) => { if (!flow.busy) set(field, Number(e.target.value)); }} />
               <output htmlFor={`weight-${k}`} className="w-12 text-right text-muted-foreground tabular-nums">{percent(k)}</output>
             </div>
           );

@@ -29,7 +29,7 @@ function RunPill({ state, label, tone: as }: { state: ApplyState; label?: string
     </span>
   );
 }
-const BTN = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+const BTN = 'h-9 max-[840px]:h-11 [@media(height<480px)]:h-11';
 const SLOT: readonly string[] = APPLY_SLOT_STATES;
 /** The pill for a run, the same in the Now row and the run panel: your control first, then a post with no usable Apply waits for you (v3). */
 function pillOf(r: Pick<ApplyRunView, 'state' | 'reason' | 'control'>): { label: string; tone: keyof typeof TONE } {

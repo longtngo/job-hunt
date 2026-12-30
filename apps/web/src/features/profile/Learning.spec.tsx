@@ -126,7 +126,7 @@ describe('Learning', () => {
     await show(learning({ dealbreakers: [rule()] }));
     const b = screen.getAllByRole('button', { name })[0];
     // The slot keeps the icon button's size, and the button is out of the flow: growing moves no text.
-    expect(b.parentElement!.className).toContain('relative size-9 max-[839px]:size-11');
+    expect(b.parentElement!.className).toContain('relative size-9 max-[840px]:size-11');
     expect(b.className.split(' ')).toContain('absolute');
     expect(b.className.split(' ')).not.toContain('relative');
     press(b);

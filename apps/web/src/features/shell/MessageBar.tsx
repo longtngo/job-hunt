@@ -8,7 +8,7 @@ import '@/lib/too-soon';
 import { Kbd } from './Shortcuts';
 
 // Sizes that must not grow with the text are in px: at 200% the three still share a row on a narrow phone.
-const BUTTON = 'min-h-9 min-w-[44px] cursor-pointer rounded-sm px-[4px] font-semibold whitespace-nowrap outline-offset-2 outline-background focus-visible:outline-2 max-[839px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]';
+const BUTTON = 'min-h-9 min-w-[44px] cursor-pointer rounded-sm px-[4px] font-semibold whitespace-nowrap outline-offset-2 outline-background focus-visible:outline-2 max-[840px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]';
 
 /** True where the open job holds the bar (above a phone's action bar, under a job beside the Board); else it is under the list. */
 export const JobBar = createContext(false);
@@ -117,7 +117,7 @@ export function MessageBar() {
           <span className="relative min-w-0 flex-1">
             <Input
               data-message-box data-own-escape aria-label={m.box.label} placeholder={m.box.placeholder} maxLength={m.box.maxLength} value={m.box.text} autoComplete="off" enterKeyHint="done"
-              className="h-auto min-h-[36px] bg-card pr-6 text-foreground outline-offset-2 outline-background focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid md:text-base dark:bg-card max-[839px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]"
+              className="h-auto min-h-[36px] bg-card pr-6 text-foreground outline-offset-2 outline-background focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid md:text-base dark:bg-card max-[840px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]"
               onChange={(e) => typeBox(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leave(); } }}
             />

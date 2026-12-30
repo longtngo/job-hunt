@@ -139,7 +139,7 @@ function Stop({ r }: { r: ApplyRunDetail }) {
 }
 
 /** An empty place the size of a button, so what stands beside it does not move. */
-const Gap = ({ children, held }: { children: string; held?: boolean }) => <span aria-hidden data-held={held ? '' : undefined} className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[839px]:h-11 [@media(height<480px)]:h-11">{children}</span>;
+const Gap = ({ children, held }: { children: string; held?: boolean }) => <span aria-hidden data-held={held ? '' : undefined} className="invisible inline-flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-sm font-medium max-[840px]:h-11 [@media(height<480px)]:h-11">{children}</span>;
 
 /** Take control while the agent can be taken over. While you have control its place stays empty: Hand back is never where it was. */
 function Take({ r }: { r: ApplyRunDetail }) {

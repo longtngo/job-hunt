@@ -100,7 +100,7 @@ export function RunLive({ runId, jobId, enabled, you, ended = false, pageUrl, re
 
   // The post to check an ended run by.
   const url = useJob(ended ? jobId : null).data?.url;
-  const post = url && /^https?:/i.test(url) && <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center text-sm text-primary underline underline-offset-4 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">Open post</a>;
+  const post = url && /^https?:/i.test(url) && <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center text-sm text-primary underline underline-offset-4 max-[840px]:min-h-11 [@media(height<480px)]:min-h-11">Open post</a>;
 
   const picture = peeking ? before : shown;
   const frame = (
@@ -133,7 +133,7 @@ export function RunLive({ runId, jobId, enabled, you, ended = false, pageUrl, re
       {frame}
       {before && (
         <button ref={link} type="button" aria-pressed={peeking} onClick={() => setPeek((p) => !p)}
-          className="inline-flex min-h-9 items-center justify-self-start text-sm text-primary underline underline-offset-4 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
+          className="inline-flex min-h-9 items-center justify-self-start text-sm text-primary underline underline-offset-4 max-[840px]:min-h-11 [@media(height<480px)]:min-h-11">
           {peeking ? 'Back to the live page' : 'See the last picture'}
         </button>
       )}

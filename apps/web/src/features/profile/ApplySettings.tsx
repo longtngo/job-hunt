@@ -20,7 +20,7 @@ export function ApplySettings({ p, keep, keepError, busy, onKeep, onKeyDown }: {
   const pagesShown = (put.isPending && put.variables.applyReviewAt) || p.applyReviewAt;
   return (
     <Section title="Apply for me">
-      <SettingRow id="apply-stop" width="w-88 max-[839px]:w-full" label="Stop so you can check" hint={applyCopy.settings[stopShown]} error={stop.error}>
+      <SettingRow id="apply-stop" width="w-88 max-[840px]:w-full" label="Stop so you can check" hint={applyCopy.settings[stopShown]} error={stop.error}>
         <select id="apply-stop" value={stopShown} aria-describedby={stop.error ? 'apply-stop-h apply-stop-m' : 'apply-stop-h'} className={SELECT} onChange={(e) => stop.change(e.target.value as ApplyStop)}>
           {STOP.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>

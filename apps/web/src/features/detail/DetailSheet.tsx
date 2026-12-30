@@ -26,7 +26,7 @@ function NoticeHead({ id, title, onClose, back }: Head) {
         <h2 data-job-title tabIndex={-1} className="text-lg leading-tight font-semibold outline-none">{title}</h2>
         <p className="text-sm text-muted-foreground">Job #{id}</p>
       </div>
-      {back !== null && <Button variant="ghost" size="sm" className="max-[839px]:h-11" onClick={onClose}>{back !== undefined && compact ? <><ChevronLeft />{back}</> : 'Close'}</Button>}
+      {back !== null && <Button variant="ghost" size="sm" className="max-[840px]:h-11" onClick={onClose}>{back !== undefined && compact ? <><ChevronLeft />{back}</> : 'Close'}</Button>}
     </div>
   );
 }

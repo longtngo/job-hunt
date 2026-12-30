@@ -67,11 +67,11 @@ const PAGE = 20;
 /** A section button past the edge of the phone's sideways row comes into view. */
 const reveal = (e: Element | null | undefined) => e?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 // 44 px in the phone layout (`useCompact`'s query, so a phone on its side too).
-const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+const H = 'h-9 max-[840px]:h-11 [@media(height<480px)]:h-11';
 // At least 44 wide under a finger: "Select" alone is narrower in some fonts.
-const LINK = `px-0 underline underline-offset-4 pointer-coarse:min-w-11 max-[839px]:min-w-11 [@media(height<480px)]:min-w-11 ${H}`;
+const LINK = `px-0 underline underline-offset-4 pointer-coarse:min-w-11 max-[840px]:min-w-11 [@media(height<480px)]:min-w-11 ${H}`;
 /** A link inside the notice's sentence: a line high, so a wrapped notice stays one row of the bar; the press area reaches past it. */
-const IN_LINE = `${LINK} relative h-auto max-[839px]:h-auto [@media(height<480px)]:h-auto after:absolute after:inset-x-0 after:-top-4 after:-bottom-2`;
+const IN_LINE = `${LINK} relative h-auto max-[840px]:h-auto [@media(height<480px)]:h-auto after:absolute after:inset-x-0 after:-top-4 after:-bottom-2`;
 /** Two presses this close are one: the second lands on what took the first one's place. */
 const PRESS_GAP = 350;
 
@@ -387,7 +387,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     </span>
   ) : null;
   const unreadButton = lists.unread.length > 0 && (
-    <Button key="unread" variant="link" className={`${LINK} h-auto min-h-9 min-w-0 shrink text-left whitespace-normal max-[839px]:h-auto max-[839px]:min-h-11 [@media(height<480px)]:h-auto [@media(height<480px)]:min-h-11`} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
+    <Button key="unread" variant="link" className={`${LINK} h-auto min-h-9 min-w-0 shrink text-left whitespace-normal max-[840px]:h-auto max-[840px]:min-h-11 [@media(height<480px)]:h-auto [@media(height<480px)]:min-h-11`} ref={(b) => { if (b && unreadLink.current) { unreadLink.current = false; b.focus(); } }} onClick={() => onList('unread')}>
       {lists.unread.length === 1 ? '1 link could not be read' : `${lists.unread.length} links could not be read`}
     </Button>
   );
@@ -405,7 +405,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
           <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2 compact:flex-nowrap compact:overflow-x-auto compact:[scrollbar-width:none]">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)} onFocus={(e) => reveal(e.currentTarget)}
-                className="h-auto min-h-9 flex-[1_0_auto] px-1 py-1 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">
+                className="h-auto min-h-9 flex-[1_0_auto] px-1 py-1 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[840px]:min-h-11 [@media(height<480px)]:min-h-11">
                 {/* The margins are the bubble's room, up to "99+" (which sits 1 px nearer its label here), equal so the label is centred, and stay at 0: a button never changes width with its count. */}
                 <span className="relative mx-[27px]">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} max={99} tone={TONES[k]} className="left-[calc(100%+1px)] [[aria-pressed=true]_&]:ring-accent" /></span>
               </Button>

@@ -18,7 +18,7 @@ export const useShortcutsOn = () => useSyncExternalStore((l) => { listeners.add(
 /** The key beside a button, on a wide screen. Not on touch, not with shortcuts off, not while a chat takes the letters. */
 export function Kbd({ k, className }: { k: string; className?: string }) {
   const chat = useContext(ChatOn).on !== null;
-  return useShortcutsOn() && !chat ? <kbd aria-hidden="true" className={cn('ml-1 font-sans text-xs font-normal opacity-75 max-[839px]:hidden pointer-coarse:hidden [@media(height<480px)]:hidden', className)}>{k}</kbd> : null;
+  return useShortcutsOn() && !chat ? <kbd aria-hidden="true" className={cn('ml-1 font-sans text-xs font-normal opacity-75 max-[840px]:hidden pointer-coarse:hidden [@media(height<480px)]:hidden', className)}>{k}</kbd> : null;
 }
 
 const LIST = [['J, K', 'Next, previous job'], ['P', 'Pass'], ['S', 'Snooze, then pick how long'], ['A', 'I applied'], ['R', 'Write in the message: a reason or a note'], ['O', 'Open post'], ['C', 'Ask about the job'], ['Z', 'Undo, one step at a time'], ['/', 'Find a job'], ['?', 'This list']];

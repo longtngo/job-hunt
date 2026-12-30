@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils';
 
 /** 36 px, 44 px in the phone layout (`useCompact`'s query, as CSS so 200 rows hold no listeners). In px: larger text must not grow them
  * until the row has no room for its words. */
-export const ICON = 'size-[36px] p-0 max-[839px]:size-[44px] [@media(height<480px)]:size-[44px]';
+export const ICON = 'size-[36px] p-0 max-[840px]:size-[44px] [@media(height<480px)]:size-[44px]';
 
 /** What a row may ask of the list. One object for the life of the list, so a row draws again only when its own data changes. */
 export interface RowActs {
@@ -249,7 +249,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
     >
       {ticked !== undefined && (
         // The label is the hit area; a press on it does not open the job.
-        <label className="-my-3 -ml-3 flex w-9 shrink-0 cursor-pointer items-center justify-center max-[839px]:w-11" onClick={(e) => e.stopPropagation()}>
+        <label className="-my-3 -ml-3 flex w-9 shrink-0 cursor-pointer items-center justify-center max-[840px]:w-11" onClick={(e) => e.stopPropagation()}>
           <input type="checkbox" aria-label={`Select ${jobInSentence(j)}`} className="size-4 accent-primary" checked={ticked} onChange={(e) => acts.tick(j.id, e.target.checked)} />
         </label>
       )}

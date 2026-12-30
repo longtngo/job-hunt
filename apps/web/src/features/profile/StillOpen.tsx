@@ -72,12 +72,12 @@ export function StillOpen({ saved, onSignIn }: { saved: Every; onSignIn: () => v
     : null;
   return (
     <div data-still-open>
-      <SettingRow id="post-check" label={LABEL} width="w-auto" text="basis-64 max-[839px]:basis-64"
+      <SettingRow id="post-check" label={LABEL} width="w-auto" text="basis-64 max-[840px]:basis-64"
         hint={<>They move to Filtered in your Inbox, with the reason.{status && <span data-status className="block">{status}</span>}</>}
         below={
           <>
             {shown !== null && !!unchecked && (
-              <p role="alert" className="text-mid">LinkedIn is signed out: {unchecked} not checked. <Button type="button" variant="link" className="h-auto p-0 underline max-[839px]:min-h-11 [@media(height<480px)]:min-h-11" onClick={onSignIn}>Sign in</Button></p>
+              <p role="alert" className="text-mid">LinkedIn is signed out: {unchecked} not checked. <Button type="button" variant="link" className="h-auto p-0 underline max-[840px]:min-h-11 [@media(height<480px)]:min-h-11" onClick={onSignIn}>Sign in</Button></p>
             )}
             {shown !== null && data?.blocked.map((b) => <p key={b.site} className="text-muted-foreground">{b.site} blocked the check: {b.n} not checked.</p>)}
             {shown !== null && !running && last?.failed && <p role="alert" className="text-destructive">Couldn't check the posts. Nothing was moved.</p>}

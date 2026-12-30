@@ -98,7 +98,7 @@ export function PayDetail({ d, facts, pre, own, onRerun }: { d: JobDetail; facts
   const perks = d.parse?.benefits ?? [];
   const extra = perks.filter((p) => EQUITY.test(p) || BONUS.test(p));
   const other = perks.filter((p) => !extra.includes(p));
-  const rerun = <Button variant="outline" className="h-9 bg-background text-foreground max-[839px]:h-11" onClick={onRerun}>Re-run research</Button>;
+  const rerun = <Button variant="outline" className="h-9 bg-background text-foreground max-[840px]:h-11" onClick={onRerun}>Re-run research</Button>;
   // An unrecognised kind reads as the app's generic failure.
   const kind = ErrorKind.safeParse(pay?.error);
   const listed = d.salary != null && d.salary !== copy.notListed;

@@ -17,7 +17,7 @@ const PRESETS: { key: Exclude<Preset, 'custom'>; label: string }[] = [
 export const WHO_LABEL: Record<ActivityWho, string> = { you: 'You', app: 'App', ai: 'AI' };
 const WHO: { key: 'all' | ActivityWho; label: string }[] = [{ key: 'all', label: 'By anyone' }, { key: 'you', label: 'By you' }, { key: 'app', label: 'By the app' }, { key: 'ai', label: 'By the AI' }];
 const GROUPS = [{ key: 'day', label: 'Grouped by day' }, { key: 'job', label: 'Grouped by job' }] as const;
-const ROW = 'min-h-9 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
+const ROW = 'min-h-9 max-[840px]:min-h-11 [@media(height<480px)]:min-h-11';
 
 const day = (d: string, today: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric' });
 export function rangeLabel(f: ActivityFilters, today: string): string {

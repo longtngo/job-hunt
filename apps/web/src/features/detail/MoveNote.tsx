@@ -40,7 +40,7 @@ export function MoveNoteLine({ d, onNote }: { d: JobDetail; onNote: (r: NoteRequ
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
       {note && <p className="min-w-0 wrap-anywhere">Your {word}: {note}</p>}
-      <Button variant="outline" className="h-9 max-[839px]:h-11 [@media(height<480px)]:h-11" aria-label={note ? `Change the ${word}` : undefined} onClick={() => onNote(noteRequest(d, d.doneMove!.eventId))}>{note ? 'Change' : `Add a ${word}`}</Button>
+      <Button variant="outline" className="h-9 max-[840px]:h-11 [@media(height<480px)]:h-11" aria-label={note ? `Change the ${word}` : undefined} onClick={() => onNote(noteRequest(d, d.doneMove!.eventId))}>{note ? 'Change' : `Add a ${word}`}</Button>
     </div>
   );
 }

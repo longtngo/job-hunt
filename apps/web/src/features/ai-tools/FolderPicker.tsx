@@ -30,7 +30,7 @@ export function FolderPicker({ folders, ticked, onChange, disabled }: { folders:
         {shown.length === 0 ? <p className="p-2 text-muted-foreground">No folder matches.</p> : shown.map((f) => {
           const label = folderLabel(f.name);
           return (
-            <label key={f.name} className="flex min-h-9 items-center gap-2 rounded px-2 py-1 hover:bg-muted max-[839px]:min-h-11">
+            <label key={f.name} className="flex min-h-9 items-center gap-2 rounded px-2 py-1 hover:bg-muted max-[840px]:min-h-11">
               <input type="checkbox" className="flex-none aria-disabled:opacity-50" checked={ticked.includes(f.name)} aria-disabled={disabled || undefined} onChange={() => { if (!disabled) toggle(f.name); }} />
               <span title={f.name} className="min-w-0 break-all">{f.name}</span>
               {label && <span className="flex-none text-mid">· {label}</span>}

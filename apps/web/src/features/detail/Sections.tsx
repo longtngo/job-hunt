@@ -239,7 +239,7 @@ export function ScoreRowLook({ label, ai, mine, before = null, share, matched = 
     </>
   ) : undo && resetBtn(undo);
   return (
-    <li {...li} className={cn('grid grid-cols-subgrid items-center gap-y-1', cols === 5 ? 'col-span-5 min-h-9 text-sm max-[839px]:min-h-11' : 'col-span-3 min-h-[26px] text-[12.5px]')}>
+    <li {...li} className={cn('grid grid-cols-subgrid items-center gap-y-1', cols === 5 ? 'col-span-5 min-h-9 text-sm max-[840px]:min-h-11' : 'col-span-3 min-h-[26px] text-[12.5px]')}>
       <span className={cn('text-muted-foreground', stacked && '@max-[500px]:col-span-2')}>{label}</span>
       {/* Editing on a narrow panel: the slider takes a whole line of its own, so a finger has room. */}
       {onSet
@@ -422,8 +422,8 @@ function YourBreakdown({ d, filtered, fromAi }: { d: JobDetail; filtered?: Filte
         </div>
         {held ? null : editing ? (
           <span className="flex flex-wrap gap-2 @max-[500px]:w-full">
-            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 @max-[500px]:flex-1" disabled={busy} data-esc-cancel="" onClick={once(leave)}>Cancel</Button>
-            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 border-foreground/40 @max-[500px]:flex-1" disabled={busy} onClick={once(send)}>{clears ? 'Save and move to Inbox' : 'Save scores'}</Button>
+            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11 @max-[500px]:flex-1" disabled={busy} data-esc-cancel="" onClick={once(leave)}>Cancel</Button>
+            <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11 border-foreground/40 @max-[500px]:flex-1" disabled={busy} onClick={once(send)}>{clears ? 'Save and move to Inbox' : 'Save scores'}</Button>
           </span>
         ) : (
           <Button ref={pencil} variant="outline" className="h-9 compact:h-11" disabled={busy} onClick={once(() => setDraft({}))}><Pencil />Edit scores</Button>
@@ -432,7 +432,7 @@ function YourBreakdown({ d, filtered, fromAi }: { d: JobDetail; filtered?: Filte
       {held && (
         <p className="mt-2 text-muted-foreground">
           Held at {eff.score != null && eff.score < 2 ? f1(eff.score) : 2} because the post breaks one of your rules, so changing scores would not bring it back. Use Move to Inbox if the rule is wrong here.
-          {filtered.onRules && <> <Button variant="link" className="h-auto p-0 align-baseline underline max-[839px]:relative max-[839px]:after:absolute max-[839px]:after:inset-x-0 max-[839px]:after:-inset-y-3" onClick={filtered.onRules}>See the rules</Button></>}
+          {filtered.onRules && <> <Button variant="link" className="h-auto p-0 align-baseline underline max-[840px]:relative max-[840px]:after:absolute max-[840px]:after:inset-x-0 max-[840px]:after:-inset-y-3" onClick={filtered.onRules}>See the rules</Button></>}
         </p>
       )}
       {editing && filtered && (
@@ -575,8 +575,8 @@ export function KnowClient({ id, draft = 'company', label, link = false, hidden 
     >
       <div className="flex flex-wrap gap-1.5">
         <Input aria-label="Company name" placeholder="Company name" maxLength={120} readOnly={saving.busy} autoFocus={!left} value={name} aria-invalid={inputRefused(run.error) || undefined} aria-describedby={run.error ? errId : undefined} className="w-auto min-w-0 flex-1 basis-48" onChange={(e) => set('name', e.target.value)} />
-        <Button type="submit" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={!ready}>{saving.busy ? 'Saving...' : 'Save and research'}</Button>
-        <Button type="button" size="sm" variant="ghost" className="h-9 max-[839px]:h-11" disabled={saving.busy} onClick={close}>Cancel</Button>
+        <Button type="submit" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" disabled={!ready}>{saving.busy ? 'Saving...' : 'Save and research'}</Button>
+        <Button type="button" size="sm" variant="ghost" className="h-9 max-[840px]:h-11" disabled={saving.busy} onClick={close}>Cancel</Button>
       </div>
       {run.error && <p id={errId} role="alert" className="text-xs text-lo">{run.error.message}</p>}
     </form>
@@ -681,7 +681,7 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
         {(c?.searchedAt || named) && (
           <div className={cn('flex min-w-0 flex-wrap items-center gap-2', (boxed || searched) && 'mt-3', 'empty:hidden')}>
             <KnowClient id={d.id} label={c?.searchedAt ? 'I know the company' : 'Not the company?'} link={!boxed && !searched} hidden={loading} />
-            {searched && <Button size="sm" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={run.isPending} onClick={() => research()}>Search again</Button>}
+            {searched && <Button size="sm" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" disabled={run.isPending} onClick={() => research()}>Search again</Button>}
           </div>
         )}
       </div>
@@ -703,7 +703,7 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
           {c?.refreshError && (
             <div className="flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
               <span className="min-w-0 flex-1">Refresh failed: {c.refreshError.message.trim().replace(/\.+$/, '')}.{r && ` Showing the research from ${shortDate(r.researchedAt)}.`}</span>
-              <Button variant="outline" className="h-9 text-foreground max-[839px]:h-11" disabled={run.isPending} onClick={() => research('refresh')}>Retry</Button>
+              <Button variant="outline" className="h-9 text-foreground max-[840px]:h-11" disabled={run.isPending} onClick={() => research('refresh')}>Retry</Button>
             </div>
           )}
           {r ? <Insights d={d} r={r} onRerun={() => research('refresh')} /> : none}

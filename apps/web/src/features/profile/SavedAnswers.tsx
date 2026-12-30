@@ -106,14 +106,14 @@ export function SavedAnswers() {
         <b>{a.question}</b>
         <div className="whitespace-pre-wrap text-muted-foreground">
           {a.secret && !shown.has(a.id) ? '(hidden)' : a.answer}
-          {a.secret && <Button variant="link" className="ml-2 h-auto min-h-9 min-w-9 p-0 max-[839px]:min-h-11 max-[839px]:min-w-11 [@media(height<480px)]:min-h-11 [@media(height<480px)]:min-w-11" aria-label={`${shown.has(a.id) ? 'Hide' : 'Show'} answer to ${a.question}`} onClick={() => flip(setShown, a.id)}>{shown.has(a.id) ? 'Hide' : 'Show'}</Button>}
+          {a.secret && <Button variant="link" className="ml-2 h-auto min-h-9 min-w-9 p-0 max-[840px]:min-h-11 max-[840px]:min-w-11 [@media(height<480px)]:min-h-11 [@media(height<480px)]:min-w-11" aria-label={`${shown.has(a.id) ? 'Hide' : 'Show'} answer to ${a.question}`} onClick={() => flip(setShown, a.id)}>{shown.has(a.id) ? 'Hide' : 'Show'}</Button>}
         </div>
         <div className={NOTE}>Used {plural(a.uses, 'time')}{a.lastUsedOn && ` · last ${a.lastUsedOn}`}</div>
         {a.secret && <div className={NOTE}>{applyOn ? 'Looks secret: it fills only a question worded the same way, is never sent to the AI, and shows as (hidden) in records.' : 'Looks secret: it is never sent to the AI, and shows as (hidden) in records.'}</div>}
       </div>
       <div className="ml-auto flex gap-1">
         <Act data-edit variant="ghost" aria-label={`Edit ${a.question}`} title={`Edit ${a.question}`} onClick={() => open(a.id)}>Edit</Act>
-        <Act variant="ghost" size="icon" className="size-9 max-[839px]:size-11" aria-label={`Delete ${a.question}`} title={`Delete ${a.question}`} busy={pending(`delete-${a.id}`)} onClick={(e) => { if (!rowGone(e)) void remove(a); }}><Trash2Icon aria-hidden /></Act>
+        <Act variant="ghost" size="icon" className="size-9 max-[840px]:size-11" aria-label={`Delete ${a.question}`} title={`Delete ${a.question}`} busy={pending(`delete-${a.id}`)} onClick={(e) => { if (!rowGone(e)) void remove(a); }}><Trash2Icon aria-hidden /></Act>
       </div>
     </li>
   );

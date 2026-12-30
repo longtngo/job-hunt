@@ -9,7 +9,7 @@ export type Item =
   | { sep: true }
   | { label: ReactNode; /** Shown small at the end; part of the item's name. */ hint?: string; /** The single-letter shortcut, on a wide screen. */ key?: string; onSelect?: () => void; href?: string; /** A link's full name, also its tooltip. */ title?: string; disabled?: boolean; sub?: Item[] };
 
-const ROW = 'min-h-9 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
+const ROW = 'min-h-9 max-[840px]:min-h-11 [@media(height<480px)]:min-h-11';
 // The item focus goes to when the menu's content is swapped for a submenu (or back): the one that had it is gone.
 const take = (e: HTMLElement | null) => e?.focus();
 

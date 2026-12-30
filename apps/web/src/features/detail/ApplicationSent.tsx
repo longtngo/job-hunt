@@ -35,8 +35,8 @@ export function ApplicationSent({ d, onOpenRun }: { d: JobDetail; onOpenRun: (ru
         </section>
       ))}
       <div className="flex flex-wrap gap-1.5">
-        <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" asChild><a href={`/api/apply/runs/${runId}/record`} download>Download the record (JSON)</a></Button>
-        {applyOn && <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" onClick={() => onOpenRun(runId, d.id)}>Open the run&apos;s step log</Button>}
+        <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" asChild><a href={`/api/apply/runs/${runId}/record`} download>Download the record (JSON)</a></Button>
+        {applyOn && <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" onClick={() => onOpenRun(runId, d.id)}>Open the run&apos;s step log</Button>}
       </div>
     </section>
   );

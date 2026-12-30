@@ -89,9 +89,9 @@ export function LeaveDialog() {
           <DialogDescription>{out ? `Saving ${name} changes...` : `${name} changes are not saved.`}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={pressed} onClick={() => set(null)}>Stay here</Button>
-          <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={saving} onClick={() => { [...forms].forEach((f) => f.current.discard()); away(); }}>Discard</Button>
-          <Button className="h-9 max-[839px]:h-11" disabled={saving} onClick={save}>{saving ? 'Saving...' : 'Save'}</Button>
+          <Button variant="outline" className="h-9 max-[840px]:h-11" disabled={pressed} onClick={() => set(null)}>Stay here</Button>
+          <Button variant="outline" className="h-9 max-[840px]:h-11" disabled={saving} onClick={() => { [...forms].forEach((f) => f.current.discard()); away(); }}>Discard</Button>
+          <Button className="h-9 max-[840px]:h-11" disabled={saving} onClick={save}>{saving ? 'Saving...' : 'Save'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 import { useRun } from '@/api/hooks';
 import { useArchive } from '@/features/detail/useArchive';
 
-const BOX_BUTTON = 'h-9 bg-background max-[839px]:h-11';
+const BOX_BUTTON = 'h-9 bg-background max-[840px]:h-11';
 // A failed run with its way out (Retry re-enqueues the kind that failed, except on a site that blocks bots, where it would fail the same way;
 // a failed read, at any status, also offers the PDF or text fallback; an Initialized job whose research failed can also be archived, since it has no menu), or the current step.
 // Archive (or Restore) skips a double click's second click (detail 2), which lands on what the first click put there.

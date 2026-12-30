@@ -119,7 +119,7 @@ export function Insights({ d, r, onRerun }: { /** The job whose pay is compared;
       {!s && (
         <div className="flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
           <span className="min-w-0 flex-1">Researched before Company insights: what it's like, company and products, career growth, work-life balance, leadership, values, {!d || d.companyResearch?.pay ? '' : 'outside pay, '}equity and bonus were not researched.</span>
-          {onRerun && <Button variant="outline" className="h-9 bg-background text-foreground max-[839px]:h-11" onClick={onRerun}>Re-run research</Button>}
+          {onRerun && <Button variant="outline" className="h-9 bg-background text-foreground max-[840px]:h-11" onClick={onRerun}>Re-run research</Button>}
         </div>
       )}
       <div>

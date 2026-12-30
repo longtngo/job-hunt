@@ -113,14 +113,14 @@ function RoundForm({ draftKey, initial, pending, error, onSubmit, onCancel, onSh
             <Input readOnly={pending} aria-label={`Role ${i + 1}`} placeholder="Role" {...invalid(i, 'role')} value={r.role} onChange={(e) => set(i, 'role', e.target.value)} />
             <Input readOnly={pending} aria-label={`LinkedIn URL ${i + 1}`} placeholder="LinkedIn URL" {...invalid(i, 'linkedinUrl')} value={r.linkedinUrl} onChange={(e) => set(i, 'linkedinUrl', e.target.value)} />
           </div>
-          <Button type="button" variant="ghost" size="icon" className="size-9 max-[839px]:size-11" disabled={pending} title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={(e) => { if (!rowGone(e)) remove(i); }}><X /></Button>
+          <Button type="button" variant="ghost" size="icon" className="size-9 max-[840px]:size-11" disabled={pending} title={`Remove interviewer ${i + 1}`} aria-label={`Remove interviewer ${i + 1}`} onClick={(e) => { if (!rowGone(e)) remove(i); }}><X /></Button>
         </div>
       ))}
       {bad && <p id={errId} role="alert" className="text-xs text-lo">{personError(bad, rows[bad.row]?.[bad.field].trim() ?? '')}</p>}
-      <div><Button ref={addRef} type="button" variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}><Plus />Add an interviewer</Button></div>
+      <div><Button ref={addRef} type="button" variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" disabled={pending || rows.length >= MAX_PEOPLE} onClick={() => setRows([...rows, blank])}><Plus />Add an interviewer</Button></div>
       <div className="grid gap-1"><Label htmlFor="r-notes">Notes for round</Label><Textarea id="r-notes" readOnly={pending} {...flag(named === 'notes')} rows={2} value={notes} onChange={(e) => change('notes', e.target.value)} /></div>
       {serverText && <p id={serverId} role="alert" className="text-xs text-lo">{serverText}</p>}
-      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending || !kind.trim()}>{pending ? 'Saving...' : 'Save round'}</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={pending} onClick={onCancel}>Cancel</Button></div>
+      <div className="flex flex-wrap gap-2"><Button type="submit" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" disabled={pending || !kind.trim()}>{pending ? 'Saving...' : 'Save round'}</Button><Button type="button" variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" disabled={pending} onClick={onCancel}>Cancel</Button></div>
     </form>
   );
 }
@@ -203,7 +203,7 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
           <p className="text-muted-foreground">{r.scheduledAt ? when(r.scheduledAt) : 'Not scheduled'}</p>
         </div>
         <Select value={r.outcome ?? 'Pending'} onValueChange={setOutcome}>
-          <SelectTrigger aria-label={`Outcome of round ${r.n}`} className="max-[839px]:data-[size=default]:h-11"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={`Outcome of round ${r.n}`} className="max-[840px]:data-[size=default]:h-11"><SelectValue /></SelectTrigger>
           <SelectContent>{ROUND_OUTCOMES.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
         </Select>
       </div>
@@ -216,9 +216,9 @@ function RoundCard({ r, d, onDeleted }: { r: Round; d: JobDetail; onDeleted: () 
       {r.notes && <p className="mt-1 whitespace-pre-line wrap-anywhere">{r.notes}</p>}
       <RoundResearch runs={runs} />
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" disabled={busy} onClick={() => research.mutate(r.id)}>{busy ? 'Researching…' : runs.some((x) => x.state === 'done' || x.state === 'failed') ? 'Research again' : 'Research this round'}</Button>
-        <Button ref={editRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" data-edit={r.id} aria-label={`Edit round ${r.n}`} onClick={() => setEditing(true)}>Edit</Button>
-        <Button ref={deleteRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11" aria-label={`Delete round ${r.n}`} disabled={busy} onClick={() => setConfirming(true)}>Delete</Button>
+        <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" disabled={busy} onClick={() => research.mutate(r.id)}>{busy ? 'Researching…' : runs.some((x) => x.state === 'done' || x.state === 'failed') ? 'Research again' : 'Research this round'}</Button>
+        <Button ref={editRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" data-edit={r.id} aria-label={`Edit round ${r.n}`} onClick={() => setEditing(true)}>Edit</Button>
+        <Button ref={deleteRef} variant="ghost" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" aria-label={`Delete round ${r.n}`} disabled={busy} onClick={() => setConfirming(true)}>Delete</Button>
       </div>
       {confirming && (
         // data-own-escape: Escape here cancels the confirm; the panel leaves it alone.

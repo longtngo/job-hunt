@@ -7,7 +7,7 @@ import { shortDate } from '@/lib/format';
 import { toast } from '@/lib/messages';
 import { focusLost } from '@/lib/return-focus';
 
-const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+const H = 'h-9 max-[840px]:h-11 [@media(height<480px)]:h-11';
 /** What is known about a company, for all its jobs: beside its list, or a phone's page. */
 export function CompanyAbout({ company, name, waiting }: { company: string; name: string; /** What the run waits for, when it only waits. */ waiting?: string }) {
   const { data: d, error, refetch } = useCompany(company);

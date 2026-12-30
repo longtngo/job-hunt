@@ -328,7 +328,7 @@ function Row({ s, rows }: { s: EffectiveSkill; rows: Rows }) {
 }
 
 /* At large text a button's words wrap rather than leave the screen. */
-const WRAPS = 'h-auto min-h-9 max-w-full shrink py-1 whitespace-normal compact:min-h-11 max-[839px]:h-auto';
+const WRAPS = 'h-auto min-h-9 max-w-full shrink py-1 whitespace-normal compact:min-h-11 max-[840px]:h-auto';
 const AddButton = ({ open, onClick }: { open: boolean; onClick: () => void }) => (
   <Button type="button" variant="outline" data-add-skill className={cn(CONTROL, WRAPS)} aria-expanded={open} onClick={onClick}><Plus aria-hidden />Add new skill</Button>
 );

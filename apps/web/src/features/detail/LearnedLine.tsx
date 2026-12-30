@@ -10,7 +10,7 @@ import { criterionName } from './Sections';
 
 const L = copy.learning;
 const f1 = (n: number) => n.toFixed(1);
-const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 p-0 text-left text-sm underline" onClick={p.onClick}>{p.children}</Button>;
+const Link = (p: { onClick: () => void; children: string }) => <Button variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11 p-0 text-left text-sm underline" onClick={p.onClick}>{p.children}</Button>;
 
 /** The line under the AI's text saying whether and how your ratings moved the score. A moved score is one line that opens to the reasons. */
 export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => void }) {
@@ -48,7 +48,7 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
     const moved = l.before == null || f1(l.before) === f1(l.after) ? null : l.after > l.before ? 'Raised' : 'Lowered';
     body = (
       <>
-        <button type="button" aria-expanded={open} className="flex min-h-9 w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-[839px]:min-h-11" onClick={() => setOpen(!open)}>
+        <button type="button" aria-expanded={open} className="flex min-h-9 w-full items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-[840px]:min-h-11" onClick={() => setOpen(!open)}>
           <ChevronRight aria-hidden className={cn('size-4 shrink-0 text-muted-foreground', open && 'rotate-90')} />
           <span className="min-w-0">{moved ? <>{moved} from <b className="tabular-nums">{f1(l.before!)}</b> to <b className="tabular-nums">{f1(l.after)}</b></> : `Adjusted ${l.items.map((i) => criterionName(i.criterion).toLowerCase()).join(', ')}`} by what it learned from you</span>
         </button>
@@ -57,7 +57,7 @@ export function LearnedLine({ d, onLearned }: { d: JobDetail; onLearned: () => v
             <ul data-testid="adjusted" className="list-disc pl-4">
               {l.items.map((i) => <li key={i.criterion} className="mt-1 wrap-anywhere"><b>{`${criterionName(i.criterion).toLowerCase()} ${L.move(i.criterion, i.net).split(' ').at(-1)}`}</b>, {i.because}</li>)}
             </ul>
-            <div className="mt-1 flex flex-wrap items-center gap-x-4">{[seeLearned, <Button key="dont" variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[839px]:min-h-11 p-0 text-left text-sm underline" onClick={setAdjust(false)}>{L.dontAdjust}</Button>]}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4">{[seeLearned, <Button key="dont" variant="link" size="sm" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11 p-0 text-left text-sm underline" onClick={setAdjust(false)}>{L.dontAdjust}</Button>]}</div>
           </div>
         )}
         {l.deletedShaped && <div className="mt-1 pl-6">{L.deletedShaped} {rescore}</div>}

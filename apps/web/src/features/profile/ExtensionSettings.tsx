@@ -19,7 +19,7 @@ const read = (k: string) => { try { return sessionStorage.getItem(k); } catch { 
 const write = (k: string, v: string | null) => { try { if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch { /* private mode: the guide starts at step 1 again */ } };
 
 const Link = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
-  <button type="button" onClick={onClick} className="text-left text-primary underline underline-offset-4 max-[839px]:min-h-11 [@media(height<480px)]:min-h-11">{children}</button>
+  <button type="button" onClick={onClick} className="text-left text-primary underline underline-offset-4 max-[840px]:min-h-11 [@media(height<480px)]:min-h-11">{children}</button>
 );
 
 const Box = ({ children, title, id }: { children?: ReactNode; title: ReactNode; id?: string }) => (
@@ -33,7 +33,7 @@ const num = 'flex size-6 shrink-0 items-center justify-center rounded-md text-xs
 /** A step of the four: done (one line), the open one, or one still to come. */
 function Step({ n, title, done, open, at, children }: { n: number; title: string; done: boolean; open: boolean; /** The one the person is at. */ at: boolean; children?: ReactNode }) {
   return (
-    <li data-mark aria-current={at ? 'step' : undefined} className="flex gap-4 border-t py-4 max-[839px]:gap-3">
+    <li data-mark aria-current={at ? 'step' : undefined} className="flex gap-4 border-t py-4 max-[840px]:gap-3">
       <span aria-hidden="true" className={cn(num, open ? 'bg-primary text-primary-foreground' : done ? 'text-hi' : 'bg-muted text-muted-foreground')}>{done && !open ? <Check className="size-4" /> : n}</span>
       <div className="grid min-w-0 flex-1 justify-items-start gap-2">
         <h3 id={`ext-s${n}`} tabIndex={-1} className={cn('text-base font-semibold outline-none', !done && !open && 'text-muted-foreground')}>{title}{done && !open && <span className="sr-only"> (done)</span>}</h3>

@@ -14,7 +14,7 @@ import { useKeptFocus } from './use-kept-focus';
 
 // Text typed for a link, in memory per query client: it waits with its link through Archive and Undo, until it is used or cancelled.
 const typed = new WeakMap<QueryClient, Map<number, string>>();
-const H = 'h-9 max-[839px]:h-11 [@media(height<480px)]:h-11';
+const H = 'h-9 max-[840px]:h-11 [@media(height<480px)]:h-11';
 
 function PasteForm({ job: j, onClose, onSent, asked }: { job: JobSummary; onClose: () => void; onSent: () => void; /** True once, when the user's press opened this form. */ asked: () => boolean }) {
   const qc = useQueryClient();
@@ -39,7 +39,7 @@ function PasteForm({ job: j, onClose, onSent, asked }: { job: JobSummary; onClos
     <form className="mt-2 grid w-full gap-1.5 rounded-lg border p-3" onSubmit={(e) => { e.preventDefault(); file.reset(); send(source.mutateAsync({ id: j.id, text })); }}>
       <p className="text-muted-foreground">The app reads, researches and scores the job from what you give it.</p>
       <Label htmlFor={id}>Text of the job post</Label>
-      <Textarea ref={box} id={id} rows={6} className="min-h-32 max-[839px]:text-base" aria-describedby={refused ? `${id}-e` : undefined} placeholder="Title, company, place and the full description" value={text}
+      <Textarea ref={box} id={id} rows={6} className="min-h-32 max-[840px]:text-base" aria-describedby={refused ? `${id}-e` : undefined} placeholder="Title, company, place and the full description" value={text}
         onChange={(e) => { setText(e.target.value); drafts.set(j.id, e.target.value); }} />
       <div className="grid justify-items-start gap-1">
         <span className="text-muted-foreground">or</span>
@@ -104,7 +104,7 @@ export function UnreadLinks({ jobs: all, unread, onOpen, onBack }: { jobs: JobSu
         return (
           <article key={j.id} data-job-id={j.id} tabIndex={-1} className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 outline-none">
             <div className="min-w-0 flex-1 basis-56">
-              {j.url ? <a href={j.url} target="_blank" rel="noopener noreferrer" className="inline-block py-1 break-all text-primary underline underline-offset-4 max-[839px]:py-3">{label}</a> : <p>{label}</p>}
+              {j.url ? <a href={j.url} target="_blank" rel="noopener noreferrer" className="inline-block py-1 break-all text-primary underline underline-offset-4 max-[840px]:py-3">{label}</a> : <p>{label}</p>}
               <p className="wrap-anywhere text-muted-foreground" role={reading ? 'status' : undefined}>
                 {reading ? `Reading it again, step ${j.progress!.at ?? j.progress!.step} of ${j.progress!.of ?? 4}` : `${tried.get(j.id) === 'tried' ? 'Tried again just now. ' : ''}${j.error?.message ?? ''}`}
               </p>

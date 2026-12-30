@@ -416,7 +416,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
                   // Under a preview it stays in place, unseen: the box keeps its height and the caret its place.
                   tabIndex={pv ? -1 : undefined} aria-hidden={pv || undefined} data-preview={pv || undefined} onFocus={() => setPv(false)}
                   // A block from a draft card is in: more room, so that all of it shows.
-                  className={cn('block max-h-[min(11.5rem,30dvh)] min-h-9 min-w-0 resize-none border-0 bg-transparent pb-1 focus-visible:ring-0 dark:bg-transparent max-[839px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]',
+                  className={cn('block max-h-[min(11.5rem,30dvh)] min-h-9 min-w-0 resize-none border-0 bg-transparent pb-1 focus-visible:ring-0 dark:bg-transparent max-[840px]:text-base [@media(height<480px)]:max-h-[max(44px,15dvh)] [@media(height<480px)]:min-h-[44px] [@media(height<480px)]:text-base [@media(height<480px)]:py-[4px] [@media(height<360px)]:h-11 [@media(height<360px)]:[field-sizing:fixed]',
                     /^Question: /m.test(text) && text.includes('\nDraft: ') && 'max-h-[min(440px,55dvh)]', pv && 'pointer-events-none opacity-0')}
                   // A held Enter is one press: the one that left the preview must not send.
                   onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); if (!e.repeat) submit(text); } }}
@@ -424,7 +424,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
                 {pv && (
                   <div
                     role="region" aria-label="Preview" tabIndex={0}
-                    className={cn('absolute inset-0 overflow-auto rounded-lg px-2.5 pt-2 pb-1 text-base [overflow-wrap:anywhere] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:text-sm max-[839px]:text-base [@media(height<480px)]:py-[4px] [@media(height<480px)]:text-base', ON_MUTED)}
+                    className={cn('absolute inset-0 overflow-auto rounded-lg px-2.5 pt-2 pb-1 text-base [overflow-wrap:anywhere] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:text-sm max-[840px]:text-base [@media(height<480px)]:py-[4px] [@media(height<480px)]:text-base', ON_MUTED)}
                     onClick={(e) => { if (!(e.target as Element).closest('a, button') && !String(getSelection())) write(); }}
                     onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); write(); } }}
                   ><Previewed text={text} /></div>

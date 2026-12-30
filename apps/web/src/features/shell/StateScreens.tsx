@@ -34,7 +34,7 @@ export const ErrorScreen = ({ onRetry }: { onRetry: () => void }) => (
   </Box>
 );
 
-const ACT = 'h-auto min-h-9 whitespace-normal max-[839px]:min-h-11 [@media(height<480px)]:min-h-11';
+const ACT = 'h-auto min-h-9 whitespace-normal max-[840px]:min-h-11 [@media(height<480px)]:min-h-11';
 /** No jobs: with no resume or preferences to compare them with, that comes first. */
 export function EmptyScreen({ noProfile, onAdd, onSearch }: { noProfile: boolean; onAdd: () => void; onSearch: () => void }) {
   const up = useUploadResume();

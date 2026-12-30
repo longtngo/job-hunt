@@ -30,7 +30,7 @@ function Folders({ s, r, e }: { s: McpServerView; r: ReportsRootView; e: Edits }
   const several = e.roots.length > 1;
   return (
     <Collapsible open={shown} onOpenChange={setOpen} className="mt-2">
-      <CollapsibleTrigger className="min-h-9 text-left text-sm font-medium max-[839px]:min-h-11">Folders it may read · {none ? 'none ticked' : listed ? `${r.include.length} of ${plural(listed.length, 'folder')}, ${fileCount(files ?? 0)}` : `${plural(r.include.length, 'folder')} ticked`}</CollapsibleTrigger>
+      <CollapsibleTrigger className="min-h-9 text-left text-sm font-medium max-[840px]:min-h-11">Folders it may read · {none ? 'none ticked' : listed ? `${r.include.length} of ${plural(listed.length, 'folder')}, ${fileCount(files ?? 0)}` : `${plural(r.include.length, 'folder')} ticked`}</CollapsibleTrigger>
       <CollapsibleContent className="mt-2 grid gap-2">
         {none && <div className={WARN}>{several ? `No folder ticked in ${r.name}: features that use Reports will find nothing there.` : 'No folder ticked: features that use Reports will find nothing.'}</div>}
         {folders ? <FolderPicker folders={folders} ticked={r.include} disabled={busy(e)} onChange={(names) => e.patch.mutate(rootsPatch(s.id, e.roots, e.roots.map((x) => ({ root: x.root, include: x === r ? names : x.include }))))} />
@@ -49,7 +49,7 @@ function RootSection({ s, r, e }: { s: McpServerView; r: ReportsRootView; e: Edi
         <div className="min-w-0">
           <b className="mr-1.5 inline-block max-w-48 truncate align-bottom" title={r.name}>{r.name}</b><code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">{r.root}</code>
         </div>
-        <ConfirmButton className={cn('ml-auto min-w-9 flex-none max-[839px]:min-w-11', CONTROL, DANGER)} label={<Trash2 className="size-4" aria-hidden />} aria-label={`Remove root ${r.name}`} title={last ? 'Remove root (last folder: removes the Reports server)' : 'Remove root'} variant="destructive"
+        <ConfirmButton className={cn('ml-auto min-w-9 flex-none max-[840px]:min-w-11', CONTROL, DANGER)} label={<Trash2 className="size-4" aria-hidden />} aria-label={`Remove root ${r.name}`} title={last ? 'Remove root (last folder: removes the Reports server)' : 'Remove root'} variant="destructive"
           disabled={busy(e)}
           onConfirm={() => (last ? e.remove.mutate(rootsRemove(s.id, e.roots)) : e.patch.mutate(rootsPatch(s.id, e.roots, e.roots.filter((x) => x !== r))))} />
       </div>
@@ -154,7 +154,7 @@ export function ServerRow({ s, customAllowed, isNew }: { s: McpServerView; custo
           {roots.map((r) => <RootSection key={r.root} s={s} r={r} e={edits} />)}
           <AddRoot s={s} add={add} busy={wait} onShow={() => setFolders(true)} />
           <Collapsible className="mt-1">
-            <CollapsibleTrigger className="min-h-9 text-sm text-muted-foreground max-[839px]:min-h-11">Command</CollapsibleTrigger>
+            <CollapsibleTrigger className="min-h-9 text-sm text-muted-foreground max-[840px]:min-h-11">Command</CollapsibleTrigger>
             <CollapsibleContent><code className="block rounded bg-muted px-2 py-1 text-xs break-all">{initial}</code></CollapsibleContent>
           </Collapsible>
           <ConfirmButton className={cn('mt-1', CONTROL, DANGER)} label="Remove" variant="destructive" onConfirm={() => remove.mutate(rootsRemove(s.id))} disabled={wait} />

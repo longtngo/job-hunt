@@ -92,7 +92,7 @@ export function SignInBody({ s, intro, label = 'Sign in with Claude', size = 'lg
   if (s.phase === 'paste') return (
     <form className="grid gap-2.5" onSubmit={(e) => { e.preventDefault(); if (code.trim() && !s.sent) void s.submit(code); }}>
       <p className="font-semibold">Didn't come back? Paste the code from your browser</p>
-      {s.manualUrl && <p className="text-sm"><a className="inline-flex items-center text-primary underline underline-offset-4 max-[839px]:min-h-11" href={s.manualUrl} target="_blank" rel="noreferrer">Open the Claude sign-in page</a></p>}
+      {s.manualUrl && <p className="text-sm"><a className="inline-flex items-center text-primary underline underline-offset-4 max-[840px]:min-h-11" href={s.manualUrl} target="_blank" rel="noreferrer">Open the Claude sign-in page</a></p>}
       <div className="flex flex-wrap gap-2">
         <Input className={cn('max-w-xs', className && [className, BOX])} value={code} onChange={(e) => setCode(e.target.value)} placeholder="Paste the code here" aria-label="Code from your browser" autoComplete="off" spellCheck={false} />
         <Button type="submit" size={size} className={className} disabled={!code.trim() || s.sent}>{s.sent ? 'Checking...' : 'Continue'}</Button>
@@ -119,12 +119,12 @@ export function SignInBody({ s, intro, label = 'Sign in with Claude', size = 'lg
 export const Check = () => <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8" /></svg>;
 
 /** The buttons of this page: taller in the phone layout, and they wrap at large text. */
-const BTN = cn(CONTROL, 'h-auto! min-h-9 max-w-full whitespace-normal max-[839px]:min-h-11 [@media(height<480px)]:min-h-11');
+const BTN = cn(CONTROL, 'h-auto! min-h-9 max-w-full whitespace-normal max-[840px]:min-h-11 [@media(height<480px)]:min-h-11');
 
 /** One step on its own line: done, or its number; then what it needs. */
 function Step({ n, title, done, action, children }: { n: number; title: string; done: boolean; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <li data-mark className="flex flex-wrap items-start gap-x-4 gap-y-2 border-t py-4 max-[839px]:gap-x-3">
+    <li data-mark className="flex flex-wrap items-start gap-x-4 gap-y-2 border-t py-4 max-[840px]:gap-x-3">
       <span aria-hidden="true" className={cn('flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold', done ? 'text-hi' : 'bg-muted')}>{done ? <Check /> : n}</span>
       <div className="grid min-w-0 flex-1 basis-[min(12rem,60%)] justify-items-start gap-2.5">
         <h2 tabIndex={-1} className="text-base font-semibold outline-none">{title}{done && <span className="sr-only"> (done)</span>}</h2>

@@ -48,7 +48,7 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-mid-soft px-3 py-2 text-sm">
           <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-mid" />
           <p className="min-w-0 flex-1 basis-40 wrap-anywhere"><b>Couldn't read the post. </b>{sentence(err.message)}</p>
-          {err.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" className="ml-auto h-9 bg-background max-[839px]:h-11" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Try again</Button>}
+          {err.kind !== 'site_blocked' && j.url !== '' && <Button variant="outline" className="ml-auto h-9 bg-background max-[840px]:h-11" disabled={run.isPending} onClick={() => run.mutate({ id: j.id, kind: 'read', fromLink: true })}>Try again</Button>}
         </div>
       )}
       <p className="mt-3 text-sm">Give the app the post another way and it will parse, research and score it from that.</p>
@@ -64,7 +64,7 @@ export function FailedSource({ job: j, onArchive, inline = false }: { job: JobDe
         <Textarea id="paste-text" aria-describedby={said} rows={7} value={text} placeholder="Title, company, location and the full description" onChange={(e) => setText(e.target.value)} />
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">or</span>
-          <Button variant="outline" className="h-9 max-[839px]:h-11" disabled={setFile.isPending || setSource.isPending} onClick={() => pick.current?.click()}>{setFile.isPending ? 'Reading the PDF…' : 'choose a PDF file'}</Button>
+          <Button variant="outline" className="h-9 max-[840px]:h-11" disabled={setFile.isPending || setSource.isPending} onClick={() => pick.current?.click()}>{setFile.isPending ? 'Reading the PDF…' : 'choose a PDF file'}</Button>
           <input ref={pick} type="file" hidden tabIndex={-1} aria-label="PDF of the job post" accept=".pdf,application/pdf" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) readFile(f); }} />
         </div>
       </div>

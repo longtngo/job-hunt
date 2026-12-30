@@ -15,7 +15,7 @@ const FOLDS = 'jh-detail-folds';
 /** A control that takes a pressed one's place holds any press this long. */
 const GUARD = { ms: 350, keys: true };
 /** The heading is as tall with the fold button as without it. */
-const LINE = 'flex min-h-9 items-center gap-1.5 max-[839px]:min-h-11';
+const LINE = 'flex min-h-9 items-center gap-1.5 max-[840px]:min-h-11';
 
 /** One post: its link and ×, or, once removed, the words and Undo in the same place. */
 function Row({ item, removed, send }: { item: OtherPost; removed: boolean; send: (removed: boolean, onFail: () => void) => void }) {
@@ -36,11 +36,11 @@ function Row({ item, removed, send }: { item: OtherPost; removed: boolean; send:
   };
   const { site, title, url } = item;
   return (
-    <li ref={li} className="flex min-h-9 items-center gap-2 max-[839px]:min-h-11" style={{ minHeight: removed && height ? height : undefined }}>
+    <li ref={li} className="flex min-h-9 items-center gap-2 max-[840px]:min-h-11" style={{ minHeight: removed && height ? height : undefined }}>
       {removed ? (
         <>
           <span role="status" className="min-w-0 wrap-anywhere text-muted-foreground">{copy.otherPosts.removed(site)}</span>
-          <Button key="undo" ref={act} variant="link" className="h-9 px-1 underline max-[839px]:h-11 max-[839px]:min-w-11" aria-label={copy.otherPosts.undoName(site)} onClick={(e) => press(e, false)}>{copy.otherPosts.undo}</Button>
+          <Button key="undo" ref={act} variant="link" className="h-9 px-1 underline max-[840px]:h-11 max-[840px]:min-w-11" aria-label={copy.otherPosts.undoName(site)} onClick={(e) => press(e, false)}>{copy.otherPosts.undo}</Button>
         </>
       ) : (
         <>
@@ -51,7 +51,7 @@ function Row({ item, removed, send }: { item: OtherPost; removed: boolean; send:
             {item.employer && <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-px text-xs text-muted-foreground"><Building2Icon aria-hidden className="size-3" />{copy.otherPosts.employer}</span>}
             {title !== null && <span className="min-w-0 text-muted-foreground">{title}</span>}
           </span>
-          <Button key="x" ref={act} variant="ghost" className="size-9 max-[839px]:size-11" title={copy.otherPosts.notThis} aria-label={copy.otherPosts.notThisName(site)} onClick={(e) => press(e, true)}><XIcon aria-hidden /></Button>
+          <Button key="x" ref={act} variant="ghost" className="size-9 max-[840px]:size-11" title={copy.otherPosts.notThis} aria-label={copy.otherPosts.notThisName(site)} onClick={(e) => press(e, true)}><XIcon aria-hidden /></Button>
         </>
       )}
     </li>
