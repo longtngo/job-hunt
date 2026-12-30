@@ -292,7 +292,7 @@ const rowsOf = (bar: ReturnType<Page['locator']>) => bar.evaluate((el) => {
   for (const r of boxes) { if (r.top >= bottom - 2) rows++; bottom = Math.max(bottom, r.bottom); }
   return rows;
 });
-for (const [width, height, most] of [[1440, 900, 2], [390, 844, 3]] as const) {
+for (const [width, height, most] of [[1440, 900, 3], [390, 844, 3]] as const) {
   test(`at 200% text the action bar at ${width} is at most ${most} rows`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await serve(page);

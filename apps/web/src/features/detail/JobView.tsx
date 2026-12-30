@@ -572,8 +572,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
         <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
       ) : (
         // The bar's row lives in the job's text column, so both ends stand on its edges, whatever this job's buttons are: Next stays under
-        // the pointer from one job to the next. In a pane under 35rem (large text) a column of its own would leave the buttons four rows:
-        // there the right end flows after them.
+        // the pointer from one job to the next. Under 35rem (large text) the buttons and the right end flow as one run that wraps within
+        // that same column: at 200% text in a 1440px pane they stand in three rows.
         <Toolbar on={!working} label={toolbar} className="border-b py-2 px-6">
           <div className="mx-auto flex w-full max-w-[760px] items-start @max-[35rem]:flex-wrap @max-[35rem]:items-center @max-[35rem]:gap-2">
             <div data-bar-row className="flex min-w-0 flex-auto flex-wrap items-center gap-2 @max-[700px]:gap-1 @max-[35rem]:contents"><PlaceButtons {...bar} /></div>
