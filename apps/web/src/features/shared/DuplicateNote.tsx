@@ -10,6 +10,7 @@ import { refused, tooSoon } from '@/lib/too-soon';
 import { DECIDES, UNDOES, useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useOkRejected, useRun, useSameCopy, useUndoDupAnswer, useUndoMove, useUndoNotDuplicate, useUndoOk } from '@/api/hooks';
 import { isWeb, jobInSentence, shortDate, siteName } from '@/lib/format';
 import { useCompact, useMedia } from '@/lib/use-compact';
+import { useInTime } from '@/lib/use-in-time';
 import { cn } from '@/lib/utils';
 
 /** A move to Done the still-open check made, with nothing said since of how it ended: the post's doing, never worded as yours. */
@@ -233,24 +234,13 @@ export function useSayAnswered() {
   return (id: number, a: Omit<Answered, 'until'>) => void qc.setQueryData(answeredKey(id), { ...a, until: Date.now() + UNDO_FOR });
 }
 
-/** Renders again once `at` (ms) passes: an Undo button goes when its window closes. */
-function useRedrawAt(at: number) {
-  const [, redraw] = useState(0);
-  useEffect(() => {
-    const left = at - Date.now();
-    if (left <= 0) return;
-    const t = setTimeout(() => redraw((n) => n + 1), left);
-    return () => clearTimeout(t);
-  }, [at]);
-}
-
 /** Lasts until the job is left (this view goes), and only while the job still stands as the answer left it. */
 export function useAnsweredLine(j: JobSummary, onOpen: (id: number) => void): ReactNode {
   const qc = useQueryClient();
   const busy = useAnswering();
   const { data: a } = useQuery<Answered | null>({ queryKey: answeredKey(j.id), queryFn: skipToken });
   useEffect(() => () => qc.removeQueries({ queryKey: answeredKey(j.id) }), [qc, j.id]);
-  useRedrawAt(a?.until ?? 0);
+  const inTime = useInTime(a?.until ?? 0);
   // A moved copy is Done before and after its Same: the look says whether that still stands.
   const holds = !!a && (!a.of ? j.status !== 'done' && !j.stopped : a.moved ? !!j.looks?.some((l) => l.same && l.job.id === a.of!.id) : j.status === 'done');
   if (!a || !holds) return null;
@@ -261,7 +251,7 @@ export function useAnsweredLine(j: JobSummary, onOpen: (id: number) => void): Re
   return (
     <p data-answered className="mt-2 wrap-anywhere text-muted-foreground">
       {a.of ? <>{copy.looks.finishedAs} <OtherLink o={a.of} onOpen={onOpen} text={a.of.title} />{stands(a.of)}</> : copy.looks.allStatus(a.all ?? 0, !!a.moved)}
-      {Date.now() < a.until && <> · <Button variant="link" size="sm" className={cn('h-auto p-0 underline', PHONE_44)} disabled={busy} onClick={undo}>{copy.looks.undo}</Button></>}
+      {inTime && <> · <Button variant="link" size="sm" className={cn('h-auto p-0 underline', PHONE_44)} disabled={busy} onClick={undo}>{copy.looks.undo}</Button></>}
     </p>
   );
 }
@@ -306,7 +296,7 @@ function useLookAnswers(j: JobSummary, focus: (next?: number, undone?: true) => 
   const { rows, open, saidSame } = state;
   // An answer's Undo goes when the server stops taking it: no button that can only fail.
   const until = rows.map((l) => l.undoUntil).filter((u) => !!u && Date.parse(u) > Date.now()).sort()[0]; // the next to go (ISO sorts by time)
-  useRedrawAt(until ? Date.parse(until) : 0);
+  useInTime(until ? Date.parse(until) : 0);
   const late = (l: Row) => !!l.undoUntil && Date.now() >= Date.parse(l.undoUntil);
 
   // An answer that ends the card takes the focused button with it: focus goes to the job's title, never the body.
