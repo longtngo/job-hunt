@@ -570,7 +570,7 @@ describe('Board', () => {
         await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co2'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
       });
       // Each job's PATCH is rejected on its own release.
       describe('an earlier keyboard drop rejected after a later one', () => {
@@ -581,7 +581,7 @@ describe('Board', () => {
           await keyDrop(2, 'screening');
           await waitFor(() => expect(document.activeElement).toBe(card('Screening', 'Co2')));
           const rejectSecondFirst = async () => { release('2'); await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy()); await settle(); };
-          const rejectFirst = async () => { release('1'); await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy()); await settle(); };
+          const rejectFirst = async () => { release('1'); await waitFor(() => expect(within(col('Applied')).getByText('Co1')).toBeTruthy()); await settle(); await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1'))); };
           return { rejectSecondFirst, rejectFirst };
         };
         it('still gets its card back in focus (slow refetch)', async () => {
@@ -594,6 +594,7 @@ describe('Board', () => {
         it('still gets its card back in focus when the user focused it after the later rejection', async () => {
           const { rejectSecondFirst, rejectFirst } = await setup();
           await rejectSecondFirst();
+          await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2'))); // Co2's rescue must land before Co1 is focused, or it steals focus later
           act(() => card('Screening', 'Co1')!.focus());
           await rejectFirst();
           expect(document.activeElement).toBe(card('Applied', 'Co1'));
@@ -613,7 +614,7 @@ describe('Board', () => {
         release('2');
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle(); await settle();
-        expect(document.activeElement).toBe(card('Applied', 'Co2'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
       });
       it('a list refresh while both drops are pending leaves both in their column; the later card gets focus back when both are rejected', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
@@ -631,7 +632,7 @@ describe('Board', () => {
         release('2');
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle(); await settle();
-        expect(document.activeElement).toBe(card('Applied', 'Co2'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
       });
       it('a later move that already succeeded leaves the earlier pending card in its column with focus, and does not hold back its rescue', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
@@ -647,7 +648,7 @@ describe('Board', () => {
         release('1');
         await waitFor(() => expect(toast.error).toHaveBeenCalled());
         await settle();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('a refresh with two pending cards leaves both in place; rejected together, focus goes to the later card', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
@@ -662,7 +663,7 @@ describe('Board', () => {
         release();
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle(); await settle();
-        expect(document.activeElement).toBe(card('Applied', 'Co2'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
       });
       it('an earlier rejected move still gets focus back when a frame runs between its rejection and its rollback render', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
@@ -741,7 +742,7 @@ describe('Board', () => {
         release('1');
         await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
         await settle();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('the user opens then refolds the strip the drop focused: rejection leaves focus on the strip they folded', async () => {
         localStorage.setItem('jh.boardFolded', '{"screening":true}');
@@ -775,7 +776,7 @@ describe('Board', () => {
         expect(document.activeElement).toBe(strip);
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('an earlier rejection does not take a later drop\'s strip in another folded column', async () => {
         localStorage.setItem('jh.boardFolded', '{"screening":true,"interviewing":true}');
@@ -809,7 +810,7 @@ describe('Board', () => {
         release('2');
         await waitFor(() => expect(within(col('Applied')).getByText('Co2')).toBeTruthy());
         await settle(); await settle();
-        expect(document.activeElement).toBe(card('Applied', 'Co2'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co2')));
       });
       const stripDrop = async (to = 'screening', name = 'Screening') => {
         localStorage.setItem('jh.boardFolded', JSON.stringify({ [to]: true }));
@@ -827,7 +828,7 @@ describe('Board', () => {
         fireEvent.keyUp(strip, { key: 'Alt', code: 'AltLeft' });
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('Cmd+Tab away and back still rescues', async () => {
         const { release, strip } = await stripDrop();
@@ -835,7 +836,7 @@ describe('Board', () => {
         act(() => { strip.dispatchEvent(new FocusEvent('blur')); strip.dispatchEvent(new FocusEvent('focus')); });
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('a lone Shift press on the strip still rescues', async () => {
         const { release, strip } = await stripDrop();
@@ -843,7 +844,7 @@ describe('Board', () => {
         fireEvent.keyUp(strip, { key: 'Shift', code: 'ShiftLeft' });
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('Ctrl+Tab to another browser tab and back still rescues', async () => {
         const { release, strip } = await stripDrop();
@@ -851,7 +852,7 @@ describe('Board', () => {
         act(() => { strip.dispatchEvent(new FocusEvent('blur')); strip.dispatchEvent(new FocusEvent('focus')); });
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('the drop\'s Space auto-repeats after the strip took focus; still rescues', async () => {
         const { release, strip } = await stripDrop();
@@ -859,7 +860,7 @@ describe('Board', () => {
         fireEvent.keyUp(strip, { key: ' ', code: 'Space' });
         release();
         await rejectedBack();
-        expect(document.activeElement).toBe(card('Applied', 'Co1'));
+        await waitFor(() => expect(document.activeElement).toBe(card('Applied', 'Co1')));
       });
       it('a keyboard drop to Finished moves focus to the card beside the one that left', async () => {
         await view([job(1, { status: 'applied' }), job(2, { status: 'applied' })]);
