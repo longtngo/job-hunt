@@ -138,11 +138,12 @@ test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
   test('links in a skipped row and in the sites fold are 44 px tall', async ({ page }) => {
+    const LONG = 'Delta - Staff Software Engineer, Agentic Tools and Developer Experience Platform (Finished, Abandoned)';
     const at = new Date().toISOString();
     await page.route('**/api/searches**', (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Links', queries: 'x', sites: '', everyHours: null, cap: 1, nextRunAt: null, running: false, last: null, adapters: [] }] } });
-      if (path.endsWith('/hits')) return route.fulfill({ json: [{ id: 9, url: 'https://example.com/9', title: 'Engineer', company: 'Gamma', verdict: 'over_cap', reason: null, text: 'Over the cap', jobId: null, canAdd: true }] });
+      if (path.endsWith('/hits')) return route.fulfill({ json: [{ id: 9, url: 'https://example.com/9', title: 'Engineer', company: 'Gamma', verdict: 'over_cap', reason: null, text: 'Over the cap', jobId: null, canAdd: true }, { id: 8, url: 'https://example.com/8', title: 'Engineer', company: 'Delta', verdict: 'dropped', reason: 'in_app', text: `Already in the app: ${LONG}`, jobId: 7, canAdd: false }] });
       return route.fulfill({ json: { runs: [{ id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0.1, found: 1, added: 0, startedAt: at, finishedAt: at, counts: { added: 0, dropped: 0, overCap: 1 }, adapters: [], aiSkipped: false }], olderCount: 0 } });
     });
     const tall = async (name: RegExp) => expect((await page.getByRole('link', { name }).first().boundingBox())?.height).toBeGreaterThanOrEqual(44);
@@ -150,6 +151,11 @@ test.describe('phone', () => {
     await runs(page).getByRole('button').tap();
     await page.getByRole('button', { name: /^Over the cap/ }).tap();
     await tall(/Gamma Engineer/);
+    // A long job name wraps inside the row (backlog 86).
+    await page.getByRole('button', { name: /^Already in the app/ }).tap();
+    const name = await page.getByRole('button', { name: LONG }).evaluate((b) => { const r = b.getBoundingClientRect(); return { height: r.height, end: r.left + b.scrollWidth }; }); // scrollWidth: text that runs out of the button counts
+    expect(name.height).toBeGreaterThanOrEqual(44);
+    expect(name.end).toBeLessThanOrEqual(390 - 16);
     await page.getByRole('button', { name: 'Searches', exact: true }).and(page.getByRole('tabpanel').getByRole('button')).tap();
     await page.getByRole('button', { name: 'Edit', exact: true }).tap();
     await page.getByText('All sites, by group').tap();

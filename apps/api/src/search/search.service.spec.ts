@@ -961,6 +961,19 @@ describe('runHits', () => {
     svc.remove(other.id);
     expect(() => svc.runHits(other.id, otherRun)).toThrow(new NotFoundException(copy.search.notFound('Search', other.id)));
   });
+
+  it('an in_app hit carries the id of the job it is already in, archived included; another reason on the same url key keeps jobId null', async () => {
+    const live = job('https://jobs.lever.co/a/1', 'Live', 'One');
+    const archived = job('https://jobs.lever.co/a/2', 'Arch', 'Two');
+    f.svc.patch(archived, { archived: true });
+    const runId = await run([hit(1, { url: 'https://jobs.lever.co/a/1' }), hit(2, { url: 'https://jobs.lever.co/a/2' }), hit(3), hit(3)]);
+    const view = svc.runHits(searchRow(1).id, runId);
+    // The added row keeps the job id the run stored; the repeated row's url key belongs to that job, but its reason is not in_app.
+    expect(view[0]).toMatchObject({ reason: 'in_app', jobId: live });
+    expect(view[1]).toMatchObject({ reason: 'in_app', jobId: archived });
+    expect(view[2]).toMatchObject({ verdict: 'added', jobId: hitRows(runId)[2].jobId });
+    expect(view[3]).toMatchObject({ reason: 'repeated', jobId: null });
+  });
 });
 
 describe('idea 15: window wiring', () => {

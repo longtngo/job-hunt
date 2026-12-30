@@ -246,9 +246,26 @@ describe('SearchesPage', () => {
     expect(within(row('Co2 Title 2')).getByText('boards.greenhouse.io/co2/jobs/2')).toBeTruthy();
     expect(within(row('Co2 Title 2')).getByRole('link').getAttribute('href')).toBe('https://boards.greenhouse.io/co2/jobs/2?x=1');
     expect(within(row('Co2 Title 2')).getByText('Post is gone (HTTP 404)')).toBeTruthy();
+    expect(within(row('Co3 Title 3')).getByText('Already in the app: Co3 - Title 3')).toBeTruthy();
     expect(within(row('Co3 Title 3')).queryByRole('button')).toBeNull();
-    fireEvent.click(within(row('Co4 Title 4')).getByRole('button', { name: 'Add anyway: Co4' }));
+    const add = within(row('Co4 Title 4')).getByRole('button', { name: 'Add anyway: Co4' });
+    expect(add.getAttribute('title')).toBe('Add anyway');
+    expect(add.textContent).toBe('');
+    fireEvent.click(add);
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches/hits/4/add', body: null }]));
+  });
+
+  it('an in_app row with a job opens it by its name; the row keeps no Open button', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 1, hits: [hit(3, { verdict: 'dropped', reason: 'in_app', text: 'Already in the app: Co3 - Title 3', canAdd: false })] })] };
+    const onOpen = show();
+    await screen.findByRole('heading', { name: 'Skipped' });
+    unfold();
+    const r = within(row('Co3 Title 3'));
+    fireEvent.click(r.getByRole('button', { name: 'Co3 - Title 3' }));
+    expect(onOpen).toHaveBeenCalledWith(103);
+    expect(r.queryByRole('button', { name: /^Open/ })).toBeNull();
+    expect(row('Co3 Title 3').textContent).toContain('Already in the app: Co3 - Title 3');
   });
 
   it('a host-check drop has its own chip; a plain not-a-post keeps the generic one', async () => {

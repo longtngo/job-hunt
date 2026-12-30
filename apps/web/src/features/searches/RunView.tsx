@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { copy, endedWord, type AdapterEntry, type JobSummary, type SearchHitView, type SearchRunView } from '@jh/shared';
-import { ChevronDownIcon, ChevronRightIcon, TriangleAlertIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAddHit, useJobs, useOnce, useRunHits } from '@/api/hooks';
 import { columnLabel } from '@/features/shared/MetaLine';
@@ -146,6 +146,12 @@ function Looked({ run, entries }: { run: SearchRunView; entries: AdapterEntry[] 
 /** "Staff Engineer" at Acme, as one line. */
 const named = (h: SearchHitView) => (h.company ? <><b>{h.company}</b> {h.title}</> : h.title);
 
+/** The job name an 'in_app' row's reason text names, or '' when the row is not in_app, has no job, or its text names none: the words before the name are the shared copy's own, so the sentence is not rebuilt here. */
+const inAppName = (x: SearchHitView) => {
+  const p = copy.search.reason('in_app', null);
+  return x.reason === 'in_app' && x.jobId != null && x.text.startsWith(p) ? x.text.slice(p.length).replace(/^:\s*/, '') : '';
+};
+
 function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunView; searchId: number; compact: boolean; onOpen: (id: number) => void; skippedRef: React.Ref<HTMLHeadingElement> }) {
   const { data, isError, refetch } = useRunHits(searchId, run.id, true);
   const jobs = useJobs().data?.jobs;
@@ -193,17 +199,22 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
                 </button>
                 {shown && (
                   <div className="pl-6">
-                    <Paged items={hits} compact={compact} row={(x) => (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                        <div className="min-w-0 flex-1 basis-56 text-sm">
-                          <a href={x.url} target="_blank" rel="noreferrer noopener" className={cn('break-words underline-offset-4 hover:underline', compact && 'block min-h-11 content-center')}>{named(x)}<span className="sr-only"> (opens in new tab)</span></a>
-                          <div className="truncate text-xs text-muted-foreground" title={x.url}>{linkLabel(x.url)}</div>
-                          <div className="text-xs break-words text-muted-foreground">{x.text}</div>
+                    <Paged items={hits} compact={compact} row={(x) => {
+                      const inApp = inAppName(x);
+                      return (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                          <div className="min-w-0 flex-1 basis-56 text-sm">
+                            <a href={x.url} target="_blank" rel="noreferrer noopener" className={cn('break-words underline-offset-4 hover:underline', compact && 'block min-h-11 content-center')}>{named(x)}<span className="sr-only"> (opens in new tab)</span></a>
+                            <div className="truncate text-xs text-muted-foreground" title={x.url}>{linkLabel(x.url)}</div>
+                            <div className="text-xs break-words text-muted-foreground">
+                              {inApp ? <>{copy.search.reason('in_app', null)}: <Button variant="link" className={cn('h-auto max-w-full shrink justify-start p-0 text-left align-baseline text-xs break-words whitespace-normal underline', compact && 'min-h-11')} onClick={() => onOpen(x.jobId as number)}>{inApp}</Button></> : x.text}
+                            </div>
+                          </div>
+                          {x.jobId != null && !inApp && <Button ref={(el) => { if (el) opens.current.set(x.id, el); else opens.current.delete(x.id); }} variant="outline" className={h} aria-label={`Open ${x.company ?? x.title}`} onClick={() => x.jobId != null && onOpen(x.jobId)}>Open</Button>}
+                          {x.canAdd && <Button variant="outline" className={cn('size-9', compact && 'size-11')} title="Add anyway" aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => add.mutateAsync(x.id).then(() => setAdded(x.id)))}><PlusIcon aria-hidden /></Button>}
                         </div>
-                        {x.jobId != null && <Button ref={(el) => { if (el) opens.current.set(x.id, el); else opens.current.delete(x.id); }} variant="outline" className={h} aria-label={`Open ${x.company ?? x.title}`} onClick={() => x.jobId != null && onOpen(x.jobId)}>Open</Button>}
-                        {x.canAdd && <Button variant="outline" className={h} aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => add.mutateAsync(x.id).then(() => setAdded(x.id)))}>Add anyway</Button>}
-                      </div>
-                    )} />
+                      );
+                    }} />
                   </div>
                 )}
               </div>

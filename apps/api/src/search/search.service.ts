@@ -8,7 +8,7 @@ import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { AiTimeout, runTask, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
-import { profile, searches, searchHits, searchRuns } from '../db/schema';
+import { jobs, profile, searches, searchHits, searchRuns } from '../db/schema';
 import { DB } from '../db/tokens';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
@@ -184,7 +184,11 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     this.search(id);
     const run = this.db.select({ id: searchRuns.id }).from(searchRuns).where(and(eq(searchRuns.id, runId), eq(searchRuns.searchId, id))).get();
     if (!run) throw new NotFoundException(copy.search.notFound('Run', runId));
-    return this.db.select().from(searchHits).where(eq(searchHits.runId, runId)).orderBy(asc(searchHits.id)).all().map(hitView);
+    // An 'in_app' row names the job it is already in, so it can open it (backlog 86): one left join on the url key, and only 'in_app' rows take its id. An archived job counts; no match leaves the id null, as today.
+    const rows = this.db.select({ hit: searchHits, jobId: jobs.id })
+      .from(searchHits).leftJoin(jobs, eq(jobs.urlKey, searchHits.urlKey))
+      .where(eq(searchHits.runId, runId)).orderBy(asc(searchHits.id)).all();
+    return rows.map(({ hit, jobId }) => hitView(hit, hit.reason === 'in_app' ? jobId : null));
   }
 
   /** The checks, the running row and the advanced schedule commit together (I1, I8); the AI call runs after this returns. */
@@ -444,8 +448,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
   }
 }
 
-const hitView = (h: HitRow): SearchHitView => ({
+const hitView = (h: HitRow, inAppJobId: number | null): SearchHitView => ({
   id: h.id, url: h.url, title: h.title, company: h.company, verdict: h.verdict, reason: h.reason as SearchReason | null,
   text: h.verdict === 'added' ? copy.search.added : h.verdict === 'over_cap' ? copy.search.overCap : copy.search.reason(h.reason as SearchReason, h.detail),
-  jobId: h.jobId ?? h.addedAnywayJobId, canAdd: canAdd(h),
+  jobId: h.jobId ?? h.addedAnywayJobId ?? inAppJobId, canAdd: canAdd(h),
 });
