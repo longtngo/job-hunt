@@ -229,7 +229,7 @@ test('no count bubble or new dot covers a label, at any width or with the narrow
     await page.goto('/');
     await page.evaluate((w) => (w ? localStorage.setItem('jh.widths', JSON.stringify({ list: w })) : localStorage.removeItem('jh.widths')), list ?? 0);
     await page.reload();
-    await expect(main(page, width, height).locator('[data-nav="inbox"]'), at).toContainText('99+', { timeout: 30_000 });
+    await expect(main(page, width, height).locator('[data-nav="inbox"]').getByText('99+', { exact: true }), at).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole('group', { name: 'Show' }).getByText('99+', { exact: true }), at).toHaveCount(4);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const found = await clashes(page);

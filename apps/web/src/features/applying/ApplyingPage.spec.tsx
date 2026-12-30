@@ -295,7 +295,7 @@ describe('TopBar', () => {
       render(<BottomNav tab="inbox" onTab={() => undefined} applyingShown inboxCount={inboxCount} inboxNew={inboxNew} needsYou={0} searching={false} />);
     nav(1234, 3);
     const inbox = screen.getByRole('button', { name: 'Inbox 1234 3 new' });
-    expect(bubble(inbox)?.textContent).toContain('999+');
+    expect(within(inbox).getByText('99+').getAttribute('aria-hidden')).toBe('true');
     expect(within(inbox).getByTitle('3 new')).toBeTruthy();
     cleanup();
     nav(0, 0);

@@ -24,7 +24,7 @@ export const BottomNav = ({ tab, onTab, applyingShown, inboxCount, inboxNew, nee
           {value === 'searches' && searching && <span role="img" aria-label="(a search is running)" className="absolute -top-0.5 -right-1 size-2 rounded-full bg-primary" />}
         </span>
         <span className="max-w-full truncate">{PAGE_NAMES[value]}</span>
-        {value === 'inbox' && <>{!!inboxCount && ' '}<CountBubble n={inboxCount} tone="action" className={BADGE} />{inboxNew > 0 && ' '}<NewDot n={inboxNew} className={DOT} /></>}
+        {value === 'inbox' && <>{!!inboxCount && ' '}<CountBubble n={inboxCount} tone="action" max={99} className={BADGE} />{inboxNew > 0 && ' '}<NewDot n={inboxNew} className={DOT} /></>}
         {value === 'applying' && (needsYou > 0 || !!applying) && <>{' '}<Badge className={`${BADGE} px-1 text-xs leading-4 font-bold ${needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground'}`}>{needsYou || applying}{needsYou > 0 && <span className="sr-only"> needs you</span>}</Badge></>}
       </button>
     ))}
