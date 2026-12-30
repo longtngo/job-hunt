@@ -277,6 +277,48 @@ describe('one match pass, then one flag', () => {
     }
   });
 
+  // Backlog 235: a re-read never clears or moves a finished copy's flag, so the Undo of the Same still finds it.
+  const reread = async (w: World, title: string) => {
+    w.gate.hold = true; TITLES['977'] = title; // the re-read's own judge is held, so what is read back is the read step's
+    try { w.svc.run(w.J, 'read'); await w.settled(); } finally { TITLES['977'] = 'AI Engineer'; }
+  };
+
+  it('a copy finished by Same keeps its flag when it is read again under a role that names no other job', async () => {
+    const w = await world();
+    w.svc.sameCopy(w.J); // done, a copy of 807: the exact check named it, the judge called it different
+    expect([w.nm(w.job().duplicateOf), w.job().status]).toEqual(['807', 'done']);
+    await reread(w, 'Data Scientist');
+    expect([w.nm(w.job().duplicateOf), w.job().status]).toEqual(['807', 'done']);
+    await w.release(); // the match the re-read queued: past the Inbox it never moves or clears a flag
+    expect(w.nm(w.job().duplicateOf)).toBe('807');
+  });
+
+  it("a copy finished by Same keeps its flag when it is read again under another job's exact role", async () => {
+    const w = await world();
+    w.svc.sameCopy(w.J);
+    await reread(w, 'Senior AI Engineer'); // 723's role: on a copy still waiting the exact check would name it
+    expect([w.nm(w.job().duplicateOf), w.job().status]).toEqual(['807', 'done']);
+    await w.release();
+  });
+
+  it('control: a copy still waiting clears its flag, or moves it to the exact role, on a re-read', async () => {
+    const w = await world();
+    await reread(w, 'Data Scientist'); // no other job names this role: the flag the exact check set is cleared
+    expect([w.nm(w.job().duplicateOf), w.job().status]).toEqual([null, 'initialized']);
+    await fresh();
+    const b = await world();
+    await reread(b, 'Senior AI Engineer'); // 723's role: the exact check names it
+    expect([b.nm(b.job().duplicateOf), b.job().status]).toEqual(['723', 'initialized']);
+  });
+
+  it('the Undo of the Same still works after a re-read: a waiting copy again, with its flag', async () => {
+    const w = await world();
+    const { eventId } = w.svc.sameCopy(w.J);
+    await reread(w, 'Data Scientist');
+    w.svc.undoMove(w.J, eventId); // refused while the flag is gone: nothing queued and no way on
+    expect([w.nm(w.job().duplicateOf), w.job().status]).toEqual(['807', 'initialized']);
+  });
+
   it('logs match-done once with { jobId, runId, flag, asked, failed, ms }', async () => {
     const log = vi.spyOn(Logger.prototype, 'log');
     const w = await world({ hold: true });
@@ -747,21 +789,17 @@ describe('answers on a waiting copy', () => {
     expect([dis(w), blocked(), w.nm(w.job().duplicateOf), w.job().status]).toEqual([[], '807', '807', 'initialized']);
   });
 
-  // Reachable in real use: a read (Check again, pasted text) is taken on a Finished job and clears a flag no match called "same" (807 is
-  // "different" here); it stays null until a later match sets one.
-  it.each([['an applied copy', true], ['no open look', false]] as const)('finished by Same, read again (no flag), %s: a no-body Different is a 409, nothing written', async (_, applied) => {
+  // A finished copy with no flag: a read no longer clears one (backlog 235), so it is set here.
+  it.each([['an applied copy', true], ['no open look', false]] as const)('finished by Same with no flag, %s: a no-body Different is a 409, nothing written', async (_, applied) => {
     const w = await world();
     w.svc.sameCopy(w.J);
-    w.gate.hold = true;
-    w.svc.run(w.J, 'read');
-    await w.settled();
+    w.set({ duplicateOf: null }); // the flag gone: what a read used to leave behind
     if (applied) w.svc.setStatus(w.of('807'), 'applied', 'user'); // an applied copy: the job it could be blocked by
     else w.set({ notDuplicates: [...w.name.keys()].filter((id) => id !== w.J) }); // no open look, no blocking job
     expect([w.job().duplicateOf, w.job().status]).toEqual([null, 'done']);
     const before = [w.job(), answers(w)];
     refused(() => w.svc.notDuplicate(w.J));
     expect([w.job(), answers(w)]).toEqual(before);
-    await w.release();
   });
 
   it('I7: a Different on a known post marks the post removed, AI looks beside it do not; its Undo brings it back', async () => {

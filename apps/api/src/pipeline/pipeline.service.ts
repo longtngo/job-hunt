@@ -513,7 +513,8 @@ export class PipelineService implements Enqueuer {
           const l = lookOf(o, me.duplicateOf);
           return !l || !aiSame(l);
         });
-        const flag = original ?? (setter && !cleared ? me.duplicateOf : null);
+        // A finished copy keeps the job the user said it is a copy of.
+        const flag = original ?? (me.status === 'done' || (setter && !cleared) ? me.duplicateOf : null);
         if (original !== undefined) this.flagExact(tx, run.jobId, original);
         else if (flag !== me.duplicateOf) tx.update(jobs).set({ duplicateOf: flag }).where(eq(jobs.id, run.jobId)).run(); // the exact check's flag cleared
         if (stoppedByFlag({ ...me, duplicateOf: flag })) next = undefined; // Apply anyway keeps the flag but never stops
