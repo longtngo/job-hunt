@@ -1023,15 +1023,27 @@ describe('closed posts in Filtered', () => {
     expect(heads()).toEqual([]);
   });
 
-  it('each group keeps only its own out, with one Undo; a group of one has no such button', async () => {
+  it('each group keeps only its own out, with one Undo; a group of one says "Keep it out"', async () => {
     data = { ...data, rejected: [entry(11)] };
     await live({ start: 'filtered' });
-    expect(screen.getAllByRole('button', { name: /^Keep all/ }).map((b) => b.getAttribute('aria-label'))).toEqual(['Keep all 3 out', 'Keep all 2 out']);
+    expect(screen.getAllByRole('button', { name: /^Keep (all|it)/ }).map((b) => b.getAttribute('aria-label'))).toEqual(['Keep all 3 out', 'Keep all 2 out', 'Keep it out']);
     expect(button('Keep all 2 out').getAttribute('aria-describedby')).toBe(head(/^Copies/).id);
+    expect(button('Keep it out').getAttribute('aria-describedby')).toBe(head(/^Below/).id);
     press('Keep all 2 out');
     await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/rejected/ok')?.body).toEqual({ items: [32, 31].map((id) => ({ jobId: id, eventId: id * 10 })) }));
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls.find((c) => c.path === '/api/jobs/rejected/ok/undo')?.body).toEqual({ items: [32, 31].map((id) => ({ jobId: id, eventId: id * 10 })) }));
+  });
+
+  it('a closed post alone in its group: a double "Keep it out" sends only it, once, and Undo says "1 job"', async () => {
+    data = { ...data, closed: [gone(21, 1)], jobs: data.jobs.filter((j) => j.id !== 22 && j.id !== 23) };
+    await live({ start: 'filtered' });
+    press('Keep it out');
+    press('Keep it out');
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('1 job is back in Filtered.')).toBeTruthy();
+    const body = { items: [{ jobId: 21, eventId: 210 }] };
+    expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/rejected/ok', body], ['/api/jobs/rejected/ok/undo', body]]);
   });
 
   it('Keep all on closed posts answered elsewhere sends the closed ones left', async () => {

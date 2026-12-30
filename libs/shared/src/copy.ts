@@ -290,7 +290,7 @@ export const copy = {
     backToast: (company: string) => `${company} moved back to To decide.`,
     more: (k: number) => `Show ${k} more`,
     undoBack: (what: string) => `${what} is back in Filtered.`,
-    undoBackAll: (n: number) => `${n} jobs are back in Filtered.`,
+    undoBackAll: (n: number) => (n === 1 ? '1 job is back in Filtered.' : `${n} jobs are back in Filtered.`),
   },
   /** The user's own fit scores; `Label` is a SCORE_LABEL. */
   yours: {

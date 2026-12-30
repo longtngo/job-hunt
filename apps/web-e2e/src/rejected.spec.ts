@@ -217,7 +217,7 @@ test('after Keep all out failed, a later refetch that takes a row away moves no 
   await page.keyboard.press('Enter');
   await expect(page.locator('[data-message-bar]')).toContainText('That job is no longer in Filtered.');
   server.drop(101);
-  server.drop(102); // one left: Keep all out goes too
+  server.drop(102); // one left: the button stays, as "Keep it out"
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   const refetched = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/jobs');
   await refocusWindow(page);

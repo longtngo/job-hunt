@@ -205,7 +205,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       }
       const items = sent;
       const of = new Set(all.map((j) => kinds.get(j.id)));
-      toast(copy.rejected.okAllToast(items.length), { undo: { said: copy.rejected.undoBackAll(items.length), failed: "Couldn't undo Keep all out.", run: () => {
+      toast(copy.rejected.okAllToast(items.length), { undo: { said: copy.rejected.undoBackAll(items.length), failed: `Couldn't undo Keep ${all.length === 1 ? 'it' : 'all'} out.`, run: () => {
         const back = undoOk.mutateAsync({ items });
         setFolded((f) => new Set([...f].filter((k) => !of.has(k)))); // the rows come back in sight, and take focus
         focusAfterUndo(`article[data-job-id="${items[0].jobId}"]`, back);
@@ -339,8 +339,8 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && canApply(j) ? ticked.has(j.id) : undefined} />
   );
   const keepButton = (all: JobSummary[], about?: string) => {
-    const words = `Keep all ${all.length} out`;
-    return all.length > 1 && (
+    const words = all.length === 1 ? 'Keep it out' : `Keep all ${all.length} out`;
+    return (
       <Button variant="ghost" className={`${ICON} shrink-0`} aria-label={words} title={words} aria-describedby={about} disabled={ok.isPending || out > 0} onClick={(e) => { if (!listMoved(e)) void keepAll(all); }}><Trash2Icon /></Button>
     );
   };
