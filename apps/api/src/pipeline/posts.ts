@@ -34,13 +34,39 @@ export function registrableDomain(host: string): string {
 
 const ATS_HOSTS = ['jobs.ashbyhq.com', 'boards.greenhouse.io', 'job-boards.greenhouse.io', 'jobs.lever.co', 'jobs.smartrecruiters.com', 'apply.workable.com'];
 
-/** The employer's own post: a known ATS, or a domain named after the company. Decided here, never by the model. */
-export function isEmployerHost(host: string, company: string): boolean {
-  const h = host.replace(/\.$/, '');
-  if (ATS_HOSTS.includes(h) || h.endsWith('.myworkdayjobs.com')) return true;
-  // Accents fold away; a name holding any other letter is no domain's, so its latin fragment never matches.
+const boardHost = (h: string) => ATS_HOSTS.includes(h) || h.endsWith('.myworkdayjobs.com');
+
+/** The board's name folded to compare: decoded (a broken escape is no board, never a throw), lower case, NFKD, only a-z and 0-9. */
+const foldBoard = (s: string): string | null => {
+  try { return decodeURIComponent(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/gu, ''); } catch { return null; }
+};
+
+/** The company's name in a job board link, folded: the first part of the path (a Greenhouse embed carries it in `for`, a Workable
+ * /j/<id> names no board), the first host label on Workday. Null when the link names no board. */
+function boardName(u: URL, h: string): string | null {
+  if (!boardHost(h)) return null;
+  const seg = u.pathname.split('/')[1] ?? '';
+  if (h === 'apply.workable.com' && seg === 'j') return null; // a job link, not a board
+  if (h === 'boards.greenhouse.io' && seg === 'embed') {
+    const f = u.searchParams.get('for');
+    return f === null ? null : foldBoard(f);
+  }
+  return foldBoard(h.endsWith('.myworkdayjobs.com') ? h.split('.')[0] : seg);
+}
+
+/** The employer's own post: a job board whose name is the company's, or a domain named after the company. Decided here, never by the model. */
+export function isEmployerUrl(url: string, company: string): boolean {
+  const u = new URL(url);
+  const h = u.hostname.replace(/\.$/, '');
+  // Accents fold away; a name holding any other letter never matches a board's a-z name, and is no domain's either.
   const name = companyKey(company).normalize('NFKD').replace(/[\p{M} ]/gu, '');
-  return /^[a-z0-9]+$/.test(name) && registrableDomain(h).split('.')[0] === name;
+  if (!/^[a-z0-9]+$/.test(name)) return false;
+  if (boardHost(h)) {
+    // Equal, or one holds the other with at least three characters on the shorter side ("acmecareers" for Acme).
+    const board = boardName(u, h);
+    return board !== null && (board === name || (board.includes(name) && name.length >= 3) || (name.includes(board) && board.length >= 3));
+  }
+  return registrableDomain(h).split('.')[0] === name;
 }
 
 /** The search's links worth judging, in its order: http(s), no credentials, a valid key, a public host, one per key, not the job's own link or

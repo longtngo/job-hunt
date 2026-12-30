@@ -13,7 +13,7 @@ import { openDb, type DbHandle } from '../db/db';
 import { jobs, runs } from '../db/schema';
 import { FakeReader } from '../reader/page-reader';
 import { handlers } from './handlers';
-import { asParse, isEmployerHost, keepCandidates, MAX_CANDIDATES, postsCompany, registrableDomain } from './posts';
+import { asParse, isEmployerUrl, keepCandidates, MAX_CANDIDATES, postsCompany, registrableDomain } from './posts';
 
 vi.mock('../ai/tasks', async (orig) => {
   const actual = await orig<typeof import('../ai/tasks')>();
@@ -309,16 +309,33 @@ describe('postsCompany', () => {
 
 describe('employer host', () => {
   it.each([
-    ['jobs.ashbyhq.com', 'Initech'], ['boards.greenhouse.io', 'Initech'], ['job-boards.greenhouse.io', 'Initech'], ['jobs.lever.co', 'Initech'],
-    ['acme.wd5.myworkdayjobs.com', 'Initech'], ['jobs.smartrecruiters.com', 'Initech'], ['apply.workable.com', 'Initech'],
-    ['careers.avaya.com', 'Avaya'], ['clipboardhealth.com', 'Clipboard Health'], ['www.initech.co.uk', 'Initech, Inc.'], ['initech.com.', 'Initech'],
-    ['initech.com', '-Ini tech\n$|[*'], ['nestle.com', 'Nestlé'],
-  ])('%s is %j\'s own', (host, company) => expect(isEmployerHost(host, company)).toBe(true));
+    ['https://jobs.ashbyhq.com/initech/1', 'Initech'], ['https://boards.greenhouse.io/initech/jobs/1', 'Initech'],
+    ['https://job-boards.greenhouse.io/initech/jobs/1', 'Initech'], ['https://jobs.lever.co/initech/1', 'Initech'],
+    ['https://jobs.smartrecruiters.com/initech/1', 'Initech'], ['https://apply.workable.com/initech/', 'Initech'],
+    ['https://initech.wd5.myworkdayjobs.com/x', 'Initech'], ['https://boards.greenhouse.io/embed/job_board?for=initech', 'Initech'],
+    ['https://jobs.lever.co/initechcareers/1', 'Initech'], ['https://jobs.lever.co/initech/1', 'Initech Systems'],
+    ['https://jobs.lever.co/go/1', 'Go'],
+    // Uppercase and accented on both sides; at two letters the contains rule (>=3) cannot mask a broken fold.
+    ['https://jobs.lever.co/G%C3%96/1', 'Gö'],
+    ['https://careers.avaya.com/x', 'Avaya'], ['https://clipboardhealth.com/x', 'Clipboard Health'],
+    ['https://www.initech.co.uk/x', 'Initech, Inc.'], ['https://initech.com./x', 'Initech'],
+    ['https://initech.com/x', '-Ini tech\n$|[*'], ['https://nestle.com/x', 'Nestlé'],
+  ])('%s is %j\'s own', (url, company) => expect(isEmployerUrl(url, company)).toBe(true));
   it.each([
-    ['himalayas.app', 'Initech'], ['freehire.me', 'Initech'], ['initech.freehire.me', 'Initech'], ['initech.com.evil.io', 'Initech'],
-    ['myworkdayjobs.com.evil.io', 'Initech'], ['evilmyworkdayjobs.com', 'Initech'], ['evil-jobs.lever.co.io', 'Initech'], ['.com', '株式会社'],
-    ['go.com', 'Яндекс Go'], ['abc.com', '株式会社 ABC'], ['яндексgo.com', 'Яндекс Go'],
-  ])('%s is not %j\'s', (host, company) => expect(isEmployerHost(host, company)).toBe(false));
+    ['https://jobs.lever.co/jobgether/1', 'Initech'], ['https://jobs.lever.co/mongodb/1', 'Go'],
+    // 'J' keys to 'j', the only company the board-less /j/ link could ever match: any other company makes this row vacuous.
+    ['https://apply.workable.com/j/abc123', 'J'], ['https://acme.wd5.myworkdayjobs.com/x', 'Initech'],
+    ['https://boards.greenhouse.io/inite%zz/jobs/1', 'Initech'],
+    // A name holding letters outside a-z never matches, even when its latin fragment is the board's.
+    ['https://boards.greenhouse.io/abc/jobs/1', '株式会社 ABC'],
+    // A board of two letters inside a longer name does not match.
+    ['https://jobs.lever.co/in/1', 'Initech'],
+    ['https://himalayas.app/x', 'Initech'], ['https://freehire.me/x', 'Initech'], ['https://initech.freehire.me/x', 'Initech'],
+    ['https://initech.com.evil.io/x', 'Initech'], ['https://myworkdayjobs.com.evil.io/x', 'Initech'],
+    ['https://evilmyworkdayjobs.com/x', 'Initech'], ['https://evil-jobs.lever.co.io/x', 'Initech'],
+    ['https://.com/x', '株式会社'], ['https://go.com/x', 'Яндекс Go'], ['https://abc.com/x', '株式会社 ABC'],
+    ['https://яндексgo.com/x', 'Яндекс Go'],
+  ])('%s is not %j\'s', (url, company) => expect(isEmployerUrl(url, company)).toBe(false));
   it('registrableDomain takes two labels, or three under a country second level', () => {
     expect(registrableDomain('a.b.initech.com')).toBe('initech.com');
     expect(registrableDomain('careers.initech.co.uk')).toBe('initech.co.uk');

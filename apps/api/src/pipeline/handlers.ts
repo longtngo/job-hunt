@@ -19,7 +19,7 @@ import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-re
 import { savePage } from '../skills/state';
 import type { Lookup } from '../search/liveness';
 import type { Handler, MatchProgress } from './pipeline.service';
-import { asParse, isEmployerHost, JUDGE_MS, keepCandidates, POST_MIN, postsCompany } from './posts';
+import { asParse, isEmployerUrl, JUDGE_MS, keepCandidates, POST_MIN, postsCompany } from './posts';
 
 type JobRow = typeof jobs.$inferSelect;
 
@@ -130,7 +130,7 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
           candidates.push({ url: c.url, verdict: res.output.verdict, ...(confidence !== undefined && { confidence }), reason: res.output.reason });
           if (res.output.verdict !== 'same' || confidence === undefined || confidence < POST_MIN) continue;
           const title = c.title?.trim() ?? '';
-          posts.push({ url: c.url, urlKey: c.urlKey, site: siteName(c.url), title: title && fold(title) !== fold(post.positionTitle) ? title : null, employer: isEmployerHost(new URL(c.url).hostname, company), confidence });
+          posts.push({ url: c.url, urlKey: c.urlKey, site: siteName(c.url), title: title && fold(title) !== fold(post.positionTitle) ? title : null, employer: isEmployerUrl(c.url, company), confidence });
         } catch (e) {
           if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
           failedJudges++;
