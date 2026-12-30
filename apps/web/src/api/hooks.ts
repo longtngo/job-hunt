@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -664,14 +664,15 @@ export function useInstallBrowser() {
   return () => api<BrowserState>('POST', 'browser/install').then((s) => qc.setQueryData(['browser'], s), () => qc.invalidateQueries({ queryKey: ['browser'] }));
 }
 
-const skillsQuery = { queryKey: ['skills'], queryFn: () => api<SkillsData>('GET', 'skills') };
-/** A list is being read, or about to be: a changed text is read by itself where its switch is on. None with the match off. */
-export const listReading = (d: SkillsData) => d.settings.mode === 'on' && (d.list.sources.resume || d.list.sources.linkedin) && (d.list.state === 'none' || d.list.state === 'running');
+export const skillsQuery = { queryKey: ['skills'], queryFn: () => api<SkillsData>('GET', 'skills') };
+/** A list is being read, or about to be: a changed text is read by itself where its switch is on. With the match off only a read
+ * already running counts. */
+export const listReading = (d: SkillsData) => (d.list.sources.resume || d.list.sources.linkedin) && (d.list.state === 'running' || (d.list.state === 'none' && d.settings.mode === 'on'));
 export const useSkills = () => useQuery({
   ...skillsQuery,
   refetchInterval: (q) => {
     const d = q.state.data;
-    const due = !!d && d.settings.mode === 'on' && (listReading(d) || (d.list.state === 'done' && d.list.changed.some((k) => (k === 'resume' ? d.settings.autoResume : d.settings.autoLinkedin))));
+    const due = !!d && (listReading(d) || (d.settings.mode === 'on' && d.list.state === 'done' && !d.list.held && d.list.changed.some((k) => (k === 'resume' ? d.settings.autoResume : d.settings.autoLinkedin))));
     return !due ? false : d.paused ? 10_000 : 2000;
   },
 });
@@ -708,10 +709,46 @@ export const usePutSkills = () => {
       const body = typeof b === 'function' ? await b((await qc.fetchQuery({ ...skillsQuery, staleTime: 0 })).skills) : b;
       return body && api<SkillsData>('PUT', 'skills', body); // null: nothing left to change
     },
-    ['skills', 'jobSkills'], { silent: true }, { id: 'skills' }, () => false,
+    ['skills', 'jobSkills', 'report-found'], { silent: true }, { id: 'skills' }, () => false,
   );
 };
-export const useReadSkills = () => useApi(() => api<SkillsData>('POST', 'skills/read'), ['skills', 'jobSkills'], undefined, undefined, () => false);
+const useListAction = (path: 'read' | 'stop' | 'undo') => useReportWrite(() => api<SkillsData>('POST', `skills/${path}`), ['skills', 'jobSkills', 'jobs', 'job']);
+export const useReadSkills = () => useListAction('read');
+export const useStopSkills = () => useListAction('stop');
+/** Puts back the list from before the last read. */
+export const useUndoSkills = () => useListAction('undo');
+/** The reading of your reports; null when no Reports tool is linked. */
+export const useReportSkills = () => useQuery({
+  queryKey: ['report-skills'], queryFn: () => api<ReportSkillsStatus | null>('GET', 'report-skills'),
+  refetchInterval: (q) => (q.state.data?.state === 'running' ? 2000 : false),
+});
+/** The last list that loaded: a load that fails, on a new key too, takes nothing off the screen. */
+const lastFound = new WeakMap<QueryClient, FoundSkill[]>();
+/** The skills your reports show: asked again as a reading moves on, and after a new list of your own skills. */
+export function useFoundSkills() {
+  const { data: status } = useReportSkills();
+  // Only the list's date, from what My skills has read: a fetch of its own at every mount would ask twice.
+  const { data: madeAt } = useQuery({ ...skillsQuery, refetchOnMount: false, select: (d) => d.list.madeAt });
+  const qc = useQueryClient();
+  const found = useQuery({
+    queryKey: ['report-found', status?.state, status?.read, status?.readAt, madeAt], enabled: !!status,
+    queryFn: async () => { const list = await api<FoundSkill[]>('GET', 'report-skills/found'); lastFound.set(qc, list); return list; },
+  });
+  return { data: found.data ?? lastFound.get(qc), dataUpdatedAt: found.dataUpdatedAt, isError: found.isError, refetch: found.refetch };
+}
+/** A write about the reports, or about the reading of your list. Whatever its answer, a refusal too, what it is about is asked again: a page left behind would have
+ * every next press refused as well, and with the tool unlinked meanwhile the box goes. */
+function useReportWrite<V, R>(fn: (v: V) => Promise<R>, keys = ['report-skills', 'report-found'], own?: { meta: { silent: true }; scope: { id: string } }) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: fn, ...own, onSettled: () => Promise.all(keys.map((k) => qc.invalidateQueries({ queryKey: [k] }))) });
+}
+export const useReadReports = () => useReportWrite(() => api<ReportSkillsStatus | null>('POST', 'report-skills/read'));
+export const useStopReports = () => useReportWrite(() => api<ReportSkillsStatus | null>('POST', 'report-skills/stop'));
+export const useReportFolder = () => useReportWrite((b: ReportFolderPatch) => api<ReportSkillsStatus | null>('PUT', 'report-skills/folders', b));
+/** An answer changes My skills too, so `turn`, which saves it or takes it back, takes its turn with the other writes of it. */
+export const useReportAnswer = () => useReportWrite(
+  (turn: () => Promise<string | void>) => turn(), ['report-found', 'report-skills', 'skills', 'jobSkills', 'jobs', 'job'], { meta: { silent: true }, scope: { id: 'skills' } },
+);
 export const useMatchJob = (id: number) => useApi(() => api<JobSkills>('POST', `jobs/${id}/skills`), ['jobSkills'], undefined, undefined, () => false);
 
 /** The code the Chrome extension pairs with. Desktop app only: the route answers only the shell. */

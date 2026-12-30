@@ -36,7 +36,7 @@ it.each([['shadow', 'on'], ['off', 'off']])('migration 0042 turns a %s row into 
   migrate(db, { migrationsFolder: REAL });
   expect(raw.prepare('select * from skill_list').get()).toEqual({
     id: 1, resume_key: 'k', list_json: '[1]', edits_json: '{"a":1}', window_years: 7, share: 60, mode: now, state: 'done', error: null,
-    resume_hash: null, linkedin_hash: null, auto_resume: 1, auto_linkedin: 1, made_at: null, tried_key: null,
+    resume_hash: null, linkedin_hash: null, auto_resume: 1, auto_linkedin: 1, made_at: null, tried_key: null, prev_json: null, held_key: null, held_why: null,
   });
   expect(raw.prepare('select job_id, state, owed from skill_matches').get()).toEqual({ job_id: 1, state: 'done', owed: 0 });
   raw.close();

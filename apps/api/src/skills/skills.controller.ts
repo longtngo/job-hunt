@@ -30,6 +30,14 @@ export class SkillsController {
     return this.view.read();
   }
 
+  @Post('skills/stop') @HttpCode(200) stop() {
+    return this.view.stop();
+  }
+
+  @Post('skills/undo') @HttpCode(200) undo() {
+    return this.view.undo();
+  }
+
   @Get('jobs/:id/skills') job(@Param('id', ParseIntPipe) id: number) {
     return this.view.job(id);
   }

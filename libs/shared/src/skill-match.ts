@@ -114,6 +114,12 @@ export type SkillsData = {
     changed: ('resume' | 'linkedin')[];
     /** The texts the list was made from; the ones there are now when that is not known. */
     sources: { resume: boolean; linkedin: boolean };
+    /** A read is under way or asked for, and there is a list to stop it for. */
+    canStop: boolean;
+    /** Why no read starts by itself. */
+    held: 'stopped' | 'undone' | null;
+    /** What the last read changed; null when it changed nothing or there was no list before. */
+    change: { added: string[]; gone: string[]; other: number } | null;
   };
   matches: Record<MatchState, number>;
   /** The newest unresolved failure: of the match rows that still have an error, waiting or failed, the one queued (or, failed
@@ -138,7 +144,7 @@ export type JobSkills = {
   noTechnology: boolean;
 };
 
-const EditChange = z
+export const EditChange = z
   .strictObject({ ...EDIT, lastYear: z.int().min(1970).optional() })
   .refine(changesSomething, 'Give a kind, a lastYear or counts');
 export const SkillsPatch = z.strictObject({

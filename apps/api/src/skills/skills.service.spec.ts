@@ -10,6 +10,7 @@ import { handlers } from '../pipeline/handlers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { FakeReader } from '../reader/page-reader';
 import { ProfileService } from '../profile/profile.service';
+import { SkillsView } from './skills-view';
 import { SkillsService } from './skills.service';
 import { hashOf, LIST_FAILED, putList, queueMatch, readSettings, resumeKeyOf, savePage, skillSettings } from './state';
 import { fakes, HOLD, LIST, option, PARSE, REPLY, skill, type Task } from './test-helpers';
@@ -825,6 +826,250 @@ describe('the list and the names sent (I7)', () => {
     const l = resumeKeyOf({ resumeText: null, linkedinText: 'x' });
     expect([k, l]).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), expect.stringMatching(/^[0-9a-f]{64}$/)]);
     expect(k).not.toBe(l);
+  });
+});
+
+describe('Stop and Undo', () => {
+  const NEWER = { skills: [skill('Alpha'), skill('Gamma')] };
+  const quiet = () => vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  const s = () => readSettings(f.handle);
+  const names = () => s().list?.map((x) => x.name);
+  const lists = () => ai.of('skillList').length;
+  const view = () => new SkillsView(f.handle, f.svc, svc, pipe as unknown as PipelineService, () => f.clock.t);
+  const settle = async (change?: () => void) => {
+    change?.();
+    svc.wake();
+    await flush();
+  };
+  const newText = async (t: string) => {
+    setResume(t);
+    (profiles as unknown as { textChanged(): void }).textChanged();
+    await flush();
+  };
+  /** A first list, then what each further list call answers. */
+  const listed = async (next: unknown = NEWER) => {
+    on();
+    await flush();
+    ai.plan = (t) => (t === 'skillList' ? next : REPLY);
+    f.clock.t += 1000;
+  };
+  /** Read again, and on to the end. */
+  const readOnce = async () => {
+    svc.readAgain();
+    await flush();
+    f.clock.t += 1000;
+  };
+
+  it.each(['reply', 'error'] as const)('a stopped read writes nothing and is not tried again, its late %s included (I14)', async (end) => {
+    await listed(HOLD);
+    await readOnce();
+    expect(view().data().list.canStop).toBe(true);
+    expect(view().stop().list).toMatchObject({ state: 'done', held: 'stopped', canStop: false, error: null });
+    const call = ai.of('skillList')[1];
+    expect(call.signal.aborted).toBe(true);
+    const stored = s();
+    if (end === 'reply') call.reply(NEWER);
+    else call.fail(loggedOut());
+    await flush();
+    expect([s(), lists(), svc.held()]).toEqual([stored, 2, false]);
+  });
+
+  it('Read again pressed before the stopped call ends: its reply is not written and the new call is made after it (I14)', async () => {
+    await listed(HOLD);
+    await readOnce();
+    view().stop();
+    await readOnce();
+    ai.of('skillList')[1].reply(NEWER);
+    await flush();
+    expect([names(), s().state, lists()]).toEqual([['Alpha', 'Beta'], 'running', 3]);
+  });
+
+  it('after Stop these texts are not read by themselves; a new text, a switch going on and Read again each start one (I12)', async () => {
+    quiet();
+    await listed(HOLD);
+    const stopNewText = async (t: string) => {
+      await newText(t);
+      view().stop();
+      ai.of('skillList').at(-1)!.fail(new Error('aborted'));
+      await flush();
+    };
+    await stopNewText('B');
+    await settle();
+    expect(lists()).toBe(2);
+    paused = true; // another text and back again, before any read could start
+    await newText('C');
+    await newText('B');
+    paused = false;
+    await settle();
+    expect(lists()).toBe(3);
+
+    view().stop();
+    ai.of('skillList').at(-1)!.fail(new Error('aborted'));
+    await settle(() => view().put({ autoResume: true })); // on already
+    expect(lists()).toBe(3);
+    await settle(() => view().put({ autoResume: false }));
+    await settle(() => view().put({ autoResume: true }));
+    expect(lists()).toBe(4);
+    view().stop();
+    ai.of('skillList').at(-1)!.fail(new Error('aborted'));
+    await settle(() => view().put({ autoLinkedin: false }));
+    await settle(() => view().put({ autoLinkedin: true }));
+    expect(lists()).toBe(5);
+
+    view().stop();
+    ai.of('skillList').at(-1)!.fail(new Error('aborted'));
+    paused = true; // asked for, and not started
+    await readOnce();
+    expect(view().data().list.held).toBeNull();
+    paused = false;
+    await settle();
+    expect(lists()).toBe(6);
+  });
+
+  it.each<[string, () => void]>([
+    ['its texts changed with nothing to say so (a crash before the hook)', () => setResume('B')],
+    ['the stored list cannot be read', () => putList(f.handle, { listJson: '{{' })],
+  ])('a hold ends when %s', async (_what, change) => {
+    await listed(HOLD);
+    await readOnce();
+    view().stop();
+    ai.of('skillList')[1].fail(new Error('aborted'));
+    await flush();
+    await settle(change);
+    expect([lists(), view().data().list.held]).toEqual([3, null]);
+  });
+
+  it('Stop needs a stored list and a read asked for or running', async () => {
+    await listed(HOLD);
+    expect(() => view().stop()).toThrow('There is no read to stop');
+    paused = true; // asked for, not running
+    await readOnce();
+    expect(view().data().list.canStop).toBe(true);
+    putList(f.handle, { listJson: null });
+    expect(view().data().list.canStop).toBe(false);
+    expect(() => view().stop()).toThrow('There is no read to stop');
+  });
+
+  it('a queued match starts once the read it waited for is stopped, and the other matches stay', async () => {
+    await listed(HOLD);
+    const [a, b] = [job(), job()];
+    svc.queue(a);
+    await until(a, 'done');
+    const kept = row(a);
+    paused = true;
+    await readOnce();
+    svc.queue(b);
+    await flush(); // both wait, and nothing but a kick looks again for minutes
+    paused = false;
+    view().stop(); // before the worker made the asked call
+    await until(b, 'done');
+    expect(row(a)).toEqual(kept);
+  });
+
+  it('a finished read says what changed; Undo restores list, hashes and date exactly, once (I13)', async () => {
+    await listed();
+    const was = s();
+    setResume('I built other things.');
+    await readOnce();
+    expect(view().data().list.change).toEqual({ added: ['Gamma'], gone: ['Beta'], other: 0 });
+    quiet();
+    ai.plan = () => new Error('boom'); // a failed read after it leaves the list and what Undo holds
+    await readOnce();
+    expect(view().data().list.state).toBe('failed');
+    expect(view().undo().list).toMatchObject({ state: 'done', held: 'undone', change: null, error: null });
+    const { list, resumeKey, resumeHash, linkedinHash, madeAt } = s();
+    expect({ list, resumeKey, resumeHash, linkedinHash, madeAt }).toEqual({
+      list: was.list, resumeKey: was.resumeKey, resumeHash: was.resumeHash, linkedinHash: was.linkedinHash, madeAt: was.madeAt,
+    });
+    await settle();
+    expect(lists()).toBe(4); // the present text is not read again by itself (I12)
+    expect(() => view().undo()).toThrow('There is nothing to undo');
+  });
+
+  it('a skill your edits keep is not gone, another kind or year counts, and a read that changed nothing leaves nothing to undo', async () => {
+    await listed({ skills: [skill('Alpha')] });
+    view().put({ edits: [['Beta', { counts: 'always' }]] });
+    await readOnce();
+    expect(view().data().list.change).toBeNull(); // the one that left is kept
+    ai.plan = () => ({ skills: [skill('Alpha', { lastYear: 2001 })] });
+    await readOnce();
+    expect(view().data().list.change).toEqual({ added: [], gone: [], other: 1 });
+    await readOnce();
+    expect(view().data().list.change).toBeNull();
+    expect(() => view().undo()).toThrow('There is nothing to undo');
+  });
+
+  it('a skill you added, or whose kind or year you set, is not told as news', async () => {
+    await listed({ skills: [skill('Alpha', { lastYear: 2001 }), skill('Beta', { kind: 'language' }), skill('Gamma'), skill('Delta')] });
+    view().put({ edits: [['Alpha', { lastYear: 2020 }], ['Beta', { kind: 'cloud' }], ['Gamma', { kind: 'tool' }]] });
+    await readOnce();
+    expect(view().data().list.change).toEqual({ added: ['Delta'], gone: [], other: 0 });
+  });
+
+  it('with the mode off no read is under way, so Undo is not refused', async () => {
+    await listed();
+    await readOnce();
+    putList(f.handle, { mode: 'off' });
+    setResume('I built other things.'); // wanted, were the mode on
+    expect(view().data().list.canStop).toBe(false);
+    expect(view().undo().list.held).toBe('undone');
+  });
+
+  it.each(['stop', 'undo'] as const)('after %s an account error that still holds the calls is no longer shown', async (press) => {
+    quiet();
+    await listed();
+    await readOnce();
+    ai.plan = () => loggedOut();
+    if (press === 'stop') await readOnce(); // asked for again, held back
+    else {
+      await newText('B'); // read by itself, and failed
+      view().put({ autoResume: false }); // so nothing is wanted, and nothing has looked at the error since
+    }
+    expect(view().data().list.error).toEqual(expect.any(String));
+    expect(view()[press]().list.error).toBeNull();
+    expect(svc.held()).toBe(true);
+  });
+
+  it('a change of kind alone can be undone', async () => {
+    await listed({ skills: [skill('Alpha', { kind: 'language' }), skill('Beta')] });
+    await readOnce();
+    expect(view().data().list.change).toEqual({ added: [], gone: [], other: 1 });
+  });
+
+  it('Undo is refused while a read is under way', async () => {
+    await listed();
+    await readOnce();
+    ai.plan = () => HOLD;
+    await readOnce();
+    expect(() => view().undo()).toThrow('The list is being read: stop that first');
+    expect(names()).toEqual(['Alpha', 'Gamma']);
+  });
+
+  it('after Undo a match made with the undone list is stale, an older one is current again (I18)', async () => {
+    await listed();
+    const [a, b] = [job(), job()];
+    svc.queue(a);
+    await until(a, 'done');
+    f.clock.t += 1000;
+    await readOnce();
+    svc.queue(b);
+    await until(b, 'done');
+    view().undo();
+    expect([view().job(a).stale, view().job(b).stale]).toEqual([false, true]);
+  });
+
+  it('a match running while Undo is pressed is made again with the list put back (I18)', async () => {
+    await listed();
+    await readOnce();
+    ai.plan = () => HOLD;
+    const a = job();
+    svc.queue(a);
+    await calls(1);
+    view().undo();
+    ai.of('skillMatch')[0].reply(REPLY);
+    await calls(2);
+    expect(row(a)).toMatchObject({ state: 'running', replyJson: null });
+    expect(ai.of('skillMatch')[1].prompt).toContain('Beta');
   });
 });
 

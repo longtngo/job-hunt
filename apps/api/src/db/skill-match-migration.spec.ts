@@ -37,7 +37,7 @@ it('migration 0040 adds the two skill tables, empty, to a database with jobs, an
   expect(raw.prepare('select * from skill_list').all()).toEqual([]);
   expect(raw.prepare('select * from skill_matches').all()).toEqual([]);
   raw.prepare('insert into skill_list(id) values (1)').run();
-  expect(raw.prepare('select * from skill_list').get()).toEqual({ id: 1, resume_key: null, list_json: null, edits_json: '{}', window_years: 5, share: 80, mode: 'off', state: 'none', error: null, resume_hash: null, linkedin_hash: null, auto_resume: 1, auto_linkedin: 1, made_at: null, tried_key: null });
+  expect(raw.prepare('select * from skill_list').get()).toEqual({ id: 1, resume_key: null, list_json: null, edits_json: '{}', window_years: 5, share: 80, mode: 'off', state: 'none', error: null, resume_hash: null, linkedin_hash: null, auto_resume: 1, auto_linkedin: 1, made_at: null, tried_key: null, prev_json: null, held_key: null, held_why: null });
   raw.prepare('insert into skill_matches(job_id) values (1)').run();
   expect(raw.prepare('select * from skill_matches').get()).toEqual({ job_id: 1, page_read_id: null, page_text: null, read_run_id: null, resume_key: null, source: null, reply_json: null, model: null, cost_usd: null, matched_at: null, ms: null, state: 'none', attempts: 0, error: null, queued_at: null, owed: 0 });
   expect(() => raw.prepare('insert into skill_matches(job_id) values (9)').run()).toThrow(/FOREIGN KEY/);

@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { effectiveSkills, skillKey, type ListSkill, type SkillEdits, type SkillsData } from '@jh/shared';
 import { toast } from '@/lib/messages';
@@ -70,7 +70,7 @@ beforeEach(() => {
   list = LIST();
   edits = {};
   windowYears = 5;
-  about = { state: 'done', error: null, current: true, madeAt: '2026-12-23T12:00:00.000Z', changed: [], sources: { resume: true, linkedin: true } };
+  about = { state: 'done', error: null, current: true, madeAt: '2026-12-23T12:00:00.000Z', changed: [], sources: { resume: true, linkedin: true }, canStop: false, held: null, change: null };
   paused = false;
   mode = 'on';
   auto = { autoResume: true, autoLinkedin: true };
@@ -796,12 +796,133 @@ describe('My skills', () => {
     expect(await screen.findByRole('button', { name: 'See all 6 skills' }, { timeout: 4000 })).toBeTruthy();
   });
 
-  it.each(['on', 'off'] as const)('asks again for a read that is due only with the match %s', async (m) => {
+  it.each([['on', null, 'done', true], ['off', null, 'done', false], ['on', 'stopped', 'done', false], ['off', null, 'running', true]] as const)('asks again for a read that is due or running: match %s, held %s, %s', async (m, h, state, asks) => {
     mode = m;
-    about = { ...about, changed: ['resume'] };
+    about = { ...about, changed: ['resume'], held: h, state, canStop: state === 'running' };
     await open();
+    if (state === 'running') expect(buttons()).toEqual(['Stop']); // switched off during the read: it can still be stopped
+    if (asks) return waitFor(() => expect(gets).toBeGreaterThan(1), { timeout: 4000 });
     await act(() => new Promise((r) => setTimeout(r, 2500)));
-    expect(gets > 1).toBe(m === 'on');
+    expect(gets).toBe(1);
+  });
+
+  const buttons = () => within(box()).queryAllByRole('button').map((b) => b.textContent);
+  const pressBox = (name: string) => fireEvent.click(within(box()).getByRole('button', { name }));
+  const frames = () => act(() => new Promise((r) => setTimeout(r, 100)));
+  const reply = (path: 'stop' | 'undo', change: Partial<SkillsData['list']>) =>
+    server.use(http.post(`*/api/skills/${path}`, () => { about = { ...about, ...change }; return HttpResponse.json(data()); }));
+
+  it('Stop stops the read, says the skills are as before, and Read again has focus', async () => {
+    about = { ...about, state: 'running', canStop: true };
+    reply('stop', { state: 'done', canStop: false, held: 'stopped' });
+    await open();
+    expect(buttons()).toEqual(['Stop']);
+    expect(box().querySelector('.animate-spin')).toBeTruthy();
+    pressBox('Stop');
+    await waitFor(() => expect(buttons()).toEqual(['Read again']));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Read again'));
+    expect(said()).toEqual(['Stopped. Your skills are as before.']);
+  });
+
+  it('offers Stop while a read waits on a pause, and none for one only due', async () => {
+    paused = true;
+    about = { ...about, state: 'none', canStop: true };
+    await open();
+    expect(buttons()).toEqual(['Stop']);
+    cleanup();
+    paused = false;
+    about = { ...about, state: 'done', changed: ['resume'] };
+    await open();
+    expect(buttons()).toEqual(['Read again']);
+  });
+
+  it('a read that ends by itself hands Stop\'s focus to Read again', async () => {
+    about = { ...about, state: 'running', canStop: true };
+    await open();
+    within(box()).getByRole('button', { name: 'Stop' }).focus();
+    about = { ...about, state: 'done', canStop: false, change: { added: ['Rust'], gone: [], other: 0 } };
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Read again'), { timeout: 4000 });
+  });
+
+  it('after Read again, Stop has focus once the read is under way', async () => {
+    server.use(http.post('*/api/skills/read', () => { about = { ...about, state: 'none', canStop: true }; return HttpResponse.json(data(), { status: 202 }); }));
+    await open();
+    pressBox('Read again');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Stop'));
+  });
+
+  it('leaves focus where the person put it while a press was out', async () => {
+    about = { ...about, state: 'running', canStop: true };
+    reply('stop', { state: 'done', canStop: false });
+    await open();
+    pressBox('Stop');
+    const elsewhere = screen.getByRole('button', { name: /^See all/ });
+    elsewhere.focus();
+    await waitFor(() => expect(buttons()).toEqual(['Read again']));
+    await frames();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('a refused press gives focus back to its button', async () => {
+    server.use(http.post('*/api/skills/read', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
+    await open();
+    pressBox('Read again');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Read again'));
+  });
+
+  it('a press refused as already done asks for the skills again', async () => {
+    about = { ...about, change: { added: ['Rust'], gone: [], other: 0 } };
+    server.use(http.post('*/api/skills/undo', () => { about = { ...about, change: null }; return HttpResponse.json({ message: 'There is nothing to undo' }, { status: 409 }); }));
+    await open();
+    pressBox('Undo');
+    await waitFor(() => expect(buttons()).toEqual(['Read again']));
+  });
+
+  it('a held Enter and the second click of a double one do nothing', async () => {
+    await open();
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Read again' }), { key: 'Enter', repeat: true })).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Read again' }), { detail: 2 });
+    await frames();
+    expect(reads).toBe(0);
+  });
+
+  const thirteen = Array.from({ length: 13 }, (_, i) => `N${i + 1}`);
+  it.each([
+    ['both kinds, long, and others', { added: thirteen, gone: thirteen.slice(0, 12), other: 3 },
+      ['Read Dec 23: 13 new, 12 gone. Your own changes stay.', `+ New: ${thirteen.slice(0, 12).join(', ')}, and 1 more`, `− Gone: ${thirteen.slice(0, 12).join(', ')}`, '3 with another year or kind.']],
+    ['only others', { added: [], gone: [], other: 1 }, ['Read Dec 23. Your own changes stay.', '1 with another year or kind.']],
+  ])('says what the last read changed: %s', async (_case, change, lines) => {
+    about = { ...about, change };
+    await open();
+    expect(words()).toEqual(['Skills from your resume and LinkedIn profile', ...lines]);
+    expect(buttons()).toEqual(['Undo', 'Read again']);
+  });
+
+  it('keeps Undo and the changes back where a newer text is not read yet', async () => {
+    about = { ...about, change: { added: ['Rust'], gone: [], other: 0 }, changed: ['resume'] };
+    await open();
+    expect(words()[1]).toBe('Your resume changed since. These are the old skills.');
+    expect(buttons()).toEqual(['Read again']);
+    cleanup();
+    about = { ...about, changed: [], state: 'failed' };
+    await open();
+    expect(buttons()).toEqual(['Try again']);
+  });
+
+  it('Undo goes back a read and says which, over "changed since"', async () => {
+    about = { ...about, change: { added: ['Rust'], gone: [], other: 0 } };
+    reply('undo', { madeAt: '2026-12-01T12:00:00.000Z', change: null, held: 'undone', changed: ['resume'] });
+    await open();
+    pressBox('Undo');
+    await waitFor(() => expect(words()).toEqual(['Skills from your resume and LinkedIn profile', 'Read Dec 1. You undid the newer read.']));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Read again'));
+    expect(said()).toEqual(['Your skills are as they were on Dec 1.']);
+    cleanup();
+    about = { ...about, change: { added: ['Rust'], gone: [], other: 0 }, held: null, changed: [] };
+    reply('undo', { madeAt: null, change: null, held: 'undone' });
+    await open();
+    pressBox('Undo');
+    await waitFor(() => expect(said().at(-1)).toBe('Your skills are as they were before.'));
   });
 
   it.each([

@@ -16,8 +16,8 @@ import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
 import {
-  type About, aboutOf, changedSources, failedNow, hashOf, LIST_FAILED, listWanted, matchingOn, newestRead, putList, queueRow, readSettings, resumeKeyOf,
-  retryList, skillSettings,
+  type About, aboutOf, changedSources, failedNow, hashOf, LIST_FAILED, listDiff, listWanted, matchingOn, newestRead, type PrevList, putList, queueRow,
+  readSettings, resumeKeyOf, retryList, skillSettings,
 } from './state';
 
 /** One unit of work: true when the next one must wait for `retryMs`. */
@@ -25,11 +25,27 @@ type Unit = () => Promise<boolean>;
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The error's kind, and whether it is one the app waits out (never counted, never a pipeline pause), with the text the user reads. */
-const failure = (e: unknown) => {
+export const failure = (e: unknown) => {
   const kind = classify(e);
   const ctx = e instanceof AiTimeout ? { message: e.message, minutes: e.ms / 60_000 } : { message: text(e) };
   return { kind, waits: AI_PAUSE.includes(kind), error: errorMessage(kind, ctx) };
 };
+
+/** runTask's abort is the provider's to honour; the race bounds a call that ignores it. */
+export async function bounded<S extends z.ZodType>(models: Models, task: 'skillList' | 'skillMatch' | 'reportSkills', prompt: string, schema: S, signal: AbortSignal, ms: number) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      runTask(models, task, prompt, schema, signal, ms),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new AiTimeout(ms)), ms);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Matches each job's skills beside the pipeline: one call at a time, the queue is the `skill_matches` rows. Its errors never
  * fail or pause a pipeline run. It also makes the filter decisions that waited for a match (`sweepOwed`). */
@@ -38,6 +54,8 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('skills');
   private readonly ac = new AbortController();
   private busy = false;
+  /** The latest list call's own stop. */
+  private listAc?: AbortController;
   private timer?: NodeJS.Timeout;
   /** After an account error, no call starts before this time, whatever triggers come. */
   private notBefore = 0;
@@ -65,7 +83,10 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       this.kick();
     });
     this.jobs.onIngested(() => this.kick());
-    this.profiles.onTextChanged(() => this.wake());
+    this.profiles.onTextChanged(() => {
+      this.db.update(skillList).set({ heldKey: null, heldWhy: null }).run(); // a new text is read, whatever was stopped or undone
+      this.wake();
+    });
     // A list stored before the hashes: they are known only if it was made from the texts as they are.
     const s = readSettings(this.handle);
     const about = aboutOf(this.handle);
@@ -127,8 +148,15 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
   /** Read again: a new list call, whatever the texts and switches say. */
   readAgain(): void {
     this.notBefore = 0; // the user forcing a try
-    putList(this.handle, { state: 'none' });
+    putList(this.handle, { state: 'none', heldKey: null, heldWhy: null });
     this.wake();
+  }
+
+  /** Ends the list read that is asked for or running; the stored list stays, and these texts are not read again by themselves. */
+  stopRead(): void {
+    putList(this.handle, { state: 'done', error: null, heldKey: resumeKeyOf(aboutOf(this.handle)), heldWhy: 'stopped' });
+    this.listAc?.abort(new Error('Read stopped'));
+    this.wake(); // queued matches no longer wait for the list
   }
 
   /** The loop starts once the caller's transaction is over. */
@@ -256,28 +284,13 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
     return { ...f, outdated };
   }
 
-  /** runTask's abort is the provider's to honour; the race bounds a call that ignores it. */
-  private async call<S extends z.ZodType>(task: 'skillList' | 'skillMatch', prompt: string, schema: S) {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        runTask(this.models, task, prompt, schema, this.ac.signal, this.timeoutMs),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new AiTimeout(this.timeoutMs)), this.timeoutMs);
-          timer.unref();
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   private async makeList(about: About, key: string): Promise<boolean> {
     const s = readSettings(this.handle);
     const asked = s.state === 'none'; // Read again, or never made
     // Why, for the log: source names only, never their texts.
     const why = { reason: !s.list ? 'no list' : asked ? 'asked' : 'changed', changed: s.list ? changedSources(s, about) : [] };
-    putList(this.handle, { triedKey: key, state: 'running', error: null });
+    putList(this.handle, { triedKey: key, state: 'running', error: null, heldKey: null, heldWhy: null }); // a read under way is held by nothing
+    const signal = AbortSignal.any([this.ac.signal, (this.listAc = new AbortController()).signal]);
     // Read again pressed during the call leaves the state `none`: the call's end must not write over it.
     const running = eq(skillList.state, 'running');
     // Still to be made only if it was asked for or there is no list; otherwise the hashes and switches decide again.
@@ -289,13 +302,17 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       const epoch = this.pipeline.authEpoch;
       this.log.log({ event: 'skill-list-started', ...why });
       try {
-        const res = await this.call('skillList', prompts.skillList(about, new Date(started).getFullYear()), SkillListCall);
-        if (this.ac.signal.aborted) return false;
+        const res = await bounded(this.models, 'skillList', prompts.skillList(about, new Date(started).getFullYear()), SkillListCall, signal, this.timeoutMs);
+        if (signal.aborted) return false;
+        const d = s.list && listDiff(s.list, res.output.skills);
+        const prev: PrevList | null = d && d.added.length + d.gone.length + d.other
+          ? { list: s.list!, resumeKey: s.resumeKey, resumeHash: s.resumeHash, linkedinHash: s.linkedinHash, madeAt: s.madeAt?.getTime() ?? null }
+          : null;
         this.db.transaction(() => {
           // What the call was given, not the texts as they are now.
           putList(this.handle, {
             listJson: JSON.stringify(res.output.skills), resumeKey: key, resumeHash: hashOf(about.resumeText),
-            linkedinHash: hashOf(about.linkedinText), madeAt: new Date(this.now()), error: null,
+            linkedinHash: hashOf(about.linkedinText), madeAt: new Date(this.now()), error: null, prevJson: prev && JSON.stringify(prev),
           });
           this.db.update(skillList).set({ state: 'done' }).where(running).run();
           // Not owed, and the error stays, so their score stays on screen until the match is in.
@@ -305,7 +322,7 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
         this.log.log({ event: 'skill-list-done', skills: res.output.skills.length, ms: this.now() - started, costUsd: res.costUsd });
         return false;
       } catch (e) {
-        if (this.ac.signal.aborted) return false;
+        if (signal.aborted) return false;
         const { waits, error, outdated } = this.failed(e, epoch);
         this.log.warn({ event: 'skill-list-failed', attempt, error });
         if (outdated) {
@@ -335,7 +352,11 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       .where(and(eq(skillMatches.jobId, jobId), eq(skillMatches.state, 'queued'))).returning().get()!; // next() just read it queued
     const mine = and(eq(skillMatches.jobId, jobId), eq(skillMatches.state, 'running'), eq(skillMatches.attempts, claimed.attempts));
     const read = newestRead(this.handle, jobId);
-    const stale = () => newestRead(this.handle, jobId)?.id !== read?.id || listWanted(readSettings(this.handle), aboutOf(this.handle));
+    const madeAt = readSettings(this.handle).madeAt?.getTime(); // the list's date: Undo puts an older one back
+    const stale = () => {
+      const s = readSettings(this.handle);
+      return newestRead(this.handle, jobId)?.id !== read?.id || s.madeAt?.getTime() !== madeAt || listWanted(s, aboutOf(this.handle));
+    };
     const requeue = { state: 'queued' as const, attempts: 0 }; // the row's error stays: it keeps the score on screen
     const started = this.now();
     const epoch = this.pipeline.authEpoch;
@@ -346,7 +367,7 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       const skills = effectiveSkills(list, edits, { window, year: new Date(started).getFullYear() });
       // Turned-off skills too: the reply then names the one that shows a match, and the rules count it as nothing.
       const names = skills.map((s) => s.name);
-      const res = await this.call('skillMatch', prompts.skillMatch(page ?? postText(post), about, names), SkillMatchCall);
+      const res = await bounded(this.models, 'skillMatch', prompts.skillMatch(page ?? postText(post), about, names), SkillMatchCall, this.ac.signal, this.timeoutMs);
       if (this.ac.signal.aborted) return false;
       if (stale()) {
         this.db.update(skillMatches).set(requeue).where(mine).run();

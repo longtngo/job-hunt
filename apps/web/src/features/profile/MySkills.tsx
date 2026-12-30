@@ -1,27 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronLeftIcon, ChevronRight, LoaderCircle, Pencil, Plus } from 'lucide-react';
+import { ChevronLeftIcon, ChevronRight, Pencil, Plus } from 'lucide-react';
 import { copy, effectiveSkills, skillKey, type EffectiveSkill, type SkillKind, type SkillsData } from '@jh/shared';
-import { listReading, usePutSkills, useReadSkills, useSkills, type SkillsBody } from '@/api/hooks';
+import { listReading, usePutSkills, useReadSkills, useSkills, useStopSkills, useUndoSkills, type SkillsBody } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { asEdit, stillOurs, type Edits } from '@/features/detail/skill-edits';
 import { CHANGED, notSaved, saidWithUndo } from '@/features/detail/skills/actions';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
-import { readFold, saveFold } from '@/lib/folds';
 import { shortDate } from '@/lib/format';
 import { toast } from '@/lib/messages';
 import { afterGone, watchMoved } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
+import { FoundPage, FoundSection } from './FoundSkills';
+import { ReportBox } from './ReportSkills';
 import { BOX, CONTROL, SELECT, SkillsLost } from './SettingRow';
+import { Fold, KINDS, SourceBox, StopButton, useBoxPress, useFolds, usePicked, WRAPS, type Folds } from './skill-parts';
 
-const FOLDS = 'jh-skill-folds';
-const KINDS: [SkillKind, string, string][] = [
-  ['language', 'Languages', 'Language'], ['framework', 'Frameworks', 'Framework'], ['database', 'Databases', 'Database'],
-  ['cloud', 'Cloud', 'Cloud'], ['tool', 'Tools', 'Tool'], ['practice', 'Ways of working', 'Way of working'],
-];
 const COUNTS = { now: ['always', 'Full', 'counts in full'], old: ['half', 'Half', 'counts half'], no: ['never', 'Off', 'is off'] } as const;
 type State = EffectiveSkill['state'];
 const WINDOWS = [1, 2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 30];
@@ -116,45 +113,6 @@ function useSaveSkills() {
   return save;
 }
 type Save = ReturnType<typeof useSaveSkills>;
-
-/** What a select shows from its choice until that save settles: the newest choice wins, and a failed one goes back. */
-function usePicked<T>() {
-  const [picked, setPicked] = useState<ReadonlyMap<string, T>>(new Map()); // a Map: a skill named "constructor" has no choice
-  const turns = useRef(new Map<string, number>());
-  const pick = (key: string, value: T, out: Promise<unknown>) => {
-    const turn = (turns.current.get(key) ?? 0) + 1;
-    turns.current.set(key, turn);
-    setPicked((p) => new Map(p).set(key, value));
-    void out.finally(() => { if (turns.current.get(key) === turn) setPicked((p) => { const next = new Map(p); next.delete(key); return next; }); });
-  };
-  return [picked, pick] as const;
-}
-
-/** Folds as left on this device; `q`, a search, opens them all and keeps nothing. */
-function useFolds() {
-  const [mine, setMine] = useState<Record<string, boolean>>({});
-  return {
-    open: (id: string, def: boolean) => mine[id] ?? !(readFold(FOLDS, id) ?? !def),
-    set: (id: string, open: boolean) => { setMine((m) => ({ ...m, [id]: open })); if (!id.startsWith('q-')) saveFold(FOLDS, id, !open); },
-    forget: () => setMine((m) => Object.fromEntries(Object.entries(m).filter(([id]) => !id.startsWith('q-')))),
-  };
-}
-type Folds = ReturnType<typeof useFolds>;
-
-function Fold({ id, title, extra, def = true, folds, children }: { id: string; title: string; extra?: React.ReactNode; def?: boolean; folds: Folds; children: React.ReactNode }) {
-  const open = folds.open(id, def);
-  const Chevron = open ? ChevronDown : ChevronRight;
-  return (
-    <section className="mt-3">
-      <h2 className="text-base font-semibold">
-        <button type="button" aria-expanded={open} className="flex min-h-11 w-full items-center gap-2 rounded-lg text-left hover:bg-muted" onClick={() => folds.set(id, !open)}>
-          <Chevron aria-hidden className="size-4 shrink-0" /><span>{title}</span><span className="text-sm font-normal text-muted-foreground">{extra}</span>
-        </button>
-      </h2>
-      {open && <div>{children}</div>}
-    </section>
-  );
-}
 
 const Field = ({ label, className, children }: { label: string; className?: string; children: React.ReactNode }) => (
   <label className={cn('grid min-w-0 gap-0.5 text-xs text-muted-foreground', className)}>{label}{children}</label>
@@ -327,8 +285,6 @@ function Row({ s, rows }: { s: EffectiveSkill; rows: Rows }) {
   );
 }
 
-/* At large text a button's words wrap rather than leave the screen. */
-const WRAPS = 'h-auto min-h-9 max-w-full shrink py-1 whitespace-normal compact:min-h-11 max-[840px]:h-auto';
 const AddButton = ({ open, onClick }: { open: boolean; onClick: () => void }) => (
   <Button type="button" variant="outline" data-add-skill className={cn(CONTROL, WRAPS)} aria-expanded={open} onClick={onClick}><Plus aria-hidden />Add new skill</Button>
 );
@@ -340,10 +296,33 @@ const Title = ({ children, add }: { children: string; add?: React.ReactNode }) =
   </div>
 );
 
-/** Where the list comes from, and reading it again. */
+/** At most 12 of the names a read added or took away. */
+const some = (names: string[]) => (names.length > 12 ? `${names.slice(0, 12).join(', ')}, and ${names.length - 12} more` : names.join(', '));
+
+/** What the last read changed, under the day it was made. */
+function Change({ change, madeAt }: { change: NonNullable<SkillsData['list']['change']>; madeAt: string | null }) {
+  const { added, gone, other } = change;
+  const counts = [added.length && `${added.length} new`, gone.length && `${gone.length} gone`].filter(Boolean).join(', ');
+  const head = [madeAt && `Read ${shortDate(madeAt)}`, counts].filter(Boolean).join(': ');
+  const names = ([sign, word, color, list]: readonly [string, string, string, string[]]) => list.length > 0 && (
+    <p key={sign}><b aria-hidden className={color}>{sign} </b><span className="sr-only">{word}: </span>{some(list)}</p>
+  );
+  return (
+    <div className="text-muted-foreground">
+      <p>{head && `${head}. `}Your own changes stay.</p>
+      {([['+', 'New', 'text-hi', added], ['−', 'Gone', 'text-lo', gone]] as const).map(names)}
+      {other > 0 && <p>{other} with another year or kind.</p>}
+    </div>
+  );
+}
+
+/** Where the list comes from: reading it again, stopping that, and taking the last read back. */
 function Sources({ data }: { data: SkillsData }) {
   const read = useReadSkills();
-  const out = useRef(false); // a second press lands before the render that would say the first is out
+  const stop = useStopSkills();
+  const undo = useUndoSkills();
+  const box = useRef<HTMLDivElement>(null);
+  const press = useBoxPress(box);
   const { list } = data;
   const { resume, linkedin } = list.sources;
   const from = resume && linkedin ? 'your resume and LinkedIn profile' : resume ? 'your resume' : 'your LinkedIn profile';
@@ -353,27 +332,35 @@ function Sources({ data }: { data: SkillsData }) {
   const failed = list.state === 'failed';
   const off = data.settings.mode !== 'on';
   const changed = list.changed.includes('resume') ? 'Your resume' : list.changed.length ? 'Your LinkedIn profile' : null;
-  const button = (label: string) => (
-    <Button type="button" variant="outline" className={cn(CONTROL, WRAPS)} onClick={(e) => {
-      e.currentTarget.closest<HTMLElement>('[data-source]')?.focus({ preventScroll: true }); // the button goes with what it starts, and a double click presses it twice
-      if (out.current) return;
-      out.current = true;
-      read.mutate(undefined, { onSettled: () => { out.current = false; } });
-    }}>{label}</Button>
-  );
+  const change = changed ? null : list.change; // a newer text is what to act on
+  const button = (label: string, action: typeof read, said?: (d: SkillsData) => string, leads = true) => {
+    const Press = action === stop ? StopButton : Button;
+    return (
+      <Press key={label} type="button" variant="outline" data-next={leads || undefined} className={cn(CONTROL, WRAPS)} onClick={(e) => press({
+        mutate: (v, o) => action.mutate(v, { ...o, onSuccess: (d) => { if (said) toast(said(d), { id: 'skills-source' }); } }),
+      }, e.detail)}>{label}</Press>
+    );
+  };
   return (
-    <div data-source tabIndex={-1} className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3.5 py-2.5 text-sm outline-none">
-      <div className="min-w-0 flex-1 basis-40 wrap-anywhere">
+    <SourceBox ref={box} busy={reading} words={<>
         <p className={cn(failed && !reading && 'font-semibold text-mid')}>{reading ? `Reading ${from}` : `Skills from ${from}${failed ? ' could not be read' : ''}`}</p>
         {reading ? <p role="status" className="text-muted-foreground">About a minute. You can leave this page.</p>
           : failed ? <p className="text-muted-foreground">Your own changes are safe.{!off && ' Try again.'}</p>
           : pause ? <p role="status" className="text-mid">{pause}</p>
           : list.error ? <p className="text-mid">{list.error}</p>
+          : list.held === 'undone' ? <p className="text-muted-foreground">{list.madeAt && `Read ${shortDate(list.madeAt)}. `}You undid the newer read.</p>
           : changed ? <p className="text-mid">{changed} changed since. These are the old skills.</p>
+          : change ? <Change change={change} madeAt={list.madeAt} />
           : <p className="text-muted-foreground">{list.madeAt && `Read ${shortDate(list.madeAt)}. `}Your own changes stay.</p>}
-      </div>
-      {reading ? <LoaderCircle aria-hidden className="size-5 shrink-0 animate-spin motion-reduce:animate-none" /> : !pause && !off && button(failed ? 'Try again' : 'Read again')}
-    </div>
+      </>}>
+      {list.canStop && listReading(data) && button('Stop', stop, () => 'Stopped. Your skills are as before.')}
+      {!reading && !pause && !off && (
+        <div className="flex flex-wrap gap-2">
+          {change && !failed && button('Undo', undo, (d) => `Your skills are as they were ${d.list.madeAt ? `on ${shortDate(d.list.madeAt)}` : 'before'}.`, false)}
+          {button(failed ? 'Try again' : 'Read again', read)}
+        </div>
+      )}
+    </SourceBox>
   );
 }
 
@@ -387,7 +374,7 @@ const Plain = ({ children }: { children: React.ReactNode }) => (
 type Page = { data: SkillsData; skills: EffectiveSkill[]; rows: Rows; folds: Folds; adding: React.ReactNode };
 
 /** The short page. A row stays in the section it was first shown in until the page is left, or the list or the years change. */
-function Short({ data, skills, rows, folds, adding, onAll }: Page & { onAll: () => void }) {
+function Short({ data, skills, rows, folds, adding, onAll, onAllFound }: Page & { onAll: () => void; onAllFound: () => void }) {
   const save = rows.save;
   const [pickedYears, pickYears] = usePicked<number>();
   const was = useRef({ at: '', map: new Map<string, { state: State; kind: SkillKind }>() });
@@ -410,6 +397,8 @@ function Short({ data, skills, rows, folds, adding, onAll }: Page & { onAll: () 
     <>
       {adding}
       <Sources data={data} />
+      <ReportBox />
+      <FoundSection folds={folds} onAll={onAllFound} />
       {!skills.length && (reading || data.list.state === 'failed') ? (
         <Plain>{reading && !data.paused ? <div aria-hidden>{[100, 80, 55].map((w) => <Skeleton key={w} className="my-3 h-3.5" style={{ width: `${w}%` }} />)}</div> : <p className="text-muted-foreground">None yet.</p>}</Plain>
       ) : (
@@ -479,7 +468,7 @@ export function MySkills({ onResume }: { onResume: () => void }) {
   const [editing, showEditing] = useState(() => (drafts.get(EDIT_OPEN) as string | undefined) ?? null);
   const setAdding = (name: string | null) => { if (name === null) drafts.delete(ADD_OPEN); else drafts.set(ADD_OPEN, true); showAdding(name); };
   const setEditing = (key: string | null) => { if (key === null) drafts.delete(EDIT_OPEN); else drafts.set(EDIT_OPEN, key); showEditing(key); };
-  const [all, setAll] = useState(false);
+  const [view, setView] = useState<'short' | 'all' | 'found'>('short');
   const [q, setQ] = useState('');
   // The open form's skill as last listed, and where, for when a new list drops it.
   const seen = useRef<{ s: EffectiveSkill; at: number }>(undefined);
@@ -500,15 +489,15 @@ export function MySkills({ onResume }: { onResume: () => void }) {
     // The form that comes back is put on screen: its section unfolded, or All skills where the short page has no row for it.
     const section = s.added ? 'mine' : s.state !== 'now' ? 'off' : s.kind === 'language' ? 'on' : null;
     if (section) folds.set(section, true);
-    else { setAll(true); folds.set(`kind-${s.kind}`, true); }
+    else { setView('all'); folds.set(`kind-${s.kind}`, true); }
   }, [data, isFetching]);
 
   const sourced = !!data && (data.list.sources.resume || data.list.sources.linkedin);
   // The heading keeps its place in the tree through loading and both views: a link that focused it must not lose it.
   const frame = (body: React.ReactNode, add?: React.ReactNode) => (
     <>
-      {all && <Button type="button" variant="ghost" className={cn(CONTROL, '-ml-2.5')} onClick={() => show(false)}><ChevronLeftIcon aria-hidden />My skills</Button>}
-      <Title add={add}>{all ? 'All skills' : 'My skills'}</Title>
+      {view !== 'short' && <Button type="button" variant="ghost" className={cn(CONTROL, '-ml-2.5')} onClick={() => show('short')}><ChevronLeftIcon aria-hidden />My skills</Button>}
+      <Title add={add}>{view === 'short' ? 'My skills' : view === 'all' ? 'All skills' : 'Found in your reports'}</Title>
       {body}
     </>
   );
@@ -538,13 +527,13 @@ export function MySkills({ onResume }: { onResume: () => void }) {
   };
   const toggleAdd = () => setAdding(adding === null ? '' : null);
   // The other view starts with nothing open, and its title takes focus.
-  function show(next: boolean) {
+  function show(next: typeof view) {
     flushSync(() => {
       leaveForm();
       setEditing(null);
       setAdding(null);
       setQ('');
-      setAll(next);
+      setView(next);
     });
     heading()?.focus();
   }
@@ -555,7 +544,9 @@ export function MySkills({ onResume }: { onResume: () => void }) {
       <AddForm key={adding} prefill={adding} skills={skills} save={save} onClose={() => setAdding(null)} onAdded={(kind) => { open(kind); folds.set('mine', true); setQ(''); }} />
     ),
   };
-  return all
-    ? frame(<All {...page} add={add} q={q} onQuery={(next) => { folds.forget(); setQ(next); }} onAdd={(name) => { drafts.delete(ADD); drafts.delete(ADD_NAME); setAdding(name); }} />)
-    : frame(<Short {...page} onAll={() => show(true)} />, add);
+  const search = (next: string) => { folds.forget(); setQ(next); };
+  if (view === 'found') return frame(<FoundPage mine={skills} folds={folds} q={q} onQuery={search} />);
+  return view === 'all'
+    ? frame(<All {...page} add={add} q={q} onQuery={search} onAdd={(name) => { drafts.delete(ADD); drafts.delete(ADD_NAME); setAdding(name); }} />)
+    : frame(<Short {...page} onAll={() => show('all')} onAllFound={() => show('found')} />, add);
 }

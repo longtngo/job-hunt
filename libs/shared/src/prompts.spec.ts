@@ -713,6 +713,7 @@ describe('outside text is data', () => {
     round: [prompts.round(parse, { n: 1, kind: 'technical' }, ['page'])],
     skillList: [prompts.skillList(about, 2026)],
     skillMatch: [prompts.skillMatch('post', about, [])],
+    reportSkills: [prompts.reportSkills([], [{ id: 'r1', text: 't' }])],
   };
 
   it('covers every prompt', () => {

@@ -1,4 +1,4 @@
-import { ListSkill, SkillEdits, type SkillsMode } from '@jh/shared';
+import { ListSkill, SkillEdits, skillKey, type SkillsMode } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -14,6 +14,11 @@ const log = new Logger('skills');
 
 export type About = { resumeText: string | null; linkedinText: string | null };
 export type Source = 'resume' | 'linkedin';
+
+const PrevList = z.object({
+  list: z.array(ListSkill), resumeKey: z.string().nullable(), resumeHash: z.string().nullable(), linkedinHash: z.string().nullable(), madeAt: z.number().nullable(),
+});
+export type PrevList = z.infer<typeof PrevList>;
 
 /** The settings row, with the column defaults when there is none (but the mode, which reads as on). An unreadable list reads as none (it is made again); unreadable
  * edits read as null. */
@@ -34,6 +39,9 @@ export function readSettings(h: DbHandle) {
     autoLinkedin: r?.autoLinkedin ?? true,
     madeAt: r?.madeAt ?? null,
     triedKey: r?.triedKey ?? null,
+    prev: PrevList.safeParse(storedObject(r?.prevJson)).data ?? null,
+    heldKey: r?.heldKey ?? null,
+    heldWhy: r?.heldWhy ?? null,
   };
 }
 
@@ -87,10 +95,22 @@ export function failedNow(s: ReturnType<typeof readSettings>, about: About): boo
 export function listWanted(s: ReturnType<typeof readSettings>, about: About): boolean {
   if (resumeKeyOf(about) === null) return false;
   if (s.state === 'none') return true; // asked for, or never made
+  if (s.list && s.heldKey === resumeKeyOf(about)) return false; // stopped or undone for these texts
   const auto = { resume: s.autoResume, linkedin: s.autoLinkedin };
   const stored = { resume: s.resumeHash, linkedin: s.linkedinHash };
   // A first text of a source reads whatever its switch says.
   return !failedNow(s, about) && (!s.list || changedSources(s, about).some((k) => auto[k] || stored[k] === null));
+}
+
+/** How a newer list differs from the one before, by skill: its name, kind and year. `other` counts no skill that is `decided`. */
+export function listDiff(before: ListSkill[], after: ListSkill[], decided: (key: string) => boolean = () => false) {
+  const was = new Map(before.map((s) => [skillKey(s.name), s]));
+  const now = new Map(after.map((s) => [skillKey(s.name), s]));
+  return {
+    added: [...now].filter(([k]) => !was.has(k)).map(([, s]) => s.name),
+    gone: [...was].filter(([k]) => !now.has(k)).map(([, s]) => s.name),
+    other: [...now].filter(([k, s]) => !decided(k) && was.has(k) && (was.get(k)!.kind !== s.kind || was.get(k)!.lastYear !== s.lastYear)).length,
+  };
 }
 
 /** The match was made with the list as stored now: for its texts, and not before that list was. */

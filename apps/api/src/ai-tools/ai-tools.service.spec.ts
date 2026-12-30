@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
-import { AiToolsService, enabledFor, tickedFor, type AiToolsOpts } from './ai-tools.service';
+import { AiToolsService, enabledFor, reportsLink, tickedFor, type AiToolsOpts } from './ai-tools.service';
 import { reportsConfig } from './reports-config';
 
 const stub = join(__dirname, 'test/stub-server.mjs');
@@ -1006,6 +1006,28 @@ describe('F3: ~/reports itself must pass the home, hidden and node_modules rules
     mkdirSync(join(home, 'other'));
     relink(home);
     await rejects(addReports(join(home, 'other')), BadRequestException, new RegExp(`^${join(home, 'other')}: `));
+  });
+});
+
+describe('reportsLink', () => {
+  it('serves only the asked folders that are ticked, from the roots that still pass, while the row is enabled', async () => {
+    opts.cfg.allowCustomMcp = true;
+    mkdirSync(join(home, 'notes'));
+    await svc.add({ kind: 'custom', name: 'Mine', command: custom() }); // an enabled row that is not Reports
+    expect(reportsLink(handle, opts.cfg, home)).toBeNull();
+    const v = await addReports();
+    await svc.patch(v.id, { roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'notes'), include: ['atlas', 'job-hunt'] }], base: [{ root: join(home, 'reports'), include: ['atlas'] }] });
+    await svc.patch(v.id, { features: [] });
+    const link = () => reportsLink(handle, opts.cfg, home);
+    expect(link()!.roots).toEqual([{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'notes'), include: ['atlas', 'job-hunt'] }]);
+    expect(link()!.argv(['notes/job-hunt', 'reports/job-hunt', 'reports/atlas'])).toEqual([join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, `--dir=${join(home, 'notes')}`, '--include=reports/atlas,notes/job-hunt', '--max-calls=10000']);
+    opts.cfg.allowCustomMcp = false; // notes is now refused; reports still passes
+    expect(link()!.roots).toEqual([{ root: join(home, 'reports'), include: ['atlas'] }]);
+    rmSync(join(home, 'reports'), { recursive: true });
+    expect(link()).toBeNull();
+    mkdirSync(join(home, 'reports'));
+    await svc.patch(v.id, { enabled: false });
+    expect(link()).toBeNull();
   });
 });
 

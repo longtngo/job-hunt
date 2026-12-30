@@ -12,9 +12,11 @@ export function reportsConfig(json: string): ReportsCfg {
 
 /** The name reports-mcp gives a root: its folder name. */
 export const rootName = (root: string): string => basename(root);
+/** How reports-mcp names a folder of a root. */
+export const folderKey = (root: string, folder: string): string => `${rootName(root)}/${folder}`;
 
 /** Bare include entries become `<root name>/<folder>`, the form reports-mcp reads. Only the way out: rows store bare names. */
-export const prefixedInclude = (c: ReportsCfg): string[] => c.roots.flatMap((r) => r.include.map((f) => `${rootName(r.root)}/${f}`));
+export const prefixedInclude = (c: ReportsCfg): string[] => c.roots.flatMap((r) => r.include.map((f) => folderKey(r.root, f)));
 
 const dirs = (roots: string[]) => roots.map((r) => `--dir=${r}`);
 export const reportsArgv = (c: ReportsCfg, maxCalls: number): string[] => [c.bin, ...dirs(c.roots.map((r) => r.root)), `--include=${prefixedInclude(c).join(',')}`, `--max-calls=${maxCalls}`];

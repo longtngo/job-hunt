@@ -8,7 +8,7 @@ import { SkillBox, useBox } from './SkillBox';
 const mine = (i: Item) => [...new Map(i.options.filter((o) => o.match !== 'no' && canTurnOff(o)).map((o) => [o.by ?? o.skill, o.by !== null]))];
 export const bestOf = (i: Item) => i.options.find((o) => o.match === 'yes') ?? i.options.find((o) => o.match === 'close') ?? i.options[0];
 
-const FILL = {
+export const FILL = {
   missing: 'border-border bg-card',
   close: 'border-mid/35 bg-close-soft',
   match: 'border-hi/30 bg-hi-soft',
@@ -16,15 +16,15 @@ const FILL = {
 // On a phone the badge is 36 px high and takes a press over 44.
 const PART = 'relative flex items-center outline-none hover:bg-foreground/7 focus-visible:z-10 focus-visible:ring-[3px] focus-visible:ring-ring/50 compact:before:absolute compact:before:inset-x-0 compact:before:-inset-y-[5px]';
 // In px: a button that grew with the text would leave the name a letter a line.
-const SIGN = cn(PART, 'w-[32px] shrink-0 justify-center border-l border-inherit last:rounded-r-[7px] compact:w-[44px]');
+export const SIGN = cn(PART, 'w-[32px] shrink-0 justify-center border-l border-inherit last:rounded-r-[7px] compact:w-[44px]');
 
-const SHELL = 'flex min-h-8 max-w-full rounded-lg border outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring compact:min-h-9';
-const NAME = cn(PART, 'min-w-0 flex-1 gap-[6px] rounded-l-[7px] py-1 pr-[10px] pl-[8px] text-left');
+export const SHELL = 'flex min-h-8 max-w-full rounded-lg border outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring compact:min-h-9';
+export const NAME = cn(PART, 'min-w-0 flex-1 gap-[6px] rounded-l-[7px] py-1 pr-[10px] pl-[8px] text-left');
 type Sign = Pick<React.ComponentProps<'button'>, 'onClick'> & { label: string };
-const Have = ({ label, onClick }: Sign) => <button type="button" title="I have this" aria-label={label} className={cn(SIGN, 'text-hi')} onClick={onClick}><Plus aria-hidden className="size-[16px] stroke-[3.5]" /></button>;
-const Off = ({ label, onClick }: Sign) => <button type="button" title={label} aria-label={label} className={cn(SIGN, 'text-lo')} onClick={onClick}><X aria-hidden className="size-[14px] stroke-[2.5]" /></button>;
+export const Have = ({ label, onClick }: Sign) => <button type="button" title="I have this" aria-label={label} className={cn(SIGN, 'text-hi')} onClick={onClick}><Plus aria-hidden className="size-[16px] stroke-[3.5]" /></button>;
+export const Off = ({ label, title = label, onClick }: Sign & { title?: string }) => <button type="button" title={title} aria-label={label} className={cn(SIGN, 'text-lo')} onClick={onClick}><X aria-hidden className="size-[14px] stroke-[2.5]" /></button>;
 // The row stays while its buttons change: focus goes to its name, so a second Enter opens the box and changes nothing.
-const stay = (button: HTMLElement) => afterPress(button)?.focus({ preventScroll: true });
+export const stay = (button: HTMLElement) => afterPress(button)?.focus({ preventScroll: true });
 const RESULT = { yes: 'match', close: 'close', no: 'missing' } as const;
 
 /** A requirement met by one of several skills: a badge for each, so the ones you lack show too. */

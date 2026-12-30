@@ -7,5 +7,6 @@ import { AI_TOOLS_OPTS, AiToolsService } from './ai-tools.service';
 @Module({
   controllers: [AiToolsController],
   providers: [AiToolsService, { provide: AI_TOOLS_OPTS, useFactory: () => ({ cfg: readConfig(), home: homedir(), path: process.env.PATH ?? '' }) }],
+  exports: [AI_TOOLS_OPTS],
 })
 export class AiToolsModule {}

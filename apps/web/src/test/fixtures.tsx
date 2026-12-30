@@ -88,6 +88,6 @@ export const openTab = async (name: string | RegExp) => fireEvent.mouseDown(awai
 /** GET /skills with an empty list: what the Settings controls read is in `settings`. */
 export const skillsData = (settings: Partial<SkillsData['settings']> = {}): SkillsData => ({
   skills: [], settings: { window: 5, share: 80, mode: 'on', autoResume: true, autoLinkedin: true, ...settings },
-  list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: false, linkedin: false } },
+  list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: false, linkedin: false }, canStop: false, held: null, change: null },
   matches: { none: 0, queued: 0, running: 0, done: 0, failed: 0 }, lastError: null, paused: false,
 });

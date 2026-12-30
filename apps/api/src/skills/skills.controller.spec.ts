@@ -129,7 +129,7 @@ describe('GET /skills', () => {
   it('gives the defaults on a fresh database', async () => {
     expect(await get('/skills')).toEqual({
       skills: [], settings: { window: 5, share: 80, mode: 'on', autoResume: true, autoLinkedin: true },
-      list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: true, linkedin: false } },
+      list: { state: 'none', error: null, current: false, madeAt: null, changed: [], sources: { resume: true, linkedin: false }, canStop: false, held: null, change: null },
       matches: { none: 0, queued: 0, running: 0, done: 0, failed: 0 }, lastError: null, paused: false,
     });
   });
@@ -144,7 +144,7 @@ describe('GET /skills', () => {
     const d = await get('/skills');
     expect(named(d, 'C#')).toMatchObject({ state: 'now', why: 'recent', added: false, edit: null });
     expect(named(d, 'Cobol')).toMatchObject({ state: 'old', why: 'old', lastYear: 2010 });
-    expect(d.list).toEqual({ state: 'done', error: null, current: true, madeAt: null, changed: [], sources: { resume: true, linkedin: false } });
+    expect(d.list).toEqual({ state: 'done', error: null, current: true, madeAt: null, changed: [], sources: { resume: true, linkedin: false }, canStop: false, held: null, change: null });
     expect(d.matches).toEqual({ none: 0, queued: 0, running: 0, done: 1, failed: 2 });
     expect(d.lastError).toBe('newer');
     expect(d.paused).toBe(true);
@@ -690,6 +690,18 @@ describe('the list and its sources', () => {
     expect(r.body.list.state).toBe('none');
     await vi.waitFor(async () => expect((await get('/skills')).list).toMatchObject({ state: 'done', madeAt: new Date(f.clock.t).toISOString(), changed: [] }));
     expect(modelCalls).toBe(1);
+  });
+
+  it('Stop and Undo answer 200 with the data, and 409 with why when there is nothing to do', async () => {
+    const prev = { list: [skill('Cobol')], resumeKey: KEY, resumeHash: hashOf(RESUME), linkedinHash: null, madeAt: null };
+    seedList({ state: 'running', prevJson: JSON.stringify(prev) });
+    const stopped = await call('POST', '/skills/stop');
+    expect([stopped.status, stopped.body.list.held]).toEqual([200, 'stopped']);
+    expect(await call('POST', '/skills/stop')).toMatchObject({ status: 409, body: { message: 'There is no read to stop' } });
+    const undone = await call('POST', '/skills/undo');
+    expect([undone.status, undone.body.list.held, undone.body.skills.map((s: { name: string }) => s.name)]).toEqual([200, 'undone', ['Cobol']]);
+    expect(undone.body.list.madeAt).toBeNull(); // a list from before the date was stored stays without one
+    expect(await call('POST', '/skills/undo')).toMatchObject({ status: 409, body: { message: 'There is nothing to undo' } });
   });
 
   it.each<[string, () => void]>([

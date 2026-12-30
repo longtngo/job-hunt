@@ -10,6 +10,7 @@ export * from './dates';
 export * from './salary';
 export * from './your-scores';
 export * from './skill-match';
+export * from './report-skills';
 export * from './learning';
 export * from './search';
 export * from './activity';

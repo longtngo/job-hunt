@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { copy, effectiveSkills, indexSkills, normText, skillKey, skillScore, StoredMatch, type JobSkills, type SkillsData, type SkillsPatch, type SkillsReason } from '@jh/shared';
-import { count, desc, eq, ne } from 'drizzle-orm';
+import { copy, effectiveSkills, indexSkills, normText, skillKey, skillScore, StoredMatch, type EffectiveSkill, type JobSkills, type SkillsData, type SkillsPatch, type SkillsReason } from '@jh/shared';
+import { count, desc, eq, gte, ne } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -9,11 +9,14 @@ import { readOutput } from '../learning/state';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { storedObject } from '../stored-json';
 import { SkillsService } from './skills.service';
-import { aboutOf, changedSources, failedNow, hashOf, LIST_FAILED, listWanted, madeForList, matchingOn, newestRead, putList, readSettings, resumeKeyOf } from './state';
+import { aboutOf, changedSources, failedNow, hashOf, LIST_FAILED, listDiff, listWanted, madeForList, matchingOn, newestRead, putList, readSettings, resumeKeyOf, type About } from './state';
 
 const BAD_EDITS = 'Your saved skill edits cannot be read';
 const BAD_REPLY = 'The stored match cannot be read';
 const MAX_EDITS = 500;
+
+/** A list read is running, or one is to be made: with the mode off none is. */
+const reading = (s: ReturnType<typeof readSettings>, about: About) => s.state === 'running' || (s.mode === 'on' && listWanted(s, about));
 
 /** By hand: /\.+$/ takes quadratic time on a long run of dots with more after it. */
 const undot = (w: string) => {
@@ -66,6 +69,7 @@ export class SkillsView implements OnModuleInit {
     const { s, about, current, skills } = this.current();
     const failed = failedNow(s, about);
     const held = this.worker.held();
+    const change = this.change(s, skills);
     const made = s.list !== null && (s.resumeHash !== null || s.linkedinHash !== null);
     const matches = { none: 0, queued: 0, running: 0, done: 0, failed: 0 };
     for (const r of this.db.select({ state: skillMatches.state, n: count() }).from(skillMatches).groupBy(skillMatches.state).all()) matches[r.state] = r.n;
@@ -87,6 +91,9 @@ export class SkillsView implements OnModuleInit {
         sources: made && resumeKeyOf(about) !== null
           ? { resume: s.resumeHash !== null, linkedin: s.linkedinHash !== null }
           : { resume: hashOf(about.resumeText) !== null, linkedin: hashOf(about.linkedinText) !== null },
+        canStop: s.list !== null && reading(s, about),
+        held: s.heldWhy,
+        change,
       },
       matches,
       lastError: last?.error ?? null,
@@ -94,10 +101,27 @@ export class SkillsView implements OnModuleInit {
     };
   }
 
+  /** What the last read changed of what My skills shows; a skill your edit already decides is not news. */
+  private change(s: ReturnType<typeof readSettings>, skills: EffectiveSkill[]): SkillsData['list']['change'] {
+    if (!s.prev || !s.list) return null;
+    const edits = new Map(Object.entries(s.edits ?? {}));
+    const diff = listDiff(s.prev.list, s.list, (key) => edits.get(key)?.kind !== undefined || edits.get(key)?.lastYear !== undefined);
+    const keys = (list: EffectiveSkill[]) => new Set(list.map((x) => skillKey(x.name)));
+    const had = keys(effectiveSkills(s.prev.list, s.edits ?? {}, { window: s.window, year: this.year() })); // yours, before it was read
+    const has = keys(skills); // one your edits keep is not gone
+    const added = diff.added.filter((name) => !had.has(skillKey(name)));
+    const gone = diff.gone.filter((name) => !has.has(skillKey(name)));
+    return added.length + gone.length + diff.other ? { added, gone, other: diff.other } : null;
+  }
+
   /** All or nothing. */
   put(p: SkillsPatch): SkillsData {
     this.db.transaction(() => {
+      const was = readSettings(this.handle);
+      // A switch going on asks for a read again.
+      const switchedOn = (p.autoResume && !was.autoResume) || (p.autoLinkedin && !was.autoLinkedin);
       const set = {
+        ...(switchedOn && { heldKey: null, heldWhy: null }),
         ...(p.edits && { editsJson: this.edited(p.edits) }),
         ...(p.window !== undefined && { windowYears: p.window }),
         ...(p.share !== undefined && { share: p.share }),
@@ -119,6 +143,31 @@ export class SkillsView implements OnModuleInit {
     if (!s.edits) throw new ConflictException(BAD_EDITS);
     this.worker.readAgain();
     return this.data(); // the worker starts after this reply is built
+  }
+
+  /** Stop the read; the stored list stays. */
+  stop(): SkillsData {
+    const { s, about } = this.current();
+    if (!s.list || !reading(s, about)) throw new ConflictException('There is no read to stop');
+    this.worker.stopRead();
+    return this.data();
+  }
+
+  /** Put the list before the last read back. */
+  undo(): SkillsData {
+    const { s, about, key } = this.current();
+    if (!s.prev) throw new ConflictException('There is nothing to undo');
+    if (reading(s, about)) throw new ConflictException('The list is being read: stop that first');
+    const { list, madeAt, ...before } = s.prev;
+    this.db.transaction(() => {
+      putList(this.handle, {
+        ...before, listJson: JSON.stringify(list), madeAt: madeAt === null ? null : new Date(madeAt),
+        prevJson: null, state: 'done', error: null, heldKey: key, heldWhy: 'undone',
+      });
+      // Matches made with the undone list read as stale. A stored change always has that list's date.
+      this.db.update(skillMatches).set({ resumeKey: null }).where(gte(skillMatches.matchedAt, s.madeAt!)).run();
+    });
+    return this.data();
   }
 
   /** The stored edits with `patch` applied, as JSON. Throws before anything is written. */

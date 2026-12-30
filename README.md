@@ -116,7 +116,7 @@ Working on it: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## First steps
 
-Open the profile menu (top right), then Profile & settings, upload your resume, and set your preferences. Optionally add LinkedIn under the profile menu, then Integrations: log in to LinkedIn inside the app, and give your profile by reading it from there, uploading LinkedIn's PDF (on your profile: More, then Save to PDF), or pasting the text. Then add job links. The page My skills, under Profile & settings, lists the skills read from your resume and LinkedIn profile, which count toward each job's score. Matching them costs one more AI call for each new job, and the new score is the one auto-dismiss filters by.
+Open the profile menu (top right), then Profile & settings, upload your resume, and set your preferences. Optionally add LinkedIn under the profile menu, then Integrations: log in to LinkedIn inside the app, and give your profile by reading it from there, uploading LinkedIn's PDF (on your profile: More, then Save to PDF), or pasting the text. Then add job links. The page My skills, under Profile & settings, lists the skills read from your resume and LinkedIn profile, which count toward each job's score. With a Reports tool linked, it also takes skills found in your reports. Matching them costs one more AI call for each new job, and the new score is the one auto-dismiss filters by.
 
 Upgrading: an existing home starts with LinkedIn at "No login", even if it already has your LinkedIn text. Open the profile menu (top right), then Integrations, and click Log in once.
 
@@ -128,7 +128,7 @@ In the Inbox, press Apply for me on a job (or select several): an agent fills an
 
 ## AI tools (MCP)
 
-Settings, AI tools lets essay drafts and the Side chat draw on your own reports. Each server is ticked per feature there; the Side chat can also search the web. Install `reports-mcp` (a separate server by the same author, not published yet) 0.2.1 or later on the service's PATH, then add it in Settings, AI tools.
+Settings, AI tools lets essay drafts and the Side chat draw on your own reports. Each server is ticked per feature there; the Side chat can also search the web. My skills reads the linked reports for skills when you press it, whatever the ticks say. Install `reports-mcp` (a separate server by the same author, not published yet) 0.2.1 or later on the service's PATH, then add it in Settings, AI tools.
 
 ## Environment
 

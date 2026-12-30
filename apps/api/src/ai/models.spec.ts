@@ -154,7 +154,7 @@ describe('every CLI call has file attachments off', () => {
 
   it('covers every task, chat included', () => {
     expect(TASKS).toEqual(expect.arrayContaining(['chat', 'applyEssay', 'applyMap', 'parse']));
-    expect(TASKS).toHaveLength(16);
+    expect(TASKS).toHaveLength(17);
   });
   it.each(TASKS)('%s: the settings set CLAUDE_CODE_DISABLE_ATTACHMENTS=1', (task) => {
     expect(settingsFor(task, [], join(home, 'ai-cwd')).env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
@@ -167,8 +167,8 @@ describe('every CLI call has file attachments off', () => {
     expect((aiModels(home).match() as unknown as { modelId: string }).modelId).toBe('haiku');
     expect(TOOLS.match).toEqual([]);
   });
-  it('the skill list and skill match run on Sonnet, with no tools', () => {
-    for (const task of ['skillList', 'skillMatch'] as const) {
+  it('the skill list, skill match and report reading run on Sonnet, with no tools', () => {
+    for (const task of ['skillList', 'skillMatch', 'reportSkills'] as const) {
       expect((aiModels(home)[task]() as unknown as { modelId: string }).modelId).toBe('claude-sonnet-5-6');
       expect(TOOLS[task]).toEqual([]);
     }

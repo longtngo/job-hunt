@@ -1,6 +1,6 @@
-// Stub MCP stdio server for the ai-tools specs. Mode by argv[2]: ok | pages | commas | hiddenname | exit1 | silent | badname | env | inflight (holds each `list` until every root's is in flight; names the max as `inflight-N`) | root (lists the folders under each --dir=, for the e2e; every mode answers `list` per root `path`) | slow <gate> (does not start until the file <gate> exists) | hangread (read never answers; search fails with text that imitates a timeout) | die2 (the second call exits without answering) | budget | refuse (search: `query must be`, read: `not found`), the last four for the chat MCP probe.
-import { existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+// Stub MCP stdio server for the ai-tools specs. Mode by argv[2]: ok | pages | commas | hiddenname | exit1 | silent | badname | env | inflight (holds each `list` until every root's is in flight; names the max as `inflight-N`) | root (lists the folders under each --dir= and reads their files, for the e2e; a `read` makes a file `<root name>-reading` beside its root and waits while `<root name>-hold` stands there; every mode answers `list` per root `path`) | slow <gate> (does not start until the file <gate> exists) | hangread (read never answers; search fails with text that imitates a timeout) | die2 (the second call exits without answering) | budget | refuse (search: `query must be`, read: `not found`), the last four for the chat MCP probe.
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -46,7 +46,15 @@ if (mode === 'silent') {
     if (mode === 'answers') return text(n === 'search' ? { matches: [{ path: 'reports/atlas/a.md', line: 1, text: 'x' }, { path: 'reports/job-hunt/b.md', line: 2, text: 'y' }], next: null, timedOut: false } : { path: 'reports/atlas/a.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null });
     return text({});
   };
-  for (const n of names) s.registerTool(n, { description: n }, () => serve(n));
+  for (const n of names) if (mode !== 'root' || n !== 'read') s.registerTool(n, { description: n }, () => serve(n));
+  if (mode === 'root')
+    s.registerTool('read', { description: 'read', inputSchema: { path: z.string(), offset: z.number(), limit: z.number() } }, async ({ path }) => {
+      const [name, ...rest] = path.split('/');
+      const root = dirArgs.find((d) => basename(d) === name);
+      writeFileSync(join(dirname(root), `${name}-reading`), '');
+      while (existsSync(join(dirname(root), `${name}-hold`))) await new Promise((r) => setTimeout(r, 10));
+      return text({ text: readFileSync(join(root, ...rest), 'utf8'), next: null });
+    });
   if (mode !== 'badname')
     s.registerTool('list', { description: 'list', inputSchema: { path: z.string().optional(), cursor: z.string().optional() } }, async ({ path, cursor }) => {
       const f = (name, files) => ({ kind: 'folder', name, files });

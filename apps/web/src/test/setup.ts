@@ -11,6 +11,9 @@ export const server = setupServer(
   http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
   // No jobs by default: an Apply for me run's tile asks the list whether its job's skills are being matched.
   http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 7 })),
+  // My skills asks about the reports: by default no Reports tool is linked.
+  http.get('*/api/report-skills', () => HttpResponse.json(null)),
+  http.get('*/api/report-skills/found', () => HttpResponse.json([])),
   // A job whose match is on asks for its skills: by default there is nothing to show.
   http.get('*/api/jobs/:id/skills', () => HttpResponse.json({ reason: 'off', error: null, result: null, waiting: null })),
 );

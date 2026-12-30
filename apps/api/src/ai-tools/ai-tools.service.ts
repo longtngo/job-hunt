@@ -9,7 +9,7 @@ import type { DbHandle } from '../db/db';
 import { mcpServers, profile } from '../db/schema';
 import { DB } from '../db/tokens';
 import { probe, reportsEnv, safeToolName, type ProbeResult } from './probe';
-import { prefixedInclude, probeArgv, reportsArgv, reportsConfig, rootName, type ReportsCfg } from './reports-config';
+import { prefixedInclude, probeArgv, reportsArgv, reportsConfig, rootName, type ReportsCfg, folderKey } from './reports-config';
 
 export const AI_TOOLS_OPTS = Symbol('AI_TOOLS_OPTS');
 /** `cfg` is read on every call, `home` holds `~/reports`, `path` is the PATH `reports-mcp` is looked up on. */
@@ -71,6 +71,19 @@ function tickedRows(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, featu
 
 /** The user's limit on tool calls per answer (Settings): the one profile row. */
 const callsOf = (handle: DbHandle): number => handle.db.select({ n: profile.toolCalls }).from(profile).get()?.n ?? TOOL_CALLS_DEFAULT;
+
+export type ReportsLink = { roots: { root: string; include: string[] }[]; argv: (folders: string[]) => string[] };
+
+/** The enabled Reports row, for reading its reports outside any AI call, so features are not asked: the roots that still pass the launch rule, and the command that serves the folders named (keys `<root name>/<folder>`; only ticked ones are served). Null when nothing may be read. */
+export function reportsLink(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, home: string): ReportsLink | null {
+  const row = handle.db.select().from(mcpServers).where(and(eq(mcpServers.kind, 'reports'), eq(mcpServers.enabled, true))).get();
+  if (!row) return null;
+  const c = reportsConfig(row.configJson);
+  const roots = c.roots.filter((r) => rootProblem(cfg, home, r.root) === undefined).map(({ root, include }) => ({ root, include }));
+  if (!roots.length) return null;
+  const argv = (folders: string[]) => reportsArgv({ bin: c.bin, roots: roots.map((r) => ({ root: r.root, include: r.include.filter((f) => folders.includes(folderKey(r.root, f))) })) }, 10_000);
+  return { roots, argv };
+}
 
 /** The servers a feature may use, read from the table on every call. Custom rows only while the flag is on. */
 export function enabledFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home = homedir()) {

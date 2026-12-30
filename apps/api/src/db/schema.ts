@@ -454,6 +454,39 @@ export const skillList = sqliteTable('skill_list', {
   madeAt: ts('made_at'),
   /** The key of the texts of the latest list call, written when it starts. */
   triedKey: text('tried_key'),
+  /** JSON of the list before the latest read that changed it, with its hashes, key and date; what Undo puts back. */
+  prevJson: text('prev_json'),
+  /** After Stop or Undo: no read starts by itself for the texts with this key. */
+  heldKey: text('held_key'),
+  heldWhy: text('held_why', { enum: ['stopped', 'undone'] }),
+});
+
+/** One dated report that was read, or tried. */
+export const reportFiles = sqliteTable(
+  'report_files',
+  {
+    path: text('path').primaryKey(),
+    folder: text('folder').notNull(),
+    day: text('day').notNull(),
+    title: text('title').notNull(),
+    hash: text('hash').notNull(),
+    /** JSON: [{name, kind?}]. */
+    skillsJson: text('skills_json').notNull().default('[]'),
+    how: text('how', { enum: ['line', 'ai', 'failed', 'hidden'] }).notNull(),
+    readAt: ts('read_at').notNull(),
+  },
+);
+
+/** The reading of the reports and the user's answers on what it found: one row, id 1. */
+export const reportScan = sqliteTable('report_scan', {
+  id: integer('id').primaryKey(),
+  state: text('state', { enum: ['idle', 'running', 'stopped', 'failed', 'done'] }).notNull().default('idle'),
+  error: text('error'),
+  readAt: ts('read_at'),
+  /** JSON: the folders left out. */
+  leftOutJson: text('left_out_json').notNull().default('[]'),
+  /** JSON: {skillKey: {name, answer: 'yes' | 'no'}}. */
+  answersJson: text('answers_json').notNull().default('{}'),
 });
 
 /** One job's skill match, and its place in the worker's queue: the queue is these rows. */
