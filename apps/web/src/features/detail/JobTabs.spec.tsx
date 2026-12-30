@@ -364,11 +364,11 @@ describe('copies', () => {
     await waitFor(() => expect(note().textContent).toContain('Not sure this is the same job as Engineer (applied Dec 21). The AI is 72% sure, below your 85%, so it waits for you.'));
   });
 
-  it('not sure: amber, the whole sentence, the percent as the score', async () => {
+  it('not sure: amber, the whole sentence, and "?" as the score', async () => {
     await open(waiting({ matchVerdict: 'unsure' }));
     expect(note().dataset.tone).toBe('warn');
     expect(note().textContent).toContain('Not sure this is the same job as Engineer (applied Dec 21). The AI is 72% sure, so it waits for you.');
-    expect(badge()).toBe('72%72% sure it is a job you have');
+    expect(badge()).toBe('?AI: not sure');
   });
 
   it('filtered out by the AI: blue, the whole sentence, no "Moved to Done"', async () => {

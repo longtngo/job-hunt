@@ -1155,8 +1155,12 @@ describe('ComparePosts, several look-alikes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Role 949 · applied Dec 7: remove from table' }));
     expect(cols()).toEqual([131]);
     expect(count()).toBe('1 of 2 in table.');
-    const only = screen.getByRole('button', { name: 'Role 131 · applied Dec 3: in table' }) as HTMLButtonElement;
-    expect(only.disabled).toBe(true);
+    const only = screen.getByRole('button', { name: 'Role 131 · applied Dec 3: in table' });
+    expect(only.getAttribute('aria-disabled')).toBe('true');
+    only.focus();
+    fireEvent.click(only);
+    expect(cols()).toEqual([131]);
+    expect(document.activeElement).toBe(only); // a press on the last one does nothing, and keeps the focus
   });
 
   it('12 look-alikes with hostile names: 3 columns, the rest in the picker', () => {

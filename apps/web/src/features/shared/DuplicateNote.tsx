@@ -521,7 +521,7 @@ export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen
     (root.current?.querySelector<HTMLElement>(to) ?? root.current?.querySelector<HTMLElement>('[data-compare]'))?.focus();
     if (column !== undefined) showColumn(root.current, column);
   };
-  const remove = (id: number) => show(toggleShown(shown, id, max), '[data-chip]:not(:disabled), select');
+  const remove = (id: number) => show(toggleShown(shown, id, max), '[data-chip]:not([aria-disabled]), select');
   const swap = () => { if (choice) show(toggleShown(shown, Number(choice), max), 'select', Number(choice)); };
 
   return (
@@ -531,7 +531,7 @@ export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <span role="status" className="text-muted-foreground">{copy.looks.inTable(cols.length, Math.min(max, rows.length))}{gone && copy.looks.replaced(shortState(gone) || gone.title)}</span>
           {names.map((o) => (
-            <button key={o.id} type="button" data-chip disabled={one} className={CHIP} aria-label={(one ? copy.looks.chipOnly : copy.looks.chipRemove)(chipName(o))} onClick={() => remove(o.id)}>
+            <button key={o.id} type="button" data-chip aria-disabled={one || undefined} className={CHIP} aria-label={(one ? copy.looks.chipOnly : copy.looks.chipRemove)(chipName(o))} onClick={() => { if (!one) remove(o.id); }}>
               <span className="max-w-[20ch] truncate">{o.title}</span>{shortState(o) && <span>· {shortState(o)}</span>}{!one && <XIcon aria-hidden className="size-4 shrink-0" />}
             </button>
           ))}
