@@ -2209,13 +2209,13 @@ describe('DetailSheet', () => {
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: undefined }]));
   });
 
-  it('a copy waiting for you: Same job and Different job in the bar, Apply anyway? in the note, the posts compared', async () => {
+  it('a copy waiting for you: Same job and Different job in the bar, Re-apply in the note, the posts compared', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchedBy: 'ai', matchConfidence: 61 }));
     expect(within(screen.getByRole('toolbar', { name: 'Actions for Co2' })).getByRole('button', { name: 'Same job' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Different job' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^(Same|Different)$/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Apply anyway?' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Re-apply' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Compare' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
   });
@@ -2232,6 +2232,61 @@ describe('DetailSheet', () => {
     await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchFailed: true, matchReason: 'Old reason.' }));
     expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
     expect(screen.queryByText(/Why the AI thinks so|Old reason/)).toBeNull();
+  });
+
+  it('several look-alikes: Compare opens, and the card toggles and the table read one list', async () => {
+    const look = (id: number) => ({ job: { id, company: 'Co2', companySource: 'post' as const, via: [], url: `https://x.com/${id}`, status: 'done' as const, archived: false, title: `Role ${id}`, history: [] }, exact: true, via: 'title' as const, verdict: 'same' as const, dismissed: false, canDifferent: true as const, skills: { shared: 0, total: 0 } });
+    // no confidence on the move's own summary: several look-alikes are compared all the same
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: look(11).job, matchedBy: 'title', looks: [look(11), look(12), look(13)] }));
+    const cols = () => [...document.querySelectorAll<HTMLElement>('thead th[data-th]')].map((t) => t.dataset.th);
+    const toggle = (id: number) => document.querySelector<HTMLElement>(`li[data-id="${id}"] button[aria-label*="able"], li[data-id="${id}"] button[aria-label^="Compare:"]`)!;
+    expect(screen.getByRole('tab', { name: 'Compare' })).toBeTruthy();
+    expect(cols()).toEqual(['11', '12']);
+    expect(toggle(13).textContent).toBe('Compare');
+    fireEvent.click(screen.getByRole('tab', { name: 'Job post' }), { button: 0 });
+    fireEvent.click(toggle(13));
+    expect(cols()).toEqual(['12', '13']);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Compare the posts' }));
+    expect([toggle(11).textContent, toggle(13).textContent]).toEqual(['Compare', 'Remove from table']);
+    expect(screen.getByText('2 of 2 in table. Replaced', { exact: false })).toBeTruthy();
+  });
+
+  it('a one-look moved copy after OK or Same: no "Different job" anywhere, "You said Same · Undo" on the card, and Undo brings the ask back', async () => {
+    const job = { id: 11, company: 'Co2', companySource: 'post' as const, via: [], url: 'https://x.com/11', status: 'done' as const, archived: false, title: 'Role 11', history: [] };
+    const asked = detail(2, { status: 'done', outcome: 'Abandoned', score: null, scoreDetail: null, duplicateOf: job, matchedBy: 'ai', matchConfidence: 90, moved: { eventId: 5, confidence: 90 },
+      looks: [{ job, exact: false, via: 'ai', verdict: 'same', confidence: 90, dismissed: false, canDifferent: true, skills: { shared: 0, total: 0 } }] });
+    await open({ ...asked, looks: [{ ...asked.looks![0], same: true }] });
+    expect(screen.queryByRole('button', { name: /Different/ })).toBeNull();
+    expect(screen.getByText('You said Same')).toBeTruthy();
+    server.use(http.post('*/api/jobs/rejected/ok/undo', async ({ request }) => {
+      calls.push({ method: 'POST', url: '/api/jobs/rejected/ok/undo', body: await request.json() });
+      serve(asked);
+      return HttpResponse.json({});
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo answer on Role 11' }), { detail: 0 });
+    expect(await screen.findByRole('button', { name: 'Different job' })).toBeTruthy();
+    expect(calls.at(-1)).toEqual({ method: 'POST', url: '/api/jobs/rejected/ok/undo', body: { items: [{ jobId: 2, eventId: 5 }] } });
+    expect(screen.queryByText('You said Same')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it.each([['Same job', 'Different job', 'same'], ['Different job', 'Same job', 'not-duplicate']] as const)('an answer out from the bar\'s "%s" leaves its "%s" nothing to press', async (first, other, path) => {
+    const job = { id: 11, company: 'Co2', companySource: 'post' as const, via: [], url: 'https://x.com/11', status: 'done' as const, archived: false, title: 'Role 11', history: [] };
+    server.use(http.post(`*/api/jobs/:id/${path}`, () => new Promise<never>(() => undefined)));
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: job, matchedBy: 'ai', matchConfidence: 61 }));
+    const button = (name: string) => screen.getByRole('button', { name });
+    expect(button(other).getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(button(first));
+    await waitFor(() => expect(button(other).getAttribute('aria-disabled')).toBe('true'));
+  });
+
+  it('an answer out from a look\'s row leaves the bar\'s "Different from all" nothing to press', async () => {
+    const look = (id: number) => ({ job: { id, company: 'Co2', companySource: 'post' as const, via: [], url: `https://x.com/${id}`, status: 'done' as const, archived: false, title: `Role ${id}`, history: [] }, exact: true, via: 'title' as const, verdict: 'same' as const, dismissed: false, canDifferent: true as const, skills: { shared: 0, total: 0 } });
+    server.use(http.post('*/api/jobs/:id/not-duplicate', () => new Promise<never>(() => undefined)));
+    await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: look(11).job, matchedBy: 'title', looks: [look(11), look(12)] }));
+    const all = () => screen.getByRole('button', { name: 'Different from all 2' });
+    fireEvent.click(document.querySelector<HTMLElement>('li[data-id="11"] button[aria-label^="Different job from"]')!);
+    await waitFor(() => expect(all().getAttribute('aria-disabled')).toBe('true'));
   });
 
   const valon = { id: 1, company: 'Valon', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };

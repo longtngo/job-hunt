@@ -2,13 +2,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { StrictMode, type ReactNode } from 'react';
+import { copy } from '@jh/shared';
 import { toast } from '@/lib/messages';
 import { server } from '../test/setup';
 import { detail, testQueryClient } from '../test/fixtures';
 import { createQueryClient } from './query-client';
 import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
-  useJob, useJobs, useKeepOpen, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove, useSetMoveNote, useSetSourceFile,
+  useDupAnswer, useJob, useJobs, useKeepOpen, useOkRejected, useSameCopy, useUndoDupAnswer, useUndoNotDuplicate, useUndoOk, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove, useSetMoveNote, useSetSourceFile,
   usePutProfile, useLostSave, useJobSkills, useMatchJob, useSkills, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
   usePostRemoved,
 } from './hooks';
@@ -272,6 +273,38 @@ describe('hooks', () => {
     await waitFor(() => expect(runs).toBe(1));
     await act(() => result.current.m.mutateAsync({ id: 1, kind: 'research' }));
     await waitFor(() => expect(runs).toBe(2));
+  });
+});
+
+describe('a refused answer', () => {
+  it('a 409 on any answer or its Undo reads the list and the open job again; another failure or another write does not', async () => {
+    let lists = 0, details = 0, status = 409;
+    const refuse = () => HttpResponse.json({ message: 'x' }, { status });
+    server.use(
+      http.get('*/api/jobs', () => { lists++; return HttpResponse.json({ jobs: [] }); }),
+      http.get('*/api/jobs/1', () => { details++; return HttpResponse.json(detail(1)); }),
+      http.post('*/api/jobs/*', refuse),
+      http.patch('*/api/jobs/1/posts', refuse),
+    );
+    const { result } = renderHook(() => ({ j: useJobs(), d: useJob(1), same: useSameCopy(), not: useNotDuplicate(), undoNot: useUndoNotDuplicate(), dup: useDupAnswer(1), undoDup: useUndoDupAnswer(1), ok: useOkRejected(), undoOk: useUndoOk(), post: usePostRemoved() }), { wrapper: wrap(testQueryClient()) });
+    await waitFor(() => expect([lists, details]).toEqual([1, 1]));
+    const answers = [
+      () => result.current.same.mutateAsync(1),
+      () => result.current.not.mutateAsync(1),
+      () => result.current.undoNot.mutateAsync({ id: 1, others: [2] }),
+      () => result.current.dup.mutateAsync({ same: false, eventId: 1 }),
+      () => result.current.undoDup.mutateAsync({ eventId: 1 }),
+      () => result.current.ok.mutateAsync({ items: [] }),
+      () => result.current.undoOk.mutateAsync({ items: [] }),
+    ];
+    for (const [i, answer] of answers.entries()) {
+      await act(() => expect(answer()).rejects.toThrow());
+      await waitFor(() => expect([i, lists, details]).toEqual([i, i + 2, i + 2]));
+    }
+    const still = async (go: () => Promise<unknown>) => { await act(() => expect(go()).rejects.toThrow()); await new Promise((r) => setTimeout(r, 50)); expect([lists, details]).toEqual([8, 8]); };
+    await still(() => result.current.post.mutateAsync({ id: 1, urlKey: 'u', removed: true }));
+    status = 500;
+    await still(() => result.current.not.mutateAsync(1));
   });
 });
 
@@ -1041,5 +1074,52 @@ describe('a job\'s skills', () => {
   });
   it.each([[false, 2000], [true, 10_000]])('the list being read, paused %s, is polled every %i ms', async (paused, every) => {
     await polls(() => useSkills(), '*/api/skills', { paused, settings: { mode: 'on' }, list: { state: 'running', sources: { resume: true, linkedin: false }, changed: [] } }, every);
+  });
+});
+
+describe('the answers on a copy name their jobs (backlog 200)', () => {
+  it('each hook sends exactly the body its route takes', async () => {
+    const sent: [string, unknown][] = [];
+    server.use(http.post('*/api/jobs/*', async ({ request }) => {
+      const body = await request.text();
+      sent.push([new URL(request.url).pathname.replace('/api/jobs/', ''), body ? JSON.parse(body) : undefined]);
+      return HttpResponse.json({});
+    }));
+    const { result: { current: h } } = renderHook(() => ({ not: useNotDuplicate(), undoNot: useUndoNotDuplicate(), same: useSameCopy(), answer: useDupAnswer(5), undo: useUndoDupAnswer(5), ok: useOkRejected() }), { wrapper: wrap(testQueryClient()) });
+    await act(async () => {
+      await h.not.mutateAsync(977);
+      await h.not.mutateAsync({ id: 977, others: [807, 949] });
+      await h.undoNot.mutateAsync({ id: 977, others: [807, 949] });
+      await h.same.mutateAsync(977);
+      await h.same.mutateAsync({ id: 977, other: 949 });
+      await h.answer.mutateAsync({ same: false, eventId: 6, others: [807, 949] });
+      await h.undo.mutateAsync({ eventId: 6, others: [807, 949] });
+      await h.ok.mutateAsync({ items: [{ jobId: 5, eventId: 6, same: true, other: 949 }, { jobId: 7, eventId: 8 }] });
+    });
+    expect(sent).toStrictEqual([
+      ['977/not-duplicate', undefined],
+      ['977/not-duplicate', { others: [807, 949] }],
+      ['977/not-duplicate/undo', { others: [807, 949] }],
+      ['977/same', undefined],
+      ['977/same', { other: 949 }],
+      ['5/duplicate-answer', { same: false, eventId: 6, others: [807, 949] }],
+      ['5/duplicate-answer/undo', { eventId: 6, others: [807, 949] }],
+      ['rejected/ok', { items: [{ jobId: 5, eventId: 6, same: true, other: 949 }, { jobId: 7, eventId: 8 }] }],
+    ]);
+  });
+
+  // A pin: DECIDES already re-reads on a 409.
+  it('a Different refused because the list changed reads the list again, once', async () => {
+    let gets = 0;
+    server.use(
+      http.get('*/api/jobs', () => { gets++; return HttpResponse.json({ jobs: [], noProfile: false, rejected: [], line: 5 }); }),
+      http.post('*/api/jobs/977/not-duplicate', () => HttpResponse.json({ message: copy.copies.listChanged }, { status: 409 })),
+    );
+    const { result } = renderHook(() => ({ j: useJobs(), not: useNotDuplicate() }), { wrapper: wrap(testQueryClient()) });
+    await waitFor(() => expect(gets).toBe(1));
+    await act(() => result.current.not.mutateAsync(977).catch(() => undefined));
+    await waitFor(() => expect(gets).toBe(2));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(gets).toBe(2);
   });
 });

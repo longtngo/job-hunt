@@ -12,7 +12,7 @@ import { jobPosts, jobs, profile, runs, statusEvents } from '../db/schema';
 import { matchOutput } from '../jobs/jobs.service';
 import { movedCopy } from '../jobs/duplicates';
 import { FakeReader } from '../reader/page-reader';
-import { handlers } from './handlers';
+import { handlers, type MatchPass } from './handlers';
 import { clearAnswerRemoved, storePosts, writePostRemoved } from '../jobs/job-posts';
 import { JobsService, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
@@ -25,7 +25,7 @@ const OUT: Record<RunKind, unknown> = {
   research: { facts: [] },
   score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
   round: { people: [] },
-  match: { copyOf: null, checked: [], failed: false },
+  match: null, // judged(), per job
   posts: { posts: [], candidates: [], failedJudges: 0, costUsd: null },
 };
 type Behaviour = 'ok' | 'hold' | Error;
@@ -37,7 +37,7 @@ function fakes(plan: (run: RunRow) => Behaviour = () => 'ok', out: Partial<Recor
   const handler: Handler = (run, ctx) => new Promise((res, rej) => {
     const c: Call = {
       run, signal: ctx.signal, settled: false,
-      resolve: (output) => { c.settled = true; res({ output: output ?? (run.kind === 'read' && !('read' in out) ? read(run) : { ...OUT, ...out }[run.kind as RunKind]), model: 'fake' }); },
+      resolve: (output) => { c.settled = true; res({ output: output ?? (run.kind === 'read' && !('read' in out) ? read(run) : run.kind === 'match' ? judged(run.jobId) : { ...OUT, ...out }[run.kind as RunKind]), model: 'fake' }); },
     };
     calls.push(c);
     const b = plan(run);
@@ -52,6 +52,12 @@ function fakes(plan: (run: RunRow) => Behaviour = () => 'ok', out: Partial<Recor
     held: (kind: RunKind) => calls.filter((c) => !c.settled && c.run.kind === kind),
   };
 }
+
+/** The judge of a job already flagged: it lists that original (the exact role) and calls it different, so the flag stands. */
+const judged = (jobId: number) => {
+  const id = handle.db.select().from(jobs).where(eq(jobs.id, jobId)).get()!.duplicateOf;
+  return { looks: id === null ? [] : [{ id, exact: true, via: 'title', verdict: 'different' }], checked: id === null ? [] : [id] };
+};
 
 const flush = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
@@ -256,7 +262,7 @@ describe('store through complete()', () => {
     storePosts(db(), B, [found(jobOf(A).urlKey), found('z.com/1')], new Date()); // found before the flag
     s.svc.notDuplicate(B);
     expect(listed(s, B)).toEqual(['z.com/1']);
-    s.svc.undoNotDuplicate(B, A);
+    s.svc.undoNotDuplicate(B, [A]);
     expect(listed(s, B)).toEqual([jobOf(A).urlKey, 'z.com/1'].sort());
   });
   it('a superseded posts run stores nothing', async () => {
@@ -418,12 +424,13 @@ describe('posts for a copy carried on after a stop', () => {
     await flush();
     expect(states(B, 'posts')).toEqual(['done']);
   });
-  it('Not the same job while the review is live: the match it queues carries on and queues the posts run', async () => {
+  it('Not the same job while the review is live queues no match; its end carries on and queues the posts run', async () => {
     const { f, s, B } = await stoppedAtResearch(true);
+    const before = runsOf(B, 'match').length;
     s.svc.notDuplicate(B);
     await flush();
-    expect([runsOf(B, 'match').at(-1)!.intent, states(B, 'posts')]).toEqual(['resume', []]);
-    for (const c of f.held('match')) c.resolve(); // the superseded review settles too and frees its slot
+    expect([runsOf(B, 'match').length, states(B, 'posts')]).toEqual([before, []]);
+    for (const c of f.held('match')) c.resolve();
     await flush();
     expect(states(B, 'posts')).toEqual(['done']);
   });
@@ -432,7 +439,7 @@ describe('posts for a copy carried on after a stop', () => {
     db().delete(runs).where(and(eq(runs.jobId, B), eq(runs.kind, 'posts'))).run();
     s.pipe.enqueue(B, 'match', undefined, 'resume');
     await flush();
-    f.held('match').at(-1)!.resolve({ copyOf: A, checked: [A], failed: false });
+    f.held('match').at(-1)!.resolve({ looks: [{ id: A, exact: false, via: 'ai', verdict: 'same' }], checked: [A] });
     await flush();
     expect([jobOf(B).duplicateOf, states(B, 'posts')]).toEqual([A, []]);
   });
@@ -529,7 +536,7 @@ describe('the match run answers a known post', () => {
     expect(jobOf(B).duplicateOf).toBe(A);
     const m = lastMatch(B);
     expect([m.state, m.model, m.id > runsOf(B, 'read')[0].id]).toEqual(['done', null, true]);
-    expect(matchOutput(m)).toEqual({ copyOf: A, checked: [A], failed: false, confidence: 82, reason: expect.stringMatching(/^Research found this post on \d{4}-\d\d-\d\d$/), knownPost: { foundAt: expect.any(String) } });
+    expect(matchOutput(m)).toEqual({ looks: [expect.objectContaining({ id: A, via: 'post', verdict: 'same' })], copyOf: A, checked: [A], failed: false, confidence: 82, reason: expect.stringMatching(/^Research found this post on \d{4}-\d\d-\d\d$/), knownPost: { foundAt: expect.any(String) } });
     expect(matchOutput(m)!.knownPost!.foundAt).toBe(db().select().from(jobPosts).get()!.createdAt.toISOString());
     expect(judgeCalls).toBe(0);
     expect(s.svc.detail(B).matchConfidence).toBe(82);
@@ -541,7 +548,7 @@ describe('the match run answers a known post', () => {
     post(A, url);
     const B = await add(s, url);
     const res = await realMatch()(lastMatch(B), { signal: new AbortController().signal });
-    expect(MatchOutput.parse(res.output).knownPost).toBeDefined();
+    expect((res.output as MatchPass).looks.map((l) => l.via)).toEqual(['post']);
     expect('model' in res).toBe(false);
     s.pipe.pauseAi('ai_auth', 'out');
     s.pipe.enqueue(B, 'match');
@@ -566,13 +573,13 @@ describe('the match run answers a known post', () => {
     change({ A, B, D, url });
     row(B, 'match', 'running');
     const res = await realMatch()(lastMatch(B), { signal: new AbortController().signal });
-    return { res, output: MatchOutput.parse(res.output), A, D };
+    return { res, output: res.output as MatchPass, A, D };
   }
   const flag = (id: number, set: Partial<typeof jobs.$inferInsert>) => db().update(jobs).set(set).where(eq(jobs.id, id)).run();
 
   it('control: the same arrangement unchanged is answered with no judge call', async () => {
     const { output, A } = await arm(() => undefined);
-    expect([output.copyOf, output.knownPost !== undefined, judgeCalls]).toEqual([A, true, 0]);
+    expect([output.looks[0], output.looks.length, judgeCalls]).toMatchObject([{ id: A, via: 'post', verdict: 'same' }, 2, 1]); // only D is judged
   });
   it.each([
     ['I4: a removed row', () => arm(() => undefined, { stored: { removedAt: new Date(), removedBy: 'person' } })],
@@ -585,16 +592,16 @@ describe('the match run answers a known post', () => {
     ['a pair the person dismissed', () => arm(({ A, B }) => flag(B, { notDuplicates: [A] }))],
   ] as const)('%s falls through to the judge and is no known post', async (_l, run) => {
     const { output } = await run();
-    expect([output.knownPost, output.copyOf]).toEqual([undefined, null]);
+    expect(output.looks.filter((l) => l.via === 'post' || l.verdict === 'same')).toEqual([]);
     expect(judgeCalls).toBeGreaterThan(0);
   });
-  it('a copy already flagged against another job is judged against that job', async () => {
-    const { output, D } = await arm(({ B, D }) => flag(B, { duplicateOf: D }));
-    expect([output.knownPost, output.checked, judgeCalls]).toEqual([undefined, [D], 1]);
+  it('a copy already flagged against another job: the known post first, then that job judged', async () => {
+    const { output, A, D } = await arm(({ B, D }) => flag(B, { duplicateOf: D }));
+    expect([output.looks.map((l) => [l.id, l.via]), output.checked, judgeCalls]).toEqual([[[A, 'post'], [D, 'ai']], [A, D], 1]);
   });
   it('a copy already flagged against the owner is answered as a known post', async () => {
     const { output, A } = await arm(({ A, B }) => flag(B, { duplicateOf: A }));
-    expect([output.knownPost !== undefined, output.copyOf, judgeCalls]).toEqual([true, A, 0]);
+    expect([output.looks[0], judgeCalls]).toMatchObject([{ id: A, via: 'post' }, 1]);
   });
 
   it('I8: a link that is already a job is reported as in the app, not created, even when it is also a known post', async () => {
@@ -668,16 +675,16 @@ describe('the match run answers a known post', () => {
   });
   it("I11: Not the same job removes only the owner's row of that link as the answer; Undo clears it", async () => {
     const { s, A, B, D, url, second } = await waiting();
-    s.svc.notDuplicate(B);
+    s.svc.notDuplicate(B, [A]);
     expect([postRow(A, url), postRow(A, second), postRow(D, url)]).toEqual([answered, live, live]);
-    s.svc.undoNotDuplicate(B, A);
+    s.svc.undoNotDuplicate(B, [A]);
     expect([jobOf(B).duplicateOf, postRow(A, url)]).toEqual([A, live]);
   });
   it('I11: a row the person removed first stays removed by the person after the answer and its Undo', async () => {
     const { s, A, B, url } = await waiting();
     writePostRemoved(db(), A, keyOf(url), true, new Date());
-    s.svc.notDuplicate(B);
-    s.svc.undoNotDuplicate(B, A);
+    s.svc.notDuplicate(B, [A]);
+    s.svc.undoNotDuplicate(B, [A]);
     expect(postRow(A, url)).toEqual({ removed: 1, by: 'person' });
   });
   it("I11: a person's removal is left alone through a moved copy's answer and its Undo", async () => {
@@ -707,22 +714,22 @@ describe('the match run answers a known post', () => {
   it('I11: with no row, the answer and its Undo write nothing and do not fail', async () => {
     const { s, A, B } = await waiting();
     db().delete(jobPosts).run();
-    s.svc.notDuplicate(B);
-    s.svc.undoNotDuplicate(B, A);
+    s.svc.notDuplicate(B, [A]);
+    s.svc.undoNotDuplicate(B, [A]);
     expect([jobOf(B).duplicateOf, db().select().from(jobPosts).all()]).toEqual([A, []]);
   });
-  it('I11: a copy flagged some other way, put in Done by the person, takes the post off too', async () => {
+  it('a copy flagged some other way, put in Done by the person: its link is no known-post look, so the post stays (backlog 200)', async () => {
     const { s, A } = await system85();
     const [B] = mkJobs(s.svc, 1);
     await flush();
     post(A, jobOf(B).url);
     db().update(jobs).set({ duplicateOf: A, status: 'done', outcome: 'Abandoned' }).where(eq(jobs.id, B)).run();
     s.svc.notDuplicate(B);
-    expect([jobOf(B).duplicateOf, jobOf(B).status, postRow(A, jobOf(B).url)]).toEqual([null, 'done', answered]);
+    expect([jobOf(B).duplicateOf, jobOf(B).status, postRow(A, jobOf(B).url)]).toEqual([null, 'done', live]);
   });
   it('I9: after Not the same job, a re-read of the copy is not flagged as a known post even if the row was restored', async () => {
     const { s, A, B, url } = await waiting();
-    s.svc.notDuplicate(B);
+    s.svc.notDuplicate(B, [A]);
     await flush();
     clearAnswerRemoved(db(), A, keyOf(url));
     const before = judgeCalls;

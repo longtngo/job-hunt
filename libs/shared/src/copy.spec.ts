@@ -194,3 +194,33 @@ describe('other posts copy', () => {
     expect([c.known, c.knownFound('Dec 20'), c.knownLead, c.movedKnown, c.knownHistory, c.movedPostHistory]).toEqual(['Another post of a job you have', 'Research found this post on Dec 20.', 'Another post of', 'Moved to Finished as another post of a job you have', 'Another post', 'Moved to Finished as another post']);
   });
 });
+
+describe('judge every look-alike, then ask once (backlog 200): the card words', () => {
+  const l = copy.looks;
+  it('the bulk button by how many are left', () => {
+    expect([l.allLabel(4, 4), l.allLabel(4, 3), l.allLabel(4, 1), l.allLabel(1, 1)]).toEqual(['Different from all 4', 'Different from other 3', 'Different from last one', 'Different job']);
+  });
+  it('headlines: one and several, the AI named unless a known post is among them', () => {
+    expect([l.toAnswer(4, 2, false), l.toAnswer(1, 1, true), l.toAnswer(4, 0, false)]).toEqual(['4 jobs to answer. AI: 2 look the same.', '1 job to answer. 1 looks the same.', '4 jobs to answer.']);
+    expect([l.toCompare(6), l.toCompare(6, 3), l.toCompare(6, 0)]).toEqual(['6 jobs to compare.', '6 jobs to compare. 3 left to answer.', '6 jobs to compare. 0 left to answer.']);
+  });
+  it('the toast after all are Different', () => {
+    expect([l.allToast(4, 3, false), l.allToast(4, 0, true), l.allToast(1, 3, false), l.allToast(1, 0, true)]).toEqual([
+      'Different from all 4, and 3 others. Now scoring.', 'Different from all 4. Back in To decide.', 'Different job, and 3 others. Now scoring.', 'Different job. Back in To decide.']);
+  });
+  it('the other two-way words', () => {
+    expect([l.youSaid(true), l.youSaid(false), l.heading(true), l.heading(false)]).toEqual(['You said Same', 'You said Different', 'Compare the two posts', 'Compare the posts']);
+    expect(l.recordsToo('a "b" $&\nc')).toBe('“a "b" $&\nc” records them too.');
+  });
+  it('one job or one other is singular', () => {
+    expect(l.notAlike(1)).toBe('1 other job checked: not alike.');
+    expect(l.allToast(4, 1, false)).toBe('Different from all 4, and 1 other. Now scoring.');
+    expect(l.allToast(1, 1, false)).toBe('Different job, and 1 other. Now scoring.');
+    expect(l.checking(1, 0)).toBe('Checking 1 job… 0 done');
+    expect(l.failedAll(1)).toBe("Couldn't check the 1 job.");
+  });
+  it('no string holds an em-dash, and Re-apply is the button', () => {
+    for (const v of Object.values(l)) expect(typeof v === 'function' ? (v as (...a: unknown[]) => string)(2, 1, true) : v).not.toMatch(/—|undefined|NaN/);
+    expect(copy.copies.applyAnyway).toBe('Re-apply');
+  });
+});

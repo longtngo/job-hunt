@@ -113,6 +113,8 @@ const REFRESHED = ['jobs', 'job', 'activity'];
 /** The key of every move, answer and archive while it is out: Z waits for them. */
 export const DECIDES = ['decision'];
 const MOVES = [...DECIDES, 'status'];
+/** The key of an answer's Undo while it is out: no look-alike is answered meanwhile. */
+export const UNDOES = ['answer-undo'];
 export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true, mutationKey?: string[]) {
   const qc = useQueryClient();
   return useMutation({
@@ -121,8 +123,8 @@ export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[]
     meta,
     scope, // one scope id runs its mutations one at a time, in the order they were made
     onSuccess: (_r, v) => Promise.all([...REFRESHED.filter((k) => k !== 'activity' || writesActivity(v)), ...extra].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
-    // A decision refused as already made (another tab): the list is read again, or every next press is refused the same way.
-    onError: (e) => { if (mutationKey === DECIDES && e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: ['jobs'] }); },
+    // An answer or its Undo refused as already made (another tab): the list and the open job are read again, or every next press is refused the same way.
+    onError: (e) => { if ((mutationKey === DECIDES || mutationKey === UNDOES) && e instanceof ApiError && e.status === 409) for (const k of ['jobs', 'job']) void qc.invalidateQueries({ queryKey: [k] }); },
   });
 }
 
@@ -175,7 +177,7 @@ export function useSetStatus(meta?: { silent: true }) {
   });
 }
 // The Undo on a move toast: the server takes back only the move that event recorded, and refuses (400) once the job has moved on. A refusal toasts from the MutationCache.
-export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }), [], { silent: true });
+export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }), [], { silent: true }, undefined, undefined, UNDOES);
 // Undo mutations are silent: the Undo's message says why it was refused (lib/messages).
 /** Before an Undo the server would not refuse (a plain write): throws once the job no longer holds what that decision left. */
 export async function stillSo(id: number, same: (now: JobDetail) => boolean) {
@@ -204,10 +206,20 @@ export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody
 export const usePostRemoved = () => useApi(({ id, urlKey, removed }: { id: number; urlKey: string; removed: boolean }) => api('PATCH', `jobs/${id}/posts`, { urlKey, removed }), [], undefined, { id: 'posts' }, () => false); // one at a time: an Undo never lands before its ×
 // Don't adjust this job (false) and Adjust it again (true); each queues a score run. The detail line shows the error inline.
 export const useSetAdjust = () => useApi(({ id, adjust }: { id: number; adjust: boolean }) => api('PUT', `jobs/${id}/adjust`, { adjust }), ['runs'], { silent: true }, undefined, queuesOnly);
-export const useNotDuplicate = () => useApi((id: number) => api('POST', `jobs/${id}/not-duplicate`), ['runs'], undefined, undefined, queuesOnly, DECIDES);
-/** Its Undo, on a copy that was waiting: `other` is the job it was flagged against. */
-export const useUndoNotDuplicate = () => useApi(({ id, other }: { id: number; other: number }) => api('POST', `jobs/${id}/not-duplicate/undo`, { other }), ['runs'], { silent: true });
-export const useSameCopy = () => useApi((id: number) => api<{ eventId: number }>('POST', `jobs/${id}/same`), [], undefined, undefined, undefined, DECIDES);
+// `others`: the look-alikes answered Different; without them the server takes the flagged job.
+/** What a Different says it applied: its Undo names these, never a look it skipped (another window had answered it). */
+type Applied = { others?: number[] } | undefined;
+export const useNotDuplicate = () => useApi((v: number | { id: number; others: number[] }) => {
+  const { id, others } = typeof v === 'number' ? { id: v, others: undefined } : v;
+  return api<Applied>('POST', `jobs/${id}/not-duplicate`, others && { others });
+}, ['runs'], undefined, undefined, queuesOnly, DECIDES);
+/** Its Undo, on a copy that was waiting: `others` are the jobs that answer named. */
+export const useUndoNotDuplicate = () => useApi(({ id, others }: { id: number; others: number[] }) => api('POST', `jobs/${id}/not-duplicate/undo`, { others }), ['runs'], { silent: true }, undefined, undefined, UNDOES);
+/** `other`: the look-alike the post is the same job as; without it, the flagged one. */
+export const useSameCopy = () => useApi((v: number | { id: number; other: number }) => {
+  const { id, other } = typeof v === 'number' ? { id: v, other: undefined } : v;
+  return api<{ eventId: number }>('POST', `jobs/${id}/same`, other === undefined ? undefined : { other });
+}, [], undefined, undefined, undefined, DECIDES);
 export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean }) => api('POST', `jobs/${id}/apply-again`, { on }), ['runs'], undefined, undefined, queuesOnly);
 /** What a notes write knows of the stored note. All read as the request goes, so a write queued behind another sees what that one did.
  * `get`: the note it starts from (undefined: written over whatever is stored). `unanswered`: the last words sent that got no answer, which
@@ -335,15 +347,17 @@ export function usePendingScores(d: Pick<JobDetail, 'id' | 'yourScores'>): YourS
 }
 // The Filtered list. A move back shares the job's scores scope, so a card save and a move back never land out of order; the card's
 // editor passes `silent` and shows the error itself, the plain Not right button leaves it to the toast.
-type RejectedItem = { jobId: number; eventId: number; same?: true }; // `same`: OK on a moved copy, the user's agreement; OK all sends none (not counted)
-export const useOkRejected = (meta?: { silent: true }) => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok', b), [], meta, undefined, undefined, DECIDES);
-export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b), [], { silent: true });
+type RejectedItem = { jobId: number; eventId: number };
+// `same`: OK on a moved copy, the user's agreement, on the look-alike `other`; OK all sends neither (not counted). Its Undo takes neither.
+type OkItem = RejectedItem & { same?: true; other?: number };
+export const useOkRejected = (meta?: { silent: true }) => useApi((b: { items: OkItem[] }) => api('POST', 'jobs/rejected/ok', b), [], meta, undefined, undefined, DECIDES);
+export const useUndoOk = () => useApi((b: { items: RejectedItem[] }) => api('POST', 'jobs/rejected/ok/undo', b), [], { silent: true }, undefined, undefined, UNDOES);
 export const useMoveBack = (jobId: number, meta?: { silent: true }) =>
   useApi((b: { eventId: number; scores?: YourScoresPatch }) => api<{ eventId?: number }>('POST', `jobs/${jobId}/move-back`, b), [], meta, { id: `scores-${jobId}` }, undefined, DECIDES);
 export const useUndoMoveBack = () => useApi(({ id, eventId }: { id: number; eventId?: number }) => api('POST', `jobs/${id}/move-back/undo`, { eventId }), [], { silent: true });
 // An answer on a moved copy: Not the same job (same false) or Same job, apply anyway (same true); `eventId` is the move's. Its Undo names the same move.
-export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer`, b), [], undefined, undefined, undefined, DECIDES);
-export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b), [], { silent: true });
+export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number; others?: number[] }) => api<Applied>('POST', `jobs/${jobId}/duplicate-answer`, b), [], undefined, undefined, undefined, DECIDES);
+export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number; others?: number[] }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b), [], { silent: true }, undefined, undefined, UNDOES);
 // Dismissing the "score stale" label (one job, or every stale one). The label goes at once and comes back if the request fails; one error toast
 // (silent: the MutationCache stays out), one Undo toast on success. ponytail: Undo sends back the ids the server changed; a refused one is said by the message itself.
 const setStale = (qc: QueryClient, ids: Set<number>, stale: boolean) => {

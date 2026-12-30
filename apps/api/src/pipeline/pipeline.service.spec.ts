@@ -40,6 +40,23 @@ const OUT: Record<RunKind, unknown> = {
 const err = (kind: string, message = kind, extra: object = {}) => Object.assign(new Error(message), { kind }, extra);
 
 type Behaviour = 'ok' | 'hold' | Error;
+/** A job's title as last read, spacing and punctuation aside: two jobs with one title are the exact role (the company is one here). */
+const titleOf = (jobId: number) => {
+  const read = handle.db.select().from(runs).where(and(eq(runs.jobId, jobId), eq(runs.kind, 'read'), eq(runs.state, 'done'))).all().at(-1);
+  return read && (JSON.parse(read.outputJson!) as { positionTitle: string }).positionTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
+};
+/** An arm's verdict ({copyOf: the job judged the same, checked, failed}) as the judge's pass: one look per job asked. As the real
+ * pass, a flagged original with the job's own title is always listed, as the exact role. */
+const pass = (o: unknown, jobId: number) => {
+  const { copyOf, checked, failed, confidence, reason } = o as { copyOf: number | null; checked: number[]; failed: boolean; confidence?: number; reason?: string };
+  const exact = (id: number) => titleOf(id) === titleOf(jobId);
+  const looks = [...new Set([...(copyOf === null ? [] : [copyOf]), ...checked])]
+    .map((id) => ({ id, exact: exact(id), via: 'ai', verdict: id === copyOf ? 'same' : failed ? null : 'different', ...(id === copyOf && { confidence, reason }) }));
+  const flag = handle.db.select().from(jobs).where(eq(jobs.id, jobId)).get()?.duplicateOf;
+  if (flag != null && exact(flag) && !looks.some((l) => l.id === flag)) looks.unshift({ id: flag, exact: true, via: 'title', verdict: null, confidence: undefined, reason: undefined });
+  // A failed call leaves its look with no verdict, and a look with none is not `checked`.
+  return { looks, checked: checked.filter((id) => looks.find((l) => l.id === id)!.verdict !== null) };
+};
 interface Call { run: RunRow; signal: AbortSignal; profile?: unknown; resolve(): void; reject(e: unknown): void; settled: boolean }
 /** Each job's post is its own role unless a test says otherwise (a shared one would be flagged as the same role). */
 const postOf = (run: RunRow) => ({ ...(OUT.read as object), positionTitle: `Eng ${run.jobId}` });
@@ -62,7 +79,7 @@ function fakes(plan: (run: RunRow, nth: number) => Behaviour = () => 'ok', out: 
       else if (b instanceof Error) c.reject(b);
     });
   };
-  const matchHandler: Handler = (run) => Promise.resolve(match?.(run) ?? OUT.match).then((output) => ({ output }));
+  const matchHandler: Handler = (run) => Promise.resolve(match?.(run) ?? OUT.match).then((output) => ({ output: pass(output, run.jobId) }));
   const handlers = { read: handler, match: matchHandler, screen: handler, research: handler, score: handler, round: handler, posts: handler };
   return Object.assign(s, {
     handlers,
@@ -2145,7 +2162,7 @@ describe('the match step', () => {
     expect(runsOf(t.B, 'screen')).toHaveLength(1);
   });
 
-  it('a job flagged while its judge ran keeps that flag: the verdict writes nothing and the stopped copy queues no screen', async () => {
+  it('a job flagged while its judge ran with a job the pass did not list: the flag moves to the look it found, still stopped', async () => {
     let release: () => void = () => undefined;
     const t = twoSitesM((r) => (r.jobId === t.B ? new Promise((res) => (release = () => res({ copyOf: t.A, checked: [t.A], failed: false }))) : OUT.match));
     t.roles[t.B] = { companyName: 'Acme, Inc.', positionTitle: 'Platform Engineer' };
@@ -2155,17 +2172,8 @@ describe('the match step', () => {
     db().update(jobs).set({ duplicateOf: C }).where(eq(jobs.id, t.B)).run(); // B's judge is still out
     release();
     await flush();
-    expect(flagOf(t.B)?.duplicateOf).toBe(C);
+    expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
     expect(runsOf(t.B, 'screen')).toHaveLength(0);
-  });
-
-  it.each([['itself', (t: { B: number }) => t.B], ['a job that no longer exists', () => 99999]])('a verdict naming %s writes no flag and carries on', async (_l, pick) => {
-    const t = twoSitesM((r) => (r.jobId === t.B ? { copyOf: pick(t), checked: [], failed: false } : OUT.match));
-    t.roles[t.B] = { companyName: 'Acme, Inc.', positionTitle: 'Platform Engineer' };
-    t.s.start();
-    await flush();
-    expect(flagOf(t.B)?.duplicateOf).toBeNull();
-    expect(runsOf(t.B, 'screen')).toHaveLength(1);
   });
 
   it('a Check again match on an ingested job (same or different) queues nothing', async () => {
@@ -2220,40 +2228,37 @@ describe('the match step', () => {
     const reread = async (t: Awaited<ReturnType<typeof flagged>>, n: number) => {
       for (let i = 0; i < n; i++) { t.s.svc.run(t.B, 'read'); await flush(); }
     };
-    it.each([
-      ['failed', { copyOf: null, checked: [], failed: true }],
-      ['failed after checking it', { copyOf: null, checked: [1], failed: true }],
-      ['checked nothing', { copyOf: null, checked: [], failed: false }],
-      ['checked another job only', { copyOf: null, checked: [99], failed: false }],
-    ])('three re-reads in a row with a judge that %s keep the flag and the block', async (_n, verdict) => {
+    /** Re-reads B with its match held: the flag the read step left, and how to end that match. */
+    const atTheRead = async (t: Awaited<ReturnType<typeof flagged>>, verdict: unknown) => {
+      let release: () => void = () => undefined;
+      t.judge(new Promise((res) => (release = () => res(verdict))));
+      await reread(t, 1);
+      return { kept: flagOf(t.B)?.duplicateOf, end: async () => { release(); await flush(); return flagOf(t.B)?.duplicateOf; } };
+    };
+    // a re-read once cleared the flag the judge set, so a failing judge afterwards left a copy of an applied job unblocked.
+    it('three re-reads in a row with a judge that failed keep the flag and the block', async () => {
       const t = await flagged();
-      t.judge(verdict);
+      t.judge({ copyOf: null, checked: [t.A], failed: true });
       await reread(t, 3);
       expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
       expect(t.s.svc.detail(t.B)).toMatchObject({ copyBlock: true, duplicateOf: { id: t.A } });
     });
-    it('an older "different" from before the flag does not clear it: only a judge newer than the one that set it counts', async () => {
-      const t = await flagged((() => { const v = { copyOf: null, checked: [1], failed: false }; return v; })());
-      await reread(t, 2);
-      expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
-    });
-    it('a re-judge that checked it and said same keeps it; one that checked it and said different clears it at the next re-read', async () => {
+    // The read step keeps the judge's flag, and on an Inbox job the match that follows never clears it (only a waiting copy's flag
+    // follows the looks). The next re-read clears it when that match checked the job and did not say same.
+    it.each([
+      ['said same', (A: number) => ({ copyOf: A, checked: [A], failed: false }), true],
+      ['said different', (A: number) => ({ copyOf: null, checked: [A], failed: false }), false],
+      ['failed on it', (A: number) => ({ copyOf: null, checked: [A], failed: true }), true],
+      ['did not list it', () => ({ copyOf: null, checked: [], failed: false }), true],
+    ])('a judge that %s: the flag stays when its match ends; the next re-read decides', async (_n, verdict, keeps) => {
       const t = await flagged();
-      t.judge({ copyOf: t.A, checked: [t.A], failed: false });
-      await reread(t, 2);
-      expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
-      t.judge({ copyOf: null, checked: [t.A], failed: false });
-      await reread(t, 1); // this re-read's own judge says different
-      expect(flagOf(t.B)?.duplicateOf).toBe(t.A); // the clearing evidence arrives after the read
-      await reread(t, 1);
-      expect(flagOf(t.B)?.duplicateOf).toBeNull();
+      const re = await atTheRead(t, verdict(t.A));
+      expect([re.kept, await re.end()]).toEqual([t.A, t.A]);
+      expect((await atTheRead(t, verdict(t.A))).kept).toBe(keeps ? t.A : null);
     });
-    it('an Inbox job flagged by Check again, re-read while the judge fails, stays flagged and blocked', async () => {
-      const t = await flagged();
-      t.s.svc.run(t.B, 'read');
-      await flush();
-      expect(flagOf(t.B)?.duplicateOf).toBe(t.A);
-      expect(t.s.svc.detail(t.B)).toMatchObject({ copyBlock: true, duplicateOf: { id: t.A } });
+    it('an older "different" from before the flag does not clear it at the read', async () => {
+      const t = await flagged({ copyOf: null, checked: [1], failed: false });
+      expect((await atTheRead(t, OUT.match)).kept).toBe(t.A);
     });
     it('a stopped copy (initialized) re-read stays flagged and stopped: no screen, not in the Inbox', async () => {
       const t = await flagged();
@@ -2278,7 +2283,7 @@ describe('the match step', () => {
     });
   });
 
-  it('Check again while the screen is live does not supersede it and adds none', async () => {
+  it('Check again while the screen is live carries on from the screen: the live one is replaced (carrySteps)', async () => {
     let B = 0;
     const t = twoSitesM(() => ({ copyOf: null, checked: [], failed: false }), (r) => (r.jobId === B && r.kind === 'screen' ? 'hold' : 'ok'));
     B = t.B;
@@ -2287,8 +2292,8 @@ describe('the match step', () => {
     await flush();
     t.s.svc.run(B, 'match');
     await flush();
-    expect(runsOf(B, 'screen').map((r) => r.state)).toEqual(['running']);
-    t.f.of(B, 'screen')[0].resolve();
+    expect(runsOf(B, 'screen').map((r) => r.state)).toEqual(['superseded', 'running']);
+    for (const c of t.f.of(B, 'screen')) c.resolve();
     await flush();
     expect(statusOf(B)).toBe('ingested');
   });
@@ -2483,7 +2488,7 @@ describe('the match step', () => {
     expect(judged).toBe(1); // nothing else was left to judge, so "Not the same job" queues no second review
   });
 
-  describe('Not the same job on an exact-flagged copy judges the look-alikes its review never reached', () => {
+  describe('Not the same job on an exact-flagged copy never queues another check (backlog 200)', () => {
     /** A and B are one role (B is flagged at its read, and its review says "not the same" having checked A only); C is another title at
      * the same company and applied: a candidate the review of A never took. The judge's later verdicts are `next`. */
     const setup = async () => {
@@ -2504,15 +2509,12 @@ describe('the match step', () => {
       return Object.assign(t, { C, asked, judge: (v: unknown) => { next = v; } });
     };
 
-    it('(a) the review said not the same: a match is queued, judges the third look-alike, and flags it', async () => {
+    it('(a) the review said not the same: no match is queued and the copy carries on', async () => {
       const t = await setup();
       expect([flagOf(t.B)?.duplicateOf, kinds(t.B)]).toEqual([t.A, ['read:done', 'match:done']]);
-      t.judge({ copyOf: t.C, checked: [t.C], failed: false });
       t.s.svc.notDuplicate(t.B);
       await flush();
-      expect(t.asked).toHaveLength(2);
-      expect(kinds(t.B)).toEqual(['read:done', 'match:done', 'match:done']);
-      expect([flagOf(t.B)?.duplicateOf, statusOf(t.B)]).toEqual([t.C, 'initialized']);
+      expect([t.asked.length, kinds(t.B), flagOf(t.B)?.duplicateOf, statusOf(t.B)]).toEqual([1, FULL, null, 'ingested']);
     });
 
     it('(c) with Apply anyway on, Not the same job judges nothing more (a verdict could not flag it)', async () => {
@@ -2525,26 +2527,23 @@ describe('the match step', () => {
       expect([t.asked.length, flagOf(t.B)?.duplicateOf, statusOf(t.B)]).toEqual([1, null, 'ingested']); // only the flag's own review
     });
 
-    it('(d) an Inbox job (not stopped) whose newest match left a look-alike unchecked gets a full match before it carries on', async () => {
+    it('(d) an Inbox job (not stopped) left flagged clears the flag and queues no match', async () => {
       const t = await setup();
       t.s.svc.applyAgain(t.B, true); // to the Inbox ...
       await flush();
       db().update(jobs).set({ applyAgainAt: null }).where(eq(jobs.id, t.B)).run(); // ... then the undone override leaves it flagged, ingested, not stopped
       expect([statusOf(t.B), stoppedByFlag(flagOf(t.B)!)]).toEqual(['ingested', false]);
-      t.judge({ copyOf: null, checked: [t.C], failed: false });
       t.s.svc.notDuplicate(t.B);
       await flush();
-      expect([t.asked.length, flagOf(t.B)?.duplicateOf]).toEqual([2, null]);
+      expect([t.asked.length, flagOf(t.B)?.duplicateOf, statusOf(t.B)]).toEqual([1, null, 'ingested']);
     });
 
-    it('(b) an exact flag with no review since its read (a row flagged before reviews existed): a match is queued', async () => {
+    it('(b) an exact flag with no review since its read (a row flagged before reviews existed): no match is queued', async () => {
       const t = await setup();
       db().delete(runs).where(and(eq(runs.jobId, t.B), eq(runs.kind, 'match'))).run();
-      t.judge({ copyOf: null, checked: [t.C], failed: false });
       t.s.svc.notDuplicate(t.B);
       await flush();
-      expect(t.asked).toHaveLength(2);
-      expect([flagOf(t.B)?.duplicateOf, kinds(t.B), statusOf(t.B)]).toEqual([null, ['read:done', 'match:done', 'screen:done', 'research:done', 'score:done'], 'ingested']);
+      expect([t.asked.length, flagOf(t.B)?.duplicateOf, kinds(t.B), statusOf(t.B)]).toEqual([1, null, ['read:done', 'screen:done', 'research:done', 'score:done'], 'ingested']);
     });
   });
 
@@ -2637,8 +2636,8 @@ describe('the match step', () => {
     expect([flagOf(B)?.duplicateOf, runsOf(B, 'match').map((r) => r.state), statusOf(B)]).toEqual([null, ['done'], 'ingested']);
   });
 
-  // The judge stops at its first "same": Not the same job on that verdict judges the candidates it never reached.
-  describe('Not the same job on an AI-flagged copy judges the candidates the judge never checked', () => {
+  // A match judges every look-alike in one pass: Not the same job never queues another one.
+  describe('Not the same job on an AI-flagged copy never queues another check (backlog 200)', () => {
     /** A and C applied, at one company with B under three titles: B's candidates are A and C. B's first judge says same as A, having
      * checked A only (or both, `checkedAll`); `next` is every later verdict. */
     const flaggedVsA = async (opts: { checkedAll?: boolean; firstFails?: boolean; plan?: (run: RunRow, nth: number) => Behaviour } = {}) => {
@@ -2666,36 +2665,19 @@ describe('the match step', () => {
       for (const id of [t.A, t.C]) if (statusOf(id) === 'ingested') t.s.svc.setStatus(id, 'applied', 'user');
     };
 
-    it('a second reworded copy among the unchecked candidates is judged and flags; the stopped copy stays stopped', async () => {
+    it('a candidate the judge never checked is not judged: the copy carries on from the screen', async () => {
       const t = await flaggedVsA();
       await applyAC(t);
       expect([flagOf(t.B)?.duplicateOf, kinds(t.B)]).toEqual([t.A, ['read:done', 'match:done']]);
-      t.judge({ copyOf: t.C, checked: [t.C], failed: false });
-      t.s.svc.notDuplicate(t.B);
-      await flush();
-      expect(kinds(t.B)).toEqual(['read:done', 'match:done', 'match:done']);
-      expect([statusOf(t.B), t.s.svc.detail(t.B)]).toEqual(['initialized', expect.objectContaining({ copyBlock: true, stopped: true, duplicateOf: expect.objectContaining({ id: t.C }) })]);
-    });
-
-    it('the re-judge saying different carries on to the screen and the Inbox', async () => {
-      const t = await flaggedVsA();
-      await applyAC(t);
-      t.judge({ copyOf: null, checked: [t.C], failed: false });
-      t.s.svc.notDuplicate(t.B);
-      await flush();
-      expect([flagOf(t.B)?.duplicateOf, kinds(t.B), statusOf(t.B)]).toEqual([null, ['read:done', 'match:done', 'match:done', 'screen:done', 'research:done', 'score:done'], 'ingested']);
-    });
-
-    it('every candidate checked: no re-judge, the chain carries on from the screen', async () => {
-      const t = await flaggedVsA({ checkedAll: true });
-      await applyAC(t);
       t.judge({ copyOf: t.C, checked: [t.C], failed: false }); // never asked
       t.s.svc.notDuplicate(t.B);
       await flush();
       expect([flagOf(t.B)?.duplicateOf, kinds(t.B), statusOf(t.B)]).toEqual([null, ['read:done', 'match:done', 'screen:done', 'research:done', 'score:done'], 'ingested']);
     });
 
-    it('a re-judge after the screen and research ran carries on through the missing step (the score), not a fixed screen', async () => {
+
+
+    it('after the screen and research ran, Different carries on through the missing step (the score), not a fixed screen', async () => {
       let B = 0;
       let holdResearch = true;
       const t = await flaggedVsA({ firstFails: true, plan: (r) => (r.jobId === B && r.kind === 'research' && holdResearch ? 'hold' : 'ok') });
@@ -2712,13 +2694,13 @@ describe('the match step', () => {
       t.judge({ copyOf: null, checked: [t.C], failed: false });
       t.s.svc.notDuplicate(B);
       await flush();
-      expect(runsOf(B, 'match')).toHaveLength(3);
+      expect(runsOf(B, 'match')).toHaveLength(2); // no match queued by the answer
       expect(runsOf(B, 'screen')).toHaveLength(1);
       expect(runsOf(B, 'score').map((r) => r.state)).toEqual(['done']);
       expect(statusOf(B)).toBe('ingested');
     });
 
-    it('a re-judge with every step already done (a score that finished on the stopped copy) still reaches the Inbox', async () => {
+    it('with every step already done (a score that finished on the stopped copy) Different reaches the Inbox', async () => {
       let B = 0;
       let holdResearch = true;
       const t = await flaggedVsA({ firstFails: true, plan: (r) => (r.jobId === B && r.kind === 'research' && holdResearch ? 'hold' : 'ok') });
@@ -2736,11 +2718,11 @@ describe('the match step', () => {
       t.judge({ copyOf: null, checked: [t.C], failed: false });
       t.s.svc.notDuplicate(B);
       await flush();
-      expect([runsOf(B, 'match').length, runsOf(B, 'score').length, statusOf(B)]).toEqual([3, 1, 'ingested']);
+      expect([runsOf(B, 'match').length, runsOf(B, 'score').length, statusOf(B)]).toEqual([2, 1, 'ingested']);
     });
   });
 
-  // A live match built its candidates before the dismissal: Not the same job replaces it with one that leaves the dismissed job out.
+  // A live match built its looks before the dismissal: Not the same job leaves it running, and its end skips the dismissed job.
   describe('Not the same job while a match is live', () => {
     /** Each B match waits for its own verdict (`verdict(i, v)` settles the i-th, 0-based); A and C are judged at once. */
     const heldJudge = () => {
@@ -2751,7 +2733,7 @@ describe('the match step', () => {
     };
     const live = (id: number) => runsOf(id, 'match').filter((r) => r.state === 'queued' || r.state === 'running');
 
-    it('an Inbox job re-read under a kept judge flag: the running match is replaced; its late "same" writes nothing', async () => {
+    it('an Inbox job re-read under a kept judge flag: the running match stays; its late "same" about the dismissed job writes nothing', async () => {
       const t = heldJudge();
       t.s.start();
       await flush();
@@ -2763,23 +2745,19 @@ describe('the match step', () => {
       await flush();
       t.verdict(1, { copyOf: t.A, checked: [t.A], failed: false });
       await flush();
-      t.s.svc.run(t.B, 'read'); // the re-read keeps the judge's flag; its own match runs
+      t.s.svc.run(t.B, 'read'); // re-read keeps the judge's flag; its own match runs
       await flush();
       expect([flagOf(t.B)?.duplicateOf, live(t.B).map((r) => r.state), t.count()]).toEqual([t.A, ['running'], 3]);
       t.s.svc.notDuplicate(t.B);
       await flush();
-      expect(live(t.B)).toHaveLength(1);
-      expect(t.count()).toBe(4); // the replacement is asked; the old one's call is abandoned
-      t.verdict(2, { copyOf: t.A, checked: [t.A], failed: false }); // the replaced match, judged before the dismissal
-      await flush();
-      expect(flagOf(t.B)?.duplicateOf).toBeNull();
-      t.verdict(3, { copyOf: null, checked: [], failed: false });
+      expect([live(t.B).length, t.count(), flagOf(t.B)?.duplicateOf]).toEqual([1, 3, null]);
+      t.verdict(2, { copyOf: t.A, checked: [t.A], failed: false }); // judged before the dismissal
       await flush();
       expect([flagOf(t.B)?.duplicateOf, statusOf(t.B), live(t.B)]).toEqual([null, 'ingested', []]);
       expect(runsOf(t.B, 'score').filter((r) => r.state === 'done')).toHaveLength(2); // the re-read's chain ran
     });
 
-    it('a stopped copy with a Check again running: one match stays live, and its verdict carries the chain on', async () => {
+    it('a stopped copy with a Check again running: it stays the one live match, and its end carries the chain on', async () => {
       const t = heldJudge();
       t.s.start();
       await flush();
@@ -2790,17 +2768,14 @@ describe('the match step', () => {
       await flush();
       t.s.svc.notDuplicate(t.B);
       await flush();
-      expect(live(t.B)).toHaveLength(1);
+      expect([live(t.B).length, t.count(), flagOf(t.B)?.duplicateOf]).toEqual([1, 2, null]);
       t.verdict(1, { copyOf: t.A, checked: [t.A], failed: false });
-      await flush();
-      expect(flagOf(t.B)?.duplicateOf).toBeNull();
-      t.verdict(2, { copyOf: null, checked: [], failed: false });
       await flush();
       expect([flagOf(t.B)?.duplicateOf, kinds(t.B).filter((k) => !k.endsWith(':superseded')), statusOf(t.B)])
         .toEqual([null, ['read:done', 'match:done', 'match:done', 'screen:done', 'research:done', 'score:done'], 'ingested']);
     });
 
-    it('a queued match (Claude paused) is replaced, never doubled', async () => {
+    it('a queued match (Claude paused) is never doubled', async () => {
       const t = heldJudge();
       t.s.start();
       await flush();
@@ -2915,12 +2890,13 @@ describe('the match step', () => {
     t.s.start();
     await flush();
     expect(statusOf(t.B)).toBe('ingested');
-    // Stopped mid-chain by a flag set after the read; no score yet.
-    db().update(jobs).set({ status: 'initialized', duplicateOf: t.A }).where(eq(jobs.id, t.B)).run();
+    // A carried-on copy (flag kept by Apply anyway) mid-chain: screen done, no score yet. A plain match cut here would get the score queued
+    // beside it on restore; a resume match must not.
+    db().update(jobs).set({ status: 'initialized', duplicateOf: t.A, applyAgainAt: new Date() }).where(eq(jobs.id, t.B)).run();
     db().delete(runs).where(and(eq(runs.jobId, t.B), eq(runs.kind, 'score'))).run();
     t.s.pipe.pauseAi('ai_quota', 'test');
     t.s.svc.run(t.B, 'match'); // a Check again, queued
-    t.s.svc.notDuplicate(t.B); // replaced by a resume match
+    t.s.pipe.enqueue(t.B, 'match', undefined, 'resume'); // a resume match a row from before backlog 200 left queued
     const queued = () => runsOf(t.B, 'match').filter((r) => r.state === 'queued').map((r) => r.intent);
     expect(queued()).toEqual(['resume']);
     t.s.svc.patch(t.B, { archived: true });
@@ -3260,7 +3236,7 @@ describe('the match step', () => {
 
     it.each(['notDuplicate', 'applyAgain'] as const)('%s on B runs its screen, research and score since the re-read; C stays at its match', async (how) => {
       const t = await rereadFlagged();
-      if (how === 'notDuplicate') t.s.svc.notDuplicate(t.B); else t.s.svc.applyAgain(t.B, true);
+      if (how === 'notDuplicate') t.s.svc.notDuplicate(t.B, [t.A]); else t.s.svc.applyAgain(t.B, true);
       await flush();
       expect(sinceTheRead(t.B)).toEqual(['match:done', 'screen:done', 'research:done', 'score:done']);
       expect(statusOf(t.B)).toBe('ingested');
@@ -3289,15 +3265,13 @@ describe('the match step', () => {
       expect(statusOf(B)).toBe('ingested');
     });
 
-    it('Not the same job on a re-read Inbox job with a candidate the judge never checked judges it, and that verdict flags', async () => {
+    it('Not the same job on a re-read Inbox job with a candidate the judge never checked queues no match', async () => {
       const t = await rereadFlagged(true);
       t.s.svc.setStatus(t.C, 'applied', 'user'); // C, at A's company under another title, is also a candidate of B's
       const before = runsOf(t.B, 'match').length;
-      t.judge({ copyOf: t.C, checked: [t.C], failed: false });
       t.s.svc.notDuplicate(t.B);
       await flush();
-      expect(runsOf(t.B, 'match')).toHaveLength(before + 1);
-      expect(t.s.svc.detail(t.B)).toMatchObject({ copyBlock: true, duplicateOf: { id: t.C } });
+      expect([runsOf(t.B, 'match').length, flagOf(t.B)?.duplicateOf]).toEqual([before, null]);
     });
 
     it.each(['notDuplicate', 'applyAgain'] as const)('%s on an Inbox job whose chain since the read is complete queues nothing', async (how) => {
@@ -3355,12 +3329,12 @@ describe('the match step', () => {
     });
 
     it.each([
-      ['closed', 'initialized', closeA],
-      ['still open', 'done', undefined],
-    ])('an exact-flagged copy whose original is %s when its review says same is then %s', async (_name, status, mid) => {
+      ['closed', 'ingested', closeA, null, ['read:done', 'match:done', 'screen:done', 'research:done', 'score:done']],
+      ['still open', 'done', undefined, 'A', ['read:done', 'match:done']],
+    ])('an exact-flagged copy whose original is %s when its review says same is then %s', async (_name, status, mid, flag, after) => {
       const t = await judged(same(99), { prep: exact, mid });
-      expect([statusOf(t.B), flagOf(t.B)?.duplicateOf]).toEqual([status, t.A]);
-      expect(kinds(t.B)).toEqual(['read:done', 'match:done']);
+      expect([statusOf(t.B), flagOf(t.B)?.duplicateOf]).toEqual([status, flag && t.A]);
+      expect(kinds(t.B)).toEqual(after);
       expect(newest(t.B)?.dupRun == null).toBe(status !== 'done');
     });
 
@@ -3409,7 +3383,6 @@ describe('the match step', () => {
       ['added by hand', (t: T) => db().update(jobs).set({ byHand: true }).where(eq(jobs.id, t.B)).run()],
       ['Apply anyway on', (t: T) => db().update(jobs).set({ applyAgainAt: new Date() }).where(eq(jobs.id, t.B)).run()],
       ['an open apply run', (t: T) => void db().insert(applyRuns).values({ jobId: t.B, state: APPLY_OPEN_STATES[0], createdAt: new Date() }).run()],
-      ['I3: the flag re-pointed at another job', (t: T) => { const [c] = mkJobs(t.s.svc, 1); db().update(jobs).set({ duplicateOf: c }).where(eq(jobs.id, t.B)).run(); }],
     ])('I2: %s while the judge ran: stays', async (_l, mid) => {
       // the flag already names the original, so only the arm's own condition can stop the move
       stays(await judged(same(99), { mid: (t) => { db().update(jobs).set({ duplicateOf: t.A }).where(eq(jobs.id, t.B)).run(); mid(t); } }));
@@ -3420,29 +3393,23 @@ describe('the match step', () => {
       stays(t);
     });
 
-    it('I3: Not the same job on an exact-flagged copy re-flags another original; that original\'s review saying same at the line moves it again, to that original', async () => {
+    it('I3: Not the same job on an exact-flagged copy while its review ran: that review saying same about the dismissed job moves nothing', async () => {
       let B = 0;
       const pending: ((v: unknown) => void)[] = [];
       const f = fakes(undefined, {}, (r) => ({ ...postOf(r), companyName: 'Acme, Inc.', positionTitle: 'Senior Engineer' }),
-        (r) => (r.jobId === B ? new Promise((res) => pending.push(res)) : OUT.match)); // B's reviews are held until released
+        (r) => (r.jobId === B ? new Promise((res) => pending.push(res)) : OUT.match)); // B's review is held until released
       const s = system(f);
-      const [A, C] = mkJobs(s.svc, 2);
+      const [A] = mkJobs(s.svc, 1);
       [B] = mkJobs(s.svc, 1);
       s.start();
       await flush();
       expect(flagOf(B)?.duplicateOf).toBe(A); // the exact flag; its review of A is out
       s.svc.notDuplicate(B);
       await flush();
-      expect(flagOf(B)).toMatchObject({ duplicateOf: C, notDuplicates: [A] }); // re-flagged to C, whose review is out
-      expect(pending).toHaveLength(2);
-      pending[0]({ copyOf: A, checked: [A], failed: false, confidence: 99 }); // the first review's late verdict: discarded
+      expect([flagOf(B)?.duplicateOf, pending.length]).toEqual([null, 1]);
+      pending[0]({ copyOf: A, checked: [A], failed: false, confidence: 99 });
       await flush();
-      expect(statusOf(B)).toBe('initialized');
-      pending[1]({ copyOf: C, checked: [C], failed: false, confidence: 99 });
-      await flush();
-      expect(statusOf(B)).toBe('done');
-      expect(newest(B)).toMatchObject({ toStatus: 'done', note: 'duplicate', dupRun: runsOf(B, 'match').at(-1)!.id });
-      expect(flagOf(B)).toMatchObject({ duplicateOf: C, notDuplicates: [A] }); // the dismissed pair stays dismissed
+      expect([flagOf(B)?.duplicateOf, statusOf(B) === 'done']).toEqual([null, false]);
     });
 
     it('I9: two postings on one Ashby board, different ids, same 99: stays', async () => {
@@ -3807,7 +3774,7 @@ describe('same role once research finds the client', () => {
   });
   it('a quick check is refused while the duplicate note shows, so the job never sticks with the note hidden and nothing scored', async () => {
     const t = await afterSearch([{ post: LAD, research: TRASE, status: 'applied' }], LAD, TRASE);
-    expect(() => t.s.svc.run(t.B, 'screen')).toThrow('Not the same job');
+    expect(() => t.s.svc.run(t.B, 'screen')).toThrow('Answer Same or Different first, or Re-apply.');
     await flush();
     expect(t.kinds()).toEqual(STOPPED);
     expect(t.s.svc.detail(t.B).duplicateOf?.id).toBe(t.ids[0]);
@@ -4235,10 +4202,10 @@ describe('flagExact: every exact copy flag queues a review of that original', ()
     return { f, s, ids, asked, release: () => gate.get(ids[n - 1])?.() };
   }
 
-  it('only flagExact, the judge write, the exact check\'s clear and the Undo of Different job (which puts a flag back) write duplicate_of in production code', () => {
+  it('only flagExact, the judge write, the exact check\'s clear and the answers (Same, Different, their Undos) write duplicate_of in production code', () => {
     const hits = execFileSync('git', ['grep', '-n', '-E', 'duplicateOf: original|set\\(\\{ duplicateOf', '--', '.', ':!*.spec.ts', ':!*test-helpers.ts'], { encoding: 'utf8', cwd: join(__dirname, '..') })
       .trim().split('\n').map((l) => l.replace(/^[^:]+:\d+:\s*/, ''));
-    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: other.id', 'duplicateOf: flag', 'duplicateOf: other,'].find((k) => h.includes(k)))).toEqual(['duplicateOf: other,', 'duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: other.id']);
+    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: fid', 'duplicateOf: flag?.id', 'duplicateOf: flag', 'duplicateOf: target', 'duplicateOf: other'].find((k) => h.includes(k)))).toEqual(['duplicateOf: other', 'duplicateOf: flag?.id', 'duplicateOf: flag', 'duplicateOf: target', 'duplicateOf: flag', 'duplicateOf: flag?.id', 'duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: fid']);
   });
 
   it('a read that finds an exact copy flags it and queues one match; no screen is queued', async () => {
@@ -4270,19 +4237,34 @@ describe('flagExact: every exact copy flag queues a review of that original', ()
     expect([dupOf(B), kinds(B)]).toEqual([A, ['read:done', 'match:done', 'read:done']]);
   });
 
-  it('"Not the same job" that re-flags to another original supersedes the live review and queues one on the new original', async () => {
-    const { s, ids: [A, C, B], release, asked } = sameRole(3);
+  it('"Not the same job" while the review is live leaves it running and queues none', async () => {
+    const { s, ids: [A, , B], release, asked } = sameRole(3);
     s.start();
     await flush();
     expect(dupOf(B)).toBe(A);
     expect(kinds(B)).toEqual(['read:done', 'match:running']); // the review of A is out
     s.svc.notDuplicate(B);
     await flush();
-    expect(dupOf(B)).toBe(C);
-    expect(kinds(B)).toEqual(['read:done', 'match:superseded', 'match:running']);
+    expect(kinds(B)).toEqual(['read:done', 'match:running']);
     release();
     await flush();
-    expect(kinds(B)).toEqual(['read:done', 'match:superseded', 'match:done']);
-    expect(asked.filter(([j]) => j === B)).toEqual([[B, A], [B, C]]); // each review judged its own original
+    expect(kinds(B).slice(0, 3)).toEqual(['read:done', 'match:done', 'screen:done']);
+    expect(asked.filter(([j]) => j === B)).toEqual([[B, A]]);
+  });
+});
+
+describe('a match with no flag and a look left unchecked', () => {
+  it.each([['failed', true], ['said different', false]])('the judge %s: stored failed %s, and the job goes on', async (_n, failed) => {
+    let A = 0;
+    const f = fakes(undefined, {}, undefined, (r) => (r.jobId === A ? OUT.match : { copyOf: null, checked: [A], failed }));
+    const s = system(f);
+    const [a, B] = mkJobs(s.svc, 2);
+    A = a;
+    s.start();
+    await flush();
+    s.svc.run(B, 'match');
+    await flush();
+    const out = JSON.parse(runsOf(B, 'match').at(-1)!.outputJson!);
+    expect([out.failed, out.looks.length, statusOf(B)]).toEqual([failed, 1, 'ingested']);
   });
 });

@@ -23,7 +23,7 @@ async function serve(page: Page) {
 }
 
 for (const width of [1280, 360]) {
-  test(`at ${width}px a copy of a rejected job shows the note, no Apply for me, and Apply anyway asks for a second press`, async ({ page }) => {
+  test(`at ${width}px a copy of a rejected job shows the note, no Apply for me, and Re-apply asks for a second press`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const posts = await serve(page);
     await page.goto('/');
@@ -32,7 +32,7 @@ for (const width of [1280, 360]) {
     await expect(card).toContainText('Looks like the same role as CircleCI - Staff Software Engineer, Delivery Engineering.');
     await expect(card).toContainText('Apply for me is off for this job.');
     await expect(card.getByRole('button', { name: 'Apply for me' })).toHaveCount(0);
-    await card.getByRole('button', { name: 'Apply anyway?' }).click();
+    await card.getByRole('button', { name: 'Re-apply' }).click();
     await expect(card.getByRole('button', { name: 'Confirm?' })).toBeVisible();
     expect(await noOverflow(page)).toBe(true);
     await page.waitForTimeout(850); // a double tap is not an answer
@@ -47,10 +47,10 @@ test('the armed button reverts after five seconds and a later press re-arms', as
   await page.goto('/');
   await page.locator('article[data-job-id="202"]').click();
   const card = jobBox(page);
-  await card.getByRole('button', { name: 'Apply anyway?' }).click();
+  await card.getByRole('button', { name: 'Re-apply' }).click();
   await page.clock.fastForward(5000);
-  await expect(card.getByRole('button', { name: 'Apply anyway?' })).toBeVisible();
-  await card.getByRole('button', { name: 'Apply anyway?' }).click();
+  await expect(card.getByRole('button', { name: 'Re-apply' })).toBeVisible();
+  await card.getByRole('button', { name: 'Re-apply' }).click();
   await expect(card.getByRole('button', { name: 'Confirm?' })).toBeVisible();
   expect(posts.filter((p) => p.path.endsWith('apply-again'))).toEqual([]);
 });

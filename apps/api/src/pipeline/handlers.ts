@@ -1,6 +1,6 @@
 import {
   addDays, bareName, localDay, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
-  capLearned, listedHomeCity, MatchOutput, MatchVerdict,  normalizeAdjustments, payNote, PostsCall, siteName, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
+  capLearned, listedHomeCity, MatchVerdict, type Look, normalizeAdjustments, payNote, PostsCall, siteName, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
@@ -11,14 +11,14 @@ import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
 import { matchExamples } from '../jobs/duplicates';
-import { knownPost, type StoredPost } from '../jobs/job-posts';
-import { bareUrls, clip, companyRecord, isOwnResearch, matchCandidates, newestDone as newestDoneRun, pickClient, push, refreshSearches, researchOf, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
+import { type StoredPost } from '../jobs/job-posts';
+import { bareUrls, clip, companyRecord, isOwnResearch, lookAlikes, matchOutput, newestDone as newestDoneRun, pickClient, push, refreshSearches, researchOf, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import { savePage } from '../skills/state';
 import type { Lookup } from '../search/liveness';
-import type { Handler } from './pipeline.service';
+import type { Handler, MatchProgress } from './pipeline.service';
 import { asParse, isEmployerHost, JUDGE_MS, keepCandidates, POST_MIN, postsCompany } from './posts';
 
 type JobRow = typeof jobs.$inferSelect;
@@ -52,11 +52,15 @@ const UNREADABLE = 'Research data unreadable. Re-run research.';
 
 /** Every key null: the research ran and found nothing to say (null itself marks research from before insights). */
 const NO_SUMMARIES = Summaries.parse({});
+/** Copy-judge calls in flight at once, per match run. */
+export const JUDGE_PAR = 3;
+/** What the match handler returns: every look with its verdict (null: the call failed), and the ids that have one. */
+export type MatchPass = { looks: Look[]; checked: number[]; capped?: true };
 /** A judge's confidence is a whole 0-100; anything else is dropped, never clamped. */
 const validConfidence = (raw: number | undefined) => (raw !== undefined && Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : undefined);
 
-export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number; lookup?: Lookup }): Record<RunKind, Handler> {
-  const { handle, reader, models, now, lookup } = deps;
+export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number; lookup?: Lookup; progress?: MatchProgress }): Record<RunKind, Handler> {
+  const { handle, reader, models, now, lookup, progress } = deps;
   const log = new Logger('pipeline');
   const db = () => handle.db;
   const jobRuns = (jobId: number) => db().select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
@@ -156,50 +160,77 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       return { ...res, output: { ...output, aiLine } };
     },
 
-    // The copy judge: same-company jobs under another title, applied first then newest, one call at a time, stopping at the first
-    // `same`. Like the quick check it never blocks the job: a judge failure is `failed` and the chain carries on, but an abort or a Claude
-    // pause is rethrown.
+    // The copy judge: every look-alike in one pass, JUDGE_PAR calls at a time, reusing the verdicts of this read's last finished match.
+    // Like the quick check it never blocks the job: a failed call leaves its look with no verdict and the rest are judged, but an abort
+    // or a Claude pause stops every call and is rethrown once all have settled.
     match: async (run, { signal }) => {
+      const startedAt = now();
       const me = job(run.jobId);
-      // A link research already found as another post of a job (stored before this one was added) is answered with no AI call, so no
-      // `model` key: a null one would end probe mode. A copy flagged against another job is still judged against that job.
-      const kp = knownPost(db(), me.urlKey, me);
-      if (kp && (me.duplicateOf === null || me.duplicateOf === kp.owner)) {
-        log.log({ event: 'known-post', jobId: run.jobId, owner: kp.owner, confidence: kp.confidence });
-        return { output: {
-          copyOf: kp.owner, checked: [kp.owner], failed: false, confidence: kp.confidence, reason: `Research found this post on ${localDay(kp.createdAt)}`,
-          knownPost: { foundAt: kp.createdAt.toISOString() },
-        } satisfies MatchOutput };
-      }
       const post = newestDone(run.jobId, 'read', ParseOutput);
-      const output: MatchOutput = { copyOf: null, checked: [], failed: false };
       const byJob = new Map<number, RunRow[]>(); // one read of every run, not one query per same-company job
       for (const r of db().select().from(runs).orderBy(asc(runs.id)).all()) push(byJob, r.jobId, r);
-      let model: string | undefined;
-      // A flagged copy is judged only against its original; otherwise the same-company jobs under another title.
-      const original = me.duplicateOf === null ? undefined : db().select().from(jobs).where(eq(jobs.id, me.duplicateOf)).get();
-      const orig = original && out<ParseOutput>(newestDoneRun(byJob.get(original.id) ?? [], 'read'));
-      const candidates = me.duplicateOf === null ? matchCandidates(db(), me, post, jobRuns(run.jobId), (id) => byJob.get(id) ?? [], log) : orig ? [{ job: original, post: orig }] : [];
+      const rs = byJob.get(run.jobId) ?? [];
+      const { looks, capped } = lookAlikes(db(), me, post, rs, (id) => byJob.get(id) ?? [], log);
+      // A post verdict is not the judge's, on either side: the known post keeps its own, and a removed one is judged.
+      const prev = matchOutput(sinceRead(rs, 'match'))?.looks ?? [];
+      let reused = 0;
+      for (const l of looks) {
+        const p = l.via !== 'post' && prev.find((x) => x.id === l.id && x.via !== 'post' && x.verdict !== null);
+        if (!p) continue;
+        reused++;
+        Object.assign(l, { verdict: p.verdict, reason: p.reason, ...(p.confidence !== undefined && { confidence: p.confidence }) });
+      }
+      const queue = looks.filter((l) => l.verdict === null);
+      // A look's parse is for the prompt only: progress and the output never carry it.
+      const strip = (): Look[] => looks.map(({ post: _post, ...l }) => l);
+      log.log({ event: 'match-start', jobId: run.jobId, runId: run.id, ids: looks.map((l) => l.id), toJudge: queue.length, reused, capped });
+      // A link research already found as another post of a job is answered with no AI call.
+      const kp = looks.find((l) => l.via === 'post');
+      if (kp) log.log({ event: 'known-post', jobId: run.jobId, runId: run.id, owner: kp.id, confidence: kp.confidence, ms: now() - startedAt });
       let examples: MatchExample[] = [];
       try { examples = matchExamples(db(), post.companyName); } catch (e) { log.warn({ event: 'match-examples-failed', jobId: run.jobId, error: String(e) }); } // no examples beats no judgement
-      for (const c of candidates) {
-        try {
-          const res = await runTask(models, 'match', prompts.match(post, c.post, examples), MatchVerdict, signal);
-          model = res.model;
-          output.checked.push(c.job.id);
-          const raw = res.output.confidence;
-          const confidence = validConfidence(raw);
-          log.log({ event: 'match-verdict', jobId: run.jobId, otherId: c.job.id, verdict: res.output.verdict, reason: res.output.reason, confidence, ...(confidence === undefined && raw !== undefined && { droppedConfidence: raw }) });
-          if (res.output.verdict === 'same') return { output: { ...output, copyOf: c.job.id, reason: res.output.reason, ...(confidence !== undefined && { confidence }) }, model };
-          // A flagged copy is judged against its original alone: keep the AI's answer for the attention card (it waits there with this reason).
-          if (me.duplicateOf !== null) Object.assign(output, { verdict: res.output.verdict, reason: res.output.reason, ...(confidence !== undefined && { confidence }) });
-        } catch (e) {
-          if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
-          log.warn({ event: 'match-failed', jobId: run.jobId, otherId: c.job.id, error: e instanceof Error ? e.message : String(e) });
-          return { output: { ...output, failed: true }, model };
+      progress?.set(run.id, signal, strip());
+      const stop = new AbortController();
+      const sig = AbortSignal.any([signal, stop.signal]);
+      let halt: unknown;
+      let inFlight = 0;
+      let model: string | undefined; // none when no call succeeded: a null `model` key would end probe mode
+      const worker = async () => { // never rejects, so Promise.all waits for every sibling
+        for (let l = queue.shift(); l && !sig.aborted; l = queue.shift()) {
+          const t0 = now();
+          inFlight++;
+          try {
+            const res = await runTask(models, 'match', prompts.match(post, l.post!, examples), MatchVerdict, sig);
+            model = res.model;
+            const raw = res.output.confidence;
+            const confidence = validConfidence(raw);
+            Object.assign(l, { verdict: res.output.verdict, reason: res.output.reason, ...(confidence !== undefined && { confidence }) });
+            log.log({ event: 'match-verdict', jobId: run.jobId, runId: run.id, otherId: l.id, verdict: l.verdict, reason: l.reason, confidence, ...(confidence === undefined && raw !== undefined && { droppedConfidence: raw }), ms: now() - t0 });
+            progress?.update(run.id, signal, strip());
+          } catch (e) {
+            if (sig.aborted || AI_PAUSE.includes(classify(e))) {
+              if (halt === undefined) {
+                halt = e;
+                log.warn({ event: 'match-aborted', jobId: run.jobId, runId: run.id, cause: classify(e), inFlight: inFlight - 1, ms: now() - startedAt });
+                stop.abort(e);
+              }
+              return;
+            }
+            log.warn({ event: 'match-failed', jobId: run.jobId, runId: run.id, otherId: l.id, error: e instanceof Error ? e.message : String(e), ms: now() - t0 });
+          } finally {
+            inFlight--;
+          }
         }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(JUDGE_PAR, queue.length) }, worker));
+      } finally {
+        progress?.drop(run.id, signal);
       }
-      return { output, model };
+      signal.throwIfAborted(); // a superseded run rethrows the abort, never a sibling's rejection
+      if (halt !== undefined) throw halt;
+      const checked = looks.filter((l) => l.verdict !== null).map((l) => l.id);
+      return { output: { looks: strip(), checked, ...(capped && { capped: true as const }) } satisfies MatchPass, ...(model && { model }) };
     },
 
     // The quick check never blocks the job: an empty profile, or any failure but an abort or a Claude pause, finishes with no verdict and

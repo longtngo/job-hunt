@@ -2,7 +2,7 @@ import { asSchema } from 'ai';
 import { toJSONSchema } from 'zod';
 import type { BreakdownKey, CompanyView, JobDetail } from './schemas';
 import { DAY } from './dates';
-import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, Distilled, ScreenOutput, MatchOutput, MatchVerdict, DupAuto, PostsCall, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput } from './schemas';
+import { BREAKDOWN_KEYS, isOldResearch, Outcome, RESEARCH_TTL_DAYS, researchExpiresAt, ParseCall, ParseOutput, ResearchCall, ResearchOutput, RoundInput, RoundPatch, TOPICS, INSIGHTS, OVERVIEW, PayFigure, PayList, PayCall, StoredInsights, RunKind, ScoreCall, ScoreLearnedCall, Distilled, ScreenOutput, MatchOutput, MatchVerdict, DupAuto, PostsCall, ScoreOutput, scoreWeights, SYSTEM_STATUSES, Status, ViewInput, LOOK_CAP } from './schemas';
 
 const JOB1 = {"companyName":"Ladders (posting for a client company)","positionTitle":"Forward Deployed Engineer","location":"United States","workMode":"Remote","salary":"$180K/yr - $240K/yr","technologies":["AI/ML","LLM-based methods","APIs","Distributed systems","Backend","Frontend","Infrastructure"],"description":"A Forward Deployed Engineer role at the intersection of software engineering, customer delivery, and applied AI, for a client in the Enterprise Technology space. Responsibilities include engaging directly with customers to identify workflows and pain points, developing core platform features and customer-specific integrations, building and deploying AI-enabled applications and workflow automation, translating customer needs into technical requirements, overseeing delivery from prototype to production, integrating with customer systems and data sources, collaborating with cross-functional teams, and debugging deployed environments. Requires 8+ years of software engineering experience, proficiency in applying AI/ML techniques (especially LLM-based methods), scalable system design experience, strong backend/distributed systems/API background, full-stack comfort, ability to navigate ambiguous customer environments, and strong communication and debugging skills.","benefits":["Career advancement opportunities with strong performance","100% employer-paid comprehensive health care for employees and families","14 weeks of paid maternity and paternity leave at normal pay","Unlimited PTO with management approval","Professional development and continued learning opportunities","Optional 401K, FSA, and equity incentives available","Mental health benefits through Tara Mind"],"companyClaims":["Equal opportunity employer","Encourages applicants even if they don't meet every qualification"]};
 
@@ -282,5 +282,24 @@ describe('other posts of a job', () => {
     expect(PostsCall.parse({ posts: [c] }).posts).toHaveLength(1);
     const { url: _, ...noUrl } = c;
     expect(PostsCall.safeParse({ posts: [noUrl] }).success).toBe(false);
+  });
+});
+
+describe('every look-alike of a job', () => {
+  const looks = [{ id: 807, exact: true, via: 'title', verdict: 'different', confidence: 87, reason: 'r' }, { id: 500, exact: false, via: 'post', verdict: 'same', foundAt: '2026-12-20T00:00:00.000Z' }];
+  const row = { copyOf: null, checked: [807], failed: false, verdict: 'different', confidence: 87, looks, capped: true };
+  it('MatchOutput keeps looks and capped', () => {
+    expect(MatchOutput.parse(row)).toEqual(row);
+  });
+  it('a look takes only the three routes and three verdicts, or no verdict yet', () => {
+    const ok = (over: object) => MatchOutput.safeParse({ ...row, looks: [{ ...looks[0], ...over }] }).success;
+    expect([ok({ via: 'ai', verdict: null }), ok({ verdict: 'unsure' })]).toEqual([true, true]);
+    expect([ok({ via: 'guess' }), ok({ verdict: 'maybe' }), ok({ verdict: undefined }), ok({ exact: undefined })]).toEqual([false, false, false, false]);
+  });
+  it("a top-level verdict 'same' is still refused (P10)", () => {
+    expect(MatchOutput.safeParse({ copyOf: null, checked: [], failed: false, verdict: 'same' }).success).toBe(false);
+  });
+  it('LOOK_CAP is 12', () => {
+    expect(LOOK_CAP).toBe(12);
   });
 });

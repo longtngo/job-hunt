@@ -11,7 +11,7 @@ import { LinkedinBrowser, type LinkedinBrowserOptions } from '../reader/linkedin
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, PlaywrightReader, type PageReader } from '../reader/page-reader';
 import { handlers } from './handlers';
-import { PIPELINE_CLASSIFY, PIPELINE_HANDLERS, PIPELINE_LINKEDIN_GATE, PipelineService } from './pipeline.service';
+import { PIPELINE_CLASSIFY, PIPELINE_HANDLERS, PIPELINE_LINKEDIN_GATE, MatchProgress, PipelineService } from './pipeline.service';
 
 export const PAGE_READER = Symbol('PAGE_READER');
 export const AI_MODELS = Symbol('AI_MODELS');
@@ -23,6 +23,7 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
 @Module({
   providers: [
     PipelineService,
+    { provide: MatchProgress, useFactory: () => new MatchProgress() },
     // The one server clock: the research handler dates its company record by it, and JobsService (which imports this module) by the same.
     { provide: CLOCK, useValue: Date.now },
     { provide: ENQUEUER, useExisting: PipelineService },
@@ -44,8 +45,8 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
     },
     {
       provide: PIPELINE_HANDLERS,
-      inject: [DB, PAGE_READER, AI_MODELS, CLOCK],
-      useFactory: (handle: DbHandle, reader: PageReader, models: Models, now: () => number) => handlers({ handle, reader, models, now }),
+      inject: [DB, PAGE_READER, AI_MODELS, CLOCK, MatchProgress],
+      useFactory: (handle: DbHandle, reader: PageReader, models: Models, now: () => number, progress: MatchProgress) => handlers({ handle, reader, models, now, progress }),
     },
     { provide: PIPELINE_CLASSIFY, useValue: classify },
   ],

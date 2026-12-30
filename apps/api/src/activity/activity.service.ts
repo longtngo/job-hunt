@@ -93,7 +93,7 @@ export class ActivityService {
       } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.system) {
         out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: SNOOZE_WAKE_NOTE })); // the waker stores the sentence as the note: shown once
       } else if (typeof same === 'boolean') {
-        out.push(ev({ ...base, kind: 'status', who: 'you', text: same ? 'Back in the Inbox to apply anyway' : 'Back in the Inbox: you said it is not the same job' }));
+        out.push(ev({ ...base, kind: 'status', who: 'you', text: same ? 'Back in the Inbox to re-apply' : 'Back in the Inbox: you said it is not the same job' }));
       } else {
         const back = r.from === 'done' && r.to === 'ingested';
         out.push(ev({ ...base, kind: 'status', who: 'you', text: back ? 'Moved back to the Inbox' : `Moved to ${statusLabel(r.to)}`, applied: r.to === 'applied' }));

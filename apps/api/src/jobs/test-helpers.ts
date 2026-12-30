@@ -44,7 +44,9 @@ export async function makeFixture(): Promise<Fixture> {
     resumeJob: (jobId) => void resumed.push(jobId),
     onScoreDone: (fn) => void hooks.push(fn),
     onDupMove: () => undefined,
+    onCarried: () => undefined,
     state: () => ({}),
+    progress: () => undefined,
     waiting: () => undefined,
   };
   const clock = { t: 1_700_000_000_000 };

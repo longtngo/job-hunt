@@ -5,7 +5,7 @@ import { copy, lessonStats, roleKey, type ClosedReason, type JobCheck, type Stat
 import { ActivityService } from '../activity/activity.service';
 import { applyRuns, jobs, profile, ratingEvents, runs, statusEvents } from '../db/schema';
 import { commentJobs, ratingRows } from '../learning/state';
-import { exactCopyOf, sameCompanyJobs, sameRoleJobs } from './jobs.service';
+import { exactCopyOf, lookAlikes, sameRoleJobs } from './jobs.service';
 import { parseCheck, parseLast } from './closed';
 import { makeFixture, rejectedBy, seedRun, type Fixture } from './test-helpers';
 
@@ -203,6 +203,7 @@ describe('answers on a closed job', () => {
     const orig = mk('https://o.com/1', 'Dev'); const dup = mk('https://o.com/2', 'Dev II');
     seedRun(f, { jobId: dup, kind: 'match', state: 'done', output: { copyOf: orig, confidence: 90, checked: [orig], failed: false } });
     const runId = db().select().from(runs).where(eq(runs.kind, 'match')).get()!.id;
+    db().update(jobs).set({ duplicateOf: orig }).where(eq(jobs.id, dup)).run(); // the flag a move always leaves
     f.svc.setStatus(dup, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: runId });
     const dupE = newest(dup).id;
     const c = mk(); const cE = close(c);
@@ -546,7 +547,8 @@ describe('a closed job as an original', () => {
   const runsOf = (id: number) => db().select().from(runs).where(eq(runs.jobId, id)).orderBy(asc(runs.id)).all();
   const log = new Logger('t');
   const found = () => sameRoleJobs(db(), 'Staff Engineer', role, runsOf, log).map((j) => j.id);
-  const company = () => sameCompanyJobs(db(), 'acme', 'Other title', runsOf, log, () => false).map((c) => c.job.id);
+  // a `me` that is none of the rows, asking under another title
+  const company = () => lookAlikes(db(), { ...row(1), id: 0, url: '', urlKey: '' }, { ...post(), positionTitle: 'Other title' }, [], runsOf, log).looks.map((l) => l.id);
 
   it('is offered to no copy check or search while its newest event is the closing, and again once applied', () => {
     const a = mk(); const b = mk(); const e = close(a);

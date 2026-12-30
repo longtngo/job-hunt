@@ -45,7 +45,7 @@ let hold: boolean;
 let realScore: boolean; // score handler returns no output for an empty profile snapshot, like the real one
 const OUT: Record<RunKind, unknown> = {
   read: { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] },
-  match: { copyOf: null, checked: [], failed: false },
+  match: { looks: [], checked: [] },
   screen: { obviousMisfit: false, reason: '' },
   research: { facts: [] },
   score: { score: 7, rationale: 'fit', strengths: [], gaps: [], dealbreakersHit: [] },
@@ -202,6 +202,18 @@ describe('I11 profile version', () => {
       { jobId: c, otherId: orig, company: 'Ac me\n$|[*', title: '-Eng', confidence: 88, same: true, at: new Date(50).toISOString() },
       { jobId: a, otherId: orig, company: 'Ac me\n$|[*', title: '-Eng', confidence: 91, same: false, at: new Date(20).toISOString() },
     ]);
+  });
+
+  it("dupAnswers counts each answered look of one run, with that look's confidence, never a post look", () => {
+    const copy = (n: number) => jobsSvc.create([`https://l${n}.com/j/1`], false).created[0].id;
+    const read = (jobId: number) => handle.db.insert(runs).values({ jobId, kind: 'read', state: 'done', createdAt: new Date(1), outputJson: JSON.stringify({ ...OUT.read as object, companyName: 'Acme', positionTitle: `Eng ${jobId}` }) }).run();
+    const [a, post, b, c, unsure, stray] = [copy(0), copy(1), copy(2), copy(3), copy(4), copy(5)];
+    [post, b, c, unsure, stray].forEach(read);
+    const look = (id: number, via: string, confidence?: number) => ({ id, exact: false, via, verdict: 'same', ...(confidence !== undefined && { confidence }) });
+    const run = handle.db.insert(runs).values({ jobId: a, kind: 'match', state: 'done', createdAt: new Date(1), outputJson: JSON.stringify({ copyOf: post, checked: [post, b, c, unsure], failed: false, confidence: 99, knownPost: {},
+      looks: [look(post, 'post', 99), look(b, 'ai', 91), look(c, 'title', 40), look(unsure, 'ai')] }) }).returning().get().id;
+    [post, b, c, unsure, stray].forEach((otherId, i) => handle.db.insert(duplicateAnswers).values({ jobId: a, runId: run, otherId, same: otherId === b, at: new Date(10 + i) }).run());
+    expect(svc.get().dupAnswers!.map((d) => [d.otherId, d.title, d.confidence, d.same])).toEqual([[c, `Eng ${c}`, 40, false], [b, `Eng ${b}`, 91, true]]);
   });
 
   it('dupAnswers reads the match runs once and labels each original once, however many answers there are', () => {

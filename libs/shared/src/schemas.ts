@@ -198,9 +198,16 @@ export type ScreenOutput = z.infer<typeof ScreenOutput>;
 export const MatchVerdict = z.object({ verdict: z.enum(['same', 'different', 'unsure']), reason: z.string(), confidence: z.number().optional().catch(undefined) });
 export type MatchVerdict = z.infer<typeof MatchVerdict>;
 
-/** The `match` step's stored output: the job judged the same (null for none), the candidates asked, and whether the judge failed. */
-/** `verdict` is set only when a flagged copy's own original was judged not the same (copyOf null): its reason and confidence are kept too. */
-export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional(), confidence: z.number().optional(), verdict: z.enum(['different', 'unsure']).optional(), knownPost: z.object({ foundAt: z.string().optional() }).optional() });
+/** The most look-alikes one job lists and judges. */
+export const LOOK_CAP = 12;
+/** One look-alike of a job: the route that found it and the judge's answer (null: no verdict yet, or the check failed). `foundAt` (ISO): post looks only. */
+export const Look = z.object({ id: z.number(), exact: z.boolean(), via: z.enum(['ai', 'post', 'title']), verdict: z.enum(['same', 'different', 'unsure']).nullable(), reason: z.string().optional(), confidence: z.number().optional(), foundAt: z.string().optional() });
+export type Look = z.infer<typeof Look>;
+
+/** The `match` step's stored output: the job judged the same (`copyOf`, null for none), the candidates asked, and each look-alike (`looks`).
+ * `failed`: the judge gave the flag's look no verdict; with no flag, it gave some open look none. A known post is never a failed check.
+ * `verdict` is set only when the flag's look was judged not the same (copyOf null): its reason and confidence are kept too. */
+export const MatchOutput = z.object({ copyOf: z.number().nullable(), checked: z.array(z.number()), failed: z.boolean(), reason: z.string().optional(), confidence: z.number().optional(), verdict: z.enum(['different', 'unsure']).optional(), knownPost: z.object({ foundAt: z.string().optional() }).optional(), looks: z.array(Look).optional(), capped: z.boolean().optional() });
 export type MatchOutput = z.infer<typeof MatchOutput>;
 
 /** The `posts` step's search answer: other postings of the job's opening, as the model read them. */
@@ -422,6 +429,12 @@ export interface JobSummary {
   matchReason?: string;
   /** Set when the AI judged the flagged original not the same (different or unsure); the confidence and reason above are then for that answer. */
   matchVerdict?: 'different' | 'unsure';
+  /** Every look-alike; card jobs only. `skills`: how many of this post's skills the look's post lists. */
+  looks?: LookView[];
+  /** A match is running: looks with a verdict out of all. */
+  lookProgress?: { done: number; of: number };
+  /** There were more look-alikes than LOOK_CAP. */
+  lookCapped?: true;
   /** The AI moved this copy to Done and that move is still its newest event (answered with OK or not): the move's event and the AI's confidence. */
   moved?: { eventId: number; confidence: number };
   /** The calendar day (YYYY-MM-DD, the user's local day) to follow up on, and why; null for none. */
@@ -434,6 +447,31 @@ export interface JobSummary {
   hasChat: boolean;
   /** When it was first moved to Applied, else when the agent first submitted the application (ISO); absent otherwise. */
   appliedOn?: string;
+}
+
+/** A Look as the page shows it: the other job in place of its id. */
+export interface LookView {
+  job: JobRef;
+  exact: boolean;
+  via: Look['via'];
+  verdict: Look['verdict'];
+  reason?: string;
+  confidence?: number;
+  foundAt?: string;
+  dismissed: boolean;
+  /** A moved copy only: the user said Same about it (a Same answer of the move's run; a plain OK is none). */
+  same?: true;
+  /** With `same`, or a dismissed look's Different: until when the server takes its Undo (ISO). */
+  undoUntil?: string;
+  /** The server takes a Same on it now (`sameable`): a copy waiting for you, or a moved copy still unanswered, and the look still asked. */
+  canSame?: true;
+  /** The server takes a Different on it now (`differentable`): not archived or finished by your Same, the look neither closed since nor
+   * flagged against this copy (the flag itself stays answerable), and not answered Same on the judged run. */
+  canDifferent?: true;
+  /** Not dismissed here, but ruled out from the other job: it is flagged against this one, or was answered Different there. A check that
+   * failed on it is no failure. */
+  answeredThere?: true;
+  skills: { shared: number; total: number };
 }
 
 /** One dated entry of another job's history: it was applied to (appliedAt), moved to Done, archived, or is in the Inbox. */
@@ -582,6 +620,8 @@ export interface DuplicateEntry {
   dupOf: number;
   confidence: number;
   at: string;
+  /** Listed look-alikes of the move's run; 1 for a row without looks. */
+  looks: number;
 }
 
 /** One answer the user gave on a moved copy (the track record): same = the user agreed it is the same job. */

@@ -1,28 +1,37 @@
-import { companyKey, MatchOutput, ParseOutput, type MatchExample } from '@jh/shared';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
+import { closedJobIds } from './closed';
 import { duplicateAnswers, jobs, runs, statusEvents } from '../db/schema';
 
 const parseJson = (raw: string | null) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
 
-/** The newest answer row per (job, run) from rows given newest first: the one that counts. */
-export function newestAnswers<T extends { jobId: number; runId: number }>(rows: T[]): T[] {
+export const matchOf = (raw: string | null) => MatchOutput.safeParse(parseJson(raw)).data;
+/** The `copyOf` a stored `match` output names; null when it names none. */
+export const copyOfOutput = (raw: string | null): number | null => matchOf(raw)?.copyOf ?? null;
+
+/** The newest answer row per (job, run, answered job) from rows given newest first: the one that counts. A row with no `otherId` is about
+ * its run's `copyOf`. */
+export function newestAnswers<T extends { jobId: number; runId: number; otherId: number | null }>(rows: T[], copyOf: (runId: number) => number | null): T[] {
   const seen = new Set<string>();
-  return rows.filter((a) => { const k = `${a.jobId}:${a.runId}`; return !seen.has(k) && !!seen.add(k); });
+  return rows.filter((a) => { const k = `${a.jobId}:${a.runId}:${a.otherId ?? copyOf(a.runId)}`; return !seen.has(k) && !!seen.add(k); });
 }
 
-/** Past counted answers of the user (the newest row per run; OK-all rows, `same` null, are not counted) as prompt examples for the copy
+/** Past counted answers of the user (the newest row per run and answered job; OK-all rows, `same` null, are not counted) as prompt examples for the copy
  * judge: same company first, then newest, at most `limit`, and at least 2 "different" ones whenever any exist (all-"same" examples
  * pushed same-team pairs over the line). */
 export function matchExamples(db: DbHandle['db'], company: string, limit = 6): MatchExample[] {
-  const rows = newestAnswers(db.select({ runId: duplicateAnswers.runId, jobId: duplicateAnswers.jobId, same: duplicateAnswers.same, output: runs.outputJson })
+  const answers = db.select({ runId: duplicateAnswers.runId, jobId: duplicateAnswers.jobId, otherId: duplicateAnswers.otherId, same: duplicateAnswers.same, output: runs.outputJson })
     .from(duplicateAnswers).innerJoin(runs, eq(runs.id, duplicateAnswers.runId))
-    .orderBy(desc(duplicateAnswers.at), desc(duplicateAnswers.id)).all())
+    .orderBy(desc(duplicateAnswers.at), desc(duplicateAnswers.id)).all();
+  const outputs = new Map(answers.map((r) => [r.runId, matchOf(r.output)]));
+  const rows = newestAnswers(answers, (id) => outputs.get(id)?.copyOf ?? null)
     .filter((r) => r.same !== null); // the newest row decides; an OK-all newest hides older answers
   // a known post's answer was never about the judge (backlog 85)
   const pairs = rows.flatMap((r) => {
-    const o = MatchOutput.safeParse(parseJson(r.output));
-    return o.success && o.data.copyOf !== null && !o.data.knownPost ? [{ same: r.same === true, a: r.jobId, b: o.data.copyOf }] : [];
+    const o = outputs.get(r.runId);
+    const b = r.otherId ?? o?.copyOf ?? null;
+    return o && b !== null && lookOf(o, b)?.via !== 'post' ? [{ same: r.same === true, a: r.jobId, b }] : [];
   });
   const titles = new Map<number, ParseOutput>();
   const reads = pairs.length ? db.select().from(runs).where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'), inArray(runs.jobId, pairs.flatMap((p) => [p.a, p.b])))).orderBy(runs.id).all() : [];
@@ -37,6 +46,48 @@ export function matchExamples(db: DbHandle['db'], company: string, limit = 6): M
   const rest = all.slice(limit).filter((x) => !x.ex.same);
   for (let i = pick.length; i-- > 0 && rest.length && pick.filter((x) => !x.ex.same).length < 2;) if (pick[i].ex.same) pick[i] = rest.shift()!;
   return pick.map((x) => x.ex);
+}
+
+/** The only test of "the AI said same": a known post, or a `same` verdict. */
+export const aiSame = (l: Look): boolean => l.via === 'post' || l.verdict === 'same';
+
+/** Did a judge call leave a look unanswered: a look with no verdict, not a known post, and not in `ruledOut` (the job's dismissals and
+ * `settleRows`' `flaggingMe`: a pair closed from either side asks no call). With no flag, that is a failed check. */
+export const unchecked = (looks: Look[], ruledOut: readonly number[]): boolean => looks.some((l) => l.via !== 'post' && l.verdict === null && !ruledOut.includes(l.id));
+
+type CopyState = 'waiting' | 'moved' | 'carried';
+
+/** The only place a copy's flag and state are decided: from its looks (in look order) and the current answers, with no history.
+ * `held`: the job's current `duplicate_of`; its look stays asked when the judge's call on it failed (a failed call says nothing).
+ * `asked`: the open looks the user still has to answer; `flag`: the first of them. A moved copy stays moved while any is left. */
+export function settle(looks: Look[], s: { dismissed: readonly number[]; flaggingMe: readonly number[]; closed: ReadonlySet<number>; held: number | null; aiMoved: boolean }): { flag: Look | null; asked: Look[]; status: CopyState } {
+  const asked = looks.filter((l) => !s.dismissed.includes(l.id) && !s.flaggingMe.includes(l.id) && !s.closed.has(l.id)
+    && (l.exact || aiSame(l) || (l.id === s.held && l.verdict === null && l.via !== 'post')));
+  const flag = asked[0] ?? null;
+  return { flag, asked, status: !flag ? 'carried' : s.aiMoved ? 'moved' : 'waiting' };
+}
+
+/** `settle`'s inputs that come from other jobs: the closed ones, and `flaggingMe`, the other side of the pair rule (`copySkip`): those
+ * flagged against `jobId` (no mutual flags) and those the user dismissed it on (a pair answered on either card is answered for both). */
+export const settleRows = (db: DbHandle['db'], jobId: number): { flaggingMe: number[]; closed: Set<number> } =>
+  ({ flaggingMe: db.select({ id: jobs.id }).from(jobs).where(or(eq(jobs.duplicateOf, jobId), eq(jobs.notDuplicateOf, jobId),
+    sql`exists (select 1 from json_each(${jobs.notDuplicates}) where value = ${jobId})`)).all().map((r) => r.id), closed: closedJobIds(db) });
+
+/** The flag in the top-level fields of a `match` output: `copyOf` only when the AI said same, else its own `different`/`unsure` answer. */
+export function mirror(flag: Look | null): Pick<MatchOutput, 'copyOf' | 'reason' | 'confidence' | 'verdict' | 'knownPost'> {
+  if (!flag) return { copyOf: null };
+  const why = { ...(flag.reason !== undefined && { reason: flag.reason }), ...(flag.confidence !== undefined && { confidence: flag.confidence }) };
+  if (aiSame(flag)) return { copyOf: flag.id, ...why, ...(flag.via === 'post' && { knownPost: { foundAt: flag.foundAt } }) };
+  return flag.verdict === 'different' || flag.verdict === 'unsure' ? { copyOf: null, verdict: flag.verdict, ...why } : { copyOf: null };
+}
+
+/** What a `match` output says about job `id`. A row with no `looks` (stored before them) is read as `view()` reads it. */
+export function lookOf(o: MatchOutput | null | undefined, id: number | null): Look | undefined {
+  if (!o || id === null) return undefined;
+  if (o.looks) return o.looks.find((l) => l.id === id);
+  const why = { reason: o.reason, confidence: o.confidence };
+  if (o.copyOf === id) return { id, exact: false, via: o.knownPost ? 'post' : 'ai', verdict: 'same', ...why, ...(o.knownPost && { foundAt: o.knownPost.foundAt }) };
+  return o.verdict && o.checked.includes(id) ? { id, exact: true, via: 'title', verdict: o.verdict, ...why } : undefined;
 }
 
 export type Move = { eventId: number; runId: number; archived: boolean };
@@ -55,21 +106,33 @@ export function movedCopy(db: DbHandle['db'], jobId: number): Move | null {
   return j ? moveOf(j, e) : null;
 }
 
-/** A moved copy still waiting for its answer: unarchived, and no answer row exists for `(job, dup_run)`. Null for every other job. */
+/** A moved copy still waiting for its answer: unarchived, and no answer row of `(job, dup_run)` is about the job it is flagged against
+ * (`duplicate_of`, else the run's `copyOf`). Null for every other job. */
 export function listedDup(db: DbHandle['db'], jobId: number): { eventId: number; runId: number } | null {
   const m = movedCopy(db, jobId);
   if (!m || m.archived) return null;
-  const answered = db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.runId, m.runId))).get();
-  return answered ? null : { eventId: m.eventId, runId: m.runId };
+  const flag = db.select({ of: jobs.duplicateOf }).from(jobs).where(eq(jobs.id, jobId)).get()!.of
+    ?? copyOfOutput(db.select({ output: runs.outputJson }).from(runs).where(eq(runs.id, m.runId)).get()?.output ?? null);
+  return waitsForAnswer({ ...m, jobId }, flag, answeredPairs(db, [m.runId])) ? { eventId: m.eventId, runId: m.runId } : null;
 }
 
-/** The `${jobId}:${runId}` of every answer row for `runIds`, in one read (the list's per-copy "answered" check). */
+/** `listedDup`'s rule on rows already read (the list's moves): unarchived, and `answered` has no row about `flag`, the job it is flagged against. */
+export const waitsForAnswer = (m: { jobId: number; runId: number; archived: boolean }, flag: number | null | undefined, answered: Set<string>): boolean =>
+  !m.archived && !answered.has(`${m.jobId}:${m.runId}:${flag}`);
+
+/** An answer row that says "the same job": what a look reads as "You said Same", and what refuses a Different about it. An OK (`same`
+ * null) is none. */
+export const isSame = (a: { same: boolean | null }) => a.same === true;
+
+/** The keys `${jobId}:${runId}:${answered job}` with any answer, for `runIds` in one read (the list's per-copy "answered" check). */
 export function answeredPairs(db: DbHandle['db'], runIds: number[]): Set<string> {
   if (!runIds.length) return new Set();
-  return new Set(db.select({ jobId: duplicateAnswers.jobId, runId: duplicateAnswers.runId }).from(duplicateAnswers).where(inArray(duplicateAnswers.runId, runIds)).all().map((a) => `${a.jobId}:${a.runId}`));
+  return new Set(db.select({ jobId: duplicateAnswers.jobId, runId: duplicateAnswers.runId, otherId: duplicateAnswers.otherId, output: runs.outputJson })
+    .from(duplicateAnswers).innerJoin(runs, eq(runs.id, duplicateAnswers.runId)).where(inArray(duplicateAnswers.runId, runIds)).all()
+    .map((a) => `${a.jobId}:${a.runId}:${a.otherId ?? copyOfOutput(a.output)}`));
 }
 
-/** Appends the user's answer to a moved copy (same null = OK all, never counted). Append-only: the newest row per (job, run) is the answer. */
-export function writeDupAnswer(db: DbHandle['db'], jobId: number, runId: number, same: boolean | null, at: Date): void {
-  db.insert(duplicateAnswers).values({ jobId, runId, same, at }).run();
+/** Appends the user's answer to a moved copy (same null = OK all, never counted), about the job `other`. Append-only: the newest row per (job, run, other) is the answer. */
+export function writeDupAnswer(db: DbHandle['db'], jobId: number, runId: number, same: boolean | null, at: Date, other: number | null): void {
+  db.insert(duplicateAnswers).values({ jobId, runId, same, at, otherId: other }).run();
 }

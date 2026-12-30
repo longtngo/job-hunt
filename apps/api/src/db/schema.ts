@@ -147,7 +147,7 @@ export const runs = sqliteTable(
     profileVersion: integer('profile_version'),
     model: text('model'),
     /** 'refresh' (research only): re-research the job's company even when its record is fresh. Null for a plain run. */
-    intent: text('intent').$type<'refresh' | 'resume'>(), // resume: a match queued by Not the same job, which carries the chain on
+    intent: text('intent').$type<'refresh' | 'resume'>(), // resume: a match from before backlog 200; nothing queues a new one, restore re-queues a cut one
     createdAt: ts('created_at').notNull(),
     startedAt: ts('started_at'),
     finishedAt: ts('finished_at'),
@@ -204,13 +204,15 @@ export const profile = sqliteTable('profile', {
   lastCheckJson: text('last_check_json'),
 });
 
-/** Append-only answers to a moved or flagged copy: the newest row per (job, run) is the answer. same: 1 same job, 0 not the same, null = OK all (never counted). */
+/** Append-only answers to a moved or flagged copy: the newest row per (job, run, other) is the answer, `other` = `otherId ?? the run's copyOf`. same: 1 same job, 0 not the same, null = OK all (never counted). */
 export const duplicateAnswers = sqliteTable('duplicate_answers', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   jobId: integer('job_id').notNull().references(() => jobs.id),
   runId: integer('run_id').notNull().references(() => runs.id),
   same: integer('same', { mode: 'boolean' }),
   at: ts('at').notNull(),
+  /** The job the answer is about; null on a row written before it (= the run's `copyOf`). No foreign key: a hand job is hard-deleted. */
+  otherId: integer('other_id'),
 }, (t) => [index('duplicate_answers_run_id_job_id_idx').on(t.runId, t.jobId)]); // the per-poll read (by run) and a copy's answer for its run
 
 /** One run of the learner; at most one is 'running' (the partial unique index makes the check-and-insert atomic). */

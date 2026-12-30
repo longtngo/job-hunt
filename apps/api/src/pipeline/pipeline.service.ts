@@ -1,5 +1,5 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { APPLY_OPEN_STATES, copy, ErrorKind, errorMessage, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { APPLY_OPEN_STATES, copy, ErrorKind, errorMessage, type Look, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { applyRuns, jobs, profile, rounds, runs, statusEvents } from '../db/schema';
@@ -8,15 +8,15 @@ import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
 import { postsCompany, postsOwed } from './posts';
 import { storePosts, type StoredPost } from '../jobs/job-posts';
-import { closedJobIds } from '../jobs/closed';
-import { carriedCopy, carryIntent, carrySteps, exactCopyOf, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sameBoardOtherPosting, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
+import { aiSame, lookOf, mirror, settle, settleRows, unchecked } from '../jobs/duplicates';
+import { carriedCopy, carryIntent, carrySteps, dismissedOf, exactCopyOf, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sameBoardOtherPosting, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
 import { AI_PAUSE } from '../ai/classify';
 import { queueMatch } from '../skills/state';
-import { needsLinkedinLane } from './handlers';
+import { needsLinkedinLane, type MatchPass } from './handlers';
 
 type JobRow = typeof jobs.$inferSelect;
 export interface ProfileSnapshot { version: number; prefsJson: string; resumeText: string | null; linkedinText: string | null }
@@ -51,6 +51,29 @@ const MAX_AI = 2;
 const MAX_ATTEMPTS = 2;
 const TICK_MS = 250;
 
+/** The looks of each running match, in memory only, so the page shows the verdicts as they arrive. An entry belongs to one claim (the
+ * handler's signal): a stale claim's late update or drop leaves a re-claim's entry. */
+export class MatchProgress {
+  private readonly runs = new Map<number, { claim: AbortSignal; looks: Look[] }>();
+
+  get(runId: number): Look[] | undefined {
+    return this.runs.get(runId)?.looks;
+  }
+
+  /** Once per claim, before judging. */
+  set(runId: number, claim: AbortSignal, looks: Look[]): void {
+    this.runs.set(runId, { claim, looks });
+  }
+
+  update(runId: number, claim: AbortSignal, looks: Look[]): void {
+    if (this.runs.get(runId)?.claim === claim) this.set(runId, claim, looks);
+  }
+
+  drop(runId: number, claim: AbortSignal): void {
+    if (this.runs.get(runId)?.claim === claim) this.runs.delete(runId);
+  }
+}
+
 @Injectable()
 export class PipelineService implements Enqueuer {
   private readonly log = new Logger('pipeline');
@@ -64,6 +87,7 @@ export class PipelineService implements Enqueuer {
   private runEnded: ((jobId: number) => void)[] = [];
   private aiResumed: (() => void)[] = [];
   private dupMove: ((jobId: number, runId: number) => void)[] = [];
+  private carried: ((jobId: number) => void)[] = [];
   private timer?: NodeJS.Timeout;
   /** I16 probe: after start/resume one claim ('waiting') goes alone until it settles (its controller marks it). */
   private probe: 'waiting' | AbortController | null = null;
@@ -74,7 +98,12 @@ export class PipelineService implements Enqueuer {
     @Inject(PIPELINE_HANDLERS) private readonly handlers: Record<RunKind, Handler>,
     @Inject(PIPELINE_CLASSIFY) private readonly classify: Classify,
     @Inject(PIPELINE_LINKEDIN_GATE) private readonly gate: LinkedinGate,
+    @Optional() @Inject(MatchProgress) private readonly matchProgress = new MatchProgress(),
   ) {}
+
+  progress(runId: number): Look[] | undefined {
+    return this.matchProgress.get(runId);
+  }
 
   private get db() {
     return this.handle.db;
@@ -105,6 +134,11 @@ export class PipelineService implements Enqueuer {
   /** Runs inside the match completion transaction. */
   onDupMove(fn: (jobId: number, runId: number) => void): void {
     this.dupMove.push(fn);
+  }
+
+  /** Runs inside the match completion transaction. */
+  onCarried(fn: (jobId: number) => void): void {
+    this.carried.push(fn);
   }
 
   latest(jobId: number, kind: RunKind): RunRow | undefined {
@@ -180,7 +214,7 @@ export class PipelineService implements Enqueuer {
     const skipped = researchSkip(rs);
     const cut = (['read', 'match', 'screen', 'research', 'score'] as const).find((k) => !(k === 'research' && skipped) && this.latest(jobId, k)?.state === 'superseded');
     const intent = cut ? (this.latest(jobId, cut)?.intent ?? undefined) : undefined;
-    // A cut refresh resumes as a refresh (I8), a cut carry-on match as one.
+    // A cut refresh resumes as a refresh (I8), a cut 'resume' match (only on rows stored before backlog 200) as one.
     if (cut) this.enqueue(jobId, cut, undefined, intent);
     const job = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
     // A cut posts run runs again. Not when a read or research is re-queued (that research queues its own), nor when a re-read superseded
@@ -194,7 +228,7 @@ export class PipelineService implements Enqueuer {
     const screen = sinceRead(rs, 'screen', true);
     const plainMatch = cut === 'match' && intent !== 'resume';
     const stalls = ((cut === 'screen' || plainMatch) && researchSinceRead(rs)) || (plainMatch && !!screen && screen.state !== 'superseded');
-    if (stalls && job && carriedCopy(job)) for (const k of carrySteps(this.jobRuns(jobId), false) ?? []) if (k !== cut) this.enqueue(jobId, k, undefined, carryIntent(rs, k));
+    if (stalls && job && carriedCopy(job)) for (const k of carrySteps(this.jobRuns(jobId)) ?? []) if (k !== cut) this.enqueue(jobId, k, undefined, carryIntent(rs, k));
   }
 
   /** Archive: supersede every queued or running run of the job, abort the live ones, enqueue nothing (restore resumes them). */
@@ -415,37 +449,53 @@ export class PipelineService implements Enqueuer {
       );
   }
 
-  /** Every exact-copy flag goes through here: it writes `duplicate_of` and queues a `match` that judges exactly that original (no
-   * `resume` intent: a live screen is not restarted; the enqueue supersedes a live match). A hand-added job is never judged. */
+  /** Every exact-copy flag goes through here: it writes `duplicate_of` and queues a `match` that judges exactly that original (a
+   * live screen is not restarted; the enqueue supersedes a live match). A hand-added job is never judged. */
   flagExact(tx: Pick<DbHandle['db'], 'update'>, jobId: number, original: number): void {
     const j = tx.update(jobs).set({ duplicateOf: original }).where(eq(jobs.id, jobId)).returning({ byHand: jobs.byHand }).get();
     if (j && !j.byHand) this.enqueue(jobId, 'match');
+  }
+
+  /** A match's stored output, its flag and the looks still to ask about: all from the one `settle`. */
+  private settleMatch(me: JobRow, { looks, checked, capped }: MatchPass) {
+    const dismissed = dismissedOf(me);
+    const rows = settleRows(this.db, me.id);
+    const { flag, asked } = settle(looks, { dismissed, ...rows, held: me.duplicateOf, aiMoved: false });
+    const failed = flag ? flag.via !== 'post' && flag.verdict === null : unchecked(looks, [...dismissed, ...rows.flaggingMe]);
+    const output: MatchOutput = { ...mirror(flag), checked, failed, looks, ...(capped && { capped }) };
+    return { flag, asked, failed, output };
   }
 
   /** True when the row was still current and is now done after a real AI call: a handler that made none (an output-less score, a
    * research with no client) returns no model; a reused research run still makes the pay call, so it has one. */
   private complete(run: RunRow, res: { output: unknown; model?: string }): boolean {
     return this.db.transaction((tx) => {
+      const me = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
+      const match = run.kind === 'match' ? this.settleMatch(me, res.output as MatchPass) : undefined;
       const { changes } = tx.update(runs)
-        .set({ state: 'done', outputJson: JSON.stringify(res.output), model: res.model ?? null, finishedAt: new Date() })
+        .set({ state: 'done', outputJson: JSON.stringify(match?.output ?? res.output), model: res.model ?? null, finishedAt: new Date() })
         .where(this.current(run))
         .run();
       if (changes === 0) return false; // superseded: discard (I14)
       if (run.kind === 'posts') storePosts(tx, run.jobId, (res.output as { posts: StoredPost[] }).posts, new Date());
       let next = NEXT[run.kind as RunKind];
-      const me = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       if (run.kind === 'read') {
         // The same role already on the board: stop before any AI is spent on this copy ("Not a duplicate" carries it on).
         const original = this.sameRole(run.jobId, res.output as ParseOutput, []);
         // A flag the judge set stays (a re-read must not unblock a copy of an applied job when the judge then fails); the exact check
         // may name another job, and "Not the same job" still dismisses it. A flag the exact check set is the exact check's to clear.
-        // It clears only when a judge run newer than the one that set it finished without failing, checked that job and did not say same:
+        // It clears only when a judge run newer than the one that set it checked that job and did not say same (a row without looks: and failed none):
         // a failed or empty re-judge, however many in a row, says nothing about it.
         const matches = this.jobRuns(run.jobId).filter((r) => r.kind === 'match' && r.state === 'done');
-        const setter = me.duplicateOf === null ? undefined : matches.filter((r) => matchOutput(r)?.copyOf === me.duplicateOf).at(-1);
+        const setter = me.duplicateOf === null ? undefined : matches.filter((r) => {
+          const l = lookOf(matchOutput(r), me.duplicateOf);
+          return !!l && aiSame(l);
+        }).at(-1);
         const cleared = !!setter && matches.some((r) => {
           const o = matchOutput(r);
-          return r.id > setter.id && !!o && !o.failed && o.checked.includes(me.duplicateOf!) && o.copyOf !== me.duplicateOf;
+          if (!(r.id > setter.id && !!o && !(o.failed && !o.looks) && o.checked.includes(me.duplicateOf!))) return false;
+          const l = lookOf(o, me.duplicateOf);
+          return !l || !aiSame(l);
         });
         const flag = original ?? (setter && !cleared ? me.duplicateOf : null);
         if (original !== undefined) this.flagExact(tx, run.jobId, original);
@@ -453,31 +503,38 @@ export class PipelineService implements Enqueuer {
         if (stoppedByFlag({ ...me, duplicateOf: flag })) next = undefined; // Apply anyway keeps the flag but never stops
         else if (me.byHand || me.applyAgainAt !== null) next = 'screen'; // a hand-added job is never judged
       }
-      if (run.kind === 'match') {
-        // The flag is written only on a job with none, never against a job already flagged as a copy of this one (the
-        // first to finish wins); the job stops only when this transaction wrote it.
-        const o = res.output as MatchOutput;
-        // A post that closed since the judge was asked is nobody's original: no flag, no move.
-        const other = o.copyOf === null || closedJobIds(this.db).has(o.copyOf) ? undefined : tx.select().from(jobs).where(eq(jobs.id, o.copyOf)).get();
-        const wrote = me.applyAgainAt === null && !!other && other.id !== run.jobId && other.duplicateOf !== run.jobId
-          && tx.update(jobs).set({ duplicateOf: other.id }).where(and(eq(jobs.id, run.jobId), isNull(jobs.duplicateOf))).run().changes > 0;
-        // A job already stopped by its flag stays stopped. A match Not the same job queued (intent resume) carries the chain on from its
-        // missing step (carrySteps), whatever ran before it; any other match goes on to the screen unless one exists since the read (a
-        // screen archive cut, superseded, counts as none), so a Check again queues nothing.
+      if (match) {
+        const { flag } = match;
+        const fid = flag?.id ?? null;
+        // Only a waiting copy's flag (status initialized) follows the looks. Past that a match may set a first flag but never moves or
+        // clears one: a moved copy's Done event pairs with it, and only the user's answers change either. Apply anyway writes none.
+        if ((me.status === 'initialized' || me.duplicateOf === null) && me.applyAgainAt === null && fid !== me.duplicateOf) tx.update(jobs).set({ duplicateOf: fid }).where(eq(jobs.id, run.jobId)).run();
+        const after = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
         const rs = this.jobRuns(run.jobId);
-        const screen = sinceRead(rs, 'screen', true);
-        if (wrote || stoppedByFlag(tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!)) next = undefined;
-        else if (run.intent === 'resume') {
+        // Queues nothing: a Done job, one this match just flagged, one stopped by its flag. With no step since the read the chain starts
+        // at the screen (a re-read of an Inbox job scores it again). Otherwise only a job still being checked goes on, from its missing
+        // step (carrySteps), or to the Inbox when every step ran.
+        const since = (['screen', 'research', 'score'] as const).some((k) => {
+          const r = sinceRead(rs, k, true);
+          return !!r && r.state !== 'superseded';
+        });
+        const flagged = after.duplicateOf !== null && after.duplicateOf !== me.duplicateOf;
+        if (after.status === 'done' || flagged || stoppedByFlag(after)) next = undefined;
+        else if (!since) next = 'screen';
+        else if (after.status !== 'initialized') next = undefined;
+        else {
           next = undefined;
           if (postsOwed(rs)) this.enqueue(run.jobId, 'posts'); // as JobsService.carryOn
-          for (const k of carrySteps(rs, false) ?? []) this.enqueue(run.jobId, k, undefined, carryIntent(rs, k));
+          const steps = carrySteps(rs);
+          if (steps === null) for (const fn of this.carried) fn(run.jobId);
+          else for (const k of steps) this.enqueue(run.jobId, k, undefined, carryIntent(rs, k));
         }
-        else if (!screen || screen.state === 'superseded') next = 'screen';
-        else next = undefined;
+        this.log.log({ event: 'match-done', jobId: run.jobId, runId: run.id, flag: fid, asked: match.asked.map((l) => l.id), failed: match.failed, ms: run.startedAt ? Date.now() - run.startedAt.getTime() : null });
         // A copy the judge is sure of moves to Done in this transaction (I1, I2, I3, I9); every condition is read here, with the move.
-        const after = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
         const auto = tx.select({ on: profile.dupAutoOn, min: profile.dupAutoMin }).from(profile).where(eq(profile.id, 1)).get();
-        if (auto?.on && o.confidence !== undefined && o.confidence >= auto.min && after.duplicateOf === o.copyOf
+        const other = flag && tx.select().from(jobs).where(eq(jobs.id, flag.id)).get();
+        // The AI moves a copy by itself only at `min` confidence, a known post too: one under the line still waits (backlog 85).
+        if (auto?.on && flag && aiSame(flag) && flag.confidence !== undefined && flag.confidence >= auto.min && after.duplicateOf === flag.id
           && other && !sameBoardOtherPosting(after.url, other.url)
           && after.status === 'initialized' && after.archivedAt === null && !after.byHand && after.applyAgainAt === null
           && !tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, run.jobId), inArray(applyRuns.state, [...APPLY_OPEN_STATES]))).get()) {
@@ -489,7 +546,10 @@ export class PipelineService implements Enqueuer {
         // An aggregator post's client may be known only now: the same check, keyed with this research. A flag already set stays.
         const rs = this.jobRuns(run.jobId);
         const post = readOutput(newestDone(rs, 'read'));
-        const original = post ? this.sameRole(run.jobId, post, rs) : undefined;
+        // A match row stored before `looks` put the flag alone on its card: the jobs there then are not asked about after it (backlog 200).
+        const asked = sinceRead(rs, 'match');
+        const said = matchOutput(asked);
+        const original = post ? this.sameRole(run.jobId, post, rs, said && !said.looks ? asked!.createdAt : undefined) : undefined;
         if (original !== undefined) {
           if (me.duplicateOf === null) {
             this.flagExact(tx, run.jobId, original); // queues its review before the side-path guard clears `next`
@@ -532,10 +592,10 @@ export class PipelineService implements Enqueuer {
 
   /** The read's (and research's) exact check: only a job not in the Inbox yet (initialized) is checked (exactCopyOf). `rs`: this job's
    * runs its key sees (none at the read; at research, the client it found). */
-  private sameRole(jobId: number, post: ParseOutput, rs: RunRow[]): number | undefined {
+  private sameRole(jobId: number, post: ParseOutput, rs: RunRow[], addedAfter?: Date): number | undefined {
     const me = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
     if (me?.status !== 'initialized') return undefined;
-    return exactCopyOf(this.db, me, post, rs, (id) => this.jobRuns(id), this.log);
+    return exactCopyOf(this.db, me, post, rs, (id) => this.jobRuns(id), this.log, addedAfter);
   }
 
   /** The row is still running THIS attempt: not superseded, not re-claimed after a stop/start (I14). */

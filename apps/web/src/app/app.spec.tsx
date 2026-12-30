@@ -540,7 +540,7 @@ describe('App shell', () => {
       job(10, { status: 'done' }), job(11, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' } }), job(12, { status: 'done' }),
       job(13, { status: 'done' }), job(14, { status: 'initialized', duplicateOf: { id: 1 } as never }), job(15, { archived: true }),
     ];
-    serve({ jobs, rejected: [entry(10)], duplicates: [{ jobId: 12, eventId: 112, dupOf: 1, confidence: 90, at: '2026-11-20T10:00:00.000Z' }] });
+    serve({ jobs, rejected: [entry(10)], duplicates: [{ jobId: 12, eventId: 112, dupOf: 1, confidence: 90, at: '2026-11-20T10:00:00.000Z', looks: 1 }] });
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(5, { company: 'Co5' }))), http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])));
     renderApp();
     const box = await findBox();

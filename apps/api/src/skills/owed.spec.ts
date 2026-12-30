@@ -41,7 +41,7 @@ let holds: Map<string, () => void>;
 
 const db = () => handle.db;
 const DEFAULTS: Record<RunKind, unknown> = {
-  read: PARSE, match: { copyOf: null, checked: [], failed: false }, screen: { obviousMisfit: false, reason: '' }, research: { facts: [] }, score: scored(4), round: { people: [] }, posts: { posts: [], candidates: [], failedJudges: 0, costUsd: null },
+  read: PARSE, match: { looks: [], checked: [] }, screen: { obviousMisfit: false, reason: '' }, research: { facts: [] }, score: scored(4), round: { people: [] }, posts: { posts: [], candidates: [], failedJudges: 0, costUsd: null },
 };
 function boot() {
   const handler: Handler = async (run) => {
@@ -303,7 +303,7 @@ describe('a run that ends without a score', () => {
     ai.of('skillMatch').forEach((c) => c.reply(NO));
     const a = await settledWith('match');
     // Any step after the judge would be one more score; a flag on an Inbox job ends the chain there.
-    step = (id, kind) => (id === a && kind === 'match' ? { copyOf: other, checked: [other], failed: false } : undefined);
+    step = (id, kind) => (id === a && kind === 'match' ? { looks: [{ id: other, exact: false, via: 'ai', verdict: 'same' }], checked: [other] } : undefined);
     await release(a, 'match');
     expect([svc.job(a).duplicateOf, live(a)]).toEqual([other, []]);
     once(a);

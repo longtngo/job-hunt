@@ -10,7 +10,7 @@ import { ActionMenu } from '@/features/detail/ActionMenu';
 import { followItems, useFollowUp } from '@/features/detail/FollowUp';
 import { fullWake } from '@/features/detail/snooze';
 import { Badge, NewChip, WokeBadge } from '@/features/shared/MetaLine';
-import { paren } from '@/features/shared/DuplicateNote';
+import { CopyMark, copyMark, lookState, oneOthers, paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { companyLabel, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
@@ -68,10 +68,18 @@ export interface JobRowProps {
 function whyFiltered({ job: j, line, entry: e, duplicate: d, closed: c, onlyClosed }: JobRowProps): { short: string; full: string } {
   if (c) return { short: (onlyClosed ? copy.closedPost.alone : copy.closedPost.row)(c.reason), full: `${copy.closedPost.said(siteName(j.url), c.reason)} ${copy.rejected.movedOn(dayOrToday(c.at))}.` };
   const moved = e || d ? ` ${copy.rejected.movedOn(shortDate((e ?? d)!.at))}.` : '';
+  if (d) {
+    const { rows, open } = lookState(j);
+    if (rows.length >= 2) {
+      const short = open.length < rows.length ? copy.looks.left(open.length) : copy.looks.lookAlike(rows.length);
+      return { short, full: `${short}.${moved}` };
+    }
+  }
   if (d && j.matchedBy === 'post') return { short: copy.copies.known, full: `${j.knownPostAt ? copy.copies.knownFound(shortDate(j.knownPostAt)) : ''}${moved}`.trim() };
   if (d) {
     const o = j.duplicateOf;
-    return { short: 'Looks like a job you already have', full: `${o ? `${copy.copies.sameAs(j.title !== null && j.title === o.title)} ${jobInSentence(o)} - ${o.title}${paren(o.history)}, ${d.confidence}% sure.` : ''}${moved}` };
+    const sure = j.matchVerdict ? undefined : j.matchConfidence; // the flagged look's own, never the move run's
+    return { short: 'Looks like a job you already have', full: `${o ? `${copy.copies.sameAs(j.title !== null && j.title === o.title)} ${jobInSentence(o)} - ${o.title}${paren(o.history)}${sure === undefined ? '' : `, ${sure}% sure`}.` : ''}${moved}` };
   }
   if (!e) return { short: '', full: '' };
   const reason = copy.rejected.reason(e.score, e.below, e.refresh, e.below !== line);
@@ -84,6 +92,16 @@ function whyFiltered({ job: j, line, entry: e, duplicate: d, closed: c, onlyClos
 export const pay = (j: JobSummary) => (j.salaryShort && j.salaryShort !== copy.notListed ? j.salaryShort : 'Pay not listed');
 export const place = (j: JobSummary) => [...new Set([j.workMode, j.location === copy.notListed ? null : j.location].filter(Boolean))].join(', ') || copy.locationNotListed;
 
+/** A waiting copy's one line, the first that applies: checking, not finished, another post, maybe, what is left, same title. */
+function copyLine(j: JobSummary): string {
+  const { rows, open } = lookState(j);
+  if (!rows.length) return j.matchedBy === 'post' ? copy.copies.known : j.matchFailed ? copy.looks.notFinished : copy.looks.maybe;
+  if (rows.every((l) => l.state === 'unchecked')) return copy.looks.notFinished;
+  if (open.some((l) => l.state === 'known')) return copy.copies.known;
+  if (open.some((l) => l.state === 'same')) return copy.looks.maybe;
+  return open.length < rows.length ? copy.looks.left(open.length) : copy.looks.sameTitle;
+}
+
 /** The third line: the one thing to know about the job now, else its pay and place. `aside`: shown at its end. */
 function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNode } {
   const { job: j, list, today, entry, duplicate, closed, notSaved, noProfile, applyOn } = p;
@@ -91,6 +109,7 @@ function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNo
   if (notSaved) return plain('Scores not saved', 'text-mid');
   // How it ended and when. A job with no ending of yours is one the app put aside.
   if (list === 'finished') return plain(`${j.sameCopy ? 'Same job as another' : endedWord(j.ended)} ${shortDate(j.statusChangedAt)}`);
+  if (j.lookProgress) return plain(copy.looks.checkingCopies);
   if (j.error && !j.progress) {
     const failed = j.error.run === 'read' ? "Couldn't read the post" : copy.failed[j.error.run];
     return { body: <span className="text-mid">{failed}</span>, full: `${failed}. ${j.error.message}` };
@@ -123,7 +142,7 @@ function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNo
     const why = whyFiltered(p);
     return { body: why.short, full: why.full, aside: aged((closed ?? entry ?? duplicate)?.at ?? j.statusChangedAt, 'filtered') };
   }
-  if (j.stopped) return { ...plain(j.matchedBy === 'post' ? copy.copies.known : j.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have'), aside: aged(j.statusChangedAt, 'added') };
+  if (j.stopped) return { ...plain(copyLine(j)), aside: aged(j.statusChangedAt, 'added') };
   if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
   const next = j.nextRound && (j.nextRound.scheduledAt ? `Interview ${shortDate(j.nextRound.scheduledAt)}` : `Next: ${j.nextRound.kind}`);
   const unscored = j.score == null && !j.matching ? (noProfile ? 'No score yet: set up your profile' : 'Not scored') : null;
@@ -157,12 +176,11 @@ export function mark({ job: j, list, fresh }: Pick<JobRowProps, 'job' | 'list' |
 
 /** The score, or for a possible copy how sure the AI is that you have the job. */
 function Chip({ job: j, duplicate, noProfile }: JobRowProps) {
-  const sure = duplicate?.confidence ?? (j.stopped ? j.matchConfidence : undefined);
   const box = 'h-6 w-10 rounded text-sm';
-  if (j.stopped && j.matchFailed) return <span data-testid="score" className={cn(box, 'grid place-items-center bg-mid-soft font-semibold text-mid')}><span aria-hidden>?</span><span className="sr-only">Copy check failed</span></span>;
-  // Research matched it, not the AI: no percentage.
-  if (duplicate && j.matchedBy === 'post') return <span data-testid="score" className={cn(box, 'grid place-items-center bg-muted text-muted-foreground')}><LinkIcon aria-hidden className="size-3.5" /><span className="sr-only">{copy.copies.known}</span></span>;
-  if (sure !== undefined) return <span data-testid="score" className={cn(box, 'grid place-items-center bg-mid-soft font-semibold text-mid tabular-nums')}>{sure}%<span className="sr-only"> sure it is a job you have</span></span>;
+  // Research matched it, not the AI: no percentage. (With look-alikes, their own states say so.)
+  const known = duplicate && j.matchedBy === 'post' && !lookState(j).rows.length;
+  const m = known ? { known: true as const } : duplicate || j.stopped ? copyMark(j) ?? (duplicate ? { tip: copy.looks.tipStill } : null) : null;
+  if (m) return <CopyMark mark={m} className={box} />;
   return <ScoreTile className={box} score={j.score} stale={j.stale} noProfile={noProfile && j.score == null} ingest={j.matching || (!!j.progress && !j.error && j.status === 'initialized')} error={!!j.error && !j.progress && j.status === 'initialized'} />;
 }
 
@@ -183,26 +201,33 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
   const busy = useRef(false);
   const [out, setOut] = useState(false);
   const name = jobInSentence(j, true);
+  // A moved copy with several look-alikes: one answer for all of them, the ids the bar sends.
+  const { rows, open, all, quiet, others, saidSame } = lookState(j);
+  const many = !e && rows.length >= 2;
+  const can = open.filter((l) => l.canDifferent).length;
+  if (many && (saidSame || !can)) return <span />;
   const press = (ev: MouseEvent) => {
     if (busy.current || !acts.begin(ev)) return;
     busy.current = true;
     setOut(true);
     const eventId = (e ?? d)!.eventId;
     const after = acts.decide(j.id);
-    const sent: Promise<unknown> = e ? back.mutateAsync({ eventId }) : answer.mutateAsync({ same: false, eventId });
+    const named = many ? others : d && oneOthers(j);
+    const ids = named ? { others: named } : {};
+    const sent: Promise<unknown> = e ? back.mutateAsync({ eventId }) : answer.mutateAsync({ same: false, eventId, ...ids });
     const run = () => {
-      const p: Promise<unknown> = e ? sent.then((r) => undoBack.mutateAsync({ id: j.id, eventId: (r as { eventId?: number }).eventId })) : undoAnswer.mutateAsync({ eventId });
+      const p: Promise<unknown> = sent.then((r) => (e ? undoBack.mutateAsync({ id: j.id, eventId: (r as { eventId?: number }).eventId }) : undoAnswer.mutateAsync({ eventId, ...(named && { others: (r as { others?: number[] } | undefined)?.others ?? named }) })));
       focusAfterUndo(`article[data-job-id="${j.id}"]`, p);
       const arrive = after?.reopen?.();
       if (arrive) void p.then(arrive, () => undefined);
       return p;
     };
     sent.then(
-      () => { after?.go(); toast(copy.rejected.backToast(name), { undo: { said: copy.rejected.undoBack(name), failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run } }); },
+      () => { after?.go(); toast(many ? copy.looks.allToast(all, quiet.length, true) : copy.rejected.backToast(name), { undo: { said: copy.rejected.undoBack(name), failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run } }); },
       () => undefined,
     ).finally(() => { busy.current = false; setOut(false); acts.end(); });
   };
-  const label = e ? 'Move to Inbox' : 'Different job';
+  const label = e ? 'Move to Inbox' : many ? copy.looks.allLabel(rows.length, can) : 'Different job';
   return <Button variant="ghost" className={ICON} disabled={out} aria-label={`${e ? label : `${label}, move to To decide`}: ${jobInSentence(j)}`} title={label} onClick={press}><Undo2Icon /></Button>;
 }
 

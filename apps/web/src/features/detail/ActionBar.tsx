@@ -1,9 +1,10 @@
 import { ChatOn } from '@/features/chat/live';
 import { useLayoutEffect, useRef, type ReactNode, useContext } from 'react';
 import { AlarmClockIcon, BanIcon, BellIcon, ChevronDownIcon, ExternalLinkIcon, MessageCircleIcon, MoreHorizontal, Trash2Icon, Undo2Icon } from 'lucide-react';
-import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, type ClosedEntry, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
+import { canMove, isSystemStatus, SNOOZABLE, STATUSES, statusLabel, type Ended, type JobDetail, copy, type ClosedEntry, type DuplicateEntry, type RejectedEntry, type Status } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { dayLabel } from '@/lib/follow-up';
+import { lookState, useAnswering } from '@/features/shared/DuplicateNote';
 import { jobInSentence } from '@/lib/format';
 import { placeOf } from '@/lib/lists';
 import { Kbd } from '@/features/shell/Shortcuts';
@@ -40,7 +41,7 @@ export interface Acts {
   snooze: (key: SnoozeKey) => void; specify: (from: 'main' | 'chevron' | 'change') => void;
   keepOut: () => void; same: () => void;
   /** With the press: refused on a job that has only just taken the answered one's place. */
-  moveIn: (e: Press) => void; different: (e: Press) => void;
+  moveIn: (e: Press) => void; different: (e: Press) => void; differentAll: (e: Press) => void;
   followDialog: (focus: 'date' | 'reason') => void;
   ask: () => void; archive: () => void; read: () => void; research: () => void; score: () => void;
 }
@@ -153,6 +154,7 @@ export function Toolbar({ on, label, className, children }: { on: boolean; label
 /** The buttons of the job's place: what ends it, what delays it, the post, then the main step. At most one is filled. */
 export function PlaceButtons(p: BarProps) {
   const { d, place, compact, act, followUp, last, canApply, runOpen, listedCopy, runs } = p;
+  const answering = useAnswering();
   const name = jobInSentence(d);
   const h = H(compact);
   // The job's open apply run is the step to take where the place has one.
@@ -226,11 +228,25 @@ export function PlaceButtons(p: BarProps) {
     case 'copy': {
       // The server refuses every answer on an archived job ("Restore the job first").
       const answer = !d.archived;
+      // Several look-alikes are answered on the card's rows; the bar has the one answer for all of them.
+      const { rows, open, saidSame } = lookState(d);
+      if (rows.length >= 2) {
+        const can = open.filter((l) => l.canDifferent).length; // the server's own: a closed or flagging look is no Different
+        const ask = answer && !saidSame && !d.lookProgress && can > 0;
+        const unchecked = open.filter((l) => l.state === 'unchecked').length;
+        return (
+          <>
+            {ask && unchecked > 0 && <p key="unchecked" className="w-full text-sm">{copy.looks.notCheckedN(unchecked)}</p>}
+            <Post key="post" d={d} compact={compact} />
+            {ask && <Button key="all" variant={rows.every((l) => l.state === 'unchecked') ? 'outline' : 'default'} className={cn(h, compact && 'flex-1')} disabled={runs.sending || answering} onClick={act.differentAll}><Undo2Icon />{copy.looks.allLabel(rows.length, can)}</Button>}
+          </>
+        );
+      }
       return (
         <>
-          {answer && (d.stopped || listedCopy) && <Button key="same" variant="outline" className={h} disabled={runs.sending} onClick={act.same}>Same job</Button>}
+          {answer && (d.stopped || listedCopy) && <Button key="same" variant="outline" className={h} disabled={runs.sending || answering} onClick={act.same}>Same job</Button>}
           <Post key="post" d={d} compact={compact} />
-          {answer && <Button key="different" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.different}><Undo2Icon />Different job</Button>}
+          {answer && !saidSame && <Button key="different" className={cn(h, compact && 'flex-1')} disabled={runs.sending || answering} onClick={act.different}><Undo2Icon />Different job</Button>}
         </>
       );
     }

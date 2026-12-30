@@ -5,7 +5,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
-import { newestAnswers } from '../jobs/duplicates';
+import { copyOfOutput, lookOf, newestAnswers } from '../jobs/duplicates';
 import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
 import { DB } from '../db/tokens';
@@ -132,17 +132,21 @@ export class ProfileService {
     };
   }
 
-  /** Every counted answer: the newest row per (job, run) with same not null, newest first. An OK (same null) is never counted, and a row whose
-   * run names no original or confidence is left out, and so is a known post's (no AI judged it). */
+  /** Every counted answer: the newest row per (job, run, answered job) with same not null, newest first. An OK (same null) is never counted,
+   * and a row whose run holds no look with a confidence for that job is left out, and so is a known post's (no AI judged it). */
   private dupAnswers(): DupAnswer[] {
-    const newest = newestAnswers(this.db.select().from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all());
-    const runOf = runsById(this.db, [...new Set(newest.map((a) => a.runId))]); // once, as the originals are labelled once
+    const rows = this.db.select().from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all();
+    const runOf = runsById(this.db, [...new Set(rows.map((a) => a.runId))]); // once, as the originals are labelled once
+    const newest = newestAnswers(rows, (id) => copyOfOutput(runOf.get(id)?.outputJson ?? null));
     const label = labeller(this.db);
     return newest.flatMap((a) => {
       if (a.same === null) return [];
       const o = matchOutput(runOf.get(a.runId));
-      const orig = o?.copyOf == null ? undefined : label(o.copyOf);
-      return o?.copyOf != null && orig && o.confidence !== undefined && !o.knownPost ? [{ jobId: a.jobId, otherId: o.copyOf, title: orig.title, company: orig.company, confidence: o.confidence, same: a.same, at: a.at.toISOString() }] : [];
+      const other = a.otherId ?? o?.copyOf ?? null;
+      const look = lookOf(o, other);
+      if (!look || look.confidence === undefined || look.via === 'post') return [];
+      const orig = label(look.id);
+      return orig ? [{ jobId: a.jobId, otherId: look.id, title: orig.title, company: orig.company, confidence: look.confidence, same: a.same, at: a.at.toISOString() }] : [];
     });
   }
 

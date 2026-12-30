@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { toast, type MessageBox } from '@/lib/messages';
-import type { JobDetail, OtherPost } from '@jh/shared';
+import type { JobDetail, LookView, OtherPost } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
@@ -30,6 +30,7 @@ beforeEach(() => {
     http.patch('*/api/jobs/:id', rec), http.patch('*/api/jobs/:id/status', rec), http.patch('*/api/jobs/:id/status/note', rec),
     http.post('*/api/jobs/:id/status/undo', rec), http.post('*/api/jobs/rejected/ok', rec), http.post('*/api/jobs/:id/move-back', rec),
     http.post('*/api/jobs/:id/same', rec), http.post('*/api/jobs/:id/not-duplicate', rec), http.post('*/api/jobs/:id/duplicate-answer', rec),
+    http.post('*/api/jobs/:id/not-duplicate/undo', rec), http.post('*/api/jobs/:id/duplicate-answer/undo', rec),
     http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
   );
 });
@@ -37,7 +38,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const other = { id: 9, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.test/9', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
 const LOW = { jobId: 1, eventId: 5, score: 2, below: 6, refresh: false, at: '2026-12-01T00:00:00Z' };
-const COPY = { jobId: 1, eventId: 6, dupOf: 9, confidence: 94, at: '2026-12-01T00:00:00Z' };
+const COPY = { jobId: 1, eventId: 6, dupOf: 9, confidence: 94, at: '2026-12-01T00:00:00Z', looks: 1 };
 
 const mount = async (d: JobDetail, { lists, apply = false }: { lists?: Lists; apply?: boolean } = {}) => {
   applyRead(apply);
@@ -46,6 +47,7 @@ const mount = async (d: JobDetail, { lists, apply = false }: { lists?: Lists; ap
   render(<QueryClientProvider client={qc}><DetailSheet id={d.id} lists={lists} onClose={vi.fn()} /></QueryClientProvider>);
   await screen.findByRole('toolbar', { name: `Actions for ${d.company}` });
   await waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
+  return qc;
 };
 const bar = () => screen.getByRole('toolbar', { name: /^Actions for/ });
 /** A control's name as spoken: its label, else its text without what is hidden from screen readers. Open post's label names the site,
@@ -686,5 +688,198 @@ describe('Open post goes to the employer\'s own post', () => {
   it('two employer posts, the first not a web link: the next employer post is opened', async () => {
     await mount(withPosts([{ ...post, urlKey: 'bad', site: 'Bad', url: 'javascript:alert(1)' }, post]));
     points(link(), ASHBY, NAMED);
+  });
+});
+
+describe('several look-alikes: one answer for all of them', () => {
+  const look = (id: number, o: Partial<LookView> = {}): LookView => ({ job: { ...other, id }, exact: true, via: 'title', verdict: 'same', confidence: 82, dismissed: false, canDifferent: true, skills: { shared: 6, total: 8 }, ...o });
+  const quiet = (id: number, o: Partial<LookView> = {}) => look(id, { exact: false, via: 'ai', verdict: 'different', ...o });
+  const failed = (id: number) => look(id, { verdict: null });
+  const FOUR = () => [look(9), look(10), look(11), look(12)];
+  const post = (looks: LookView[], o: Partial<JobDetail> = {}) => detail(1, { status: 'initialized', duplicateOf: other, stopped: true, score: null, scoreDetail: null, looks, ...o });
+  const movedPost = (looks: LookView[]) => post(looks, { status: 'done', stopped: false, outcome: 'Abandoned', moved: { eventId: 6, confidence: 94 } });
+
+  it.each<[string, JobDetail, string[], string | null, string?]>([
+    ['none answered', post(FOUR()), ['Open post', 'Different from all 4'], 'Different from all 4'],
+    ['one answered', post([look(9, { dismissed: true, verdict: null }), look(10), look(11), look(12)]), ['Open post', 'Different from other 3'], 'Different from other 3'],
+    ['one left', post([look(9, { dismissed: true }), look(10, { dismissed: true }), look(11, { dismissed: true }), look(12)]), ['Open post', 'Different from last one'], 'Different from last one'],
+    ['two of the open not checked', post([look(9), look(10), failed(11), failed(12)]), ['Open post', 'Different from all 4'], 'Different from all 4', '2 not checked.'],
+    ['nothing checked: outline', post([failed(9), failed(10)]), ['Open post', 'Different from all 2'], null, '2 not checked.'],
+    ['an answered row was checked: still filled', post([look(9, { dismissed: true }), failed(10)]), ['Open post', 'Different from last one'], 'Different from last one', '1 not checked.'],
+    ['one answered on the other job is not one not checked', post([look(9), look(10), { ...failed(11), canDifferent: undefined, answeredThere: true }]), ['Open post', 'Different from other 2'], 'Different from other 2'],
+    ['the held flag answered on the other job still takes Different', post([{ ...failed(9), answeredThere: true }, look(10, { canDifferent: undefined, answeredThere: true })]), ['Open post', 'Different from last one'], 'Different from last one', '1 not checked.'],
+    ['a match is running', post([look(9), failed(10)], { status: 'done', stopped: false, moved: { eventId: 6, confidence: 94 }, lookProgress: { done: 1, of: 2 } }), ['Open post'], null],
+    ['Same said on a moved copy', movedPost([look(9, { same: true }), look(10), failed(11)]), ['Open post'], null],
+    ['every row answered', post([look(9, { dismissed: true }), look(10, { dismissed: true })]), ['Open post'], null],
+    ['archived', post(FOUR(), { archived: true }), ['Open post'], null],
+    ['a look closed since counts no Different', post([look(9), look(10), look(11, { canDifferent: undefined })]), ['Open post', 'Different from other 2'], 'Different from other 2'],
+    ['no look takes a Different', post([look(9, { canDifferent: undefined }), look(10, { canDifferent: undefined })]), ['Open post'], null],
+    ['one look-alike, with others not alike', post([look(9), quiet(72)]), ['Same job', 'Open post', 'Different job'], 'Different job'],
+  ])('%s', async (_name, d, buttons, filled, note) => {
+    await mount(d);
+    expect(placeButtons().map(nameOf)).toEqual(buttons);
+    expect(main()).toEqual(filled ? [filled] : []);
+    expect(within(bar()).queryByText(/not checked\./)?.textContent).toBe(note);
+    const all = within(bar()).queryByRole('button', { name: /^Different from/ });
+    if (all) expect(all.querySelector('.lucide-undo-2')).toBeTruthy();
+  });
+
+  // Open, one already answered, one unchecked, then two judged not alike, one of them answered before.
+  const LOOKS = () => [look(9), look(10, { dismissed: true }), look(11), failed(12), quiet(72), quiet(66, { dismissed: true })];
+  const OTHERS = [9, 11, 12, 72];
+  it.each([
+    ['a waiting copy', post(LOOKS()), 'Now scoring.', 'jobs/1/not-duplicate', { others: OTHERS }, { others: OTHERS }],
+    ['a moved copy', movedPost(LOOKS()), 'Back in To decide.', 'jobs/1/duplicate-answer', { same: false, eventId: 6, others: OTHERS }, { eventId: 6, others: OTHERS }],
+  ])('%s: every open one and those not alike are named, and Undo names the same', async (_name, d, tail, url, body, undone) => {
+    await mount(d);
+    await wait(400);
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Different from other 3' }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(calls).toEqual([{ method: 'POST', url, body }]);
+    const [text, o] = vi.mocked(toast).mock.calls[0] as unknown as [string, { undo: { run: () => Promise<unknown> } }];
+    expect(text).toBe(`Different from all 4, and 1 other. ${tail}`);
+    await act(async () => { await o.undo.run(); });
+    expect(calls[1]).toEqual({ method: 'POST', url: `${url}/undo`, body: undone });
+  });
+
+  it.each([
+    ['a waiting copy', post(LOOKS()), 'jobs/:id/not-duplicate', 'jobs/1/not-duplicate/undo', { others: [9, 12] }],
+    ['a moved copy', movedPost(LOOKS()), 'jobs/:id/duplicate-answer', 'jobs/1/duplicate-answer/undo', { eventId: 6, others: [9, 12] }],
+  ])('%s: Undo names only what the answer applied, not a look another window had answered', async (_name, d, path, url, body) => {
+    server.use(http.post(`*/api/${path}`, () => HttpResponse.json({ others: [9, 12] })));
+    await mount(d);
+    await wait(400);
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Different from other 3' }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    const [, o] = vi.mocked(toast).mock.calls[0] as unknown as [string, { undo: { run: () => Promise<unknown> } }];
+    await act(async () => { await o.undo.run(); });
+    expect(calls.at(-1)).toEqual({ method: 'POST', url, body });
+  });
+
+  // The real run's job 977: one listed look beside looks judged different. "Different job" names what "Different from all" would.
+  it.each([
+    ['a waiting copy', post([look(9), quiet(72), quiet(66)]), 'jobs/:id/not-duplicate', 'jobs/1/not-duplicate', { others: [9, 72, 66] }, { others: [9, 72] }],
+    ['a moved copy', movedPost([look(9), quiet(72), quiet(66)]), 'jobs/:id/duplicate-answer', 'jobs/1/duplicate-answer', { same: false, eventId: 6, others: [9, 72, 66] }, { eventId: 6, others: [9, 72] }],
+  ])('%s with one look: Different job names the quiet ones too, and Undo what was applied', async (_name, d, path, url, body, undone) => {
+    server.use(http.post(`*/api/${path}`, async ({ request }) => { calls.push({ method: 'POST', url, body: await request.json().catch(() => undefined) }); return HttpResponse.json({ others: [9, 72] }); }));
+    await mount(d);
+    await wait(400);
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Different job' }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(calls).toEqual([{ method: 'POST', url, body }]);
+    const [, o] = vi.mocked(toast).mock.calls[0] as unknown as [string, { undo: { run: () => Promise<unknown> } }];
+    await act(async () => { await o.undo.run(); });
+    expect(calls.at(-1)).toEqual({ method: 'POST', url: `${url}/undo`, body: undone });
+  });
+
+  it('only looks the server takes a Different on are named', async () => {
+    await mount(post([look(9), look(10), look(11, { canDifferent: undefined }), quiet(72), quiet(66, { canDifferent: undefined })]));
+    await wait(400);
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Different from other 2' }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(calls).toEqual([{ method: 'POST', url: 'jobs/1/not-duplicate', body: { others: [9, 10, 72] } }]);
+  });
+
+  const line = () => document.querySelector('[data-answered]')?.textContent ?? null;
+  // The server's next read of the job, once it has taken the answer.
+  const then = (path: string, after: JobDetail, before: JobDetail) => server.use(
+    http.post(path, () => { server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(after))); return HttpResponse.json({ eventId: 41 }); }),
+    http.post(`${path.replace(/same$/, 'status')}/undo`, async ({ request }) => {
+      calls.push({ method: 'POST', url: new URL(request.url).pathname.replace('/api/', ''), body: await request.json() });
+      server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(before)));
+      return HttpResponse.json({});
+    }),
+  );
+
+  it.each([
+    ['Different from all 4', 'jobs/:id/not-duplicate', { status: 'initialized' as const, duplicateOf: null, stopped: false, looks: undefined }, 'Different from all 4 jobs. Now being scored.', 'jobs/1/not-duplicate/undo', { others: [9, 10, 11, 12] }],
+    ['a look\'s row\'s Same', 'jobs/:id/same', { status: 'done' as const, outcome: 'Abandoned' as const, sameCopy: true as const, stopped: false }, 'Finished as a copy of Engineer', 'jobs/1/status/undo', { eventId: 41 }],
+  ])('after %s the job says so until it is left, with its Undo', async (name, path, after, said, undone, body) => {
+    const d = post(FOUR().map((l) => ({ ...l, canSame: true as const })));
+    const qc = await mount(d);
+    then(`*/api/${path}`, { ...d, ...after }, d);
+    await wait(400);
+    expect(line()).toBeNull();
+    fireEvent.click(name.startsWith('Diff') ? within(bar()).getByRole('button', { name }) : document.querySelector<HTMLElement>('li[data-id="9"] button[aria-label^="Same job as"]')!);
+    await waitFor(() => expect(line()).toContain(said));
+    await wait(400);
+    fireEvent.click(within(document.querySelector<HTMLElement>('[data-answered]')!).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(line()).toBeNull());
+    expect(calls.at(-1)).toEqual({ method: 'POST', url: undone, body });
+    cleanup();
+    expect(qc.getQueryData(['answered', 1])).toBeUndefined();
+  });
+
+  const WAITING = () => FOUR().map((l) => ({ ...l, canSame: true as const }));
+  const ONE_LEFT = () => [look(9, { canSame: true }), look(10, { dismissed: true })];
+  const oneLook = (o: Partial<LookView> = {}) => movedPost([look(9, { canSame: true, ...o })]);
+  const MOVED = { jobId: 1, eventId: 6, dupOf: 9, confidence: 94, at: '2026-12-01T00:00:00Z', looks: 1 };
+  const listedCopy: Lists = { rejected: [], duplicates: [MOVED], closed: [] };
+  const rowBtn = (name: string) => () => document.querySelector<HTMLElement>(`li[data-id="9"] button[aria-label^="${name}"]`)!;
+  const barBtn = (name: string) => () => within(bar()).getByRole('button', { name });
+  const done = { status: 'done' as const, stopped: false, outcome: 'Abandoned' as const, sameCopy: true as const };
+  const scored = { status: 'initialized' as const, stopped: false, outcome: null, duplicateOf: null, moved: undefined, looks: undefined };
+
+  it.each<[string, JobDetail, () => HTMLElement, string, Partial<JobDetail>, string, Lists?]>([
+    ['the bar\'s Same on a waiting copy', post([look(9)]), barBtn('Same job'), 'jobs/:id/same', done, 'Finished as a copy of Engineer'],
+    ['the bar\'s Same on a moved copy', oneLook(), barBtn('Same job'), 'jobs/rejected/ok', { looks: [look(9, { same: true })] }, 'Finished as a copy of Engineer', listedCopy],
+    ['a row\'s Same on a moved copy', movedPost(WAITING()), rowBtn('Same job as'), 'jobs/rejected/ok', { looks: [look(9, { same: true }), look(10)] }, 'Finished as a copy of Engineer'],
+    ['the last row\'s Different', post(ONE_LEFT()), rowBtn('Different job from'), 'jobs/:id/not-duplicate', scored, 'Different from all 2 jobs. Now being scored.'],
+    ['the bar\'s answer for all of a moved copy', movedPost(FOUR()), barBtn('Different from all 4'), 'jobs/:id/duplicate-answer', scored, 'Different from all 4 jobs. Back in To decide.'],
+  ])('%s is said in the status line, and goes when the answer is taken back elsewhere', async (_name, d, button, path, after, said, lists) => {
+    const qc = await mount(d, { lists });
+    server.use(http.post(`*/api/${path}`, () => { server.use(http.get('*/api/jobs/:id', () => HttpResponse.json({ ...d, ...after }))); return HttpResponse.json({ eventId: 41 }); }));
+    await wait(400);
+    fireEvent.click(button());
+    await waitFor(() => expect(line()).toContain(said));
+    expect(screen.queryByText(/^Same job as another/)).toBeNull(); // the line stands in for where the job is
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
+    await act(() => qc.invalidateQueries({ queryKey: ['job', 1] }));
+    await waitFor(() => expect(line()).toBeNull());
+  });
+
+  it('the status line\'s Undo goes when the server would refuse it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const d = post(FOUR());
+    await mount(d);
+    then('*/api/jobs/:id/not-duplicate', { ...d, stopped: false, duplicateOf: null, looks: undefined }, d);
+    await wait(400);
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Different from all 4' }));
+    await waitFor(() => expect(line()).toContain('Undo'));
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(line()).toBe('Different from all 4 jobs. Now being scored.');
+    vi.useRealTimers();
+  });
+
+  it.each<[string, Partial<LookView>[], string]>([
+    ['the strongest open one the AI calls the same', [{ confidence: 61 }, { confidence: 88 }, { confidence: 97, dismissed: true }], '88% sure it is a job you have'],
+    ['none the same', [{ verdict: 'different', confidence: 72 }, { verdict: 'different', confidence: 60 }], '?AI: different, 72% sure'],
+  ])('the score tile takes %s, not the move run\'s number', async (_name, looks, said) => {
+    await mount({ ...post(looks.map((o, i) => look(9 + i, o))), matchConfidence: 94, matchVerdict: 'different' });
+    expect(screen.getByTestId('score').textContent).toBe(said);
+  });
+
+  it.each<[string, JobDetail, boolean]>([
+    ['asked', post(FOUR()), true],
+    ['finished by your Same', post([], { status: 'done', stopped: false, sameCopy: true }), false],
+    ['moved, answered Same', movedPost([look(9, { same: true }), look(10)]), false],
+    ['being checked', post([look(9), failed(10)], { lookProgress: { done: 1, of: 2 } }), false],
+    ['with a score of its own', post([], { status: 'done', stopped: false, sameCopy: true, score: 7 }), true],
+  ])('the score tile of a copy %s', async (_name, d, there) => {
+    await mount(d);
+    expect(!!screen.queryByTestId('score')).toBe(there);
+  });
+
+  it.each([
+    ['a waiting copy', post(FOUR()), '*/api/jobs/:id/not-duplicate'],
+    ['a moved copy', movedPost(FOUR()), '*/api/jobs/:id/duplicate-answer'],
+  ])('%s: a refused answer is said, and no success message offers an Undo', async (_name, d, path) => {
+    await mount(d);
+    server.use(http.post(path, () => HttpResponse.json({ message: 'The list changed.' }, { status: 409 })));
+    await wait(400);
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Different from all 4' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('The list changed.'));
+    expect(toast).not.toHaveBeenCalled();
+    expect(within(bar()).getByRole('button', { name: 'Different from all 4' })).toBeTruthy();
   });
 });

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { STATUSES,
   addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, overall, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
-  type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
+  LOOK_CAP, skillKey, type Look, type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
   type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
   endedBy, type Ending,
@@ -15,7 +15,7 @@ import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, isListed, parseCheck, parseReason, unansweredClosing } from './closed';
 import { clearAnswerRemoved, knownPost, markAnswerRemoved, otherPostsOf, writePostRemoved } from './job-posts';
-import { answeredPairs, listedDup, movedCopy, moveOf, writeDupAnswer, type Move } from './duplicates';
+import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, waitsForAnswer, writeDupAnswer, type Move } from './duplicates';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
@@ -35,16 +35,22 @@ type JobRow = typeof jobs.$inferSelect;
 type StatusEventRow = typeof statusEvents.$inferSelect;
 /** A move to Done the user made: the app's own three (an auto-dismiss, a moved copy, a closed post) say so on the event. */
 const isUsersDone = (e: StatusEventRow) => e.toStatus === 'done' && e.dismissScore === null && e.dupRun === null && e.closedJson === null;
+/** `id` is the one look `settle` still asks about. */
+const onlyAsked = (s: { asked: Look[] }, id: number | null) => s.asked.length === 1 && s.asked[0].id === id;
+/** A look known only by the flag or a dismissed id, with no verdict stored: asked, as the same title is. */
+const titleLook = (id: number): Look => ({ id, exact: true, via: 'title', verdict: null });
 /** The user's "Same" on a waiting copy (`sameCopy`): the note is the app's word for it, not a reason of theirs. */
 const isSameCopy = (e: StatusEventRow) => isUsersDone(e) && e.fromStatus === 'initialized' && e.note === 'duplicate';
+/** Finished by the user's Same: `last` is the job's newest event. */
+const finishedSame = (j: JobRow, last: StatusEventRow | null | undefined) => j.status === 'done' && !!last && isSameCopy(last);
 /** `JobDetail.doneMove`: none on a "Same" answer, which takes no reason. */
 const doneMove = (e: StatusEventRow | undefined): Pick<JobDetail, 'doneMove'> =>
   e && isUsersDone(e) && !isSameCopy(e) ? { doneMove: { eventId: e.id, note: e.note } } : {};
 /** A Done job's `ended`, or nothing for one the app moved and the user has said nothing about. */
 const endedOf = (outcome: Outcome | null, e: StatusEventRow | null): Pick<JobSummary, 'ended' | 'sameCopy'> =>
   outcome !== 'Abandoned' || e?.ending || (e && isUsersDone(e)) ? { ended: endedBy(outcome, e?.ending), ...(outcome === 'Abandoned' && e && !e.ending && isSameCopy(e) && { sameCopy: true as const }) } : {};
-/** A moved copy per job id, with its match run's output and whether its run has an answer row. */
-type Moves = Map<number, Move & { answered: boolean; match: MatchOutput | null }>;
+/** A moved copy per job id, with its match run's output and whether it still waits for its answer. */
+type Moves = Map<number, Move & { flag: number | null; dismissed: number[]; /** Still waiting for its answer (`waitsForAnswer`). */ listed: boolean; match: MatchOutput | null }>;
 
 /** How long after a move or an answer its Undo is still taken. */
 const UNDO_WINDOW = 10 * 60_000;
@@ -250,25 +256,6 @@ export function sameRoleJobs(db: DbHandle['db'], title: string, key: string, run
     }
   }).map((r) => r.job);
 }
-/** The copy judge's candidates: other jobs whose newest done read keys the same company (roleCompanyKey) under another
- * title, in the order of each job's first done read. A row that breaks the schema is no candidate (a `duplicate-scan` warning).
- * ponytail: loads each read job's runs to key its company; one user's tracker. Upgrade path: a stored company key column. */
-export function sameCompanyJobs(db: DbHandle['db'], ck: string, title: string, runsOf: (jobId: number) => RunRow[], log: Logger, skip: (j: JobRow) => boolean): { job: JobRow; post: ParseOutput }[] {
-  return newestReads(db).flatMap(({ out: o, job }) => {
-    if (skip(job)) return [];
-    try {
-      const p = out<ParseOutput>({ outputJson: o });
-      if (!p || roleKey('x', p.positionTitle) === roleKey('x', title)) return [];
-      return roleCompanyKey(p, runsOf(job.id), job.clientOverride) === ck ? [{ job, post: p }] : [];
-    } catch (e) {
-      log.warn({ event: 'duplicate-scan', jobId: job.id, error: String(e) });
-      return [];
-    }
-  });
-}
-/** At most this many candidates are judged. */
-const MATCH_CAP = 6;
-
 /** The ATS board and posting id of a job URL: Ashby /<board>/<id>, Greenhouse /<board>/jobs/<id> (either host), Lever /<board>/<id>; null for any other URL.
  * ponytail: three ATSs only, by pathname shape. Upgrade path: add a row for another ATS whose board id sits in the path. */
 const ATS = [
@@ -292,25 +279,50 @@ export const sameBoardOtherPosting = (a: string, b: string) => {
   return !!x && !!y && x.board === y.board && x.id !== y.id;
 };
 
-/** The judge's candidates for `me`, in the order it asks them: sameCompanyJobs less copySkip and other postings on me's own ATS board,
- * applied first then newest, at most MATCH_CAP. `rs`: me's runs (its research may name the client). */
-export function matchCandidates(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (jobId: number) => RunRow[], log: Logger): { job: JobRow; post: ParseOutput }[] {
-  const ck = roleCompanyKey(post, rs, me.clientOverride);
-  if (!ck) return [];
-  const skip = copySkip(me);
-  const cands = sameCompanyJobs(db, ck, post.positionTitle, runsOf, log, (o) => skip(o) || sameBoardOtherPosting(me.url, o.url));
-  const applied = appliedOf(db, cands.map((c) => c.job.id));
-  cands.sort((a, b) => Number(applied.has(b.job.id)) - Number(applied.has(a.job.id)) || b.job.id - a.job.id);
-  return cands.slice(0, MATCH_CAP);
-}
 /** The exact copy check: another job, Done and archived included, whose newest read names the same role; one with applied
- * history first, else the oldest. A pair the user dismissed (either way round) and a job flagged as a copy of this one never match. */
-export function exactCopyOf(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger): number | undefined {
+ * history first, else the oldest. A pair the user dismissed (either way round) and a job flagged as a copy of this one never match.
+ * `addedAfter`: only a job added since then counts. */
+export function exactCopyOf(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger, addedAfter?: Date): number | undefined {
   const key = roleKey(roleCompanyKey(post, rs, me.clientOverride), post.positionTitle);
   if (!key) return undefined;
-  const matches = sameRoleJobs(db, post.positionTitle, key, runsOf, log, copySkip(me));
+  const skip = copySkip(me);
+  const matches = sameRoleJobs(db, post.positionTitle, key, runsOf, log, (o) => skip(o) || (!!addedAfter && o.createdAt <= addedAfter));
   const applied = appliedOf(db, matches.map((m) => m.id));
   return (matches.find((m) => applied.has(m.id)) ?? matches[0])?.id;
+}
+/** Every look-alike of `me`, in the order the user sees them: the known post; the same title (applied first, then oldest); another title at
+ * the same company (applied first, then newest); at most LOOK_CAP. Every look but the known post carries its read. `rs`: me's runs.
+ * A job with another posting on me's own ATS board is no other-title look. A row that breaks the schema is no look (`duplicate-scan`).
+ * ponytail: loads each read job's runs to key its company; one user's tracker. Upgrade path: a stored company key column. */
+export function lookAlikes(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger): { looks: (Look & { post?: ParseOutput })[]; capped: boolean } {
+  const ck = roleCompanyKey(post, rs, me.clientOverride);
+  const title = roleKey('x', post.positionTitle);
+  const skip = copySkip(me);
+  const exact: { id: number; post: ParseOutput }[] = [];
+  const other: typeof exact = [];
+  for (const { out: o, job } of ck ? newestReads(db) : []) { // no company of mine: nothing keys
+    if (skip(job)) continue;
+    try {
+      const p = out<ParseOutput>({ outputJson: o });
+      if (!p) continue;
+      const theirs = roleKey('x', p.positionTitle);
+      const group = theirs !== title ? (sameBoardOtherPosting(me.url, job.url) ? null : other) : title !== null ? exact : null;
+      if (group && roleCompanyKey(p, runsOf(job.id), job.clientOverride) === ck) group.push({ id: job.id, post: p });
+    } catch (e) {
+      log.warn({ event: 'duplicate-scan', jobId: job.id, error: String(e) });
+    }
+  }
+  const applied = appliedOf(db, [...exact, ...other].map((c) => c.id));
+  const first = (a: { id: number }, b: { id: number }) => Number(applied.has(b.id)) - Number(applied.has(a.id));
+  exact.sort(first); // stable: oldest first read within each group, as exactCopyOf picks
+  other.sort((a, b) => first(a, b) || b.id - a.id);
+  const kp = knownPost(db, me.urlKey, me);
+  const looks: (Look & { post?: ParseOutput })[] = [
+    ...(kp ? [{ id: kp.owner, exact: false, via: 'post' as const, verdict: 'same' as const, confidence: kp.confidence, reason: `Research found this post on ${localDay(kp.createdAt)}`, foundAt: kp.createdAt.toISOString() }] : []),
+    ...exact.filter((c) => c.id !== kp?.owner).map((c) => ({ ...c, exact: true, via: 'title' as const, verdict: null })),
+    ...other.filter((c) => c.id !== kp?.owner).map((c) => ({ ...c, exact: false, via: 'ai' as const, verdict: null })),
+  ];
+  return { looks: looks.slice(0, LOOK_CAP), capped: looks.length > LOOK_CAP };
 }
 /** Everything the copy checks read, from one read of each table: built when the rows changed, else reused (copyIndex); a single-job path reads
  * one too (a full scan, as there is no role-key column). */
@@ -325,6 +337,10 @@ export interface CopyIndex {
   byCompany: Map<string, number[]>;
   copiesOf: Map<number, number[]>;
   notSame: Map<number, Set<number>>;
+  /** `closedJobIds`, for `settle` on the list path. */
+  closed: Set<number>;
+  /** Each job's answer rows about its looks, newest first. */
+  answers: Map<number, { runId: number; otherId: number | null; same: boolean | null; at: Date }[]>;
 }
 export const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
 /** A job as a line of text names it: its company as the job's own summary shows it, and its title; null while it has no readable read. */
@@ -343,6 +359,8 @@ export function labeller(db: DbHandle['db']): (jobId: number) => { company: stri
 export const runsById = (db: DbHandle['db'], ids: number[]): Map<number, RunRow> =>
   new Map(ids.length ? db.select().from(runs).where(inArray(runs.id, ids)).all().map((r) => [r.id, r]) : []);
 export const matchOutput = (r?: RunRow): MatchOutput | null => { const o = MatchOutput.safeParse(out(r)); return o.success ? o.data : null; };
+/** The match output a card reads and its answers act on: a moved copy's move run, else the newest done match since the read. */
+const judgedOutput = (rs: RunRow[], moved: { runId: number } | null | undefined): MatchOutput | null => matchOutput(moved ? rs.find((r) => r.id === moved.runId) : sinceRead(rs, 'match'));
 /** JobRef.history, oldest first: appliedAt, each move to Done (the newest with the job's current outcome: an outcome edit writes no
  * event), the archive, and "in your Inbox". */
 export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied | null, rs: RunRow[] = []): HistoryItem[] {
@@ -368,25 +386,24 @@ export function sentWhileSnoozed(e: Pick<StatusEventRow, 'fromStatus' | 'toStatu
 /** In the Inbox: ingested and not archived (a row has `archivedAt`, a summary `archived`). */
 export const inInbox = (j: { status: string; archivedAt?: Date | null; archived?: boolean }): boolean => j.status === 'ingested' && !j.archivedAt && !j.archived;
 export const onBoard = (j: Pick<JobRow, 'archivedAt' | 'status'>): boolean => j.archivedAt === null && j.status !== 'done';
-/** The carry-on step for Not the same job and Apply anyway: the first of match (only `withMatch`), screen, research,
+/** The carry-on step for Not the same job and Apply anyway: the first of screen, research,
  * score with no done run since the newest done read; a quick check's obvious misfit skips research. Null when every step is done. */
-export const resumeStep = (pipeline: RunRow[], withMatch: boolean): PipelineKind | null => {
+export const resumeStep = (pipeline: RunRow[]): PipelineKind | null => {
   const read = newestDone(pipeline, 'read');
   if (!read) return null;
   const done = (k: RunKind) => pipeline.some((r) => r.kind === k && r.state === 'done' && r.id > read.id);
-  if (withMatch && !done('match')) return 'match';
   if (!done('screen')) return 'screen';
   if (!done('research') && !researchSkip(pipeline)) return 'research';
   return done('score') ? null : 'score';
 };
-/** What carries a stopped chain on (Not the same job, Apply anyway, and the match they queue): the steps to queue, empty when the step is a
+/** What carries a stopped chain on (Not the same job, Apply anyway, and a match's completion): the steps to queue, empty when the step is a
  * research or score already queued or running (its completion carries the chain on; a re-queue would supersede it); null when every step
- * is done (the Inbox). A live match or screen is no such run: a match with a screen since the read queues nothing, so the step is queued (a
- * live screen of the step is superseded and run again). A screen queues nothing after a research since the read, so when the step is the
+ * is done (the Inbox). A live screen is no such run: the step is queued, and the live
+ * screen is superseded and run again. A screen queues nothing after a research since the read, so when the step is the
  * screen and a research since the read failed or finished with no score run since, that research or the score is queued with it: only
  * here is a failed research run again, never by an ordinary job's quick check. */
-export const carrySteps = (pipeline: RunRow[], withMatch: boolean): PipelineKind[] | null => {
-  const step = resumeStep(pipeline, withMatch);
+export const carrySteps = (pipeline: RunRow[]): PipelineKind[] | null => {
+  const step = resumeStep(pipeline);
   if (step === null) return null;
   const live = (k: RunKind) => pipeline.some((r) => r.kind === k && (r.state === 'queued' || r.state === 'running'));
   if ((step === 'research' || step === 'score') && live(step)) return [];
@@ -398,10 +415,9 @@ export const carrySteps = (pipeline: RunRow[], withMatch: boolean): PipelineKind
   if (research?.state === 'done' && !sinceRead(uncut, 'score', true)) return ['screen', 'score'];
   return ['screen'];
 };
-/** The intent a carry-on step is queued with: a match carries the chain on (resume); a research runs as the refresh that a cut (Undo,
- * archive) newest research since the read was (I8). */
-export const carryIntent = (pipeline: RunRow[], k: PipelineKind): 'resume' | 'refresh' | undefined => {
-  if (k === 'match') return 'resume';
+/** The intent a carry-on step is queued with: a research runs as the refresh that a cut (Undo, archive) newest research since the read
+ * was (I8). */
+export const carryIntent = (pipeline: RunRow[], k: PipelineKind): 'refresh' | undefined => {
   const research = sinceRead(pipeline, 'research', true);
   return k === 'research' && research?.state === 'superseded' && research.intent === 'refresh' ? 'refresh' : undefined;
 };
@@ -536,6 +552,7 @@ export class JobsService implements OnModuleInit {
       this.enqueuer.cancelJob(jobId); // I10: nothing the system queued for the copy runs on
       this.log.log({ event: 'duplicate-moved', jobId, runId });
     });
+    this.enqueuer.onCarried((jobId) => this.markIngested(jobId));
     this.enqueuer.onScoreDone((jobId, score) => {
       this.markIngested(jobId);
       const scored = score !== null; // an output-less run has no score of its own; never act on an older one
@@ -755,21 +772,27 @@ export class JobsService implements OnModuleInit {
 
   /** OK (all): one `ok` signal per listed item on its dismissal event (`closed_ok` for a closed post, which teaches nothing), all or
    * nothing (I3). */
-  okRejected(items: { jobId: number; eventId: number; same?: true }[]): { cleared: number } {
+  okRejected(items: { jobId: number; eventId: number; same?: true; other?: number }[]): { cleared: number } {
     const r = this.db.transaction(() => {
       // One read of each for the batch; an OK writes no status event, so `newest` stays true while the loop runs.
       const batch = { okd: this.okEvents(), newest: this.newestEventsOf(items.map((i) => i.jobId)) };
       const rules = this.rules(); // one resolve for the batch: signal() runs per item, up to LISTED_MAX
-      for (const { jobId, eventId, same } of items) {
+      for (const { jobId, eventId, same, other } of items) {
         const dup = batch.newest.get(jobId)?.dupRun != null ? listedDup(this.db, jobId) : null; // the batch's one event read says which items are moves
         if (dup) {
           // A moved copy: its answer row only, never a rating signal (I11). A repeated item finds its answer and falls to requireListed's 409.
           if (dup.eventId !== eventId) throw new ConflictException(NOT_LISTED);
-          writeDupAnswer(this.db, jobId, dup.runId, same ?? null, new Date(this.now()));
+          const j = this.job(jobId);
+          if (other !== undefined) {
+            // "Same" on one row of a copy: only a look still asked, which the copy is then flagged against
+            if (!this.sameable(j, this.looksOf(jobId).looks, true).includes(other)) throw new ConflictException(copy.copies.listChanged);
+            this.db.update(jobs).set({ duplicateOf: other }).where(eq(jobs.id, jobId)).run();
+          }
+          writeDupAnswer(this.db, jobId, dup.runId, same ?? null, new Date(this.now()), other ?? j.duplicateOf);
           continue;
         }
         const listed = this.requireListed(jobId, eventId, batch);
-        if (same) throw new BadRequestException('Only a moved copy can be answered the same job.'); // a client mistake is refused, not ignored
+        if (same || other !== undefined) throw new BadRequestException('Only a moved copy can be answered the same job.'); // a client mistake is refused, not ignored
         this.signal(jobId, listed === 'closed' ? 'closed_ok' : 'ok', eventId, 'user', rules);
         batch.okd.add(eventId); // as the row just written: a repeated item is refused too
       }
@@ -787,10 +810,14 @@ export class JobsService implements OnModuleInit {
       for (const { jobId, eventId } of unique) {
         const move = this.db.select({ dupRun: statusEvents.dupRun }).from(statusEvents).where(and(eq(statusEvents.id, eventId), eq(statusEvents.jobId, jobId))).get();
         if (move?.dupRun != null) { // a moved copy: its OK is the newest answer row of the run, not a rating row
-          const a = this.newestAnswer(jobId, move.dupRun);
-          if (!a || this.now() - a.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
           if (this.newestEvent(jobId)?.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused); // a later answer's event follows the move
+          // not by the flag, which a later Different may have moved: the newest answer that is no Different is the OK
+          const a = this.answersOn(jobId, move.dupRun).find((r) => r.same !== false);
+          if (!a || this.now() - a.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
           this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+          const j = this.job(jobId);
+          const { flag } = this.settled(j, this.looksOf(jobId).looks, dismissedOf(j), true, [j.duplicateOf]);
+          this.db.update(jobs).set({ duplicateOf: flag?.id ?? j.duplicateOf }).where(eq(jobs.id, jobId)).run();
           continue;
         }
         const ok = this.db.select().from(ratingEvents)
@@ -805,48 +832,119 @@ export class JobsService implements OnModuleInit {
     return r;
   }
 
-  /** The newest answer row of a moved copy's run: the one that counts. */
-  private newestAnswer(jobId: number, runId: number) {
-    return this.db.select().from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.runId, runId))).orderBy(desc(duplicateAnswers.id)).get();
+  /** The answer rows of one run, newest first, each with the job it is about (a row with no `otherId` is about the run's `copyOf`). */
+  private answersOn(jobId: number, runId: number) {
+    const copyOf = matchOutput(this.db.select().from(runs).where(eq(runs.id, runId)).get())?.copyOf ?? null;
+    return this.db.select().from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.runId, runId))).orderBy(desc(duplicateAnswers.id)).all()
+      .map((a) => ({ ...a, other: a.otherId ?? copyOf }));
   }
 
-  /** "Not the same job" (`same` false) or "Same job, apply anyway" (true) on a moved copy, also after its OK: appends the answer, puts the
-   * job back to `initialized` (a done -> initialized event) and carries on as today's `notDuplicate` / `applyAgain(on)` do. `eventId`
-   * must be the move event: a stale tab is a 409 and nothing is written. All or nothing. */
-  dupAnswer(jobId: number, same: boolean, eventId: number): void {
-    this.db.transaction(() => {
+  /** The looks an answer can still name: not dismissed, and neither closed nor flagged against this job unless `answerable`. */
+  private openLooks(jobId: number, looks: Look[], dismissed: number[], answerable: (number | null)[], rows = settleRows(this.db, jobId)): Look[] {
+    const { flaggingMe, closed } = rows;
+    return looks.filter((l) => !dismissed.includes(l.id) && (answerable.includes(l.id) || (!flaggingMe.includes(l.id) && !closed.has(l.id))));
+  }
+
+  /** The look the user answered "the same job" about on a moved copy's run (an OK or Same row) and has not dismissed: the copy stays flagged
+   * against it, whatever `settle` would put first. */
+  private confirmed(jobId: number, runId: number, dismissed: number[]): number | null {
+    return this.answersOn(jobId, runId).find((a) => a.same !== false && a.other !== null && !dismissed.includes(a.other))?.other ?? null;
+  }
+
+  /** `settle` for job `j`, with its inputs from the other jobs. `answerable`: jobs still asked about although closed since. */
+  private settled(j: JobRow, looks: Look[], dismissed: number[], aiMoved: boolean, answerable: (number | null)[] = [], rows = settleRows(this.db, j.id)) {
+    const closed = new Set(rows.closed); // a copy: `rows` may be the cached index's
+    for (const id of answerable) if (id !== null) closed.delete(id);
+    return settle(looks, { dismissed, flaggingMe: rows.flaggingMe, closed, held: j.duplicateOf, aiMoved });
+  }
+
+  /** The looks a Same is taken on, the one rule `sameCopy`, `okRejected` and the view's `canSame` share: on a copy waiting for you
+   * (unarchived, `stoppedByFlag`) or a moved copy still listed (`listed`: `waitsForAnswer`), the looks still asked (`settle`). `rows`:
+   * `settle`'s inputs from other jobs when the caller holds them (the list reads none per job). */
+  private sameable(j: JobRow, looks: Look[], listed: boolean, rows?: { flaggingMe: number[]; closed: Set<number> }): number[] {
+    if (!listed && (j.archivedAt || !stoppedByFlag(j))) return [];
+    return this.settled(j, looks, dismissedOf(j), listed, [j.duplicateOf], rows).asked.map((l) => l.id);
+  }
+
+  /** The looks a Different is taken on, the one rule `answerDifferent` and the view's `canDifferent` share: none on an archived copy or
+   * one finished by the user's Same (`last`: its newest event), else the open looks (the flag stays answerable when its job closed since)
+   * less those answered Same on the judged run (`same`). `rows`: `settle`'s inputs from other jobs when the caller holds them. */
+  private differentable(j: JobRow, looks: Look[], last: StatusEventRow | null | undefined, same: (number | null)[], rows?: { flaggingMe: number[]; closed: Set<number> }): number[] {
+    if (j.archivedAt || finishedSame(j, last)) return [];
+    return this.openLooks(j.id, looks, dismissedOf(j), [j.duplicateOf], rows).map((l) => l.id).filter((id) => !same.includes(id));
+  }
+
+  /** A moved copy, also after its OK. `same`: "Same job, apply anyway" appends the answer, puts the job back to `initialized` (a done ->
+   * initialized event) and carries on as `applyAgain(on)` does. Else "Not the same job" on the looks `others`, as `notDuplicate` (and returns what it does): the copy
+   * stays moved while a look is left to ask, and goes back with none. `eventId` must be the move event: a stale tab is a 409 and nothing
+   * is written. All or nothing. */
+  dupAnswer(jobId: number, same: boolean, eventId: number, others?: number[]): { others: number[] } | void {
+    return this.db.transaction(() => {
       const m = movedCopy(this.db, jobId);
       if (!m || eventId !== m.eventId) throw new ConflictException(NOT_LISTED);
-      // an archived copy: notDuplicate / applyAgain refuse it below, and the transaction takes the answer back
-      writeDupAnswer(this.db, jobId, m.runId, same, new Date(this.now()));
+      if (!same) return this.answerDifferent(jobId, others);
+      // an archived copy: applyAgain refuses it below, and the transaction takes the answer back
+      writeDupAnswer(this.db, jobId, m.runId, true, new Date(this.now()), this.job(jobId).duplicateOf);
       this.setStatus(jobId, 'initialized', 'system');
-      if (same) this.applyAgain(jobId, true); else this.notDuplicate(jobId);
+      this.applyAgain(jobId, true);
     });
   }
 
-  /** Undo of `dupAnswer`: deletes the run's newest answer and puts the job back as the move left it, only while that answer's own
-   * done -> initialized event is still the job's newest, the job is not archived and Apply anyway still matches the answer (a later one
-   * on a new flag writes no event). `eventId` is the move event the answer was given on. Anything else is a 400 and nothing changes. */
-  undoDupAnswer(jobId: number, eventId: number): void {
+  /** Undo of an answer on a moved copy: deletes the answer rows and dismissals it takes back and settles the flag again. `others`: those
+   * Different pairs. Without it (an old tab) the newest answer, a Different only while its look is the one asked or open. A copy the answer moved
+   * back is Done again, only while that done -> initialized event is still the job's newest, and loses what the answer queued (never a
+   * running match). `eventId` is the move event the answer was given on. An id of `others` that is no Different of this move is skipped (a
+   * look closed mid-answer got none); none left is a 409, anything else a 400; nothing changes. */
+  undoDupAnswer(jobId: number, eventId: number, others?: number[]): void {
     this.db.transaction(() => {
       const j = this.job(jobId);
       const move = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), isNotNull(statusEvents.dupRun))).orderBy(desc(statusEvents.id)).get();
       if (!move?.dupRun || move.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused); // a toast of an earlier move (the copy was moved again) is stale
-      const a = this.newestAnswer(jobId, move.dupRun);
-      if (!a || this.now() - a.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
       const since = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), gt(statusEvents.id, move.id))).orderBy(asc(statusEvents.id)).all();
-      const copyOf = matchOutput(this.db.select().from(runs).where(eq(runs.id, move.dupRun)).get())?.copyOf ?? null;
-      const own = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized';
-      // an OK row (same null) never equals the boolean, so only an answer of Not the same / apply anyway passes
-      if (!own || (j.applyAgainAt !== null) !== a.same || j.archivedAt || copyOf === null) throw new BadRequestException(copy.rejected.undoRefused);
-      this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+      const back = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized';
+      if (j.archivedAt || !(back || (!since.length && movedCopy(this.db, jobId)))) throw new BadRequestException(copy.rejected.undoRefused);
+      const rows = this.answersOn(jobId, move.dupRun);
+      const dismissed = dismissedOf(j);
+      // Apply anyway on: the answer to take back is a Same, else a Different. An OK row (same null) is neither.
+      const same = !others && j.applyAgainAt !== null;
+      const picked = others
+        ? [...new Set(others)].flatMap((id) => {
+            const row = rows.find((r) => r.other === id);
+            return row?.same === false && dismissed.includes(id) ? [row] : [];
+          })
+        : rows.filter((r) => r.same === same).slice(0, 1);
+      if (others && !picked.length) throw new ConflictException(copy.copies.listChanged);
+      if (!rows.length || picked.some((a) => this.now() - a.at.getTime() > UNDO_WINDOW)) throw new BadRequestException('Too late to undo that.');
+      const ids = picked.flatMap((a) => (a.other === null ? [] : [a.other]));
+      const output = matchOutput(this.db.select().from(runs).where(eq(runs.id, move.dupRun)).get());
+      // Apply anyway must still be as the answer left it
+      if (!output || !ids.length || (j.applyAgainAt !== null) !== same) throw new BadRequestException(copy.rejected.undoRefused);
+      const listed = output.looks ?? [];
+      // a row stored before looks, or a flag no look lists: known by the run's top fields, or by its id
+      const unlisted = (id: number) => (listed.some((l) => l.id === id) ? [] : [lookOf(output, id) ?? titleLook(id)]);
+      const looks = [...ids.flatMap(unlisted), ...listed];
+      const kept = dismissed.filter((id) => !ids.includes(id));
+      if (!others && !same && this.openLooks(jobId, looks, kept, []).length > 1 && !onlyAsked(this.settled(j, looks, kept, true, [...ids, j.duplicateOf]), ids[0])) throw new ConflictException(copy.copies.listChanged);
+      const flag = same ? ids[0] : this.confirmed(jobId, move.dupRun, kept) ?? this.settled(j, looks, kept, true, [...ids, j.duplicateOf]).flag?.id ?? null;
+      for (const a of picked) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+      for (const id of ids) clearAnswerRemoved(this.db, id, j.urlKey);
+      this.db.update(jobs).set({ duplicateOf: flag, notDuplicates: kept.length ? kept : null, notDuplicateOf: null, applyAgainAt: null,
+        ...(back && { status: 'done' as const, outcome: move.outcome as Outcome | null, statusChangedAt: move.at }) }).where(eq(jobs.id, jobId)).run();
+      if (!back) return;
       this.db.delete(statusEvents).where(eq(statusEvents.id, since[0].id)).run();
-      clearAnswerRemoved(this.db, copyOf, j.urlKey);
-      const kept = dismissedOf(j).filter((x) => x !== copyOf);
-      this.db.update(jobs).set({ status: 'done', outcome: move.outcome as Outcome | null, statusChangedAt: move.at, duplicateOf: copyOf,
-        notDuplicates: kept.length ? kept : null, notDuplicateOf: null, applyAgainAt: null }).where(eq(jobs.id, jobId)).run();
-      this.enqueuer.cancelJob(jobId); // I10: whatever the answer queued (a screen, a research) is cut again
+      // I10: whatever the answer queued (a screen, a research) is cut again; a Check again that is out goes on
+      if (this.looksOf(jobId).live) this.supersedeQueued(jobId, ['screen', 'research', 'score', 'posts']);
+      else this.enqueuer.cancelJob(jobId);
     });
+  }
+
+  /** The pairs `applyAgain(off)` takes back on a copy moved back at `since`: the newest Different and every other one given since. Undefined
+   * with Apply anyway on (that Undo takes back a Same) or with no Different. */
+  private differentSince(jobId: number, runId: number, since: Date): number[] | undefined {
+    if (this.job(jobId).applyAgainAt !== null) return undefined;
+    const ids = this.answersOn(jobId, runId).filter((a) => a.same === false)
+      .flatMap((a, i) => (a.other !== null && (i === 0 || a.at >= since) ? [a.other] : []));
+    return ids.length ? [...new Set(ids)] : undefined;
   }
 
   /** Not right: a listed job back to the Inbox, saving `scores` first; with scores it moves only if they clear the current line (I4),
@@ -1158,6 +1256,7 @@ export class JobsService implements OnModuleInit {
       const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).all();
       const reads = this.db.select().from(runs).where(eq(runs.jobId, jobId)).all();
       const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
+        || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(eq(duplicateAnswers.otherId, jobId)).get()
         || !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get(); // keyed by its job, no id of its own
       const untouched = j.byHand && j.status === 'ingested' && !j.archivedAt && j.followUpOn === null && j.clientOverride === null && (j.notes ?? '') === (notes ?? '')
         && events.length === 1 && reads.length === 1 && reads[0].kind === 'read' && reads[0].model === null && !added
@@ -1553,112 +1652,232 @@ export class JobsService implements OnModuleInit {
     }
   }
 
-  /** "Same" on a copy waiting in Needs your attention: moves it to Done as a duplicate and, when its newest match named the job the flag
-   * names, records a counted same=true answer so the AI check learns. All or nothing. Undo is undoMove with the returned eventId. */
-  sameCopy(jobId: number): { eventId: number } {
+  /** The looks an answer acts on: a running match's progress, else the newest done match since the read (a moved copy: its move run's). The
+   * flag is always among them (a legacy row, or a flag no match listed). `runId`: the run an answer row goes on (the one whose looks these are), null with
+   * none since the read. `live`: a match is queued or running, so an answer writes the flag only. `judging`: the looks are a running match's progress.
+   * `from`: the job's rows when the caller holds them (the list reads none per job). */
+  looksOf(jobId: number, from?: { j: JobRow; rs: RunRow[]; moved: { runId: number } | null }): { looks: Look[]; runId: number | null; live: boolean; judging: boolean; capped: boolean } {
+    const { j, rs, moved } = from ?? { j: this.job(jobId), rs: this.pipelineRuns(jobId), moved: movedCopy(this.db, jobId) };
+    const flag = j.duplicateOf;
+    const open = rs.filter((r) => r.kind === 'match' && (r.state === 'queued' || r.state === 'running')).at(-1);
+    const o = judgedOutput(rs, moved);
+    const progress = !moved && open ? this.enqueuer.progress(open.id) : undefined;
+    const looks = progress || o?.looks || [];
+    return {
+      looks: flag === null || looks.some((l) => l.id === flag) ? looks : [...looks, lookOf(o, flag) ?? titleLook(flag)],
+      // the run whose looks the card shows: a queued run lists none yet, and its output leaves out every job answered before it ran
+      runId: moved?.runId ?? (progress ? open!.id : sinceRead(rs, 'match')?.id ?? open?.id ?? sinceRead(rs, 'match', true)?.id) ?? null,
+      live: !!open,
+      judging: !!progress,
+      capped: !!o?.capped,
+    };
+  }
+
+  /** `settleRows`, from the index. */
+  private indexRows(j: JobRow, idx: CopyIndex): { flaggingMe: number[]; closed: Set<number> } {
+    return { flaggingMe: [...(idx.copiesOf.get(j.id) ?? []), ...(idx.notSame.get(j.id) ?? [])], closed: idx.closed };
+  }
+
+  /** The looks as a card shows them: each look's job in place of its id (one whose job or read is gone is left out), whether the user
+   * dismissed it or said Same (and until when its Undo is taken), whether a Same is taken on it, and how many of this post's skills its
+   * newest read lists. */
+  private cardLooks(j: JobRow, post: ParseOutput | null, rs: RunRow[], moved: { runId: number; listed: boolean } | null, idx: CopyIndex, last: StatusEventRow | null | undefined): Pick<JobSummary, 'looks' | 'lookProgress' | 'lookCapped'> {
+    const { looks, runId, judging, capped } = this.looksOf(j.id, { j, rs, moved });
+    const dismissed = dismissedOf(j);
+    const mine = [...new Set(post?.technologies?.map(skillKey))];
+    const rows = this.indexRows(j, idx);
+    const can = this.sameable(j, looks, !!moved?.listed, rows);
+    const answers = idx.answers.get(j.id) ?? [];
+    const other = (a: (typeof answers)[number]) => a.otherId ?? matchOutput(rs.find((r) => r.id === a.runId))?.copyOf ?? null;
+    const differ = this.differentable(j, looks, last, answers.filter((a) => a.runId === runId && isSame(a)).map(other), rows);
+    // The newest answer about a look, which a moved copy's "You said Same" reads and an Undo of Different takes back: on a moved copy the newest on its move run (`undoDupAnswer`'s), else the newest about the
+    // look (`answersAbout`'s rule).
+    const about = (id: number) => answers.find((a) => (!moved || a.runId === moved.runId) && other(a) === id);
+    const views = looks.flatMap(({ id, ...look }) => {
+      const o = idx.jobs.get(id);
+      const job = o && this.jobRef(o, idx);
+      if (!job) return [];
+      const theirs = new Set(readOutput(newestDone(idx.runs.get(id) ?? [], 'read'))?.technologies?.map(skillKey));
+      const last = moved && !dismissed.includes(id) ? about(id) : undefined;
+      const said = last && isSame(last) ? last.at : undefined;
+      const different = dismissed.includes(id) ? about(id) : undefined;
+      const at = said ?? (different?.same === false ? different.at : undefined);
+      return [{ ...look, job, dismissed: dismissed.includes(id), ...(!dismissed.includes(id) && rows.flaggingMe.includes(id) && { answeredThere: true as const }), ...(said && { same: true as const }), ...(at && { undoUntil: new Date(at.getTime() + UNDO_WINDOW).toISOString() }),
+        ...(can.includes(id) && { canSame: true as const }), ...(differ.includes(id) && { canDifferent: true as const }), skills: { shared: mine.filter((k) => theirs.has(k)).length, total: mine.length } }];
+    });
+    return {
+      looks: views,
+      ...(judging && { lookProgress: { done: views.filter((l) => l.verdict !== null).length, of: views.length } }),
+      ...(capped && { lookCapped: true as const }),
+    };
+  }
+
+  /** "Same" on a copy waiting in Needs your attention, about the flag or another look still asked (else 409): moves it to Done as a duplicate
+   * of that job and, when its newest match looked at it, records a counted same=true answer so the AI check learns. All or nothing. Undo
+   * is undoMove with the returned eventId. */
+  sameCopy(jobId: number, other?: number): { eventId: number } {
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     if (!stoppedByFlag(j)) throw new BadRequestException('This job is not a copy waiting for you');
     return this.db.transaction(() => {
+      const target = other ?? j.duplicateOf!;
+      if (!this.sameable(j, this.looksOf(jobId).looks, false).includes(target)) throw new ConflictException(copy.copies.listChanged);
+      this.db.update(jobs).set({ duplicateOf: target }).where(eq(jobs.id, jobId)).run();
       const eventId = this.setStatus(jobId, 'done', 'user', { outcome: 'Abandoned', note: 'duplicate' }).eventId!;
       const said = sinceRead(this.pipelineRuns(jobId), 'match');
-      if (said && matchOutput(said)?.copyOf === j.duplicateOf && !this.newestAnswer(jobId, said.id)) {
-        writeDupAnswer(this.db, jobId, said.id, true, this.db.select().from(statusEvents).where(eq(statusEvents.id, eventId)).get()!.at);
+      if (said && lookOf(matchOutput(said), target) && !this.answersOn(jobId, said.id).some((a) => a.other === target)) {
+        writeDupAnswer(this.db, jobId, said.id, true, this.db.select().from(statusEvents).where(eq(statusEvents.id, eventId)).get()!.at, target);
       }
       this.enqueuer.cancelJob(jobId); // I10: nothing queued or running for the copy goes on, as for the AI's own move
       return { eventId };
     });
   }
 
-  /** "Not the same job": clears the flag (or dismisses the blocking job), remembers the pair, and on a stopped copy re-runs the
-   * exact check without it; another match flags that one, else it carries on (resumeStep; a hand-added job skips the judge). A flagged
-   * job that was not stopped (an Inbox job whose re-read the judge flagged) first judges the look-alikes its newest match left unchecked
-   * (a full match, as for a stopped copy), then carries on from the screen: whatever step is missing since the read. With Apply anyway on
-   * it never judges: a verdict could not flag it. */
-  notDuplicate(jobId: number): void {
+  /** "Not the same job", on the looks `others` (none: the flag, only while it is the one look asked or open): dismisses each pair, records a counted
+   * same=false answer for it, and moves or clears the flag (`settle`); a stopped copy with nothing left to ask carries on. No match is ever
+   * queued. A job blocked with no flag dismisses its blocking job. Ids not open (`differentable`) are skipped; none left is a 409. Given
+   * `others`, returns those it dismissed: the only ones its Undo may name, as a skipped one may carry another window's answer. */
+  notDuplicate(jobId: number, others?: number[]): { others: number[] } | void {
     const m = movedCopy(this.db, jobId); // a copy the AI moved (outcome still its own): the answer is the same button's other path
-    if (m) return this.dupAnswer(jobId, false, m.eventId);
+    if (m) return this.dupAnswer(jobId, false, m.eventId, others);
+    return this.answerDifferent(jobId, others);
+  }
+
+  private answerDifferent(jobId: number, others: number[] | undefined): { others: number[] } | void {
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
-    const other = j.duplicateOf ?? this.appliedCopy(j, this.copyIndex())?.id ?? null;
-    if (other === null) throw new BadRequestException('This job is not marked as a possible duplicate');
-    const stopped = stoppedByFlag(j);
+    // Finished by the user's Same (another surface, another tab): that answer is undone first.
+    const last = this.newestEvent(jobId);
+    if (finishedSame(j, last)) throw new ConflictException(copy.copies.listChanged);
+    const { looks, runId, live } = this.looksOf(jobId);
+    const rows = settleRows(this.db, jobId);
+    // The flag stays answerable when its job closed since: nothing else could take it off.
+    const open = this.openLooks(jobId, looks, dismissedOf(j), [j.duplicateOf], rows);
+    const can = this.differentable(j, looks, last, runId === null ? [] : this.answersOn(jobId, runId).filter(isSame).map((a) => a.other), rows);
+    if (!others && j.duplicateOf === null) {
+      const blocking = this.appliedCopy(j, this.copyIndex())?.id;
+      if (blocking !== undefined) return this.dismissPairs(j, looks, [blocking], null, live); // no look was shown, so no answer row
+      if (!open.length) throw new BadRequestException('This job is not marked as a possible duplicate');
+    }
+    // no body (a tab from before the card named its jobs): the flag, when no other look is asked about or none is open beside it
+    const alone = open.length === 1 || onlyAsked(this.settled(j, looks, dismissedOf(j), false, [j.duplicateOf], rows), j.duplicateOf);
+    const named = others ?? (alone ? [j.duplicateOf] : []);
+    const ids = can.filter((id) => named.includes(id));
+    // Never a Different beside a Same about the same job, alone or among others: a moved copy answered Same takes its Undo first.
+    if (!ids.length || open.some((l) => named.includes(l.id) && !can.includes(l.id))) throw new ConflictException(copy.copies.listChanged);
+    this.dismissPairs(j, looks, ids, runId, live);
+    return others && { others: ids };
+  }
+
+  private dismissPairs(j: JobRow, looks: Look[], ids: number[], runId: number | null, live: boolean): void {
     this.db.transaction(() => {
-      const cleared = { duplicateOf: null, notDuplicates: [...dismissedOf(j), other], notDuplicateOf: null };
-      this.db.update(jobs).set(cleared).where(eq(jobs.id, jobId)).run();
-      markAnswerRemoved(this.db, other, j.urlKey, new Date(this.now())); // the answer also says this link is no post of `other` (backlog 85)
-      // A copy waiting in Needs your attention whose judge said same: this answer is a counted "not the same" for that match (no Undo, as the
-      // button has none here). A moved copy's answer row is already written (dupAnswer), and Apply anyway records none.
-      // A Done copy the user said Same to (sameCopy) keeps its same=true answer: this answer appends a same=false after it, so the newest one (what matchExamples reads) is Different.
-      const said = stopped || j.status === 'done' ? sinceRead(this.pipelineRuns(jobId), 'match') : undefined;
-      const prev = said && matchOutput(said)?.copyOf === other ? this.newestAnswer(jobId, said.id) : undefined;
-      if (said && matchOutput(said)?.copyOf === other && (stopped ? !prev : prev?.same === true)) writeDupAnswer(this.db, jobId, said.id, false, new Date(this.now()));
-      if (j.status === 'done') return; // any flagged Done job (a moved copy whose outcome the user changed, or one the user put in Done): no AI work on it, the flag and the pair are all this answer changes
-      // A flag on an Inbox job ended its re-read's chain at the match; a job blocked only through blockedBy lost no step.
-      if (!stopped && j.duplicateOf === null) return;
-      const pipeline = this.pipelineRuns(jobId);
-      const post = readOutput(newestDone(pipeline, 'read'));
-      const me = { ...j, ...cleared };
-      const next = stopped && post ? exactCopyOf(this.db, me, post, pipeline, (id) => this.pipelineRuns(id), this.log) : undefined;
-      if (next !== undefined) this.enqueuer.flagExact(this.db, jobId, next);
-      else if (post && (pipeline.some((r) => r.kind === 'match' && (r.state === 'queued' || r.state === 'running')) || this.unjudged(me, post, pipeline))) {
-        // A live match took its candidates before the dismissal, or the judge stopped at the dismissed job: one fresh match asks the rest
-        // (the enqueue supersedes a live one, whose late verdict is then discarded, so a job never has two). It carries the chain on
-        // (complete()); with every step already done (a score that finished under the side-path guard) there is nothing for it to carry
-        // on to, so the job goes to the Inbox now.
-        if (!resumeStep(pipeline, false)) this.markIngested(jobId);
-        this.enqueuer.enqueue(jobId, 'match', undefined, 'resume');
-      } else this.carryOn(jobId, pipeline, stopped && !j.byHand);
+      const notDuplicates = [...dismissedOf(j), ...ids];
+      const move = movedCopy(this.db, j.id);
+      const moved = move !== null;
+      const settled = this.settled(j, looks, notDuplicates, moved, [j.duplicateOf]);
+      // an answered copy keeps the job the user confirmed: a Different about another look never asks again
+      const kept = move ? this.confirmed(j.id, move.runId, notDuplicates) : null;
+      const flag = kept ?? settled.flag?.id ?? null;
+      const status = kept === null ? settled.status : 'moved';
+      // A moved copy with nothing left to ask goes back, before its rows are written: `applyAgain(off)` takes the rows no older than this event.
+      if (moved && status === 'carried') this.setStatus(j.id, 'initialized', 'system');
+      const at = new Date(this.now());
+      this.db.update(jobs).set({ duplicateOf: flag, notDuplicates, notDuplicateOf: null }).where(eq(jobs.id, j.id)).run();
+      if (runId !== null) for (const id of ids) writeDupAnswer(this.db, j.id, runId, false, at, id);
+      // on a known post the answer also says this link is no post of its owner (backlog 85)
+      for (const l of looks) if (l.via === 'post' && ids.includes(l.id)) markAnswerRemoved(this.db, l.id, j.urlKey, at);
+      // A flag ended the chain at the match (a waiting copy, or an Inbox job's re-read): with none left it goes on, as a moved copy that went
+      // back does. A Done job gets no AI work.
+      if (!live && status === 'carried' && (moved || (j.status !== 'done' && j.duplicateOf !== null))) this.carryOn(j.id, this.pipelineRuns(j.id));
     });
   }
 
-  /** Undo of `notDuplicate` on a copy that was waiting: flags it against `other` again, takes the answer back, cuts what it queued and stops
-   * the matches it ran from counting (superseded; their rows and cost stay). Only while that dismissal is the job's latest, the job has done
-   * no more than reach the Inbox on its own, and no application may have gone out since. */
-  undoNotDuplicate(jobId: number, other: number): void {
-    let arrived = false;
+  /** For each job of `others`, the newest answer row about it, on any run: the one that counts. */
+  private answersAbout(jobId: number, others: number[]) {
+    const all = this.db.select({ id: duplicateAnswers.id, at: duplicateAnswers.at, same: duplicateAnswers.same, otherId: duplicateAnswers.otherId, runId: duplicateAnswers.runId, output: runs.outputJson })
+      .from(duplicateAnswers).innerJoin(runs, eq(runs.id, duplicateAnswers.runId)).where(eq(duplicateAnswers.jobId, jobId)).orderBy(desc(duplicateAnswers.id)).all();
+    return others.map((id) => ({ id, row: all.find((a) => (a.otherId ?? copyOfOutput(a.output)) === id) }));
+  }
+
+  /** Undo of `notDuplicate`: takes back the dismissal and answer of each of `others` and settles the flag again, in any order. An id that
+   * is no dismissed Different is skipped (a look closed mid-answer got none); none left is a 409. A copy stopped by it again leaves the Inbox it reached since the answer and loses its queued steps; a queued match stays; a running one is restarted with its verdicts reused.
+   * A dismissal with no answer row (a job blocked with no flag, or none of its matches since the read) is undone from the dismissed list
+   * alone. Only while the job has done no more than reach the Inbox, and no application may have gone out since. */
+  undoNotDuplicate(jobId: number, others: number[]): void {
+    let back = false;
     this.db.transaction(() => {
       const j = this.job(jobId);
       const [last, prior] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
-      arrived = j.status === 'ingested' && last?.fromStatus === 'initialized' && last.undoJson === null && !!prior;
+      const arrived = j.status === 'ingested' && last?.fromStatus === 'initialized' && last.undoJson === null && !!prior;
+      if (j.archivedAt || j.applyAgainAt !== null || !(arrived || j.status === 'initialized')) throw new BadRequestException(copy.rejected.undoRefused);
       const dismissed = dismissedOf(j);
-      // `judged`: the last match that looked at `other`, the one the answer is on. `other` is no candidate after the dismissal, so every match
-      // since is the dismissal's own.
-      // ponytail: with no done match that looked at `other` (it failed before the press) later ones stay. Upgrade path: store the run id at the press.
-      const matches = this.pipelineRuns(jobId).filter((r) => r.kind === 'match');
-      const judged = matches.filter((r) => r.state === 'done' && matchOutput(r)?.checked.includes(other)).at(-1);
-      const later = judged ? matches.filter((r) => r.id > judged.id) : [];
-      // A flag one of those wrote (another copy) goes with them; any other flag means the job moved on.
-      const flagged = j.duplicateOf !== null && (arrived || !later.some((r) => matchOutput(r)?.copyOf === j.duplicateOf));
-      if (j.archivedAt || flagged || j.applyAgainAt !== null || dismissed.at(-1) !== other || !(arrived || j.status === 'initialized')) {
-        throw new BadRequestException(copy.rejected.undoRefused);
+      const undone = this.answersAbout(jobId, [...new Set(others)]).filter((u) => dismissed.includes(u.id) && (!u.row || u.row.same === false));
+      if (!undone.length) throw new ConflictException(copy.copies.listChanged);
+      for (const { row } of undone) {
+        const answered = row?.at ?? (arrived ? last.at : null);
+        if (answered && this.now() - answered.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
       }
-      const a = judged && this.newestAnswer(jobId, judged.id);
-      const answered = a?.same === false ? a.at : arrived ? last.at : null;
-      if (answered && this.now() - answered.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
       if (arrived) this.refuseIfMaySent(jobId, last.at); // applying takes the Inbox: a job not there since the answer had no run
-      // Queued and running ones are cancelJob's below, which also aborts the live call.
-      this.db.update(runs).set({ state: 'superseded' }).where(and(inArray(runs.id, later.map((r) => r.id)), inArray(runs.state, ['done', 'failed']))).run();
-      if (a?.same === false) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
-      clearAnswerRemoved(this.db, other, j.urlKey);
-      if (arrived) this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
-      const kept = dismissed.slice(0, -1);
-      this.db.update(jobs).set({ duplicateOf: other, notDuplicates: kept.length ? kept : null, status: 'initialized', ...(arrived && { statusChangedAt: prior.at }) })
-        .where(eq(jobs.id, jobId)).run();
-      this.enqueuer.cancelJob(jobId);
+      const { looks: shown, live, judging } = this.looksOf(jobId);
+      const looks = this.restoreLooks(jobId, shown, undone);
+      const kept = dismissed.filter((id) => !undone.some((u) => u.id === id));
+      const { flag } = this.settled(j, looks, kept, false, [j.duplicateOf, ...undone.map((u) => u.id)]);
+      // an Inbox job that was already there when every answer taken back was given stays there
+      back = !live && !!flag && arrived && undone.some((u) => !u.row || u.row.at <= last.at);
+      this.db.update(jobs).set({ duplicateOf: flag?.id ?? null, notDuplicates: kept.length ? kept : null, notDuplicateOf: null,
+        ...(back && { status: 'initialized' as const, statusChangedAt: prior.at }) }).where(eq(jobs.id, jobId)).run();
+      for (const { id, row } of undone) {
+        if (row) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, row.id)).run();
+        clearAnswerRemoved(this.db, id, j.urlKey);
+      }
+      if (back) this.db.delete(statusEvents).where(eq(statusEvents.id, last.id)).run();
+      if (!live && flag && (back || j.status === 'initialized')) this.supersedeQueued(jobId, ['screen', 'research', 'score', 'posts']);
+      // A running pass lists no job dismissed when it started and settles on its own list: a new one takes its place, verdicts reused.
+      if (judging) this.enqueuer.enqueue(jobId, 'match');
     });
-    if (arrived) this.leftInbox(jobId);
+    if (back) this.leftInbox(jobId);
   }
 
-  /** A stopped copy's newest match since the read (the flag's own review judges only the flagged original; none at all for a row flagged
-   * before reviews existed) left a candidate unchecked (the cap and the dismissed pair taken into account). Never for a hand-added job,
-   * which is never judged. */
-  private unjudged(me: JobRow, post: ParseOutput, pipeline: RunRow[]): boolean {
-    const judged = matchOutput(sinceRead(pipeline, 'match'));
-    if (me.byHand || me.applyAgainAt !== null) return false; // a copy with Apply anyway on is never flagged by a verdict: a judge run would be thrown away
-    const byJob = new Map<number, RunRow[]>(); // one read of every run, as the judge does
-    for (const r of this.db.select().from(runs).orderBy(asc(runs.id)).all()) push(byJob, r.jobId, r);
-    return matchCandidates(this.db, me, post, pipeline, (id) => byJob.get(id) ?? [], this.log).some((c) => !judged?.checked.includes(c.job.id));
+  /** `looks` with every look of `undone` a later match left out (it skips dismissed jobs), read from the answer's own run, else the newest
+   * done match of this read that holds it, and put back in that run's order. They are written into the newest done match too, so the card lists them again. A look no run of this read holds is
+   * a title look in front. */
+  private restoreLooks(jobId: number, looks: Look[], undone: { id: number; row?: { runId: number; output: string | null } }[]): Look[] {
+    const rs = this.pipelineRuns(jobId);
+    const run = sinceRead(rs, 'match');
+    const output = matchOutput(run);
+    const read = newestDone(rs, 'read')?.id ?? 0;
+    const all = [...looks];
+    const stored = output?.looks && [...output.looks];
+    const put = (into: Look[], l: Look, order: number[]) => {
+      if (into.some((x) => x.id === l.id)) return;
+      const rank = (id: number) => (order.includes(id) ? order.indexOf(id) : order.length); // a job the answer's run never saw comes after
+      const at = into.findIndex((x) => rank(x.id) > rank(l.id));
+      into.splice(at < 0 ? into.length : at, 0, l);
+    };
+    for (const { id, row } of undone) {
+      if (all.some((l) => l.id === id)) continue;
+      let from = row?.runId ?? 0;
+      let source = matchOf(row?.output ?? null);
+      if (!lookOf(source, id)) { // an answer given during a pass an Undo cut: that run has no output
+        const had = [...rs].reverse().find((r) => r.kind === 'match' && r.state === 'done' && r.id > read && lookOf(matchOutput(r), id));
+        if (had) [from, source] = [had.id, matchOutput(had) ?? undefined];
+      }
+      const look = lookOf(source, id);
+      if (!look) { all.unshift(titleLook(id)); continue; }
+      const order = source!.looks?.map((l) => l.id) ?? [id]; // a row stored before looks has the one: in front
+      put(all, look, order);
+      if (stored && from > read) put(stored, look, order); // a verdict on an older read is never kept as this one's
+    }
+    if (stored && stored.length > output!.looks!.length) {
+      const checked = stored.filter((l) => l.verdict !== null).map((l) => l.id);
+      this.db.update(runs).set({ outputJson: JSON.stringify({ ...output, looks: stored, checked }) }).where(eq(runs.id, run!.id)).run();
+    }
+    return all;
+  }
+
+  private supersedeQueued(jobId: number, kinds: RunKind[]): void {
+    this.db.update(runs).set({ state: 'superseded', finishedAt: new Date(this.now()) })
+      .where(and(eq(runs.jobId, jobId), eq(runs.state, 'queued'), inArray(runs.kind, kinds))).run();
   }
 
   /** Apply anyway (on) and its Undo (off): on carries a stopped copy on once, never through the judge; off
@@ -1666,21 +1885,22 @@ export class JobsService implements OnModuleInit {
    * job not yet in the Inbox; any other job keeps its queue). On needs something to override: a flag, an applied copy or a recorded applied-before stop. */
   applyAgain(jobId: number, on: boolean): void {
     const m = movedCopy(this.db, jobId);
-    if (m && on) return this.dupAnswer(jobId, true, m.eventId);
+    if (m && on) return void this.dupAnswer(jobId, true, m.eventId);
     if (!on) { // off on a job whose newest event is an answer's done -> initialized is that answer's Undo, never today's off
       const [last, before] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
-      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && before?.dupRun != null) return this.undoDupAnswer(jobId, before.id);
+      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && before?.dupRun != null) {
+        return this.undoDupAnswer(jobId, before.id, this.differentSince(jobId, before.dupRun, last.at));
+      }
     }
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     if (on === (j.applyAgainAt !== null)) return;
-    if (on && j.duplicateOf === null && !this.appliedCopy(j, this.copyIndex()) && !this.stoppedAppliedBefore(jobId)) throw new BadRequestException('Nothing to apply anyway: this job has no possible duplicate');
+    if (on && j.duplicateOf === null && !this.appliedCopy(j, this.copyIndex()) && !this.stoppedAppliedBefore(jobId)) throw new BadRequestException('Nothing to re-apply: this job has no possible duplicate');
     this.db.transaction(() => {
       this.db.update(jobs).set({ applyAgainAt: on ? new Date(this.now()) : null }).where(eq(jobs.id, jobId)).run();
-      if (on && j.duplicateOf !== null) this.carryOn(jobId, this.pipelineRuns(jobId), false); // a stopped copy, or an Inbox job whose re-read the judge flagged
+      if (on && j.duplicateOf !== null) this.carryOn(jobId, this.pipelineRuns(jobId)); // a stopped copy, or an Inbox job whose re-read the judge flagged
       if (!on && stoppedByFlag({ ...j, applyAgainAt: null })) { // only a job the flag stops again: a normal chain blocked via blockedBy keeps its queue
-        this.db.update(runs).set({ state: 'superseded', finishedAt: new Date(this.now()) })
-          .where(and(eq(runs.jobId, jobId), eq(runs.state, 'queued'), inArray(runs.kind, ['match', 'screen', 'research', 'score', 'posts']))).run();
+        this.supersedeQueued(jobId, ['match', 'screen', 'research', 'score', 'posts']);
       }
     });
   }
@@ -1698,8 +1918,8 @@ export class JobsService implements OnModuleInit {
 
   /** The resume step, or the Inbox when every step already ran (a score that finished under the side-path guard). Nothing while a
    * step of the chain is queued or running: that step carries the chain on, and queueing its kind again would supersede it. */
-  private carryOn(jobId: number, pipeline: RunRow[], withMatch: boolean): void {
-    const steps = carrySteps(pipeline, withMatch);
+  private carryOn(jobId: number, pipeline: RunRow[]): void {
+    const steps = carrySteps(pipeline);
     // Before the steps: a research among them supersedes it and queues its own.
     if (postsOwed(this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all())) this.enqueuer.enqueue(jobId, 'posts');
     if (steps === null) this.markIngested(jobId);
@@ -1741,10 +1961,12 @@ export class JobsService implements OnModuleInit {
   }
 
   private buildCopyIndex(): CopyIndex {
-    const idx: CopyIndex = { jobs: new Map(), runs: new Map(), events: new Map(), applied: new Map(), role: new Map(), byRole: new Map(), company: new Map(), byCompany: new Map(), copiesOf: new Map(), notSame: new Map() };
+    const idx: CopyIndex = { jobs: new Map(), runs: new Map(), events: new Map(), applied: new Map(), role: new Map(), byRole: new Map(), company: new Map(), byCompany: new Map(), copiesOf: new Map(), notSame: new Map(), closed: closedJobIds(this.db), answers: new Map() };
     for (const j of this.db.select().from(jobs).orderBy(asc(jobs.id)).all()) idx.jobs.set(j.id, j);
     for (const r of this.db.select().from(runs).orderBy(asc(runs.id)).all()) if (isPipelineKind(r.kind)) push(idx.runs, r.jobId, r);
     for (const e of this.db.select().from(statusEvents).orderBy(asc(statusEvents.id)).all()) push(idx.events, e.jobId, e);
+    for (const { jobId, ...a } of this.db.select({ jobId: duplicateAnswers.jobId, runId: duplicateAnswers.runId, otherId: duplicateAnswers.otherId, same: duplicateAnswers.same, at: duplicateAnswers.at })
+      .from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all()) push(idx.answers, jobId, a);
     const signals = new Map<number, ApplySignal[]>();
     for (const a of this.db.select({ jobId: applyRuns.jobId, state: applyRuns.state, startedAt: applyRuns.startedAt, endedAt: applyRuns.endedAt, createdAt: applyRuns.createdAt })
       .from(applyRuns).where(inArray(applyRuns.state, [...APPLIED_RUN_STATES])).all()) push(signals, a.jobId, a);
@@ -1942,7 +2164,7 @@ export class JobsService implements OnModuleInit {
     // After the stale guard, so an automatic request on an archived job stays silent; a user's request is told why (patch: no AI slot).
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     // A quick check on a stopped copy would carry it on with the note left in place.
-    if (kind === 'screen' && stoppedByFlag(j)) throw new BadRequestException('Choose Not the same job or Apply anyway first.');
+    if (kind === 'screen' && stoppedByFlag(j)) throw new BadRequestException('Answer Same or Different first, or Re-apply.');
     // Only one intent is ever stored: a stale request that passed the guard is a refresh like any other (I13).
     let intent = research && opts.intent ? ('refresh' as const) : undefined;
     const last = sinceRead(rs, 'research', true);
@@ -2024,12 +2246,15 @@ export class JobsService implements OnModuleInit {
   /** The moved copies among `rows` (`moveOf` on the job and newest event the list already holds), each with its match run's output and
    * whether its run has an answer row: one read of the answers and one of the runs for all of them, never one per copy. */
   private movesOf(rows: JobRow[], newest: Map<number, StatusEventRow>): Moves {
-    const moves = rows.flatMap((j) => { const m = moveOf(j, newest.get(j.id)); return m ? [{ jobId: j.id, ...m }] : []; });
+    const moves = rows.flatMap((j) => { const m = moveOf(j, newest.get(j.id)); return m ? [{ jobId: j.id, flag: j.duplicateOf, dismissed: dismissedOf(j), ...m }] : []; });
     if (!moves.length) return new Map();
     const runIds = moves.map((m) => m.runId);
     const answered = answeredPairs(this.db, runIds);
     const runRows = runsById(this.db, runIds);
-    return new Map(moves.map((m) => [m.jobId, { ...m, answered: answered.has(`${m.jobId}:${m.runId}`), match: matchOutput(runRows.get(m.runId)) }]));
+    return new Map(moves.map((m) => {
+      const match = matchOutput(runRows.get(m.runId));
+      return [m.jobId, { ...m, listed: waitsForAnswer(m, m.flag ?? match?.copyOf, answered), match }];
+    }));
   }
 
   /** `moved` of a summary: the AI's move of a job whose newest event is that move, answered with OK or not (the one way back after OK is its two answers). An archived copy keeps it (its note says so); the web offers it no answer. */
@@ -2082,13 +2307,15 @@ export class JobsService implements OnModuleInit {
     });
   }
 
-  /** The moved copies waiting for an answer (unarchived, unanswered: `listedDup`'s rule), newest move first; `dupOf` and `confidence` come
-   * from the move's match run. A copy whose run output names no original or confidence is left out. */
+  /** The moved copies waiting for an answer (unarchived, unanswered: `listedDup`'s rule), newest move first; `dupOf` is the job the copy is
+   * flagged against, `confidence` comes from the move's match run. A copy with no original or confidence is left out. */
   private duplicateEntries(moves: Moves, newest: Map<number, StatusEventRow>): DuplicateEntry[] {
     return [...moves].flatMap(([jobId, m]) => {
       const o = m.match;
-      return !m.archived && !m.answered && o && o.copyOf !== null && o.confidence !== undefined
-        ? [{ jobId, eventId: m.eventId, dupOf: o.copyOf, confidence: o.confidence, at: newest.get(jobId)!.at.toISOString() }] : [];
+      const dupOf = m.flag ?? o?.copyOf ?? null;
+      return m.listed && o && dupOf !== null && o.confidence !== undefined
+        ? [{ jobId, eventId: m.eventId, dupOf, confidence: o.confidence, at: newest.get(jobId)!.at.toISOString(),
+          looks: o.looks?.filter((l) => (l.exact || aiSame(l)) && !m.dismissed.includes(l.id)).length ?? 1 }] : [];
     }).sort((a, b) => b.eventId - a.eventId);
   }
 
@@ -2265,14 +2492,17 @@ export class JobsService implements OnModuleInit {
     const company = parse && companyOf(parse, pipeline, typedRead(j.byHand, pipeline));
     const salary = parse ? (parse.salary ?? copy.notListed) : null;
     const copyOf = this.appliedCopy(j, idx);
-    const judged = matchOutput(sinceRead(pipeline, 'match'));
-    // What the judge said about the flagged original: its verdict when it checked that job, and its confidence and reason when it named it a copy or gave a verdict.
-    const verdict = j.duplicateOf !== null && judged?.verdict && judged.checked.includes(j.duplicateOf) ? judged.verdict : undefined;
+    const judged = judgedOutput(pipeline, move);
+    // What the judge said about the flagged job: its own look, whatever the run's top level or a move's run names.
+    const look = lookOf(judged, j.duplicateOf);
+    const verdict = look?.verdict === 'different' || look?.verdict === 'unsure' ? look.verdict : undefined;
+    const known = look?.via === 'post';
+    // With no flag, a look the judge never answered is the failed check: the job carried on, and its card says so.
+    const unflaggedFail = j.duplicateOf === null && unchecked(judged?.looks ?? [], [...dismissedOf(j), ...this.indexRows(j, idx).flaggingMe]);
+    const card = j.duplicateOf !== null || !!move || unflaggedFail || pipeline.some((r) => r.kind === 'match' && (r.state === 'queued' || r.state === 'running'));
     const flagged = this.duplicateOf(j, idx);
     const flaggedKey = flagged ? roleKey('x', flagged.title) : null; // a blank title has no key: nothing to compare
     const sameTitle = !!parse && flaggedKey !== null && flaggedKey === roleKey('x', parse.positionTitle);
-    const matchesFlag = j.duplicateOf !== null && (judged?.copyOf === j.duplicateOf || !!verdict);
-    const known = j.duplicateOf !== null && judged?.copyOf === j.duplicateOf ? judged.knownPost : undefined;
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       ...(j.status === 'done' && endedOf(j.outcome as Outcome | null, newest)),
@@ -2298,12 +2528,15 @@ export class JobsService implements OnModuleInit {
       applyAgain: j.applyAgainAt !== null,
       stopped: stoppedByFlag(j),
       similarApplied: this.similarApplied(j, idx, copyOf?.id),
-      matchFailed: judged?.failed === true,
-      ...(judged && matchesFlag && { ...(verdict && { matchVerdict: verdict }), ...(judged.confidence !== undefined && { matchConfidence: judged.confidence }), ...(judged.reason && !known && { matchReason: judged.reason }) }),
+      matchFailed: judged?.looks ? unflaggedFail || (!!look && !known && look.verdict === null) : judged?.failed === true, // a row with looks: the flag's own call, else any call
+      ...(verdict && { matchVerdict: verdict }),
+      ...(look?.confidence !== undefined && { matchConfidence: look.confidence }),
+      ...(look?.reason && !known && { matchReason: look.reason }),
       ...this.movedOf(move),
       // 'ai' only when the AI named this original under a different title: an exact company+title copy is the title's flag, the AI only confirmed it.
-      matchedBy: j.duplicateOf === null ? null : known ? 'post' : judged?.copyOf === j.duplicateOf && !sameTitle ? 'ai' : 'title',
-      ...(known?.foundAt && { knownPostAt: known.foundAt }),
+      matchedBy: j.duplicateOf === null ? null : known ? 'post' : look && aiSame(look) && !sameTitle ? 'ai' : 'title',
+      ...(known && look.foundAt && { knownPostAt: look.foundAt }),
+      ...(card && this.cardLooks(j, parse, pipeline, move ?? null, idx, newest)),
       followUpOn: j.followUpOn, followUpReason: j.followUpReason, hasChat: chatted.has(j.id),
     };
     // The move to Applied, or the agent's confirmed send (its move may be undone). Not idx.applied: that also counts a later stage, a send

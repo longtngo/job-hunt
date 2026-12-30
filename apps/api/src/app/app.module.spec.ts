@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AI_MODELS, PAGE_READER } from '../pipeline/pipeline.module';
 import type { DbHandle } from '../db/db';
+import { jobs, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import { JobsService } from '../jobs/jobs.service';
 import { SnoozeWaker } from '../jobs/snooze-waker';
-import { PIPELINE_LINKEDIN_GATE, PipelineService } from '../pipeline/pipeline.service';
+import { MatchProgress, PIPELINE_HANDLERS, PIPELINE_LINKEDIN_GATE, PipelineService, type Handler } from '../pipeline/pipeline.service';
 import { PostCheckService } from '../post-check/post-check.service';
 import { SearchService } from '../search/search.service';
 import { SkillsService } from '../skills/skills.service';
@@ -43,6 +44,23 @@ it('closes the database when the app shuts down', async () => {
   expect(handle.sqlite.open).toBe(true);
   await app.close();
   expect(handle.sqlite.open).toBe(false);
+});
+
+it('the match handler writes the progress the pipeline service reads', async () => {
+  process.env.JOB_HUNT_AI = 'fake';
+  process.env.JOB_HUNT_READER = 'fake';
+  const app = await boot();
+  const { db } = app.get<DbHandle>(DB);
+  const job = db.insert(jobs).values({ url: 'https://a.com/1', urlKey: 'a.com/1', status: 'initialized', statusChangedAt: new Date(), createdAt: new Date() }).returning().get();
+  const run = (kind: string, state: 'done' | 'running', outputJson?: string) => db.insert(runs).values({ jobId: job.id, kind, state, outputJson, attempts: 1, createdAt: new Date() }).returning().get();
+  run('read', 'done', JSON.stringify({ companyName: 'Initech', positionTitle: 'Staff Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null }));
+  const progress = app.get(MatchProgress);
+  const set = progress.set.bind(progress);
+  let seen: unknown;
+  vi.spyOn(progress, 'set').mockImplementation((id, claim, looks) => { set(id, claim, looks); seen = app.get(PipelineService).progress(id); });
+  await app.get<Record<'match', Handler>>(PIPELINE_HANDLERS).match(run('match', 'running'), { signal: new AbortController().signal });
+  expect(seen).toEqual([]);
+  await app.close();
 });
 
 it('the snooze waker stops before the database closes', async () => {

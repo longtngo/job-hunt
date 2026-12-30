@@ -92,7 +92,7 @@ describe('ApplyPanel', () => {
       return hits;
     };
 
-    it('applied-before: says where you applied, nothing was sent; Apply anyway? (confirmed) clears the block and starts over; Remove closes', async () => {
+    it('applied-before: says where you applied, nothing was sent; Re-apply (confirmed) clears the block and starts over; Remove closes', async () => {
       const hits = renderRun({ state: 'stopped', reason: 'applied-before' });
       const bold = await screen.findByText('Stopped before filling anything.');
       expect(bold.tagName).toBe('B');
@@ -101,7 +101,7 @@ describe('ApplyPanel', () => {
       expect(screen.getByText('Nothing was sent.')).toBeTruthy();
       expect(screen.getByText("The agent checks the employer's own page because boards repost the same job under other titles.")).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Re-apply' }));
       expect(hits).toEqual([]); // the first press only arms
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/jobs/9/apply-again', '/api/apply/runs/1/start-over']));
@@ -122,7 +122,7 @@ describe('ApplyPanel', () => {
       renderRun({ state: 'closed', reason: 'copy-pending', endedAt: AT });
       expect(await within(await panel()).findByText('Stopped: you may already have applied to this posting, so it waits in the queue for your answer')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull();
-      expect(screen.queryByRole('button', { name: /Apply anyway/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Re-apply/ })).toBeNull();
     });
 
     it('applied-before: no rejection clause when the other job was not rejected', async () => {
@@ -143,16 +143,16 @@ describe('ApplyPanel', () => {
       expect(screen.queryByText(/boards repost/)).toBeNull();
     });
 
-    it('no Apply anyway? once the job has left the Inbox (jobBack false)', async () => {
+    it('no Re-apply once the job has left the Inbox (jobBack false)', async () => {
       renderRun({ state: 'stopped', reason: 'applied-before', jobBack: false });
       await screen.findByRole('button', { name: 'Remove' });
-      expect(screen.queryByRole('button', { name: 'Apply anyway?' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Re-apply' })).toBeNull();
     });
 
     it('a requeue the server skips shows its reason', async () => {
       renderRun({ state: 'closed', reason: 'copy-applied' });
       server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 9, why: 'not-in-inbox' }] })));
-      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Re-apply' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       expect((await screen.findByRole('alert')).textContent).toBe("Couldn't start: the job is no longer in the Inbox.");
     });
@@ -160,11 +160,11 @@ describe('ApplyPanel', () => {
     it('a later successful requeue clears the earlier skipped reason', async () => {
       renderRun({ state: 'closed', reason: 'copy-applied' });
       server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 9, why: 'not-in-inbox' }] })));
-      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Re-apply' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await screen.findByRole('alert');
       server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [{ jobId: 9, runId: 2 }], skipped: [] })));
-      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Re-apply' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     });
@@ -172,18 +172,18 @@ describe('ApplyPanel', () => {
     it('Remove is disabled while the Apply anyway sequence runs', async () => {
       const hits = renderRun({ state: 'stopped', reason: 'applied-before' });
       server.use(http.post('*/api/jobs/:id/apply-again', async () => { await delay(300); return new HttpResponse(null, { status: 204 }); }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Re-apply' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await waitFor(() => expect(off(screen.getByRole('button', { name: 'Remove' }))).toBe(true));
       await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/apply/runs/1/start-over']));
       await waitFor(() => expect(off(screen.getByRole('button', { name: 'Remove' }))).toBe(false));
     });
 
-    it('copy-applied (a removed run): Apply anyway? clears the block and queues the job again; there is no Remove', async () => {
+    it('copy-applied (a removed run): Re-apply clears the block and queues the job again; there is no Remove', async () => {
       const hits = renderRun({ state: 'closed', reason: 'copy-applied' });
-      await screen.findByRole('button', { name: 'Apply anyway?' });
+      await screen.findByRole('button', { name: 'Re-apply' });
       expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Re-apply' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await waitFor(() => expect(hits.map((c) => c.path)).toEqual(['/api/jobs/9/apply-again', '/api/apply']));
       expect(JSON.parse(hits[1].body)).toEqual({ ids: [9] });
@@ -192,7 +192,7 @@ describe('ApplyPanel', () => {
     it('a failed apply-again does not start the run over', async () => {
       const hits = renderRun({ state: 'stopped', reason: 'applied-before' });
       server.use(http.post('*/api/jobs/:id/apply-again', () => new HttpResponse(null, { status: 500 })));
-      fireEvent.click(await screen.findByRole('button', { name: 'Apply anyway?' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Re-apply' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
       await wait(150);
       expect(hits.map((c) => c.path)).toEqual([]);

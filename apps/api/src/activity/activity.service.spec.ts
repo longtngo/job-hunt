@@ -221,11 +221,22 @@ describe('status events', () => {
     f.svc.setStatus(own, 'initialized', 'system');
     const back = (id: number) => forJob(id).filter((e) => /Back in the Inbox|Moved to Being read/.test(e.text)).map((e) => e.text);
     expect(back(not)).toEqual(['Back in the Inbox: you said it is not the same job']);
-    expect(back(yes)).toEqual(['Back in the Inbox to apply anyway']);
+    expect(back(yes)).toEqual(['Back in the Inbox to re-apply']);
     expect(back(ok)).toEqual([]);
-    expect(back(both)).toEqual(['Back in the Inbox to apply anyway', 'Back in the Inbox: you said it is not the same job']);
+    expect(back(both)).toEqual(['Back in the Inbox to re-apply', 'Back in the Inbox: you said it is not the same job']);
     expect(back(late)).toEqual(['Back in the Inbox: you said it is not the same job']);
     expect(back(own)).toEqual([`Moved to ${statusLabel('initialized')}`]);
+  });
+
+  it('a moved copy answered on two rows reads as one answered event', () => {
+    const [a, b, id] = [mk(1), mk(2), mk(3)];
+    const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf: a, checked: [a, b], failed: false, confidence: 92 }) }).returning().get();
+    tick();
+    f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+    tick();
+    for (const otherId of [a, b]) f.handle.db.insert(duplicateAnswers).values({ jobId: id, runId: run.id, otherId, same: false, at: new Date(f.clock.t) }).run();
+    f.svc.setStatus(id, 'initialized', 'system');
+    expect(forJob(id).map((e) => e.text).filter((t) => /Back in the Inbox|Moved to Being read/.test(t))).toEqual(['Back in the Inbox: you said it is not the same job']);
   });
 
   it('a hand job shows Added by hand and no read', () => {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { openDb, type DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, runs, statusEvents } from '../db/schema';
-import { listedDup, matchExamples, movedCopy, writeDupAnswer } from './duplicates';
+import { listedDup, matchExamples, movedCopy, newestAnswers, writeDupAnswer } from './duplicates';
 
 let home: string;
 let h: DbHandle;
@@ -133,8 +133,69 @@ describe('listedDup (I7)', () => {
 
   it('an answer for its run hides it; an answer for another run does not; a newer move on a new run is listed again', () => {
     const [a, b] = [moved(), moved()];
-    writeDupAnswer(h.db, a.id, a.run, null, new Date());
-    writeDupAnswer(h.db, b.id, a.run, true, new Date());
+    writeDupAnswer(h.db, a.id, a.run, null, new Date(), null);
+    writeDupAnswer(h.db, b.id, a.run, true, new Date(), null);
     expect([listedDup(h.db, a.id), listedDup(h.db, b.id)]).toEqual([null, { eventId: b.ev, runId: b.run }]);
+  });
+});
+
+describe('one run, several answers: (job, run, other) (backlog 200, I9)', () => {
+  type L = { id: number; via: 'ai' | 'post' | 'title' };
+  const run = (jobId: number, copyOf: number | null, looks?: L[]) => h.db.insert(runs).values({ jobId, kind: 'match', state: 'done', createdAt: new Date(),
+    outputJson: JSON.stringify({ copyOf, checked: looks?.map((l) => l.id) ?? [copyOf], failed: false, confidence: 90, ...(looks && { looks: looks.map((l) => ({ exact: false, verdict: 'same', confidence: 90, ...l })) }) }) }).returning().get().id;
+  const row = (jobId: number, runId: number, otherId: number | null, same: boolean | null = false) => h.db.insert(duplicateAnswers).values({ jobId, runId, otherId, same, at: new Date((clock += 1000)) }).run();
+  const others = () => matchExamples(h.db, 'Acme').map((x) => x.titleB).sort();
+
+  it('two row answers in one run are two examples', () => {
+    const [a, b, c] = [job('Acme', 'A'), job('Acme', 'B'), job('Acme', 'C')];
+    const r = run(a, b, [{ id: b, via: 'ai' }, { id: c, via: 'ai' }]);
+    row(a, r, b);
+    row(a, r, c);
+    expect(others()).toEqual(['B', 'C']);
+  });
+
+  it("a known post's answer is no example, an AI look's answer in the same run is", () => {
+    const [a, post, ai] = [job('Acme', 'A'), job('Acme', 'Post'), job('Acme', 'Ai')];
+    const r = run(a, post, [{ id: post, via: 'post' }, { id: ai, via: 'ai' }]);
+    row(a, r, post);
+    row(a, r, ai);
+    expect(others()).toEqual(['Ai']);
+  });
+
+  it('an OK-all for one look hides only that look', () => {
+    const [a, b, c] = [job('Acme', 'A'), job('Acme', 'B'), job('Acme', 'C')];
+    const r = run(a, b, [{ id: b, via: 'ai' }, { id: c, via: 'ai' }]);
+    row(a, r, b);
+    row(a, r, c);
+    row(a, r, b, null);
+    expect(others()).toEqual(['C']);
+  });
+
+  it("a legacy null other_id keys by the run's copyOf", () => {
+    const [a, b] = [job('Acme', 'A'), job('Acme', 'B')];
+    const r = run(a, b);
+    row(a, r, null, true);
+    row(a, r, b);
+    expect(newestAnswers([{ jobId: a, runId: r, otherId: b }, { jobId: a, runId: r, otherId: null }], () => b)).toEqual([{ jobId: a, runId: r, otherId: b }]);
+    expect(matchExamples(h.db, 'Acme').map((x) => [x.titleB, x.same])).toEqual([['B', false]]);
+  });
+
+  it('a moved copy with two looks stays listed after one row answer; the listed one (or a legacy null row) answers it', () => {
+    const [flag, other] = [job('Acme', 'F'), job('Acme', 'O')];
+    const move = () => {
+      const id = job('Acme', 'A');
+      const r = run(id, flag);
+      h.db.update(jobs).set({ status: 'done', outcome: 'Abandoned', duplicateOf: flag }).where(eq(jobs.id, id)).run();
+      const e = h.db.insert(statusEvents).values({ jobId: id, fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', at: new Date(), dupRun: r }).returning().get();
+      return { id, r, listed: { eventId: e.id, runId: r } };
+    };
+    const [m, legacy] = [move(), move()];
+    row(m.id, m.r, other);
+    expect(listedDup(h.db, m.id)).toEqual(m.listed);
+    row(m.id, m.r, flag);
+    expect(listedDup(h.db, m.id)).toBeNull();
+    expect(listedDup(h.db, legacy.id)).toEqual(legacy.listed); // the sibling's rows answer nothing of this one
+    row(legacy.id, legacy.r, null);
+    expect(listedDup(h.db, legacy.id)).toBeNull();
   });
 });

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
-import { addDays, copy, DAY, daysSince, localDay, type ClosedEntry, type ClosedReason, type JobsData, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { addDays, copy, DAY, daysSince, localDay, type ClosedEntry, type ClosedReason, type JobsData, type LookView, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs } from '@/api/hooks';
 import { CompanyHistory } from '@/features/detail/CompanyHistory';
@@ -168,8 +168,8 @@ describe('the four lists', () => {
   });
 
   it('a filtered job names the rule, the dealbreaker or the copy that put it there', async () => {
-    data = { ...data, jobs: [filtered(1), filtered(2), filtered(3, { duplicateOf: { id: 9, company: 'Acme', companySource: 'post', via: [], url: 'https://x.test/9', status: 'ingested', archived: false, title: 'Engineer', history: [] } })],
-      rejected: [entry(1, { rule: { id: 7, text: 'no C# roles', why: null, support: 3, movedBack: 1, min: 2, deleted: false } }), entry(2, { dealbreaker: 'no onsite' })], duplicates: [{ jobId: 3, eventId: 30, dupOf: 9, confidence: 94, at: ago(1) }] };
+    data = { ...data, jobs: [filtered(1), filtered(2), filtered(3, { duplicateOf: { id: 9, company: 'Acme', companySource: 'post', via: [], url: 'https://x.test/9', status: 'ingested', archived: false, title: 'Engineer', history: [] }, matchConfidence: 94 })],
+      rejected: [entry(1, { rule: { id: 7, text: 'no C# roles', why: null, support: 3, movedBack: 1, min: 2, deleted: false } }), entry(2, { dealbreaker: 'no onsite' })], duplicates: [{ jobId: 3, eventId: 30, dupOf: 9, confidence: 94, at: ago(1), looks: 1 }] };
     await live({ start: 'filtered' });
     expect([1, 2, 3].map(line)).toEqual(['Rule: no C# roles', 'Your dealbreaker: no onsite', 'Looks like a job you already have']);
     expect(row(1).querySelector('[data-line]')!.getAttribute('title')).toContain('Score capped at 2. Backed by 3 comments. Moved back 1 of 2.');
@@ -460,7 +460,7 @@ describe('a waiting copy in To decide', () => {
 describe('the Filtered list', () => {
   const orig = { id: 1, company: 'Valon', companySource: 'post' as const, via: [], url: 'https://x.test/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
   const found = new Date(2026, 11, 20, 12).toISOString();
-  const copyRows = (o: Partial<JobSummary>) => { data = { ...data, jobs: data.jobs.map((j) => (j.id === 11 || j.id === 12 ? { ...j, duplicateOf: orig, ...o } : j)), rejected: [], duplicates: [11, 12].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 82, at: ago(1) })) }; };
+  const copyRows = (o: Partial<JobSummary>) => { data = { ...data, jobs: data.jobs.map((j) => (j.id === 11 || j.id === 12 ? { ...j, duplicateOf: orig, matchConfidence: 82, ...o } : j)), rejected: [], duplicates: [11, 12].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 82, at: ago(1), looks: 1 })) }; };
   const title = (id: number) => row(id).querySelector('[data-line]')!.getAttribute('title');
 
   it('a known post: link tile with no %, "Another post of a job you have", and when research found it', async () => {
@@ -498,7 +498,7 @@ describe('the Filtered list', () => {
   });
 
   it('Different job answers the copy, and its Undo names that move', async () => {
-    data = { ...data, rejected: [], duplicates: [{ jobId: 11, eventId: 110, dupOf: 1, confidence: 90, at: ago(1) }] };
+    data = { ...data, rejected: [], duplicates: [{ jobId: 11, eventId: 110, dupOf: 1, confidence: 90, at: ago(1), looks: 1 }] };
     await live({ start: 'filtered' });
     expect(button('Different job, move to To decide: Co11').querySelector('svg.lucide-undo-2')).toBeTruthy();
     press('Different job, move to To decide: Co11');
@@ -507,7 +507,7 @@ describe('the Filtered list', () => {
   });
 
   it('a double press on a row\'s "Different job" answers one job, and leaves "Keep all out" enabled', async () => {
-    data = { ...data, jobs: [...data.jobs, filtered(19)], rejected: [], duplicates: [11, 12, 19].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 90, at: ago(1) })) };
+    data = { ...data, jobs: [...data.jobs, filtered(19)], rejected: [], duplicates: [11, 12, 19].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 90, at: ago(1), looks: 1 })) };
     server.use(write('post', 'jobs/:id/duplicate-answer', (id) => { data = { ...data, duplicates: data.duplicates!.filter((d) => d.jobId !== id) }; }));
     await live({ start: 'filtered' });
     fireEvent.click(button('Different job, move to To decide: Co11'), { detail: 1 });
@@ -907,7 +907,7 @@ const WITH_CLOSED = (o: { unseen?: boolean } = {}): JobsData => ({
   jobs: [job(1, { score: 6 }), job(2, { score: 9 }), at(21, 'https://www.linkedin.com/jobs/view/21'), at(22, 'https://boards.greenhouse.io/a/jobs/22'), at(23, 'https://jobs.lever.co/a/23'),
     filtered(31), filtered(32), filtered(11), filtered(12)],
   rejected: [entry(11, { at: ago(5) }), entry(12, { at: ago(4) })],
-  duplicates: [31, 32].map((id) => ({ jobId: id, eventId: id * 10, dupOf: 1, confidence: 90, at: ago(id === 32 ? 2 : 3) })),
+  duplicates: [31, 32].map((id) => ({ jobId: id, eventId: id * 10, dupOf: 1, confidence: 90, at: ago(id === 32 ? 2 : 3), looks: 1 })),
   closed: [gone(21, 3, LINKEDIN, { unseen: !!o.unseen }), gone(22, 2, undefined, { unseen: !!o.unseen }), gone(23, 1, said('removed', 'Sorry, this job was removed'), { at: ago(3) })],
 });
 const heads = () => [...document.querySelectorAll<HTMLElement>('[data-group-head] button[aria-expanded]')].map((b) => `${b.textContent}${b.getAttribute('aria-expanded') === 'true' ? '' : ' (shut)'}`);
@@ -1014,7 +1014,7 @@ describe('closed posts in Filtered', () => {
   it.each([
     ['1 closed post', { rejected: [], duplicates: [], closed: [gone(21, 1)] }],
     ['2 copies', { rejected: [], closed: [] as ClosedEntry[] }],
-    ['1 copy', { rejected: [], duplicates: [{ jobId: 31, eventId: 310, dupOf: 1, confidence: 90, at: ago(2) }], closed: [] as ClosedEntry[] }],
+    ['1 copy', { rejected: [], duplicates: [{ jobId: 31, eventId: 310, dupOf: 1, confidence: 90, at: ago(2), looks: 1 }], closed: [] as ClosedEntry[] }],
     ['2 below your line of 5', { duplicates: [], closed: [] as ClosedEntry[] }],
   ])('one kind only reads "%s"', async (words, o) => {
     data = { ...data, ...o };
@@ -1623,5 +1623,100 @@ describe('the closed line above To decide', () => {
     press('Filtered 7');
     expect([21, 22].map(isNew)).toEqual([true, true]);
     await waitFor(() => expect(seenPosts()).toHaveLength(2));
+  });
+});
+
+describe('rows of a post with several look-alikes', () => {
+  const ref = (id: number) => ({ id, company: 'Co1', companySource: 'post' as const, via: [], url: `https://x.test/${id}`, status: 'done' as const, archived: false, title: `Role ${id}`, history: [] });
+  const look = (id: number, o: Partial<LookView> = {}): LookView => ({ job: ref(id), exact: true, via: 'title', verdict: 'same', confidence: 82, dismissed: false, canDifferent: true, skills: { shared: 0, total: 0 }, ...o });
+  const differs = (id: number, o: Partial<LookView> = {}) => look(id, { verdict: 'different', confidence: 72, ...o });
+  const waiting = (looks: LookView[], o: Partial<JobSummary> = {}) => job(3, { status: 'initialized', stopped: true, score: null, duplicateOf: looks[0]?.job, matchedBy: 'title', matchConfidence: 94, looks, ...o });
+
+  it.each<[string, JobSummary, string, string]>([
+    ['the strongest open AI-same look', waiting([look(1, { confidence: 61 }), look(2, { confidence: 88 }), look(4, { confidence: 99, dismissed: true })]), 'Maybe a job you already have', '88% sure it is a job you have'],
+    ['none AI-same', waiting([differs(1), differs(2, { confidence: 60 })]), 'Same title as a job you have', '?AI: different, 72% sure'],
+    ['not sure', waiting([differs(1), look(2, { verdict: 'unsure', confidence: undefined })]), 'Same title as a job you have', '?AI: not sure'],
+    ['an open known post', waiting([look(1, { via: 'post' }), look(2)]), 'Another post of a job you have', 'Another post of a job you have'],
+    ['some answered, none left the same', waiting([look(1, { dismissed: true }), differs(2), differs(4)]), '2 left to answer', '?AI: different, 72% sure'],
+    ['every check failed', waiting([look(1, { verdict: null }), look(2, { verdict: null })]), 'Copy check did not finish', '?Copy check failed'],
+    ['an unknown verdict', waiting([look(1, { verdict: 'maybe' as never }), differs(2)]), 'Same title as a job you have', '?AI: different, 72% sure'],
+  ])('%s', (_name, j, text, tile) => {
+    view([j]);
+    expect(line(3)).toBe(text);
+    expect(within(row(3)).getByTestId('score').textContent).toBe(tile);
+    expect(!!within(row(3)).getByTestId('score').querySelector('svg.lucide-link')).toBe(tile === 'Another post of a job you have');
+  });
+
+  it('counts the held flag answered on the other job, which still takes Different', () => {
+    const there = { answeredThere: true as const, canDifferent: undefined };
+    view([waiting([look(1, { verdict: null, answeredThere: true }), look(2, there), differs(4, there)])]);
+    expect(line(3)).toBe('1 left to answer');
+  });
+
+  it('says it is checking while a match runs, and the tile carries its tooltip', () => {
+    view([waiting([look(1), look(2, { verdict: null })], { lookProgress: { done: 1, of: 2 } }), job(5, { status: 'initialized', stopped: true, score: null, duplicateOf: ref(1), looks: [differs(1), differs(2)] })]);
+    expect(line(3)).toBe('Checking for copies');
+    // The tooltip sits on what screen readers skip, so the words are heard once.
+    const tip = within(row(5)).getByTestId('score').querySelector('[title]')!;
+    expect([tip.getAttribute('title'), tip.getAttribute('aria-hidden')]).toEqual(['AI: different, 72% sure', 'true']);
+    expect(within(row(5)).getByTestId('score').getAttribute('title')).toBeNull();
+  });
+
+  const movedCopies = (looks: LookView[]) => {
+    data = { ...data, rejected: [], jobs: data.jobs.map((j) => (j.id === 11 || j.id === 12 ? { ...j, company: 'Capital <i>One</i>', duplicateOf: ref(1), matchedBy: 'ai', matchConfidence: 82, moved: { eventId: j.id * 10, confidence: 82 }, looks } : j)),
+      duplicates: [11, 12].map((jobId) => ({ jobId, eventId: jobId * 10, dupOf: 1, confidence: 50, at: ago(1), looks: looks.length })) };
+  };
+  const name = 'move to To decide: Capital <i>One</i>';
+  const FOUR = () => [look(1), differs(2), look(4, { verdict: null }), differs(5)];
+
+  it('a filtered moved copy answers every open look-alike at once, with the same ids on Undo; a refused one leaves the other row', async () => {
+    movedCopies([...FOUR(), differs(6, { exact: false, via: 'ai' }), differs(7, { exact: false, via: 'ai', canDifferent: undefined })]);
+    await live({ start: 'filtered' });
+    expect([line(11), line(12)]).toEqual(['4 jobs look alike', '4 jobs look alike']);
+    expect(within(row(11)).getByTestId('score').textContent).toBe('82% sure it is a job you have');
+    fireEvent.click(within(row(11)).getByRole('button', { name: `Different from all 4, ${name}` }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    const others = [1, 2, 4, 5, 6];
+    await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/duplicate-answer', { same: false, eventId: 110, others }], ['/api/jobs/11/duplicate-answer/undo', { eventId: 110, others }]]));
+    fail = /duplicate-answer$/;
+    await gap();
+    fireEvent.click(within(row(12)).getByRole('button', { name: `Different from all 4, ${name}` }));
+    await waitFor(() => expect(screen.getByText('It moved on.')).toBeTruthy());
+    expect([line(11), line(12)]).toEqual(['4 jobs look alike', '4 jobs look alike']);
+  });
+
+  it('the filtered row\'s Undo names only what the answer applied, not a look another window had answered', async () => {
+    movedCopies(FOUR());
+    server.use(write('post', 'jobs/:id/duplicate-answer', () => ({ others: [2, 5] })));
+    await live({ start: 'filtered' });
+    fireEvent.click(within(row(11)).getByRole('button', { name: `Different from all 4, ${name}` }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ path: '/api/jobs/11/duplicate-answer/undo', body: { eventId: 110, others: [2, 5] } }));
+  });
+
+  it('a filtered moved copy with one look names the quiet ones too, and Undo what was applied', async () => {
+    movedCopies([look(1), differs(2, { exact: false, via: 'ai' }), differs(5, { exact: false, via: 'ai' })]);
+    server.use(write('post', 'jobs/:id/duplicate-answer', () => ({ others: [1, 2] })));
+    await live({ start: 'filtered' });
+    fireEvent.click(within(row(11)).getByRole('button', { name: `Different job, ${name}` }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls.map((c) => [c.path, c.body])).toEqual([['/api/jobs/11/duplicate-answer', { same: false, eventId: 110, others: [1, 2, 5] }], ['/api/jobs/11/duplicate-answer/undo', { eventId: 110, others: [1, 2] }]]));
+  });
+
+  it('once one is answered it says how many are left, and names only those the server takes', async () => {
+    movedCopies([look(1, { dismissed: true, canDifferent: undefined }), differs(2), differs(4), differs(5)]);
+    await live({ start: 'filtered' });
+    expect(line(11)).toBe('3 left to answer');
+    fireEvent.click(within(row(11)).getByRole('button', { name: `Different from other 3, ${name}` }));
+    await waitFor(() => expect(calls.map((c) => c.body)).toEqual([{ same: false, eventId: 110, others: [2, 4, 5] }]));
+  });
+
+  it.each([
+    ['none takes a Different', [differs(1, { canDifferent: undefined }), differs(2, { canDifferent: undefined })]],
+    ['one was answered Same', [look(1, { same: true }), differs(2)]],
+  ])('%s: the filtered row offers no Different', async (_name, looks) => {
+    movedCopies(looks);
+    await live({ start: 'filtered' });
+    expect(within(row(11)).queryByRole('button', { name: /^Different/ })).toBeNull();
   });
 });

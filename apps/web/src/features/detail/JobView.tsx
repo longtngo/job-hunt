@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { api } from '@/api/client';
 import { MissingBasics, SKIP, skippedText } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
@@ -14,7 +14,7 @@ import { YoursBadge } from '@/features/shared/RatedBadge';
 import { Quoted, useQuoteIds } from '@/features/shared/Quoted';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { ComparePosts, DuplicateNote, useDifferent } from '@/features/shared/DuplicateNote';
+import { ComparePosts, CopyMark, DuplicateNote, copyMark, lookState, oneOthers, severalLooks, showColumn, useAnsweredLine, useDifferent, useLooksInTable, useSayAnswered } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { clock, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
@@ -342,6 +342,9 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const same = useSameCopy();
   const notDuplicate = useNotDuplicate();
   const differentWaiting = useDifferent();
+  const sayAnswered = useSayAnswered();
+  const answeredLine = useAnsweredLine(d, onLink);
+  const undoNotDuplicate = useUndoNotDuplicate();
   const rejected = lists.rejected.find((e) => e.jobId === d.id);
   const listed = lists.duplicates?.find((e) => e.jobId === d.id);
   const sentence = jobInSentence(d, true);
@@ -400,17 +403,39 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const sameJob = () => {
     if (d.stopped) {
       const { go, reopen } = after();
-      return void same.mutateAsync(d.id).then(({ eventId }) => { toast(copy.copies.sameToast(sentence), { undo: { said: `${sentence} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => undo(eventId, reopen) } }); go(); }, () => undefined);
+      return void same.mutateAsync(d.id).then(({ eventId }) => { if (d.duplicateOf) sayAnswered(d.id, { of: d.duplicateOf, undo: () => undoMove.mutateAsync({ id: d.id, eventId }) }); toast(copy.copies.sameToast(sentence), { undo: { said: `${sentence} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => undo(eventId, reopen) } }); go(); }, () => undefined);
     }
     if (!listed) return;
     const items = [{ jobId: d.id, eventId: listed.eventId }];
-    answered(() => ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }), copy.rejected.okToast(sentence), () => undoOk.mutateAsync({ items }));
+    const takeBack = () => undoOk.mutateAsync({ items });
+    answered(() => ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }).then((r) => { if (d.duplicateOf) sayAnswered(d.id, { of: d.duplicateOf, moved: true, undo: takeBack }); return r; }), copy.rejected.okToast(sentence), takeBack);
   };
   const different = () => {
     if (d.stopped) return differentWaiting(d);
-    if (!d.moved) return notDuplicate.mutate(d.id);
+    const others = oneOthers(d);
+    if (!d.moved) return notDuplicate.mutate(others ? { id: d.id, others } : d.id);
     const { eventId } = d.moved;
-    answered(() => answer.mutateAsync({ same: false, eventId }), copy.rejected.backToast(sentence), () => undoAnswer.mutateAsync({ eventId }), listed ? 'Filtered' : 'Finished');
+    answered(() => answer.mutateAsync({ same: false, eventId, ...(others && { others }) }), copy.rejected.backToast(sentence), (r) => undoAnswer.mutateAsync({ eventId, ...(others && { others: r?.others ?? others }) }), listed ? 'Filtered' : 'Finished');
+  };
+
+  // Every open look-alike at once, and those judged not alike with them: the Undo names the same ones.
+  const differentAll = () => {
+    const { all, quiet, others } = lookState(d);
+    const text = copy.looks.allToast(all, quiet.length, !!d.moved);
+    if (d.moved) {
+      const b = { eventId: d.moved.eventId, others };
+      const takeBack = (r: Awaited<ReturnType<typeof answer.mutateAsync>>) => undoAnswer.mutateAsync({ ...b, others: r?.others ?? others });
+      return answered(() => answer.mutateAsync({ same: false, ...b }).then((r) => { sayAnswered(d.id, { all, moved: true, undo: () => takeBack(r) }); return r; }), text, takeBack, listed ? 'Filtered' : 'Finished');
+    }
+    const b = { id: d.id, others };
+    void notDuplicate.mutateAsync(b).then(
+      (r) => {
+        const run = () => undoNotDuplicate.mutateAsync({ ...b, others: r?.others ?? others });
+        sayAnswered(d.id, { all, undo: run });
+        toast(text, { undo: { said: `${sentence} is waiting for you again.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run } });
+      },
+      () => undefined, // the MutationCache toasts the refusal
+    );
   };
 
   // Apply for me, as the Inbox starts it: the four basics first when they were never confirmed.
@@ -475,7 +500,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     finish: decide((ended: Ended) => move('done', ended)),
     snooze: decide(snoozeFor),
     specify: (from) => setSpecify({ from }),
-    keepOut: decide(keepOut), moveIn: notJustArrived(decide(moveIn)), same: decide(sameJob), different: notJustArrived(decide(different)),
+    keepOut: decide(keepOut), moveIn: notJustArrived(decide(moveIn)), same: decide(sameJob), different: notJustArrived(decide(different)), differentAll: notJustArrived(decide(differentAll)),
     followDialog: setFollowAt,
     ask: () => onChat(d.id),
     archive: () => void archive(),
@@ -493,11 +518,23 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, applyOn, canApply, runOpen, listedCopy: !!listed, runs };
 
   // A copy waiting on you (also when its check did not finish), or moved by the AI, opens on the two posts side by side.
-  const compared = d.moved || (d.stopped && (d.matchFailed || d.matchConfidence !== undefined)) ? d.duplicateOf : null;
+  const several = severalLooks(d);
+  const compared = several || ((d.moved || (d.stopped && (d.matchFailed || d.matchConfidence !== undefined))) && !!d.duplicateOf);
+  const table = useLooksInTable(d);
   const [tab, setTab] = useState<TabKey>('why');
   // A tab is drawn on its first visit and then kept: what was typed in it survives a look at another.
   const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>(['why']));
   const pick = (k: string) => { setTab(k as TabKey); setSeen((s) => new Set(s).add(k as TabKey)); };
+  // A look-alike picked on the card: into the table and on to Compare, or out of it, where the card stays in hand.
+  const pickLook = (id: number) => {
+    const show = !table.shown.includes(id) || table.shown.length === 1;
+    flushSync(() => { table.pick(table.shown, id); if (show) pick('why'); });
+    if (!show) return;
+    const heading = root.current?.querySelector<HTMLElement>('[data-compare]');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView?.({ block: 'start' });
+    showColumn(root.current, id);
+  };
   // The tab is drawn before the line in it can take focus.
   const openPostLine = () => {
     flushSync(() => pick('post'));
@@ -519,7 +556,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       k: 'why', label: compared ? 'Compare' : d.score != null ? `Why ${d.score.toFixed(1)}` : 'Why',
       body: (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-          {compared && <ComparePosts job={d} orig={compared} otherJob={qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === compared.id)} confidence={d.matchConfidence} moved={!!d.moved} />}
+          {compared && <ComparePosts job={d} orig={d.duplicateOf} others={(id) => qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === id)} shown={table.shown} onShown={table.setShown} onOpen={onLink} confidence={d.matchConfidence} moved={!!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
           {hasWhy ? <Why d={d} onLearned={onLearned} onSkills={hasSkills ? () => { pick('skills'); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="skills"]')?.focus()); } : undefined} onSkillsSettings={settings?.('#my-skills h2')} filtered={place === 'filtered' && rejected && !closed && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
         </div>
@@ -561,6 +598,10 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={() => onClose()}><XIcon /></Button>;
   const toolbar = `Actions for ${jobInSentence(d)}`;
   const line = followLine(d, place, today);
+  // A job that may be a copy and has no score shows how sure the AI is in its place.
+  const copyTile = d.duplicateOf && (d.stopped || d.moved) && d.score == null && !d.matching ? copyMark(d) : null;
+  // A possible copy with no score has no tile once answered Same, or while its look-alikes are checked.
+  const noTile = d.score == null && (!!d.sameCopy || lookState(d).saidSame || (!!d.lookProgress && !!d.duplicateOf));
   const nextRound = d.nextRound;
   const specifyFrom = specify?.from;
   // The button the date box was opened from. 'main' with no such button came from "...".
@@ -585,7 +626,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
         <div className="mx-auto max-w-[760px]">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <h2 tabIndex={-1} data-job-title className="text-xl leading-tight font-semibold wrap-anywhere outline-none">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</h2>
+            <h2 tabIndex={-1} data-job-title className="rounded-sm text-xl leading-tight font-semibold wrap-anywhere outline-none focus-visible:ring-3 focus-visible:ring-ring/50">{readFailed ? "Couldn't read this job post" : (d.title ?? (d.company ? 'Job' : linkLabel(d.url)))}</h2>
             {d.archived && <Badge className="mt-1 bg-mid-soft font-medium text-mid">Archived</Badge>}
             <div className="mt-1 flex flex-wrap items-center gap-x-3">
               <p data-slot="job-subtitle" className={cn('min-w-0', readFailed ? 'break-all' : 'break-words')}>{readFailed ? d.url : <Subtitle d={d} link={companyLink} />}</p>
@@ -593,12 +634,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
             </div>
           </div>
           {/* A possible duplicate stopped before it was scored says nothing with a "-" tile. */}
-          {/* A job that may be a copy and has no score shows how sure the AI is in its place. */}
-          {d.duplicateOf && (d.stopped || d.moved) && d.score == null && !d.matching && (d.matchFailed || d.matchConfidence !== undefined) ? (
-            <div data-testid="score" className="grid min-h-9 min-w-11 shrink-0 place-items-center rounded-md bg-mid-soft px-2 text-base font-semibold text-mid tabular-nums">
-              <span aria-hidden>{d.matchFailed ? '?' : `${d.matchConfidence}%`}</span>
-              <span className="sr-only">{d.matchFailed ? 'Copy check failed' : `${d.matchConfidence}% sure it is a job you have`}</span>
-            </div>
+          {noTile ? null : copyTile ? (
+            <CopyMark mark={copyTile} className="min-h-9 min-w-11 shrink-0 rounded-md px-2 text-base" />
           ) : !d.stopped && (
             <div className="grid shrink-0 justify-items-center gap-1">
               <ScoreTile className="min-h-9 min-w-11 rounded-md px-2 text-base leading-tight" score={d.score} yours={d.ratedByYou === BREAKDOWN_KEYS.length} stale={d.stale} noProfile={d.noProfile && d.score == null} error={working && !!d.error} ingest={d.matching || (working && !!d.progress && !d.error)} />
@@ -606,12 +643,13 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
             </div>
           )}
         </div>
+        {answeredLine}
         {!working && (
           <>
             <p data-facts className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="font-semibold">{d.salaryShort == null || d.salaryShort === copy.notListed ? 'Pay not listed' : d.salaryShort}</span>
               <span>{[...new Set([d.workMode, d.location === copy.notListed ? null : d.location].filter(Boolean))].join(', ') || copy.locationNotListed}</span>
-              <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>
+              {!answeredLine && <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>}
               {check && <span data-post-check className={check.warn ? 'text-mid' : 'text-muted-foreground'}>{check.text}</span>}
               {nextRound && <span className="font-semibold">{nextRound.kind}{nextRound.scheduledAt && `: ${shortDate(nextRound.scheduledAt)}`}</span>}
               {d.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
@@ -652,7 +690,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
                     {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
                 </InfoBox>
               )}
-              <DuplicateNote job={d} onOpen={onLink} detail barred />
+              <DuplicateNote job={d} onOpen={onLink} detail barred shown={table.shown} onPick={several ? pickLook : undefined} />
               <SimilarNote job={d} onOpen={onLink} info />
               {d.researchSkipped && <p className="mt-3 rounded-md bg-background px-3 py-2 text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
               {d.stale && (

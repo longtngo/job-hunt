@@ -1,0 +1,1 @@
+ALTER TABLE `duplicate_answers` ADD `other_id` integer;
