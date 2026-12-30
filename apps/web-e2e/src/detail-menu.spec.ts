@@ -59,7 +59,11 @@ test('at 1440px beside the list the job bar stands on the job text column\'s edg
   const view = page.locator('[data-job-view]:visible');
   const tabs = view.getByRole('tablist', { name: 'About this job' }); // w-full: its box is the column
   await expect(tabs).toBeVisible();
-  const col = (await tabs.boundingBox())!, row = (await view.locator('[data-bar-row]').boundingBox())!, end = (await view.locator('[data-bar-end]').boundingBox())!;
+  // Under 35rem (large text) the row is display:contents and has no box of its own, so a null box means the page is not the layout this
+  // test measures. Checked before the dereference: a TypeError there would say nothing about why.
+  const rowBox = await view.locator('[data-bar-row]').boundingBox();
+  expect(rowBox, 'the bar\'s row has a box: 100% text, where it is a flex item').not.toBeNull();
+  const col = (await tabs.boundingBox())!, row = rowBox!, end = (await view.locator('[data-bar-end]').boundingBox())!;
   expect(Math.abs(row.x - col.x), 'the buttons start on the column\'s left edge').toBeLessThanOrEqual(1);
   expect(Math.abs(end.x + end.width - (col.x + col.width)), 'the right end stands on the column\'s right edge').toBeLessThanOrEqual(1);
 });
