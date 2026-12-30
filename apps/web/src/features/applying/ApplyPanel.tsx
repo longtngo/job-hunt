@@ -475,7 +475,8 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
           <HandBack r={r} />
           <div ref={setBar} className={cn('flex min-w-0 flex-1 basis-32 flex-wrap justify-end gap-2 empty:hidden', compact && 'basis-24 has-[>:nth-child(2)]:basis-auto [&>button]:max-w-max! [&>button]:grow [&>button]:basis-32')} />
         </div>
-        {!compact && <span className="ml-auto flex flex-wrap justify-end gap-1.5">{chat}{toExpand}<CloseButton onClick={onClose} /></span>}
+        {/* Tighter gaps than elsewhere: the card's buttons need these last pixels beside the list (item 215). */}
+        {!compact && <span className="ml-auto flex flex-wrap justify-end gap-1">{chat}{toExpand}<CloseButton onClick={onClose} /></span>}
       </div>
     </div>
   );

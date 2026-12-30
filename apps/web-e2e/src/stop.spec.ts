@@ -118,3 +118,27 @@ for (const [width, height, root] of [[320, 640, 16], [320, 640, 24], [390, 844, 
     }
   });
 }
+
+// Backlog 215: beside the list at 900 px, a stopped card's two buttons share one row.
+test('at 900 px beside the list, the stopped card\'s two buttons share one row', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  const detail = { ...DETAIL, state: 'stopped', reason: 'by-you', jobBack: true };
+  await page.route(/\/api\/apply(\/|\?|$)/, (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith('/live')) return new Promise<void>((done) => setTimeout(done, 1000)).then(() => route.fulfill({ status: 204 })).catch(() => undefined);
+    if (pathname === '/api/apply') return route.fulfill({ json: { now: RUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 } });
+    if (pathname === '/api/apply/runs/11') return route.fulfill({ json: detail });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/?tab=applying');
+  await page.getByRole('article', { name: /Lumen Health/ }).getByRole('button', { name: /Lumen Health/ }).click();
+  const bar = panel(page).locator('[data-actions]');
+  const take = bar.getByRole('button', { name: 'Take control' });
+  const start = bar.getByRole('button', { name: 'Start over' });
+  await expect(take).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.waitForTimeout(300);
+  await expect(start).toBeVisible();
+  const boxes = await Promise.all([take.boundingBox(), start.boundingBox()]);
+  expect(boxes[1]!.y, 'the two buttons share one row').toBe(boxes[0]!.y);
+});
