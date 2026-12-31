@@ -267,24 +267,28 @@ describe('saved answers by meaning (backlog 28)', () => {
   const PAY = 'What base salary do you expect (USD)?';
   const SPOUSE = "Spouse's employer";
   const sv = (question: string, answer: string): SavedAnswer => ({ id: 1, key: savedKey(question), question, answer, uses: 0, lastUsedOn: null, secret: false });
-  /** applyMap names saved answer 0 for the pay field, and answers nothing else. */
-  const byIndex = (): Models => {
+  /** applyMap would name saved answer 0 for the pay field, and answers nothing else. */
+  const byIndex = (prompts: string[]): Models => {
     const base = fakeModels();
     const model = base.applyMap() as Exclude<LanguageModel, string>;
     type Call = { prompt: { content: unknown }[] };
     const gen = model.doGenerate as unknown as (o: Call) => Promise<object>;
     return { ...base, applyMap: () => ({ ...model, doGenerate: async (o: Call) => {
+      prompts.push(JSON.stringify(o.prompt));
       const id = /\\"id\\":\\"([^\\"]+)\\",\\"label\\":\\"What base salary/.exec(JSON.stringify(o.prompt))?.[1];
       return { ...(await gen(o)), content: [{ type: 'text', text: JSON.stringify({ fields: id ? [{ id, value: 'ignored', basis: 'saved', essay: false, saved: 0 }] : [] }) }] };
     } }) } as unknown as Models;
   };
-  it('a reworded pay question is filled from the saved answer the AI names, reviewed as a guess', withRunner({
-    '/p': page(NE + `<label for=pay>${PAY}</label><input id=pay name=pay>`),
+  const sent: string[] = [];
+  it('a reworded pay question is asked, and neither it nor the saved salary is told to the AI', withRunner({
+    '/p': page(NE + `<label for=pay>${PAY}</label><input id=pay name=pay><label for=ed>Favourite editor</label><input id=ed name=ed>`),
     '/done': { html: OK_PAGE },
-  }, { stop: 'always', saved: [sv('Expected base salary (USD)', '150000')], models: byIndex() }, async ({ f, h, runner }) => {
+  }, { stop: 'always', saved: [sv('Expected base salary (USD)', '150000')], models: byIndex(sent) }, async ({ f, h, runner }) => {
     void runner.run(f.url('/p'));
-    await h.until('review');
-    expect(runner.snapshot().review?.fields.find((x) => x.label === PAY)).toMatchObject({ value: '150000', source: 'guess', savedId: 1 });
+    await h.until('waiting');
+    expect(runner.snapshot().questions.map((q) => [q.label, q.reason])).toEqual([[PAY, 'salary']]);
+    expect(sent.join()).toContain('Favourite editor'); // the call was made
+    expect(sent.join()).not.toMatch(/base salary|150000/i);
   }), T);
   it('I10: an asked pay or other-person question takes your answer after the re-resolve', withRunner({
     '/p': page(NE + `<label for=pay>${PAY}</label><input id=pay name=pay required><label for=sp>${SPOUSE}</label><input id=sp name=sp required>`),

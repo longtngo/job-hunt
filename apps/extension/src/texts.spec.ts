@@ -54,6 +54,15 @@ describe('TEXTS', () => {
     expect(TEXTS.cornerTip).toBe('Job hunt menu. Drag to move.');
   });
 
+  it('holds the saved-answer strings exactly', () => {
+    expect(TEXTS.tagSaved).toBe('Your saved answer');
+    expect(TEXTS.savedFor).toBe('You saved this answer for:');
+    expect(TEXTS.savedNotChecked).toBe('Your saved answer, not checked');
+    expect(TEXTS.why.you).toBe('Only you can answer. No saved answer.');
+    expect(TEXTS.why.pay).toBe('Pay is never guessed. No saved answer.');
+    expect(TEXTS.listWhy).toEqual({ you: 'Only you can answer', pay: 'Pay is never guessed' });
+  });
+
   it('holds the switch labels exactly', () => {
     expect(TEXTS.showPlusLabel).toBe('Show a plus beside job links');
     expect(TEXTS.showFillLabel).toBe('Show the "Fill the form" button on pages with a form');

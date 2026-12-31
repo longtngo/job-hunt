@@ -12,6 +12,8 @@ import { elementsOf, guarded, onePass, standIn } from './write';
 
 type Engine = Pick<ReturnType<typeof createEngine>, 'entries' | 'clearable' | 'words' | 'check' | 'clear' | 'putBack' | 'blur' | 'next'>;
 type Act = 'ok' | 'ghost' | 'clear' | 'back';
+/** Where the answer came from: a line, and for a saved answer the question it was saved for. */
+type Source = { source?: string; question?: string };
 type View = {
   /** The outline round the field. */
   mark?: 'quiet' | 'ai' | 'left';
@@ -19,7 +21,7 @@ type View = {
   mini?: true;
   tag?: { word: string; tone: 'ai' | 'checked' | 'left'; icon: keyof typeof PATHS };
   /** With `strip` the tag is a button that opens it. */
-  strip?: { source?: string; acts: Act[] };
+  strip?: Source & { acts: Act[] };
   /** Under the field. */
   why?: string;
 };
@@ -59,6 +61,7 @@ const PATHS = {
   tick: '<path d="M3 8.5l3.5 3.5 6.5-8"/>',
   spark: '<path d="M8 1.5l1.8 4.7 4.7 1.8-4.7 1.8L8 14.5 6.2 9.8 1.5 8l4.7-1.8z"/>',
   pen: '<path d="M11 2.5l2.5 2.5L6 12.5l-3.5 1 1-3.5z"/>',
+  disk: '<path d="M3 2.5h8l2.5 2.5v8.5h-10.5z"/><path d="M5.5 2.5v3h4v-3M5.5 13.5v-4h5v4"/>',
   down: '<path d="M4 6l4 4 4-4"/>',
 };
 
@@ -101,6 +104,7 @@ svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:
   background:#fff;border:1px solid #d8dfdc;border-radius:10px;box-shadow:0 8px 24px rgba(15,25,30,.22)}
 .src{max-height:6em;overflow:auto;flex:none}
 .src::before{font-size:12px;color:#5f6d73}
+.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 .row button{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:4px 10px;border:1px solid #d8dfdc;border-radius:10px;background:#fff;cursor:pointer}
 .row button *{color:inherit}
@@ -142,7 +146,11 @@ function styles(): CSSStyleSheet {
 const toCheck = (e: Entry) => e.state === 'ai' || !!e.unchecked;
 /** engine.ts names a run so only when nothing has ever landed. */
 const UNREACHED = new Set(['offline', 'old-app', 'busy', 'no-address', 'desktop', 'failed']);
-const sourceOf = (e: Entry) => (e.quote ? TEXTS.fromResume(e.quote) : e.essay ? TEXTS.essaySource : undefined);
+const isSaved = (e: Entry) => e.basis === 'saved';
+function sourceOf(e: Entry): Source {
+  if (isSaved(e)) return { source: TEXTS.savedFor, question: e.saved };
+  return { source: e.quote ? TEXTS.fromResume(e.quote) : e.essay ? TEXTS.essaySource : undefined };
+}
 
 /** What an entry shows in a run of this name. A state not named here shows nothing. */
 function view(e: Entry, run: string): View | undefined {
@@ -155,10 +163,14 @@ function view(e: Entry, run: string): View | undefined {
     case 'yours':
       return { mark: 'quiet', mini: true };
     case 'ai':
-      return { mark: 'ai', tag: { word: TEXTS.tagAi, tone: 'ai', icon: 'spark' }, strip: { source, acts: ['ok'] } };
+      return {
+        mark: 'ai',
+        tag: isSaved(e) ? { word: TEXTS.tagSaved, tone: 'ai', icon: 'disk' } : { word: TEXTS.tagAi, tone: 'ai', icon: 'spark' },
+        strip: { ...source, acts: ['ok'] },
+      };
     case 'checked':
       // The ghost holds Looks right's place, so Clear and Put back stand where they stood.
-      return { mark: 'quiet', tag: { word: TEXTS.tagChecked, tone: 'checked', icon: 'tick' }, strip: { source, acts: ['ghost'] } };
+      return { mark: 'quiet', tag: { word: TEXTS.tagChecked, tone: 'checked', icon: 'tick' }, strip: { ...source, acts: ['ghost'] } };
     case 'edited':
       return { mark: 'quiet', tag: { word: TEXTS.tagEdited, tone: 'checked', icon: 'tick' } };
     case 'typed':
@@ -169,7 +181,7 @@ function view(e: Entry, run: string): View | undefined {
       return {
         ...(e.required && { mark: 'left' }),
         tag: { word: e.required ? TEXTS.tagLeft : TEXTS.tagEmpty, tone: 'left', icon: 'pen' },
-        strip: { source, acts: ['ghost', 'back'] },
+        strip: { ...source, acts: ['ghost', 'back'] },
       };
     case 'left': {
       const aimed = e.why === 'trap' || e.why === 'ai-use';
@@ -184,7 +196,7 @@ function view(e: Entry, run: string): View | undefined {
       return {
         mark: 'left',
         tag: { word: TEXTS.tagStuck, tone: 'left', icon: 'pen' },
-        ...(e.unchecked && { strip: { source, acts: ['ok'] as Act[] } }),
+        ...(e.unchecked && { strip: { ...source, acts: ['ok'] as Act[] } }),
       };
   }
 }
@@ -483,11 +495,15 @@ export function createOverlay(engine: Engine) {
     return item;
   }
 
-  function buildStrip(item: Item, { id, label }: Entry, { source, acts }: NonNullable<View['strip']>): void {
+  function buildStrip(item: Item, { id, label }: Entry, { source, question, acts }: NonNullable<View['strip']>): void {
     const strip = root.appendChild(make('div', 'strip'));
     strip.dataset['id'] = id;
     item.strip = strip;
     if (source) strip.append(quiet('src', source));
+    if (question) {
+      const asked = strip.appendChild(quiet('src clamp', `“${question}”`));
+      asked.title = question;
+    }
     const drawn = engine.words(id);
     const row = strip.appendChild(make('div', 'row'));
     for (const act of acts) {
@@ -730,7 +746,7 @@ export function createOverlay(engine: Engine) {
   function spoken(at: EventTarget | undefined): void {
     const id = at instanceof Element ? at.getAttribute('data-jh-f') : null;
     const e = id === null ? undefined : engine.entries().find((x) => x.id === id);
-    announce(e && toCheck(e) && run !== 'undone' ? TEXTS.notChecked : '');
+    announce(e && toCheck(e) && run !== 'undone' ? (isSaved(e) ? TEXTS.savedNotChecked : TEXTS.notChecked) : '');
   }
 
   /** What the keyboard can stop at in the tags of one field, in order. */

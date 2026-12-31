@@ -1,15 +1,16 @@
 // Resolving form values (design §4 step 4, I3, I5-I7, I10, I11, I14, I15): rules route by `classOf`. The user's own values are kept,
-// then this run's answers (an essay the agent drafted is one); another person's section is asked or skipped; a label-only other person
-// takes a word-for-word saved answer, else the AI (saved-only); profile rules; a voluntary field with a topic is set from the profile on an
+// then this run's answers (an essay the agent drafted is one); what `gate` holds (consent, signature, only the user's) is never guessed;
+// another person's section is asked or skipped; a label-only other person takes a word-for-word saved answer, else is asked; profile rules; a voluntary field with a topic is set from the profile on an
 // exact option, else left to the AI when its detail is known and it lists options, else asked (with the fill switch on, a
 // one-topic self-identification question is answered from that saved answer, see `selfIdRead`; any other keeps the exact option
-// only, and not on a secret, sex at birth, trans, two topics or a one-race list); saved answers; pay with a saved answer
-// that is no option is asked, with none goes to the AI; undrafted essays are asked. The rest goes to the AI, whose values land on options
+// only, and not on a secret, sex at birth, trans, two topics or a one-race list); saved answers; pay with no saved answer that
+// fits is asked; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
 import { ApplyDetails, type ApplyMapOutput, asksAiUse, dialOption, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
+import { AGE_ELIGIBILITY, gate, isCut, isPay, loneBox } from './held';
 import { longNumber, PHONE, savedKey } from './saved-answers';
 
 export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question; /** Left alone, aimed at an AI: listed with what the page holds. */ aimed?: true };
@@ -49,7 +50,7 @@ const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
 ];
 /** A label naming someone else's details, or work ones; tested on the raw label, without the "authorized to work" phrase. */
 const NOT_YOURS = /referr|emergency|reference|employer|company|school|manager|extension|experience|office|relocat|hear about|\bwork\b/i;
-/** A section or label about another person (C1). A section never reaches the profile, saved answers or the AI; a label alone goes to saved answers and the AI (saved-only), never the profile. */
+/** A section or label about another person (C1). A section never reaches the profile, saved answers or the AI; a label alone takes a word-for-word saved answer or is asked, never the profile or the AI. */
 const OTHERS = /\b(?:references?|referees?|emergency|next of kin|guarantors?|supervisors?|managers?|spouses?|parents?|partners?|child(?:ren)?|dependents?(?!\s+(?:up)?on\b)|co-applicants?|household|family members?|beneficiar(?:y|ies))\b/i;
 /** The detail a voluntary question is answered from; null: always asked. */
 type Topic = 'gender' | 'race' | 'veteran' | 'disability';
@@ -125,18 +126,14 @@ const orientList = (lines: string[]) => {
 };
 const pronounList = (lines: string[]) => new Set(lines.flatMap((x) => x.match(/^\s*(he|she|they)\W*(?:him|her|them)\b/i)?.[1].toLowerCase() ?? [])).size >= 2;
 const raceList = (lines: string[]) => raceTerms(lines).size >= 3;
-const AGE = String.raw`(?:16|18|21|eighteen|twenty[- ]one)(?: \((?:16|18|21)\))?`;
-/** Being old enough to work: the user's own to answer (the extension's `YOURS`), not a personal detail. */
-export const AGE_ELIGIBILITY: string[] = [
-  String.raw`\b${AGE}(?: years)?(?: of age| old)? (?:or|and) (?:older|over|above)\b`,
-  String.raw`\b(?:are you|you are|you['’]re) (?:at least |over |above |under |older than )(?:the age of )?${AGE}(?:(?: years| yrs)? (?:of age|old)\b|(?=\s*(?:$|[?.*:(,]|years\b|yrs\b)))`,
-  String.raw`\bare you (?:16|18|21)\+|\b(?:at least|over|under) (?:the age of ${AGE}|${AGE} years (?:of age|old))\b`,
-  String.raw`\bare you ${AGE} years (?:of age|old)(?=\s*(?:$|[?*]))`,
-  String.raw`^(?:at least|over|above) (?:16|18|21)(?=\s*(?:$|[?.*:(]))`,
-];
 const ELIG = new RegExp(AGE_ELIGIBILITY.join('|'), 'gim');
+/** A required mark, wherever it stands; it parts the words beside it, so a space takes its place. */
+const MARKS = /(?:[*✱＊]|\(required\))/gi;
+const parted = (text: string): string => text.replace(MARKS, ' ').replace(/ +/g, ' ').replace(/^ | $/gm, '');
 
-export function isVoluntary(text: string): boolean {
+/** As written, or with the marks out: "Age *" and "Gender*Required" ask what the words ask. */
+export const isVoluntary = (text: string): boolean => asksVoluntary(text) || asksVoluntary(parted(text));
+function asksVoluntary(text: string): boolean {
   // An eligibility phrase keeps its words but "of age" / "old", which PERSONAL reads as asking the age; wherever it is
   // (attrs repeats the label). Anything else the text asks stays.
   const t = text.replace(ELIG, (m) => m.replace(/ (?:of age|old)\b/i, ''));
@@ -162,7 +159,6 @@ export const resumeSlot = (fields: Field[], resumeName: string | null): string |
 };
 /** A label without its trailing required mark ("*", "✱", "(required)"): what a review or record shows. */
 export const unmarked = (label: string): string => label.replace(REQUIRED_MARK, '');
-export const isSalary = (label: string): boolean => /salary|compensation|pay expectation|desired pay/i.test(label);
 export const isEssay = (f: Field): boolean =>
   f.kind === 'textarea' || (f.kind === 'text' && /why |cover letter|tell us|describe|\(\d+ words/i.test(f.label));
 
@@ -182,7 +178,7 @@ const ASKED: [RegExp, Topic][] = [
 ];
 /** Lowercase, "/" unspaced, no other punctuation, single spaces; then only the known trailing phrases ("select all that apply", "optional") dropped: the whole rest must match. */
 const normLabel = (l: string): string =>
-  l.toLowerCase().replace(/\s*\/\s*/g, '/').replace(/[^\p{L}\p{N}/\s]/gu, '').replace(/\s+/g, ' ').trim().replace(/(?: (?:please )?(?:select|mark|check) all that apply| optional)+$/, '');
+  l.replace(MARKS, ' ').toLowerCase().replace(/\s*\/\s*/g, '/').replace(/[^\p{L}\p{N}/\s]/gu, '').replace(/\s+/g, ' ').trim().replace(/(?: (?:please )?(?:select|mark|check) all that apply| optional)+$/, '');
 const YES_NO = (o: string[]) => o.some((x) => /^yes\b/i.test(x.trim())) && o.some((x) => /^no\b/i.test(x.trim()));
 /** The options read as the topic's own list: a gender term; two distinct race terms (latino is hispanic, so a Hispanic-only list is the always-ask question); for veteran an option naming it or a Yes/No form; for disability only an option naming it (a Yes/No disability question may ask about accommodation). */
 const SELF_ID: Record<Topic, (o: string[]) => boolean> = {
@@ -298,10 +294,22 @@ export function classOf(f: Pick<Field, 'label' | 'name' | 'attrs' | 'section'> &
   if (OTHERS.test(f.section)) return 'section-other';
   const rel = relationOf(f.label);
   if (rel) return `other:${rel}`;
-  if (isSalary(f.label)) return 'pay';
+  if (isPay({ label: f.label, name: null, attrs: '', section: '' })) return 'pay';
   const t = topicOf(f);
   return t ? `voluntary:${t}` : isVoluntary(ownTexts(f)) ? 'voluntary' : 'plain';
 }
+
+/** Whether `gate`'s two weak signs count too: the user's own plain question, and another person named in the label. */
+const weakToo = (c: FieldClass): boolean => c === 'plain' || c.startsWith('other:');
+/** The classes an "only you" field may take the user's saved answer in: never another person's section, a self-identification one. */
+const ownAnswer = (c: FieldClass): boolean => c === 'plain' || c === 'pay' || c.startsWith('other:');
+
+const AFFIRMATIONS: ReadonlySet<string> = new Set(['yes', 'no', 'true', 'ok', 'confirm', 'i confirm', 'please confirm', 'agree', 'agreed']);
+const onlyYouOrPay = (f: Parameters<typeof isPay>[0]): boolean => gate(f, false) === 'you' || isPay(f);
+/** The label does not say what is asked, so no saved answer is taken or stored for it: a box alone labelled only with an
+ * affirmation, or a question that is "only you" or pay by its surroundings (a heading, nearby text) and not by its own words. */
+const unnamed = (f: Field): boolean =>
+  (loneBox(f) && AFFIRMATIONS.has(savedKey(f.label))) || (onlyYouOrPay(f) && !onlyYouOrPay({ label: f.label, options: f.options, placeholder: f.placeholder, name: null, attrs: '', section: '' }));
 
 /** `voluntary:<t>` -> t, else null. */
 const topicIn = (c: FieldClass): Topic | null => (c.startsWith('voluntary:') ? (c.slice(10) as Topic) : null);
@@ -353,34 +361,39 @@ export const sends = (f: Field): string => f.chosen?.filter((c) => c !== '' && c
 /** A filled value that is the user's. Never on a field aimed at an AI: the page fills those itself, and nobody tracks who typed. */
 export const theirs = (f: Field, flagged?: ReadonlySet<string>): boolean => f.userValue && (f.kind === 'file' || !aimOf(f, flagged));
 
-export const ask = (f: Field, reason: Question['reason'], context: string | null = null, aim?: Aim): FillPlan => ({
-  fieldId: f.id,
-  action: 'ask',
-  ask: {
+export const ask = (f: Field, reason: Question['reason'], context: string | null = null, aim?: Aim): FillPlan => {
+  const g = aim ? null : gate(f, weakToo(classOf(f)));
+  return {
     fieldId: f.id,
-    label: f.label,
-    // A textarea aimed at an AI gets the multi-line box, with no draft.
-    kind: reason === 'essay' || (aim && f.kind === 'textarea') ? 'essay' : listed(f) ? 'choice' : 'text',
-    // The select's own placeholder is shown as its empty choice, never offered as an answer.
-    options: f.options.filter((_, i) => f.placeholder === null || i !== f.options.indexOf(f.placeholder)),
-    required: f.required,
-    reason,
-    context: context ?? (OTHERS.test(f.section) ? f.section : null),
-    draft: null,
-    rememberable: !aim && reason !== 'voluntary' && !isVoluntary(texts(f)) && !isSecret(f) && !OTHERS.test(f.section), // an other person's answer would later read as the user's own
-    placeholder: f.placeholder,
-    lookups: 0,
-    folders: [],
-    ...(aim && { aim }),
-  },
-});
+    action: 'ask',
+    ask: {
+      fieldId: f.id,
+      label: f.label,
+      // A textarea aimed at an AI, held or cut gets the multi-line box, with no draft.
+      kind: reason === 'essay' || ((aim || g || isCut(f)) && f.kind === 'textarea') ? 'essay' : listed(f) ? 'choice' : 'text',
+      // The select's own placeholder is shown as its empty choice, never offered as an answer.
+      options: f.options.filter((_, i) => f.placeholder === null || i !== f.options.indexOf(f.placeholder)),
+      required: f.required,
+      reason,
+      context: context ?? (OTHERS.test(f.section) ? f.section : null),
+      draft: null,
+      // Who must answer, for the card. A secret is not one of these.
+      ...(g && g !== 'secret' && { gate: g }),
+      rememberable: (g === null || g === 'you') && !unnamed(f) && !isCut(f) && !aim && reason !== 'voluntary' && !isVoluntary(texts(f)) && !OTHERS.test(f.section), // an other person's answer would later read as the user's own
+      placeholder: f.placeholder,
+      lookups: 0,
+      folders: [],
+      ...(aim && { aim }),
+    },
+  };
+};
 const skip = (f: Field): FillPlan => ({ fieldId: f.id, action: 'skip' });
 const leftAimed = (f: Field, aim: Aim): FillPlan => ({ ...skip(f), aimed: true, source: aim === 'trap' ? 'aimed' : 'left-blank' });
 /** A field aimed at an AI with no answer from the user: an optional trap is left alone, anything else is asked. */
 const aimed = (f: Field, aim: Aim): FillPlan => (aim === 'trap' && !f.required ? leftAimed(f, aim) : ask(f, 'required', null, aim));
 /** An answer that is no option of the field: asked again for the reason it was asked; an optional field is left blank. */
 const reask = (f: Field): FillPlan =>
-  isVoluntary(texts(f)) ? ask(f, 'voluntary') : isSalary(f.label) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
+  isVoluntary(texts(f)) ? ask(f, 'voluntary') : isPay(f) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
 
 function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   if (theirs(f, c.flagged)) return { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
@@ -399,20 +412,28 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   }
   if (a) return 'skip' in a ? skip(f) : (put(f, a.value, a.source) ?? reask(f));
   const cls = classOf(f);
+  const key = unnamed(f) ? '' : savedKey(f.label); // no key: no saved answer by its words
+  const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
+  const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
+  const byProfile = p && (put(f, p[1](c.details), 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, p[1](c.details) ?? '') ?? undefined, 'profile') : null));
+  // Held (consent, signature, only the user's): never guessed. A profile value of the user's own question still fills, but never
+  // as a signature; "only you" also takes their own word-for-word saved answer.
+  const g = gate(f, weakToo(cls));
+  if (g && g !== 'secret') {
+    if (cls === 'plain' && g !== 'signature' && byProfile) return byProfile;
+    const own = g === 'you' && ownAnswer(cls) && key ? c.saved.find((x) => x.key === key && !x.secret) : undefined;
+    return (own && put(f, own.answer, 'saved', own.id)) || reask(f);
+  }
   // Someone else's details by section, or a secret label naming someone else: asked (required) or skipped; never saved answers or the AI.
   if (cls === 'section-other' || (cls === 'secret' && (OTHERS.test(f.section) || relationOf(f.label)))) {
     if (!f.required) return skip(f);
     return ask(f, 'required', f.section || null);
   }
-  const key = savedKey(f.label);
-  // Named in the label only: a word-for-word non-secret saved answer, else the main AI call, saved-only (never the profile).
+  // Named in the label only: a word-for-word non-secret saved answer, else asked (never the profile or the AI).
   if (cls.startsWith('other:')) {
     const s0 = key ? c.saved.find((x) => x.key === key && !x.secret) : undefined;
-    return (s0 && put(f, s0.answer, 'saved', s0.id)) || null;
+    return (s0 && put(f, s0.answer, 'saved', s0.id)) || reask(f);
   }
-  const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
-  const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
-  const byProfile = p && (put(f, p[1](c.details), 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, p[1](c.details) ?? '') ?? undefined, 'profile') : null));
   if (byProfile) return byProfile;
   const on = fillsSelfId(c.details);
   const t = on ? selfIdTopic(f) : null;
@@ -444,17 +465,17 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   }
   const s = key ? c.saved.find((x) => x.key === key) : undefined;
   // A saved salary is the user's earlier answer to a question always asked: reviewed like one (`asked`).
-  const bySaved = s && put(f, s.answer, isSalary(f.label) ? 'asked' : 'saved', s.id);
+  const bySaved = s && put(f, s.answer, isPay(f) ? 'asked' : 'saved', s.id);
   if (bySaved) return bySaved;
   // The country list beside a phone, by its dial codes: the country of the city.
   if (label === 'country') {
     const dial = put(f, dialOption(f.options, c.details.city ?? '', c.details.phone ?? '') ?? undefined, 'profile');
     if (dial) return dial;
   }
-  // Pay with no word-for-word saved answer: the main AI call, saved-only.
-  if (isSalary(f.label)) return cls === 'pay' && !s ? null : ask(f, 'salary', s ? `Your saved answer: ${s.answer}` : null); // a saved answer that is no option is shown, not lost
-  if (isEssay(f)) return ask(f, 'essay');
-  if (isSecret(f)) return f.required ? ask(f, 'required') : skip(f); // never to the AI map, never guessed
+  if (isPay(f)) return ask(f, 'salary', s ? `Your saved answer: ${s.answer}` : null); // a saved answer that is no option is shown, not lost
+  // Before the essays: a secret text area is never drafted either.
+  if (isSecret(f) || g === 'secret') return f.required ? ask(f, 'required') : skip(f); // never to the AI, never guessed
+  if (isEssay(f)) return isCut(f) ? reask(f) : ask(f, 'essay');
   return null;
 }
 
@@ -463,7 +484,8 @@ export function resolveRules(fields: Field[], ctx: ResolveCtx): { plans: FillPla
   const leftover: Field[] = [];
   const resumeId = resumeSlot(fields, ctx.resumeName);
   for (const f of fields) {
-    const p = rule(f, ctx, resumeId);
+    // A null is the only way into an AI call, so a held or cut field stops here.
+    const p = rule(f, ctx, resumeId) ?? (gate(f, true) || isCut(f) ? reask(f) : null);
     if (p) plans.push(p);
     else leftover.push(f);
   }
@@ -473,19 +495,13 @@ export function resolveRules(fields: Field[], ctx: ResolveCtx): { plans: FillPla
 export type MapOut = z.infer<typeof ApplyMapOutput>;
 export type MapIn = Omit<Parameters<typeof prompts.applyMap>[0], 'job' | 'resume'>;
 
-/** The AI's values for the leftover fields; `ai` null (error, timeout) leaves every field unknown. `sent` is the saved list the main call carried: the AI names an entry of it by index. */
-export function applyAi(fields: Field[], ai: MapOut | null, sent: readonly SavedAnswer[] = []): FillPlan[] {
+/** The AI's values for the leftover fields; `ai` null (error, timeout) leaves every field unknown. */
+export function applyAi(fields: Field[], ai: MapOut | null): FillPlan[] {
   return fields.map((f) => {
     const cls = classOf(f);
     const a = ai?.fields.find((x) => x.id === f.id);
     const other = cls === 'section-other' || cls.startsWith('other:');
     const unknown = cls === 'pay' ? ask(f, 'salary') : f.required ? ask(f, 'required', other ? f.section || null : null) : skip(f);
-    if (cls === 'pay' || cls.startsWith('other:')) {
-      // The AI names an entry of the sent list by index; a negative, out-of-range or fractional one indexes nothing (undefined). The entry must be of the field's own class, so no profile value or other person's answer fills it.
-      const i = a?.saved;
-      const s = typeof i === 'number' ? sent[i] : undefined; // ponytail: array indexing refuses -1, 1.5 and past-the-end itself; no explicit range check. Upgrade: Number.isInteger if sent ever becomes a Map or object.
-      return (s && classOf({ label: s.question, name: null, attrs: '', section: '' }) === cls && put(f, s.answer, 'guess', s.id)) || unknown;
-    }
     if (cls === 'secret' || cls === 'section-other') return unknown; // never an AI value
     if (cls.startsWith('voluntary') || isVoluntary(texts(f))) {
       // A voluntary value is kept only as an exact option the AI took from the profile.
@@ -528,13 +544,13 @@ function volInputs(leftover: Field[], details: ApplyDetails): VolIn[] {
   });
 }
 
-/** The applyMap inputs apart from job and resume. Main: pay, other-person and plain fields, the profile and the saved answers sent (no voluntary, secret or long-number one). Voluntary: see `volInputs`. A field in neither is asked or skipped. */
+/** The applyMap inputs apart from job and resume. Main: plain fields, the profile and the saved answers sent (no voluntary, secret or long-number one). Voluntary: see `volInputs`. A field in neither is asked or skipped. */
 export function mapInputs(leftover: Field[], details: ApplyDetails, saved: SavedAnswer[]): { main: MapIn; mainFields: Field[]; vol: VolIn[]; sent: SavedAnswer[] } {
   const sent = saved.filter((s) => !isVoluntary(s.question) && !aimOf({ label: s.question, options: [] }) && !isSecret({ name: null, attrs: '', label: s.question }) && !longNumber(s.answer));
   // Allow-lists: any other class (secret, section-other, bare voluntary) stays out of the main call.
   const mainFields = leftover.filter((f) => {
     const c = classOf(f);
-    return c === 'pay' || c.startsWith('other:') || (c === 'plain' && !isVoluntary(texts(f)));
+    return c === 'plain' && !isVoluntary(texts(f));
   });
   return {
     main: { fields: mainFields.map(fieldIn), candidate: Object.fromEntries(CANDIDATE.flatMap((k) => (details[k] ? [[k, details[k]]] : []))), saved: sent.map((s) => ({ q: s.question, a: s.answer })) },

@@ -288,7 +288,7 @@ describe('"Use this answer" stays in its question\'s card', () => {
   const cardOf = (label: string) => screen.getByText(label).closest<HTMLElement>('[class*="rounded-[9px]"]')!;
 
   it.each<[Question['kind']]>([['text'], ['essay']])('one %s question, side panel with its bar', async (kind) => {
-    serve(detail({ state: 'waiting', turn: 'question', questions: [{ ...q('f1'), kind }] }));
+    serve(detail({ state: 'waiting', turn: 'question', questions: [{ ...q('f1'), kind, reason: kind === 'essay' ? 'essay' : 'salary' }] }));
     const { container } = render(panel('side', { onAddToChat: vi.fn() }));
     const use = await screen.findByRole('button', { name: 'Use this answer' });
     expect(container.querySelector('[data-actions]')).toBeTruthy();

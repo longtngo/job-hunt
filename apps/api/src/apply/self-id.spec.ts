@@ -5,7 +5,9 @@ import type { Field } from './extract';
 import { leftWhy } from '../fill/policy';
 import { BASE, DON, I4, ON, planOf, ROWS, row, rulePlan, TODAY } from './self-id.fixture';
 
-const CHANGED = [22, 45, 46, 50, 51, 52, 53, 54, 55, 57, 58, 72, 73, 74, 75, 79, 81, 82, 83, 84, 88, 103, 104, 111, 112];
+const CHANGED = [22, 45, 46, 50, 51, 52, 53, 54, 55, 57, 58, 60, 63, 64, 65, 66, 68, 69, 70, 72, 73, 74, 75, 79, 81, 82, 83, 84, 85, 86, 88, 98, 101, 103, 104, 111, 112];
+/** Held and optional (a consent box, being old enough, citizenship): left blank. */
+const SKIPPED = [60, 63, 64, 65, 66, 68, 69, 70, 85, 86, 101];
 const saved = (question: string, answer: string): SavedAnswer => ({ id: 1, key: question.toLowerCase(), question, answer, uses: 0, lastUsedOn: null, secret: false });
 
 describe('one list of personal questions', () => {
@@ -13,7 +15,7 @@ describe('one list of personal questions', () => {
     const now = ROWS.map((_, i) => planOf(row(i), BASE));
     expect(now.flatMap((p, i) => (p !== TODAY[i] ? [i] : []))).toEqual(CHANGED);
     // 112: "Racial identity" lists the saved race word for word, so it is filled instead (accepted)
-    for (const i of CHANGED) expect([i, now[i]]).toEqual([i, i === 112 ? 'select:Asian(profile)' : 'ASK']);
+    for (const i of CHANGED) expect([i, now[i]]).toEqual([i, i === 112 ? 'select:Asian(profile)' : SKIPPED.includes(i) ? 'SKIP' : 'ASK']);
   });
 
   it('I1: the four new keys and a switch that is not true are never read', () => {
@@ -265,7 +267,7 @@ describe('one voluntary call per field', () => {
   it('I2: no voluntary field in the main call, on or off; candidate keys are the allow-list', () => {
     for (const d of [BASE, ON]) {
       const left = ROWS.flatMap((_, i) => resolveRules([row(i)], { details: d, resumeName: null, saved: [], answers: {} }).leftover);
-      // another person's question stays in the main call, saved-only and with no detail
+      // r98, another person's question, is left out here: the rules never leave one over (saved or asked)
       const m = mapInputs(left.filter((f) => f.id !== 'r98'), d, []);
       expect(m.mainFields.filter((f) => selfIdTopic(f) || isVoluntary([f.label, f.attrs, ...f.options].join('\n'))).map((f) => f.id)).toEqual([]);
       expect(Object.keys(m.main.candidate).every((k) => (CANDIDATE as readonly string[]).includes(k))).toBe(true);
@@ -281,9 +283,8 @@ describe('one voluntary call per field', () => {
     for (const o of pay) {
       const x = row(0, o);
       expect([o.label, o.kind, selfIdTopic(x), rulePlan(x, ON)]).toEqual([o.label, o.kind, null, rulePlan(x, BASE)]);
-      const m = mapInputs([x], ON, []);
-      expect([m.mainFields, m.vol]).toEqual([[x], []]);
-      expect(applyAi(m.mainFields, null)[0].ask).toMatchObject({ reason: 'salary' });
+      const r = resolveRules([x], { details: ON, resumeName: null, saved: [], answers: {} });
+      expect(r.leftover).toEqual([]);
     }
   });
 

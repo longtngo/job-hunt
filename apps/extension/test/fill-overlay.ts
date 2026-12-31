@@ -11,7 +11,7 @@ export const SHOTS = process.env.JH_SHOTS;
 export const QUOTE = 'Ran the night dispatch board';
 export const SECOND_QUOTE = 'Found you on the company website';
 
-export type Answer = string | { ai: string; quote?: string } | 'essay' | { left: string };
+export type Answer = string | { ai: string; quote?: string; basis?: 'saved'; saved?: string } | 'essay' | { left: string };
 
 export async function fakeApp() {
   const state = { origin: '', pages: {} as Record<string, string>, answers: {} as Record<string, Answer>, asked: [] as string[] };
@@ -23,7 +23,7 @@ export async function fakeApp() {
     if (a === 'essay') return { ...base, state: 'pending', essay: true };
     if (typeof a === 'string') return { ...base, state: 'fill', value: a, from: 'details' };
     if ('left' in a) return { ...base, state: 'left', why: a.left };
-    return { ...base, state: 'fill', value: a.ai, from: 'ai', quote: a.quote };
+    return { ...base, state: 'fill', value: a.ai, from: 'ai', quote: a.quote, basis: a.basis, saved: a.saved };
   };
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];

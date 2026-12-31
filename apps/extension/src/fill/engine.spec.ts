@@ -158,6 +158,23 @@ describe('start', () => {
     expect(w.reports.at(-1)?.entries.map((e) => e.id)).toEqual(['a', 'b', 'c']);
   });
 
+  it('a saved answer keeps its question, which stays out of the reports, until a later answer takes its place', async () => {
+    const w = world({ id: 'a' });
+    w.answer = (_f, n) => reply(`r${n}`, n === 1 ? ({ ...ai('a'), quote: 'Secret Quote', basis: 'saved', saved: 'Secret Question' } as FillItem) : ai('a'));
+    w.io.writeField.mockImplementation(async () => 'busy');
+    await w.start();
+    expect(w.engine.entries()[0]).toMatchObject({ basis: 'saved', saved: 'Secret Question' });
+    await w.run(61_000);
+    expect(w.reports.at(-1)?.entries[0]).toMatchObject({ why: 'busy', basis: 'saved' });
+    expect(JSON.stringify(w.reports)).not.toMatch(/Secret/);
+    w.io.writeField.mockImplementation(w.write);
+    void w.engine.retry();
+    await w.run();
+    expect(w.state('a')).toBe('ai');
+    expect(w.engine.entries()[0]).toEqual(expect.not.objectContaining({ basis: 'saved' }));
+    expect([w.engine.entries()[0].saved, w.engine.entries()[0].quote]).toEqual([undefined, undefined]);
+  });
+
   it('a second press does nothing, and a page with no field says so', async () => {
     const w = world({ id: 'a' }, { id: 'b' });
     await w.start();

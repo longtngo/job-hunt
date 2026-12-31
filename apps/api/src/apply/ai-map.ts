@@ -1,6 +1,7 @@
-// The AI step after the rules (backlog 28): the main applyMap call (pay and other-person fields saved-only, plain fields) and,
+// The AI step after the rules (backlog 28): the main applyMap call (plain fields, the saved answers it may be told) and,
 // in parallel, one voluntary call per field (with only its own detail). The runner and the matching probe both call this.
 import { ApplyMapOutput, prompts } from '@jh/shared';
+import { mayTell } from '../fill/policy';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import type { Field } from './extract';
@@ -16,13 +17,13 @@ const count = (fields: Field[]): Record<string, number> => {
 };
 
 export type MapLog = (event: Record<string, unknown>) => void;
-/** One event per call that had fields: class counts (a voluntary call: only how many) and, for a failed call, the error's name; never a label, value, detail, saved text or message. */
-function logCall(log: MapLog | undefined, call: 'main' | 'voluntary', fields: Field[], out: MapOut | null, error: string | null, plans: FillPlan[]): void {
+/** One event per call that had fields: class counts (a voluntary call: only how many), the form's `held` fields and, for a failed call, the error's name; never a label, value, detail, saved text or message. */
+function logCall(log: MapLog | undefined, call: 'main' | 'voluntary', fields: Field[], out: MapOut | null, error: string | null, plans: FillPlan[], held?: number): void {
   if (!log || !fields.length) return;
   const kept = new Set(plans.filter((p) => p.source === 'guess').map((p) => p.fieldId));
   // A voluntary call's fields are never split by class: the class would tell what was asked.
   const tally = (fs: Field[]): Record<string, number> => (call === 'main' ? count(fs) : fs.length ? { voluntary: fs.length } : {});
-  log({ event: 'applyMap', call, ok: out !== null, ...(error ? { error } : {}), sent: tally(fields), kept: tally(fields.filter((f) => kept.has(f.id))), rejected: tally(fields.filter((f) => !kept.has(f.id))), flagged: plans.filter((p) => p.aimed || p.ask?.aim).length });
+  log({ event: 'applyMap', call, ok: out !== null, ...(error ? { error } : {}), sent: tally(fields), kept: tally(fields.filter((f) => kept.has(f.id))), rejected: tally(fields.filter((f) => !kept.has(f.id))), flagged: plans.filter((p) => p.aimed || p.ask?.aim).length, ...(held ? { held } : {}) });
 }
 
 type Mapped = { out: MapOut | null; error: string | null };
@@ -47,9 +48,9 @@ export async function mapVol(vol: VolIn[], call: (input: MapIn) => Promise<Mappe
 export async function mapLeftover(
   leftover: Field[],
   ctx: ResolveCtx,
-  o: { models: Models; job: { company: string; title: string }; resume: string | null; signal: AbortSignal; log?: MapLog },
+  o: { models: Models; job: { company: string; title: string }; resume: string | null; signal: AbortSignal; log?: MapLog; /** How many of the form's fields the rules held, for the log. */ held?: number },
 ): Promise<FillPlan[]> {
-  const i = mapInputs(leftover, ctx.details, ctx.saved); // built once: `i.sent` is the very list the main call indexes (I11)
+  const i = mapInputs(leftover, ctx.details, ctx.saved.filter(mayTell));
   const call = (input: MapIn | null, resume: string | null): Promise<Mapped> =>
     input
       ? runTask(o.models, 'applyMap', prompts.applyMap({ ...input, job: o.job, resume }), ApplyMapOutput, o.signal).then(
@@ -60,8 +61,8 @@ export async function mapLeftover(
   const [{ out: main, error: mainErr }, vol] = await Promise.all([call(i.mainFields.length ? i.main : null, o.resume), mapVol(i.vol, (input) => call(input, null), o.signal)]);
   o.signal.throwIfAborted();
   // Each call's output fills only the fields that call was sent (I4).
-  const mainPlans = applyAi(i.mainFields, main, i.sent);
-  logCall(o.log, 'main', i.mainFields, main, mainErr, mainPlans);
+  const mainPlans = applyAi(i.mainFields, main);
+  logCall(o.log, 'main', i.mainFields, main, mainErr, mainPlans, o.held);
   for (const r of vol) logCall(o.log, 'voluntary', [r.field], r.out, r.error, [r.plan]);
   const byId = new Map([...mainPlans, ...vol.map((r) => r.plan)].map((p) => [p.fieldId, p]));
   return leftover.map((f) => byId.get(f.id) ?? applyAi([f], null)[0]);

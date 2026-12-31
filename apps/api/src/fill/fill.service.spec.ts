@@ -3,7 +3,7 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { classOf, selfIdTopic } from '../apply/resolve';
+import { classOf, type FillPlan, resolveRules, selfIdTopic } from '../apply/resolve';
 import { BASE, row, ROWS } from '../apply/self-id.fixture';
 import { putCareer } from '../career/state';
 import { profile, resumes } from '../db/schema';
@@ -374,8 +374,8 @@ describe('lists', () => {
   const kinds = ['select', 'radio', 'checkbox', 'buttons', 'combobox'] as const;
   it('a list we could not read is left and not sent, unless a rule answers it', async () => {
     const r = await done(start([...kinds.map((kind) => field(kind, `Which ${kind}?`, { kind })), field('city', 'City', { kind: 'combobox' }), field('free', 'Q1')]));
-    // A checkbox with no options is a lone box: the policy takes it as consent first.
-    expect(r.items.map(value)).toEqual(['no-answer', 'no-answer', 'consent', 'no-answer', 'no-answer', 'Austin', 'no-answer']);
+    // A checkbox with no options is a lone box: the user's own to tick.
+    expect(r.items.map(value)).toEqual(['no-answer', 'no-answer', 'you', 'no-answer', 'no-answer', 'Austin', 'no-answer']);
     expect(idsIn(s.map[0].prompt)).toEqual(['free']);
   });
 
@@ -565,6 +565,101 @@ describe('caps', () => {
     expect(idsIn(s.map[0].prompt)).toEqual(['ashby']);
     const many = start(Array.from({ length: 101 }, (_, i) => field(`n${i}`, 'Full name')));
     expect([many.items.filter((i) => i.state === 'fill').length, why(item(many, 'n100'))]).toEqual([100, 'cut']);
+  });
+});
+
+describe('held questions (backlog 264): both fillers, one answer, no AI', () => {
+  const YN: Partial<Parameters<typeof field>[2]> = { kind: 'radio', options: ['Yes', 'No'] };
+  const box = (label: string): Partial<Parameters<typeof field>[2]> => ({ kind: 'checkbox', options: [label] });
+  const PRIVACY = { section: 'Privacy Policy' };
+  const AI = 'By selecting Yes, I am consenting to the use of AI for evaluating my candidacy.';
+  const TRUE = 'By selecting "I agree", I understand that the information I have provided is true and complete.';
+  const LONG = `About your availability: ${'and any other notes for the team, '.repeat(10)}thank you`;
+  const SAVED: [string, string][] = [
+    ['Privacy Policy', 'Yes - I consent'], [AI, 'Yes'], ['Please type YES', 'YES'], ['Signature', 'A. Byron'], ['Have you ever been convicted of a felony?', 'No'],
+    ['Citizenship', 'Canadian'], ['Open to weekends', 'Open to weekends'], ['Desired salary', '120000'], ["Referrer's name", 'Sam'], ['Favourite editor', 'vim'], ['Notice period', '2 weeks'], ['Agreement', 'I agree to the terms2'],
+    ['Gender', 'Male'], ['Want updates from our partners?', 'Yes'], ['Partner offers', 'Partner offers'],
+    ['Accept', 'Accept *'], ['If yes, please explain', 'DUI 2015'], ['Amount', '90000'],
+  ];
+  /** Label, the field, Apply for me's plan, Fill the form's item. */
+  const ROWS: [string, Parameters<typeof field>[2], string, string][] = [
+    ['Privacy Policy', { kind: 'radio', options: ['Yes - I consent', 'No - I do not consent'] }, 'ask required consent', 'left consent'],
+    [AI, YN, 'ask required consent', 'left consent'],
+    [TRUE, { kind: 'radio', options: ['I agree'] }, 'ask required consent', 'left consent'],
+    ['Please type YES', {}, 'ask required consent', 'left consent'],
+    ['Notice period', { ...PRIVACY, kind: 'select', options: ['2 weeks', '1 month'] }, 'ask required consent', 'left consent'],
+    // Two options that read alike once cleaned: the rules see a text box, and Fill's saved answer must still not agree for the user.
+    ['Agreement', { kind: 'select', options: ['I agree to the terms²', 'I agree to the terms2'] }, 'ask required consent', 'left consent'],
+    ['Want updates from our partners?', { ...PRIVACY, ...YN }, 'ask required consent', 'left consent'],
+    ['Partner offers', { ...PRIVACY, ...box('Partner offers') }, 'ask required consent', 'left consent'],
+    // "Only you" by its heading, but a self-identification question: the saved "Male" is never written for them.
+    ['Gender', { section: 'Background check', kind: 'select', options: ['Male', 'Female'] }, 'ask voluntary you', 'left you'],
+    ['Signature', {}, 'ask required signature', 'left signature'],
+    ['Full name', { section: 'Signature' }, 'ask required signature', 'left signature'],
+    ['Signature', { userValue: true, value: 'Me', formValue: 'Me' }, 'keep Me typed', 'keep'],
+    ['Email', PRIVACY, 'fill ada@byron.test profile', 'fill ada@byron.test details'], // a text box: its heading does not hold it
+    ['City', { ...PRIVACY, kind: 'select', options: ['Austin', 'Boston'] }, 'select Austin profile', 'fill Austin details'],
+    ['Have you ever been convicted of a felony?', YN, 'check No saved', 'fill No ai saved Have you ever been convicted of a felony?'],
+    ['Have you ever been convicted of a felony?', { maxLength: 1 }, 'fill No saved', 'left too-long'],
+    ['Have you ever been convicted of a felony?', { kind: 'select', options: ['No²', 'No2'] }, 'ask required you remember', 'left you'],
+    ['Do you have a criminal record?', {}, 'ask required you remember', 'left you'],
+    ['Do you have a criminal record?', { required: false }, 'skip', 'left you'],
+    ['Citizenship', { section: 'Spouse' }, 'ask required you', 'left you'],
+    ['Citizenship', { section: 'Emergency contact' }, 'ask required you', 'left you'],
+    ['Open to weekends', box('Open to weekends'), 'check Open to weekends saved', 'fill Open to weekends ai saved Open to weekends'],
+    ['Willing to travel', box('Willing to travel'), 'ask required you remember', 'left you'],
+    ['Desired salary', {}, 'fill 120000 asked', 'fill 120000 ai saved Desired salary'],
+    ['Desired hourly rate', {}, 'ask salary remember', 'left pay'],
+    ['Level', { kind: 'select', options: ['Expected pay 1²', 'Expected pay 12'] }, 'ask salary remember', 'left pay'],
+    ['Desired salary', { section: 'Spouse' }, 'ask required', 'left pay'],
+    ["Referrer's name", {}, 'fill Sam saved', 'fill Sam details'],
+    ['Emergency contact phone', {}, 'ask required remember', 'left other-person'],
+    ['Favourite editor', {}, 'fill vim saved', 'fill vim details'],
+    ['Tell us your social security number', { kind: 'textarea' }, 'ask required', 'left secret'],
+    [LONG, {}, 'ask required', 'left cut'],
+    // A required mark is no part of the words.
+    // A mark between two words parts them.
+    ...['Gender*Required', 'Race *Required field', 'Age *Required', 'Disability *Required', 'Marital status*Select', 'Race*Gender', '* Age', 'Age＊'].map((l): (typeof ROWS)[number] => [l, {}, 'ask voluntary', 'left voluntary']),
+    ['Your answer', { attrs: 'Gender*Select...' }, 'ask voluntary', 'left voluntary'],
+    ['Signature ✱', {}, 'ask required signature', 'left signature'],
+    ["Today's date", { section: 'Signature ✱' }, 'ask required signature', 'left signature'],
+    ['Initials ✱', {}, 'ask required signature', 'left signature'],
+    ['Privacy policy ✱', {}, 'ask required consent', 'left consent'],
+    ['I agree ✱', {}, 'ask required consent', 'left consent'],
+    ['Convictions ✱', {}, 'ask required you remember', 'left you'],
+    ['Rate ✱', {}, 'ask salary remember', 'left pay'],
+    ['Acknowledge *', {}, 'ask required consent', 'left consent'],
+    ['Accept (required)', {}, 'ask required consent', 'left consent'],
+    ['Accept *', box('Accept *'), 'ask required consent', 'left consent'],
+    ['Do you consent to a background check? ✱', YN, 'ask required you remember', 'left you'],
+    // Held or pay only by the heading: the label alone would not say what a saved answer is about.
+    ['If yes, please explain', { section: 'Criminal history' }, 'ask required you', 'left you'],
+    ['Amount', { section: 'Salary expectations' }, 'ask salary', 'left pay'],
+  ];
+  const planned = (p: FillPlan) => {
+    if (p.action === 'skip') return 'skip';
+    if (p.action !== 'ask') return `${p.action} ${p.value} ${p.source}`;
+    return ['ask', p.ask!.reason, p.ask!.gate, p.ask!.rememberable && 'remember'].filter(Boolean).join(' ');
+  };
+  const shown = (i: FillItem) => (i.state === 'fill' ? [`fill ${i.value} ${i.from}`, i.basis, i.saved].filter(Boolean).join(' ') : i.state === 'left' ? `left ${i.why}` : i.state);
+
+  it('each row: Fill leaves what Apply for me asks or skips, fills what it fills, and nothing reaches a model', async () => {
+    for (const [question, answer] of SAVED) s.answers.add({ question, answer });
+    s.job(PAGE);
+    const fields = ROWS.map(([label, o], i) => field(`g${i}`, label, o));
+    const rules = resolveRules(fields, { details: DETAILS, resumeName: null, saved: s.answers.list(), answers: {} });
+    expect(rules.leftover).toEqual([]);
+    expect(fields.map((x, i) => [i, x.label, planned(rules.plans[i])])).toEqual(ROWS.map(([label, , apply], i) => [i, label, apply]));
+    const r = await done(start(fields));
+    expect(r.items.map((x, i) => [i, fields[i].label, shown(x)])).toEqual(ROWS.map(([label, , , fill], i) => [i, label, fill]));
+    expect(allPrompts()).toBe('');
+    expect(logged).toContainEqual(expect.objectContaining({ event: 'fill', held: 33 }));
+  });
+
+  it('a self-identification list with pay words around it is still filled with the switch on', async () => {
+    s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, ...BASE, fillSelfId: true }) }).where(eq(profile.id, 1)).run();
+    const r = await done(start([field('g', 'Gender', { kind: 'select', options: ['Male', 'Female'], attrs: 'salary and compensation are not affected' })]));
+    expect(shown(item(r, 'g'))).toBe('fill Female details');
   });
 });
 

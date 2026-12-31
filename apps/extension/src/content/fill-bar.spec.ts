@@ -114,7 +114,7 @@ it.each([
 });
 
 describe('the bar of a run', () => {
-  type E = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean };
+  type E = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string };
   const e = (id: string, state: string, more: Partial<E> = {}): E => ({ id, label: `Q ${id}`, required: true, state, ...more });
   const counts = (entries: E[]) => ({
     check: entries.filter((x) => x.state === 'ai' || x.unchecked).length,
@@ -246,13 +246,23 @@ describe('the bar of a run', () => {
 
     it('has the open items first, then the optional ones and the details folded', () => {
       open([e('1', 'yours'), e('2', 'ai'), e('3', 'left', { why: 'pay' }), e('4', 'left', { required: false, why: 'voluntary' }),
-        e('5', 'checked'), e('6', 'stuck'), e('7', 'writing'), e('8', 'cleared'), e('9', 'typed'), e('10', 'edited')]);
+        e('5', 'checked'), e('6', 'stuck'), e('7', 'writing'), e('8', 'cleared', { basis: 'saved' }), e('9', 'typed'), e('10', 'edited')]); // 8: cleared, so no longer named saved
       expect(rows()).toEqual([
-        `Q 2: ${TEXTS.tagAi}`, 'Q 3: Pay is never guessed', `Q 6: ${TEXTS.tagStuck}`, `Q 7: ${TEXTS.starting}`, `Q 8: ${TEXTS.tagLeft}`,
+        `Q 2: ${TEXTS.tagAi}`, `Q 3: ${TEXTS.listWhy.pay}`, `Q 6: ${TEXTS.tagStuck}`, `Q 7: ${TEXTS.starting}`, `Q 8: ${TEXTS.tagLeft}`,
       ]);
       const folded = [...root.querySelectorAll('[data-k="rows"] > details')].map((d) =>
         [d.querySelector('summary')!.textContent, [...d.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))]);
       expect(folded).toEqual([['1 optional left empty', ['Q 4: Never sent to the AI']], ['1 from your details', ['Q 1']]]);
+    });
+
+    it('gives a left question its own shorter word where the text under the field is longer', () => {
+      open([e('1', 'left', { why: 'you' }), e('2', 'left', { why: 'consent' })]);
+      expect(rows()).toEqual([`Q 1: ${TEXTS.listWhy.you}`, `Q 2: ${TEXTS.why.consent}`]);
+    });
+
+    it('names a saved answer to check by its own word', () => {
+      open([e('1', 'ai', { basis: 'saved' }), e('2', 'ai')]);
+      expect(rows()).toEqual([`Q 1: ${TEXTS.tagSaved}`, `Q 2: ${TEXTS.tagAi}`]);
     });
 
     it('draws a label as the page wrote it, never as markup or as text a find could read', () => {

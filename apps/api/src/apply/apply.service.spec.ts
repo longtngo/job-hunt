@@ -131,7 +131,7 @@ class FakeRunner {
   answer(a: z.infer<typeof AnswerInput>, remember: (label: string, value: string, essay: boolean) => void): void {
     const q = this.questions.find((x) => x.fieldId === a.fieldId);
     if (!q) throw new ConflictException('That field is not asked.');
-    if (a.remember && a.value !== undefined) remember(q.label, a.value, q.kind === 'essay');
+    if (a.remember && a.value !== undefined) remember(q.label, a.value, q.reason === 'essay');
   }
   drafted = true;
   async draftAgain(fieldId: string, mine?: string): Promise<boolean> {

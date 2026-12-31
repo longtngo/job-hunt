@@ -4,7 +4,7 @@ import type { Field } from '@jh/shared/form-scan';
 import { ghUpload, ghUploaded, typeahead } from '../../test/fixtures/forms/api-fixtures';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { noteInput, readBack, readFields, restore, touched, writeField } from './write';
-import { idle } from './dropdown';
+import { idle, menuOpen } from './dropdown';
 import { armGuard, ours } from '../content/submit-guard';
 import { wait, keyIn, press, $, target, fill, RESUME, NAME_EMAIL, page, mouse, load, BOXES, COUNTRY, shows, open, submitsSeen, sends, act, once } from '../../test/write-jsdom';
 
@@ -894,6 +894,8 @@ describe('minors', () => {
     ['a shadow', 'filter', 'drop-shadow(0px 0px 2px gray)', 'ok'],
   ])('filtered, %s: %s %s: %s', async (where, prop, value, result) => {
     page('<label>Pick<input id="p"></label>');
+    // The dropdown test before this one: its menu counts as open for a moment more.
+    await vi.waitUntil(() => !menuOpen());
     const t = target('Pick');
     (where === 'around it' ? $<HTMLElement>('form') : $<HTMLElement>('#p')).style.setProperty(prop, value);
     expect(await writeField(t, fill('a'))).toBe(result);

@@ -184,7 +184,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const resumeFile = useProfile().data?.applyResume ?? null; // the file applications get
   // Questions live on a run with a page open: a queued run has none yet and a confirm run none left (its 1 s poll would buy nothing).
   const asking = applyOn && job?.applying && job.applying.state !== 'queued' && job.applying.state !== 'confirm' ? job.applying.runId : null;
-  const essays = useApplyRun(asking).data?.questions.filter((q) => q.kind === 'essay' && !q.aim) ?? []; // never a draft for text aimed at an AI
+  const essays = useApplyRun(asking).data?.questions.filter((q) => q.reason === 'essay' && !q.aim) ?? []; // never a draft for text aimed at an AI
   const stop = useStopChat(jobId);
   const clear = useClearChat(jobId);
   useEffect(() => { if (clear.error) keep.current?.focus(); }, [clear.error]);

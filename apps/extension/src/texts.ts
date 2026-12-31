@@ -94,6 +94,7 @@ export const TEXTS = {
   site: (host: string) => `Site: ${host}`,
   notInApp: 'Not in Job hunt yet.',
   tagAi: 'Written by AI',
+  tagSaved: 'Your saved answer',
   tagChecked: 'Checked',
   tagEdited: 'Edited by you',
   tagTyped: 'You typed this',
@@ -108,10 +109,14 @@ export const TEXTS = {
   fromResume: (quote: string) => `Resume: “${quote}”`,
   essaySource: 'Written from your resume and the job post',
   notChecked: 'Written by AI, not checked',
+  savedFor: 'You saved this answer for:',
+  savedNotChecked: 'Your saved answer, not checked',
   tagCovered: 'Something covers this button.',
+  // The List's shorter word where the text under the field would wrap the row.
+  listWhy: { you: 'Only you can answer', pay: 'Pay is never guessed' },
   // Why a field is left, under it. `refused` and after are not in the prototype.
   why: {
-    pay: 'Pay is never guessed',
+    pay: 'Pay is never guessed. No saved answer.',
     consent: 'Only you can agree',
     voluntary: 'Never sent to the AI',
     'no-answer': 'Not in your details',
@@ -119,7 +124,7 @@ export const TEXTS = {
     'no-file': 'Attach your resume yourself.',
     'needs-job': 'Add this job to get a draft',
     'ai-use': 'Asks about AI use. Answer it yourself.',
-    you: 'Only you can answer',
+    you: 'Only you can answer. No saved answer.',
     signature: 'Only you can sign',
     secret: 'Never sent to the AI',
     'other-person': 'About someone else',

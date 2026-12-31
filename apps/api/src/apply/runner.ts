@@ -40,6 +40,7 @@ import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } fro
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
 import type { ResumeFile, Source } from '../resumes/current';
 import { mapLeftover } from './ai-map';
+import { heldCount } from './held';
 import { type Aim, aimOf, aimText, ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, sends, theirs, unmarked } from './resolve';
 
 export interface RunHost {
@@ -764,8 +765,8 @@ export class ApplyRunner {
     if (a.skip) this.answers[q.fieldId] = { skip: true };
     else if (a.value === undefined) throw new BadRequestException('value: Write an answer or skip the question.');
     else {
-      this.answers[q.fieldId] = { value: a.value, source: q.kind !== 'essay' || q.aim ? 'asked' : a.value === q.draft ? 'essay' : 'essay-edited' };
-      if (a.remember && q.rememberable) remember(q.label, a.value, q.kind === 'essay'); // a secret or voluntary answer is never saved
+      this.answers[q.fieldId] = { value: a.value, source: q.reason !== 'essay' || q.aim ? 'asked' : a.value === q.draft ? 'essay' : 'essay-edited' };
+      if (a.remember && q.rememberable) remember(q.label, a.value, q.reason === 'essay'); // a secret or voluntary answer is never saved
     }
     this.questions = this.questions.filter((x) => x !== q);
     this.o.host.changed();
@@ -778,7 +779,7 @@ export class ApplyRunner {
    * draft is kept. A draft the model flags turns the question into a trap: no draft, never remembered.
    */
   async draftAgain(fieldId: string, mine?: string): Promise<boolean> {
-    const q = this.questions.find((x) => x.fieldId === fieldId && x.kind === 'essay' && !x.aim);
+    const q = this.questions.find((x) => x.fieldId === fieldId && x.reason === 'essay' && !x.aim);
     if (this.state !== 'waiting' || !q) throw new ConflictException('That field is not an essay question.');
     if (this.drafting.has(fieldId)) throw new ConflictException('A new draft is already being written.');
     const edit = mine?.trim() && mine !== q.draft ? mine : null;
@@ -854,7 +855,7 @@ export class ApplyRunner {
     this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null, assumed: this.formDoc === null && (this.formBefore || this.maybeSent), pressed: this.maybeSent };
     this.ctl = 'user';
     // The essay drafts asked so far stay readable while you type (the questions go: nothing is asked under your control).
-    for (const q of this.questions) if (q.kind === 'essay' && q.draft) this.drafts.set(q.label, q.draft);
+    for (const q of this.questions) if (q.reason === 'essay' && q.draft) this.drafts.set(q.label, q.draft);
     this.questions = [];
     this.review = null;
     if (this.state === 'waiting' || this.state === 'review') this.set('running'); // nothing is asked or waits for an OK now
@@ -1773,7 +1774,7 @@ export class ApplyRunner {
     // aiOpts is set exactly when aiPlans is: an entry made for other options (or none) is made again.
     const unmapped = leftover.filter((f) => this.aiOpts[f.id] !== optsOf(f));
     if (unmapped.length) {
-      const mapped = await mapLeftover(unmapped, ctx(), { models: this.o.models, job: jobRef(job), resume: prof.resumeText, signal: this.ac.signal, log: (event) => this.log.log(event) });
+      const mapped = await mapLeftover(unmapped, ctx(), { models: this.o.models, job: jobRef(job), resume: prof.resumeText, signal: this.ac.signal, log: (event) => this.log.log(event), held: heldCount(fields) });
       for (const p of mapped) this.aiPlans[p.fieldId] = p;
       for (const f of unmapped) if (mapped.some((p) => p.fieldId === f.id && (p.aimed || p.ask?.aim))) this.flagged.add(aimText(f));
       for (const f of unmapped) this.aiOpts[f.id] = optsOf(f);
@@ -1793,7 +1794,7 @@ export class ApplyRunner {
     // MCP server attached that fits is written into the form as `drafted`, reviewed as a check. A draft made with any
     // server attached is never filled by the agent (Ashby would autosave it, and `never` would submit it): it is asked,
     // with the draft in its box, and typed into the form only once you use it. An essay whose draft failed is asked, empty.
-    const essays = plans.filter((p) => p.action === 'ask' && p.ask?.kind === 'essay' && !p.ask.aim).map((p) => p.ask as Question);
+    const essays = plans.filter((p) => p.action === 'ask' && p.ask?.reason === 'essay' && !p.ask.aim).map((p) => p.ask as Question);
     const maxOf = (q: Question) => fields[byId.get(q.fieldId) ?? -1]?.maxLength;
     /** An essay not filled: past its field's maxlength (asked with its draft and the limit, never cut by the page), or drafted with an MCP server attached. */
     const over = new Map<string, { draft?: string; context?: string; lookups: number; folders: string[] }>();

@@ -34,6 +34,9 @@ export const typeahead = (o: {
   spin?: number;
   /** The list is rendered again with one more, different option every 130 ms, so it never settles. */
   churn?: boolean;
+  /** The list lies over what follows the box and, as Ashby's own (floating-ui, measured live), goes away only when the
+   *  focus moves to an element that does not hold it: a blur to nowhere leaves it open. It is drawn away 100 ms later. */
+  floats?: boolean;
 }): string => `${ASHBY_CSS}
 <form onsubmit="return false"><div data-field-path=q-ta><label class=_required_x for=${o.ownLabel ? 'ta' : 'q-ta'}>${o.label ?? 'Select your country'}</label>
 <div><input role=combobox aria-autocomplete=list aria-expanded=false placeholder="Start typing..." id=ta${o.initial ? ` value=${JSON.stringify(o.initial)}` : ''}></div></div>${o.reveal ? `<div id=reveal hidden>${o.reveal}</div>` : ''}</form>
@@ -82,10 +85,17 @@ const render = (texts, again) => {
   }`
       : ''
   }
+  ${o.floats ? "ul.style.cssText = `position:absolute;left:0;top:${input.getBoundingClientRect().bottom + scrollY}px;width:100%;height:500px;margin:0;background:#fff`;" : ''}
   document.body.append(ul);
   input.setAttribute('aria-controls', ':r0:');
   input.setAttribute('aria-expanded', 'true');
 };
+${o.floats ? `input.addEventListener('focusout', (e) => {
+  const ul = document.getElementById(':r0:'), to = e.relatedTarget;
+  if (!ul || !to || to.contains(ul) || input.contains(to)) return;
+  input.setAttribute('aria-expanded', 'false');
+  setTimeout(() => ul.remove(), 100);
+});` : ''}
 input.addEventListener('input', () => {
   if (!options) return;
   ${o.listDelay ? `clearTimeout(window.__t); window.__t = setTimeout(() => render(shown()), ${o.listDelay});` : o.staleList ? `render(['Stale Option']); setTimeout(() => render(shown()), ${o.staleList});` : 'render(shown());'}

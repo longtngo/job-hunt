@@ -128,25 +128,16 @@ describe('mapLeftover', () => {
     expect(calls).toBe(4);
   });
 
-  it('I11: the main answer indexes the list it was sent, not the one after the call', async () => {
-    const c = ctx([sv('base salary (USD)', '150000'), sv('total compensation (USD)', '190000'), sv('salary (CAD)', '170000')]);
-    let open!: () => void;
-    const gate = new Promise<void>((r) => (open = r));
+  it('I4: the main call is told only the saved answers that may be told, whatever their question is called', async () => {
     const seen: { kind: Kind; text: string }[] = [];
-    const models = mapModels(async () => {
-      await gate;
-      return { fields: [sel('pay', '170000', 'saved', 1)] };
-    }, seen);
-    const p = run([pay], c, models);
-    for (let t = 0; seen.length < 1 && t < 200; t++) await new Promise((r) => setTimeout(r, 10));
-    expect(seen).toHaveLength(1);
-    c.saved.splice(0, 1);
-    open();
-    expect((await p)[0]).toMatchObject({ action: 'fill', value: '190000', source: 'guess' });
+    const c = ctx([sv('Favourite colour', 'Teal'), sv('Eligibility', 'U.S. citizen'), sv('total compensation (USD)', '190000'), sv('Emergency contact name', 'Jordan'), sv('Signature', 'A. Example')]);
+    await run([title], c, mapModels(() => none, seen));
+    expect(seen[0].text).toContain('Saved answers: [{"q":"Favourite colour","a":"Teal"}]');
+    for (const t of ['U.S. citizen', '190000', 'Jordan', 'A. Example']) expect(seen[0].text).not.toContain(t);
   });
 
   it('the two calls run in parallel, and only the ones needed', async () => {
-    const c = ctx([sv('Gender', 'Male'), sv('total compensation (USD)', '190000')]);
+    const c = ctx([sv('Gender', 'Male')]);
     let arrived!: () => void;
     const volIn = new Promise<void>((r) => (arrived = r));
     const models = mapModels(async (_t, k) => {
@@ -155,10 +146,10 @@ describe('mapLeftover', () => {
         return { fields: [sel('g', 'Man')] };
       }
       const ok = await Promise.race([volIn.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000))]);
-      return ok ? { fields: [sel('pay', '', 'saved', 0)].map((x) => ({ ...x, value: null })) } : null;
+      return ok ? { fields: [sel('nick', 'Al', 'guess')] } : null;
     });
-    const p = await run([pay, g], c, models);
-    expect(p[0]).toMatchObject({ fieldId: 'pay', action: 'fill', value: '190000', source: 'guess' });
+    const p = await run([nick, g], c, models);
+    expect(p[0]).toMatchObject({ fieldId: 'nick', action: 'fill', value: 'Al', source: 'guess' });
     expect(p[1]).toMatchObject({ fieldId: 'g', action: 'select', value: 'Man' });
     const seen: { kind: Kind; text: string }[] = [];
     await run([title], ctx(), mapModels(() => none, seen));
@@ -174,13 +165,13 @@ describe('mapLeftover', () => {
   it('abort throws, also while one call is held open', async () => {
     const ac = new AbortController();
     ac.abort();
-    await expect(run([pay], ctx(), mapModels(() => none), { signal: ac.signal })).rejects.toThrow();
+    await expect(run([nick], ctx(), mapModels(() => none), { signal: ac.signal })).rejects.toThrow();
     // one call held open by hand: the other result waits for it; an abort meanwhile still throws once it lands
     const live = new AbortController();
     let release!: (o: Out) => void;
     const hold = new Promise<Out>((r) => (release = r));
     const seen: { kind: Kind; text: string }[] = [];
-    const p = run([pay, g], ctx(), mapModels((_t, k) => (k === 'main' ? hold : { fields: [sel('g', 'Man')] }), seen), { signal: live.signal });
+    const p = run([nick, g], ctx(), mapModels((_t, k) => (k === 'main' ? hold : { fields: [sel('g', 'Man')] }), seen), { signal: live.signal });
     for (let t = 0; seen.length < 2 && t < 200; t++) await new Promise((r) => setTimeout(r, 10));
     live.abort();
     release(none);
@@ -191,19 +182,11 @@ describe('mapLeftover', () => {
     let release!: (o: Out) => void;
     const hold = new Promise<Out>((r) => (release = r));
     const seen: { kind: Kind; text: string }[] = [];
-    const p = run([pay, g], ctx([sv('total compensation (USD)', '190000')]), mapModels((_t, k) => (k === 'main' ? hold : { fields: [sel('g', 'Man')] }), seen));
+    const p = run([nick, g], ctx(), mapModels((_t, k) => (k === 'main' ? hold : { fields: [sel('g', 'Man')] }), seen));
     for (let t = 0; seen.length < 2 && t < 200; t++) await new Promise((r) => setTimeout(r, 10));
     expect(seen).toHaveLength(2);
-    release({ fields: [sel('pay', '', 'saved', 0)].map((x) => ({ ...x, value: null })) });
-    expect(await p).toMatchObject([{ fieldId: 'pay', action: 'fill', value: '190000' }, { fieldId: 'g', action: 'select', value: 'Man' }]);
-  });
-
-  it('a malformed saved index never throws', async () => {
-    const c = ctx([sv('total compensation (USD)', '190000')]);
-    for (const bad of ['1', 0.5]) {
-      const p = await run([pay], c, mapModels(() => ({ fields: [sel('pay', '', 'saved', bad)] })));
-      expect(p[0]).toMatchObject({ action: 'ask', ask: { reason: 'salary' } });
-    }
+    release({ fields: [sel('nick', 'Al', 'guess')] });
+    expect(await p).toMatchObject([{ fieldId: 'nick', action: 'fill', value: 'Al' }, { fieldId: 'g', action: 'select', value: 'Man' }]);
   });
 
   it('a field no call may take is asked as its rule would, and is in no prompt', async () => {
@@ -216,17 +199,16 @@ describe('mapLeftover', () => {
 
   it('logs counts only, as an object, with the error name of a failed call', async () => {
     const lines: Record<string, unknown>[] = [];
-    const c = ctx([sv('total compensation (USD)', '190000')]);
-    await run([pay, sp, nick, g], c, mapModels((_t, k) => (k === 'main' ? { fields: [{ id: 'pay', value: null, basis: 'saved', essay: false, saved: 0 }] } : { fields: [sel('g', 'Man')] })), { log: (l) => lines.push(l) });
+    await run([nick, g], ctx([sv('Favourite colour', 'Teal')]), mapModels((_t, k) => (k === 'main' ? { fields: [sel('nick', 'Al', 'guess')] } : { fields: [sel('g', 'Man')] })), { log: (l) => lines.push(l), held: 2 });
     expect(lines).toEqual([
-      { event: 'applyMap', call: 'main', ok: true, sent: { pay: 1, other: 1, plain: 1 }, kept: { pay: 1 }, rejected: { other: 1, plain: 1 }, flagged: 0 },
+      { event: 'applyMap', call: 'main', ok: true, sent: { plain: 1 }, kept: { plain: 1 }, rejected: {}, flagged: 0, held: 2 },
       { event: 'applyMap', call: 'voluntary', ok: true, sent: { voluntary: 1 }, kept: { voluntary: 1 }, rejected: {}, flagged: 0 },
     ]);
     // a call with no fields is not made and not logged
     const only: Record<string, unknown>[] = [];
     await run([title], ctx(), mapModels(() => none), { log: (l) => only.push(l) });
     expect(only.map((l) => l.call)).toEqual(['main']);
-    for (const t of ['total compensation', 'Spouse', 'Nickname', 'Gender', '190000', 'Male', 'Man']) expect(JSON.stringify(lines)).not.toContain(t);
+    for (const t of ['Favourite colour', 'Teal', 'Nickname', 'Gender', 'Male', 'Man']) expect(JSON.stringify(lines)).not.toContain(t);
     // one call fails: its error name is logged (never its message), the other call's line has none
     const bad: Record<string, unknown>[] = [];
     await run([nick, g], ctx(), mapModels((_t, k) => (k === 'main' ? null : { fields: [sel('g', 'Man')] })), { log: (l) => bad.push(l) });

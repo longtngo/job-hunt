@@ -54,6 +54,9 @@ const AIM = {
   'ai-use': ['Asks about AI use. Only you answer.', ''],
 } as const;
 
+/** Why a question is yours alone. */
+const GATE = { consent: 'Only you can agree', signature: 'Only you can sign', you: 'Only you can answer' } as const;
+
 function Lookups({ lookups, folders }: { lookups: number; folders: string[] }) {
   const [open, setOpen] = useState(false);
   const used = `Used ${plural(lookups, 'report lookup')}`;
@@ -86,11 +89,11 @@ function QuestionCard({ r, q, first, late, onAddToChat }: { r: ApplyRunDetail; q
   const setV = (text: string) => { hold(drafts, key, text, !!text.trim() && text !== (q.draft ?? '')); setOwn(text); };
   const [remember, setRemember] = useState(true);
   const busy = answer.isPending || ctl.isPending || again.isPending;
-  // Text aimed at an AI in a multi-line box is the plain question card with that box: nothing was drafted and nothing redrafts.
-  const essay = q.kind === 'essay' && !q.aim;
+  // Only a real essay gets the draft card. Any other multi-line box (held, cut, aimed at an AI) is the plain question card: nothing was drafted and nothing redrafts.
+  const essay = q.reason === 'essay' && !q.aim;
   const ids = useQuoteIds();
-  const described = q.aim ? [ids.quote, ids.notice, ...(q.required ? [ids.why] : [])].join(' ') : undefined;
-  // Essays, secret fields, voluntary questions and another person's section (rememberable false) are never remembered: no box, and the answer carries no remember.
+  const described = q.aim ? [ids.quote, ids.notice, ...(q.required ? [ids.why] : [])].join(' ') : q.gate && ids.notice;
+  // Essays, and every question the server marks `rememberable: false` (see `Question`), are never remembered: no box, and the answer carries no remember.
   const keep = !essay && q.rememberable;
   const blank = !v.trim();
   // Your edit in the box (not the agent's draft, not empty) is what Draft again rewrites.
@@ -126,7 +129,12 @@ function QuestionCard({ r, q, first, late, onAddToChat }: { r: ApplyRunDetail; q
           {q.required && <div id={ids.why} className="text-xs text-muted-foreground">The form requires an answer.</div>}
           {q.context && <Note>{q.context}</Note>}
         </>
-      ) : <div><b className="[overflow-wrap:anywhere]">{q.label}</b>{q.context && <Note>{q.context}</Note>}</div>}
+      ) : (
+        <div>
+          <b className="[overflow-wrap:anywhere]">{q.label}</b>{q.context && <Note>{q.context}</Note>}
+          {q.gate && <div id={ids.notice} className="text-sm font-semibold text-mid">{GATE[q.gate]}</div>}
+        </div>
+      )}
       <Row>
         {q.kind === 'choice'
           ? (

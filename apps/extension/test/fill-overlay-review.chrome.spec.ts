@@ -132,10 +132,10 @@ describe('the tags on the fields (real Chrome)', () => {
     await wait(400);
     expect((await drawn()).filter((d) => (d.cls.startsWith('why') || d.cls.startsWith('kind')) && over(d))).toEqual([]);
     // With no free place the reason is not drawn until its tag is pointed at.
-    expect((await drawn()).filter((d) => d.data === 'Pay is never guessed' && d.w > 0)).toEqual([]);
-    const tag = await find((d) => d.cls === 'kind left' && d.label.includes('Pay is never guessed'));
+    expect((await drawn()).filter((d) => d.data === 'Pay is never guessed. No saved answer.' && d.w > 0)).toEqual([]);
+    const tag = await find((d) => d.cls === 'kind left' && d.label.includes('Pay is never guessed. No saved answer.'));
     await page.mouse.move(tag.x + tag.w / 2, tag.y + tag.h / 2);
-    await find((d) => d.data === 'Pay is never guessed' && d.w > 0);
+    await find((d) => d.data === 'Pay is never guessed. No saved answer.' && d.w > 0);
     await shot('reason-on-hover');
   });
 

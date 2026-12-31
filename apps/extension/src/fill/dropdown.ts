@@ -67,13 +67,28 @@ function alone<T>(run: () => Promise<T>): Promise<T> {
 const key = (el: Element, name: string) =>
   dispatch(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: name, code: name, bubbles: true, cancelable: true })));
 
+let menuUntil = -Infinity;
+/** A menu of ours may be open, or not drawn away yet: what it covers is seen once it is gone. */
+export const menuOpen = () => performance.now() < menuUntil;
+
 /** Closes the menu as leaving the box does, without a key. `back`: we put the cursor in the box, and it returns there. */
 function close(el: HTMLElement, back?: Element | null): void {
-  if (back !== undefined) return dispatch(() => el.blur(), back, back);
-  dispatch(() => {
-    el.dispatchEvent(new FocusEvent('blur'));
-    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-  });
+  dispatch(
+    () => {
+      if (back !== undefined) {
+        // The blur's own focusout is kept from the page: with ours after it, a page that checks a field as it is left would check twice.
+        const keep = (e: Event) => e.stopImmediatePropagation();
+        addEventListener('focusout', keep, true);
+        el.blur();
+        removeEventListener('focusout', keep, true);
+      } else el.dispatchEvent(new FocusEvent('blur'));
+      // A blur goes to nowhere, and floating-ui (Ashby) then leaves its list open over the form: it closes only when the
+      // focus goes to an element that does not hold the list. One that is on no page is that, and no field is entered.
+      el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: document.createElement('i') }));
+    },
+    back,
+    back,
+  );
 }
 
 const options = (el: Element): HTMLElement[] =>
@@ -150,6 +165,7 @@ async function around<T>(
     if (held() && !picked && ours && el.value === ours) beforePress(() => setValue(el, '', false));
   };
   for (const type of ['click', 'keydown']) addEventListener(type, pressed, true);
+  menuUntil = Infinity;
   try {
     const result = await work((text) => (ours = text), scroll.pin, focus, () => (picked = true));
     ok = done(result);
@@ -164,6 +180,7 @@ async function around<T>(
         close(el, back ? prev : undefined);
     }
     await scroll.end();
+    menuUntil = performance.now() + READ_BACK_MS;
   }
 }
 
@@ -220,7 +237,12 @@ async function choose(
   seen: { after?: string },
 ): Promise<Result> {
   const el = t.el as HTMLInputElement;
-  const first = check(t, href, '', signal);
+  let first = check(t, href, '', signal);
+  // The menu before this one may lie over the box until it is drawn away.
+  while (first === 'not-seen' && menuOpen()) {
+    await sleep(POLL_MS);
+    first = check(t, href, '', signal);
+  }
   if (first) return first;
   if (isRs(t)) {
     const r = await viaHelper(t, value, seen);

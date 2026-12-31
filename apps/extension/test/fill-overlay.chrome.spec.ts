@@ -13,7 +13,7 @@ describe('the tags on the fields (real Chrome)', () => {
     expect(await kinds()).toEqual(['Aimed at AI', 'Left for you', 'Written by AI', 'Written by AI', 'Written by AI']);
     const all = await drawn();
     expect(all.filter((d) => d.cls === 'mini').map((d) => d.label)).toEqual(['From your details: Full name']);
-    expect(all.filter((d) => d.cls === 'why').map((d) => d.data).sort()).toEqual(['Aimed at AI. We left it empty.', 'Pay is never guessed']);
+    expect(all.filter((d) => d.cls === 'why').map((d) => d.data).sort()).toEqual(['Aimed at AI. We left it empty.', 'Pay is never guessed. No saved answer.']);
     // Nickname and the CV are optional and left: nothing is drawn for them.
     expect(all.filter((d) => d.cls.startsWith('box'))).toHaveLength(5);
     expect(await boxes()).toEqual(before);
@@ -107,6 +107,19 @@ describe('the tags on the fields (real Chrome)', () => {
     await until(() => stateOf('Years'), (s) => s === 'checked');
   });
 
+  it('a saved answer has its own tag, and its strip gives the question in two lines at most', async () => {
+    app.state.answers['Years of TypeScript'] = { ai: '7', basis: 'saved', saved: 'How many years of TypeScript? '.repeat(12) };
+    await load(doc(FORM));
+    await press();
+    await until(kinds, (k) => k.includes('Your saved answer'));
+    await click('Your saved answer', 'Years of TypeScript');
+    const question = await find((d) => d.cls === 'src clamp');
+    // Two lines of 12px text, of the twelve the question would take.
+    expect(question.h).toBeLessThan(40);
+    expect(question.h).toBeGreaterThan(20);
+    await shot('saved-strip');
+  });
+
   it('Escape and the cursor going elsewhere close the strip; the keyboard reaches it by Tab', async () => {
     await filled();
     await page.focus('[name=years]');
@@ -174,7 +187,7 @@ describe('the tags on the fields (real Chrome)', () => {
       await find((d) => d.cls === 'src' && d.data.includes(text));
       expect(await finds(text)).toBe(false);
     }
-    expect(await finds('Pay is never guessed')).toBe(false);
+    expect(await finds('Pay is never guessed. No saved answer.')).toBe(false);
     // The control: the same words in a plain element are found.
     await page.evaluate((t) => document.body.append(Object.assign(document.createElement('p'), { textContent: t })), QUOTE);
     expect(await finds(QUOTE)).toBe(true);

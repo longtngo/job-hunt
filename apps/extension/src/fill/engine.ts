@@ -40,6 +40,9 @@ export type Entry = {
   /** A `LeftWhy`, or 'stopped', 'more' (waits for `more`), 'new' (not looked at yet). */
   why?: LeftWhy | 'stopped' | 'more' | 'new' | Unsent;
   quote?: string;
+  /** What an AI answer rests on; 'saved': the user's saved answer to the question `saved`. */
+  basis?: Extract<FillItem, { state: 'fill' }>['basis'];
+  saved?: string;
   long: boolean;
   /** A `stuck` AI answer the user has not checked. */
   unchecked?: boolean;
@@ -269,7 +272,7 @@ export function createEngine(io: EngineIo) {
       changed: over === 'undone' ? recs.filter(changed).length : 0,
       counts: counts(list),
       more: list.filter((e) => e.why === 'more').length,
-      entries: list.map(({ id, label, required, state, why, long, unchecked }) => ({ id, label, required, state, why, long, unchecked })),
+      entries: list.map(({ id, label, required, state, why, long, unchecked, basis }) => ({ id, label, required, state, why, long, unchecked, basis })),
       ...(job && { job }),
       ...(maybe && { maybe }),
       ...(post && { post }),
@@ -470,7 +473,7 @@ export function createEngine(io: EngineIo) {
       else {
         r.queued = true;
         r.item = item;
-        if (item.state === 'fill') r.entry.quote = item.quote;
+        if (item.state === 'fill') Object.assign(r.entry, { quote: item.quote, basis: item.basis, saved: item.saved });
         void write(r, item, gen);
       }
     }

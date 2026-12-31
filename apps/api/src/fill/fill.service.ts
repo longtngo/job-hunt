@@ -10,6 +10,7 @@ import { mapVol } from '../apply/ai-map';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import { ApplyService } from '../apply/apply.service';
+import { heldCount } from '../apply/held';
 import { applyAi, classOf, fillsSelfId, mapInputs, resolveRules, type FillPlan, type VolIn } from '../apply/resolve';
 import { SavedAnswers } from '../apply/saved-answers';
 import type { DbHandle } from '../db/db';
@@ -29,6 +30,8 @@ type Run = { id: string; at: number; ac: AbortController; job: FillReply['job'];
 /** A field as the rules and the prompts read it (cleaned), with the page's own option texts, which are what goes back. */
 type Asked = FillField & { own: string[]; same: boolean };
 
+/** Left for the user, but the rules may still answer one from the user's own words; it never goes to the AI. */
+const BY_RULES: ReadonlySet<LeftWhy> = new Set(['you', 'consent', 'signature', 'pay']);
 const MAX_FIELDS = 100;
 const MAX_DRAFTS = 8;
 const AT_ONCE = 2;
@@ -107,8 +110,7 @@ const filled = (f: Asked, value: string, from: 'details' | 'ai', quote?: string)
 };
 /** Why the rules could not answer: their question to the user, as a reason. */
 const asked = (p: FillPlan): LeftWhy =>
-  p.ask?.aim ?? (p.aimed ? (p.source === 'aimed' ? 'trap' : 'ai-use')
-    : p.ask?.reason === 'salary' ? 'pay' : p.ask?.reason === 'voluntary' ? 'voluntary' : p.ask?.context ? 'other-person' : 'no-answer');
+  p.ask?.aim ?? (p.aimed ? (p.source === 'aimed' ? 'trap' : 'ai-use') : p.ask?.reason === 'voluntary' ? 'voluntary' : 'no-answer');
 
 @Injectable()
 export class FillService implements OnModuleDestroy {
@@ -151,12 +153,14 @@ export class FillService implements OnModuleDestroy {
     const seen = new Set<string>();
     const fields = b.fields.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map(capped);
     const open: Asked[] = [];
+    const leftAs = new Map<string, LeftWhy>(); // what leftWhy left: none of these goes to the AI
     const on = fillsSelfId(details);
     fields.forEach((f, i) => {
       // The map holds the form's order from here on. leftWhy reads the page's own text: it cleans for itself, and a trap may hang on a line break.
       const why = i < MAX_FIELDS ? leftWhy(f, on) : 'cut';
       run.items.set(f.id, left(f, why ?? 'no-answer'));
-      if (!why) open.push(cleaned(f));
+      if (!why || BY_RULES.has(why)) open.push(cleaned(f));
+      if (why) leftAs.set(f.id, why);
     });
 
     // Any path: the rules only pick the file field; the bytes are read below, and a missing file says so there.
@@ -166,24 +170,32 @@ export class FillService implements OnModuleDestroy {
     for (const p of plans) {
       const f = byId.get(p.fieldId)!;
       const value = valueOf(p);
-      if (p.action === 'keep') run.items.set(f.id, { id: f.id, required: f.required, state: 'keep' });
+      const w = leftAs.get(f.id);
+      // Never ticked or signed for the user: what they typed stays, and a consent question may take a profile value.
+      if ((w === 'consent' || w === 'signature') && p.action !== 'keep' && !(w === 'consent' && p.source === 'profile')) run.items.set(f.id, left(f, w));
+      else if (p.action === 'keep') run.items.set(f.id, { id: f.id, required: f.required, state: 'keep' });
       else if (p.action === 'upload') run.items.set(f.id, this.resume(f));
-      else if (value !== undefined) run.items.set(f.id, filled(f, value, 'details'));
+      else if (value !== undefined) {
+        // Their saved answer on an "only you" or pay question is tagged with that question, to be checked.
+        const own = (w === 'you' || w === 'pay') && p.savedId !== undefined ? saved.find((x) => x.id === p.savedId) : undefined;
+        const it = filled(f, value, 'details');
+        run.items.set(f.id, it.state !== 'fill' ? (w && it.state === 'left' && it.why === 'no-answer' ? left(f, w) : it) : own ? { ...it, from: 'ai', basis: 'saved', saved: own.question } : it);
+      } else if (w) run.items.set(f.id, left(f, w));
       else if (p.ask?.reason === 'essay' && !p.ask.aim) essays.push(f);
-      else run.items.set(f.id, left(f, asked(p)));
+      else run.items.set(f.id, left(f, classOf(f).startsWith('other:') ? 'other-person' : asked(p)));
     }
 
     // Only plain fields, and voluntary ones with the switch on: another person's answer is never told to the AI (mayTell), so it has nothing to answer their fields from.
     // The main call gets the plain ones; `vol` is one call per self-identification field, with only its own detail.
     // Off, the class alone must not earn a call: it reads "Vete-ran status" without the hyphen, and policy does not.
-    const input = mapInputs(leftover.filter((f) => (classOf(f) === 'plain' || (on && classOf(f).startsWith('voluntary'))) && askable(f)), details, saved.filter(mayTell));
+    const input = mapInputs(leftover.filter((f) => !leftAs.has(f.id) && (classOf(f) === 'plain' || (on && classOf(f).startsWith('voluntary'))) && askable(f)), details, saved.filter(mayTell));
     const asks = input.mainFields as Asked[];
     const vol = input.vol;
     const inAi = new Set([...input.mainFields, ...vol.map((v) => v.field)]);
     // A field neither call takes is left as the rules would ask it.
     for (const f of leftover)
       run.items.set(f.id, inAi.has(f) ? { id: f.id, required: f.required, state: 'pending', essay: false }
-        : left(f, classOf(f).startsWith('other:') ? 'other-person' : asked(applyAi([f], null)[0])));
+        : left(f, leftAs.get(f.id) ?? asked(applyAi([f], null)[0])));
 
     const ready = job?.read === 'ready';
     essays.forEach((f, i) => run.items.set(f.id, !ready ? left(f, 'needs-job') : i < MAX_DRAFTS ? { id: f.id, required: f.required, state: 'pending', essay: true } : left(f, 'busy')));
@@ -193,7 +205,7 @@ export class FillService implements OnModuleDestroy {
       throw new ConflictException('Too many forms at once. Finish one first.');
     this.live.set(run.id, run);
     this.trim();
-    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: input.mainFields.length, voluntary: vol.length, drafts: drafts.length });
+    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: input.mainFields.length, voluntary: vol.length, drafts: drafts.length, held: heldCount(fields) });
 
     if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, resume, saved, details)).then(() => this.trim());
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
@@ -259,7 +271,7 @@ export class FillService implements OnModuleDestroy {
     const { mainFields, sent } = input;
     const prompt = prompts.applyMap({ ...input.main, job: { company: job?.company ?? '', title: job?.title ?? '' }, resume }) + MORE;
     const out = await this.call(run, 'applyMap', () => runTask(this.models, 'applyMap', prompt, MapOutput, run.ac.signal));
-    const plans = out && applyAi(mainFields, out.output, sent);
+    const plans = out && applyAi(mainFields, out.output);
     // Only what this call was sent, so an item that has left `pending` is never written again.
     (mainFields as Asked[]).forEach((f, i) => run.items.set(f.id, plans ? this.answered(f, out.output.fields.find((a) => a.id === f.id), plans[i], sent, resume, saved, details) : left(f, 'ai-failed')));
   }

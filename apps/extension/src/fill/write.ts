@@ -5,7 +5,7 @@ import { quietly, quietScan, scan, scanArgs, SHOWN, type Field } from '@jh/share
 import type { FillItem } from '@jh/shared';
 import { armGuard, deepActive, held, inOurs, ours, OUR_HOSTS } from '../content/submit-guard';
 import { OUR_NODES } from '../content/press-guard';
-import { pickOption, clearBox, type TopIdle } from './dropdown';
+import { pickOption, clearBox, menuOpen, type TopIdle } from './dropdown';
 
 export type Target = { el: Element; field: Field };
 /** 'doubt': the page shows other words than ours after the person acted on it: they stay, to be checked. */
@@ -543,7 +543,7 @@ export async function writeField(t: Target, item: FillItem, topIdle?: TopIdle, s
   if (typeof now === 'string') return now;
   const { field, els } = now;
   if (!empty(field, els) || theirs(els) || held()) return 'busy';
-  if (!allSeen(els, kind)) return 'not-seen';
+  if (!allSeen(els, kind)) return menuOpen() ? 'busy' : 'not-seen';
   const before = snapshot(els);
   let wanted: string | null;
   let by: string | null | undefined;

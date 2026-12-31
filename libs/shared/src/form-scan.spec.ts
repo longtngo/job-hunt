@@ -1,4 +1,4 @@
-import { quietScan, scanArgs } from './form-scan';
+import { quietScan, REQUIRED_MARK, scanArgs } from './form-scan';
 
 type At = [number, number];
 /** Every `behavior` a scroll was asked with: a CSS `scroll-behavior: smooth` page animates anything but 'instant'. */
@@ -23,6 +23,15 @@ const box = (left: number, top: number, parentElement: unknown = null) => ({
   },
 });
 const at = (b: { scrollLeft: number; scrollTop: number }): At => [b.scrollLeft, b.scrollTop];
+
+describe('REQUIRED_MARK', () => {
+  it('takes the marks at the end only, and reads 100k of them that are not at the end in under 200 ms', () => {
+    expect('Name * ✱ (required)'.replace(REQUIRED_MARK, '')).toBe('Name');
+    const at = performance.now();
+    for (const mark of ['*', '(required)']) `${mark.repeat(100_000 / mark.length)}x`.replace(REQUIRED_MARK, '');
+    expect(performance.now() - at).toBeLessThan(200);
+  });
+});
 
 describe('quietScan', () => {
   const real = () => undefined;

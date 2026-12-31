@@ -213,6 +213,30 @@ describe('writing into a page (real Chrome)', () => {
       expect(await page.inputValue('#ta')).toBe('Canada');
       expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
     });
+
+    it('a field under a list of ours waits while it is open and until it is drawn away; under any other it is not-seen', async () => {
+      const w = await open(typeahead({ options: ['Canada', 'Chile'], floats: true }).replace('</form>', `${NAME_EMAIL}</form>`));
+      await w.run('globalThis.x = put("Select your country", "US"); 0');
+      await page.waitForSelector('[role=listbox]');
+      expect(await w.run('put("Email", "ada@example.com")')).toBe('busy');
+      expect(await w.run('x.then(async (r) => [r, await put("Email", "ada@example.com")])')).toEqual(['refused', 'busy']);
+      expect(await page.inputValue('#ta')).toBe('');
+      await wait(400);
+      expect(await page.locator('[role=listbox]').count()).toBe(0);
+      expect(await w.run('put("Email", "ada@example.com")')).toBe('ok');
+      await page.evaluate(() => document.getElementById('ta')!.dispatchEvent(new Event('input')));
+      expect(await w.run('put("Full name", "Ada")')).toBe('not-seen');
+    });
+
+    it('a dropdown under the list of the one before it is picked, and the page hears one leaving of each box', async () => {
+      const first = typeahead({ label: 'Citizenship', options: ['Canada', 'Chile'], floats: true });
+      const second = typeahead({ label: 'Residence', options: ['Canada', 'Chile'], floats: true })
+        .replace(/\bta\b/g, 'tb').replaceAll(':r0:', ':r1:').replace('<script>', '<script>{').replace('</script>', '}</script>');
+      const [, fields, script] = /<form[^>]*>(.*)<\/form>(.*)/s.exec(second)!;
+      const w = await open(`${first.replace('</form>', `${fields}${NAME_EMAIL}</form>`)}${script}<script>window.__left = []; for (const type of ['blur', 'focusout']) document.addEventListener(type, (e) => e.target.id && __left.push(e.target.id + ' ' + type), true)</script>`);
+      expect(await w.run('Promise.all([put("Citizenship", "US"), put("Residence", "Canada")])')).toEqual(['refused', 'ok']);
+      expect(await page.evaluate(() => (window as unknown as { __left: string[] }).__left)).toEqual(['ta blur', 'ta focusout', 'tb blur', 'tb focusout']);
+    });
   });
 
   describe('no other scroll position is painted (I17)', () => {

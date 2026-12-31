@@ -9,7 +9,7 @@ import { holdEnter, OUR_HOSTS } from './submit-guard';
 import { raise, trusted, unwatch, watch } from './press-guard';
 import { submitButtons } from './submits';
 
-type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean };
+type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string };
 type Job = { id: number; title: string; company: string; read?: string };
 /** One report of a run (fill/engine.ts), and the site the worker says it fills. */
 export type FillView = {
@@ -286,11 +286,11 @@ const toCheck = (e: BarEntry) => e.state === 'ai' || !!e.unchecked;
 const isOpen = (e: BarEntry) => e.required && (e.state === 'left' || e.state === 'cleared');
 /** What the list has at its top, in the order of the form. */
 const needs = (e: BarEntry) => toCheck(e) || isOpen(e) || e.state === 'writing' || e.state === 'stuck';
-const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : (TEXTS.why as Record<string, string>)[e.why]);
+const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : ((TEXTS.listWhy as Record<string, string>)[e.why] ?? (TEXTS.why as Record<string, string>)[e.why]));
 /** The word of a list row. */
 function word(e: BarEntry): { word: string; tone: string } {
   if (e.state === 'stuck') return { word: TEXTS.tagStuck, tone: 'jh-left' };
-  if (toCheck(e)) return { word: TEXTS.tagAi, tone: 'jh-ai' };
+  if (toCheck(e)) return { word: e.basis === 'saved' ? TEXTS.tagSaved : TEXTS.tagAi, tone: 'jh-ai' };
   if (e.state === 'writing') return { word: TEXTS.starting, tone: 'jh-ai' };
   return { word: whyOf(e) ?? (e.required ? TEXTS.tagLeft : TEXTS.tagEmpty), tone: 'jh-left' };
 }
