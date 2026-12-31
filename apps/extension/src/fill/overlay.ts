@@ -364,6 +364,10 @@ export function createOverlay(engine: Engine) {
     draw();
   }
 
+  /** The chosen option of a radio group or a Yes/No pair: with the cursor on it, one more Enter or Space changes nothing. */
+  const chosenOf = (id: string): HTMLElement | undefined =>
+    elementsOf(id).find((el) => (el.localName === 'button' ? el.getAttribute('aria-pressed') === 'true' : (el as HTMLInputElement).type === 'radio' && (el as HTMLInputElement).checked));
+
   /** Where Tab leaves a question: the chosen radio, else the last of its elements. */
   function lastStop(id: string): HTMLElement | undefined {
     const els = elementsOf(id);
@@ -373,7 +377,7 @@ export function createOverlay(engine: Engine) {
 
   /** Scrolls to a field and puts the cursor in it. */
   function go(id: string): void {
-    const el = elementsOf(id)[0];
+    const el = chosenOf(id) ?? elementsOf(id)[0];
     if (!el) return;
     // A styled-away file input or radio shows as what is around it.
     (el.checkVisibility({ visibilityProperty: true }) ? el : (el.parentElement ?? el)).scrollIntoView({ block: 'center' });
@@ -692,7 +696,7 @@ export function createOverlay(engine: Engine) {
     const to = [id, engine.next(id), ...entries.map((e) => e.id)].find((x) => x !== undefined && elementsOf(x).length);
     if (to === undefined) return;
     holdEnter();
-    guarded(() => lastStop(to)!.focus({ preventScroll: true }));
+    guarded(() => (chosenOf(to) ?? lastStop(to)!).focus({ preventScroll: true }));
   }
 
   /** The field and, for a choice, its labels. */

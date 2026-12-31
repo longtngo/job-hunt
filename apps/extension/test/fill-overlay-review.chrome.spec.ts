@@ -1,6 +1,7 @@
 // The tags: what the tenth review found.
 import { describe, expect, it } from 'vitest';
-import { wait, until, doc, input, FORM, Drawn, app, page, drawn, stateOf, find, button, mouse, click, focused, shot, filled, setup } from './fill-overlay';
+import type { Answer } from './fill-overlay';
+import { answerAs, click, content, doc, input, pair, radios, stripOpen, stop, wait, until, FORM, Drawn, app, page, drawn, stateOf, find, button, mouse, focused, shot, filled, setup } from './fill-overlay';
 
 describe('the tags on the fields (real Chrome)', () => {
   setup();
@@ -165,5 +166,51 @@ describe('the tags on the fields (real Chrome)', () => {
     await wait(500);
     expect((await drawn()).filter((d) => d.cls.startsWith('box') && d.w > 0 && d.y < 60 && d.y + d.h > 30)).toEqual([]);
     await shot('sticky');
+  });
+
+  // Backlog 268: the cursor lands on the answer chosen, not on the first option of the question.
+  /** The keyboard on the Looks right of the second question, as `onLooksRight` does, on a form whose third is `inner`. */
+  async function looksRightOf(inner: string, x: Record<string, Answer>): Promise<void> {
+    answerAs({ 'Full name': 'Ada', 'Years of TypeScript': { ai: '7' }, ...x });
+    await filled(doc([input('Full name', 'name'), input('Years of TypeScript', 'years'), inner].join('')));
+    await content('next');
+    await until(stripOpen, (v) => v);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    expect((await find((d) => d.focused)).label).toBe('Looks right: Years of TypeScript');
+    await wait(900);
+  }
+  /** What the page shows for the Yes button of the pair. */
+  const yesPressed = () =>
+    page.evaluate(() => [...document.querySelectorAll('[data-field-path=sponsor] button')].find((b) => b.textContent?.trim() === 'Yes')?.getAttribute('aria-pressed') ?? 'none');
+  /** The value of the radio the cursor is on, and of the checked one of the group. */
+  const move = () =>
+    page.evaluate(() => ({ on: (document.activeElement as HTMLInputElement | null)?.value ?? '', checked: document.querySelector<HTMLInputElement>('input[name=move]:checked')?.value ?? '' }));
+
+  it('268: Looks right lands on the No of a Yes/No pair, and a second Enter changes nothing', async () => {
+    await looksRightOf(pair, { 'Need sponsorship': { ai: 'No' } });
+    await page.keyboard.press('Enter');
+    expect(await stop()).toBe('No');
+    // Past the 700 ms an Enter stays ours: this one is the page's, and presses the button under the cursor.
+    await wait(1_200);
+    await page.keyboard.press('Enter');
+    expect(await yesPressed()).toBe('false');
+    expect(await stateOf('Need sponsorship?')).toBe('ai');
+  });
+
+  it('268: Looks right lands on the No of a radio group, and a second Space changes nothing', async () => {
+    await looksRightOf(radios, { Relocate: { ai: 'No' } });
+    await page.keyboard.press('Enter');
+    expect((await move()).on).toBe('n');
+    await wait(1_200);
+    await page.keyboard.press('Space');
+    expect(await move()).toEqual({ on: 'n', checked: 'n' });
+    expect(await stateOf('Relocate?')).toBe('ai');
+  });
+
+  it('268: Looks right pressed by the mouse lands on the No of a Yes/No pair', async () => {
+    await looksRightOf(pair, { 'Need sponsorship': { ai: 'No' } });
+    await click('Looks right', 'Years of TypeScript');
+    expect(await stop()).toBe('No');
   });
 });
