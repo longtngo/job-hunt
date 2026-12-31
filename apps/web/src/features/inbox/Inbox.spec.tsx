@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
 import { addDays, copy, DAY, daysSince, localDay, type ClosedEntry, type ClosedReason, type JobsData, type LookView, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { MessageBar } from '@/features/shell/MessageBar';
-import { useJobs } from '@/api/hooks';
+import { useJobs, usePatchJob } from '@/api/hooks';
 import { CompanyHistory } from '@/features/detail/CompanyHistory';
 import { companyNotes } from '@/lib/company';
 import { inboxLists, type ListId } from '@/lib/lists';
@@ -417,6 +417,98 @@ describe('the bell on a Follow up row', () => {
     await open(4);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
     await waitFor(() => expect(ids()).toEqual([5, 6]));
+  });
+
+  /** The save of a day waits for `answer()`. */
+  const hold = (status = 200) => {
+    let answer!: () => void;
+    const wait = new Promise<void>((r) => { answer = r; });
+    server.use(http.patch('*/api/jobs/:id', async ({ params, request }) => {
+      const b = (await request.json()) as Partial<JobSummary>;
+      await wait;
+      if (status === 200) change(Number(params.id), b);
+      return HttpResponse.json(status === 200 ? {} : { message: 'It moved on.' }, { status });
+    }));
+    return () => answer();
+  };
+
+  it('the row leaves at the press, before the save is answered, and a refused save brings it back', async () => {
+    const refuse = hold(409);
+    await live({ start: 'follow' });
+    await open(5);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
+    await waitFor(() => expect(ids()).toEqual([4, 6]));
+    refuse();
+    await waitFor(() => expect(ids()).toEqual([5, 4, 6]));
+  });
+
+  it('a day that is still due shows at once with its reason, and stays once saved', async () => {
+    const answer = hold();
+    await live({ start: 'follow' });
+    await open(4);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date…' }));
+    fireEvent.change(await screen.findByLabelText('Date'), { target: { value: addDays(today, -1) } });
+    fireEvent.change(screen.getByLabelText('What to follow up on (optional)'), { target: { value: 'Ask Sam' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(line(4)).toMatch(/^1 day overdue: Ask Sam/));
+    answer();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(line(4)).toMatch(/^1 day overdue: Ask Sam/);
+  });
+
+  it('a new day that is still due keeps the reason it had; another save of a due job (its notes) moves nothing', async () => {
+    const answer = hold();
+    const { qc } = await live({ start: 'follow' });
+    let patch!: ReturnType<typeof usePatchJob>;
+    const Side = () => { patch = usePatchJob(); return null; };
+    render(<QueryClientProvider client={qc}><Side /></QueryClientProvider>);
+    act(() => patch.mutate({ id: 4, notes: 'x' }));
+    await open(5);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pick a date…' }));
+    fireEvent.change(await screen.findByLabelText('Date'), { target: { value: addDays(today, -1) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(line(5)).toMatch(/^1 day overdue: Ask about the next round/));
+    expect(ids()).toContain(4);
+    answer();
+  });
+
+  it('a row stays gone when its day was saved but the list read after it fails', async () => {
+    await live({ start: 'follow' });
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ message: 'x' }, { status: 500 })));
+    await open(5);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'No follow-up' }));
+    await screen.findByText(/^No follow-up for/);
+    await gap();
+    expect(ids()).toEqual([4, 6]);
+  });
+
+  // The reason emptied and a day picked before that save is answered: Undo compares with what is stored.
+  it('Undo works when the reason was emptied just before', async () => {
+    const gates: (() => void)[] = [];
+    server.use(http.patch('*/api/jobs/:id', async ({ params, request }) => {
+      const b = (await request.json()) as Partial<JobSummary>;
+      await new Promise<void>((r) => gates.push(r));
+      change(Number(params.id), { ...b, ...(b.followUpReason !== undefined && { followUpReason: b.followUpReason || null }) });
+      return HttpResponse.json({});
+    }));
+    await live({ start: 'follow' });
+    await open(5);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Change the reason' }));
+    fireEvent.change(await screen.findByLabelText('What to follow up on (optional)'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(gates).toHaveLength(1));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await open(5);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates[0]();
+    await gap();
+    gates[1]();
+    await screen.findByText(/^Follow up with Co5 on/);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(gates).toHaveLength(3)); // refused, nothing would be sent
+    gates[2]();
   });
 
   // Job 6 is undecided and due: its row is drawn as waiting, though a check may have closed it since the list was read.

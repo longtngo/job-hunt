@@ -125,4 +125,21 @@ describe('focus return', () => {
     act(() => window.history.back());
     await waitFor(() => expect(focused()).toBe(card('Beta')));
   });
+
+  it('a job already here, opened from one typed by hand, takes focus on its heading though it was read before', async () => {
+    server.use(http.post('*/api/jobs/manual', () => HttpResponse.json({ duplicate: { id: 2, company: 'Beta', companySource: 'post', via: [], url: 'https://x.test/2', status: 'ingested', archived: false, title: 'Engineer', history: [], outcome: null, statusChangedAt: '2026-11-01' }, sameLink: false })));
+    renderApp();
+    await screen.findByText('Beta');
+    await waitFor(() => expect(qc.getQueryData(['job', 2])).toBeTruthy());
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add jobs' })[0]);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Type it in' }), { button: 0 });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Company' }), { target: { value: 'Beta' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Job title' }), { target: { value: 'Engineer' } });
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Company' }).closest('form')!);
+    const open = await screen.findByRole('button', { name: 'Open it' });
+    open.focus();
+    fireEvent.click(open);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(focused()?.hasAttribute('data-job-title')).toBe(true));
+  });
 });

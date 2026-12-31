@@ -12,7 +12,9 @@ export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some(
 const fetchJobs = () => api<JobsData>('GET', 'jobs');
 export function useJobs() {
   const moves = useMutationState({ filters: { mutationKey: MOVES, status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
-  const select = useCallback((d: JobsData) => moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d), [moves]);
+  // A follow-up day being saved shows over the list too, until the list read after it is in.
+  const days = useMutationState({ filters: { mutationKey: DECIDES, status: 'pending' }, select: (m) => m.state.variables as Partial<JobPatch> | undefined });
+  const select = useCallback((d: JobsData) => days.reduce<JobsData>(followUpIn, moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d)), [moves, days]);
   return useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
 }
 
@@ -68,8 +70,10 @@ export const useDupAuto = () =>
 export const useActivity = () =>
   useQuery({ queryKey: ['activity'], queryFn: () => api<ActivityData>('GET', 'activity'), refetchInterval: 30_000, refetchOnWindowFocus: true });
 
+/** A job's detail, as every view of it reads it. */
+export const jobQuery = (id: number | null) => ({ queryKey: ['job', id], queryFn: () => api<JobDetail>('GET', `jobs/${id}`) });
 export const useJob = (id: number | null) =>
-  useQuery({ queryKey: ['job', id], enabled: (q) => id != null && !notFound(q.state.error), queryFn: () => api<JobDetail>('GET', `jobs/${id}`), refetchInterval: (q) => (q.state.data?.progress || q.state.data?.matching || q.state.data?.otherPosts?.state === 'loading' ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
+  useQuery({ ...jobQuery(id), enabled: (q) => id != null && !notFound(q.state.error), refetchInterval: (q) => (q.state.data?.progress || q.state.data?.matching || q.state.data?.otherPosts?.state === 'loading' ? 2000 : false) }); // a job that is not there stays so: a disabled query is skipped by focus, interval and every invalidation (a refetch would flip its notice back to Loading); refetch() still works
 
 /** What is known about a company. One not there is not asked for again, as a job (useJob). */
 export const useCompany = (key: string) =>
@@ -148,6 +152,11 @@ const endedAfter = (j: JobSummary, { status, outcome, ending }: SetStatus): JobS
 function setStatusIn(d: JobsData, v: SetStatus, at: number): JobsData {
   const { id, status, outcome, snoozeUntil, snoozeForever } = v;
   return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, ended: endedAfter(j, v), appMoved: status === 'done' && j.status === 'done' ? j.appMoved : undefined, snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
+}
+function followUpIn(d: JobsData, v: Partial<JobPatch> | undefined): JobsData {
+  if (v?.followUpOn === undefined) return d; // another decision: it changes no day
+  const { id, followUpOn, followUpReason } = v;
+  return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, followUpOn, followUpReason: followUpOn === null ? null : followUpReason === undefined ? j.followUpReason : followUpReason || null } : j)) };
 }
 
 // Per client, so one client's held PATCH never blocks another's.
@@ -230,26 +239,31 @@ const QUIET_KEYS = new Set(['id', 'notes', 'was', 'followUpOn', 'followUpReason'
 const writesEvent = (v: JobPatch) => !Object.keys(v).every((k) => QUIET_KEYS.has(k)); // notes and follow-up writes record no event; any other key is taken to write one
 const queuesOnly = () => false; // a run is only queued: its event appears when it ends, and the poll picks that up
 /** `scope`: a job's note, so two saves of it keep their order. The server refuses (409) a note written over one it did not start from. */
-export const usePatchJob = (meta?: { silent: true }, scope?: { id: string }) => useApi(({ id, was, ...b }: JobPatch) => {
-  const send = (notesWas: string | undefined) => api('PATCH', `jobs/${id}`, { ...b, notesWas }, undefined, b.followUpReason !== undefined);
-  const write = async () => {
-    const from = was?.get();
-    const connected = onlineManager.isOnline();
-    const r = await send(from).catch((e: unknown) => {
-      // Refused, though these may be our own words stored: a write that got no answer landed. Once more, from those.
-      const last = was?.unanswered();
-      if (e instanceof ApiError && e.status === 409 && last !== undefined && last !== from) return send(last);
-      throw e;
-    }).catch((e: unknown) => {
-      // No answer (dropped, or the server failed part way): the words may be stored. With no connection they never left.
-      if (connected && b.notes !== undefined && !(e instanceof ApiError && e.status < 500)) was?.lost(b.notes);
-      throw e;
-    });
-    if (b.notes !== undefined) was?.set(b.notes);
-    return r;
-  };
-  return b.followUpReason === undefined ? write() : saveWords(`follow:${id}`, write);
-}, [], meta, scope, writesEvent, DECIDES);
+export const usePatchJob = (meta?: { silent: true }, scope?: { id: string }) => {
+  const qc = useQueryClient();
+  return useApi(({ id, was, ...b }: JobPatch) => {
+    const send = (notesWas: string | undefined) => api('PATCH', `jobs/${id}`, { ...b, notesWas }, undefined, b.followUpReason !== undefined);
+    const write = async () => {
+      const from = was?.get();
+      const connected = onlineManager.isOnline();
+      const r = await send(from).catch((e: unknown) => {
+        // Refused, though these may be our own words stored: a write that got no answer landed. Once more, from those.
+        const last = was?.unanswered();
+        if (e instanceof ApiError && e.status === 409 && last !== undefined && last !== from) return send(last);
+        throw e;
+      }).catch((e: unknown) => {
+        // No answer (dropped, or the server failed part way): the words may be stored. With no connection they never left.
+        if (connected && b.notes !== undefined && !(e instanceof ApiError && e.status < 500)) was?.lost(b.notes);
+        throw e;
+      });
+      if (b.notes !== undefined) was?.set(b.notes);
+      // Kept though the list read after it fails or is called off, as a status move is.
+      qc.setQueryData<JobsData>(['jobs'], (d) => d && followUpIn(d, { id, ...b }));
+      return r;
+    };
+    return b.followUpReason === undefined ? write() : saveWords(`follow:${id}`, write);
+  }, [], meta, scope, writesEvent, DECIDES);
+};
 export const useSetSource = () => useApi(({ id, ...b }: { id: number } & ({ pdfPath: string } | { text: string })) => api('POST', `jobs/${id}/source`, b), [], { silent: true }); // FailedSource shows the error inline
 /** As useSetSource, with a PDF chosen in the browser (at most 10 MB). */
 export const useSetSourceFile = () => useApi(({ id, file }: { id: number; file: File }) => { const f = new FormData(); f.append('file', file); return api('POST', `jobs/${id}/source/file`, f); }, [], { silent: true });

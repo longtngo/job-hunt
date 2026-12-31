@@ -376,6 +376,66 @@ it('a refused Pass from the open job\'s row stays on it', async () => {
   expect(window.location.search).toBe('?job=2');
 });
 
+it('the next job is read ahead, so it shows at the answer though its own read is held up', async () => {
+  renderApp();
+  await shows('Acme');
+  await waitFor(() => expect(qc.getQueryData(['job', 2])).toBeTruthy());
+  expect(qc.getQueryState(['job', 3])).toBeUndefined(); // one ahead, not the whole list
+  server.use(http.get('*/api/jobs/:id', () => new Promise<never>(() => undefined)));
+  await press('Pass');
+  await shows('Beta');
+});
+
+it('the job read ahead follows the list: a better one that arrives, the one before at the end; kept while a post is read for an hour', async () => {
+  renderApp();
+  await shows('Acme');
+  jobs = [jobs[0], job(4, { company: 'Dune', score: 8.5 }), ...jobs.slice(1)];
+  await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+  await waitFor(() => expect(qc.getQueryData(['job', 4])).toBeTruthy());
+  expect(qc.getQueryCache().find({ queryKey: ['job', 4] })!.gcTime).toBe(3_600_000);
+  qc.removeQueries({ queryKey: ['job', 2] });
+  fireEvent.click(row(3));
+  await shows('Cyan');
+  await waitFor(() => expect(qc.getQueryData(['job', 2])).toBeTruthy());
+});
+
+// The clock is set by hand: the save is answered `answered` ms after the first press, the second press comes `second` ms after it.
+it.each([['press', 80, 351, 1], ['press', 80, 480, 1], ['press', 600, 601, 1], ['press', 80, 700, 2], ['press', 300, 700, 2], ['key', 80, 351, 2]])('a second %s, the save taking %i ms: %i ms after the first it passes %i in all', async (how, answered, second, passed) => {
+  let now = 100_000, save!: () => void;
+  const saved = new Promise<void>((r) => { save = r; });
+  const sent: number[] = [];
+  server.use(http.patch('*/api/jobs/:id/status', async ({ params }) => {
+    sent.push(Number(params.id));
+    await saved;
+    jobs = jobs.map((j) => (j.id === Number(params.id) ? { ...j, status: 'done' } : j));
+    return HttpResponse.json({ eventId: 7 });
+  }));
+  renderApp();
+  await shows('Acme');
+  await waitFor(() => expect(qc.getQueryData(['job', 2])).toBeTruthy());
+  await later();
+  const clocks = [vi.spyOn(performance, 'now').mockImplementation(() => now), vi.spyOn(Date, 'now').mockImplementation(() => 1.8e12 + now)];
+  try {
+    const tap = () => fireEvent.click(within(pane()).getByRole('button', { name: 'Pass' }), { detail: how === 'key' ? 0 : 1 });
+    tap();
+    now += answered;
+    save();
+    await shows('Beta');
+    now = 100_000 + second;
+    tap();
+    await later();
+    expect(sent).toEqual([1, 2].slice(0, passed));
+  } finally { clocks.forEach((c) => c.mockRestore()); }
+});
+
+it.each(['stay', 'close'] as const)('nothing is read ahead when the setting is %s', async (setting) => {
+  stored(setting);
+  renderApp();
+  await shows('Acme');
+  await later();
+  expect(qc.getQueryState(['job', 2])).toBeUndefined();
+});
+
 it('the job beside the list keeps its 480 px', async () => {
   renderApp();
   await shows('Acme');

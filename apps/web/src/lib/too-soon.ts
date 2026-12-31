@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef } from 'react';
 
 /** A finger's press this soon after a question took a button's place was aimed at what stood there before (a double tap). A key press is meant. */
 export const tooSoon = (e: { detail: number }, since: number, ms = 800, keys = false) => (keys || e.detail > 0) && Date.now() - since < ms;
+/** What is being handled now is a click by a finger or the mouse, not a key: for code that is not handed the event. */
+export const byPointer = () => ((window.event as UIEvent | undefined)?.detail ?? 0) > 0;
 /** A refused press shows on its button for a moment. Seen, not read: an outline moves nothing, says nothing to a screen reader and is no motion. */
 export const refused = (b: Element) => {
   const outline = { outline: '3px solid var(--mid)', outlineOffset: '2px' };

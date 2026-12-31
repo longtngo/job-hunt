@@ -37,14 +37,14 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
   const name = jobInSentence(d);
   const save = (followUpOn: string | null, typed?: string) => {
     const row = fromRow ? document.querySelector(`article[data-job-id="${d.id}"] [data-act="bell"]`)?.closest('article') : null;
+    // A row that stays but is no longer due loses its bell at the press, and with it focus: to the row.
+    if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
     // Read at the press: the words may be saved before the day's answer comes.
     const held = writing.get(d.id);
     // Words that are already stored, or will be once the save out ends, are not sent: they are no later save, and a refused one's words
     // stay to be sent again.
     const words = typed === ((held ? held.reason : d.followUpReason) ?? '') ? undefined : typed;
     return patch.mutateAsync({ id: d.id, followUpOn, ...(words !== undefined && { followUpReason: words }), ...(from && { from }) }).then(() => {
-      // A row that stays but is no longer due loses its bell, and with it focus: to the row.
-      if (row) afterGone(() => !row.querySelector('[data-act="bell"]'), () => row.focus(), () => false);
       const out = writing.get(d.id) ?? held;
       const stored = out ? out.reason : d.followUpReason;
       // What this save left, so a date or reason changed since is not written over. The box keeps it up to date.

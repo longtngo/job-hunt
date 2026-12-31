@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { jobQuery, useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { api } from '@/api/client';
 import { MissingBasics, SKIP, skippedText } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
@@ -21,7 +21,7 @@ import { clock, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from
 import { focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
-import { refused as showRefused, tooSoon } from '@/lib/too-soon';
+import { byPointer, refused as showRefused, tooSoon } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
 import { barPlace, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
 import { CompanyName, type CompanyLink } from '@/features/company/CompanyName';
@@ -35,7 +35,7 @@ import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
 import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
-import { afterMove } from './afterMove';
+import { afterMove, decision, useAfterMove } from './afterMove';
 import { useArchive } from './useArchive';
 import { JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { jobControl, jobPanel } from './job-control';
@@ -277,6 +277,11 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   // Archive closes under Stay too.
   const after = (archiving = false) => afterMove({ ids: rows ?? [], id: d.id, archiving, still, open: (id) => { opened.current = id; onOpen(id); }, close: onClose, back: onReturn });
   const archive = useArchive(d, onClose, () => after(true));
+  // The job a decision here opens next is read ahead, so it shows at the answer and does not wait behind the list's own read. Kept an hour: a post may be read
+  // for longer than the 5 minutes an unused read is kept.
+  const then = decision(rows ?? [], d.id, useAfterMove());
+  const nextId = then.to === 'open' ? then.id : null;
+  useEffect(() => { if (nextId !== null) void qc.prefetchQuery({ ...jobQuery(nextId), gcTime: 3_600_000 }); }, [nextId, qc]);
   // Silent: a refused move toasts below with Try again (the MutationCache would toast it a second time without that button).
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
@@ -480,9 +485,11 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const staleOk = useStaleOk();
 
   // A second press within 350 ms of the last decision is a double press that landed on what replaced it: it does nothing.
+  // The next job, read ahead, can be up by then: on it a finger's or the mouse's press counts from 500 ms after that decision, and from
+  // 200 ms after the job came, so one press after another at a quick pace is all taken. A key is meant.
   const decide = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => {
     const now = performance.now();
-    if (now - lastPress.current < 350) return;
+    if (now - lastPress.current < 350 || (byPointer() && ((arrived.current > 0 && now - lastPress.current < 500) || Date.now() - arrived.current < 200))) return;
     lastPress.current = now;
     f(...a);
   };

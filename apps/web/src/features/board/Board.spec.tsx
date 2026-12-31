@@ -939,9 +939,12 @@ describe('Board', () => {
       expect(screen.getByRole('heading', { name: 'Nothing in Interviewing' })).toBeTruthy();
     });
 
-    it('moving an overdue follow-up with the row\'s bell leaves focus on the row', async () => {
+    it('moving an overdue follow-up with the row\'s bell leaves focus on the row, before the save is answered', async () => {
+      let answer!: () => void;
+      const held = new Promise<void>((r) => { answer = r; });
       server.use(http.patch('*/api/jobs/:id', async ({ request }) => {
         const body = (await request.json()) as { followUpOn: string };
+        await held;
         store = store.map((j) => (j.id === 1 ? { ...j, followUpOn: body.followUpOn } : j));
         return HttpResponse.json({});
       }));
@@ -952,6 +955,7 @@ describe('Board', () => {
       fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Follow up with Co1' })).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('article')));
+      answer();
     });
   });
 

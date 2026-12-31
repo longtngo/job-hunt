@@ -90,6 +90,8 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   const qc = useQueryClient();
   const kept = useDrafts<string>();
   const saved = useRef(false);
+  // Open on a job already here: it may be drawn before this box has gone, and keeps the focus.
+  const goTo = (id: number) => { saved.current = true; onOpen(id); };
   // An answer that lands after the box is gone (the phone's Back) still clears what it used, but moves nobody.
   const open = useRef(true);
   useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
@@ -128,7 +130,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
   // Positive classification of each line from the server's answer; a line the answer does not name gets no row text and no add.
   const rows = (r: CreateJobsResult): Row[] => {
     const seen = new Set<string>();
-    const openIt = (id: number) => ({ name: 'Open', run: () => onOpen(id) });
+    const openIt = (id: number) => ({ name: 'Open', run: () => goTo(id) });
     return lines.map((line) => {
       if (!LINK.test(line) || r.invalid.includes(line)) return { line, badge: copy.notAJobLink };
       if (seen.has(line) || (r.repeatedInBatch.includes(line) && !r.new.includes(line) && !r.duplicates.some((d) => d.url === line) && !r.archived.some((a) => a.url === line))) return { line, badge: copy.repeatedAbove };
@@ -238,7 +240,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
           </TabsContent>
           <TabsContent value="hand" className="grid gap-3">
             <p className="text-muted-foreground">For a job with no link, or one you want on the board as is. Only the first two are needed. Nothing is read, researched or scored.</p>
-            <HandForm create={manual} draft={draft} onDraft={onDraft} homeCity={homeCity} onOpen={onOpen} onCancel={onClose} onClear={blank(draft) ? undefined : clearHand}
+            <HandForm create={manual} draft={draft} onDraft={onDraft} homeCity={homeCity} onOpen={goTo} onCancel={onClose} onClear={blank(draft) ? undefined : clearHand}
               onAdded={(id) => {
                 saidSaved(qc, drafts, keep, id, draft);
                 if (!open.current) { keep(EMPTY_DRAFT); return; }

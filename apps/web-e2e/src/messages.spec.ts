@@ -330,13 +330,13 @@ test('on a phone the bar stays put while the next job loads, and Undo tapped as 
   const id = await add(request, company);
   const other = await add(request, `After${Date.now().toString(36)}`);
   try {
-    await page.goto(`/?job=${id}`);
-    const pass = jobBox(page).getByRole('button', { name: 'Pass', exact: true });
-    await expect(pass).toBeVisible({ timeout: 60_000 });
-    // The job that takes this one's place is slow, so the bar is seen both before and after it arrives.
+    // The job that takes this one's place is slow, so the bar is seen both before and after it arrives. (It is read ahead, so from the start.)
     let arrive!: () => void;
     const slow = new Promise<void>((r) => (arrive = r));
     await page.route((u) => /^\/api\/jobs\/\d+$/.test(u.pathname) && !u.pathname.endsWith(`/${id}`), async (route) => { await slow; await route.continue(); });
+    await page.goto(`/?job=${id}`);
+    const pass = jobBox(page).getByRole('button', { name: 'Pass', exact: true });
+    await expect(pass).toBeVisible({ timeout: 60_000 });
     await pass.tap();
     await expect(bar(page)).toContainText(`Passed on ${company}.`);
     await expect(jobBox(page).locator('[data-job-view]')).toHaveCount(0);
