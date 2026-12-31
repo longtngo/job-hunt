@@ -262,7 +262,7 @@ export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeC
 export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; closedEveryHours?: ProfileData['closedEveryHours'];
   apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; skillShare?: number;
   /** An Undo's: the values it expects to replace. Another one stored is a 409 and nothing changes. */
-  expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto' | 'closedEveryHours'> };
+  expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto' | 'closedEveryHours'> & { apply?: { fillSelfId?: boolean } } };
 
 /** The answer replaces the cached profile. It resolves to the stored values this write replaced, for the fields it sent: what an Undo
  * sends back, whatever this page was showing. */

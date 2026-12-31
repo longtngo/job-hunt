@@ -35,6 +35,11 @@ export const ApplyDetails = z
     race: z.enum(['Decline to self-identify', 'Asian', 'Black or African American', 'Hispanic or Latino', 'White', 'Two or more races']),
     veteran: z.enum(['I am not a protected veteran', 'I am a protected veteran', 'Decline to self-identify']),
     disability: z.enum(['I do not wish to answer', 'Yes', 'No']),
+    hispanic: z.enum(['No', 'Yes', 'Decline to answer']),
+    pronouns: z.enum(['He/him', 'She/her', 'They/them', 'Decline to answer']),
+    orientation: z.enum(['Heterosexual or straight', 'Gay', 'Lesbian', 'Bisexual', 'Asexual', 'Queer', 'Decline to answer']),
+    transgender: z.enum(['No', 'Yes', 'Decline to answer']),
+    fillSelfId: z.boolean(),
     basicsConfirmed: z.boolean(),
   })
   .partial();

@@ -537,3 +537,109 @@ describe('a double press on a saved answer\'s Delete', () => {
     vi.restoreAllMocks();
   });
 });
+
+describe('Voluntary questions', () => {
+  const SW = 'Fill these questions for me';
+  const FAILED = "Couldn't save the switch. Try again.";
+  const sw = () => screen.getByRole('switch', { name: SW });
+  const texts = (label: string) => [...(field(label) as unknown as HTMLSelectElement).options].map((o) => [o.value, o.text]);
+  /** The switch at rest: a press now is taken. */
+  const rests = (on: boolean) => waitFor(() => expect([sw().getAttribute('aria-checked'), sw().getAttribute('aria-disabled')]).toEqual([String(on), 'false']));
+  const toasts = () => spoken.getHistory().filter((x) => x.title === `Saved: ${SW}`);
+  const refuses = (failing: () => boolean) => (b: Body) => ((b.apply as Body | undefined)?.fillSelfId !== undefined && failing() ? new Response(null, { status: 500 }) : undefined);
+
+  it('switch first with its two hint lines; eight rows; Decline to answer last in every list, stored values unchanged; the note', async () => {
+    await open();
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    expect(sw().closest('section')!.querySelector('[role="switch"], select')).toBe(sw());
+    expect(document.getElementById(sw().getAttribute('aria-describedby')!)!.textContent).toBe('Off: only gender, race, veteran and disability fill.Other wording? AI sees only that question, options, answer.');
+    expect(['Gender', 'Race / ethnicity', 'Veteran status', 'Disability status', 'Hispanic or Latino', 'Pronouns', 'Sexual orientation', 'Transgender'].every((l) => field(l))).toBe(true);
+    expect(texts('Gender')).toEqual([['', 'Not set'], ['Male', 'Male'], ['Female', 'Female'], ['Non-binary', 'Non-binary'], ['Decline to self-identify', 'Decline to answer']]);
+    expect(texts('Disability status')).toEqual([['', 'Not set'], ['Yes', 'Yes'], ['No', 'No'], ['I do not wish to answer', 'Decline to answer']]);
+    expect(texts('Pronouns').map(([, t]) => t)).toEqual(['Not set', 'He/him', 'She/her', 'They/them', 'Decline to answer']);
+    for (const t of ['US forms ask these. You may decline.', '“Not set” questions are asked.', 'Form without “Decline to answer”?', 'Optional stays blank. Required is asked.']) expect(screen.getByText(t)).toBeTruthy();
+  });
+
+  it('the switch saves at once, alone; Undo only when turned on, with expect', async () => {
+    const patches = await open();
+    fireEvent.click(sw());
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(patches).toEqual([{ apply: { fillSelfId: true } }]);
+    expect(screen.getByText('Fills them in Apply for me and the extension.')).toBeTruthy();
+    toasts()[0].action!.onClick();
+    await waitFor(() => expect(patches[1]).toEqual({ apply: { fillSelfId: false }, expect: { apply: { fillSelfId: true } } }));
+    await rests(false);
+    fireEvent.click(sw());
+    await waitFor(() => expect(toasts()).toHaveLength(2));
+    expect(toasts()[1].action).toBeTruthy();
+    await rests(true);
+    fireEvent.click(sw()); // off: said with no Undo
+    await waitFor(() => expect(toasts()).toHaveLength(3));
+    expect(toasts()[2].action).toBeUndefined();
+    expect(patches).toHaveLength(4);
+  });
+
+  it('a refused switch goes back, says so under the row, keeps focus; the next press clears it, and so does Save', async () => {
+    let fail = true;
+    await open({}, refuses(() => fail));
+    sw().focus(); fireEvent.click(sw());
+    const alert = await screen.findByText(FAILED);
+    expect([alert.getAttribute('role'), sw().getAttribute('aria-describedby')]).toEqual(['alert', `apply-fillSelfId-h ${alert.id}`]);
+    await rests(false);
+    expect(document.activeElement).toBe(sw());
+    fail = false; fireEvent.click(sw());
+    await waitFor(() => expect(screen.queryByText(FAILED)).toBeNull());
+    await rests(true);
+    fail = true; fireEvent.click(sw());
+    await screen.findByText(FAILED);
+    type('Pronouns', 'She/her'); save();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
+  it('I11: the switch and the Save bar never carry each other’s keys; Discard keeps the switch', async () => {
+    const patches = await open();
+    type('Pronouns', 'She/her');
+    fireEvent.click(sw());
+    await waitFor(() => expect(patches).toEqual([{ apply: { fillSelfId: true } }]));
+    await rests(true);
+    expect(bar()).toBeTruthy();
+    const b = screen.getByRole('button', { name: 'Save' }); b.focus(); fireEvent.click(b);
+    await waitFor(() => expect(patches).toEqual([{ apply: { fillSelfId: true } }, { apply: { pronouns: 'She/her' } }]));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Voluntary questions' })));
+    type('Transgender', 'No'); fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect([sw().getAttribute('aria-checked'), field('Transgender').value]).toEqual(['true', '']);
+  });
+
+  it('I11: Save pressed while the switch is still saving sends only its own keys, and neither undoes the other', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    const patches = await open({}, async (b) => { if ((b.apply as Body).fillSelfId !== undefined) await held; return undefined; });
+    type('Pronouns', 'She/her');
+    fireEvent.click(sw());
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(sw().getAttribute('aria-checked')).toBe('true'); // the value being saved, while it is out
+    fireEvent.click(sw()); // a press while it is out is ignored: no third body below
+    save();
+    release();
+    await waitFor(() => expect(patches).toEqual([{ apply: { fillSelfId: true } }, { apply: { pronouns: 'She/her' } }]));
+    await waitFor(() => expect(bar()).toBeNull());
+    await rests(true);
+    expect(field('Pronouns').value).toBe('She/her');
+  });
+
+  it.each([['its scroll pane', 'auto'], ['the page, with no pane around it', undefined]] as const)('the Save bar reserves its height in %s, and gives it back', async (_, overflowY) => {
+    let fire: () => void = () => undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { fire = cb; } observe = vi.fn(); disconnect = vi.fn(); });
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(52);
+    onTestFinished(() => { height.mockRestore(); vi.unstubAllGlobals(); });
+    serveProfile();
+    renderWithClient(<div data-testid="pane" style={{ overflowY }}><Page /></div>);
+    const kept = () => (overflowY ? screen.getByTestId('pane') : document.documentElement).style.scrollPaddingBottom;
+    await screen.findByRole('heading', { name: 'Apply for me' });
+    type('Pronouns', 'She/her'); act(() => fire());
+    expect(kept()).toBe('58px');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(kept()).toBe('');
+  });
+});

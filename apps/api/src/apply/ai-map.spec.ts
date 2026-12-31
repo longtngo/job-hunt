@@ -2,9 +2,10 @@ import type { ApplyDetails, SavedAnswer } from '@jh/shared';
 import type { LanguageModel } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
-import { mapLeftover } from './ai-map';
+import { mapLeftover, mapVol } from './ai-map';
 import type { Field } from './extract';
-import type { ResolveCtx } from './resolve';
+import type { ResolveCtx, VolIn } from './resolve';
+import { ON, row } from './self-id.fixture';
 
 const f = (label: string, o: Partial<Field> = {}): Field => ({
   id: 'f', kind: 'text', label, name: null, required: false, options: [], value: '', stamped: false, userValue: false, formValue: '', attrs: '', placeholder: null, section: '', ...o,
@@ -70,6 +71,61 @@ describe('mapLeftover', () => {
   it('I8: with both calls failed every field falls back as its class would', async () => {
     const p = await run([pay, sp, g, nick], ctx(), mapModels(() => null));
     expect(p.map((x) => [x.action, x.ask?.reason])).toEqual([['ask', 'salary'], ['ask', 'required'], ['ask', 'voluntary'], ['ask', 'required']]);
+  });
+
+  it('one vol call per field; one failing call asks only its field; I8: one count-only event each', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const seen: { kind: Kind; text: string }[] = [];
+    const models = mapModels((text, kind) => (kind === 'main' ? none : text.includes('"id":"r73"') ? null
+      : { fields: [text.includes('"id":"r4"') ? sel('r4', 'Asian (Not Hispanic or Latino)') : sel('r100', 'No')] }), seen);
+    const p = await run([row(4), row(73), row(100), f('Nickname', { id: 'nick', required: true })], { ...ctx(), details: ON }, models, { log: (e) => logs.push(e) });
+    expect(p.map((x) => [x.fieldId, x.action, x.value ?? x.ask?.reason])).toEqual([['r4', 'select', 'Asian (Not Hispanic or Latino)'], ['r73', 'ask', 'voluntary'], ['r100', 'check', 'No'], ['nick', 'ask', 'required']]);
+    expect(seen.filter((s) => s.kind === 'voluntary').map((s) => s.text.match(/"detail":/g)!.length)).toEqual([1, 1, 1]);
+    const vol = logs.filter((e) => e.call === 'voluntary');
+    expect(vol.map((e) => [e.ok, e.sent, e.kept])).toEqual([[true, { voluntary: 1 }, { voluntary: 1 }], [false, { voluntary: 1 }, {}], [true, { voluntary: 1 }, { voluntary: 1 }]]);
+    expect(JSON.stringify(logs)).not.toMatch(/Orientation|Hispanic|Asian|Heterosexual|"No"|Race/);
+  });
+
+  it('the voluntary calls are in flight together', async () => {
+    let release!: (o: Out) => void;
+    const hold = new Promise<Out>((r) => (release = r));
+    const seen: { kind: Kind; text: string }[] = [];
+    const p = run([row(4), row(100)], { ...ctx(), details: ON }, mapModels(() => hold, seen));
+    for (let t = 0; seen.length < 2 && t < 200; t++) await new Promise((r) => setTimeout(r, 10));
+    expect(seen).toHaveLength(2);
+    release(none);
+    await p;
+  });
+
+  it('at most four voluntary calls run at once; results keep field order', async () => {
+    const vol = Array.from({ length: 10 }, (_, i) => ({ field: f('Gender', { id: `v${i}` }), input: i })) as unknown as VolIn[];
+    const open: (() => void)[] = [];
+    let running = 0;
+    let most = 0;
+    const p = mapVol(vol, async (input) => {
+      most = Math.max(most, ++running);
+      await new Promise<void>((r) => open.push(r));
+      running--;
+      return { out: null, error: String(input) };
+    });
+    // newest first, so calls finish out of field order
+    for (let n = 0; n < 10; n++) {
+      await new Promise((r) => setImmediate(r));
+      open.pop()?.();
+    }
+    expect([most, (await p).map((r) => `${r.field.id}:${r.error}`)]).toEqual([4, vol.map((v, i) => `${v.field.id}:${i}`)]);
+  });
+
+  it('a stopped run starts no queued voluntary call', async () => {
+    const vol = Array.from({ length: 10 }, (_, i) => ({ field: f('Gender', { id: `v${i}` }), input: i })) as unknown as VolIn[];
+    const ac = new AbortController();
+    let calls = 0;
+    await mapVol(vol, async () => {
+      if (++calls === 4) ac.abort();
+      await new Promise((r) => setImmediate(r));
+      return { out: null, error: null };
+    }, ac.signal);
+    expect(calls).toBe(4);
   });
 
   it('I11: the main answer indexes the list it was sent, not the one after the call', async () => {

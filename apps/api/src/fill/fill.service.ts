@@ -6,10 +6,11 @@ import { ConflictException, Inject, Injectable, Logger, NotFoundException, type 
 import { ApplyEssayOutput, ApplyMapOutput, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type LeftWhy, type SavedAnswer } from '@jh/shared';
 import { asc, and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { mapVol } from '../apply/ai-map';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import { ApplyService } from '../apply/apply.service';
-import { applyAi, classOf, mapInputs, resolveRules, type FillPlan } from '../apply/resolve';
+import { applyAi, classOf, fillsSelfId, mapInputs, resolveRules, type FillPlan, type VolIn } from '../apply/resolve';
 import { SavedAnswers } from '../apply/saved-answers';
 import type { DbHandle } from '../db/db';
 import { profile, runs } from '../db/schema';
@@ -148,9 +149,10 @@ export class FillService implements OnModuleDestroy {
     const seen = new Set<string>();
     const fields = b.fields.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map(capped);
     const open: Asked[] = [];
+    const on = fillsSelfId(details);
     fields.forEach((f, i) => {
       // The map holds the form's order from here on. leftWhy reads the page's own text: it cleans for itself, and a trap may hang on a line break.
-      const why = i < MAX_FIELDS ? leftWhy(f) : 'cut';
+      const why = i < MAX_FIELDS ? leftWhy(f, on) : 'cut';
       run.items.set(f.id, left(f, why ?? 'no-answer'));
       if (!why) open.push(cleaned(f));
     });
@@ -169,25 +171,30 @@ export class FillService implements OnModuleDestroy {
       else run.items.set(f.id, left(f, asked(p)));
     }
 
-    // Only plain fields: another person's answer is never told to the AI (mayTell), so it has nothing to answer their fields from.
-    const input = mapInputs(leftover.filter((f) => classOf(f) === 'plain' && askable(f)), details, saved.filter(mayTell));
+    // Only plain fields, and voluntary ones with the switch on: another person's answer is never told to the AI (mayTell), so it has nothing to answer their fields from.
+    // The main call gets the plain ones; `vol` is one call per self-identification field, with only its own detail.
+    // Off, the class alone must not earn a call: it reads "Vete-ran status" without the hyphen, and policy does not.
+    const input = mapInputs(leftover.filter((f) => (classOf(f) === 'plain' || (on && classOf(f).startsWith('voluntary'))) && askable(f)), details, saved.filter(mayTell));
     const asks = input.mainFields as Asked[];
-    // ponytail: mapInputs' voluntary call is never made; policy leaves those fields first. One it still holds back is left as the rules would ask it.
+    const vol = input.vol;
+    const inAi = new Set([...input.mainFields, ...vol.map((v) => v.field)]);
+    // A field neither call takes is left as the rules would ask it.
     for (const f of leftover)
-      run.items.set(f.id, input.mainFields.includes(f) ? { id: f.id, required: f.required, state: 'pending', essay: false }
+      run.items.set(f.id, inAi.has(f) ? { id: f.id, required: f.required, state: 'pending', essay: false }
         : left(f, classOf(f).startsWith('other:') ? 'other-person' : asked(applyAi([f], null)[0])));
 
     const ready = job?.read === 'ready';
     essays.forEach((f, i) => run.items.set(f.id, !ready ? left(f, 'needs-job') : i < MAX_DRAFTS ? { id: f.id, required: f.required, state: 'pending', essay: true } : left(f, 'busy')));
     const drafts = ready ? essays.slice(0, MAX_DRAFTS) : [];
 
-    if ((input.mainFields.length || drafts.length) && [...this.live.values()].filter((r) => this.pending(r)).length >= MAX_LIVE)
+    if ((input.mainFields.length || drafts.length || vol.length) && [...this.live.values()].filter((r) => this.pending(r)).length >= MAX_LIVE)
       throw new ConflictException('Too many forms at once. Finish one first.');
     this.live.set(run.id, run);
     this.trim();
-    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: input.mainFields.length, drafts: drafts.length });
+    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: input.mainFields.length, voluntary: vol.length, drafts: drafts.length });
 
     if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, prof.resumeText, saved, details)).then(() => this.trim());
+    if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
     if (job && drafts.length) void this.draft(run, drafts, job, prof.resumeText, saved, details).then(() => this.trim());
     return this.reply(run);
   }
@@ -253,6 +260,21 @@ export class FillService implements OnModuleDestroy {
     const plans = out && applyAi(mainFields, out.output, sent);
     // Only what this call was sent, so an item that has left `pending` is never written again.
     (mainFields as Asked[]).forEach((f, i) => run.items.set(f.id, plans ? this.answered(f, out.output.fields.find((a) => a.id === f.id), plans[i], sent, resume, saved, details) : left(f, 'ai-failed')));
+  }
+
+  /** Each self-identification field in its own call, without the resume; a value is only ever one of the field's options (applyAi). */
+  private async vol(run: Run, vol: VolIn[], job: Job | null) {
+    const results = await mapVol(vol, (input) => {
+      const prompt = prompts.applyMap({ ...input, job: { company: job?.company ?? '', title: job?.title ?? '' }, resume: null });
+      return this.call(run, 'applyMap-voluntary', () => runTask(this.models, 'applyMap', prompt, ApplyMapOutput, run.ac.signal))
+        .then((r) => ({ out: r?.output ?? null, error: null }));
+    }, run.ac.signal);
+    for (const { field, plan } of results) {
+      const f = field as Asked;
+      const value = valueOf(plan);
+      // It was sent, so no answer is never 'voluntary' ("Never sent to the AI").
+      run.items.set(f.id, value === undefined ? left(f, 'ai-failed') : filled(f, value, 'ai'));
+    }
   }
 
   /** One field of the AI's reply, checked. A saved answer in free text is put in by us, by its index, and only for a question that shares a word with it. */

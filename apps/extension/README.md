@@ -15,7 +15,10 @@ The **Fill the form** button beside the round Job hunt button can be hidden on a
 the toolbar icon's right-click menu; the same two places, and Options, show it again.
 
 - It never sends the form. You press Submit.
-- It never gives voluntary questions (gender, race, disability, veteran status and the like) to the AI.
+- It never gives voluntary questions (gender, race, disability, veteran status and the like) to the AI, unless you
+  turn on "Fill these questions for me" in Job hunt's Settings, Application answers. Then a question worded in a way
+  the rules do not know goes to the AI on its own: the question, its options, your saved answer to it and the job's
+  title and company, nothing else.
 - It never guesses pay, agrees to anything or signs for you.
 - It asks before the first fill on each site (on Greenhouse, Ashby and Lever: each company), in Chrome's own popup
   under the toolbar icon, never inside the page. Anything but a press on **Fill the form** there is a no. In full

@@ -765,7 +765,8 @@ describe('applyAi by class (backlog 28)', () => {
     const wide = f('What is your gender identity?', { kind: 'radio', options: ['Man (he/him)', 'Woman (she/her)', 'Decline'], required: true });
     expect(applyAi([wide], { fields: [{ id: wide.id, value: 'Man', basis: 'profile', essay: false }] })[0]).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
     const bare = f('Do you identify as transgender?', { kind: 'radio', options: ['Yes', 'No'], required: true });
-    expect(applyAi([bare], { fields: [{ id: bare.id, value: 'No', basis: 'profile', essay: false }] })[0]).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
+    // a voluntary field with no class topic too: it is in a call only when the fill switch read its topic
+    expect(applyAi([bare], { fields: [{ id: bare.id, value: 'No', basis: 'profile', essay: false }] })[0]).toMatchObject({ action: 'check', value: 'No', source: 'guess' });
   });
   it('I8: no AI output leaves each field as today for its class', () => {
     const fs = [f('Base salary expectations?'), f('Gender', { kind: 'select', options: ['Man', 'Woman'] }), f('Spouse employer', { required: true }), f('Spouse employer'), f('Nickname', { required: true })];
@@ -807,7 +808,7 @@ describe('F1: only a self-identification list reaches the voluntary AI call', ()
       expect(classOf(x)).not.toMatch(/^voluntary:/);
     }
     const i = mapInputs(bad, d.details, []);
-    expect([i.mainFields.map((m) => m.label.split(' ')[0]), i.volFields, i.vol]).toEqual([["Partner's", 'Your', 'Gender', "Co-applicant's"], [], null]);
+    expect([i.mainFields.map((m) => m.label.split(' ')[0]), i.vol]).toEqual([["Partner's", 'Your', 'Gender', "Co-applicant's"], []]);
     expect(JSON.stringify(i)).not.toMatch(/"detail"|Not a veteran|No disability/);
     expect(JSON.stringify(i.main.candidate)).not.toMatch(/Asian|Male/);
   });
@@ -820,12 +821,12 @@ describe('F1: only a self-identification list reaches the voluntary AI call', ()
     [f('Are you a protected veteran?', { kind: 'select', options: ['Yes', 'No', "I don't wish to answer"] }), 'Not a veteran'], // E7
     [f('Are you a protected veteran?', { kind: 'select', options: ['Yes', 'No', "I don't wish to answer"], attrs: 'Voluntary self-identification: gender, race, veteran status' }), 'Not a veteran'], // F2
     [f('Race', { kind: 'select', options: lever, placeholder: 'Select ...' }), 'Asian'],
-    [f('Gender', { kind: 'radio', options: ['Man', 'Woman', 'Transgender', 'Decline to answer'] }), 'Male'],
+    [f('Gender', { kind: 'radio', options: ['Man', 'Woman', 'Non-binary', 'Decline to answer'] }), 'Male'],
   ];
   it('a self-identification list is still sent, with its detail', () => {
     for (const [x] of good) expect([x.label, one(x, d).leftover.length]).toEqual([x.label, 1]);
     const i = mapInputs(good.map(([x]) => x), d.details, []);
-    expect(i.vol?.fields.map((x) => x.detail)).toEqual(good.map(([, det]) => det));
+    expect(i.vol.map((v) => v.input.fields[0].detail)).toEqual(good.map(([, det]) => det));
     expect(i.mainFields).toEqual([]);
   });
   it('each per-topic condition decides on its own', () => {
@@ -1055,7 +1056,7 @@ describe('backlog 42: disabled/handicap are disability words', () => {
     expect(one(x, ctx({ details: d })).plan).toMatchObject({ action: 'ask', ask: { reason: 'voluntary' } });
     const m = mapInputs([x], d, []);
     expect(m.mainFields).toEqual([]);
-    expect(m.volFields).toEqual([]); // topicIn(classOf(f)) is null (label not on the ASKED allow-list, so a bare 'voluntary' field)
+    expect(m.vol).toEqual([]); // topicIn(classOf(f)) is null (label not on the ASKED allow-list, so a bare 'voluntary' field)
   });
 });
 
@@ -1194,22 +1195,22 @@ describe('mapInputs (I3, I4, I5, I6)', () => {
     const i = mapInputs([g, vet, title, pay, sp], d, [saved('Gender', 'Male'), saved('How did you hear?', 'A friend')]);
     expect(i.mainFields).toEqual([title, pay, sp]);
     for (const v of [d.gender, d.race, d.veteran, d.disability]) expect(JSON.stringify(i.main)).not.toContain(v);
-    expect(i.vol).toEqual({ fields: [{ id: g.id, label: g.label, type: 'select', required: false, options: g.options, detail: 'Male' }, { id: vet.id, label: vet.label, type: 'select', required: false, options: vet.options, detail: 'I am not a protected veteran' }], candidate: {}, saved: [] });
-    expect(i.volFields).toEqual([g, vet]);
+    const alone = (x: Field, detail: string) => ({ field: x, input: { fields: [{ id: x.id, label: x.label, type: 'select', required: false, options: x.options, detail }], candidate: {}, saved: [] } });
+    expect(i.vol).toEqual([alone(g, 'Male'), alone(vet, 'I am not a protected veteran')]);
     expect(i.main.saved).toEqual([{ q: 'How did you hear?', a: 'A friend' }]);
     expect(i.sent.map((s) => s.question)).toEqual(['How did you hear?']);
-    expect(mapInputs([title], d, []).vol).toBeNull();
+    expect(mapInputs([title], d, []).vol).toEqual([]);
   });
   it('I3/I5/I6: a section-other field, a secret on any route, and an always-ask, free-text or detail-less voluntary field are in neither call', () => {
     const none = [f('Phone', { section: 'References' }), f("Spouse's Social Security Number"), f('Salary account number'), f('Gender', { kind: 'select', options: ['Man', 'Woman'], name: 'ssn' }),
       f('Do you identify as transgender?', { kind: 'radio', options: ['Yes', 'No'], attrs: 'Gender identity' }), f('Gender'), f('Race', { kind: 'select', options: ['Asian (Not Hispanic or Latino)'] })];
     const i = mapInputs(none, { gender: 'Male' }, []);
-    expect([i.mainFields, i.volFields, i.vol]).toEqual([[], [], null]);
+    expect([i.mainFields, i.vol]).toEqual([[], []]);
   });
   it('a field with no topic whose options name a voluntary topic is in neither call', () => {
     const comm = f('Which communities do you belong to?', { kind: 'checkbox', options: ['I am a protected veteran', 'Person with disability'] });
     const i = mapInputs([comm], { ...details, veteran: 'I am a protected veteran', disability: 'Yes' }, []);
-    expect([i.mainFields, i.volFields, i.vol]).toEqual([[], [], null]);
+    expect([i.mainFields, i.vol]).toEqual([[], []]);
   });
 });
 

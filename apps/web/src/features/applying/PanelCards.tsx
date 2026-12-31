@@ -475,7 +475,7 @@ function BasicsForm({ jobIds, start, onStarted, onCancel, apply }: { start: Basi
           </label>
         ))}
       </div>
-      <Note>Work authorization, sponsorship, employment status and the voluntary questions (gender, race, veteran, disability) are in Settings, Application answers. Left blank, the agent asks you when a form needs one.</Note>
+      <Note>Work authorization, sponsorship, employment status and the voluntary questions (gender, race, veteran, disability and more) are in Settings, Application answers. Left blank, the agent asks you when a form needs one.</Note>
       <Row>
         <Button disabled={busy} onClick={save}>Save and start</Button>
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>

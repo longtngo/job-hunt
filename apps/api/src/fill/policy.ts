@@ -2,7 +2,7 @@
 // Runs before any AI input is built, on the page's fields and on each saved question before it may be sent.
 import type { ApplyDetails, FillField, LeftWhy, SavedAnswer } from '@jh/shared';
 import { isSecret } from '@jh/shared/form-scan';
-import { aimOf, classOf, isSalary, isVoluntary } from '../apply/resolve';
+import { AGE_ELIGIBILITY, aimOf, classOf, isSalary, isVoluntary, selfIdTopic } from '../apply/resolve';
 
 // ponytail: homoglyphs (a Cyrillic "а" inside a word) pass. Upgrade: a confusables table.
 /** What the words are looked for in: invisible, control and format characters and marks that do not compose dropped, every dash "-", spaces folded, NFKC. */
@@ -89,24 +89,6 @@ const CONSENT = words(
   String.raw`\b(?:keep|retain|store|hold) my (?:personal )?(?:data|details|information|cv|resume|application)\b|^(?:keep|retain|store|hold) your (?:personal )?(?:data|details|information|cv|resume) for \d+ (?:months?|years?)\b`,
   String.raw`^consent\b|^gdpr\b|\b(?:sms|text message|messaging|marketing) consent(?=\s*(?:$|[?.*:(,]))`,
 );
-// Birth dates are not here: isSecret already takes "birth".
-const VOLUNTARY = words(
-  String.raw`\bhow old are you\b|\b(?:your|current) age\b|\bage (?:range|group|bracket)\b|^age(?=\s*(?:$|[*:?(]))|\byears of age\b|\bare you \d+ years old\b`,
-  String.raw`\b(?:marital|civil partnership)(?: or civil partnership)? status\b|\brelationship status\b|\bare you (?:currently )?married\b`,
-  String.raw`\b(?:your|what) religion\b|^religions?\b|\breligious (?:beliefs?|affiliations?|background|preference|observances?)\b`,
-  String.raw`\bpregnant\b|^pregnancy\b|\b(?:your pregnancy|pregnancy status)\b`,
-  String.raw`\b(?:your|current) nationalit(?:y|ies)\b|^nationalit(?:y|ies)\b`,
-  String.raw`\bhow do you (?:self[- ])?identify\b`,
-  String.raw`\bdo you have (?:a |an |any )?(?:(?:long[- ]term|long[- ]standing|chronic|mental|physical|serious|underlying) )*(?:(?:health|medical) (?:conditions?|problems?|issues?)|illness(?:es)?)(?=\s*(?:$|[?*.:(,]|(?:or|that|which)\b))`,
-  String.raw`\b(?:are you|(?:do you )?identify as|consider yourself) (?:an? )?(?:(?:trans|queer)(?=\s*(?:$|[?*.:(,]|(?:or|person|man|woman)\b))|(?:person|woman|man) of colou?r\b)`,
-  String.raw`^(?:person|woman|man|people) of colou?r(?=\s*(?:$|[*:?(]))`,
-  String.raw`^(?:your )?(?:political (?:party|affiliations?|opinions?|views|beliefs)|(?:trade|labou?r) union)(?: (?:affiliation|membership|member))?(?=\s*(?:$|[*:?(]))`,
-  String.raw`\b(?:your|which) (?:political (?:party|affiliation|opinions?|views|beliefs)|(?:trade|labou?r) union membership)\b`,
-  String.raw`\bmember of (?:a|any) (?:political party|(?:trade |labou?r )?union)\b|\bare you an? (?:trade |labou?r )?union member\b`,
-  String.raw`\bdo you have (?:any )?(?:children|kids)(?=\s*(?:$|[?*.:(]|under\b|at home\b))`,
-  String.raw`\bhow many (?:children|kids) do you have\b`,
-  String.raw`^(?:your )?(?:number|ages?) of (?:your )?(?:children|kids)\b`,
-);
 /** A section that is a self-identification block, whatever its questions are called. */
 const VOLUNTARY_SECTION = words(String.raw`\bself[- ]identification\b|\bdemographics?\b|\bdiversity\b|\bequal (?:employment )?opportunit(?:y|ies)\b|\beeoc?\b`);
 /** Questions only the user answers (coordinator ruling): criminal record, background check, drug test, citizenship, and being 18 or older. */
@@ -118,16 +100,16 @@ const YOURS = words(
   String.raw`\bbackground verification\b(?! (?:or identity )?(?:products?|software|systems?|platforms?|tools?|apis?|services?)\b)`,
   String.raw`\bdrug (?:tests?|testing|screen(?:ing)?s?)\b`,
   String.raw`\bcitizenship\b|\bcitizen status\b|\b(?:u\.? ?s\.?|united states) citizens?\b|\b(?:are you|you are) (?:an? )?(?:\w+ )?citizen\b`,
-  String.raw`\b(?:16|18|21|eighteen|twenty[- ]one)(?: years)?(?: of age| old)? (?:or|and) (?:older|over|above)\b`,
-  String.raw`\b(?:are you|you are|you['’]re) (?:at least |over |above |under |older than )(?:the age of )?(?:16|18|21|eighteen|twenty[- ]one)(?=\s*(?:$|[?.*:(,]|years\b|yrs\b))`,
-  String.raw`\bare you (?:16|18|21)\+|\b(?:at least|over|under) (?:the age of (?:16|18|21)|(?:16|18|21) years (?:of age|old))\b`,
-  String.raw`^(?:at least|over|above) (?:16|18|21)(?=\s*(?:$|[?.*:(]))`,
+  ...AGE_ELIGIBILITY,
   String.raw`\blegal (?:working age|age to work)\b|\bof legal age\b`,
   String.raw`\bminimum age (?:requirements?|to work)\b`,
   String.raw`\b(?:plead|pleaded|pled) (?:guilty|no contest)\b`,
   String.raw`\bif (?:you(?:['’]re| are) )?under (?:the age of )?(?:16|18|21)(?=\s*(?:$|[?.*:(,]|years\b|yrs\b))`,
   String.raw`^under (?:16|18|21)(?=\s*(?:$|[?.*:(,]))`,
 );
+/** Age eligibility an option may state under a question that does not ("Eligibility"): only in the "of age" / "old" wording,
+ * which `isVoluntary` drops from an eligibility phrase. */
+const ELIGIBILITY = words(...AGE_ELIGIBILITY);
 /** An option that names a citizenship status, and one that names nothing. */
 const STATUS = /^(?:(?!yes\b|no\b)[a-z.'’-]+ ){0,6}(?:(?:non-?)?citizen|national|permanent resident|green card holder|refugee|asylee)(?:(?: ?[/,&] ?| (?:or|of|and|by) | ?\().*)?\.?$/i;
 const NO_OPTION = /^\W*(?:(?:please )?(?:select|choose)(?: one| an option)?|other|none of the above|prefer not to (?:say|answer))?\W*$/i;
@@ -156,8 +138,9 @@ const PAY = words(
   String.raw`^total package(?=\s*(?:$|[*:?(]))|\btotal package expectations?\b`,
 );
 
-/** Why this question is never sent to the AI and is left for the user; null: it may go on to the rules and the AI. */
-export function leftWhy(f: FillField): LeftWhy | null {
+/** Why this question is never sent to the AI and is left for the user; null: it may go on to the rules and the AI.
+ * `on` (the fill switch): a voluntary question with one self-identification topic goes on too. */
+export function leftWhy(f: FillField, on = false): LeftWhy | null {
   if (f.cut) return 'cut';
   const aim = aimOf(f);
   if (aim) return aim;
@@ -167,10 +150,10 @@ export function leftWhy(f: FillField): LeftWhy | null {
   const all = [asked, ...c.options].join('\n');
   if (isSecret({ name: c.name, label: c.label, attrs: asked }) || SECRET.test(asked)) return 'secret';
   if (SIGNATURE.test(all)) return 'signature';
-  if (YOURS.test(asked) || asksCitizenship(c.options, clean(c.placeholder ?? ''))) return 'you';
+  if (YOURS.test(asked) || c.options.some((o) => / (?:of age|old)\b/i.test(o) && ELIGIBILITY.test(o)) || asksCitizenship(c.options, clean(c.placeholder ?? ''))) return 'you';
   const loneBox = (c.kind === 'checkbox' && c.options.length <= 1) || (c.kind === 'radio' && c.options.length === 1);
   if (loneBox || CONSENT.test(all)) return 'consent';
-  if (isVoluntary(all) || VOLUNTARY.test(all) || VOLUNTARY_SECTION.test(c.section)) return 'voluntary';
+  if (isVoluntary(all) || VOLUNTARY_SECTION.test(c.section)) return on && selfIdTopic(c) ? null : 'voluntary';
   if (isSalary(all) || PAY.test(all)) return 'pay';
   if (classOf(c) === 'section-other') return 'other-person';
   return null;

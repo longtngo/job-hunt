@@ -1,4 +1,5 @@
 import type { ApplyDetails, FillField, LeftWhy, SavedAnswer } from '@jh/shared';
+import { row } from '../apply/self-id.fixture';
 import { clean, leaks, leftWhy, mayTell } from './policy';
 
 const field = (label: string, o: Partial<FillField> = {}): FillField => ({ id: '1', kind: 'text', label, name: null, required: false, options: [], value: '', stamped: false, userValue: false, formValue: '', attrs: '', placeholder: null, section: '', ...o });
@@ -37,7 +38,7 @@ describe('leftWhy', () => {
       [
         'Are you of legal working age?', 'Are you of legal age to work?', 'Are you of legal age?', 'Do you meet the minimum age requirement?', 'Minimum age requirements', 'Do you meet our minimum age to work?', 'Have you ever pleaded guilty to a crime?', 'Have you pled guilty?', 'Did you plead no contest?',
         'Background verification', 'Will you undergo background verification?', 'Do you agree to a background verification', 'Background verification check', 'Under 18?', 'If you’re under 18, we need a permit', 'Will you undergo background verification before joining?', 'We run a background verification on hires', 'Can you pass background verification in India?',
-        'Are you 18 or older?', 'Are you over 18?', 'Are you at least 18?', 'Are you over 21?', 'Are you at least 18 years of age?', 'Are you 18 years old or older?', 'Are you over the age of 18?', 'Confirm you are over 18', 'You’re at least 18', 'Are you 18+?', 'At least 21 years old', 'Over 18?', 'I am 18 years of age or older',
+        'Are you 18 or older?', 'Are you over 18?', 'Are you at least 18?', 'Are you over 21?', 'Are you at least 18 years of age?', 'Are you 18 years old or older?', 'Are you over the age of 18?', 'Confirm you are over 18', 'You’re at least 18', 'Are you 18+?', 'At least 21 years old', 'Over 18?', 'I am 18 years of age or older', 'Are you at least eighteen (18) years of age?', 'Are you 18 years of age?',
         'Have you ever been convicted of a felony?', 'Do you have a criminal record?', 'Criminal history', 'Any misdemeanors?', 'Unspent convictions', 'Are you a felon?', 'Any felonies?', 'Have you been convicted?', 'Conviction history', 'Convictions', 'Conviction for fraud?',
         'Are you willing to undergo a background check?', 'Agree to a background check', 'I consent to a background check', 'Background screening', 'Will you submit to a drug test?', 'Drug screen',
         'Country of citizenship', 'Citizen status', 'Are you a US citizen?', 'U.S. citizens only: confirm', 'Are you a Canadian citizen?',
@@ -135,6 +136,8 @@ describe('leftWhy', () => {
     ['Which skills?', { kind: 'select', options: ['Token auth', 'Routing', 'PIN pads', 'Social Security number', 'Passport numbers'] }],
     ['Which did you use?', { kind: 'checkbox', options: ['Last four of your social', 'Other'] }],
     ['Website', { attrs: 'job_application[urls] EEO statement' }],
+    ['Phone', { attrs: 'We do not discriminate against gay or straight applicants' }],
+    ['Phone', { attrs: 'As an equal-opportunity employer we welcome gay or straight applicants' }],
     ['Which skills do you have?', { kind: 'select', options: ['Token auth', 'Routing', 'SMS consent flows'] }],
   ])('%j with its options and attrs passes', (label, o) => expect(leftWhy(field(label, o))).toBeNull());
 
@@ -192,6 +195,39 @@ describe('leftWhy', () => {
     const from = performance.now();
     leftWhy(field(unit.repeat(unit === 'e ' || unit === 'e-' ? 32 : 2000) + 'x'));
     expect(performance.now() - from).toBeLessThan(500);
+  });
+
+  it('the extension reads the same list: orientation by options is left, "identify with our mission" is not', () => {
+    expect([73, 74, 75].map((i) => leftWhy(row(i)))).toEqual(['voluntary', 'voluntary', 'voluntary']);
+    expect(leftWhy(row(78))).toBeNull();
+  });
+
+  it('I12: with the switch on only selfIdTopic fields pass; religion, age, trans, LGBTQ+, another person stay left', () => {
+    for (const i of [2, 3, 4, 8, 13, 43, 73, 89, 99]) expect([i, leftWhy(row(i), true)]).toEqual([i, null]);
+    for (const i of [7, 22, 24, 25, 45, 46, 52, 98]) expect([i, leftWhy(row(i), true)]).toEqual([i, 'voluntary']);
+    for (const i of [2, 3, 4]) expect([i, leftWhy(row(i))]).toEqual([i, 'voluntary']);
+    expect(mayTell(saved(1, 'Pronouns', 'She/her'))).toBe(false);
+  });
+
+  it('"how do you identify" is not excused by a work word on the next line (attrs)', () => {
+    for (const label of ['How do you identify', 'How do you self-identify'])
+      for (const attrs of ['candidate-question-7', 'Candidates are not required to answer this question.', 'The candidate may decline to answer.', 'Requirements: none'])
+        expect([label, attrs, leftWhy(field(label, { kind: 'select', options: ['Indigenous', 'Black', 'Other'], attrs }))]).toEqual([label, attrs, 'voluntary']);
+  });
+
+  it('an age eligibility written only in the options is yours, switch on or off', () => {
+    const cases: [string, string[]][] = [
+      ['Eligibility', ['I am 18 years of age or older', 'I am under 18 years of age']],
+      ['Which applies to you?', ['Under 18 years of age', '18 years of age or older']],
+      ['Please confirm', ['I am at least 18 years of age', 'I am under 18 years of age']],
+      ['Are you 18 years of age?', ['Yes', 'No']],
+    ];
+    for (const [label, options] of cases) {
+      const f = field(label, { kind: 'radio', options });
+      expect([label, leftWhy(f), leftWhy(f, true)]).toEqual([label, 'you', 'you']);
+    }
+    // an age in an option that is no eligibility stays personal
+    expect(leftWhy(field('Which applies?', { kind: 'radio', options: ['My child is under 5 years of age', 'No'] }))).toBe('voluntary');
   });
 
   it('passes a textarea that asks whether you agree', () => expect(leftWhy(field('Do you agree with pair programming? Why?', { kind: 'textarea' }))).toBeNull());

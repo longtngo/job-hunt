@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { forgetUndo, toast, type Undo, undoEpoch } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
 import { focusAfterUndo, focusLost } from '@/lib/return-focus';
@@ -150,8 +150,19 @@ export const WARN = 'rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm text-mid';
 
 /** The one Save for a page's typed fields. */
 export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string; busy: boolean; error?: React.ReactNode; onSave: () => void; onDiscard: () => void }) {
+  const bar = useRef<HTMLDivElement>(null);
+  // The bar is stuck over the foot of what scrolls: that much is kept clear, so a focused control is never under it. It grows with its error.
+  useLayoutEffect(() => {
+    const el = bar.current!;
+    let pane = el.parentElement;
+    while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+    const to = pane ?? document.documentElement;
+    const watch = new ResizeObserver(() => { to.style.scrollPaddingBottom = `${el.offsetHeight + 6}px`; });
+    watch.observe(el);
+    return () => { watch.disconnect(); to.style.scrollPaddingBottom = ''; };
+  }, []);
   return (
-    <div role="region" aria-label="Unsaved changes" className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t bg-card px-4 py-2.5 text-sm">
+    <div ref={bar} role="region" aria-label="Unsaved changes" className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t bg-card px-4 py-2.5 text-sm">
       <span className="min-w-0 flex-1 basis-32"><b>{name}:</b> not saved yet</span>
       <Button type="button" variant="outline" className={CONTROL} disabled={busy} onClick={onDiscard}>Discard</Button>
       <Button type="button" className={CONTROL} disabled={busy} onClick={onSave}>{busy ? 'Saving...' : 'Save'}</Button>

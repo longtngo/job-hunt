@@ -26,8 +26,8 @@ const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A saved choice: acts at once, says so with its Undo, and a refused one goes back by itself. `write` sends one value and resolves to
- * the one it replaced. `over`, on an Undo: the value it expects to replace (another one stored is refused). */
-export function useChoice<T>(id: string, label: string, write: (v: T, over?: T) => Promise<T>, stricter: (next: T) => boolean = () => false) {
+ * the one it replaced. `over`, on an Undo: the value it expects to replace (another one stored is refused). `failText`: what `error` says. */
+export function useChoice<T>(id: string, label: string, write: (v: T, over?: T) => Promise<T>, stricter: (next: T) => boolean = () => false, failText = "Couldn't save. Your choice was undone.") {
   const track = useLostSave();
   const [failed, setFailed] = useState(false);
   const change = (next: T) => {
@@ -36,7 +36,7 @@ export function useChoice<T>(id: string, label: string, write: (v: T, over?: T) 
     const said = guarded(id, stricter(next));
     write(next).then((was) => said(label, () => write(was, next)), () => { setFailed(true); s.failed(); });
   };
-  return { change, error: failed ? "Couldn't save. Your choice was undone." : undefined };
+  return { change, error: failed ? failText : undefined, clear: () => setFailed(false) };
 }
 
 function Resume({ p, bar, onCareer }: { p: ProfileData; bar: boolean; onCareer: () => void }) {

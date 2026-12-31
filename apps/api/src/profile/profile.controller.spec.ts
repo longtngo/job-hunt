@@ -445,6 +445,17 @@ describe('PATCH /profile: only what changed', () => {
     expect((await get()).apply).toEqual({ fullName: 'Sample Person', email: 'a@example.com', basicsConfirmed: true, phone: '555-0100', city: 'Austin, TX' });
   });
 
+  it('fillSelfId: PATCH alone, replaced null when unset, a stale expect is 409 and stores nothing, no other apply key in expect', async () => {
+    const on = await json('PATCH', '/profile', { apply: { fillSelfId: true } });
+    expect(on.body).toMatchObject({ apply: { fillSelfId: true }, replaced: { apply: { fillSelfId: null } } });
+    expect((await json('PATCH', '/profile', { apply: { fillSelfId: false }, expect: { apply: { fillSelfId: true } } })).body.apply.fillSelfId).toBe(false);
+    const stale = await json('PATCH', '/profile', { apply: { fillSelfId: false }, expect: { apply: { fillSelfId: true } } });
+    expect(stale.status).toBe(409);
+    expect((await json('GET', '/profile')).body.apply.fillSelfId).toBe(false);
+    expect((await json('PATCH', '/profile', { expect: { apply: { gender: 'Male' } } })).status).toBe(400);
+    expect((await json('PATCH', '/profile', { expect: { apply: { fillSelfId: 'false' } } })).status).toBe(400);
+  });
+
   it('application details: the basics are confirmed from what is stored, not from what a page shows', async () => {
     await json('PUT', '/profile', { apply: { fullName: 'Sample Person', email: 'a@example.com' } });
     expect((await patch({ apply: { city: 'Austin, TX' } })).body.apply.basicsConfirmed).toBeUndefined();

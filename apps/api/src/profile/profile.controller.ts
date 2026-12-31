@@ -22,7 +22,7 @@ const chips = z.strictObject({ add: z.array(z.string()), remove: z.array(z.strin
 const applyPatch = z.strictObject(Object.fromEntries(Object.entries(ApplyDetails.shape).map(([k, field]) => [k, field.nullable()])));
 const PatchBody = PutBody.extend({ skillShare: z.int().min(0).max(100).optional(), apply: applyPatch.optional(), preferences: z.strictObject({ ...Prefs.shape, dealbreakers: chips }).partial().optional(), autoDismiss: AutoDismiss.partial().optional(), dupAuto: DupAuto.partial().optional(), scoreWeights: scoreWeights.partial().optional(),
   // An Undo names the values it expects to replace (ProfileService.patch).
-  expect: z.strictObject({ applyStop: ApplyStop, applyReviewAt: ApplyReviewAt, autoDismiss: AutoDismiss.partial(), dupAuto: DupAuto.partial(), closedEveryHours: ClosedEvery }).partial().optional() });
+  expect: z.strictObject({ applyStop: ApplyStop, applyReviewAt: ApplyReviewAt, autoDismiss: AutoDismiss.partial(), dupAuto: DupAuto.partial(), closedEveryHours: ClosedEvery, apply: z.strictObject({ fillSelfId: z.boolean() }).partial() }).partial().optional() });
 export const MAX_UPLOAD = 10 * 1024 * 1024;
 
 @Controller()

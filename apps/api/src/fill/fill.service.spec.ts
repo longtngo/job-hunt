@@ -1,9 +1,14 @@
 import { ApplyMapOutput, prompts, type FillItem, type FillReply } from '@jh/shared';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { classOf, selfIdTopic } from '../apply/resolve';
+import { BASE, row, ROWS } from '../apply/self-id.fixture';
+import { profile } from '../db/schema';
 import { FillService } from './fill.service';
-import { DESCRIPTION, field, idsIn, missing, setup, type Row, type Setup } from './test-fill';
+import { leftWhy } from './policy';
+import { DESCRIPTION, DETAILS, field, idsIn, missing, setup, type Row, type Setup } from './test-fill';
 
 let s: Setup;
 let fill: FillService;
@@ -536,4 +541,101 @@ describe('caps', () => {
 it('the old applyMap caller\'s prompt and schema are unchanged (I12)', () => {
   expect(prompts.applyMap({ fields: [{ id: 'f1', label: 'L', type: 'text', required: true }], job: { company: 'C', title: 'T' }, candidate: { email: 'e@x.test' }, resume: 'R', saved: [{ q: 'q', a: 'a' }] })).toMatchSnapshot();
   expect(z.toJSONSchema(ApplyMapOutput)).toMatchSnapshot();
+});
+
+describe('self-identification (the fill switch)', () => {
+  const self = (d: object) => s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, ...BASE, ...d }) }).where(eq(profile.id, 1)).run();
+  const fields = () => [field('g', 'Gender', { kind: 'select', options: ['Male', 'Female'] }), field('race', 'Race', { kind: 'select', options: ROWS[4][1].options }),
+    field('or', 'Orientation', { kind: 'select', options: ['Heterosexual', 'Gay', 'Lesbian', 'Bisexual'] }), field('h', 'Voluntary Self-Identification', { kind: 'radio', options: ['Yes', 'No'], attrs: 'Are you Hispanic or Latino?' }),
+    field('rel', 'What is your religion?'), field('nick', 'Nickname')];
+  const volCalls = () => s.map.filter((c) => c.prompt.includes('"detail":'));
+
+  it('switch on: rules fill, one vol call per field, a failed one is ai-failed, the main call has none; logs fixed names', async () => {
+    self({ fillSelfId: true });
+    s.onMap = ({ prompt }) => {
+      if (!prompt.includes('"detail":')) return { fields: idsIn(prompt).map((id) => ({ id, value: null, basis: 'unknown', essay: false })) };
+      if (prompt.includes('"id":"h"')) throw new Error('down');
+      const id = idsIn(prompt)[0];
+      return { fields: [{ id, value: id === 'race' ? 'Asian (Not Hispanic or Latino)' : 'Heterosexual', basis: 'profile', essay: false }] };
+    };
+    const r = await done(start(fields()));
+    expect(['g', 'race', 'or', 'h', 'rel', 'nick'].map((id) => value(item(r, id)))).toEqual(['Female', 'Asian (Not Hispanic or Latino)', 'Heterosexual', 'ai-failed', 'voluntary', 'no-answer']);
+    expect(item(r, 'race')).toMatchObject({ from: 'ai' });
+    expect([volCalls().length, ...volCalls().map((c) => idsIn(c.prompt).length)]).toEqual([3, 1, 1, 1]);
+    expect(s.map.filter((c) => !c.prompt.includes('"detail":')).flatMap((c) => idsIn(c.prompt))).toEqual(['nick']);
+    expect(logged.filter((m) => (m as { call?: string }).call === 'applyMap-voluntary')).toHaveLength(3);
+    expect(logged).toContainEqual(expect.objectContaining({ event: 'fill', asked: 1, voluntary: 3 }));
+    // The resume and the other details are no part of a self-identification call.
+    expect(volCalls().map((c) => c.prompt).join('\n')).not.toMatch(/Initech|ada@byron/);
+    for (const c of volCalls()) expect(c.prompt).toContain('<resume>\n(none)\n</resume>');
+    expect(JSON.stringify(logged)).not.toMatch(/Orientation|Heterosexual|Hispanic|Asian|religion|She\/her/);
+  });
+
+  // Each question reads as a whole self-identification question; only the one thing named keeps the saved answer away from it.
+  it.each([
+    ['an accommodation option', 'disability', 'Disability status', { options: ['Yes, and I need an accommodation', 'No', 'I do not wish to answer'] }],
+    ["another person's section", 'gender', 'Gender', { options: ['Male', 'Female'], section: 'Emergency contact' }],
+    ["another person's name in the label", 'gender', 'Gender (reference)', { options: ['Male', 'Female'] }],
+    ['a pay word in the label', 'gender', 'Gender (for our compensation review)', { options: ['Male', 'Female'] }],
+  ] as const)('switch on: a question with %s stays left, with no topic and no vol call', async (_why, topic, label, o) => {
+    self({ fillSelfId: true });
+    const f = field('q', label, { kind: 'select', ...o, options: [...o.options] });
+    // The same question without that one thing does read its topic.
+    expect(selfIdTopic(topic === 'gender' ? field('p', 'Gender', { kind: 'select', options: ['Male', 'Female'] }) : field('p', 'Disability status', { kind: 'select', options: ['Yes', 'No'] }))).toBe(topic);
+    const r = await done(start([f]));
+    expect([selfIdTopic(f), leftWhy(f, true), value(item(r, 'q')), volCalls().length]).toEqual([null, 'voluntary', 'voluntary', 0]);
+  });
+
+  it('a vol call that names no option is reported as unanswered, not as never sent', async () => {
+    self({ fillSelfId: true });
+    const r = await done(start([fields()[2]]));
+    expect([volCalls().length, value(item(r, 'or'))]).toEqual([1, 'ai-failed']);
+  });
+
+  it('switch off: every one of them is left voluntary and no vol call is made', async () => {
+    self({});
+    const r = await done(start(fields()));
+    expect(['g', 'race', 'or', 'h', 'rel'].map((id) => value(item(r, id)))).toEqual(['voluntary', 'voluntary', 'voluntary', 'voluntary', 'voluntary']);
+    expect(volCalls()).toEqual([]);
+  });
+
+  it('switch off: no row of the fixture, nor a topic read through punctuation, gets a vol call', async () => {
+    self({});
+    const rows = ROWS.map((_, i) => row(i));
+    expect(rows.filter((f) => classOf(f).startsWith('voluntary') && leftWhy(f) === null).map((f) => f.label)).toEqual([]);
+    // "Vete-ran" is no voluntary word to the policy, but the class reads it without the hyphen.
+    const hyphen = field('v', 'Vete-ran status', { kind: 'select', options: ['Yes', 'No'] });
+    expect([classOf(hyphen), leftWhy(hyphen)]).toEqual(['voluntary:veteran', null]);
+    const all = [...rows, hyphen];
+    // A form is read up to 100 fields.
+    for (let n = 0; n < all.length; n += 100) await done(start(all.slice(n, n + 100), { pageUrl: `${PAGE}?${n}` }));
+    expect(volCalls()).toEqual([]);
+    expect(logged.filter((m) => (m as { call?: string }).call === 'applyMap-voluntary')).toEqual([]);
+  });
+
+  it.each([
+    ['cisgender', ['Cisgender man', 'Cisgender woman', 'Transgender man', 'Transgender woman', 'Non-binary']],
+    ['assigned female at birth', ['Woman (assigned female at birth)', 'Woman (assigned male at birth)', 'Man (assigned male at birth)', 'Man (assigned female at birth)']],
+    ['Transwoman', ['Man', 'Woman', 'Transman', 'Transwoman', 'Non-binary']],
+    ['male-to-female', ['Woman', 'Man', 'Male-to-female', 'Female-to-male']],
+    ['transmasculine', ['Woman', 'Man', 'Transmasculine', 'Transfeminine']],
+    ['MTF', ['Woman', 'Man', 'MTF', 'FTM']],
+  ])('a gender list saying %s is left voluntary with no vol call, switch on or off', async (_why, options) => {
+    const f = field('c', 'Gender', { kind: 'select', options });
+    for (const fillSelfId of [true, false]) {
+      self({ fillSelfId });
+      const r = await done(start([f], { pageUrl: `${PAGE}?${fillSelfId}` }));
+      expect([fillSelfId, value(item(r, 'c')), s.map.length]).toEqual([fillSelfId, 'voluntary', 0]);
+    }
+  });
+
+  it('the busy check counts vol fields', async () => {
+    // `or` reaches a vol call only because BASE's orientation ("Heterosexual or straight") matches no option exactly.
+    self({ fillSelfId: true });
+    const h = held(() => ({ fields: [] }));
+    s.onMap = h.on;
+    for (let n = 0; n < 5; n++) start([fields()[2]], { pageUrl: `${PAGE}?${n}` });
+    expect(() => start([fields()[2]])).toThrow(ConflictException);
+    h.release();
+  });
 });

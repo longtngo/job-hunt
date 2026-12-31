@@ -30,7 +30,7 @@ export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'prefe
   preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } };
   autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>;
   /** What the writer believes is stored: where another value is, the write is refused (409). An Undo sends it. */
-  expect?: { applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; closedEveryHours?: ProfileData['closedEveryHours'] };
+  expect?: { applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; closedEveryHours?: ProfileData['closedEveryHours']; apply?: { fillSelfId?: boolean } };
 };
 const json = (text: string): unknown => { try { return JSON.parse(text); } catch { return {}; } };
 /** A stored object read field by field: one that does not parse takes its default. */

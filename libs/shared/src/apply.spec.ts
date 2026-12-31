@@ -24,6 +24,15 @@ describe('apply', () => {
     expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', drafted: 'check', typed: 'you answered', guess: 'check', loose: 'check', aimed: 'aimed at AI', 'left-blank': 'left blank' });
   });
 
+  it('ApplyDetails: four new answers end with "Decline to answer"; fillSelfId is a boolean', () => {
+    const opts = (k: 'hispanic' | 'pronouns' | 'orientation' | 'transgender') => ApplyDetails.shape[k].unwrap().options;
+    expect([opts('hispanic'), opts('transgender')]).toEqual([['No', 'Yes', 'Decline to answer'], ['No', 'Yes', 'Decline to answer']]);
+    expect(opts('pronouns')).toEqual(['He/him', 'She/her', 'They/them', 'Decline to answer']);
+    expect(opts('orientation')).toEqual(['Heterosexual or straight', 'Gay', 'Lesbian', 'Bisexual', 'Asexual', 'Queer', 'Decline to answer']);
+    expect(ApplyDetails.parse({ fillSelfId: false })).toEqual({ fillSelfId: false });
+    expect(() => ApplyDetails.parse({ fillSelfId: 'yes' })).toThrow();
+  });
+
   it('ApplyDetails rejects a value outside its options and keeps a partial', () => {
     expect(() => ApplyDetails.parse({ gender: 'Other' })).toThrow();
     expect(() => ApplyDetails.parse({ nope: 'x' })).toThrow();
