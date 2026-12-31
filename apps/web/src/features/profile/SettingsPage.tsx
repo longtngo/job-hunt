@@ -113,7 +113,8 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
 
   return (
     <div className={cn('flex bg-card', compact ? 'min-h-full flex-col' : 'h-full min-h-0')}>
-      <div ref={list} className={cn(compact ? (open ? 'hidden' : '') : 'w-70 max-w-[40%] shrink-0 overflow-auto border-r')}>
+      {/* `relative` on both boxes: the sr-only text inside them is absolutely placed, and against the page instead of the box it would stretch the document on a long page. */}
+      <div ref={list} className={cn(compact ? (open ? 'hidden' : '') : 'relative w-70 max-w-[40%] shrink-0 overflow-auto border-r')}>
         <h2 tabIndex={-1} data-focus-home={(compact && !open) || undefined} className={cn(compact ? 'sr-only' : 'border-b px-4 py-4 text-xl font-semibold outline-none')}>Settings</h2>
         <nav aria-label="Settings pages">
           {PAGES.filter(([id]) => id !== 'career' || career?.on).map(([id, name, hint]) => (
@@ -126,7 +127,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
         </nav>
       </div>
       {open && (
-        <div ref={pane} onClickCapture={hold} className={cn('min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
+        <div ref={pane} onClickCapture={hold} className={cn('relative min-w-0 flex-1', !compact && 'min-h-0 overflow-auto')}>
           {compact && <div className="border-b px-1 py-1"><Button variant="ghost" className="h-11" data-settings-back onClick={back}><ChevronLeftIcon aria-hidden />Settings</Button></div>}
           {/* Outline buttons are white with a border, as in the prototype. */}
           <div key={page} className="mx-auto w-full max-w-3xl px-4 py-3 [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
