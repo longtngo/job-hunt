@@ -2,7 +2,7 @@ import type { AdapterEntry } from '@jh/shared';
 
 /** The fixed adapter execution order (design: failure handling). `simplify.jobs` is appended by the runner only while its cached probe verdict is positive.
  * readonly (m13): consumers that mutate must copy - the runner does, so a phase can never reorder the shared constant. */
-export const ADAPTER_ORDER: readonly string[] = ['linkedin.com', 'greenhouse.io', 'remoteok.com', 'dice.com', 'builtin.com', 'weworkremotely.com', 'jobicy.com'];
+export const ADAPTER_ORDER: readonly string[] = ['linkedin.com', 'remoteok.com', 'dice.com', 'builtin.com', 'weworkremotely.com', 'jobicy.com'];
 
 /** Lowercase, strip scheme, strip path/?/#, strip leading 'www.'. Used to match user-selected sites against adapter domains; anything odd survives as-is and simply matches nothing (the safe side: the site falls to the AI prompt). */
 export function normalizeSite(entry: string): string {

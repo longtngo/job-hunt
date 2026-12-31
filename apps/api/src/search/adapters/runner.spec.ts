@@ -361,15 +361,15 @@ describe('adapter phase runner', () => {
       }).then((r) => r.entries);
       // Phase B queues behind A with a short budget.
       const b = runAdapterPhase({
-        searchId: 1, windowStart: WINDOW_START, sites: ['greenhouse.io'], ctx: ctx(),
-        adapters: [{ domain: 'greenhouse.io', lane: true, run: async () => result({ hits: [hit()] }) }], state: fakeState(),
+        searchId: 1, windowStart: WINDOW_START, sites: ['linkedin.com'], ctx: ctx(),
+        adapters: [{ domain: 'linkedin.com', lane: true, run: async () => result({ hits: [hit()] }) }], state: fakeState(),
         deps: { fetch: globalThis.fetch, lane, now: () => tB, deadlineAt: 100 }, onEntry: () => undefined,
       }).then((r) => r.entries);
-      tB = 200; // B's budget expires while greenhouse is still queued
+      tB = 200; // B's budget expires while its lane adapter is still queued
       resolveHold(result({ hits: [hit()] }));
       const [ea, eb] = await Promise.all([a, b]);
       expect(ea[0]).toMatchObject({ domain: 'linkedin.com', outcome: 'ok' });
-      expect(eb[0]).toMatchObject({ domain: 'greenhouse.io', outcome: 'lane-busy', error: 'lane busy' });
+      expect(eb[0]).toMatchObject({ domain: 'linkedin.com', outcome: 'lane-busy', error: 'lane busy' });
       expect(eb[0]!.durationMs).toBe(200); // queue-wait is counted
     });
 
@@ -383,8 +383,8 @@ describe('adapter phase runner', () => {
         state: fakeState(), deps: { fetch: globalThis.fetch, lane, now: () => Date.now(), deadlineAt: start + ADAPTER_BUDGET_MS }, onEntry: () => undefined,
       }).then((r) => r.entries);
       const b = runAdapterPhase({
-        searchId: 1, windowStart: WINDOW_START, sites: ['greenhouse.io'], ctx: ctx(),
-        adapters: [{ domain: 'greenhouse.io', lane: true, run: async () => result({ hits: [hit()] }) }],
+        searchId: 1, windowStart: WINDOW_START, sites: ['linkedin.com'], ctx: ctx(),
+        adapters: [{ domain: 'linkedin.com', lane: true, run: async () => result({ hits: [hit()] }) }],
         state: fakeState(), deps: { fetch: globalThis.fetch, lane, now: () => Date.now(), deadlineAt: Date.now() + 20 }, onEntry: () => undefined,
       }).then((r) => r.entries);
       const eb = await b;
@@ -412,12 +412,12 @@ describe('adapter phase runner', () => {
       await aStarted; // A is in flight, holding the lane
       // Phase B queues behind A with a short real deadline and gives up -> lane-busy, never running.
       const b = runAdapterPhase({
-        searchId: 1, windowStart: WINDOW_START, sites: ['greenhouse.io'], ctx: ctx(),
-        adapters: [{ domain: 'greenhouse.io', lane: true, run: async () => { bRan = true; return result({ hits: [hit()] }); } }],
+        searchId: 1, windowStart: WINDOW_START, sites: ['linkedin.com'], ctx: ctx(),
+        adapters: [{ domain: 'linkedin.com', lane: true, run: async () => { bRan = true; return result({ hits: [hit()] }); } }],
         state: fakeState(), deps: { fetch: globalThis.fetch, lane, now: () => Date.now(), deadlineAt: Date.now() + 20 }, onEntry: () => undefined,
       }).then((r) => r.entries);
       const eb = await b;
-      expect(eb[0]).toMatchObject({ domain: 'greenhouse.io', outcome: 'lane-busy' });
+      expect(eb[0]).toMatchObject({ domain: 'linkedin.com', outcome: 'lane-busy' });
       expect(bRan).toBe(false);
       // Phase C arrives after B's give-up. The lane is still A's: C must queue, not enter.
       // One setImmediate tick drains every pending microtask, so a broken handoff has already shown itself.
@@ -487,28 +487,27 @@ describe('adapter phase runner', () => {
         ],
         state: store, deps: { fetch: globalThis.fetch, lane, now: () => t, deadlineAt: 600_000 }, onEntry: () => undefined,
       }).then((r) => r.entries);
-      // Phase B (100ms budget) queues greenhouse behind linkedin, then never starts dice: lane-busy + budget-exhausted.
+      // Phase B (100ms budget) queues linkedin behind phase A's linkedin, then never starts dice: lane-busy + budget-exhausted.
       const b = runAdapterPhase({
-        searchId, windowStart: WINDOW_START, sites: ['greenhouse.io', 'dice.com'], ctx: ctx(),
+        searchId, windowStart: WINDOW_START, sites: ['linkedin.com', 'dice.com'], ctx: ctx(),
         adapters: [
-          { domain: 'greenhouse.io', lane: true, run: async () => result({ hits: [hit()] }) },
+          { domain: 'linkedin.com', lane: true, run: async () => result({ hits: [hit()] }) },
           { domain: 'dice.com', run: async () => result({ hits: [hit()] }) },
         ],
         state: store, deps: { fetch: globalThis.fetch, lane, now: () => t, deadlineAt: 100 }, onEntry: () => undefined,
       }).then((r) => r.entries);
-      t = 200; // B's budget expires while greenhouse is still queued behind linkedin
+      t = 200; // B's budget expires while its lane adapter is still queued behind A's
       resolveLinkedin({ outcome: 'no-session' });
       const [ea, eb] = await Promise.all([a, b]);
       expect(ea.map((e) => [e.domain, e.outcome])).toEqual([
         ['linkedin.com', 'no-session'], ['remoteok.com', 'error'], ['dice.com', 'window-overflow'], ['builtin.com', 'ok'], ['weworkremotely.com', 'stale'],
       ]);
-      expect(eb.map((e) => [e.domain, e.outcome])).toEqual([['greenhouse.io', 'lane-busy'], ['dice.com', 'budget-exhausted']]);
+      expect(eb.map((e) => [e.domain, e.outcome])).toEqual([['linkedin.com', 'lane-busy'], ['dice.com', 'budget-exhausted']]);
 
       const rows = f.handle.db.select().from(searchAdapterState).where(eq(searchAdapterState.searchId, searchId)).all();
       const cf = Object.fromEntries(rows.map((r) => [r.domain, r.consecutiveFailures]));
       expect(cf).toEqual({
-        'linkedin.com': 5,        // no-session: neutral, count untouched
-        'greenhouse.io': 5,       // lane-busy: neutral, count untouched
+        'linkedin.com': 5,        // no-session then lane-busy: both neutral, count untouched
         'remoteok.com': 6,        // error: incremented
         'dice.com': 5,            // window-overflow + budget-exhausted: neutral
         'builtin.com': 0,         // ok: reset
@@ -518,7 +517,7 @@ describe('adapter phase runner', () => {
       // lastError follows the same rule: only ok clears it, only error/stale set it.
       const lastError = Object.fromEntries(rows.map((r) => [r.domain, r.lastError]));
       expect(lastError).toEqual({
-        'linkedin.com': 'seed', 'greenhouse.io': 'seed', 'remoteok.com': 'HTTP 500', 'dice.com': 'seed', 'builtin.com': null, 'weworkremotely.com': expect.stringContaining('stale feed:'), 'jobicy.com': 'seed',
+        'linkedin.com': 'seed', 'remoteok.com': 'HTTP 500', 'dice.com': 'seed', 'builtin.com': null, 'weworkremotely.com': expect.stringContaining('stale feed:'), 'jobicy.com': 'seed',
       });
     });
   });

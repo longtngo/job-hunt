@@ -29,7 +29,7 @@ describe('normalizeSite', () => {
 
 describe('ADAPTER_ORDER', () => {
   it('is the fixed execution order', () => {
-    expect(ADAPTER_ORDER).toEqual(['linkedin.com', 'greenhouse.io', 'remoteok.com', 'dice.com', 'builtin.com', 'weworkremotely.com', 'jobicy.com']);
+    expect(ADAPTER_ORDER).toEqual(['linkedin.com', 'remoteok.com', 'dice.com', 'builtin.com', 'weworkremotely.com', 'jobicy.com']);
   });
 });
 

@@ -17,7 +17,8 @@ import { PlaywrightReader } from '../reader/page-reader';
 import { startFixtureServer, type Route } from '../test/fixture-server';
 import type { AdapterCtx, AdapterHit, AdapterResult, SearchAdapter } from './adapters/types';
 import type { Fetcher } from './liveness';
-import { SearchService, type AdapterDeps } from './search.service';
+import { SearchModule } from './search.module';
+import { ADAPTERS, SearchService, type AdapterDeps } from './search.service';
 
 /** A search model: each call takes the next queued reply (hits, an Error to throw, or 'hold' to wait for `release`). */
 function searchAi() {
@@ -1294,6 +1295,20 @@ describe('idea 15: adapter phase wiring', () => {
     expect(ai.prompts[0]).toContain('Query: Staff remote-only NYC');
     expect(ai.prompts[0]).toContain('Prefer posts on: lever.co.');
     expect(runRow(runId)).toMatchObject({ state: 'done', found: 2, added: 2 });
+  });
+
+  // Backlog 266: greenhouse.io has no adapter of its own, so the AI searches it and the run stores no entry for it.
+  // The adapter list below is the one search.module registers. Red when an adapter and its place in ADAPTER_ORDER come back.
+  it('a site with no adapter (greenhouse.io) is searched by the AI and stores no entry: the run has nothing to warn about', async () => {
+    const providers = Reflect.getMetadata('providers', SearchModule) as { provide: unknown; useFactory?: (d: AdapterDeps) => SearchAdapter[] }[];
+    const lane = { read: async () => ({ text: '' }) }; // a lane adapter probes here: the registered greenhouse one answers no-session
+    useAdapters(providers.find((p) => p.provide === ADAPTERS)!.useFactory!({ fetch: null, lane, now: () => f.clock.t }), { fetch: null, lane });
+    ai.replies.push([]);
+    const runId = await run([], { sites: 'greenhouse.io\ndice.com' });
+    expect(runRow(runId)).toMatchObject({ state: 'done' });
+    // dice.com runs and fails offline (fetch null), so its entry stays; greenhouse.io has none.
+    expect(windowOf(runId).entries.map((e) => [e.domain, e.outcome])).toEqual([['dice.com', 'error']]);
+    expect(ai.prompts[0]).toMatch(/Prefer posts on: .*greenhouse\.io/);
   });
 });
 

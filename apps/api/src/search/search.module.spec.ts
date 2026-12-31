@@ -27,7 +27,7 @@ describe('ADAPTER_DEPS factory (offline gate)', () => {
     expect(deps.lane).toBeNull(); // the bare call: no browser injected
   });
 
-  it('normal mode passes the injected lane through: the greenhouse adapter gets the real browser lane', () => {
+  it('normal mode passes the injected lane through: the LinkedIn adapter gets the real browser lane', () => {
     const lane = { read: () => Promise.resolve({ text: '' }) };
     const deps = adapterDeps({}, lane);
     expect(deps.lane).toBe(lane);
