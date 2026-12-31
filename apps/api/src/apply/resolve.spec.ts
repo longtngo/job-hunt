@@ -66,7 +66,8 @@ describe('matchOption', () => {
     // whole words only: "No" is not inside "Not sure"
     expect(matchOption(['Not sure', 'Maybe'], 'No')).toBeNull();
     expect(matchOption(['Senior engineer', 'Manager'], 'senior')).toEqual({ option: 'Senior engineer', loose: true });
-    expect(matchOption(['Canada', 'United States'], 'USA')).toBeNull();
+    expect(matchOption(['Canada', 'United States'], 'USA')).toEqual({ option: 'United States', loose: false });
+    expect(matchOption(['Canada', 'Mexico'], 'USA')).toBeNull();
     expect(matchOption(['Canada'], '  ')).toBeNull();
     expect(matchOption(['Retired', 'Not currently employed'], 'Not employed')).toEqual({ option: 'Not currently employed', loose: true });
     expect(matchOption(['—', 'Other'], '?')).toBeNull();
@@ -94,7 +95,7 @@ describe('matchOption', () => {
   });
 
   it('loose needs every word of the shorter text in the option; a tie is no match (A8)', () => {
-    expect(matchOption(['United Kingdom', 'United States'], 'United States of America')).toEqual({ option: 'United States', loose: true });
+    expect(matchOption(['United Kingdom', 'United States'], 'United States of America')).toEqual({ option: 'United States', loose: false });
     expect(matchOption(['Not sure', 'Maybe'], 'Not applicable')).toBeNull();
     expect(matchOption(['Yes, I am', 'Yes, but later'], 'Yes')).toBeNull();
     expect(matchOption(['Yes, I am', 'No'], 'Yes')).toEqual({ option: 'Yes, I am', loose: true });
@@ -104,10 +105,17 @@ describe('matchOption', () => {
     const country = f('Country', { kind: 'select', options: ['Canada', 'United States'], required: true });
     const ai = (value: string) => ({ fields: [{ id: country.id, value, basis: 'guess' as const, essay: false }] });
     expect(applyAi([country], ai('united states'))).toEqual([{ fieldId: country.id, action: 'select', value: 'United States', source: 'guess' }]);
-    const [p] = applyAi([country], ai('USA'));
+    const [p] = applyAi([country], ai('France'));
     expect(p.action).toBe('ask');
     expect(p.value).toBeUndefined();
     expect(p.ask).toMatchObject({ reason: 'required', kind: 'choice', options: ['Canada', 'United States'] });
+    expect(applyAi([country], ai('USA'))).toEqual([{ fieldId: country.id, action: 'select', value: 'United States', source: 'guess' }]);
+  });
+
+  it('a short country name picks the country the list writes in full, and nothing else', () => {
+    expect(matchOption(['Canada', 'United States'], 'US')).toEqual({ option: 'United States', loose: false });
+    expect(matchOption(['US', 'United States'], 'US')).toEqual({ option: 'US', loose: false });
+    expect(matchOption(['US Citizen', 'Other'], 'US')).toEqual({ option: 'US Citizen', loose: true });
   });
 
   it('a profile value that is no exact option sets nothing: the field is left for the AI', () => {

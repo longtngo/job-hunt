@@ -256,6 +256,12 @@ describe('the writer', () => {
     expect(values()['country']).toEqual(['Austin, Texas, United States']);
   });
 
+  it('a short country name picks the country the read options name in full', async () => {
+    show(box(['Canada', 'United States', 'United Kingdom']));
+    expect(await writeField(target('Country'), fill('US'))).toBe('ok');
+    expect(values()['country']).toEqual(['United States']);
+  });
+
   it('a label the read did not list is never sent to the page; the keys are tried', async () => {
     show(COUNTRY);
     const t = target('Country');

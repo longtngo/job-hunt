@@ -2,7 +2,7 @@
 // run one at a time and only while the user is not typing or sending, the task that picks checks everything again, and
 // the menu is closed and focus and scroll are given back on every way out. No key is ever sent to close a menu: it would reach the
 // page around the widget.
-import { placeOption, rsAsk } from '@jh/shared';
+import { countryOption, placeOption, rsAsk } from '@jh/shared';
 import {
   allSeen,
   clickPlanned,
@@ -212,7 +212,7 @@ function askToChange(el: Element, q: Parameters<typeof rsAsk>[1]): boolean {
 /** react-select: the pick through the page's helper (rs-helper.ts), only for an option the read listed (an answer the
  *  page did not list never reaches it). Null: not tried, or the helper said no; the keys then. */
 async function viaHelper(t: Target, value: string, seen: { after?: string }): Promise<Result | null> {
-  const label = t.field.options.includes(value) ? value : placeOption(t.field.options, value);
+  const label = t.field.options.includes(value) ? value : (placeOption(t.field.options, value) ?? countryOption(t.field.options, value));
   if (label === null || !askToChange(t.el, { op: 'pick', label })) return null;
   await sleep(READ_BACK_MS);
   const after = locate(t);
@@ -258,7 +258,7 @@ async function choose(
       };
       let listed = '';
       let same = 0;
-      /** The exact option; else, once the list has settled, the one `value` names as a place. */
+      /** The exact option; else, once the list has settled, the one `value` names as a place or as a country. */
       const find = () => {
         const exact = named(value);
         if (exact) return exact;
@@ -266,7 +266,7 @@ async function choose(
         const sign = texts.join('\n');
         same = sign === listed ? same + 1 : 1;
         listed = sign;
-        const place = same < SETTLED ? null : placeOption(texts, value);
+        const place = same < SETTLED ? null : (placeOption(texts, value) ?? countryOption(texts, value));
         return place === null ? undefined : named(place);
       };
       let text = '';

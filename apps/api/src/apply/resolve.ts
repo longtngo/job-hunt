@@ -7,7 +7,7 @@
 // fits is asked; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
-import { ApplyDetails, type ApplyMapOutput, asksAiUse, dialOption, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { AGE_ELIGIBILITY, clean, gate, isCut, isPay, loneBox, seriousTopics } from './held';
@@ -334,6 +334,9 @@ export function matchOption(options: string[], want: string): { option: string; 
     const own = same.find((o) => o.trim().toLowerCase() === want.trim().toLowerCase());
     return same.length === 1 || own !== undefined ? { option: own ?? same[0], loose: false } : null;
   }
+  // A short country name ("US", "UK") is the country the list writes in full, and nothing else is.
+  const country = countryOption(options, want);
+  if (country) return { option: country, loose: false };
   const scored = options.flatMap((o) => {
     const ow = words(o);
     const [short, long] = ow.length <= ww.length ? [ow, ww] : [ww, ow];

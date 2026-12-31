@@ -393,6 +393,12 @@ describe('a typeahead', () => {
     expect(value()).toBe(options[0]);
   });
 
+  it('picks the country a short name stands for', async () => {
+    const t = box({ options: ['Canada', 'United States', 'United Kingdom'] });
+    expect(await writeField(t, fill('US'))).toBe('ok');
+    expect(value()).toBe('United States');
+  });
+
   it('takes no place from a list still changing', async () => {
     const t = box({ options: ['Houston, Texas, United States'], staleList: 150 });
     // The list shown first names the country only.

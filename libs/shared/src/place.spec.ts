@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dialOption, placeOption } from './place';
+import { countryOption, dialOption, placeOption } from './place';
 
 // The lists as measured on Ashby.
 const HOUSTON = [
@@ -33,6 +33,36 @@ describe('placeOption', () => {
     expect(placeOption(HOUSTON, 'Vancouver, BC')).toBeNull();
     expect(placeOption(['Python', 'TypeScript', 'Go'], 'Python, TypeScript')).toBeNull();
     expect(placeOption(['Python', 'TypeScript', 'Go'], 'Python, TypeScript, Go')).toBeNull();
+  });
+});
+
+const NAMES = ['Canada', 'United States', 'United Kingdom'];
+
+describe('countryOption', () => {
+  it('a name of one of the three picks the option that is another name of it', () => {
+    expect(countryOption([...NAMES], 'US')).toBe('United States');
+    expect(countryOption([...NAMES], 'U.S.')).toBe('United States');
+    expect(countryOption([...NAMES], 'usa')).toBe('United States');
+    expect(countryOption(['USA', 'Canada'], 'United States')).toBe('USA');
+    expect(countryOption([...NAMES], 'UK')).toBe('United Kingdom');
+    expect(countryOption([...NAMES, 'United Arab Emirates'], 'UAE')).toBe('United Arab Emirates');
+  });
+
+  it('only the country and nothing more, and exactly one of them', () => {
+    expect(countryOption(['United States Minor Outlying Islands'], 'US')).toBeNull();
+    expect(countryOption(['US Citizen', 'Other'], 'US')).toBeNull();
+    expect(countryOption(['United States +1'], 'US')).toBeNull();
+    expect(countryOption(['USA', 'United States'], 'US')).toBeNull();
+    expect(countryOption(['GB', 'Great Britain'], 'uk')).toBeNull();
+  });
+
+  it('no other country, and nothing in the list to pick', () => {
+    expect(countryOption([...NAMES], 'Canada')).toBeNull();
+    expect(countryOption([...NAMES], 'U.S. of A')).toBeNull();
+    expect(countryOption([...NAMES], 'Yes')).toBeNull();
+    expect(countryOption([...NAMES], '')).toBeNull();
+    expect(countryOption(['Canada'], 'US')).toBeNull();
+    expect(countryOption([], 'US')).toBeNull();
   });
 });
 

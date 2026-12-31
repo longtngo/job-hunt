@@ -10,9 +10,21 @@ const US_STATES = (
   'va virginia,wa washington,wv west virginia,wi wisconsin,wy wyoming'
 ).split(',').map((s) => [s.slice(0, 2), s.slice(3)]);
 const US = ['united states', 'united states of america', 'usa', 'us'];
+/** The countries a list may write with a short name, and every name each takes. */
+const UK = ['uk', 'gb', 'united kingdom', 'great britain'];
+const UAE = ['uae', 'united arab emirates'];
+const GROUPS = [US, UK, UAE];
 
 /** Case and punctuation aside ("U.S." is "us", "D.C." is "dc"). */
 const key = (s: string) => s.toLowerCase().replace(/\./g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** The one option that is another name of the country `name` names, or null: an option that is the whole country and nothing more, and exactly one of them. */
+export function countryOption(options: string[], name: string): string | null {
+  const group = GROUPS.find((g) => g.includes(key(name)));
+  if (!group) return null;
+  const hits = [...new Set(options.filter((o) => group.includes(key(o))))];
+  return hits.length === 1 ? hits[0] : null;
+}
 
 /**
  * The one option naming `place`, or null. Tiers, the first with a hit decides: city and region, a US state alone, the
