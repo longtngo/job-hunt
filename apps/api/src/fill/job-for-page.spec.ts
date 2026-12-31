@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { urlKey } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
-import { jobs } from '../db/schema';
+import { jobPosts, jobs } from '../db/schema';
 import { jobForPage } from './job-for-page';
 
 const U = '0b6c9a1e-1111-4222-8333-944455556666';
@@ -20,6 +20,12 @@ const add = (url: string) => {
   return h.db.insert(jobs).values({ url: k.canonicalUrl, urlKey: k.key, status: 'ingested', statusChangedAt: new Date(), createdAt: new Date() }).returning({ id: jobs.id }).get().id;
 };
 const find = (pageUrl: string, frameUrl?: string) => jobForPage(h.db, { pageUrl, frameUrl });
+/** Another post of `jobId`, as a posts search stores it. */
+const post = (jobId: number, url: string, removed = false) => {
+  const k = urlKey(url);
+  if ('invalid' in k) throw new Error(url);
+  h.db.insert(jobPosts).values({ jobId, url: k.canonicalUrl, urlKey: k.key, site: 'x', confidence: 80, createdAt: new Date(), ...(removed && { removedAt: new Date(), removedBy: 'person' as const }) }).run();
+};
 const frame = 'https://job-boards.greenhouse.io/embed/job_app?for=acme&token=4455';
 
 describe('jobForPage with a frame', () => {
@@ -146,5 +152,42 @@ describe('jobForPage without a frame', () => {
   it('a port is another site', () => {
     add('https://acme.test:8443/careers?gh_jid=4455');
     expect(find('https://acme.test/apply?gh_jid=4455')).toBeNull();
+  });
+});
+
+describe('jobForPage and a job\'s other posts', () => {
+  it('a page stored as another post is a question about its job, by its link or by the same posting', () => {
+    const id = add('https://www.linkedin.com/jobs/view/1');
+    post(id, 'https://acme.test/careers/x');
+    post(id, `https://jobs.ashbyhq.com/acme/${U}`);
+    expect(find('https://www.acme.test/careers/x/?utm_source=a')).toEqual({ maybe: id });
+    expect(find(`https://jobs.ashbyhq.com/ACME/${U}/application?x=1`)).toEqual({ maybe: id });
+    expect(find('https://acme.test/careers/y')).toBeNull();
+    expect(find(`https://jobs.ashbyhq.com/other/${U}`)).toBeNull();
+  });
+  it('a job\'s own link comes first; another post comes before a job number', () => {
+    const own = add('https://acme.test/careers/x');
+    const other = add('https://www.linkedin.com/jobs/view/1');
+    post(other, 'https://acme.test/careers/x');
+    expect(find('https://acme.test/careers/x')).toEqual({ job: own });
+    add('https://acme.test/careers?gh_jid=4455');
+    post(other, 'https://acme.test/apply?gh_jid=4455');
+    expect(find('https://acme.test/apply?gh_jid=4455')).toEqual({ maybe: other });
+  });
+  it('a removed link is not one', () => {
+    const id = add('https://www.linkedin.com/jobs/view/1');
+    post(id, 'https://acme.test/careers/x', true);
+    post(id, `https://jobs.ashbyhq.com/acme/${U}`, true);
+    expect(find('https://acme.test/careers/x')).toBeNull();
+    expect(find(`https://jobs.ashbyhq.com/acme/${U}/application`)).toBeNull();
+  });
+  it('with a frame: the frame\'s posting first, then the page as it stands, never the page\'s own posting', () => {
+    const a = add('https://www.linkedin.com/jobs/view/1');
+    const b = add('https://www.linkedin.com/jobs/view/2');
+    post(a, 'https://boards.greenhouse.io/acme/jobs/4455');
+    post(b, 'https://acme.test/careers/x');
+    expect(find('https://acme.test/careers/x', frame)).toEqual({ maybe: a });
+    expect(find('https://acme.test/careers/x', 'https://evil.test/f')).toEqual({ maybe: b });
+    expect(find('https://job-boards.greenhouse.io/acme/jobs/4455?x=1', 'https://evil.test/f')).toBeNull();
   });
 });

@@ -2,7 +2,8 @@
 import { desc, eq } from 'drizzle-orm';
 import { postingOf, POSTING_ID, urlKey, type Posting } from '@jh/shared';
 import type { DbHandle } from '../db/db';
-import { jobs } from '../db/schema';
+import { jobPosts, jobs } from '../db/schema';
+import { knownPost } from '../jobs/job-posts';
 
 const ID_PARAMS = { gh_jid: 'greenhouse', ashby_jid: 'ashby' } as const;
 
@@ -17,8 +18,9 @@ const idParam = (u: URL, name: keyof typeof ID_PARAMS) => {
   return all.length === 1 && POSTING_ID[ID_PARAMS[name]].test(all[0]) ? all[0].toLowerCase() : null;
 };
 
-/** `job`: the form's job, by the page's exact key or by a posting's board and id. `maybe`: a job number alone (gh_jid / ashby_jid), which
- * any page can carry and many companies' pages share a host, so the user confirms it before anything of it is used. */
+/** `job`: the form's job, by the page's exact key or by a posting's board and id. `maybe`: a link the AI found as another post of a job,
+ * or a job number alone (gh_jid / ashby_jid), which any page can carry and many companies' pages share a host, so the user confirms it before
+ * anything of it is used. */
 export function jobForPage(db: DbHandle['db'], { pageUrl, frameUrl }: { pageUrl: string; frameUrl?: string }): { job: number } | { maybe: number } | null {
   const k = urlKey(pageUrl); // refuses whatever is not an http(s) address
   if ('invalid' in k) return null;
@@ -37,10 +39,27 @@ export function jobForPage(db: DbHandle['db'], { pageUrl, frameUrl }: { pageUrl:
     return hit ? { job: hit.id } : null;
   };
 
-  // A form in a frame is the frame's job; the company page around it only counts when it is stored as it stands.
-  if (frameUrl !== undefined) return samePosting(postingOf(frameUrl)) ?? byKey();
+  // A page stored as another post of a job. The AI found that link, so it is a question.
+  const postAt = (key: string, url: string) => {
+    const hit = knownPost(db, key, { url });
+    return hit ? { maybe: hit.owner } : null;
+  };
+  const otherPost = (url: string) => {
+    const at = urlKey(url), p = postingOf(url);
+    const byLink = 'key' in at ? postAt(at.key, url) : null;
+    if (byLink || !p?.id) return byLink;
+    for (const s of db.select({ url: jobPosts.url, key: jobPosts.urlKey }).from(jobPosts).orderBy(desc(jobPosts.id)).all()) {
+      const q = postingOf(s.url);
+      const hit = q?.vendor === p.vendor && q.board === p.board && q.id === p.id ? postAt(s.key, url) : null;
+      if (hit) return hit;
+    }
+    return null;
+  };
 
-  const exact = byKey() ?? samePosting(postingOf(pageUrl));
+  // A form in a frame is the frame's job; the company page around it only counts when it is stored as it stands.
+  if (frameUrl !== undefined) return samePosting(postingOf(frameUrl)) ?? byKey() ?? otherPost(frameUrl) ?? postAt(k.key, pageUrl);
+
+  const exact = byKey() ?? samePosting(postingOf(pageUrl)) ?? otherPost(pageUrl);
   if (exact) return exact;
 
   const given = (Object.keys(ID_PARAMS) as (keyof typeof ID_PARAMS)[]).filter((name) => page.searchParams.has(name));
