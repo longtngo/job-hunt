@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asc, eq, inArray } from 'drizzle-orm';
-import type { ParseOutput, RunKind } from '@jh/shared';
+import type { ClosedReason, ParseOutput, RunKind } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs, statusEvents } from '../db/schema';
 import { PipelineService, type Handler } from '../pipeline/pipeline.service';
@@ -39,16 +39,23 @@ export async function world(o: { li?: boolean } = {}) {
     round: () => ({ people: [] }), posts: () => ({ posts: [], candidates: [], failedJudges: 0, costUsd: null }),
   };
   const calls: string[] = [];
+  /** Jobs whose read finds the post closed. */
+  const shut = new Map<number, ClosedReason>();
+  /** The error a run ends with, once: `${jobId}:${kind}` */
+  const fail = new Map<string, Error>();
   const handler: Handler = async (run) => {
     calls.push(`${run.jobId}:${run.kind}`);
     if (hold.has(`${run.jobId}:${run.kind}`)) await new Promise<void>((r) => gates.push(r));
+    const err = fail.get(`${run.jobId}:${run.kind}`);
+    if (err && fail.delete(`${run.jobId}:${run.kind}`)) throw err;
     if (run.kind === 'match') {
       const me = h.db.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       const { looks } = lookAlikes(h.db, me, post(me.id), runsOf(me.id), runsOf, log);
       const judged = looks.map(({ post: _p, ...l }) => (l.via === 'post' ? l : { ...l, ...(verdicts.get(`${me.id}:${l.id}`) ?? dflt) }));
       return { output: { looks: judged, checked: judged.filter((l) => l.verdict !== null).map((l) => l.id) }, model: 'fake' };
     }
-    return { output: out[run.kind](run.jobId), model: 'fake' };
+    const closed = run.kind === 'read' ? shut.get(run.jobId) : undefined;
+    return { output: out[run.kind](run.jobId), model: 'fake', ...(closed && { closed }) };
   };
   const handlers = Object.fromEntries((['read', 'match', 'screen', 'research', 'score', 'round', 'posts'] as RunKind[]).map((k) => [k, handler])) as Record<RunKind, Handler>;
   h.db.update(profile).set({ dupAutoOn: true, dupAutoMin: 80, closedEveryHours: 24, linkedinLogin: 'ok' }).run();
@@ -79,7 +86,7 @@ export async function world(o: { li?: boolean } = {}) {
   let check = mkCheck();
   let n = 0;
   const w = {
-    h, off, titles, verdicts, scores, hold, calls, reads, pages, now,
+    h, off, shut, fail, titles, verdicts, scores, hold, calls, reads, pages, now,
     get svc() { return live.svc; }, get pipe() { return live.pipe; }, get check() { return check; },
     dflt: (v: Verdict) => { dflt = v; },
     release: () => { hold.clear(); gates.splice(0).forEach((g) => g()); },

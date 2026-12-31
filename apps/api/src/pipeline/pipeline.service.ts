@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { APPLY_OPEN_STATES, copy, ErrorKind, errorMessage, type Look, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { APPLY_OPEN_STATES, type ClosedReason, copy, ErrorKind, errorMessage, type Look, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { applyRuns, jobs, profile, rounds, runs, statusEvents } from '../db/schema';
@@ -22,7 +22,7 @@ import { needsLinkedinLane, type MatchPass } from './handlers';
 
 type JobRow = typeof jobs.$inferSelect;
 export interface ProfileSnapshot { version: number; prefsJson: string; resumeText: string | null; linkedinText: string | null }
-export type Handler = (run: RunRow, ctx: { signal: AbortSignal; profile?: ProfileSnapshot }) => Promise<{ output: unknown; model?: string }>;
+export type Handler = (run: RunRow, ctx: { signal: AbortSignal; profile?: ProfileSnapshot }) => Promise<{ output: unknown; model?: string; closed?: ClosedReason }>;
 export type Classify = (err: unknown) => ErrorKind;
 /** The LinkedIn lane as the queue sees it; its holds and gap are the one source of truth (I8). */
 type LinkedinGate = Pick<LinkedinLane, 'canStart' | 'waitMs' | 'hold' | 'busy'>;
@@ -92,6 +92,7 @@ export class PipelineService implements Enqueuer {
   private aiResumed: (() => void)[] = [];
   private dupMove: ((jobId: number, runId: number) => void)[] = [];
   private carried: ((jobId: number) => void)[] = [];
+  private readClosed: ((jobId: number, reason: ClosedReason) => boolean)[] = [];
   private timer?: NodeJS.Timeout;
   /** I16 probe: after start/resume one claim ('waiting') goes alone until it settles (its controller marks it). */
   private probe: 'waiting' | AbortController | null = null;
@@ -143,6 +144,11 @@ export class PipelineService implements Enqueuer {
   /** Runs inside the match completion transaction. */
   onCarried(fn: (jobId: number) => void): void {
     this.carried.push(fn);
+  }
+
+  /** Runs inside the read completion transaction. */
+  onReadClosed(fn: (jobId: number, reason: ClosedReason) => boolean): void {
+    this.readClosed.push(fn);
   }
 
   latest(jobId: number, kind: RunKind): RunRow | undefined {
@@ -486,7 +492,7 @@ export class PipelineService implements Enqueuer {
 
   /** True when the row was still current and is now done after a real AI call: a handler that made none (an output-less score, a
    * research with no client) returns no model; a reused research run still makes the pay call, so it has one. */
-  private complete(run: RunRow, res: { output: unknown; model?: string }): boolean {
+  private complete(run: RunRow, res: { output: unknown; model?: string; closed?: ClosedReason }): boolean {
     return this.db.transaction((tx) => {
       const me = tx.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       const match = run.kind === 'match' ? this.settleMatch(me, res.output as MatchPass) : undefined;
@@ -496,6 +502,8 @@ export class PipelineService implements Enqueuer {
         .run();
       if (changes === 0) return false; // superseded: discard (I14)
       if (run.kind === 'posts') storePosts(tx, run.jobId, (res.output as { posts: StoredPost[] }).posts, new Date());
+      // The post was closed when it was read: the job is put aside, and nothing more is spent on it.
+      if (run.kind === 'read' && res.closed && this.readClosed.some((fn) => fn(run.jobId, res.closed!))) return res.model !== undefined;
       let next = NEXT[run.kind as RunKind];
       if (run.kind === 'read') {
         // The same role already on the board: stop before any AI is spent on this copy ("Not a duplicate" carries it on).

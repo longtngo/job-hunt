@@ -13,12 +13,12 @@ export type ClosedReason = z.infer<typeof ClosedReason>;
 export type PostVerdict =
   | { result: 'closed'; reason: ClosedReason }
   | { result: 'open' }
-  | { result: 'unsure'; why: 'no-rule' | 'no-title' | 'no-about' | 'no-apply'; lines?: string };
+  | { result: 'unsure'; why: 'no-rule' | 'no-title' | 'no-about' | 'no-apply' };
 
 /** jobs.check_json */
 export const JobCheck = z.object({
   result: z.enum(['open', 'closed', 'unsure', 'signed_out', 'blocked', 'error']),
-  why: z.string().optional(), status: z.int().optional(), lines: z.string().optional(), tries: z.int().optional(),
+  why: z.string().optional(), status: z.int().optional(), tries: z.int().optional(),
 });
 export type JobCheck = z.infer<typeof JobCheck>;
 export type CheckResult = JobCheck['result'];
@@ -54,24 +54,34 @@ function titleTest(title: string): (text: string) => boolean {
   return (text) => whole.test(text);
 }
 
+/** LinkedIn's line under a post's title: "United States · 1 day ago · 77 people clicked apply", or "... · Over 100 applicants". */
+const LINKEDIN_FACTS = /·.*(people clicked apply|applicants?)$/;
+
+/** Where the post starts when no line holds the AI's title: the line right above the facts line, if the AI's title holds that whole line
+ * ("Staff Software Engineer, Client Systems" for the page's "Staff Software Engineer"). -1 for none: the page may show another job. */
+function shorterTitle(title: string, top: string[]): number {
+  const at = top.map((l) => LINKEDIN_FACTS.test(l)).lastIndexOf(true) - 1;
+  return at >= 0 && titleTest(top[at])(title) ? at : -1;
+}
+
 /** LinkedIn: everything is read between the line holding the title and "About the job", less the people block: it is other people's text. */
-function classifyLinkedin(titled: (text: string) => boolean, lines: string[]): PostVerdict {
+function classifyLinkedin(title: string, lines: string[]): PostVerdict {
   const norm = lines.map(normText);
   const about = norm.indexOf('about the job');
+  const top = about >= 0 ? norm.slice(0, about) : norm;
   // The FIRST line holding the title: the people block, between the title and "About the job", can name it again, and starting there would
   // lose the closed line or "Apply" above it.
-  const start = norm.findIndex(titled);
-  if (start < 0 || (about >= 0 && start > about)) return { result: 'unsure', why: 'no-title' };
-  const head = lines.slice(start, about >= 0 ? about : start + 20);
-  const people = head.findIndex((l) => normText(l).startsWith('people you can reach out to'));
-  const own = people < 0 ? head : head.slice(0, people);
-  const kept = own.join('\n').slice(0, 500);
-  if (about < 0) return { result: 'unsure', why: 'no-about', lines: kept };
-  const between = own.slice(1).map(normText);
+  const named = top.findIndex(titleTest(title));
+  const start = named >= 0 ? named : shorterTitle(title, top);
+  if (start < 0) return { result: 'unsure', why: 'no-title' };
+  if (about < 0) return { result: 'unsure', why: 'no-about' };
+  const head = top.slice(start + 1);
+  const people = head.findIndex((l) => l.startsWith('people you can reach out to'));
+  const between = people < 0 ? head : head.slice(0, people);
   const said = LINKEDIN_CLOSED.find((s) => between.some((l) => l.replace(/\.$/, '') === normText(s)));
   if (said) return closed('not_accepting', said);
   if (between.some((l) => LINKEDIN_APPLY.includes(l))) return { result: 'open' };
-  return { result: 'unsure', why: 'no-apply', lines: kept };
+  return { result: 'unsure', why: 'no-apply' };
 }
 
 const hostname = (url: string) => {
@@ -84,13 +94,13 @@ const hostname = (url: string) => {
 
 /** Only a positive closed sign says closed, and only the site's open sign says open: everything else is unsure. */
 export function classifyPost(url: string, title: string | null, text: string): PostVerdict {
-  const titled = titleTest(normText(title ?? ''));
+  const name = normText(title ?? '');
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  if (isLinkedinUrl(url)) return classifyLinkedin(titled, lines);
+  if (isLinkedinUrl(url)) return classifyLinkedin(name, lines);
   const host = hostname(url);
   const rule = HOSTS.find((h) => h.host.test(host));
   const sign = rule?.closed;
   if (sign && lines.some((l) => normText(l).startsWith(normText(sign.said)))) return closed(sign.code, sign.said);
   if (!rule?.titleMeansOpen) return { result: 'unsure', why: 'no-rule' };
-  return titled(normText(text)) ? { result: 'open' } : { result: 'unsure', why: 'no-title' };
+  return titleTest(name)(normText(text)) ? { result: 'open' } : { result: 'unsure', why: 'no-title' };
 }

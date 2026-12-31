@@ -392,7 +392,7 @@ export class PostCheckService implements OnModuleDestroy {
       const { text } = await untilAborted(this.reader.read(url, signal, { publicOnly: true }), signal);
       const v = classifyPost(url, job.title, text);
       if (v.result === 'closed') return { check: { result: 'closed' }, closed: v.reason };
-      return { check: v.result === 'open' ? { result: 'open' } : { result: 'unsure', why: v.why, ...(v.lines && { lines: v.lines }) } };
+      return { check: v.result === 'open' ? { result: 'open' } : { result: 'unsure', why: v.why } };
     } catch (e) {
       return failure(e, linkedin);
     }

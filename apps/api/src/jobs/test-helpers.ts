@@ -45,6 +45,7 @@ export async function makeFixture(): Promise<Fixture> {
     onScoreDone: (fn) => void hooks.push(fn),
     onDupMove: () => undefined,
     onCarried: () => undefined,
+    onReadClosed: () => undefined,
     state: () => ({}),
     progress: () => undefined,
     waiting: () => undefined,

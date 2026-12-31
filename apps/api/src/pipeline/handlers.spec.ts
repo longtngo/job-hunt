@@ -175,6 +175,19 @@ describe('read', () => {
     expect(res.output).toEqual({ ...PARSE, aiLine: null });
   });
 
+  it.each<[string, string, string | null, object | undefined]>([
+    ['a page that says it is closed', 'Sorry, this job was removed', null, { code: 'removed', said: 'Sorry, this job was removed' }],
+    ['an open page', 'Staff Eng', null, undefined],
+    ['a page nobody can judge', 'Data Scientist', null, undefined],
+    ['pasted text with the same words', '', 'Sorry, this job was removed', undefined],
+  ])('a read tells the queue whether the post is closed: %s', async (_name, page, pasted, closed) => {
+    const url = 'https://builtin.com/job/p/1';
+    const { models } = scripted({ parse: { ...PARSE, isJobPosting: true } });
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader({ [url]: page }), models }).read(addRun(addJob(url, pasted).id, 'read'), { signal: live() });
+    expect(res.closed).toEqual(closed);
+    expect(res.output).toEqual({ ...PARSE, aiLine: null }); // beside the parse, never stored in it
+  });
+
   it('a job posting is stored without the isJobPosting flag', async () => {
     const { models } = scripted({ parse: { ...PARSE, isJobPosting: true } });
     const j = addJob('https://a.com/j/1', 'A real post');
@@ -2147,7 +2160,7 @@ describe('company research (client, record, refresh)', () => {
       }],
     ])('a reused record (%s): the score input and the Company section agree it is not the job\'s own', async (_l, seed) => {
       const id = seed();
-      const enq: Enqueuer = { enqueue: () => 0, flagExact: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, state: () => ({}), progress: () => undefined, waiting: () => undefined };
+      const enq: Enqueuer = { enqueue: () => 0, flagExact: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, state: () => ({}), progress: () => undefined, waiting: () => undefined };
       const own = new JobsService(handle, enq, () => NOW).detail(id).companyResearch?.research?.own;
       expect(own).toBe(false);
       expect((await score(id)).includes('vsPost')).toBe(own);

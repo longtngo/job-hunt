@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { copy } from '@jh/shared';
 import { applyRuns, chatMessages, jobs, profile, rounds } from '../db/schema';
 import { ReaderError } from '../reader/page-reader';
-import { world, type World } from './returned-copy.kit';
+import { tick, world, type World } from './returned-copy.kit';
 
 let w: World;
 beforeEach(async () => { vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined); w = await world(); });
@@ -767,6 +767,68 @@ describe('what a return leaves behind', () => {
     expect([b1, b2].map((x) => w.events(x).filter((e) => e.backFrom !== null).length)).toEqual([1, 1]); // returned once, not twice
     w.svc.moveBack(a1, w.last(a1).id);
     expect([w.st(b1), w.st(b2)]).toEqual([`done>${a1}`, 'ingested>-']); // taking one back leaves the other
+    expect(w.fk()).toEqual([]);
+  });
+});
+
+describe('276: the research and the score a copy ran while it was aside', () => {
+  const doneOf = (id: number, kind: string) => w.runs(id, kind).filter((r) => r.state === 'done');
+
+  it.each([['Different'], ['its original closes']])('276: a copy whose research and score ran while it was aside goes to To decide when %s', async (how) => {
+    const a = await w.add(); const b = await w.add();
+    expect(w.st(b)).toBe(`done>${a}`);
+    w.svc.run(b, 'research');
+    await w.idle();
+    expect(w.st(b)).toBe(`done>${a}`); // still aside, with both runs done
+    expect([doneOf(b, 'research').length, doneOf(b, 'score').length]).toEqual([1, 1]);
+    if (how === 'Different') w.svc.notDuplicate(b);
+    else { w.closedPage(a); await w.round(); await w.round(1.1); }
+    await w.idle();
+    expect(w.st(b)).toBe('ingested>-');
+    expect(w.svc.detail(b).score).toBe(8);
+    expect([doneOf(b, 'research').length, doneOf(b, 'score').length]).toEqual([1, 2]);
+    expect(w.fk()).toEqual([]);
+  });
+
+  it('276: only the research ran while the copy was aside: it is not sent to To decide', async () => {
+    const a = await w.add(); const b = await w.add();
+    w.fail.set(`${b}:score`, new ReaderError('site_blocked'));
+    w.svc.run(b, 'research');
+    await w.idle();
+    expect(w.st(b)).toBe(`done>${a}`);
+    expect(doneOf(b, 'score')).toHaveLength(0);
+    w.svc.notDuplicate(b);
+    await w.idle();
+    expect(w.st(b)).toBe('initialized>-'); // the quick check runs and nothing follows it: B is not sent to To decide
+    expect(doneOf(b, 'screen')).toHaveLength(1);
+    expect(w.svc.detail(b).score).toBeNull();
+    expect(w.fk()).toEqual([]);
+  });
+
+  it.each([['Different', false], ['Apply anyway', true]] as const)('276: Undo right after %s puts such a copy back', async (_how, same) => {
+    const a = await w.add(); const b = await w.add();
+    w.svc.run(b, 'research');
+    await w.idle();
+    w.hold.add(`${b}:screen`); w.hold.add(`${b}:score`);
+    const e = w.move(b).id;
+    w.svc.dupAnswer(b, same, e, same ? undefined : [a]);
+    await tick(6);
+    if (same) w.svc.applyAgain(b, false); else w.svc.undoDupAnswer(b, e, [a]);
+    w.release();
+    await w.idle();
+    expect([w.st(b), w.row(b).applyAgainAt]).toEqual([`done>${a}`, null]);
+    expect(w.fk()).toEqual([]);
+  });
+
+  it('276: a low score on such a copy still puts it aside', async () => {
+    w.h.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    const a = await w.add(); const b = await w.add();
+    w.scores.set(b, 1);
+    w.svc.run(b, 'research');
+    await w.idle();
+    w.svc.notDuplicate(b);
+    await w.idle();
+    expect([w.row(b).status, w.last(b).dismissScore]).toEqual(['done', 1]);
     expect(w.fk()).toEqual([]);
   });
 });

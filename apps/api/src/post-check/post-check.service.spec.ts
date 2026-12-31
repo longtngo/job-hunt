@@ -145,7 +145,7 @@ describe('reading one post', () => {
     ['closed line, Built In', bi, BI_CLOSED, { result: 'closed' }, 'done'],
     ['open sign', li, OPEN, { result: 'open' }, 'ingested'],
     ['no rule for the host', () => `https://x.com/j/${++n}`, BI_OPEN, { result: 'unsure', why: 'no-rule' }, 'ingested'],
-    ['no Apply line', li, `${TITLE}\nSave\nAbout the job`, { result: 'unsure', why: 'no-apply', lines: `${TITLE}\nSave` }, 'ingested'],
+    ['no Apply line', li, `${TITLE}\nSave\nAbout the job`, { result: 'unsure', why: 'no-apply' }, 'ingested'],
     ['removed with a status', bi, gone(), { result: 'closed', status: 404 }, 'done'],
     ['removed without a status', bi, ro('removed'), { result: 'unsure', why: 'removed' }, 'ingested'],
     ['LinkedIn sign-in', li, ro('linkedin_login'), { result: 'signed_out', why: 'linkedin_login' }, 'ingested'],

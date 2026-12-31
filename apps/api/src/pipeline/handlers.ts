@@ -1,5 +1,5 @@
 import {
-  addDays, bareName, localDay, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
+  addDays, bareName, classifyPost, localDay, ClientCall, companyKey, isLinkedinUrl, ParseCall, ParseOutput, PayCall, postLine, Preferences, prompts, rejectName, ResearchCall,
   capLearned, listedHomeCity, MatchVerdict, type Look, normalizeAdjustments, payNote, PostsCall, siteName, RoundOutput, RoundPerson, ScoreCall, Summaries, ScoreLearnedCall, ScreenOutput, type Client, type ScoreOutput, type Fact, type MatchExample, type RunKind,
 } from '@jh/shared';
 import { Logger } from '@nestjs/common';
@@ -157,7 +157,9 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
       // Beside ParseOutput, not in it: a later prompt parses the output with that schema, so the line never reaches one.
       const aiLine = postLine(text);
       if (aiLine) log.log({ event: 'post-line', jobId: run.jobId, kind: aiLine.kind });
-      return { ...res, output: { ...output, aiLine } };
+      // The post may be closed already: the queue then moves the job on instead of checking it. Pasted text says nothing about the page.
+      const v = j.sourceText === null ? classifyPost(j.url, output.positionTitle, text) : null;
+      return { ...res, output: { ...output, aiLine }, ...(v?.result === 'closed' && { closed: v.reason }) };
     },
 
     // The copy judge: every look-alike in one pass, JUDGE_PAR calls at a time, reusing the verdicts of this read's last finished match.

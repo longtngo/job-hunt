@@ -1,4 +1,4 @@
-import type { ErrorKind, Look, RunKind } from '@jh/shared';
+import type { ClosedReason, ErrorKind, Look, RunKind } from '@jh/shared';
 import type { DbHandle } from '../db/db';
 import type { RunRow } from './jobs.service';
 
@@ -18,6 +18,8 @@ export interface Enqueuer {
   onDupMove(fn: (jobId: number, runId: number) => void): void;
   /** `fn` runs inside the match completion transaction when nothing is left to ask and every step already ran: the job goes to the Inbox. */
   onCarried(fn: (jobId: number) => void): void;
+  /** `fn` runs inside the read completion transaction when the page said the post is closed; true when it moved the job, and then no step follows. */
+  onReadClosed(fn: (jobId: number, reason: ClosedReason) => boolean): void;
   state(): { aiPaused?: { kind: ErrorKind; message: string } };
   /** The looks of a running match with the verdicts so far; undefined when none is running. */
   progress(runId: number): Look[] | undefined;

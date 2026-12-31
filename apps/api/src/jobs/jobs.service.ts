@@ -400,7 +400,7 @@ export const resumeStep = (pipeline: RunRow[]): PipelineKind | null => {
  * research or score already queued or running (its completion carries the chain on; a re-queue would supersede it); null when every step
  * is done (the Inbox). A live screen is no such run: the step is queued, and the live
  * screen is superseded and run again. A screen queues nothing after a research since the read, so when the step is the
- * screen and a research since the read failed or finished with no score run since, that research or the score is queued with it: only
+ * screen and a research since the read failed or finished with no score run since, or with a done one, that research or the score is queued with it: only
  * here is a failed research run again, never by an ordinary job's quick check. */
 export const carrySteps = (pipeline: RunRow[]): PipelineKind[] | null => {
   const step = resumeStep(pipeline);
@@ -412,7 +412,9 @@ export const carrySteps = (pipeline: RunRow[]): PipelineKind[] | null => {
   const uncut = pipeline.filter((r) => r.state !== 'superseded');
   const research = sinceRead(uncut, 'research', true);
   if (research?.state === 'failed') return ['screen', 'research'];
-  if (research?.state === 'done' && !sinceRead(uncut, 'score', true)) return ['screen', 'score'];
+  // A score made while the copy was aside is made again: the quick check queues nothing after a research, and a job that went to To decide at once could not be undone.
+  const score = sinceRead(uncut, 'score', true);
+  if (research?.state === 'done' && (!score || score.state === 'done' || score.id < research.id)) return ['screen', 'score'];
   return ['screen'];
 };
 /** The intent a carry-on step is queued with: a research runs as the refresh that a cut (Undo, archive) newest research since the read
@@ -553,6 +555,7 @@ export class JobsService implements OnModuleInit {
       this.log.log({ event: 'duplicate-moved', jobId, runId });
     });
     this.enqueuer.onCarried((jobId) => this.markIngested(jobId));
+    this.enqueuer.onReadClosed((jobId, reason) => this.closeAtRead(jobId, reason));
     this.enqueuer.onScoreDone((jobId, score) => {
       this.markIngested(jobId);
       const scored = score !== null; // an output-less run has no score of its own; never act on an older one
@@ -1470,9 +1473,9 @@ export class JobsService implements OnModuleInit {
 
   /** The still-open check's jobs (`id`: that one): in To decide, or a copy that waits to return, unarchived, with an http(s) link, no pasted text, no open apply run and no
    * closing ever (one moved back is never checked again). */
-  private eligible(id?: number, copies = waitingCopies(this.db)) {
+  private eligible(id?: number, copies = waitingCopies(this.db), from: Status = 'ingested') {
     return and(
-      id === undefined ? undefined : eq(jobs.id, id), or(eq(jobs.status, 'ingested'), inArray(jobs.id, copies.map((c) => c.id))), isNull(jobs.archivedAt), isNull(jobs.sourceText),
+      id === undefined ? undefined : eq(jobs.id, id), or(eq(jobs.status, from), inArray(jobs.id, copies.map((c) => c.id))), isNull(jobs.archivedAt), isNull(jobs.sourceText),
       or(like(jobs.url, 'http://%'), like(jobs.url, 'https://%')),
       notInArray(jobs.id, this.db.select({ id: statusEvents.jobId }).from(statusEvents).where(isNotNull(statusEvents.closedJson))),
       notInArray(jobs.id, this.db.select({ id: applyRuns.jobId }).from(applyRuns).where(inArray(applyRuns.state, [...APPLY_OPEN_STATES]))),
@@ -1513,6 +1516,17 @@ export class JobsService implements OnModuleInit {
       this.setStatus(id, 'done', 'system', { from: 'ingested', outcome: 'Abandoned', closed });
       return 'closed';
     }, { behavior: 'immediate' });
+  }
+
+  /** The first read found the post closed: true when the job went to Done as the still-open check closes one, through To decide, so its
+   * events are the same. Not with the check off, nor for a copy that waits for its answer (markIngested leaves it), nor for a job the check
+   * itself would leave alone. */
+  private closeAtRead(id: number, closed: ClosedReason): boolean {
+    const j = this.db.select().from(jobs).where(this.eligible(id, [], 'initialized')).get();
+    if (!j || stoppedByFlag(j) || this.profileRow().closedEveryHours === null) return false;
+    this.enqueuer.cancelJob(id); // a research asked for while the post was read
+    this.markIngested(id);
+    return this.saveCheck(id, j.url, { result: 'closed' }, closed) === 'closed';
   }
 
   /** The post of `of` closed and its copy `id` is open: the copy goes back into the steps it was stopped before, and the other copies of `of`

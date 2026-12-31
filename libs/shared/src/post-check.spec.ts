@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyPost, ClosedReason, type PostVerdict } from './post-check';
+import { classifyPost, ClosedReason } from './post-check';
 
 const LI = 'https://www.linkedin.com/jobs/view/1000000001';
 const TITLE = 'Full Stack Engineer';
@@ -88,37 +88,19 @@ describe('classifyPost', () => {
     ['LinkedIn title again in the people block', LI, TITLE, li('No longer accepting applications', 'People you can reach out to', `A Person, ${TITLE} at Acme`), NOT_ACCEPTING],
     ['LinkedIn closed line only inside the people block', LI, TITLE, li('Apply', 'People you can reach out to', 'No longer accepting applications'), OPEN],
     ['LinkedIn Apply only inside the people block', LI, TITLE, li('People you can reach out to', 'Apply'), unsure('no-apply')],
+    // The AI's title can hold more words than the page's: the line above LinkedIn's facts line is the page's title then.
+    ['LinkedIn closed, the AI title longer than the page title', LI, `${TITLE}, Client Systems`, li('No longer accepting applications'), NOT_ACCEPTING],
+    ['LinkedIn open, the AI title longer than the page title', LI, `${TITLE}, Client Systems`, li('Apply'), OPEN],
+    ['LinkedIn longer AI title, facts line that counts applicants', LI, `Senior ${TITLE}`, page(TITLE, 'United States · 1 day ago · Over 100 applicants', 'No longer accepting applications', 'About the job'), NOT_ACCEPTING],
+    ['LinkedIn longer AI title, closed line above the page title', LI, `${TITLE}, Client Systems`, page('No longer accepting applications', ...HEAD, 'Apply', 'About the job'), OPEN],
+    ['LinkedIn longer AI title that the description names', LI, `${TITLE}, Client Systems`, page(li('No longer accepting applications'), `${TITLE}, Client Systems`), NOT_ACCEPTING],
+    ['LinkedIn longer AI title, no facts line', LI, `${TITLE}, Client Systems`, page(TITLE, 'No longer accepting applications', 'About the job'), unsure('no-title')],
+    ['LinkedIn page title only part of a word of the AI title', LI, 'Full Stack Engineering', li('No longer accepting applications'), unsure('no-title')],
+    ['LinkedIn longer AI title, facts line only after About the job', LI, `${TITLE}, Client Systems`, page('No longer accepting applications', 'About the job', ...HEAD), unsure('no-title')],
+    ['LinkedIn longer AI title, a closed card of another job above it', LI, `Senior ${TITLE}`, page('Full Stack', 'United States · 1 day ago · Over 100 applicants', 'No longer accepting applications', TITLE, 'United States · 2 days ago · 5 applicants', 'Apply', 'About the job'), OPEN],
     ['unknown host', 'https://simplify.jobs/p/1', TITLE, post(), unsure('no-rule')],
   ])('%s', (_name, url, title, text, want) => {
-    const { lines: _lines, ...got } = classifyPost(url, title, text) as PostVerdict & { lines?: string };
-    expect(got).toEqual(want);
-  });
-});
-
-describe('classifyPost lines', () => {
-  const linesOf = (url: string, text: string) => (classifyPost(url, TITLE, text) as { lines?: string }).lines;
-
-  it('a LinkedIn unsure page keeps what stands from the title to About the job, without the people block', () => {
-    const text = page('Skip to main content', TITLE, '', ' United States ', 'This job is closed', 'People you can reach out to', 'A Person', 'About the job', 'Text');
-    expect(linesOf(LI, text)).toBe(`${TITLE}\nUnited States\nThis job is closed`);
-  });
-
-  it('stops at About the job when there is no people block', () => {
-    expect(linesOf(LI, page(TITLE, 'One', 'About the job', 'Text'))).toBe(`${TITLE}\nOne`);
-  });
-
-  it('without About the job keeps 20 lines', () => {
-    const rest = Array.from({ length: 30 }, (_, i) => `l${i}`);
-    expect(linesOf(LI, page(TITLE, ...rest))).toBe(page(TITLE, ...rest.slice(0, 19)));
-  });
-
-  it('keeps at most 500 characters', () => {
-    expect(linesOf(LI, page(TITLE, 'x'.repeat(900), 'About the job'))).toHaveLength(500);
-  });
-
-  it('none without a title line, and none off LinkedIn', () => {
-    expect(classifyPost(LI, 'Data Scientist', li())).toEqual({ result: 'unsure', why: 'no-title' });
-    expect(classifyPost(DICE, TITLE, post())).toEqual({ result: 'unsure', why: 'no-rule' });
+    expect(classifyPost(url, title, text)).toEqual(want);
   });
 });
 
