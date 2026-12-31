@@ -96,6 +96,8 @@ describe('the tags on the fields (real Chrome)', () => {
         document.addEventListener(type, (e) => (e.target as Element).matches('[data-jh-tags]') && heard.push(type));
     });
     await click('Written by AI', 'Years of TypeScript');
+    // Drawn a frame after the press: a Tab before that goes on to the next field, and closes it.
+    await until(stripOpen, Boolean);
     await page.keyboard.press('j');
     await page.keyboard.press('Tab');
     await click('Looks right', 'Years of TypeScript');
