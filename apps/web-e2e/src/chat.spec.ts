@@ -473,7 +473,7 @@ for (const [size, use] of SIZES) {
 
 /** Six essay questions on a run of this job, answered in the browser. */
 async function essays(page: Page, id: number, n: number) {
-  const questions = Array.from({ length: n }, (_, i) => ({ fieldId: `q${i}`, label: `Why do you want to work here, part ${i}, in a few sentences?`, kind: 'essay', options: [], required: true, reason: 'required', context: null, draft: null, rememberable: false, placeholder: null, lookups: 0, folders: [] }));
+  const questions = Array.from({ length: n }, (_, i) => ({ fieldId: `q${i}`, label: `Why do you want to work here, part ${i}, in a few sentences?`, kind: 'essay', options: [], required: true, reason: 'essay', context: null, draft: null, rememberable: false, placeholder: null, lookups: 0, folders: [] }));
   const run = { id: 7, jobId: id, company: 'x', title: 'Engineer', score: 7, state: 'waiting', reason: null, turn: 'question', pos: null, filled: false, line: '', startedAt: new Date().toISOString(), endedAt: null, jobBack: false, control: 'agent', steps: [], questions, drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null };
   await page.route('**/api/apply', (r) => r.fulfill({ json: { now: run, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 } }));
   await page.route('**/api/apply/runs/7', (r) => r.fulfill({ json: run }));
