@@ -28,6 +28,16 @@ document.querySelectorAll('[aria-pressed]').forEach((b) => b.addEventListener('c
   setTimeout(() => b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')), ${ms});
 }));
 </script>`;
+/** Yes shows no press for the first click; the second shows the first one's, as a slow page does; `lateFlip()` then shows the second's, which un-presses it. By count and call, not by a clock: a busy machine keeps the order. */
+const HELD = `<script>
+const yes = document.querySelector('[data-option=yes]');
+let clicks = 0;
+var lateFlip = () => yes.setAttribute('aria-pressed', String(yes.getAttribute('aria-pressed') !== 'true'));
+yes.addEventListener('click', () => {
+  document.getElementById('more').hidden = false;
+  if (++clicks === 2) setTimeout(lateFlip, 100);
+});
+</script>`;
 const page = (script = '', yn = pair) => ({
   html: `${ASHBY_CSS}<form method=post action=/done>${NE}${yn}<div id=more hidden><label for=nk>Nickname</label><input id=nk name=nk></div><button type=submit>Submit</button></form>${script}`,
 });
@@ -445,7 +455,7 @@ ${o.rerender ? `setInterval(() => document.querySelectorAll('[aria-pressed]').fo
   it(
     'Take control while a slow press is pending, hand back before it shows: the review a late flip un-presses is left, and the question ends not answered',
     withRunner(
-      { '/p': page(toggles(2600)), '/done': { html: OK_PAGE } },
+      { '/p': page(HELD), '/done': { html: OK_PAGE } },
       { stop: 'always' },
       async ({ f, h, runner }) => {
         const r = runner as unknown as {
@@ -466,12 +476,12 @@ ${o.rerender ? `setInterval(() => document.querySelectorAll('[aria-pressed]').fo
           await new Promise((r) => setTimeout(r, 50));
         expect(h.steps.map((s) => s.text)).toContain('You took control');
         const n = h.steps.length;
-        const k = h.states.length;
         const back = runner.handBack();
+        await h.until('review', 30_000); // the re-press reached review
+        await runner.page?.evaluate('lateFlip()');
         await back;
         await h.until('waiting', 30_000);
         expect(h.state).toMatchObject({ s: 'waiting', turn: 'not-ready' });
-        expect(h.states.slice(k).map((x) => x.s)).toContain('review'); // the re-press reached review, and the watch left it
         expect(h.steps.slice(n).map((s) => s.text)).toContain(
           'The page changed while it waited for your OK',
         );
