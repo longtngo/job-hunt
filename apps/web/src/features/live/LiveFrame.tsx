@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, ExternalLink, RotateCw } from 'lucide-react';
 import { onlineManager } from '@tanstack/react-query';
 import { ViewKey, type ViewInput } from '@jh/shared';
@@ -46,8 +46,9 @@ export function LiveFrame(p: {
     return { x: lim(((e.clientX - r.left) * W) / r.width, 0, W), y: lim(((e.clientY - r.top) * H) / r.height, 0, H) };
   };
   // React's onWheel is passive and cannot preventDefault, so the wheel is a native non-passive listener (re-bound each render so `send` sees the current `enabled`).
+  // In the layout effect: a wheel in the moment before a passive effect runs would still meet the old one, and be lost.
   const area = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const t = area.current;
     if (!t) return;
     const onWheel = (e: WheelEvent) => {
