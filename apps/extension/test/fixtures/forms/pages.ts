@@ -1,7 +1,7 @@
 // The three vendors' application forms for test/fill-forms*.chrome.spec.ts: captured markup (apps/api/src/apply/test) plus
 // the few system fields in the same shape. Every page keeps each send in window.__sent and says what its framework holds
 // in window.held().
-import { ASHBY_CSS, ASHBY_LIVE, LEVER_CSS, LEVER_LIVE, ghPage, ghUpload, rsBox } from './api-fixtures';
+import { ASHBY_CSS, ASHBY_LIVE, LEVER_CSS, LEVER_LIVE, ghPage, ghUpload, RS_ROOT, rsReal } from './api-fixtures';
 
 const DOC = `<!doctype html><meta charset="utf-8"><title>Apply</title><style>body{font:15px Arial;margin:0}form{max-width:640px;padding:16px}
 input:not([type=radio]):not([type=checkbox]):not([type=file]):not(.select__input),textarea{display:block;width:100%;box-sizing:border-box;margin:6px 0 24px}textarea{height:90px}</style>
@@ -54,11 +54,13 @@ const GH = [
   '<div class="field-wrapper"><fieldset><legend>I consent to the processing of my data*</legend><label><input type="checkbox" id="consent" name="consent" required> I agree</label></fieldset></div>',
 ].join('');
 
-export const greenhousePage = (react: string) =>
-  `${DOC}${ghPage(
-    rsBox({ id: 'sponsor', label: 'Will you now or in the future require sponsorship for employment visa status?', required: true, options: ['Yes', 'No'], clearable: true }) +
-      rsBox({ id: 'gender', label: 'Gender', options: ['Male', 'Female', 'Decline to self-identify'], clearable: true }),
-    { form: (boxes) => `<form method="post" action="/sent" id="application-form"><div id="root"></div>${boxes}<button type="submit" id="send">Submit application</button></form>` },
-  )}${script(react)}` +
+// The two dropdowns are real react-select boxes, Greenhouse-shaped: the fill reads their options from React's props.
+export const greenhousePage = (react: string, rs: string) =>
+  `${DOC}${ghPage(RS_ROOT, { form: (boxes) => `<form method="post" action="/sent" id="application-form"><div id="root"></div>${boxes}<button type="submit" id="send">Submit application</button></form>` })}` +
+  rsReal(rs, [
+    { id: 'sponsor', label: 'Will you now or in the future require sponsorship for employment visa status?', required: true, options: ['Yes', 'No'], clearable: true },
+    { id: 'gender', label: 'Gender', options: ['Male', 'Female', 'Decline to self-identify'], clearable: true },
+  ]) +
+  script(react) +
   script(`const form = Cap.mount(document.getElementById('root'), ${json(GH)}); window.redraw = form.rerender;
 window.held = () => ({ ...form.held(), ...Object.fromEntries(['sponsor', 'gender'].map((id) => [id + 'Box', document.getElementById(id).closest('.select__control').querySelector('.select__single-value')?.textContent ?? ''])) });`);

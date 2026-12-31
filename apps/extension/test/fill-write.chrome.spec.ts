@@ -1,7 +1,8 @@
 // Writing into a page in real Chrome (design I1, I4, I14, I16, I17). What jsdom can decide is in src/fill/write*.spec.ts.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ASHBY_CSS, ASHBY_LIVE, LEVER_CSS, LEVER_LIVE, ghPage, ghUpload, ghUploaded, type RsBox, typeahead } from './fixtures/forms/api-fixtures';
+import { ASHBY_CSS, ASHBY_LIVE, LEVER_CSS, LEVER_LIVE, ghPage, ghUpload, ghUploaded, typeahead, RS_ROOT, rsReal, rsRealScript } from './fixtures/forms/api-fixtures';
 import { iife } from './fixtures/forms/iife';
+import { rsHelper } from '@jh/shared';
 import { launchWithExtension, type Harness } from './harness';
 import { wait, NAME_EMAIL, DOC, world, q, h, page, writer, open, REACT, state, boxes, shows, setup } from './fill-write';
 
@@ -173,13 +174,12 @@ describe('writing into a page (real Chrome)', () => {
   });
 
   describe('dropdowns', () => {
-    const many = Array.from({ length: 17 }, (_, i): RsBox => ({ id: `q${i}`, label: `Question ${i}`, options: ['Yes', 'No'] }));
-
-    it('lists 421 options inside its second, and moves no focus', async () => {
-      const options = Array.from({ length: 421 }, (_, i) => `Option ${i}`);
-      const w = await open(boxes({ id: 'many', label: 'Many', options }));
-      expect(await w.run('jhW.listOptions(at("Many"))')).toEqual(options);
-      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    it('reads 421 options from a real react-select box, opening nothing and moving no focus (I1)', async () => {
+      const labels = Array.from({ length: 421 }, (_, i) => `Option ${i}`);
+      const w = await open(`<form>${NAME_EMAIL}${RS_ROOT}</form>${rsReal(await rsRealScript(), [{ id: 'many', label: 'Many', options: labels, plain: true }])}`);
+      await page.evaluate(rsHelper);
+      expect(await w.run('jhW.readFields().find((f) => f.label === "Many").options')).toEqual(labels);
+      expect(await page.evaluate(() => [(window as unknown as { rsLog: string[] }).rsLog, document.activeElement === document.body])).toEqual([[], true]);
     });
 
     it('async options that are not exact are left', async () => {
@@ -189,27 +189,10 @@ describe('writing into a page (real Chrome)', () => {
       expect(await page.inputValue('#city')).toBe('');
     });
 
-    it('listing a box takes at most a second', async () => {
-      const w = await open(boxes({ id: 'city', label: 'City', options: ['Paris'], async: true }));
-      expect(await w.run<number>('(async () => { const t = performance.now(); await jhW.listOptions(at("City")); return performance.now() - t; })()')).toBeLessThan(1_500);
-    });
-
-    it('32 characters typed while 17 boxes are listed are all there, the cursor where it was (I16)', async () => {
-      const w = await open(boxes(...many));
-      await w.run('globalThis.listing = (async () => { const out = []; for (let i = 0; i < 17; i++) out.push(await jhW.listOptions(at("Question " + i))); return out; })(); 0');
-      await wait(300);
-      await page.focus('[name=name]');
-      await page.keyboard.type('abcdefghijklmnopqrstuvwxyz012345', { delay: 60 });
-      expect(await page.inputValue('[name=name]')).toBe('abcdefghijklmnopqrstuvwxyz012345');
-      expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).name)).toBe('name');
-      await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-      expect(await w.run('listing')).toEqual(many.map(() => ['Yes', 'No']));
-    }, 90_000);
-
     it('no menu opens within a second of a key, wherever the cursor is', async () => {
       const w = await open(boxes({ id: 'many', label: 'Many', options: ['Yes'] }));
       await page.keyboard.press('a');
-      const took = await w.run<number>('(async () => { const t = performance.now(); await jhW.listOptions(at("Many")); return performance.now() - t; })()');
+      const took = await w.run<number>('(async () => { const t = performance.now(); await put("Many", "Yes"); return performance.now() - t; })()');
       expect(took).toBeGreaterThan(800);
     });
 

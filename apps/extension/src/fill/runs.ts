@@ -2,7 +2,7 @@
 // site and board, and the relay between that document, the top frame and the app. The worker can be stopped at any
 // time, so the run lives in storage.session: ids, documents, origin and consent key (the address where there is no key),
 // never an answer or the resume.
-import { isVendorHost, postingOf, stripTracking, type FillReply, type Posting } from '@jh/shared';
+import { isVendorHost, postingOf, rsHelper, stripTracking, type FillReply, type Posting } from '@jh/shared';
 import type { FillMsg } from '../messages';
 import { TEXTS } from '../texts';
 import { asPairing, isDesktop, sendLink, type Target } from '../send';
@@ -336,6 +336,14 @@ export function forgetTab(tabId: number): Promise<void> {
 
 /** False: it did not go in, or the run was stopped meanwhile. */
 async function inject(tabId: number, run: Run): Promise<boolean> {
+  // The page's react-select helper first, in the page's own world, as its own call: a failure costs only the boxes'
+  // options, never the run. A silent page or a paired desktop app is not the helper's failure: those end the press here,
+  // without a second wait. What it returns is the page's and is not read.
+  await script({ target: { tabId, documentIds: [run.documentId] }, world: 'MAIN', func: rsHelper }, INJECT_LIMIT_MS).catch((e: unknown) => {
+    if (e instanceof Stuck || e instanceof Desktop) throw e;
+    // eslint-disable-next-line no-restricted-properties -- an extension has no log file: the worker's console is where this is read
+    console.warn('[jh] the react-select helper did not go in:', e);
+  });
   try {
     await script({ target: { tabId, documentIds: [run.documentId] }, files: ['fill.js'] }, INJECT_LIMIT_MS);
   } catch (e) {

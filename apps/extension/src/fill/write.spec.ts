@@ -4,7 +4,7 @@ import type { FillItem } from '@jh/shared';
 import { LEVER_CSS, LEVER_LIVE, ghChip, ghUpload, ghUploaded } from '../../test/fixtures/forms/api-fixtures';
 import { type State } from '../../test/fixtures/forms/app';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { allSeen, clickPlanned, readBack, readFields, restore, writeField, type Target } from './write';
+import { allSeen, clickPlanned, fire, readBack, readFields, restore, writeField, type Target } from './write';
 import { armGuard } from '../content/submit-guard';
 import { wait, keyIn, press, $, target, fill, RESUME, NAME_EMAIL, page, react, rerender, BOXES, COUNTRY, shows, setCover } from '../../test/write-jsdom';
 
@@ -658,4 +658,18 @@ describe('restore', () => {
     expect(await restore(t, '')).toBe(false);
     expect(state().name).toBe('Ada');
   });
+});
+
+it('a page whose change opens a dialog that keeps the cursor: it stays in the dialog', () => {
+  document.body.innerHTML = '<input id="prev"><input id="w"><dialog open><input id="m"></dialog>';
+  const inside = $('#m');
+  const trap = (e: Event) => void (e.target !== inside && inside.focus());
+  onTestFinished(() => removeEventListener('focusin', trap, true));
+  $('#prev').focus();
+  $('#w').addEventListener('change', () => {
+    inside.focus();
+    addEventListener('focusin', trap, true);
+  });
+  fire($('#w'));
+  expect(document.activeElement).toBe(inside);
 });

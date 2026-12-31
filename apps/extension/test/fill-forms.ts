@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Frame, Page, Route } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'vitest';
+import { rsRealScript } from './fixtures/forms/api-fixtures';
 import { iife } from './fixtures/forms/iife';
 import { ashbyPage, greenhousePage, leverPage } from './fixtures/forms/pages';
 import { launchWithExtension, type Harness } from './harness';
@@ -241,7 +242,8 @@ export const withoutEssays = Object.fromEntries(Object.entries(ASHBY_FORM.filled
 export function setup(): void {
   beforeAll(async () => {
     const react = await iife('fixtures/forms/captured.ts', 'Cap');
-    Object.assign(pages, { [ASHBY]: ashbyPage(react), [LEVER]: leverPage(), [GH]: greenhousePage(react), [GH_EMBED]: greenhousePage(react), [GH_NEW]: greenhousePage(react) });
+    const gh = greenhousePage(react, await rsRealScript());
+    Object.assign(pages, { [ASHBY]: ashbyPage(react), [LEVER]: leverPage(), [GH]: gh, [GH_EMBED]: gh, [GH_NEW]: gh });
     api = realApi();
     await api.start();
     await seed(api);

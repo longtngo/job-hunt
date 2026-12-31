@@ -5,3 +5,5 @@ export { ASHBY_CSS, ASHBY_LIVE } from '../../../../api/src/apply/test/ashby-live
 export { LEVER_CSS, LEVER_LIVE } from '../../../../api/src/apply/test/lever-live';
 export { ghChip, ghPage, ghUpload, ghUploaded, rsBox, type RsBox } from '../../../../api/src/apply/test/react-select';
 export { typeahead } from '../../../../api/src/apply/test/typeahead';
+export { mountBoxes, type RealBox } from '../../../../api/src/apply/test/rs-real-page';
+export { RS_ROOT, rsReal, rsRealScript } from '../../../../api/src/apply/test/rs-real';

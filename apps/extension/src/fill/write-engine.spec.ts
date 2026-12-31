@@ -2,7 +2,6 @@
 // The engine over the real writer: Stop, Undo and Put back around dropdowns. See test/write-engine.ts.
 import { describe, expect, it } from 'vitest';
 import { readFields, writeField } from './write';
-import { listOptions } from './dropdown';
 import { press, target, fill, mouse, load } from '../../test/write-jsdom';
 import { REQ, run, name, leave, shows, boxes, real, COLOURS, filled, pick, setup } from '../../test/write-engine';
 
@@ -12,7 +11,7 @@ describe('the engine over the real writer (review of 9a)', () => {
   it('3: a pick that waits for quiet is dropped by Stop', async () => {
     boxes('Country');
     const w = real();
-    w.app.focusAt = 2;
+    w.app.focusAt = 1;
     void w.engine.start();
     await run(5_000);
     w.engine.stop();
@@ -114,12 +113,12 @@ describe('the engine over the real writer (review of 9a)', () => {
     if (when === 'while it waits for quiet') name().focus();
     let result: unknown = 'waiting';
     const top = async () => (when === 'while it waits for quiet' || stop.abort(), true);
-    void listOptions(country, top, stop.signal).then((r) => (result = r));
+    void writeField(country, fill('Canada'), top, stop.signal).then((r) => (result = r));
     await run(1_000);
     stop.abort();
     leave();
     await run(5_000);
-    expect([result, (country.el as HTMLElement).dataset['opens']]).toEqual([null, undefined]);
+    expect([result, (country.el as HTMLElement).dataset['opens']]).toEqual(['busy', undefined]);
   });
 
   it('N5 (round 4): they pick the option that already stands there: theirs, and Undo leaves it', async () => {

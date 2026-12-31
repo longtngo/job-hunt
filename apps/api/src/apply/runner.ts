@@ -520,7 +520,7 @@ export class ApplyRunner {
   private written: Record<string, string> = {};
   /** The plan value that produced each typeahead pick (by key): a changed one is picked again. */
   private pickedFor: Record<string, string> = {};
-  /** A react-select box's options by stamp, once listed to the end (listOptions): every read carries them, so it is answered from them. */
+  /** A react-select box's options by stamp, once listed by opening (listOptions) to the end: every read carries them, so it is answered from them. */
   private listed: Record<string, string[]> = {};
   /** The page value each held option field was last asked about ("The page shows: ..."), by stamp: a skip of that question keeps it. */
   private heldShown: Record<string, string> = {};
@@ -1712,14 +1712,15 @@ export class ApplyRunner {
   }
 
   /**
-   * Opens each empty react-select box not yet listed (its options render only while open) to read its options, once per
-   * stamp, and puts them on its field: it is then asked as a choice and answered with one of them. A list not read to its
-   * end is not kept (read again next round); an abort ends the step.
+   * Opens each empty react-select box whose read gave no options (a type-to-search box, or a page the helper cannot read)
+   * and not yet listed, once per stamp, and puts them on its field: it is then asked as a choice and answered with one of
+   * them. A list not read to its end is not kept (read again next round); an abort ends the step.
    */
   private async listOptions(fields: Field[]): Promise<void> {
     const page = this.page as Page;
     for (const f of fields) {
-      if (f.kind !== 'combobox' || f.chosen === undefined || f.value !== '' || this.listed[f.id] !== undefined) continue;
+      if (f.kind !== 'combobox' || f.chosen === undefined || f.value !== '' || f.options.length > 0 || this.listed[f.id] !== undefined) continue;
+      this.o.host.step({ kind: 'now', text: 'drop-down options not readable from the page; opening it', sub: unmarked(f.label) });
       const opts = await rsList(page.locator(field(f.id)).first(), { timeout: this.t.actionMs, signal: this.ac.signal }).catch((e: unknown) => {
         this.ac.signal.throwIfAborted();
         this.o.host.step({ kind: 'bad', text: `${unmarked(f.label)}: its options could not be read`, sub: e instanceof Error ? e.message.split('\n')[0] : undefined });

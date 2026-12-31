@@ -4,7 +4,7 @@ import type { FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
 import type { Field } from '@jh/shared/form-scan';
 import type { AskResult } from './api';
 import type { held } from '../content/submit-guard';
-import type { idle, listOptions, TopIdle } from './dropdown';
+import type { idle, TopIdle } from './dropdown';
 import type { PollReply } from './runs';
 import type { gave, gestureSince, locate, readBack, readFields, restore, Target, touched, writeField } from './write';
 
@@ -62,7 +62,6 @@ export type EngineIo = {
   locate: typeof locate;
   /** The 5 s after the person's press on a button of the page. */
   held: typeof held;
-  listOptions: typeof listOptions;
   writeField: typeof writeField;
   readBack: typeof readBack;
   /** The person's own key or click in the field since a moment (`performance.now`). */
@@ -136,7 +135,7 @@ type Rec = {
   doubt?: boolean;
   /** The form it stood in when it was first seen. */
   form?: Element | null;
-  /** A dropdown that waits to be listed or picked. */
+  /** A dropdown that waits to be picked. */
   waits?: boolean;
   /** When the write that is under way began (`performance.now`). */
   under?: number;
@@ -164,8 +163,6 @@ export function whose({ same, gave, inField, acted }: { same: boolean; gave: boo
 const HEARD = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox', 'buttons']);
 /** The mark our answer gets. */
 const markOf = (r: Pick<Rec, 'item'>): EntryState => (r.item?.state === 'fill' && r.item.from === 'ai' ? 'ai' : 'yours');
-/** A react-select: the reader gives it no options until it is opened. */
-const needsList = (r: Rec) => r.t.field.kind === 'combobox' && r.t.field.chosen !== undefined;
 /** A label the reader cut, and lists dropped largest first until the body fits, are marked `cut`. */
 function fit(fields: Field[]): FillField[] {
   const out: FillField[] = fields.map((f) => (f.label.length >= 300 ? { ...f, cut: true } : f));
@@ -439,7 +436,7 @@ export function createEngine(io: EngineIo) {
       Object.assign(r.entry, { id: x.f.id, label: x.f.label, required: x.f.required });
       // A pending answer stays with the question it was asked for (I14).
       if (r.entry.state !== 'writing' && (r.wrote === undefined || (r.entry.state === 'edited' && x.f.value) || io.readBack(r.t) === r.wrote))
-        // A dropdown read again brings no options: those we had listed stay.
+        // A dropdown read again may bring no options: those an earlier read gave stay.
         r.t.field = x.f.kind === 'combobox' && !x.f.options.length ? { ...x.f, options: r.t.field.options } : x.f;
       settle(r, x.f);
     }
@@ -622,7 +619,7 @@ export function createEngine(io: EngineIo) {
     void poll();
   }
 
-  /** The fields that need no listing go at once; the dropdown boxes follow in their own ask. */
+  /** Every chosen field goes in one ask; a react-select box carries the options its read gave. */
   async function send(chosen: Rec[]): Promise<void> {
     const g = gen;
     for (const r of chosen) {
@@ -630,23 +627,8 @@ export function createEngine(io: EngineIo) {
       // What we know of an earlier write stays: the page may show it late.
       Object.assign(r, { run: undefined, queued: false, waits: false });
     }
-    const boxes = chosen.filter(needsList);
-    boxes.forEach(waitBox);
     emit();
-    const { signal } = boxStop;
-    const first = ask(chosen.filter((r) => !needsList(r)), g);
-    const listed: Rec[] = [];
-    for (const r of boxes) {
-      if (r.entry.state !== 'writing') continue;
-      if (moved()) return newPage();
-      const options = await io.listOptions(r.t, io.topIdle, signal).catch(() => null);
-      expire();
-      if (signal.aborted) break;
-      r.waits = false;
-      r.t.field = { ...r.t.field, options: options ?? [] };
-      listed.push(r);
-    }
-    await Promise.all([first, ask(listed.filter((r) => r.entry.state === 'writing'), g)]);
+    await ask(chosen, g);
   }
 
   const dead = () => page === undefined || over === 'next-page' || over === 'no-form' || over === 'sent';

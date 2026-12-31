@@ -21,7 +21,7 @@ const UPLOAD_POLL_MS = 100;
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** As `scan` reads a text off the page. */
 export const norm = (t: string | null | undefined) =>
-  (t ?? '').replace(/\s+/g, ' ').replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, '').trim();
+  (t ?? '').replace(/\s+/g, ' ').replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, '').replace(/\s+/g, ' ').trim();
 
 const TEXT = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea']);
 const CHOICE = new Set<Field['kind']>(['radio', 'checkbox', 'buttons']);
@@ -96,12 +96,12 @@ export function guarded<T>(write: () => T): T {
   }
 }
 
-/** Focus to where it was, nowhere included. */
+/** Focus to where it was, else nowhere: our panel (where the button pressed is) is a closed tree whose host takes none. */
 export function focusBack(prev: Element | null): void {
   const now = deepActive() as HTMLElement | null;
   if (now === prev || prev?.isConnected === false) return;
   guarded(() => {
-    if (prev && prev !== document.body && prev.isConnected) (prev as HTMLElement).focus({ preventScroll: true });
+    if (prev && prev !== document.body && !prev.matches(OUR_HOSTS)) (prev as HTMLElement).focus({ preventScroll: true });
     else now?.blur();
   });
 }

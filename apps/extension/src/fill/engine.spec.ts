@@ -70,8 +70,6 @@ function world(...qs: Q[]) {
   const field = (q: Q & { el: El }): Field => ({
     kind: 'text', label: `Q ${q.id}`, name: q.id, required: true, options: [], stamped: false, userValue: false, formValue: '',
     attrs: '', placeholder: null, section: '', ...q, value: q.el.value,
-    // A react-select read off the page has no options until it is opened.
-    ...(q.kind === 'combobox' && q.chosen !== undefined && { options: [] }),
   });
   const write = async (t: Target, item: FillItem): Promise<Result> => {
     w.writes.push(t.field.id);
@@ -89,7 +87,6 @@ function world(...qs: Q[]) {
   const io = {
     readFields: vi.fn(() => w.list.filter((q) => q.el.isConnected).map(field)),
     element: (id: string) => w.list.find((q) => q.id === id && q.el.isConnected)?.el as unknown as Element,
-    listOptions: vi.fn<EngineIo['listOptions']>(async (t) => [`opt-${t.field.id}`]),
     writeField: vi.fn<EngineIo['writeField']>(write),
     readBack: (t: Target) => (at(t).isConnected ? at(t).value : ''),
     touched: (t: Target, since: number) => (w.hands.get(at(t)) ?? -Infinity) >= since,
@@ -172,18 +169,11 @@ describe('start', () => {
     expect([none.asks.length, none.last()]).toEqual([0, 'no-form']);
   });
 
-  it('dropdown boxes follow in their own ask once listed, and listing holds nothing back', async () => {
-    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] }, { id: 'c', kind: 'combobox', chosen: [] }, { id: 'd', kind: 'combobox' });
-    let listed!: (v: string[] | null) => void;
-    w.io.listOptions.mockImplementationOnce(() => new Promise((r) => (listed = r)));
-    w.io.listOptions.mockImplementationOnce(async () => null);
+  it('a react-select box goes in the first ask with the options the read gave', async () => {
+    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [], options: ['Yes', 'No'] }, { id: 'c', kind: 'combobox', chosen: [] }, { id: 'd', kind: 'combobox' });
     await w.start();
-    expect(w.asked(0)).toEqual(['a', 'd']);
     expect(w.asks).toHaveLength(1);
-    expect(w.states()).toEqual({ a: 'yours', b: 'writing', c: 'writing', d: 'yours' });
-    listed(['Yes', 'No']);
-    await w.run(0);
-    expect(w.asks[1].map((f) => [f.id, f.options])).toEqual([['b', ['Yes', 'No']], ['c', []]]);
+    expect(w.asks[0].map((f) => [f.id, f.options])).toEqual([['a', []], ['b', ['Yes', 'No']], ['c', []], ['d', []]]);
     expect(w.states()).toEqual({ a: 'yours', b: 'yours', c: 'yours', d: 'yours' });
   });
 
@@ -208,10 +198,13 @@ describe('start', () => {
   });
 
   it('a later ask that fails is a line, not the AI not answering', async () => {
-    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] });
+    const w = world({ id: 'a' });
     w.io.ask.mockImplementationOnce(async (f) => ({ ok: true, reply: w.answer(f, 1) }));
     w.io.ask.mockImplementationOnce(async () => ({ ok: false, why: 'offline' }) as never);
     await w.start();
+    w.add({ id: 'b' });
+    w.engine.refresh();
+    await w.run(0);
     expect(w.states()).toEqual({ a: 'yours', b: 'left' });
     expect([w.last(), w.why('b'), (w.reports.at(-1) as { down?: string }).down]).toEqual(['done', 'unreached', 'offline']);
   });
@@ -248,22 +241,6 @@ describe('the same posting', () => {
     await busy.run();
     expect(busy.writes).toEqual(['b']);
     expect(busy.value('a')).toBe('');
-  });
-
-  it('another posting before the boxes are listed: their ask is not sent', async () => {
-    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] }, { id: 'c', kind: 'combobox', chosen: [] });
-    // Nothing is written, so only the ask's own check stands in the way.
-    w.answer = () => reply('r1', leftItem('a'), leftItem('b'));
-    w.io.listOptions.mockImplementationOnce(async () => {
-      w.page = 'elsewhere';
-      return ['x'];
-    });
-    await w.start();
-    expect(w.asks).toHaveLength(1);
-    expect(w.io.listOptions).toHaveBeenCalledTimes(1);
-    expect(w.last()).toBe('next-page');
-    w.engine.stop();
-    expect(w.last()).toBe('next-page');
   });
 });
 
@@ -436,34 +413,37 @@ describe('Undo, Clear, Put back', () => {
 });
 
 describe('the AI part', () => {
-  const two = () => {
-    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] }, { id: 'c' });
+  /** Two runs: r1 asks a and c, r2 the question the page then reveals. */
+  const two = async () => {
+    const w = world({ id: 'a' }, { id: 'c' });
     w.answer = (f, n) => reply(`r${n}`, ...f.map((x) => (x.id === 'c' ? fill('c') : pending(x.id))));
+    await w.start();
+    w.add({ id: 'b' });
+    w.engine.refresh();
+    await w.run(0);
     return w;
   };
 
   it('a gone run ends it for every run, and retry sends only the open fields', async () => {
-    const w = two();
-    await w.start();
+    const w = await two();
     expect(w.asks).toHaveLength(2);
     w.polled = { replies: [], gone: ['r2'], failed: [] };
     await w.run();
     expect([w.states(), w.why('a'), w.why('b'), w.last()]).toEqual([{ a: 'left', b: 'left', c: 'yours' }, 'ai-failed', 'ai-failed', 'ai-failed']);
     void w.engine.retry();
     await w.run(0);
-    expect([w.asked(2), w.asked(3)]).toEqual([['a'], ['b']]);
+    expect(w.asked(2)).toEqual(['a', 'b']);
     // The old runs are still in the worker's list: what it says of them is nothing to us.
     w.polled = { replies: [reply('r1', ai('a'))], gone: ['r1'], failed: ['r2'] };
     await w.run(12_000);
     expect(w.states()).toEqual({ a: 'writing', b: 'writing', c: 'yours' });
-    w.polled = { replies: [reply('r3', ai('a')), reply('r4', ai('b'))], gone: [], failed: [] };
+    w.polled = { replies: [reply('r3', ai('a'), ai('b'))], gone: [], failed: [] };
     await w.run();
     expect(w.states()).toEqual({ a: 'ai', b: 'ai', c: 'yours' });
   });
 
   it('five failed polls in a row end it; four and a good one do not', async () => {
-    const w = two();
-    await w.start();
+    const w = await two();
     const bad = { replies: [], gone: [], failed: ['r1'] };
     w.polled = bad;
     await w.run(8_000);
@@ -478,8 +458,7 @@ describe('the AI part', () => {
   });
 
   it('300 s after the last item landed, not after the start', async () => {
-    const w = two();
-    await w.start();
+    const w = await two();
     await w.run(200_000);
     w.polled = { replies: [reply('r1', ai('a'), fill('c'))], gone: [], failed: [] };
     await w.run();
@@ -491,8 +470,7 @@ describe('the AI part', () => {
   });
 
   it('a laptop that slept: judged by the clock at the next poll, after what that poll brought', async () => {
-    const w = two();
-    await w.start();
+    const w = await two();
     vi.setSystemTime(Date.now() + 3_600_000);
     w.polled = { replies: [reply('r1', ai('a'), fill('c'))], gone: [], failed: [] };
     await w.run();
@@ -504,8 +482,7 @@ describe('the AI part', () => {
   });
 
   it('Stop: nothing more is written, the worker is told once, and retry asks again', async () => {
-    const w = two();
-    await w.start();
+    const w = await two();
     w.engine.stop();
     w.engine.stop();
     await w.run();
@@ -516,7 +493,7 @@ describe('the AI part', () => {
     expect(w.writes).toEqual(['c']);
     void w.engine.retry();
     await w.run(0);
-    expect([w.asked(2), w.asked(3)]).toEqual([['a'], ['b']]);
+    expect(w.asked(2)).toEqual(['a', 'b']);
   });
 
   it('a reply that arrives after Stop is dropped', async () => {
@@ -524,6 +501,7 @@ describe('the AI part', () => {
     let answer!: () => void;
     w.io.ask.mockImplementationOnce((f) => new Promise((r) => (answer = () => r({ ok: true, reply: w.answer(f, 1) }))));
     await w.start();
+    expect(w.last()).toBe('working');
     w.engine.stop();
     answer();
     await w.run(0);
@@ -562,8 +540,7 @@ describe('the AI part', () => {
   });
 
   it('a fifth failed poll from before a Stop does not end the new ask', async () => {
-    const w = two();
-    await w.start();
+    const w = await two();
     w.polled = { replies: [], gone: [], failed: ['r1'] };
     await w.run(8_000);
     let fail!: () => void;
@@ -576,20 +553,6 @@ describe('the AI part', () => {
     fail();
     await w.run(0);
     expect([w.state('a'), w.state('b'), w.last()]).toEqual(['writing', 'writing', 'working']);
-  });
-
-  it('Stop while boxes are listed, then retry: each box is asked for once', async () => {
-    const w = two();
-    let listed!: () => void;
-    w.io.listOptions.mockImplementationOnce(() => new Promise((r) => (listed = () => r(['x']))));
-    await w.start();
-    w.engine.stop();
-    void w.engine.retry();
-    await w.run(0);
-    listed();
-    await w.run(0);
-    expect(w.asks.flat().filter((f) => f.id === 'b')).toHaveLength(1);
-    expect(w.io.poll).not.toHaveBeenCalled();
   });
 
   it('asks again for the long answers that needed the job, only when told to', async () => {
@@ -1085,8 +1048,10 @@ describe('clearing what they changed, after a Reset', () => {
   });
 
   it('a react-select read again after our write can still be cleared', async () => {
-    const w = world({ id: 'a', kind: 'combobox', chosen: [] });
+    const w = world({ id: 'a', kind: 'combobox', chosen: [], options: ['opt-a'] });
     await w.start();
+    // A later read that gets no options (the page's helper did not answer).
+    w.list[0].options = [];
     await w.run();
     w.set('a', 'opt-a');
     await w.engine.undo();
@@ -1238,16 +1203,6 @@ describe('clearing what they changed, after a Reset', () => {
     expect([w.value('a'), w.state('a')]).toEqual(['', 'cleared']);
   });
 
-  it('a listing that returns nothing leaves no options from before', async () => {
-    const w = world({ id: 'a', kind: 'combobox', chosen: [] });
-    w.io.ask.mockImplementationOnce(async () => ({ ok: false, why: 'offline' }) as never);
-    await w.start();
-    w.io.listOptions.mockImplementationOnce(async () => null);
-    void w.engine.retry();
-    await w.run(0);
-    expect(w.asks.at(-1)![0].options).toEqual([]);
-  });
-
   it('a new press while their words are on the way back does not take them for ours', async () => {
     const w = await reset();
     await w.engine.clearChanged();
@@ -1309,37 +1264,23 @@ describe('writes and polls in flight', () => {
   });
 
   it('two asks share one poll', async () => {
-    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] });
+    const w = world({ id: 'a' });
     w.answer = (f, n) => reply(`r${n}`, ...f.map((x) => pending(x.id)));
     await w.start();
+    w.add({ id: 'b' });
+    w.engine.refresh();
     await w.run(4_000);
     expect([w.asks.length, w.io.poll.mock.calls.length]).toEqual([2, 2]);
   });
 
   it('the page is not read again while a later write of ours is under way', async () => {
     const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] });
-    w.io.listOptions.mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(['x']), 200)));
     w.io.writeField.mockImplementation((t, i) => (t.field.id === 'b' ? new Promise<Result>(() => undefined) : w.write(t, i as FillItem)));
     await w.start();
     await w.run(300);
     w.add({ id: 'n' });
     await w.run(1_000);
-    expect(w.asks).toHaveLength(2);
-  });
-
-  it.each(['Stop', 'typing'] as const)('%s while a box is listed: no further box is opened', async (how) => {
-    const w = world({ id: 'a' }, { id: 'b', kind: 'combobox', chosen: [] }, { id: 'c', kind: 'combobox', chosen: [] });
-    let listed!: () => void;
-    w.io.listOptions.mockImplementationOnce(() => new Promise((r) => (listed = () => r(['x']))));
-    await w.start();
-    if (how === 'Stop') w.engine.stop();
-    else {
-      w.set('c', 'mine');
-      w.engine.blur('c');
-    }
-    listed();
-    await w.run(0);
-    expect(w.io.listOptions).toHaveBeenCalledTimes(1);
+    expect(w.asks).toHaveLength(1);
   });
 });
 
@@ -1511,16 +1452,14 @@ describe('the tick, the name and Stop say what is so (review of 9a)', () => {
     expect([w.state('a'), w.why('b'), w.last()]).toEqual(['ai', 'ai-failed', 'ai-failed']);
   });
 
-  it('3: Stop ends the waits of the dropdowns, listing and picking, and the next run has its own signal', async () => {
+  it('3: Stop ends the waits of the dropdowns, and the next run has its own signal', async () => {
     const w = world({ id: 'a', kind: 'combobox' }, { id: 'b', kind: 'combobox', chosen: [] }, { id: 'c', kind: 'combobox', chosen: [] });
     w.io.writeField.mockImplementation(() => new Promise<Result>(() => undefined));
-    w.io.listOptions.mockImplementation(() => new Promise(() => undefined));
     await w.start();
     const picking = w.io.writeField.mock.calls[0][3] as AbortSignal;
-    const listing = w.io.listOptions.mock.calls[0][2] as AbortSignal;
-    expect([picking.aborted, listing.aborted]).toEqual([false, false]);
+    expect(picking.aborted).toBe(false);
     w.engine.stop();
-    expect([picking.aborted, listing.aborted]).toEqual([true, true]);
+    expect(picking.aborted).toBe(true);
     void w.engine.retry();
     await w.run(0);
     expect((w.io.writeField.mock.calls.at(-1)?.[3] as AbortSignal).aborted).toBe(false);
@@ -1577,24 +1516,6 @@ describe('the tick, the name and Stop say what is so (review of 9a)', () => {
       signal?.addEventListener('abort', () => r(end));
       setTimeout(() => r(end), 60_000);
     });
-
-  it('6: dropdowns nobody can list share one 60 s, and Try again takes them up', async () => {
-    const boxes = ['b', 'c', 'd', 'e'].map((id) => ({ id, kind: 'combobox' as const, chosen: [] }));
-    const w = world({ id: 'a' }, ...boxes);
-    w.io.listOptions.mockImplementation((_t, _top, signal) => never(signal, null));
-    await w.start();
-    await w.run(59_000);
-    expect(counts(w.engine.entries()).writing).toBe(4);
-    await w.run(3_000);
-    expect(['b', 'c', 'd', 'e'].map((id) => [w.state(id), w.why(id)])).toEqual(Array(4).fill(['left', 'busy']));
-    // The wait in dropdown.ts is ended too: nothing is opened later.
-    expect((w.io.listOptions.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
-    expect([w.io.listOptions.mock.calls.length, w.asks.length]).toEqual([1, 1]);
-    w.io.listOptions.mockImplementation(async () => ['x']);
-    void w.engine.retry();
-    await w.run();
-    expect(w.asked(1)).toEqual(['b', 'c', 'd', 'e']);
-  });
 
   it('6: picks that wait are left together, each pick that goes through starts the 60 s again', async () => {
     const w = world({ id: 'a', kind: 'combobox' }, { id: 'b', kind: 'combobox' }, { id: 'c', kind: 'combobox' }, { id: 'd', kind: 'combobox' });

@@ -38,6 +38,9 @@ function fakes() {
     /** What the top document answers to "are you quiet?". */
     quiet: { quiet: true } as unknown,
     failInject: false,
+    /** Documents the react-select helper went into, in the page's own world; `mainFails` refuses that call. */
+    mains: [] as string[],
+    mainFails: false,
     /** An injection that is never answered. */
     stuck: (_i: { tabId: number; files?: string[]; allFrames?: boolean; documentIds?: string[]; frameIds?: number[]; func?: unknown }) => false,
     /** Every script the worker asked to put into a page. */
@@ -95,7 +98,7 @@ function fakes() {
       },
     },
     scripting: {
-      executeScript: async ({ target, func, args, files, injectImmediately }: { target: { tabId: number; allFrames?: boolean; documentIds?: string[]; frameIds?: number[] }; func?: unknown; args?: string[]; files?: string[]; injectImmediately?: boolean }) => {
+      executeScript: async ({ target, func, args, files, injectImmediately, world: realm }: { target: { tabId: number; allFrames?: boolean; documentIds?: string[]; frameIds?: number[] }; func?: unknown; args?: string[]; files?: string[]; injectImmediately?: boolean; world?: string }) => {
         world.scripts++;
         await tick();
         // Without it Chrome waits for the document to finish loading.
@@ -109,6 +112,11 @@ function fakes() {
         const [doc] = target.documentIds!;
         const found = frames.find((f) => f.documentId === doc);
         if (!found) throw new Error('no document');
+        if (realm === 'MAIN') {
+          world.mains.push(doc);
+          if (world.mainFails) throw new Error('Frame with ID 0 was removed');
+          return [{ documentId: doc, frameId: 0, result: { page: 'controlled' } }];
+        }
         if (func && !args) {
           await world.onAsk?.();
           return [where(found)];
@@ -371,6 +379,18 @@ describe('the question', () => {
     await runs.startFill(TAB);
     await asked();
     expect(world.asks).toHaveLength(2);
+  });
+
+  it.each([false, true])('the react-select helper goes into the run’s document before fill.js; one that fails ends nothing (fails: %s)', async (fails) => {
+    world.mainFails = fails;
+    let before: string[] = [];
+    world.onInject = async () => void (before = [...world.mains]);
+    const top = frame(0, 't', 'https://jobs.lever.co/a%20b');
+    world.tabs.set(TAB, [top]);
+    await send({ type: 'fill-form', n: 3 }, top);
+    await runs.startFill(TAB);
+    await answer(true);
+    expect([before, world.injected, states().at(-1)]).toEqual([['t'], ['t:fill.js'], { name: 'working' }]);
   });
 
   it('"Not now" stores nothing and ends the run', async () => {
@@ -1044,6 +1064,15 @@ describe('no script goes into a page once a desktop app is paired (I3)', () => {
     expect([states(), run(), world.injected]).toEqual([[{ name: 'desktop' }], undefined, []]);
   });
 
+  it('paired while the react-select helper goes in: the press ends there, with no other call into the page', async () => {
+    await asked();
+    const warned = vi.spyOn(console, 'warn');
+    world.stuck = (i) => ((i.func as { name?: string } | undefined)?.name === 'rsHelper' && pair(), false);
+    await answer(true);
+    expect([world.injected, desktop(), world.said.filter((s) => s.message.type === 'fill-stop'), warned.mock.calls]).toEqual([[], 1, [], []]);
+    warned.mockRestore();
+  });
+
   it('paired while fill.js goes in: it is told to stop', async () => {
     const f = await asked();
     world.onInject = async () => pair();
@@ -1164,7 +1193,8 @@ describe('a hidden frame is never chosen (C1)', () => {
 describe('a tab that does not answer (I1)', () => {
   it.each([
     ['its documents', (i: { files?: string[] }) => !i.files],
-    ['fill.js', (i: { files?: string[] }) => !!i.files],
+    // The page goes quiet once chosen: the react-select helper's call and fill.js, and the press waits for one limit only.
+    ['the run\'s scripts', (i: { files?: string[]; func?: unknown }) => !!i.files || (i.func as { name?: string } | undefined)?.name === 'rsHelper'],
   ])('holds only itself, and the press ends with a message: %s', async (name, what) => {
     vi.useFakeTimers();
     try {
@@ -1189,10 +1219,11 @@ describe('a tab that does not answer (I1)', () => {
       await vi.advanceTimersByTimeAsync(200);
       await other;
       expect(world.injected).toEqual(['gh-b-8:fill.js']);
-      const limit = name === 'fill.js' ? runs.INJECT_LIMIT_MS : 2 * runs.FRAME_LIMIT_MS;
+      const limit = name === 'the run\'s scripts' ? runs.INJECT_LIMIT_MS : 2 * runs.FRAME_LIMIT_MS;
       await vi.advanceTimersByTimeAsync(limit - 500);
       expect(pressed).toBe(false);
       await vi.advanceTimersByTimeAsync(600);
+      expect(pressed).toBe(true);
       await hung;
       expect(world.said.filter((s) => s.tabId === TAB && s.message.type === 'fill-ui').map((s) => [s.documentId, s.message.state])).toEqual([[a.top.documentId, { name: 'failed' }]]);
       expect(run()).toBeUndefined();

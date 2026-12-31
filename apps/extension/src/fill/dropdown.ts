@@ -2,7 +2,7 @@
 // run one at a time and only while the user is not typing or sending, the task that picks checks everything again, and
 // the menu is closed and focus and scroll are given back on every way out. No key is ever sent to close a menu: it would reach the
 // page around the widget.
-import { placeOption } from '@jh/shared';
+import { placeOption, rsAsk } from '@jh/shared';
 import {
   allSeen,
   clickPlanned,
@@ -25,8 +25,8 @@ import { beforePress, deepActive, held, typing } from '../content/submit-guard';
 const QUIET_MS = 1_000;
 /** How long a write waits for the user to stop before the field is left. */
 const BUSY_MS = 60_000;
-/** Listing a box, at most. */
-const LIST_MS = 1_000;
+/** How long a pick waits on the plain list before typing. */
+const TYPE_AFTER_MS = 500;
 /** The list has stopped growing after this many equal reads, 50 ms apart. */
 const SETTLED = 5;
 /** An exact option, typed for or not, has this long to show. The probe's slow lists took 300 ms. */
@@ -167,34 +167,6 @@ async function around<T>(
   }
 }
 
-/** The texts the box offers; null when it could not be listed (only react-select lists with nothing typed). */
-export function listOptions(t: Target, topIdle: TopIdle = onTop, signal?: AbortSignal): Promise<string[] | null> {
-  return alone(async () => {
-    if (!isRs(t) || !(await quiet(BUSY_MS, topIdle, signal))) return null;
-    if (typeof locate(t) === 'string') return null;
-    const el = t.el as HTMLInputElement;
-    return around(
-      el,
-      async (_typed, pin) => {
-        key(el, 'ArrowDown');
-        await pin();
-        let last = '';
-        let same = 0;
-        for (const started = performance.now(); performance.now() - started < LIST_MS; ) {
-          await sleep(POLL_MS);
-          const texts = options(el).map((o) => norm(o.textContent));
-          const sign = `${texts.length}\n${texts.join('\n')}`;
-          same = sign === last ? same + 1 : 1;
-          last = sign;
-          if (texts.length && same >= SETTLED) return texts;
-        }
-        return null;
-      },
-      (r) => r !== null,
-    );
-  });
-}
-
 /**
  * The checks of a write, again: the same page address, field and label, the box holding `typed` (ours) and nothing
  * else, focus nowhere the user types but this box, and seen. In the caller's task.
@@ -212,11 +184,48 @@ function check(t: Target, href: string, typed: string, signal?: AbortSignal): Re
   return allSeen(now.els, 'combobox') ? null : 'not-seen';
 }
 
-/** Picks the option that reads exactly `value`, else the one naming that place. In the caller's turn of the queue. */
-async function choose(t: Target, value: string, href: string, topIdle: TopIdle, signal?: AbortSignal): Promise<Result> {
+/** A helper ask that changes the box. The page's onChange runs inside it, so it goes as one of our dispatches: a cursor
+ *  the page moves (Greenhouse, to the phone number) goes back, or every later box would wait for it as for a person. */
+function askToChange(el: Element, q: Parameters<typeof rsAsk>[1]): boolean {
+  let ok = false;
+  dispatch(() => void (ok = rsAsk(el, q)?.['ok'] === true));
+  return ok;
+}
+
+/** react-select: the pick through the page's helper (rs-helper.ts), only for an option the read listed (an answer the
+ *  page did not list never reaches it). Null: not tried, or the helper said no; the keys then. */
+async function viaHelper(t: Target, value: string, seen: { after?: string }): Promise<Result | null> {
+  const label = t.field.options.includes(value) ? value : placeOption(t.field.options, value);
+  if (label === null || !askToChange(t.el, { op: 'pick', label })) return null;
+  await sleep(READ_BACK_MS);
+  const after = locate(t);
+  if (typeof after === 'string') {
+    take(t);
+    return after;
+  }
+  seen.after = readBack(t);
+  return picked(t, label) ? 'ok' : 'refused';
+}
+
+/**
+ * Picks the option that reads exactly `value`, else the one naming that place. In the caller's turn of the queue.
+ * `seen.after` is what the box showed right after a pick of ours; unset when none was made.
+ */
+async function choose(
+  t: Target,
+  value: string,
+  href: string,
+  topIdle: TopIdle,
+  signal: AbortSignal | undefined,
+  seen: { after?: string },
+): Promise<Result> {
   const el = t.el as HTMLInputElement;
   const first = check(t, href, '', signal);
   if (first) return first;
+  if (isRs(t)) {
+    const r = await viaHelper(t, value, seen);
+    if (r) return r;
+  }
   return around(
     el,
     async (typed, pin, focus, chose) => {
@@ -258,7 +267,7 @@ async function choose(t: Target, value: string, href: string, topIdle: TopIdle, 
         await sleep(POLL_MS);
         option = find();
         // A box that lists only what is typed (Location): type once the plain list has had its turn.
-        if (!option && !text && isRs(t) && performance.now() - started >= LIST_MS / 2) {
+        if (!option && !text && isRs(t) && performance.now() - started >= TYPE_AFTER_MS) {
           if (!(await topIdle())) return 'busy';
           if (check(t, href, '', signal) || !(await type())) break;
         }
@@ -277,26 +286,33 @@ async function choose(t: Target, value: string, href: string, topIdle: TopIdle, 
         take(t);
         return after;
       }
+      seen.after = readBack(t);
       return picked(t, clicked) && (isRs(t) || took(el, option)) ? 'ok' : 'refused';
     },
     (r: Result) => r === 'ok',
   );
 }
 
-/** react-select may show an option shorter than it lists it ("+1" for "Canada +1"). */
+/** react-select may show an option shorter than it lists it ("+1" for "Canada +1"). The page may draw that in two text
+ *  nodes, which read with a space between ("+ 1"). */
 function picked(t: Target, value: string): boolean {
   const shows = readBack(t).trim();
-  return shows === value || (isRs(t) && shows.startsWith('+') && value.endsWith(` ${shows}`));
+  const short = shows.replace(/\s+/g, '');
+  // As shown, too: a number may have a space of its own ("+44 1534").
+  return shows === value || (isRs(t) && shows.startsWith('+') && (value.endsWith(` ${shows}`) || value.endsWith(` ${short}`)));
 }
 
 /** A typeahead already reads what we typed, so only its list closing says the click did anything. */
 const took = (el: Element, option: HTMLElement) =>
   !option.isConnected || !option.checkVisibility() || el.getAttribute('aria-expanded') === 'false';
 
-/** Takes the box's value out by what it offers for that: Backspace for react-select, its own text for a typeahead. */
+/**
+ * Takes the box's value out by what it offers for that. react-select: the page's helper, else Backspace (the helper
+ * leaves a multi box, and Backspace clears a single one only when it is clearable). A typeahead: its own text.
+ */
 function take(t: Target): void {
-  if (isRs(t)) key(t.el, 'Backspace');
-  else setValue(t.el, '');
+  if (!isRs(t)) setValue(t.el, '');
+  else if (!askToChange(t.el, { op: 'clear' })) key(t.el, 'Backspace');
 }
 
 function empty(t: Target): Promise<boolean> {
@@ -319,9 +335,13 @@ export function pickOption(t: Target, value: string, topIdle: TopIdle = onTop, s
   return alone(async () => {
     const started = performance.now();
     if (!(await quiet(BUSY_MS, topIdle, signal))) return 'busy';
-    const result = await choose(t, value, href, topIdle, signal);
-    // What the pick left that is not what we meant is taken out again (the box was empty).
-    if (result === 'refused' && !typedInto([t.el], started) && readBack(t) !== '') await empty(t);
+    const seen: { after?: string } = {};
+    const result = await choose(t, value, href, topIdle, signal, seen);
+    // What the pick left that is not what we meant is taken out again (the box was empty). A typeahead may rewrite
+    // our typed text, clicked or not. In a react-select only what our own pick showed: a choice made meanwhile stays.
+    const left = readBack(t);
+    const ours = !isRs(t) || left === seen.after;
+    if (result === 'refused' && !typedInto([t.el], started) && left !== '' && ours) await empty(t);
     return result;
   });
 }
@@ -335,6 +355,6 @@ export function clearBox(t: Target, was: string, topIdle: TopIdle = onTop, holds
     if (holds !== undefined && readBack(t) !== holds) return false;
     if (was === '') return empty(t);
     if (!(await empty(t))) return false;
-    return (await choose(t, was, href, topIdle, signal)) === 'ok';
+    return (await choose(t, was, href, topIdle, signal, {})) === 'ok';
   });
 }

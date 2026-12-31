@@ -120,7 +120,8 @@ export function scan(
   let nextId = a.nextId;
   /** Text read off the page: no control or bidi-override characters (a newline and a tab stay). */
   const strip = (t: string) => t.replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, '');
-  const norm = (t: string | null | undefined) => strip((t ?? '').replace(/\s+/g, ' ')).trim();
+  // Collapsed again after the strip: a mark between two spaces leaves two, and a text normed twice must read the same.
+  const norm = (t: string | null | undefined) => strip((t ?? '').replace(/\s+/g, ' ')).replace(/\s+/g, ' ').trim();
   const NOT_TEXT = 'select, option, textarea, script, style, noscript';
   const CAPTCHA = /recaptcha|hcaptcha|turnstile|captcha/i;
   const cssShown = (el: Element) => el.checkVisibility(a.shown as CheckVisibilityOptions);
@@ -235,6 +236,26 @@ export function scan(
     const live = [...box.children].find((c) => c.id.startsWith('react-select-') && c.id.endsWith('-live-region'));
     const ph = live ? live.id.replace(/-live-region$/, '-placeholder') : null;
     return [...(el.parentElement?.parentElement?.children ?? [])].filter((c) => c.id !== ph).map(joined).filter(Boolean);
+  };
+  /** A react-select box's options, as the page's helper (rs-helper.ts) reads them off its props: the LAST reply, kept only
+   *  as an array of strings. No reply (no helper, no react-select behind the box) or any other shape gives []. The ask
+   *  crosses worlds: Fill the form reads from its content script, Apply for me from page.evaluate. */
+  const rsOptions = (el: Element): string[] => {
+    let got: unknown;
+    const on = (e: Event) => (got = (e as CustomEvent).detail);
+    el.addEventListener('jh-rs-said', on);
+    try {
+      el.dispatchEvent(new CustomEvent('jh-rs-ask', { detail: JSON.stringify({ op: 'list' }), composed: true }));
+    } finally {
+      el.removeEventListener('jh-rs-said', on);
+    }
+    let v: unknown;
+    try {
+      v = (JSON.parse(String(got)) as { options?: unknown } | null)?.options;
+    } catch {
+      v = undefined;
+    }
+    return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.map(norm).filter(Boolean) : [];
   };
   // ponytail: time, month, week, datetime-local, range and color inputs are not read (an unread required one stops the
   // form moving on, a waiting turn). Upgrade path: a kind per type once the fill step can set them.
@@ -962,7 +983,9 @@ export function scan(
               ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
               : checkable(el as Input)
                 ? (u.els as HTMLInputElement[]).map(optionOf)
-                : [],
+                : box
+                  ? rsOptions(el)
+                  : [],
         ...(u.byFieldset
           ? {
               optionNames: (u.els as HTMLInputElement[]).map((e) => e.name),

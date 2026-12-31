@@ -1,6 +1,7 @@
 // decideOutcome rule by rule (design §4 step 7, I12) with the I12 negatives, decideHandBack's three arms, and
 // awaitOutcome's loop on a stub page and gate.
 import { setTimeout as sleep } from 'node:timers/promises';
+import { rsHelper } from '@jh/shared';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { Field, PageRead } from './extract';
@@ -189,19 +190,19 @@ describe('decideHandBack', () => {
 });
 
 describe('awaitOutcome (stub page)', () => {
+  /** A page's evaluate: readPage's react-select helper install is no read; `scan` answers every other call. */
+  const answering = (scan: (arg: { nextId: number }) => unknown) =>
+    ({ url: () => 'http://127.0.0.1/p', evaluate: async (fn: unknown, arg: { nextId: number }) => (fn === rsHelper ? undefined : scan(arg)) }) as unknown as Page;
   /** A page whose evaluate returns (or throws) the next scripted read; url() is fixed. */
   const stub = (reads: (Omit<PageRead, 'url'> | Error)[]) => {
     let i = 0;
     const calls: number[] = [];
-    const page = {
-      url: () => 'http://127.0.0.1/p',
-      evaluate: async (_fn: unknown, arg: { nextId: number }) => {
-        calls.push(arg.nextId);
-        const r = reads[Math.min(i++, reads.length - 1)];
-        if (r instanceof Error) throw r;
-        return { ...r, nextId: arg.nextId + 1 };
-      },
-    } as unknown as Page;
+    const page = answering((arg) => {
+      calls.push(arg.nextId);
+      const r = reads[Math.min(i++, reads.length - 1)];
+      if (r instanceof Error) throw r;
+      return { ...r, nextId: arg.nextId + 1 };
+    });
     return { page, calls };
   };
   const gate = (passes: Pass[]) => ({ passes: () => passes, inFlight: () => 0, hasCarryingPass: () => passes.some((p) => p.carries) });
@@ -260,7 +261,7 @@ describe('awaitOutcome (stub page)', () => {
     const run = async (extra: Pass[]) => {
       let t = at;
       const r = { ...THANKS_R, phrases: 0 };
-      const page = { url: () => 'http://127.0.0.1/p', evaluate: async (_fn: unknown, arg: { nextId: number }) => ((t += 50), { ...r, nextId: arg.nextId + 1 }) } as unknown as Page;
+      const page = answering((arg) => ((t += 50), { ...r, nextId: arg.nextId + 1 }));
       const out = await awaitOutcome(page, gate([pass({ at, respondedAt: at + 10 }), ...extra]), { read: FORM, formSeen: true, at }, { ...opts({ now: () => t }), quietSettleMs: 150, pollMs: 10_000 });
       return { kind: out.kind, reads: (t - at) / 50 };
     };

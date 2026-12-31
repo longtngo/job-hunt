@@ -4,45 +4,13 @@ import type { Field } from '@jh/shared/form-scan';
 import { ASHBY_CSS, ASHBY_LIVE, typeahead } from '../../test/fixtures/forms/api-fixtures';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { gestureSince, noteInput, readBack, readFields, restore, writeField } from './write';
-import { idle, listOptions } from './dropdown';
-import { wait, keyIn, press, $ as find, target, fill, NAME_EMAIL, page, load, BOXES, COUNTRY, shows, open, setCover } from '../../test/write-jsdom';
+import { idle } from './dropdown';
+import { wait, keyIn, press, $ as find, target, fill, NAME_EMAIL, page, load, BOXES, COUNTRY, shows, open, setCover, mouse } from '../../test/write-jsdom';
 
 // A test's title prints its function's own source, so `$` is to be a plain local name in it.
 const $ = find;
 
 describe('react-select', () => {
-  it('lists its options and closes again, moving no focus', async () => {
-    BOXES(COUNTRY);
-    const focused = document.activeElement;
-    expect(await listOptions(target('Country'))).toEqual(['Canada', 'Mexico']);
-    expect(open('country')).toBe(false);
-    expect(document.activeElement).toBe(focused);
-    expect(shows('country')).toBe('');
-  });
-
-  it('lists 421', async () => {
-    const options = Array.from({ length: 421 }, (_, i) => `Option ${i}`);
-    BOXES({ ...COUNTRY, options });
-    // jsdom resolves styles far too slowly to ask 421 options again and again; Chrome's is the timed arm.
-    vi.spyOn(Element.prototype, 'checkVisibility').mockReturnValue(true);
-    expect(await listOptions(target('Country'))).toEqual(options);
-  });
-
-  it('waits for a list that grows', async () => {
-    BOXES({ ...COUNTRY, options: ['Canada'], incremental: ['Mexico', 'Peru'], step: 100 });
-    expect(await listOptions(target('Country'))).toEqual(['Canada', 'Mexico', 'Peru']);
-  });
-
-  it('gives a box that lists nothing up after 1 s, and the next one is still listed', async () => {
-    BOXES({ id: 'city', label: 'City', options: ['Paris'], async: true }, COUNTRY);
-    const started = performance.now();
-    expect(await listOptions(target('City'))).toBeNull();
-    expect(performance.now() - started).toBeGreaterThan(900);
-    // No upper bound here: the Chrome spec has it ("listing a box takes at most a second").
-    expect(open('city')).toBe(false);
-    expect(await listOptions(target('Country'))).toEqual(['Canada', 'Mexico']);
-  });
-
   it('picks the exact option, which the page keeps, and takes it back', async () => {
     BOXES(COUNTRY);
     const t = target('Country');
@@ -65,6 +33,22 @@ describe('react-select', () => {
   it('accepts a shorter text the box shows for a dial code', async () => {
     BOXES({ ...COUNTRY, options: ['Canada +1'], shown: { 'Canada +1': '+1' } });
     expect(await writeField(target('Country'), fill('Canada +1'))).toBe('ok');
+  });
+
+  it.each<[string, string, string]>([
+    ['its own number', 'United States +1', 'ok'],
+    ['another number', 'Canada +2', 'refused'],
+  ])('"+ 1" shown with a space, for the option with %s: %s', async (_what, option, want) => {
+    BOXES({ ...COUNTRY, options: [option], shown: { [option]: '+ 1' } });
+    expect(await writeField(target('Country'), fill(option))).toBe(want);
+  });
+
+  it.each<[string, string, string]>([
+    ['its own number', 'Jersey +44 1534', 'ok'],
+    ['another number', 'Isle of Man +44 1624', 'refused'],
+  ])('a number with a space inside, "+44 1534", for the option with %s: %s', async (_what, option, want) => {
+    BOXES({ ...COUNTRY, options: [option], shown: { [option]: '+44 1534' } });
+    expect(await writeField(target('Country'), fill(option))).toBe(want);
   });
 
   it('types into a box that lists only what is typed, and waits for a slow list', async () => {
@@ -95,6 +79,52 @@ describe('react-select', () => {
     BOXES({ ...COUNTRY, wrong: { Mexico: 'Canada' } });
     expect(await writeField(target('Country'), fill('Mexico'))).toBe('refused');
     expect(shows('country')).toBe('');
+  });
+
+  it('a choice made after a pick of ours was refused stays', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame'] });
+    BOXES({ ...COUNTRY, options: ['Canada', 'Mexico', 'Peru'], wrong: { Mexico: 'Canada' } });
+    const run = writeField(target('Country'), fill('Mexico'));
+    // The pick is judged at 300 ms; the scroll is held until 400 ms, and only then is our pick taken out.
+    setTimeout(() => ($<HTMLElement>('.select__single-value').textContent = 'Peru'), 350);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await run).toBe('refused');
+    expect(shows('country')).toBe('Peru');
+  });
+
+  it('an option they click during the read-back stays', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame'] });
+    BOXES({ ...COUNTRY, options: ['Canada', 'Mexico', 'Peru'], wrong: { Mexico: 'Canada' } });
+    const run = writeField(target('Country'), fill('Mexico'));
+    setTimeout(() => {
+      $('#country').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      const theirs = [...document.querySelectorAll<HTMLElement>('[role=option]')].find((o) => o.textContent === 'Peru') as HTMLElement;
+      mouse(theirs);
+      theirs.click();
+    }, 100);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await run).toBe('refused');
+    expect(shows('country')).toBe('Peru');
+  });
+
+  it('a value that arrives when no option was clicked stays', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame'] });
+    BOXES(COUNTRY);
+    // An option inside a link is never clicked: refused at once, with no pick of ours.
+    const select = $<HTMLElement>('.select');
+    const link = document.createElement('a');
+    link.href = '#';
+    select.replaceWith(link);
+    link.append(select);
+    const run = writeField(target('Country'), fill('Mexico'));
+    // The scroll is still held: the box gets a value nobody clicked for it here (the page's own).
+    setTimeout(() => {
+      $('#country').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      ([...document.querySelectorAll<HTMLElement>('[role=option]')].find((o) => o.textContent === 'Canada') as HTMLElement).click();
+    }, 200);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await run).toBe('refused');
+    expect(shows('country')).toBe('Canada');
   });
 
   it('a box that cannot be seen is not even opened', async () => {
@@ -146,7 +176,7 @@ describe('react-select', () => {
     expect(document.activeElement).toBe(el);
   });
 
-  it('nothing opens while the user types, and 32 characters typed during a listing all stay (I16)', async () => {
+  it('nothing opens while the user types, and 32 characters typed meanwhile all stay (I16)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'setInterval', 'requestAnimationFrame'] });
     BOXES(COUNTRY);
     const t = target('Country');
@@ -188,14 +218,6 @@ describe('react-select', () => {
     expect(shows('country')).toBe('Canada');
   });
 
-  it('a box whose question changed is not listed', async () => {
-    BOXES(COUNTRY);
-    const t = target('Country');
-    $('#country-label').textContent = 'Other';
-    expect(await listOptions(t)).toBeNull();
-    expect($('#country').dataset['opens']).toBeUndefined();
-  });
-
   it('a shorter text that is no dial code is not the pick', async () => {
     BOXES({ ...COUNTRY, options: ['North Korea'], shown: { 'North Korea': 'Korea' } });
     expect(await writeField(target('Country'), fill('North Korea'))).toBe('refused');
@@ -232,7 +254,7 @@ describe('react-select', () => {
     scroller.scrollTo = ((o: ScrollToOptions) => (top = o.top as number)) as typeof scroller.scrollTo;
     // react-select scrolls its menu into view.
     $('#country').addEventListener('keydown', () => (top = 300));
-    await listOptions(target('Country'));
+    await writeField(target('Country'), fill('Mexico'));
     expect(top).toBe(40);
   });
 
@@ -321,14 +343,6 @@ describe('a typeahead', () => {
   };
   const value = () => $('#ta').value;
 
-  it('cannot be listed, and is not opened to try', async () => {
-    const t = box({ options: ['Canada'] });
-    const keys = vi.fn();
-    $('#ta').addEventListener('keydown', keys);
-    expect(await listOptions(t)).toBeNull();
-    expect(keys).not.toHaveBeenCalled();
-  });
-
   it.each<[string, Parameters<typeof typeahead>[0]]>([
     ['at once', { options: ['Canada', 'Chile'] }],
     ['after a debounced lookup', { options: ['Canada'], listDelay: 800 }],
@@ -350,6 +364,20 @@ describe('a typeahead', () => {
     expect(await writeField(t, fill('Canada'))).toBe('refused');
     expect(value()).toBe('');
     expect(document.activeElement).toBe(document.body);
+  }, 10_000);
+
+  it('a box whose page completes the typed text as it is left: emptied', async () => {
+    const t = box({ options: ['Canada East'] });
+    $('#ta').addEventListener('blur', () => ($('#ta').value = 'Canada East'), { once: true });
+    expect(await writeField(t, fill('Canada'))).toBe('refused');
+    expect(value()).toBe('');
+  }, 10_000);
+
+  it('a box whose click does nothing and that completes the text as it is left: emptied', async () => {
+    const t = box({ options: ['Canada', 'Chile'], inertClick: true });
+    $('#ta').addEventListener('blur', () => ($('#ta').value = 'Canada East'), { once: true });
+    expect(await writeField(t, fill('Canada'))).toBe('refused');
+    expect(value()).toBe('');
   }, 10_000);
 
   it("picks the user's place from a list that writes it its own way", async () => {

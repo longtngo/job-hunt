@@ -12,6 +12,8 @@ import { typeahead } from './test/typeahead';
 import { savedKey } from './saved-answers';
 import { essaysAsked, type FakeHost, posts, withRunner } from './test/host';
 import { GH_FIRST_NAME, ghChip, ghPage, ghPhone, ghUpload, rsBox, type RsBox } from './test/react-select';
+import { RS_ROOT, rsReal, rsRealScript } from './test/rs-real';
+import type { RealBox } from './test/rs-real-page';
 
 const T = 60_000;
 const COUNTRY: RsBox = { id: 'country', label: 'Country', required: true, options: ['United States', 'Canada', 'Canada +1', 'Mexico'] };
@@ -1417,4 +1419,27 @@ describe('E0/E: signed in to MyGreenhouse, the resume the site attached is kept'
     }),
     T,
   );
+});
+
+const FALLBACK = 'drop-down options not readable from the page; opening it';
+describe('the runner on real react-select boxes (backlog 263)', () => {
+  const AUTH_REAL: RealBox = { id: 'question_1', label: AUTH_Q, options: ['Yes', 'No'] };
+  const real = (boxes: RealBox[]) => ({ '/p': async () => page(GH_FIRST_NAME + RS_ROOT + RESUME + rsReal(await rsRealScript(), boxes)), '/done': { html: OK_PAGE } });
+
+  it('I5: a box whose props give its options is never listed by opening; only its own pick opens it', withRunner(real([AUTH_REAL]), { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await answer(h, runner, {}, inReview(h));
+    expect(reviewOf(runner, AUTH_Q)).toMatchObject({ value: 'Yes', source: 'profile' });
+    expect((runner as unknown as { listed: Record<string, string[]> }).listed).toEqual({});
+    const log = (await runner.page?.evaluate(() => (window as unknown as { rsLog: string[] }).rsLog)) ?? [];
+    expect(log).toContain('pick:question_1:Yes');
+    expect(log.slice(0, log.indexOf('pick:question_1:Yes')).filter((x) => x === 'open:question_1')).toHaveLength(1);
+    expect(texts(h)).not.toContain(FALLBACK);
+  }), T);
+
+  it('a box with no options in its props is opened to list it, and the run log says so', withRunner(ROUTES(GH_FIRST_NAME + rsBox(AUTH) + RESUME), { stop: 'always' }, async ({ f, h, runner }) => {
+    void runner.run(f.url('/p'));
+    await answer(h, runner, {}, inReview(h));
+    expect(h.steps.filter((s) => s.text === FALLBACK).map((s) => [s.kind, s.sub])).toEqual([['now', AUTH_Q]]);
+  }), T);
 });

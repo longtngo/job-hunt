@@ -25,3 +25,4 @@ export * from './posting';
 export * from './place';
 export * from './career';
 export * from './resumes';
+export * from './rs-helper';

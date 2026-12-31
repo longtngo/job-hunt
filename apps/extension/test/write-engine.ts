@@ -4,7 +4,7 @@ import type { FillItem } from '@jh/shared';
 import { ghPage, rsBox } from './fixtures/forms/api-fixtures';
 import { beforeEach, expect, vi } from 'vitest';
 import { gave, gestureSince, locate, readBack, readFields, restore, touched, writeField } from '../src/fill/write';
-import { idle, listOptions } from '../src/fill/dropdown';
+import { idle } from '../src/fill/dropdown';
 import { held } from '../src/content/submit-guard';
 import { createEngine } from '../src/fill/engine';
 import { press, $, target, NAME_EMAIL, mouse, load } from './write-jsdom';
@@ -30,7 +30,7 @@ export function real() {
       return { id: f.id, required: true, state: 'fill', value, from: 'ai', ...(f.options.includes(value) && { option: f.options.indexOf(value) }) };
     });
   const engine = createEngine({
-    readFields, listOptions, writeField, readBack, touched, gave, gestureSince, restore, idle, locate, held,
+    readFields, writeField, readBack, touched, gave, gestureSince, restore, idle, locate, held,
     element: (id) => document.querySelector(`[data-jh-f="${id}"]`) ?? undefined,
     ask: async (fields) => {
       asks.push(fields);

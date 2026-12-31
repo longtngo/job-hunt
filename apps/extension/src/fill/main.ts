@@ -3,7 +3,7 @@
 import { postingOf, urlKey } from '@jh/shared';
 import { held, OUR_HOSTS, sentSince } from '../content/submit-guard';
 import { submitButtons } from '../content/submits';
-import { idle, listOptions, type TopIdle } from './dropdown';
+import { idle, type TopIdle } from './dropdown';
 import { createEngine, type EngineIo, type Kept } from './engine';
 import { createOverlay } from './overlay';
 import { elementsOf, locate, onePass, readBack, readFields, restore, sleep, touched, gave, gestureSince, writeField } from './write';
@@ -165,7 +165,7 @@ function boot(): Fill {
         set: (el, kept) => (mine === engine ? memory.set(el, kept) : memory),
         delete: (el) => mine === engine && memory.delete(el),
       },
-      readFields, element, locate, held, listOptions, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
+      readFields, element, locate, held, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
       ask: (fields) => send({ type: 'fill-ask', fields }),
       poll: () => send({ type: 'fill-poll' }),
       stop: () => {

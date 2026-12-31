@@ -4,7 +4,7 @@ import type { Field } from '@jh/shared/form-scan';
 import { ghUpload, ghUploaded, typeahead } from '../../test/fixtures/forms/api-fixtures';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { noteInput, readBack, readFields, restore, touched, writeField } from './write';
-import { idle, listOptions } from './dropdown';
+import { idle } from './dropdown';
 import { armGuard, ours } from '../content/submit-guard';
 import { wait, keyIn, press, $, target, fill, RESUME, NAME_EMAIL, page, mouse, load, BOXES, COUNTRY, shows, open, submitsSeen, sends, act, once } from '../../test/write-jsdom';
 
@@ -642,15 +642,13 @@ describe('focus the page moves is given back (I4)', () => {
 });
 
 describe('a menu closes without a key (I3)', () => {
-  it.each(['listing', 'writing'])('%s: only the keys for the box itself', async (what) => {
+  it('writing: only the keys for the box itself', async () => {
     BOXES(COUNTRY);
     const keys: string[] = [];
     const on = (e: KeyboardEvent) => keys.push(e.key);
     document.addEventListener('keydown', on, true);
     onTestFinished(() => document.removeEventListener('keydown', on, true));
-    const t = target('Country');
-    if (what === 'listing') await listOptions(t);
-    else await writeField(t, fill('Mexico'));
+    await writeField(target('Country'), fill('Mexico'));
     expect(keys).toEqual(['ArrowDown']);
     expect(open('country')).toBe(false);
   });
@@ -695,7 +693,7 @@ describe('opening a menu moves no scroll position (I2, I6)', () => {
     const at = scroller();
     const painted: number[] = [];
     animate(at, painted);
-    await listOptions(target('Country'));
+    await writeField(target('Country'), fill('Mexico'));
     await wait(100);
     expect(at.top).toBe(40);
     expect(painted.length).toBeGreaterThan(5);
@@ -716,9 +714,11 @@ describe('opening a menu moves no scroll position (I2, I6)', () => {
   it('a scroll long after the menu opened, with no event to tell it by, is left', async () => {
     BOXES({ ...COUNTRY, slow: 900 });
     const at = scroller();
-    // Timed from the menu opening: the hold is counted from there.
-    $('#country').addEventListener('keydown', () => setTimeout(() => (at.top = 400), 600), { once: true });
-    await listOptions(target('Country'));
+    // Nothing to type into: typing would open the menu's hold again.
+    $('#country').setAttribute('maxlength', '0');
+    // Timed from the menu opening: the hold (400 ms) is counted from there, and the pick gives up at 500 ms.
+    $('#country').addEventListener('keydown', () => setTimeout(() => (at.top = 400), 450), { once: true });
+    expect(await writeField(target('Country'), fill('Mexico'))).toBe('refused');
     expect(at.top).toBe(400);
   });
 });
@@ -727,11 +727,11 @@ describe('a frame asks the page around it (I5)', () => {
   it('nothing opens until the page around is quiet', async () => {
     BOXES(COUNTRY);
     let quiet = false;
-    const run = listOptions(target('Country'), async () => quiet);
+    const run = writeField(target('Country'), fill('Mexico'), async () => quiet);
     await wait(400);
     expect($('#country').dataset['opens']).toBeUndefined();
     quiet = true;
-    expect(await run).toEqual(['Canada', 'Mexico']);
+    expect(await run).toBe('ok');
   });
 
   it('idle waits for it', async () => {
@@ -774,13 +774,13 @@ describe('a frame asks the page around it (I5)', () => {
   it('the person starts while the page around is asked: not quiet', async () => {
     BOXES(COUNTRY);
     let asked = 0;
-    const run = listOptions(target('Country'), async () => {
+    const run = writeField(target('Country'), fill('Mexico'), async () => {
       if (++asked === 1) keyIn(document.body);
       return true;
     });
     await wait(400);
     expect($('#country').dataset['opens']).toBeUndefined();
-    expect(await run).toEqual(['Canada', 'Mexico']);
+    expect(await run).toBe('ok');
   });
 
   it('a restore that is no longer wanted while it waits empties nothing', async () => {

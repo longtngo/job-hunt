@@ -230,7 +230,12 @@ describe('one fill from start to undo (real Chrome)', () => {
   it('a dropdown choice they changed is cleared on request and put back', async () => {
     app.state.answers = { Country: 'Canada' };
     const boxes: RsBox[] = [{ id: 'country', label: 'Country', options: ['Canada', 'Chile', 'China'], clearable: true }];
-    const run = await start(DOC + ghPage(boxes.map((b) => rsBox(b)).join(''), { form: (i) => `<form id="f">${NAME}${EMAIL}${i}</form>` }));
+    // The mimic has no React for the helper to read, so the page answers its `list`, and only while the box is empty.
+    const listed = `<script>document.addEventListener('jh-rs-ask', (e) => {
+      if (document.querySelector('.rs-single') || JSON.parse(e.detail).op !== 'list') return;
+      e.target.dispatchEvent(new CustomEvent('jh-rs-said', { detail: JSON.stringify({ options: ${JSON.stringify(boxes[0].options)} }) }));
+    }, true)</script>`;
+    const run = await start(DOC + ghPage(boxes.map((b) => rsBox(b)).join(''), { form: (i) => `<form id="f">${NAME}${EMAIL}${i}</form>` }) + listed);
     await when(run, (s) => s.name === 'done' && entry(s, 'Country').state === 'yours', 30_000);
     const shows = () => page.locator('.rs-single').allTextContents();
     // Past the run's own reread after its write, which brings no options.

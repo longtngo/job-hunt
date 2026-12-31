@@ -123,15 +123,14 @@ describe('writing into a page (real Chrome)', () => {
 
     it('a menu that scrolls the page to itself: no other position is painted', async () => {
       const w = await open(`<form><div style="height:600px"></div>${NAME_EMAIL}${ghPage(rsBox(CANADA), { form: (i) => i })}</form>${PLACEMENT}`);
-      expect(await w.run('jhW.listOptions(at("Country"))')).toEqual(['Canada', 'Chile']);
       expect(await w.run('put("Country","Canada")')).toBe('ok');
       await wait(300);
       expect(await painted()).toEqual([0]);
     });
 
-    it('a wheel while a box is listed: the position is the user’s', async () => {
+    it('a wheel while a box is picked: the position is the user’s', async () => {
       const w = await open(`${boxes(CANADA)}<div style="height:3000px"></div>`);
-      await w.run('globalThis.l = jhW.listOptions(at("Country")); 0');
+      await w.run('globalThis.l = put("Country", "Canada"); 0');
       await wait(120);
       await page.mouse.move(500, 600);
       await page.mouse.wheel(0, 400);
@@ -144,7 +143,7 @@ describe('writing into a page (real Chrome)', () => {
       const w = await open(
         `<div role="dialog">${boxes(CANADA)}</div><script>document.addEventListener('keydown', (e) => e.key === 'Escape' && document.querySelector('[role=dialog]').remove(), true)</script>`,
       );
-      expect(await w.run('jhW.listOptions(at("Country"))')).toEqual(['Canada', 'Chile']);
+      expect(await w.run('put("Country", "Canada")')).toBe('ok');
       expect(await page.locator('[role=dialog]').count()).toBe(1);
       expect(await page.locator('.select__menu').count()).toBe(0);
     });
@@ -155,13 +154,13 @@ describe('writing into a page (real Chrome)', () => {
       const w = await world(page, writer, true);
       await page.focus('#top');
       // Told nothing about the page around: not quiet, however long it waits. Stopped, so that the control need not wait a minute's turn.
-      await w.run('globalThis.stop = new AbortController(); globalThis.l = jhW.listOptions(at("Country"), undefined, stop.signal); 0');
+      await w.run('globalThis.stop = new AbortController(); globalThis.l = jhW.writeField(at("Country"), { id: "x", required: false, state: "fill", value: "Canada", from: "details" }, undefined, stop.signal); 0');
       await page.keyboard.type(TEXT32, { delay: 60 });
       expect(await page.inputValue('#top')).toBe(TEXT32);
       expect(await page.frames()[1].locator('#c').getAttribute('data-opens')).toBeNull();
-      expect(await w.run('stop.abort(); l')).toBeNull();
-      // Told that it is quiet, the same box in the same frame lists.
-      expect(await w.run('jhW.listOptions(at("Country"), async () => true)')).not.toBeNull();
+      expect(await w.run('stop.abort(); l')).toBe('busy');
+      // Told that it is quiet, the same box in the same frame is picked.
+      expect(await w.run('jhW.writeField(at("Country"), { id: "x", required: false, state: "fill", value: "Canada", from: "details" }, async () => true)')).toBe('ok');
     });
 
     it.each<[string, string, string]>([
