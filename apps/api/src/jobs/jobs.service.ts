@@ -15,7 +15,7 @@ import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, isListed, parseCheck, parseReason, unansweredClosing } from './closed';
 import { clearAnswerRemoved, knownPost, markAnswerRemoved, otherPostsOf, writePostRemoved } from './job-posts';
-import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, waitsForAnswer, writeDupAnswer, type Move } from './duplicates';
+import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, closedGroups, waitingCopies, waitsForAnswer, writeDupAnswer, type Move } from './duplicates';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
@@ -814,7 +814,8 @@ export class JobsService implements OnModuleInit {
           // not by the flag, which a later Different may have moved: the newest answer that is no Different is the OK
           const a = this.answersOn(jobId, move.dupRun).find((r) => r.same !== false);
           if (!a || this.now() - a.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
-          this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, a.id)).run();
+          // with the copies of it `pointCopies` wrote about another job: they keep its time
+          this.db.delete(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.runId, move.dupRun), eq(duplicateAnswers.at, a.at), or(isNull(duplicateAnswers.same), eq(duplicateAnswers.same, true)))).run();
           const j = this.job(jobId);
           const { flag } = this.settled(j, this.looksOf(jobId).looks, dismissedOf(j), true, [j.duplicateOf]);
           this.db.update(jobs).set({ duplicateOf: flag?.id ?? j.duplicateOf }).where(eq(jobs.id, jobId)).run();
@@ -901,7 +902,7 @@ export class JobsService implements OnModuleInit {
       const move = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), isNotNull(statusEvents.dupRun))).orderBy(desc(statusEvents.id)).get();
       if (!move?.dupRun || move.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused); // a toast of an earlier move (the copy was moved again) is stale
       const since = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), gt(statusEvents.id, move.id))).orderBy(asc(statusEvents.id)).all();
-      const back = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized';
+      const back = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized' && since[0].backFrom === null;
       if (j.archivedAt || !(back || (!since.length && movedCopy(this.db, jobId)))) throw new BadRequestException(copy.rejected.undoRefused);
       const rows = this.answersOn(jobId, move.dupRun);
       const dismissed = dismissedOf(j);
@@ -971,6 +972,7 @@ export class JobsService implements OnModuleInit {
       this.db.update(jobs).set({ status: 'ingested', outcome: null, statusChangedAt: at, ...(listed === 'closed' && { checkAt: null, checkJson: null }) }).where(eq(jobs.id, jobId)).run();
       const ev = this.db.insert(statusEvents).values({ jobId, fromStatus: 'done', toStatus: 'ingested', at, followUpSet: false })
         .returning({ id: statusEvents.id }).get();
+      if (listed === 'closed') this.takeCopyBack(jobId);
       this.movedBack(jobId, ev.id, sent!.at, rules, housekeeping || listed === 'closed');
       return ev.id;
     });
@@ -1315,7 +1317,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets or a later stage clears; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason } = {}): { eventId: number | null; followUpCleared?: true } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason; backFrom?: number } = {}): { eventId: number | null; followUpCleared?: true } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
@@ -1392,15 +1394,17 @@ export class JobsService implements OnModuleInit {
       const forget = newestBefore && newestBefore.closedJson !== null ? { checkAt: null, checkJson: null } : {};
       tx.update(jobs).set({ status: to, outcome: opts.outcome ?? null, statusChangedAt: at, snoozeUntil: until, snoozeForever: forever, ...followUp, ...forget }).where(eq(jobs.id, jobId)).run();
       left = j.status === 'ingested';
+      const reopened = j.status === 'done' && to !== 'done' && this.newestEvent(jobId)?.closedJson != null;
       const ev = tx.insert(statusEvents)
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.closed ? copy.closedPost.note(opts.closed) : opts.note?.trim() || null, closedJson: opts.closed ? JSON.stringify(opts.closed) : null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
           undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined, cleared: cleared || undefined }) : null,
-          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null,
+          refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null, backFrom: opts.backFrom ?? null,
         })
         .returning({ id: statusEvents.id }).get();
       eventId = ev.id;
+      if (reopened) this.takeCopyBack(jobId);
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
       let kind: SignalKind | null = null;
       // The agent's confirmed send decides its own applied signal (agentApplied: exactly one per job).
@@ -1427,14 +1431,48 @@ export class JobsService implements OnModuleInit {
     this.db.delete(statusEvents).where(eq(statusEvents.id, e!.id)).run();
     const back = { status: 'ingested', outcome: null, statusChangedAt: this.newestEvent(j.id)?.at ?? j.createdAt, checkAt: null, checkJson: null };
     this.db.update(jobs).set(back).where(eq(jobs.id, j.id)).run();
+    this.takeCopyBack(j.id);
     return { ...j, ...back };
   }
 
-  /** The still-open check's jobs (`id`: that one): in To decide, unarchived, with an http(s) link, no pasted text, no open apply run and no
+  /** `of` is no longer closed: every copy that came back for it goes aside again, for `root`. One whose own post closed since stays closed;
+   * the copy that came back for that one is the one to put aside. */
+  private takeCopyBack(of: number, root = of): void {
+    const closed = closedJobIds(this.db);
+    for (const back of this.db.select().from(statusEvents).where(eq(statusEvents.backFrom, of)).orderBy(desc(statusEvents.id)).all()) {
+      if (closed.has(back.jobId)) this.takeCopyBack(back.jobId, root);
+      else this.putAside(back, root);
+    }
+  }
+
+  /** The copy of the return `back` goes aside for `of` as if it never had come back, and so do the copies pointed at it. Only while nothing but
+   * the app touched it since; else both stay. */
+  private putAside(back: StatusEventRow, of: number): void {
+    const id = back.jobId;
+    const j = this.job(id);
+    const all = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
+    const move = all.filter((e) => e.id < back.id).at(-1);
+    const since = all.filter((e) => e.id > back.id);
+    const theirs = [applyRuns, rounds, chatMessages].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, id)).get())
+      || !!this.db.select({ id: ratingEvents.id }).from(ratingEvents).where(and(eq(ratingEvents.jobId, id), eq(ratingEvents.by, 'user'), gte(ratingEvents.at, back.at))).get()
+      || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, id), gte(duplicateAnswers.at, back.at))).get();
+    // Before To decide it goes aside whatever was written on it: left there, its own research would flag it under `of` again.
+    const untouched = j.archivedAt === null && j.applyAgainAt === null && (j.status === 'initialized' || (j.status === 'ingested' && j.followUpOn === null && !j.notes && j.sourceText === null && j.clientOverride === null
+      && since.every((e) => e.fromStatus === 'initialized' && e.toStatus === 'ingested' && e.undoJson === null) && !theirs));
+    // A copy of a copy the user said is not `of`'s job stays too.
+    if (!untouched || move?.dupRun == null || dismissedOf(j).includes(of) || dismissedOf(this.job(of)).includes(id)) return;
+    for (const e of [...since, back]) this.db.delete(statusEvents).where(eq(statusEvents.id, e.id)).run();
+    this.db.update(jobs).set({ status: 'done', outcome: move.outcome as Outcome | null, statusChangedAt: move.at, duplicateOf: of, checkAt: null, checkJson: null }).where(eq(jobs.id, id)).run();
+    this.enqueuer.cancelJob(id);
+    this.pointCopies(this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, id)).all().map((r) => r.id), of);
+    this.log.log({ event: 'copy-taken-back', jobId: id, of });
+  }
+
+  /** The still-open check's jobs (`id`: that one): in To decide, or a copy that waits to return, unarchived, with an http(s) link, no pasted text, no open apply run and no
    * closing ever (one moved back is never checked again). */
-  private eligible(id?: number) {
+  private eligible(id?: number, copies = waitingCopies(this.db)) {
     return and(
-      id === undefined ? undefined : eq(jobs.id, id), eq(jobs.status, 'ingested'), isNull(jobs.archivedAt), isNull(jobs.sourceText),
+      id === undefined ? undefined : eq(jobs.id, id), or(eq(jobs.status, 'ingested'), inArray(jobs.id, copies.map((c) => c.id))), isNull(jobs.archivedAt), isNull(jobs.sourceText),
       or(like(jobs.url, 'http://%'), like(jobs.url, 'https://%')),
       notInArray(jobs.id, this.db.select({ id: statusEvents.jobId }).from(statusEvents).where(isNotNull(statusEvents.closedJson))),
       notInArray(jobs.id, this.db.select({ id: applyRuns.jobId }).from(applyRuns).where(inArray(applyRuns.state, [...APPLY_OPEN_STATES]))),
@@ -1444,9 +1482,10 @@ export class JobsService implements OnModuleInit {
   /** Every eligible job with what the check needs of it, the longest unread first: `base` is its last check, else its newest done read,
    * else when it was added. Two statements, however many jobs. */
   checkable(): { id: number; url: string; title: string | null; base: number; check: JobCheck | null; readAt: number | null }[] {
-    const found = this.db.select().from(jobs).where(this.eligible()).all();
+    const where = this.eligible();
+    const found = this.db.select().from(jobs).where(where).all();
     const reads = new Map(this.db.select({ jobId: runs.jobId, outputJson: runs.outputJson, finishedAt: runs.finishedAt }).from(runs).innerJoin(jobs, eq(jobs.id, runs.jobId))
-      .where(and(this.eligible(), eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all().map((r) => [r.jobId, r])); // later rows win
+      .where(and(where, eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all().map((r) => [r.jobId, r])); // later rows win
     return found.map((j) => {
       const read = reads.get(j.id);
       const readAt = read?.finishedAt?.getTime() ?? null;
@@ -1459,13 +1498,60 @@ export class JobsService implements OnModuleInit {
   saveCheck(id: number, url: string, check: JobCheck, closed?: ClosedReason): 'saved' | 'closed' | 'skipped' {
     return this.db.transaction(() => {
       if (this.profileRow().closedEveryHours === null) return 'skipped';
-      const j = this.db.select({ url: jobs.url }).from(jobs).where(this.eligible(id)).get();
+      const copies = waitingCopies(this.db);
+      const copyOf = copies.find((c) => c.id === id)?.of;
+      const j = this.db.select({ url: jobs.url }).from(jobs).where(this.eligible(id, copies)).get();
       if (j?.url !== url) return 'skipped';
       this.db.update(jobs).set({ checkAt: new Date(this.now()), checkJson: JSON.stringify(check) }).where(eq(jobs.id, id)).run();
+      if (copyOf !== undefined) {
+        // A closed copy stays aside and is not read again; one nobody could judge is tried at its next time. A page of a site with no closed rule
+        // counts as open, as it does for a job in To decide.
+        if (!closed && (check.result === 'open' || check.why === 'no-rule')) this.returnCopy(id, copyOf);
+        return 'saved';
+      }
       if (!closed) return 'saved';
       this.setStatus(id, 'done', 'system', { from: 'ingested', outcome: 'Abandoned', closed });
       return 'closed';
     }, { behavior: 'immediate' });
+  }
+
+  /** The post of `of` closed and its copy `id` is open: the copy goes back into the steps it was stopped before, and the other copies of `of`
+   * point at it. A copy the AI is sure is also another job stays aside, for that job; one it is less sure of comes back as a question. */
+  private returnCopy(id: number, of: number): void {
+    const j = this.job(id);
+    const others = [...closedGroups(this.db)].filter(([x, a]) => a === of && x !== id).map(([x]) => x);
+    // Nor one whose job is gone: a job typed by hand can be taken away again.
+    const known = new Set(this.db.select({ id: jobs.id }).from(jobs).all().map((r) => r.id));
+    const looks = this.looksOf(id).looks.filter((l) => l.id !== of && !others.includes(l.id) && known.has(l.id));
+    const { asked } = settle(looks, { dismissed: dismissedOf(j), ...settleRows(this.db, id), held: null, aiMoved: false });
+    const p = this.profileRow();
+    const sure = asked.find((l) => p.dupAutoOn && aiSame(l) && l.confidence !== undefined && l.confidence >= p.dupAutoMin && !sameBoardOtherPosting(j.url, this.job(l.id).url));
+    if (sure) {
+      this.pointCopies([id], sure.id);
+      this.log.log({ event: 'copy-stays', jobId: id, from: of, to: sure.id });
+      return;
+    }
+    this.setStatus(id, 'initialized', 'system', { note: copy.closedPost.back, backFrom: of });
+    // New again: its row says why it is back until it is opened
+    this.db.update(jobs).set({ duplicateOf: asked[0]?.id ?? null, viewedAt: null }).where(eq(jobs.id, id)).run();
+    this.pointCopies(others, id);
+    if (!asked.length) this.carryOn(id, this.pipelineRuns(id));
+    this.log.log({ event: 'copy-returned', jobId: id, from: of, others: others.length, asks: asked[0]?.id ?? null });
+  }
+
+  /** Flags `ids` against `to` in place of the job each is flagged against now. A moved copy already answered about that one stays answered (an answer row that is not
+   * counted), so Filtered does not list it again. */
+  private pointCopies(ids: number[], to: number): void {
+    for (const id of ids) {
+      const j = this.job(id);
+      const from = j.duplicateOf;
+      if (dismissedOf(j).includes(to) || dismissedOf(this.job(to)).includes(id)) continue; // the user said these two are not the same job
+      this.db.update(jobs).set({ duplicateOf: to }).where(eq(jobs.id, id)).run();
+      const m = movedCopy(this.db, id);
+      const rows = m ? this.answersOn(id, m.runId) : [];
+      const a = rows.find((r) => r.other === from);
+      if (m && a && a.same !== false && !rows.some((r) => r.other === to)) writeDupAnswer(this.db, id, m.runId, null, a.at, to);
+    }
   }
 
   /** The closings up to `upTo` were shown. Only forward, and never past now: a closing still to come is not seen. */
@@ -1888,7 +1974,7 @@ export class JobsService implements OnModuleInit {
     if (m && on) return void this.dupAnswer(jobId, true, m.eventId);
     if (!on) { // off on a job whose newest event is an answer's done -> initialized is that answer's Undo, never today's off
       const [last, before] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
-      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && before?.dupRun != null) {
+      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && last.backFrom === null && before?.dupRun != null) {
         return this.undoDupAnswer(jobId, before.id, this.differentSince(jobId, before.dupRun, last.at));
       }
     }
@@ -2503,6 +2589,10 @@ export class JobsService implements OnModuleInit {
     const flagged = this.duplicateOf(j, idx);
     const flaggedKey = flagged ? roleKey('x', flagged.title) : null; // a blank title has no key: nothing to compare
     const sameTitle = !!parse && flaggedKey !== null && flaggedKey === roleKey('x', parse.positionTitle);
+    // The copy's own return while nothing but the app moved it since: that event, or the arrival in To decide right after it.
+    const evs = j.status === 'initialized' || j.status === 'ingested' ? (idx.events.get(j.id) ?? []) : [];
+    const [prior, last] = [evs.at(-2), evs.at(-1)];
+    const backFrom = last?.backFrom ?? (last?.fromStatus === 'initialized' && last.toStatus === 'ingested' ? prior?.backFrom : null);
     const summary: JobSummary = {
       id: j.id, url: j.url, status: j.status as Status, outcome: j.outcome as Outcome | null,
       ...(j.status === 'done' && endedOf(j.outcome as Outcome | null, newest)),
@@ -2519,6 +2609,7 @@ export class JobsService implements OnModuleInit {
       movedBack: isMovedBack(j, newest),
       snoozedFrom: j.status === 'snoozed' ? ((newest?.fromStatus ?? null) as Status | null) : null, // P3: the newest event of a snoozed job is its snooze
       snoozeUntil: j.snoozeUntil?.toISOString() ?? null, wokeAt: newest?.fromStatus === 'snoozed' && newest.note === SNOOZE_WAKE_NOTE && newest.undoJson === null && !(j.wakeSeenAt && j.wakeSeenAt >= newest.at) ? newest.at.toISOString() : null, // the newest event is the wake; the next move replaces it
+      ...(backFrom != null && { backFrom }),
       byHand: j.byHand,
       statusChangedAt: j.statusChangedAt.toISOString(),
       roundCount: roundRows.length, why: score?.rationale ?? null, archived: j.archivedAt !== null, researchSkipped: skip,

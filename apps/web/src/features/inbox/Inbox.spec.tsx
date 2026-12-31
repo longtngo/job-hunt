@@ -742,6 +742,25 @@ describe('after the first round', () => {
     expect(within(row(1)).getByText('Moved back by you today')).toBeTruthy();
   });
 
+  it('a copy that is back says why, until it is first opened', () => {
+    view([job(1, { backFrom: 9, isNew: true })]);
+    expect(line(1)).toBe('Original post closed');
+    expect(row(1).querySelector('[data-line]')!.getAttribute('title')).toBe('Back because the post it copied has closed.');
+    expect(within(row(1)).getByText('New')).toBeTruthy(); // New is still there
+  });
+
+  it('a copy that is back but not new says what it said without it', () => {
+    view([job(1, { backFrom: 9, isNew: false }), job(2)]);
+    expect(line(1)).toBe(line(2));
+    expect(line(1)).not.toContain('Original post closed');
+  });
+
+  it('a copy that is back with a step that failed says the failure, not the return', () => {
+    view([job(1, { backFrom: 9, isNew: true, status: 'initialized', score: null, error: { run: 'research', kind: 'unknown', message: 'x' } })]);
+    expect(line(1)).not.toContain('Original post closed');
+    expect(line(1)).toContain('Research failed');
+  });
+
   it('Keep all out with one job answered elsewhere keeps the rest out and counts them', async () => {
     server.use(http.post('*/api/jobs/rejected/ok', async ({ request }) => {
       const body = (await request.json()) as { items: { jobId: number }[] };

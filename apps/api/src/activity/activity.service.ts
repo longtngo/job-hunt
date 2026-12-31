@@ -52,7 +52,7 @@ export class ActivityService {
     }
     const rows = db.select({
       jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, system: isNull(statusEvents.undoJson), at: statusEvents.at,
-      id: statusEvents.id, dupRun: statusEvents.dupRun, closed: isNotNull(statusEvents.closedJson),
+      id: statusEvents.id, dupRun: statusEvents.dupRun, closed: isNotNull(statusEvents.closedJson), backFrom: statusEvents.backFrom,
       dismissScore: statusEvents.dismissScore, dismissBelow: statusEvents.dismissBelow, refreshScore: statusEvents.refreshScore, byHand: jobs.byHand,
     }).from(statusEvents).innerJoin(jobs, eq(jobs.id, statusEvents.jobId)).orderBy(desc(statusEvents.at), desc(statusEvents.id)).all();
     // The run of the move right before each done -> initialized event of a job: that event is an answer's, not the user's own.
@@ -92,6 +92,8 @@ export class ActivityService {
         out.push(ev({ ...base, kind: passed ? 'dismiss' : 'status', who: 'you', text: passed ? 'Passed' : r.outcome ? `Finished: ${r.outcome}` : `Moved to ${statusLabel('done')}` }));
       } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.system) {
         out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: SNOOZE_WAKE_NOTE })); // the waker stores the sentence as the note: shown once
+      } else if (r.backFrom !== null) {
+        out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: r.note! }));
       } else if (typeof same === 'boolean') {
         out.push(ev({ ...base, kind: 'status', who: 'you', text: same ? 'Back in the Inbox to re-apply' : 'Back in the Inbox: you said it is not the same job' }));
       } else {

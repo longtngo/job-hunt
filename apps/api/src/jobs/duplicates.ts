@@ -1,7 +1,7 @@
 import { companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
-import { closedJobIds } from './closed';
+import { closedJobIds, parseCheck } from './closed';
 import { duplicateAnswers, jobs, runs, statusEvents } from '../db/schema';
 
 const parseJson = (raw: string | null) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
@@ -135,4 +135,44 @@ export function answeredPairs(db: DbHandle['db'], runIds: number[]): Set<string>
 /** Appends the user's answer to a moved copy (same null = OK all, never counted), about the job `other`. Append-only: the newest row per (job, run, other) is the answer. */
 export function writeDupAnswer(db: DbHandle['db'], jobId: number, runId: number, same: boolean | null, at: Date, other: number | null): void {
   db.insert(duplicateAnswers).values({ jobId, runId, same, at, otherId: other }).run();
+}
+
+/** Every copy that hangs on a closed job, with that job: flagged against it, or against another copy put aside for it (a copy is often
+ * flagged against the copy before it, whose post closes without a closing event). */
+export function closedGroups(db: DbHandle['db']): Map<number, number> {
+  const of = new Map<number, number>();
+  const closed = closedJobIds(db);
+  let from = [...closed];
+  while (from.length) {
+    const next = db.select({ id: jobs.id, to: jobs.duplicateOf, status: jobs.status }).from(jobs).where(inArray(jobs.duplicateOf, from)).all().filter((r) => !of.has(r.id) && !closed.has(r.id)); // a closed job heads its own copies
+    for (const r of next) of.set(r.id, of.get(r.to!) ?? r.to!);
+    // On through a job put aside as a copy only (finished before it reached To decide, by the app or the user): any other job is an original of its own.
+    from = next.filter((r) => r.status === 'done' && db.select({ from: statusEvents.fromStatus }).from(statusEvents)
+      .where(eq(statusEvents.jobId, r.id)).orderBy(desc(statusEvents.id)).limit(1).get()?.from === 'initialized').map((r) => r.id);
+  }
+  return of;
+}
+
+/** The copies that wait to return, with the closed job each was put aside for (backlog 194): moved by the app and unarchived, hanging on
+ * a job whose post closed (`closedGroups`), never answered Same, and not known closed themselves. None while another copy of the same job is
+ * still with the user, or was finished by them: they decided on this job. Read from the rows each time, so nothing is owed that a restart could lose. */
+export function waitingCopies(db: DbHandle['db']): { id: number; of: number }[] {
+  const group = closedGroups(db);
+  if (!group.size) return [];
+  const rows = db.select().from(jobs).where(inArray(jobs.id, [...group.keys()])).all();
+  const decided = (j: (typeof rows)[number]) => {
+    const e = db.select().from(statusEvents).where(eq(statusEvents.jobId, j.id)).orderBy(desc(statusEvents.id)).limit(1).get();
+    // An outcome the user changed since writes no event.
+    return !!e && (j.outcome !== e.outcome || (e.dismissScore === null && e.fromStatus !== 'initialized'));
+  };
+  const held = new Set(rows.filter((j) => (j.status === 'done' ? decided(j) : j.archivedAt === null)).map((j) => group.get(j.id)));
+  return rows.flatMap((j) => {
+    const of = group.get(j.id)!;
+    if (held.has(of) || parseCheck(j.checkJson)?.result === 'closed') return [];
+    const m = movedCopy(db, j.id);
+    if (!m) return [];
+    const same = db.select({ id: duplicateAnswers.id }).from(duplicateAnswers)
+      .where(and(eq(duplicateAnswers.jobId, j.id), eq(duplicateAnswers.runId, m.runId), eq(duplicateAnswers.same, true))).get();
+    return same ? [] : [{ id: j.id, of }];
+  });
 }

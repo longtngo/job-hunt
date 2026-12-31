@@ -49,12 +49,12 @@ const closedDetail = (o: Partial<JobDetail> = {}) => waiting({ status: 'done', o
 const lists = (c = closing(), o: Partial<Lists> = {}): Lists => ({ rejected: [], closed: [c], ...o });
 
 const onOpenRun = vi.fn();
-const mount = async (d: JobDetail, props: { lists?: Lists; closedUnder?: boolean; toDecide?: boolean; basics?: boolean; closedEveryHours?: null } = {}) => {
+const mount = async (d: JobDetail, props: { lists?: Lists; closedUnder?: boolean; toDecide?: boolean; basics?: boolean; closedEveryHours?: null; onOpen?: (id: number) => void } = {}) => {
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
   const qc = testQueryClient(false);
   qc.setQueryData(['profile'], { apply: { basicsConfirmed: props.basics ?? true }, ...(props.closedEveryHours === null && { closedEveryHours: null }) });
   onOpenRun.mockClear();
-  render(<QueryClientProvider client={qc}><DetailSheet id={1} lists={props.lists} closedUnder={props.closedUnder} toDecide={props.toDecide} onClose={vi.fn()} onOpenRun={onOpenRun} /></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><DetailSheet id={1} lists={props.lists} closedUnder={props.closedUnder} toDecide={props.toDecide} onClose={vi.fn()} onOpenRun={onOpenRun} onOpen={props.onOpen} /></QueryClientProvider>);
   await screen.findByRole('toolbar', { name: 'Actions for Co1' });
   await waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
   return qc;
@@ -358,6 +358,47 @@ describe('a job moved back after its post closed', () => {
   it('nothing for a job never closed', async () => {
     await mount(waiting());
     expect(box()).toBeNull();
+  });
+});
+
+describe('a copy that is back because the post it copied closed', () => {
+  const box = () => document.querySelector('[data-back-note]');
+  const back = () => waiting({ backFrom: 9, statusChangedAt: new Date().toISOString() });
+
+  it('says why it is back, and links to the closed job', async () => {
+    await mount(back());
+    expect([...box()!.querySelectorAll('p > *')].map((e) => e.textContent)).toEqual(['Back because the post it copied has closed.', 'See the closed post']);
+    expect(facts().textContent).toContain('Back today');
+    expect(facts().textContent).not.toContain('Added');
+  });
+
+  it('"See the closed post" opens the job it copied', async () => {
+    const onOpen = vi.fn();
+    await mount(back(), { onOpen });
+    fireEvent.click(screen.getByRole('button', { name: 'See the closed post' }));
+    expect(onOpen).toHaveBeenCalledWith(9);
+  });
+
+  it('the note is there while a step of the job has failed', async () => {
+    const d = waiting({ backFrom: 9, status: 'initialized', error: { run: 'score', kind: 'unknown', message: 'x' } });
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
+    const qc = testQueryClient(false);
+    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
+    render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} /></QueryClientProvider>);
+    // Such a job may have no toolbar to wait for: wait for the box in its place.
+    await waitFor(() => expect(box()).toBeTruthy());
+    expect(box()!.textContent).toContain('Back because the post it copied has closed.');
+  });
+
+  it('nothing for a job that is not back', async () => {
+    await mount(waiting());
+    expect(box()).toBeNull();
+  });
+
+  it('its own post closing while it is open says that instead', async () => {
+    await under({}, waiting({ backFrom: 9 }));
+    expect(box()).toBeNull();
+    expect(note()).toBeTruthy();
   });
 });
 

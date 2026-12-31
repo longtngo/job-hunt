@@ -259,6 +259,12 @@ export const copy = {
     blocked: (site: string) => `Not checked: ${site} blocked it`,
     saidClosed: (site: string, on: string) => `${site} said it closed on ${on}.`,
     movedBack: 'You moved it back. Not checked again.',
+    /** The note on the move that brought a copy back. */
+    back: 'Back because the post it copied has closed.',
+    /** Its row until it is first opened, its facts line, and the link to the closed job. */
+    backRow: 'Original post closed',
+    backOn: (on: string) => `Back ${on}`,
+    seeClosed: 'See the closed post',
     history: (on: string) => `Its post closed on ${on}`,
     /** Spoken once when the open job's post closes. */
     announce: 'Check done. This post closed.',

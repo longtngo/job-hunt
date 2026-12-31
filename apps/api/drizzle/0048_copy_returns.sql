@@ -1,0 +1,1 @@
+ALTER TABLE `status_events` ADD `back_from` integer;

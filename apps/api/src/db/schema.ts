@@ -79,6 +79,8 @@ export const statusEvents = sqliteTable('status_events', {
   ending: text('ending').$type<'noReply' | 'withdrew'>(),
   /** Set only when the still-open check closed the job: why (ClosedReason), as JSON. */
   closedJson: text('closed_json'),
+  /** Set only when a copy the app had put aside came back because its original's post closed: that original's job id. */
+  backFrom: integer('back_from'),
 }, (t) => [index('status_events_job_id_id_idx').on(t.jobId, t.id)]); // a job's newest event (the moved-copy reads)
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */

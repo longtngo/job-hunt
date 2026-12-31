@@ -144,6 +144,8 @@ function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNo
   }
   if (j.stopped) return { ...plain(copyLine(j)), aside: aged(j.statusChangedAt, 'added') };
   if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
+  // Why a copy is back, until it is first opened: then its pay and place again.
+  if (list === 'decide' && j.backFrom !== undefined && j.isNew) return { body: copy.closedPost.backRow, full: copy.closedPost.back };
   const next = j.nextRound && (j.nextRound.scheduledAt ? `Interview ${shortDate(j.nextRound.scheduledAt)}` : `Next: ${j.nextRound.kind}`);
   const unscored = j.score == null && !j.matching ? (noProfile ? 'No score yet: set up your profile' : 'Not scored') : null;
   const facts = [unscored, pay(j), place(j)].filter(Boolean) as string[];

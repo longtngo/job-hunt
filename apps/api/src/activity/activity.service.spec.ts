@@ -239,6 +239,17 @@ describe('status events', () => {
     expect(forJob(id).map((e) => e.text).filter((t) => /Back in the Inbox|Moved to Being read/.test(t))).toEqual(['Back in the Inbox: you said it is not the same job']);
   });
 
+  it('a copy that came back because the post it copied closed reads by the app, with its sentence and no note', () => {
+    const orig = mk(1);
+    const id = mk(2);
+    const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(f.clock.t), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 92 }) }).returning().get();
+    tick();
+    f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+    tick();
+    f.svc.setStatus(id, 'initialized', 'system', { note: copy.closedPost.back, backFrom: orig });
+    expect(forJob(id)[0]).toMatchObject({ kind: 'status', who: 'app', text: copy.closedPost.back, detail: null });
+  });
+
   it('a hand job shows Added by hand and no read', () => {
     const r = f.svc.createManual({ company: 'Acme', title: 'Dev' });
     const id = 'created' in r ? r.created.id : -1;

@@ -110,7 +110,7 @@ const unnamed = (d: JobDetail) => d.companySource === 'notNamed' || d.companySou
 const canName = (d: JobDetail) => d.progress?.phase !== 'finding' && (unnamed(d) || (d.error?.run === 'research' && (d.via.length > 0 || !d.parse?.postedBy)));
 
 /** The calm (i) box: each line on its own. */
-const InfoBox = ({ children, ...mark }: { children: ReactNode; 'data-closed-note'?: true; 'data-moved-back-note'?: true }) => (
+const InfoBox = ({ children, ...mark }: { children: ReactNode; 'data-closed-note'?: true; 'data-moved-back-note'?: true; 'data-back-note'?: true }) => (
   <div {...mark} className="mt-3 flex gap-2 rounded-md bg-new-soft px-3 py-2">
     <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-new" />
     <p className="min-w-0 wrap-anywhere">{children}</p>
@@ -141,6 +141,7 @@ function where(d: JobDetail, place: BarPlace, lists: Lists, today: string): stri
   if (d.stopped && d.duplicateOf) return d.matchedBy === 'post' ? copy.copies.known : d.matchFailed ? 'Copy check did not finish' : 'Maybe a job you already have';
   if (d.status === 'ingested' || d.status === 'initialized') {
     if (d.wokeAt) return `Back from snooze ${dayOrToday(d.wokeAt)}`;
+    if (d.backFrom !== undefined) return copy.closedPost.backOn(dayOrToday(d.statusChangedAt));
     return d.movedBack ? copy.rejected.movedBack(dayOrToday(d.statusChangedAt)) : `Added ${ago(d.statusChangedAt)}`;
   }
   const due = place === 'follow' && d.followUpOn && dueLabel(d.followUpOn, today);
@@ -199,8 +200,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const waited = useRef(read);
   if (read.status === 'ingested') waited.current = read;
   // What the facts line of a waiting job is made of.
-  const { statusChangedAt, movedBack, wokeAt } = waited.current;
-  const d: JobDetail = ahead || (under && read.status === 'done') ? { ...read, status: 'ingested', statusChangedAt, movedBack, wokeAt } : read;
+  const { statusChangedAt, movedBack, wokeAt, backFrom } = waited.current;
+  const d: JobDetail = ahead || (under && read.status === 'done') ? { ...read, status: 'ingested', statusChangedAt, movedBack, wokeAt, backFrom } : read;
   const root = useRef<HTMLDivElement>(null);
   const compact = useCompact();
   const jobBar = useContext(JobBar);
@@ -663,6 +664,12 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
             {line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>}
             <MoveNoteLine d={d} onNote={onNote} />
           </>
+        )}
+        {d.backFrom !== undefined && !closed && (
+          <InfoBox data-back-note>
+            <span className="block">{copy.closedPost.back}</span>
+            <Button variant="link" className="h-auto p-0 align-baseline underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={() => onLink(d.backFrom!)}>{copy.closedPost.seeClosed}</Button>
+          </InfoBox>
         )}
         {readFailed ? <FailedSource job={d} onArchive={archive} />
           : working ? (

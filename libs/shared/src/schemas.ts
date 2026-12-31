@@ -395,6 +395,8 @@ export interface JobSummary {
   snoozeUntil: string | null;
   /** When the waker last brought this job back (ISO); null if it never did or the user has moved it since. */
   wokeAt: string | null;
+  /** The closed job this one was a copy of, while nothing but the app moved it since it came back. */
+  backFrom?: number;
   /** Entered by the user, not read from a link. */
   byHand: boolean;
   statusChangedAt: string;
