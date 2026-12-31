@@ -41,12 +41,12 @@ const freePort = () =>
 
 /** Boots main.ts's createApp on a real, free port (the guard checks Host against it). */
 async function boot(shell: boolean, webDir?: string, pick = freePort) {
-  if (shell) process.env.JOB_HUNT_SHELL_TOKEN = TOKEN;
   if (webDir) process.env.JOB_HUNT_WEB_DIR = webDir;
   // The guard is built from PORT, so the port is chosen before boot and can be taken before we listen: pick again.
   for (let tries = 1; ; tries++) {
     port = await pick();
     process.env.PORT = String(port);
+    if (shell) process.env.JOB_HUNT_SHELL_TOKEN = TOKEN; // each load of the app takes it out of the environment
     vi.resetModules();
     const { createApp } = await import('../main');
     app = await createApp();
@@ -311,6 +311,7 @@ it('boot picks another port when the one it picked is taken before it listens', 
     await boot(true, undefined, async () => (picks++ ? freePort() : busy));
     expect([picks, port === busy]).toEqual([2, false]);
     expect((await get('/api/health', auth)).status).toBe(200);
+    expect((await get('/api/health')).status).toBe(403); // still shell mode
   } finally {
     taken.close();
   }
