@@ -7,7 +7,7 @@
 // that is no option is asked, with none goes to the AI; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
-import { ApplyDetails, type ApplyMapOutput, asksAiUse, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { ApplyDetails, type ApplyMapOutput, asksAiUse, dialOption, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { longNumber, PHONE, savedKey } from './saved-answers';
@@ -446,6 +446,11 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   // A saved salary is the user's earlier answer to a question always asked: reviewed like one (`asked`).
   const bySaved = s && put(f, s.answer, isSalary(f.label) ? 'asked' : 'saved', s.id);
   if (bySaved) return bySaved;
+  // The country list beside a phone, by its dial codes: the country of the city.
+  if (label === 'country') {
+    const dial = put(f, dialOption(f.options, c.details.city ?? '', c.details.phone ?? '') ?? undefined, 'profile');
+    if (dial) return dial;
+  }
   // Pay with no word-for-word saved answer: the main AI call, saved-only.
   if (isSalary(f.label)) return cls === 'pay' && !s ? null : ask(f, 'salary', s ? `Your saved answer: ${s.answer}` : null); // a saved answer that is no option is shown, not lost
   if (isEssay(f)) return ask(f, 'essay');

@@ -389,6 +389,15 @@ describe('lists', () => {
     expect(idsIn(s.map[0].prompt)).toEqual(['n200', 't20000']);
     expect(['n201', 't20001', 'city'].map((id) => value(item(r, id)))).toEqual(['no-answer', 'no-answer', 'Austin']);
   });
+
+  it('273: a country list over the cap is answered from the city, with no AI call', async () => {
+    s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, city: 'Austin, TX' }) }).where(eq(profile.id, 1)).run();
+    const dial = ['Canada +1', 'United States Minor Outlying Islands +1', 'United States +1', 'Guinea +224', 'Papua New Guinea +675', 'Georgia +995'];
+    const made = Array.from({ length: 240 }, (_, i) => `Land ${i} +9001`);
+    const r = await done(start([field('c', 'Country', { kind: 'combobox', options: [...dial, ...made] })]));
+    expect(value(item(r, 'c'))).toBe('United States +1');
+    expect(s.map).toHaveLength(0);
+  });
 });
 
 describe('invisible characters', () => {

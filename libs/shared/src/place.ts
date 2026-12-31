@@ -43,3 +43,16 @@ export function placeOption(options: string[], place: string): string | null {
   }
   return null;
 }
+
+/** The one option of a phone's country list ("United States +1") for the country of `place`, or null. Only when every option ends in a dial code; a `phone` written with its own code must agree. */
+export function dialOption(options: string[], place: string, phone: string): string | null {
+  const parts = place.split(',').map(key);
+  if (parts.length < 2 || parts.length > 3 || parts.some((p) => !p)) return null;
+  const [, region, country] = parts;
+  const names = country ? (US.includes(country) ? US : [country]) : US_STATES.some((s) => s.includes(region)) ? US : [];
+  const coded = options.map((o) => ({ o, m: /^(.*\S)\s*\+(\d[\d\s-]*)$/.exec(o.trim()) }));
+  if (!coded.length || coded.some((c) => !c.m)) return null;
+  const own = phone.trim().startsWith('+') ? phone.replace(/\D/g, '') : null;
+  const hits = coded.filter(({ m }) => names.includes(key(m![1])) && (own === null || own.startsWith(m![2].replace(/\D/g, ''))));
+  return hits.length === 1 ? hits[0].o : null;
+}

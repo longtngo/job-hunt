@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { placeOption } from './place';
+import { dialOption, placeOption } from './place';
 
 // The lists as measured on Ashby.
 const HOUSTON = [
@@ -33,5 +33,35 @@ describe('placeOption', () => {
     expect(placeOption(HOUSTON, 'Vancouver, BC')).toBeNull();
     expect(placeOption(['Python', 'TypeScript', 'Go'], 'Python, TypeScript')).toBeNull();
     expect(placeOption(['Python', 'TypeScript', 'Go'], 'Python, TypeScript, Go')).toBeNull();
+  });
+});
+
+// Greenhouse's Country box beside the phone: every option ends in a dial code.
+const DIAL = ['Canada +1', 'United States Minor Outlying Islands +1', 'United States +1', 'Guinea +224', 'Papua New Guinea +675', 'Georgia +995'];
+
+describe('dialOption', () => {
+  it('the country of the city, with a phone written with its own code agreeing', () => {
+    expect(dialOption(DIAL, 'Austin, TX', '5125550100')).toBe('United States +1');
+    expect(dialOption(DIAL, 'Austin, TX', '+1 512 555 0100')).toBe('United States +1');
+    expect(dialOption(DIAL, 'Austin, TX', '+44 20 7946 0000')).toBeNull();
+  });
+
+  it('a country named in the place, and a US state standing for the US', () => {
+    expect(dialOption(DIAL, 'Conakry, Conakry, Guinea', '')).toBe('Guinea +224');
+    expect(dialOption(DIAL, 'Atlanta, GA', '')).toBe('United States +1');
+    expect(dialOption(DIAL, 'Tbilisi, Tbilisi, Georgia', '')).toBe('Georgia +995');
+  });
+
+  it('no place with no region, or a region the list has no country for', () => {
+    expect(dialOption(DIAL, 'London', '')).toBeNull();
+    expect(dialOption(DIAL, 'Vancouver, BC', '')).toBeNull();
+  });
+
+  it('nothing unless every option ends in a dial code, and exactly one hits', () => {
+    const plain = DIAL.map((o) => o.replace(/\s*\+\d+$/, ''));
+    expect(dialOption(plain, 'Austin, TX', '')).toBeNull();
+    expect(dialOption([...DIAL, 'Other'], 'Austin, TX', '')).toBeNull();
+    expect(dialOption([...DIAL, 'USA +1'], 'Austin, TX', '')).toBeNull();
+    expect(dialOption([], 'Austin, TX', '')).toBeNull();
   });
 });

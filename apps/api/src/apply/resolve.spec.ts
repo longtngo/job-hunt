@@ -30,6 +30,30 @@ describe('a location', () => {
     const box = f('Location (City)', { kind: 'combobox' });
     expect(one(box, houston).leftover).toEqual([box]);
   });
+
+  // Greenhouse's required Country box beside the phone lists every country by its dial code.
+  const DIAL = ['Canada +1', 'United States Minor Outlying Islands +1', 'United States +1', 'Guinea +224', 'Papua New Guinea +675', 'Georgia +995'];
+  const austin = ctx({ details: { ...details, city: 'Austin, TX', phone: '5125550100' } });
+  const dialBox = (label: string) => f(label, { kind: 'combobox', options: DIAL, required: true });
+
+  it('273: the country list beside a phone takes the country of the city', () => {
+    for (const label of ['Country', 'Country *']) expect(one(dialBox(label), austin).plan).toMatchObject({ action: 'fill', value: 'United States +1', source: 'profile' });
+  });
+
+  it('a saved answer for Country still wins', () => {
+    const box = dialBox('Country');
+    const c = ctx({ details: austin.details, saved: [saved('Country', 'Canada +1')] });
+    expect(one(box, c).plan).toMatchObject({ value: 'Canada +1', source: 'saved' });
+  });
+
+  it('a list without dial codes, a phone of another country, or another label is left alone', () => {
+    const plain = f('Country', { kind: 'combobox', options: DIAL.map((o) => o.replace(/\s*\+\d+$/, '')), required: true });
+    expect(one(plain, austin).leftover).toEqual([plain]);
+    const abroad = dialBox('Country');
+    expect(one(abroad, ctx({ details: { ...austin.details, phone: '+44 20 7946 0000' } })).leftover).toEqual([abroad]);
+    const citizenship = f('Country of citizenship', { kind: 'combobox', options: DIAL });
+    expect(one(citizenship, austin).leftover).toEqual([citizenship]);
+  });
 });
 
 describe('matchOption', () => {
