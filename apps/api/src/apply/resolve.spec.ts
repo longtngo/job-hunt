@@ -224,7 +224,7 @@ describe('resolveRules', () => {
     expect(one(g, ctx({ details: { gender: 'Female' } })).plan).toMatchObject({ action: 'select', value: 'Female', source: 'profile' });
     // a known detail with no exact option goes to the voluntary AI call; free text is asked, never guessed
     expect(one(f('Gender', { kind: 'select', options: ['Woman', 'Man', 'Decline'] }), ctx({ details: { gender: 'Female' } })).leftover).toHaveLength(1);
-    expect(one(f('Veteran status', { kind: 'radio', options: ['I am a protected veteran', 'I am not a veteran', 'I prefer not to say'] }), ctx({ details: { veteran: 'I am not a protected veteran' } })).leftover).toHaveLength(1);
+    expect(one(f('Veteran status', { kind: 'radio', options: ['I am a protected veteran', 'I am not a veteran', 'I prefer not to say'] }), ctx({ details: { veteran: 'I am not a protected veteran' } })).plan?.ask?.reason).toBe('voluntary');
     expect(one(f('Race'), ctx({ details: { race: 'Asian' } })).plan.ask?.reason).toBe('voluntary');
     // no profile detail answers these: always asked, even with a saved answer
     const hisp = f('Are you Hispanic/Latino?', { kind: 'radio', options: ['Yes', 'No'] });
@@ -233,6 +233,28 @@ describe('resolveRules', () => {
     expect(mapInputs([hisp, f('Sexual orientation')], details, [saved('Sexual orientation', 'x')]).main).toMatchObject({ fields: [], saved: [] });
     // a saved answer is never used for a voluntary field
     expect(one(f('Disability status'), ctx({ saved: [saved('Disability status', 'No')] })).plan.ask?.reason).toBe('voluntary');
+  });
+
+  it('270: "not a protected veteran" answers no question about being a veteran at all', () => {
+    const d: ApplyDetails = { ...details, veteran: 'I am not a protected veteran' };
+    const asked = [
+      f('Are you a veteran?', { kind: 'radio', options: ['Yes', 'No'] }),
+      f('Are you a veteran or active member of the United States Armed Forces?', { kind: 'radio', options: ['Yes', 'No'] }),
+      f('Veteran status', { kind: 'radio', options: ['I am a protected veteran', 'I am not a veteran', 'I prefer not to say'] }),
+    ];
+    // the question or an option says "protected", and no option says "not a veteran": still the AI
+    const toAi = [
+      f('Are you a protected veteran?', { kind: 'radio', options: ['Yes', 'No'] }),
+      f('Veteran status', { kind: 'select', options: ['Protected veteran', 'Not protected', 'Prefer not to say'] }),
+    ];
+    const selfId = f('Self-identification', { kind: 'radio', options: ['Yes', 'No'], attrs: 'Are you a protected veteran?' });
+    for (const on of [false, true]) {
+      const c = ctx({ details: on ? { ...d, fillSelfId: true } : d });
+      for (const x of asked) expect([x.label, one(x, c).plan?.ask?.reason]).toEqual([x.label, 'voluntary']);
+      for (const x of toAi) expect(one(x, c).leftover).toEqual([x]);
+      // the nearby question is read only with the switch on
+      if (on) expect(one(selfId, c).leftover).toEqual([selfId]);
+    }
   });
 
   it('a saved C++ answer does not fill the C# field (A7)', () => {

@@ -501,6 +501,8 @@ function volDetail(f: Field, details: ApplyDetails): string | undefined {
   const topic = on ? selfIdTopic(f) : topicIn(classOf(f));
   if (!topic || (topic === 'gender' && f.options.some((o) => SPLITS_GENDER.test(o)))) return undefined;
   const detail = on ? answerOf(details, topic) : details[topic];
+  // "not a protected veteran" does not say "not a veteran": asked, unless the question or an option says "protected" and no option says "not a veteran".
+  if (topic === 'veteran' && detail === 'I am not a protected veteran' && (!/\bprotected\b/i.test([volLabel(f), ...f.options].join('\n')) || f.options.some((o) => /\bnot an? veteran\b/i.test(o)))) return undefined;
   return detail && !(on && isDecline(detail)) ? detail : undefined;
 }
 
