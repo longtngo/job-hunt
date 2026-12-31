@@ -1,6 +1,7 @@
 import { emptyCareer, type Block, type Career, type Head, type Job, type Line, type Study } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { buildDocument, type BuildInput } from './document';
+import { render } from './print';
 
 const person = { fullName: 'Alex Doe', email: 'alex@example.com', phone: '555-0100' };
 
@@ -121,6 +122,111 @@ describe('lines, headings and placed items', () => {
     };
     expect(runs('Cut costs by half')).toEqual([{ s: 'half', b: true }, { s: 'costs', i: true }]);
     expect(runs('Cut costs by 30%')).toEqual([{ s: 'costs', i: true }]);
+  });
+});
+
+describe('bold on an edited line (I13)', () => {
+  /** One line bold in the upload as `bold`, reading `text` now: the runs kept and the line as printed. */
+  const edited = (src: string, text: string, bold: string[]) => {
+    const emphasis = [[], bold.map((s) => ({ s, b: true as const }))];
+    const d = doc(input(['SUMMARY', src], { emphasis, career: career({ summary: [line(src, { text })] }) }));
+    const [b] = d.sections[0].blocks;
+    const { html } = render(d, { fullName: null, city: null, phone: null, email: null });
+    return { runs: 'runs' in b ? b.runs.map((r) => r.s) : null, html: html.slice(html.indexOf('</h2>') + 5, html.indexOf('</body>')) };
+  };
+
+  it('drops a bold word the edit made part of a longer one', () => {
+    expect(edited('Built REST API layers', 'Built REST APIs layers', ['API'])).toEqual({ runs: [], html: '<p>Built REST APIs layers</p>' });
+  });
+
+  it('judges the place the print would bold, not any place the word stands', () => {
+    expect(edited('Go and Google', 'Google and Go', ['Go'])).toEqual({ runs: [], html: '<p>Google and Go</p>' });
+  });
+
+  it('a dropped run does not move where the next one is looked for', () => {
+    expect(edited('Go, Rust', 'Rust and Google', ['Go', 'Rust'])).toEqual({ runs: ['Rust'], html: '<p><b>Rust</b> and Google</p>' });
+  });
+
+  it('keeps only the runs still in order', () => {
+    expect(edited('Go and Rust', 'Rust and Go', ['Go', 'Rust'])).toEqual({ runs: ['Go'], html: '<p>Rust and <b>Go</b></p>' });
+  });
+
+  it('judges the text as printed, without its unprinted characters', () => {
+    expect(edited('Go tools', 'Go\u200Bogle tools', ['Go'])).toEqual({ runs: [], html: '<p>Google tools</p>' });
+  });
+
+  it('judges a table row one cell at a time, as it is printed', () => {
+    const row = (value: string) => `<table class="pair"><tr><th><b>Tools:</b></th><td>${value}</td></tr></table>`;
+    expect(edited('Tools: Git', 'Tools: Git, Docker', ['Tools:'])).toEqual({ runs: ['Tools:'], html: row('Git, Docker') });
+    expect(edited('Go tools: Git', 'Go tools: Google Cloud', ['Go'])).toEqual({
+      runs: [],
+      html: '<table class="pair"><tr><th>Go tools:</th><td>Google Cloud</td></tr></table>',
+    });
+  });
+
+  it('leaves the runs of an unedited line as they were, inside a word too', () => {
+    expect(edited('Built APIs', 'Built APIs', ['API'])).toEqual({ runs: ['API'], html: '<p>Built <b>API</b>s</p>' });
+  });
+});
+
+describe('a bold label that was reworded', () => {
+  /** One bullet of the upload, its `bold` words bold and italic, reading `text` now: the line as printed. */
+  const printed = (src: string, text: string, bold: string[]) => {
+    const emphasis = [[], bold.map((s) => ({ s, b: true as const, i: true as const }))];
+    const d = doc(input(['SUMMARY', `• ${src}`], { emphasis, career: career({ summary: [line(src, { text })] }) }));
+    const { html } = render(d, { fullName: null, city: null, phone: null, email: null });
+    return html.slice(html.indexOf('</h2>') + 5, html.indexOf('</body>'));
+  };
+  const li = (body: string) => `<p class="li">${body}</p>`;
+  const b = (s: string) => `<b><i>${s}</i></b>`;
+
+  it('the new label takes the old one\'s bold and italic, and a later run still finds its place', () => {
+    expect(printed('Design and Build: services in Go', 'Build and Design: tools in Go', ['Design and Build:', 'Go'])).toEqual(
+      li(`${b('Build and Design:')} tools in ${b('Go')}`));
+  });
+
+  it('a line with no label now keeps today\'s rule', () => {
+    expect(printed('Standup: daily', 'Daily standup at 10:30', ['Standup:'])).toEqual(li('Daily standup at 10:30'));
+  });
+
+  it('no label is made of words longer than a label is', () => {
+    const long = 'Standup and every other meeting of the whole working week'.padEnd(61, 's'); // 61 letters
+    expect(printed('Standup: daily', `${long}: daily`, ['Standup:'])).toEqual(li(`${long}: daily`));
+  });
+
+  it('a bold word that was not the whole label does not become the label', () => {
+    expect(printed('Design work: Go', 'Build work: Go', ['Design'])).toEqual(li('Build work: Go'));
+    // Bold up to a colon, but the line never started with those words.
+    expect(printed('See note: Go', 'Read this: Go', ['note:'])).toEqual(li('Read this: Go'));
+  });
+
+  it('an unedited label with a special hyphen keeps its look', () => {
+    expect(printed('Front\u2011End: React', 'Front\u2011End: React', ['Front\u2011End:'])).toEqual(li(`${b('Front-End:')} React`));
+  });
+
+  it('a label bold without its colon keeps that look when reworded', () => {
+    expect(printed('Design and Build: Go', 'Build and Design: Go', ['Design and Build'])).toEqual(li(`${b('Build and Design')}: Go`));
+  });
+
+  /** Two "Label: rest" lines of the upload, the first reading `text` now. */
+  const table = (src: string, text: string) => {
+    const emphasis = [[], [{ s: src.slice(0, src.indexOf(':') + 1), b: true as const }]];
+    const other = 'Tools: Git';
+    return doc(input(['SUMMARY', src, other], { emphasis, career: career({ summary: [line(src, { text }), line(other)] }) })).sections[0].blocks
+      .map((x) => ('runs' in x ? [x.kind, x.runs.map((r) => r.s)] : [x.kind]));
+  };
+
+  it('a table stays a table when a reworded label outgrows a pair\'s', () => {
+    const label = 'Release Reliability & Delivery Optimization:'; // 44 letters
+    expect(table('Release Reliability & Delivery: rollbacks', `${label} rollbacks`)).toEqual([['pair', [label]], ['pair', []]]);
+  });
+
+  it('a reworded line that lost its label is no table row', () => {
+    expect(table('Delivery: rollbacks', 'Delivery of rollbacks')).toEqual([['plain', []], ['plain', []]]);
+  });
+
+  it('only the first run can be the label', () => {
+    expect(printed('Go: tools and Go: more', 'Rust: tools and Go: more', ['tools', 'Go:'])).toEqual(li(`Rust: ${b('tools')} and ${b('Go:')} more`));
   });
 });
 
@@ -298,8 +404,20 @@ describe('pair tables', () => {
   it('a Label: section is a table until one line stops matching', () => {
     expect(of('Back-End: Node.js, Go')).toEqual(['pair', 'pair', 'bullet']);
     expect(of('Node.js and Go')).toEqual(['plain', 'plain', 'bullet']);
-    expect(of(`${'A'.repeat(41)}: Go`)).toEqual(['plain', 'plain', 'bullet']);
+    // A reworded label may outgrow 40; past a label's length it is a sentence. The upload's own lines keep 40.
+    expect(of(`${'A'.repeat(61)}: Go`)).toEqual(['plain', 'plain', 'bullet']);
+    expect(blocks(input(['SKILLS', `${'A'.repeat(41)}: Go`], { career: career({ lists: [line(`${'A'.repeat(41)}: Go`)] }) })).map((b) => b.kind)).toEqual(['plain']);
     // A label line is no table row.
     expect(blocks(input(['SKILLS', 'Note: see:'])).map((b) => b.kind)).toEqual(['label']);
+  });
+});
+
+describe('bold on an edited line, as printed', () => {
+  it('I13: keeps a bold word written with a non-breaking hyphen', () => {
+    const emphasis = [[], [{ s: 'end\u2011to\u2011end', b: true as const }]];
+    const src = 'Ran end\u2011to\u2011end tests';
+    const d = doc(input(['SUMMARY', src], { emphasis, career: career({ summary: [line(src, { text: 'Ran end\u2011to\u2011end checks' })] }) }));
+    const [b] = d.sections[0].blocks;
+    expect('runs' in b && b.runs).toHaveLength(1);
   });
 });

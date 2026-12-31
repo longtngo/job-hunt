@@ -1,6 +1,6 @@
 import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type McpFeature, type PostsCall, type ReportSkillsCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
+import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type McpFeature, type PostsCall, type ReportSkillsCall, type ResumeWordingCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { breaker } from './breaker';
 import type { searchGuard } from './search-guard';
 import { SHELL } from '../shell/shell-mode';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'posts';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'posts' | 'resumeWording';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
@@ -35,6 +35,7 @@ export const TOOLS: Record<Task, string[]> = {
   reportSkills: [],
   careerRead: [],
   careerCompare: [],
+  resumeWording: [],
   applyMap: [],
   applyEssay: [],
   // No WebFetch (I11): a fetched page is attacker-controlled text the side chat would read next to the resume.
@@ -90,7 +91,7 @@ export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () 
     const hooks = o?.guard ? { ...s.hooks, PreToolUse: [...(s.hooks?.PreToolUse ?? []), o.guard] } : s.hooks;
     return provider(SONNET, { ...s, ...(hooks && { hooks }), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
   };
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
@@ -143,6 +144,7 @@ export const FIXED: Record<Task, unknown> = {
   reportSkills: { skills: [] } satisfies ReportSkillsCall,
   careerRead: { jobs: [], education: [], certifications: [], summary: [], skillLists: [], ignore: [] } satisfies CareerReadCall,
   careerCompare: { pairs: [], lines: [] } satisfies CareerCompareCall,
+  resumeWording: { changes: [], homes: [] } satisfies ResumeWordingCall,
   applyMap: { fields: [] },
   applyEssay: { text: 'Fake essay draft.' },
   chat: { text: 'Fake reply.' },
@@ -267,6 +269,31 @@ const fakeCareerCompare = (text: string): CareerCompareCall => {
   return { pairs: jobs('new').flatMap((n) => old.filter((o) => o.employer === n.employer).slice(0, 1).map((o) => ({ new: n.id, old: o.id }))), lines: [] };
 };
 
+/** The fake skill match asks for each name of a `Needs: <name>[=<resume words>], …` line in the post, required and shown: with the resume's
+ * words for it, the resume uses other words; without, it lacks the term. */
+const NEEDS_IN_POST = new RegExp(`Needs: ${STR}`);
+const fakeSkillMatch = (text: string) => {
+  const needs = decoded(NEEDS_IN_POST, text);
+  if (!needs) return FIXED.skillMatch;
+  const items = needs.split(',').map((need) => {
+    const [name, shown = ''] = need.split('=').map((s) => s.trim());
+    return { name, need: 'required', importance: 'core', options: [{ skill: name, match: 'yes', evidence: shown, listSkill: name }], similarOk: false, quote: name };
+  });
+  return { ...(FIXED.skillMatch as SkillMatchCall), items, mainLanguage: null };
+};
+/** The fake rewording adds each group's terms after its line. */
+const fakeWording = (text: string): ResumeWordingCall => {
+  const part = <T>(tag: string) => JSON.parse(new RegExp(`<${tag}>\n(.*)\n</${tag}>`).exec(text)?.[1] ?? '[]') as T[];
+  const lines = part<{ id: string; text: string }>('lines');
+  return {
+    changes: part<{ lineId: string; terms: { term: string }[] }>('groups').map(({ lineId, terms }) => {
+      const names = terms.map((t) => t.term).join(' and ');
+      return { lineId, text: `${lines.find((l) => l.id === lineId)!.text.replace(/\.$/, '')} with ${names}`, terms: terms.map((t) => t.term), reason: 'fake' };
+    }),
+    homes: [],
+  };
+};
+
 /** Every chat call the fake model received, for tests: the system text and the messages. */
 export const fakeChatCalls: { system: string; messages: unknown[] }[] = [];
 const textOf = (m: { content: unknown }): string =>
@@ -373,7 +400,7 @@ export function fakeModels(): Models {
       // `FAKE-SLOW-MATCH` in the post holds its skill match, so an e2e test can see a job wait for it.
       if (task === 'skillMatch' && promptText(options.prompt).includes('FAKE-SLOW-MATCH')) await delay(15_000, undefined, { signal: options.abortSignal });
       return {
-        content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : task === 'posts' ? fakePosts(promptText(options.prompt)) : task === 'match' ? fakeMatch(promptText(options.prompt)) : task === 'reportSkills' ? fakeReportSkills(promptText(options.prompt)) : task === 'careerRead' ? fakeCareerRead(promptText(options.prompt)) : task === 'careerCompare' ? fakeCareerCompare(promptText(options.prompt)) : FIXED[task]) }],
+        content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : task === 'posts' ? fakePosts(promptText(options.prompt)) : task === 'match' ? fakeMatch(promptText(options.prompt)) : task === 'reportSkills' ? fakeReportSkills(promptText(options.prompt)) : task === 'careerRead' ? fakeCareerRead(promptText(options.prompt)) : task === 'careerCompare' ? fakeCareerCompare(promptText(options.prompt)) : task === 'skillMatch' ? fakeSkillMatch(promptText(options.prompt)) : task === 'resumeWording' ? fakeWording(promptText(options.prompt)) : FIXED[task]) }],
         finishReason: { unified: 'stop', raw: 'stop' },
         usage: {
           inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -383,5 +410,5 @@ export function fakeModels(): Models {
       };
     },
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
 }

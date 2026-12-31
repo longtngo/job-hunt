@@ -10,7 +10,7 @@ import { launchOptions } from '../reader/browser-launch';
 
 export type Contact = { fullName: string | null; city: string | null; phone: string | null; email: string | null };
 /** `text` is what the PDF must read as; `lines` are its pieces in order; `header` is the running header of pages 2+. */
-export type Rendered = { html: string; text: string; lines: { text: string; where: string }[]; header: string; hash: string };
+export type Rendered = { html: string; text: string; lines: { text: string; where: string }[]; header: string; hash: string; contact: { name: string; city: string; reach: string } };
 
 // Bundle: webpack copies `src/assets` next to main.js. Source tree (tests): apps/api/src/assets.
 export function fontsFolder(): string {
@@ -43,7 +43,7 @@ const TUNED = `
 .edu td.yr{width:66pt;padding-left:3pt}.edu div{line-height:15.8pt}.edu{margin-top:4pt}`;
 
 /** Carlito has neither hyphen, so both print as U+002D. Soft hyphens and zero-width characters print as nothing, so they are dropped. */
-const sub = (s: string) => s.replace(/[\u2010\u2011]/g, '-').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '');
+export const sub = (s: string) => s.replace(/[\u2010\u2011]/g, '-').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '');
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ENTITIES[c]);
 /** For `content:'…'`: the quote and the backslash end a CSS string, `<` could end the style element. */
@@ -76,9 +76,15 @@ function rich(text: string, runs: Run[]) {
 /** The builder makes a pair only of "Label: rest"; anything else prints as a plain line. */
 const isPair = (b: Block | undefined) => b?.kind === 'pair' && b.text.includes(': ');
 
-const row = ({ text, runs }: TextBlock) => {
+/** A pair's two cells; each takes the runs on its own. */
+export const cells = (text: string) => {
   const cut = text.indexOf(': ');
-  return `<tr><th>${rich(text.slice(0, cut + 1), runs)}</th><td>${rich(text.slice(cut + 2), runs)}</td></tr>`;
+  return [text.slice(0, cut + 1), text.slice(cut + 2)];
+};
+
+const row = ({ text, runs }: TextBlock) => {
+  const [label, value] = cells(text);
+  return `<tr><th>${rich(label, runs)}</th><td>${rich(value, runs)}</td></tr>`;
 };
 
 function markup(b: Block): string {
@@ -129,7 +135,7 @@ export function render(doc: ResumeDoc, contact: Contact): Rendered {
     ? `@page{@top-left{content:'${cssString(name)}';font:10.5pt R;vertical-align:bottom;padding:0 0 3pt 8pt}@top-right{content:'${cssString(reach)}';font:10.5pt R;vertical-align:bottom;padding:0 8pt 3pt 0}}@page:first{@top-left{content:none}@top-right{content:none}}`
     : '';
   const html = `<!doctype html><html lang=en><head><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:"><title>Resume</title><style>${faces()}${BASE}${margins}${TUNED}</style></head><body>${body}</body></html>`;
-  return { html, text: lines.map((l) => l.text).join(' '), lines, header, hash: createHash('sha256').update(html).digest('hex') };
+  return { html, text: lines.map((l) => l.text).join(' '), lines, header, contact: { name, city, reach }, hash: createHash('sha256').update(html).digest('hex') };
 }
 
 type PrintStage = 'launch' | 'content' | 'pdf';

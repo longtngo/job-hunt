@@ -118,6 +118,7 @@ describe('App shell', () => {
     const career = (on: boolean) => http.get('*/api/career', () => HttpResponse.json({ on, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 }));
     beforeEach(() => server.use(
       http.get('*/api/resumes/general', () => HttpResponse.json({ state: 'not-read', reason: 'My career has not read your resume yet.', action: 'career', check: null, hash: null, approvedAt: null, changed: false, uploadedName: null, generalName: 'AD-Resume.pdf', career: 'none' })),
+      http.get('*/api/resumes/general/wording', () => HttpResponse.json({ state: 'none', draft: null, error: null, doc: null, removed: 0, hash: null, needsMatches: false })),
     ));
     const names = (all: HTMLElement[]) => all.map((b) => b.textContent!.replace(/\d.*$/, '').trim());
 
@@ -210,6 +211,54 @@ describe('App shell', () => {
         fireEvent.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('button', { name: 'Resumes' }));
         expect(await screen.findByRole('button', { name: /^General resume/ })).toBeTruthy();
         expect(titleBar()).toBeNull();
+      } finally { l.restore(); }
+    });
+
+    it('the wording review takes the app bars at both sizes, inside the one main', async () => {
+      for (const phone of [false, true]) {
+        const l = phone ? layout() : null;
+        try {
+          window.history.replaceState(null, '', '/?tab=resumes');
+          window.history.pushState({ jhWording: true }, '');
+          server.use(career(true), http.get('*/api/resumes/general/wording', () => HttpResponse.json({ state: 'none', draft: null, doc: null, removed: 0, hash: null })));
+          serve({ jobs: [job(1)], aiPaused: { kind: 'ai_auth', message: 'Sign in again.' } });
+          renderApp();
+          await screen.findByRole('heading', { level: 2, name: 'Wording for your resume' });
+          await waitFor(() => expect(document.querySelector('header')!.closest('.hidden')).toBeTruthy()); // jsdom lays nothing out: the class is what hides it
+          if (phone) expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
+          expect(screen.getAllByRole('main')).toHaveLength(1);
+          // The app's notices go with the bars, as on a phone's Settings page.
+          await waitFor(() => expect(document.querySelector('main')!.previousElementSibling!.textContent).toBeTruthy());
+          expect(document.querySelector('main')!.previousElementSibling!.className).toBe('hidden');
+        } finally { l?.restore(); }
+        cleanup();
+      }
+    });
+
+    it('phone: Back closes the line sheet first and the review stays as it was', async () => {
+      const l = layout();
+      try {
+        const change = { id: 'a', lineId: 'l1', job: null, kind: 'reworded', terms: [], plus: [], old: 'Ran Postgres.', ai: 'Ran PostgreSQL.', text: 'Ran PostgreSQL.', reason: 'x', checked: null, status: 'new' };
+        window.history.replaceState(null, '', '/?tab=resumes');
+        window.history.pushState({ jhWording: true, n: 1 }, '');
+        server.use(career(true), http.get('*/api/resumes/general/wording', () => HttpResponse.json({
+          state: 'ready', removed: 0, hash: 'h', updatedAt: 1, contact: null, ids: { a: 'l1' }, draft: { terms: [], changes: [change], missing: [], jobs: 1 },
+          doc: { v: 1, sections: [{ title: 'WORK', blocks: [{ kind: 'bullet', text: change.text, runs: [], ids: ['l1'] }] }] },
+        })));
+        serve({ jobs: [job(1)] });
+        renderApp();
+        fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+        fireEvent.click(await screen.findByRole('button', { name: /^Ran/ }));
+        expect(await screen.findByRole('dialog', { name: 'About this line' })).toBeTruthy();
+        const popped = vi.fn();
+        window.addEventListener('popstate', popped);
+        act(() => window.history.back());
+        // The pop, then the app's step forward again.
+        await waitFor(() => expect(popped).toHaveBeenCalledTimes(2));
+        window.removeEventListener('popstate', popped);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        // Still on Resume: the window was not drawn anew.
+        expect(screen.getByRole('article', { name: 'Draft resume' })).toBeTruthy();
       } finally { l.restore(); }
     });
 

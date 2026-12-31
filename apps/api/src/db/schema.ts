@@ -572,3 +572,21 @@ export const resumes = sqliteTable('resumes', {
   approvedAt: ts('approved_at').notNull(),
   updatedAt: ts('updated_at').notNull(),
 }, () => [uniqueIndex('resumes_one_general').on(sql`(1)`).where(sql`job_id is null`)]);
+
+/** Wording suggestions for a resume (backlog 247): the general one has no job (at most one), or one per job. */
+export const resumeDrafts = sqliteTable('resume_drafts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  jobId: integer('job_id').unique(),
+  state: text('state', { enum: ['none', 'ready', 'failed', 'stopped', 'approved'] }).notNull().default('none'),
+  error: text('error'),
+  draftJson: text('draft_json'),
+  recordVersion: integer('record_version'),
+  dismissedJson: text('dismissed_json').notNull().default('[]'),
+  /** What Approve replaced: the career record and its version, and the approved resume row. */
+  undoJson: text('undo_json'),
+  undoPdf: blob('undo_pdf', { mode: 'buffer' }),
+  /** Set while suggestions are being found. */
+  findingAt: ts('finding_at'),
+  madeAt: ts('made_at'),
+  updatedAt: ts('updated_at').notNull(),
+}, () => [uniqueIndex('resume_drafts_one_general').on(sql`(1)`).where(sql`job_id is null`)]);

@@ -17,6 +17,7 @@ function serve(first: GeneralView) {
   const api = { now: first, reads: 0, approved: [] as unknown[], uploads: 0, pdfs: 0 };
   server.use(
     http.get('*/api/career', () => HttpResponse.json(CAREER)),
+    http.get('*/api/resumes/general/wording', () => HttpResponse.json({ state: 'none', draft: null, error: null, removed: 0, needsMatches: false })),
     http.get('*/api/resumes/general', () => { api.reads++; return HttpResponse.json(api.now); }),
     http.get('*/api/resumes/general/view', ({ request }) => HttpResponse.json({ html: `<p>Alex Doe ${new URL(request.url).searchParams.get('hash')}</p>` })),
     http.post('*/api/resumes/general/approve', async ({ request }) => {
@@ -151,6 +152,23 @@ describe('Resumes page', () => {
     expect(frame()?.getAttribute('sandbox')).toBe('');
     expect(frame()?.getAttribute('srcdoc')).toBe('<p>Alex Doe h1</p>');
     expect(screen.getByText('4 pages. It may run longer than your uploaded file.')).toBeTruthy();
+  });
+
+  it('each print gets its own iframe: Chrome can go on showing the old one when only srcdoc changes', async () => {
+    const { api } = open();
+    await approvable();
+    const first = frame();
+    server.use(http.post('*/api/resumes/general/approve', () => { api.now = view({ hash: api.now.hash === 'h1' ? 'h2' : 'h1' }); return HttpResponse.json(api.now); }));
+    const approve = async (hash: string) => {
+      fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+      await waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain(hash));
+    };
+    await approve('h2');
+    const second = frame();
+    expect(second).not.toBe(first);
+    // Back to a print read before: it is at hand at once, so nothing else takes the old frame away.
+    await approve('h1');
+    expect(frame()).not.toBe(second);
   });
 
   it('a reading view that cannot be read says so, holds Approve, and Try again brings it', async () => {

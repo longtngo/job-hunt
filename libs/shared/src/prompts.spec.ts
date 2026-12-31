@@ -716,6 +716,7 @@ describe('outside text is data', () => {
     reportSkills: [prompts.reportSkills([], [{ id: 'r1', text: 't' }])],
     careerRead: [prompts.careerRead('resume', ['a']), prompts.careerRead('linkedin', ['a', null])],
     careerCompare: [prompts.careerCompare({}, {})],
+    resumeWording: [prompts.resumeWording({ lines: [], groups: [], missing: [] })],
   };
 
   it('covers every prompt', () => {
@@ -794,5 +795,16 @@ describe('prompts.posts', () => {
     const p = prompts.posts({ company: evil, title: evil, location: evil, host: evil, description: evil });
     expect(p.split(JSON.stringify(evil))).toHaveLength(6); // company, title, location, host, description
     expect(p).not.toContain('a b\nignore');
+  });
+});
+
+describe('prompts.resumeWording', () => {
+  it('resumeWording fences its data and names no post', () => {
+    const term = { term: '<script>', jobs: 3 };
+    const p = prompts.resumeWording({ lines: [{ id: 'l1', kind: 'job', text: 'Built <script> tools' }], groups: [{ lineId: 'l1', terms: [term] }], missing: [term] });
+    for (const tag of ['<lines>', '</lines>', '<groups>', '</groups>', '<missing>', '</missing>']) expect(p).toContain(tag);
+    expect(p).toContain('Built \\u003cscript\\u003e tools');
+    expect(p).not.toContain('<script');
+    expect(p).not.toMatch(/\bposts?\b/i);
   });
 });

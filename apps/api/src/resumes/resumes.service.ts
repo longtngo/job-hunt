@@ -31,17 +31,25 @@ type Print = { hash: string; done: Promise<void>; result?: { pdf: Buffer; check:
 type Emphasis = { key: string; done: Promise<void>; runs?: Run[][] | null };
 /** What the page shows, and what it was made from. `pdf`: the checked print, only when ready. `failed`: the view reports a print that
  * is not to be kept. */
-type Draft = { view: GeneralView; print?: Print; doc?: ResumeDoc; rendered?: Rendered; pdf?: Buffer; failed?: boolean };
+export type Draft = { view: GeneralView; print?: Print; doc?: ResumeDoc; rendered?: Rendered; pdf?: Buffer; failed?: boolean };
 
 const NOT_RIGHT = 'The PDF did not come out right.';
 /** The stored text of a resume, which every AI consumer reads: one printed line per line. `Rendered.text` is the check's. */
-const plain = (r: Rendered) => r.lines.map((l) => l.text).join('\n');
+export const plain = (r: Rendered) => r.lines.map((l) => l.text).join('\n');
+
+/** Who the resume is about, for what `sourceText` hides. */
+export const personOf = (p: typeof profile.$inferSelect): Person => {
+  const { fullName, email, phone, website, linkedin } = storedApply(p.applyJson);
+  return { fullName, linkedinName: p.linkedinName, email, phone, website, linkedin };
+};
 
 @Injectable()
 export class ResumesService {
   private readonly log = new Logger('resumes');
-  /** The one print kept: the cache and the single flight, by the hash of what is printed. */
-  private print?: Print;
+  /** The cache and the single flight, by the hash of what is printed. One slot for the stored record and one for a given (draft)
+   * record: both are polled while they print, so one slot would let them evict each other.
+   * The draft slot serves one draft at a time; with drafts per job (248) it needs a key. */
+  private prints: { stored?: Print; draft?: Print } = {};
   // ponytail: kept by the text's hash, so another file with the same words keeps the first one's bold and italics until a restart.
   // Upgrade: add the file's hash to the key.
   private emphasis?: Emphasis;
@@ -57,16 +65,16 @@ export class ResumesService {
   async general(): Promise<GeneralView> {
     // A failed emphasis read is not kept: this read of the page tries again.
     if (this.emphasis?.runs === null) this.emphasis = undefined;
-    const d = await this.draft();
+    const d = await this.draftOf();
     // A failure is told once; the next read prints again.
-    if (d.failed) this.print = undefined;
+    if (d.failed) this.prints.stored = undefined;
     return d.view;
   }
 
   /** The reading view of the draft that is ready now. */
   async view(hash: string): Promise<{ html: string }> {
     // Only the kept print can be it: asking for any other starts no print. Off is a 404 too.
-    const d = this.print?.hash === hash ? await this.draft() : undefined;
+    const d = this.prints.stored?.hash === hash ? await this.draftOf() : undefined;
     // `view.hash` is set only when ready.
     if (d?.view.hash !== hash) throw new NotFoundException('That view is gone.');
     return { html: d!.rendered!.html };
@@ -82,35 +90,59 @@ export class ResumesService {
       else {
         // `view.hash` is set only when ready, which takes a passed check.
         if (d.view.hash !== hash) throw new ConflictException('It changed, look again.');
-        const at = new Date(this.now());
-        const row = { approvedJson: JSON.stringify(d.doc), approvedText: plain(d.rendered!), approvedPdf: d.pdf!, approvedHash: hash, approvedAt: at, updatedAt: at };
-        this.profiles.effective('approve', () => {
-          if (!this.handle.db.update(resumes).set(row).where(isNull(resumes.jobId)).run().changes) this.handle.db.insert(resumes).values({ ...row, jobId: null }).run();
-        });
+        this.profiles.effective('approve', () => this.approveRow(d));
         this.log.log({ event: 'resume-approved', hash8: hash.slice(0, 8), pages: d.view.check!.pages });
         return this.general();
       }
     }
   }
 
+  /** Writes a ready draft as the general row. The caller has compared it with what was shown, with no await since, and runs this
+   * inside `effective`. */
+  approveRow(d: Draft): void {
+    const at = new Date(this.now());
+    const row = { approvedJson: JSON.stringify(d.doc), approvedText: plain(d.rendered!), approvedPdf: d.pdf!, approvedHash: d.view.hash!, approvedAt: at, updatedAt: at };
+    if (!this.handle.db.update(resumes).set(row).where(isNull(resumes.jobId)).run().changes) this.handle.db.insert(resumes).values({ ...row, jobId: null }).run();
+  }
+
+  /** Once an approved draft is the stored record, its print is the stored one's: nothing is printed again. */
+  adoptDraftPrint(print: Draft['print']): void {
+    this.prints.stored = print;
+  }
+
+  /** `draftOf`, with the print finished. */
+  printed(record?: Career): Promise<Draft> {
+    return this.draftOf(record, true);
+  }
+
   /** The approved copy while it is what the page shows, or while there is no other; else the ready draft. */
   async pdf(): Promise<{ name: string; bytes: Buffer }> {
-    const { view, pdf } = await this.draft();
+    const { view, pdf } = await this.draftOf();
     const bytes = view.approvedAt && !view.changed && !view.looks ? approvedCopy(this.handle, { pdf: resumes.approvedPdf })!.pdf : pdf;
     if (!bytes) throw new ConflictException('There is no PDF to download.');
     return { name: view.generalName, bytes };
   }
 
-  private async draft(): Promise<Draft> {
+  /** The general resume, or the draft of a given record; without `wait` its print may still be under way. */
+  async draftOf(record?: Career, wait = false): Promise<Draft> {
+    let waited: Print | undefined;
     for (;;) {
-      const d = this.current();
-      if ('view' in d) return d;
-      await d.load();
+      const d = this.current(record, waited);
+      if ('load' in d) await d.load();
+      else if (wait && d.print && !d.print.result) await (waited = d.print).done;
+      else {
+        // A failed draft print is kept, so a poll starts no other: only a caller that waits for it takes it, and is told once.
+        // The stored one's stays for the page: only `general` takes it.
+        if (wait && d.failed && this.prints.draft === d.print) this.prints.draft = undefined;
+        return d;
+      }
     }
   }
 
-  /** Synchronous, so what it says still holds for the caller's next statement. `load` when the upload's emphasis is not read yet. */
-  private current(): Draft | { load: () => Promise<void> } {
+  /** Synchronous, so what it says still holds for the caller's next statement. `load` when the upload's emphasis is not read yet.
+   * A given record is printed in place of the stored one, on the draft slot. `waited` is a print the caller waited for: it is used even
+   * if its slot has since moved on, so two callers with different records cannot restart each other's print for ever. */
+  current(record?: Career, waited?: Print): Draft | { load: () => Promise<void> } {
     const career = readCareer(this.handle);
     if (!career.enabled) throw new NotFoundException('Optimized resumes is off.');
     const p = this.handle.db.select().from(profile).where(eq(profile.id, 1)).get()!;
@@ -135,10 +167,10 @@ export class ResumesService {
     const textHash = hashOf(p.resumeText);
     if (textHash === null) return notRead;
     if (textHash !== career.resumeHash) return career.state === 'running' ? { view: view('reading') } : notRead;
-    const record = this.record(career);
-    if (!record) return notRead;
+    const shownRecord = record ?? this.record(career);
+    if (!shownRecord) return notRead;
 
-    const person: Person = { fullName: apply.fullName, linkedinName: p.linkedinName, email: apply.email, phone: apply.phone, website: apply.website, linkedin: apply.linkedin };
+    const person = personOf(p);
     const upload = uploadName(p);
     const file = extname(upload ?? '').toLowerCase() === '.pdf' ? upload : null;
     let read: Emphasis | undefined;
@@ -148,14 +180,15 @@ export class ResumesService {
       if (read.runs === undefined) return { load: () => done };
     }
 
-    const built = buildDocument({ text: p.resumeText!, career: record, emphasis: read?.runs ?? null, person, city: apply.city ?? null });
+    const built = buildDocument({ text: p.resumeText!, career: shownRecord, emphasis: read?.runs ?? null, person, city: apply.city ?? null });
     if ('refused' in built) {
       const { line, text } = built.refused;
       const reason = line === null ? `This line from My career has no place in your file: “${text}”` : `This line of your file has no place: “${text}”`;
       return { view: view('unmatched', { reason, action: 'career' }) };
     }
     const rendered = render(built.doc, { fullName: apply.fullName ?? null, city: apply.city ?? null, phone: apply.phone ?? null, email: apply.email ?? null });
-    const print = this.print?.hash === rendered.hash ? this.print : this.start(rendered);
+    const slot = record ? 'draft' : 'stored';
+    const print = [waited, this.prints[slot]].find((x) => x?.hash === rendered.hash) ?? this.start(rendered, slot);
     const made = { print, doc: built.doc, rendered };
     const shown = (state: GeneralView['state'], more?: Partial<GeneralView>) => ({ ...made, view: view(state, more, plain(rendered)) });
 
@@ -173,10 +206,12 @@ export class ResumesService {
     if (check.char === undefined || check.line === undefined) return failed('check-failed', NOT_RIGHT, 'again');
     const no = `The resume font has no “${check.char}”.`;
     const { text } = rendered.lines[check.line];
+    // A character only the draft holds came with a suggestion: My career has no such line to change.
+    const suggested = !!record && JSON.stringify(record).includes(check.char) && !(career.careerJson ?? '').includes(check.char);
     // Contact is printed from the application details, not from My career.
     return check.where === 'contact'
       ? failed('check-failed', `${no} Change it in Application answers: “${text}”`, 'profile')
-      : failed('check-failed', `${no} Change this line in My career: “${text}”`, 'career');
+      : failed('check-failed', `${no} Change this ${suggested ? 'suggestion' : 'line in My career'}: “${text}”`, 'career');
   }
 
   /** Null for a stored record that does not parse. */
@@ -199,7 +234,7 @@ export class ResumesService {
     return read;
   }
 
-  private start(rendered: Rendered): Print {
+  private start(rendered: Rendered, slot: 'stored' | 'draft'): Print {
     const print = { hash: rendered.hash } as Print;
     print.done = this.printer(rendered).then(
       (made) => void (print.result = made),
@@ -209,6 +244,6 @@ export class ResumesService {
         print.result = { error };
       },
     );
-    return (this.print = print);
+    return (this.prints[slot] = print);
   }
 }

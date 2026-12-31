@@ -12,12 +12,13 @@ const SIDES = {
   job: { min: SIDE_MIN, max: SIDE_MAX, keeps: BOARD_KEEPS, other: BOARD_KEEPS, grows: -1, label: 'Resize the job', normal: () => (window.innerWidth >= 1366 ? 608 : 560) },
   applying: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: 1, label: 'Resize the run list', normal: () => 360 },
   resumes: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: 1, label: 'Resize the resume list', normal: () => 360 },
+  wording: { min: 300, max: 640, keeps: 480, other: 480, grows: -1, label: 'Width of the notes', normal: () => 380 },
 } as const;
 /** The chat's column: what it must leave is told by the caller, since it depends on what stands beside it. */
 export const CHAT_MIN = 300, CHAT_MAX = 760;
 const CHAT = { min: CHAT_MIN, max: CHAT_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: -1, label: 'Resize the chat', normal: () => 360 } as const;
 const KEY = 'jh.widths';
-type Stored = { list?: unknown; job?: unknown; chat?: unknown; applying?: unknown; resumes?: unknown };
+type Stored = { list?: unknown; job?: unknown; chat?: unknown; applying?: unknown; resumes?: unknown; wording?: unknown };
 const read = (): Stored => {
   try { return (safeJson(localStorage.getItem(KEY)) as Stored | null) ?? {}; } catch { return {}; }
 };

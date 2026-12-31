@@ -26,3 +26,4 @@ export * from './place';
 export * from './career';
 export * from './resumes';
 export * from './rs-helper';
+export * from './wording';

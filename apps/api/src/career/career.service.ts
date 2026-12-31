@@ -4,7 +4,6 @@ import {
 } from '@jh/shared';
 import { NoObjectGeneratedError, NoOutputGeneratedError } from 'ai';
 import { eq } from 'drizzle-orm';
-import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
@@ -21,7 +20,7 @@ import { type About, hashOf, resumeKeyOf, uploadedAbout } from '../skills/state'
 import { storedObject } from '../stored-json';
 import { applyEdit, EditRefused } from './edit';
 import { comparison, merge, removeLinkedin } from './merge';
-import { putCareer, readCareer, type CareerRow } from './state';
+import { putCareer, readCareer, saveCareer, type CareerRow } from './state';
 import { ReplyRefused, sourceText, toExtract, type Kind } from './text';
 import { view } from './view';
 
@@ -37,7 +36,7 @@ class Unreadable extends Error {
 class Paused extends Error {}
 
 /** A reply that is asked for once more: it did not fit the text, or it is not the asked shape. */
-const badReply = (e: unknown) => e instanceof ReplyRefused || NoObjectGeneratedError.isInstance(e) || NoOutputGeneratedError.isInstance(e);
+export const badReply = (e: unknown) => e instanceof ReplyRefused || NoObjectGeneratedError.isInstance(e) || NoOutputGeneratedError.isInstance(e);
 
 /** Reads the resume and LinkedIn into the career record: one run at a time, each source saved on its own, so a failure keeps
  * what was read before it. Everything it says in a log is a count, a time, a cost or an error's kind. */
@@ -184,15 +183,6 @@ export class CareerService implements OnModuleInit, OnModuleDestroy {
     return parsed.data;
   }
 
-  /** The record and what goes with it, in the caller's transaction. */
-  private save(c: Career, set: Parameters<typeof putCareer>[1] = {}): void {
-    const row = readCareer(this.handle);
-    const json = JSON.stringify(c);
-    const changed = !isDeepStrictEqual(JSON.parse(json), storedObject(row.careerJson));
-    const all = { ...set, ...(changed && { careerJson: json, version: row.version + 1 }) };
-    if (Object.keys(all).length) putCareer(this.handle, all);
-  }
-
   /** `signal` alone says that this run was stopped: once it is, nothing is written. */
   private async run(signal: AbortSignal): Promise<void> {
     const started = this.now();
@@ -200,7 +190,7 @@ export class CareerService implements OnModuleInit, OnModuleDestroy {
     let end: { state: 'done' | 'failed'; error: string | null } = { state: 'done', error: null };
     try {
       if (this.texts().linkedinText === null && readCareer(this.handle).linkedinHash !== null) {
-        this.db.transaction(() => this.save(removeLinkedin(this.record()), { linkedinHash: null, linkedinReadAt: null }));
+        this.db.transaction(() => saveCareer(this.handle, removeLinkedin(this.record()), { linkedinHash: null, linkedinReadAt: null }));
       }
       for (const kind of SOURCES) {
         source = kind;
@@ -219,7 +209,7 @@ export class CareerService implements OnModuleInit, OnModuleDestroy {
         const saved = this.db.transaction(() => {
           if (hashOf(this.texts()[`${kind}Text`]) !== hash) return false;
           const c = merge(this.record(), kind, extract, reply, this.now());
-          this.save(c, { [`${kind}Hash`]: hash, [`${kind}ReadAt`]: new Date(this.now()) });
+          saveCareer(this.handle, c, { [`${kind}Hash`]: hash, [`${kind}ReadAt`]: new Date(this.now()) });
           return true;
         });
         this.log.log({ event: 'career-source-read', source: kind, saved, jobs: extract.jobs.length });
@@ -299,7 +289,7 @@ export class CareerService implements OnModuleInit, OnModuleDestroy {
     try {
       done = this.db.transaction(() => {
         const out = applyEdit(this.record(), edit, this.now());
-        this.save(out.career);
+        saveCareer(this.handle, out.career);
         return out;
       });
     } catch (e) {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -792,12 +792,38 @@ export const useGeneralResume = (on: boolean) => useQuery({ queryKey: ['resumes'
 /** The reading view of one print; a print never changes, so each hash is asked for once. */
 export const useResumeView = (hash: string | null) => useQuery({ queryKey: ['resumes', 'view', hash], enabled: hash !== null, staleTime: Infinity, queryFn: () => api<{ html: string }>('GET', `resumes/general/view?hash=${encodeURIComponent(hash!)}`) });
 export const useApproveResume = () => useApi((hash: string) => api<GeneralView>('POST', 'resumes/general/approve', { hash }), ['skills', 'resumes', 'profile'], { silent: true }); // the page shows the error inline
-export async function downloadGeneral(): Promise<void> {
-  const { blob, name } = await apiBlob('resumes/general/pdf');
+async function saveFile(path: string): Promise<void> {
+  const { blob, name } = await apiBlob(path);
   const url = URL.createObjectURL(blob);
   Object.assign(document.createElement('a'), { href: url, download: name ?? 'resume.pdf' }).click();
   // Later, not now: older Safari and iOS read the address after the click has returned.
   setTimeout(() => URL.revokeObjectURL(url));
 }
+export const downloadGeneral = () => saveFile('resumes/general/pdf');
 /** A failure is toasted (query-client). */
 export const useDownloadResume = () => useMutation({ mutationFn: downloadGeneral });
+
+/** Wording suggestions for the general resume. Under `['resumes']`, so whatever reads the resume again reads these too. */
+const WORDING = ['resumes', 'wording'];
+const WORDING_PATH = 'resumes/general/wording';
+export const useWording = (on: boolean) => useQuery({ queryKey: WORDING, enabled: on, queryFn: () => api<WordingView>('GET', WORDING_PATH), refetchInterval: (q) => (q.state.data?.state === 'finding' ? 2000 : false) });
+/** One write at a time; each answers with the view. Silent: the page says a failure in place. */
+function useWordingWrite<V>(fn: (v: V) => Promise<WordingView>, stale: string[] = []) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn, meta: { silent: true }, scope: { id: 'wording' },
+    // A read still out from before the write would bring the old draft back over the new one.
+    onMutate: () => qc.cancelQueries({ queryKey: WORDING }),
+    onSuccess: (r) => { qc.setQueryData(WORDING, r); for (const k of stale) void qc.invalidateQueries({ queryKey: [k] }); },
+  });
+}
+export const useWordingFind = () => useWordingWrite(() => api<WordingView>('POST', `${WORDING_PATH}/find`));
+export const useWordingStop = () => useWordingWrite(() => api<WordingView>('POST', `${WORDING_PATH}/stop`));
+/** The body is made when its turn comes, from the view as it then is: a second press does not send the first one's `updatedAt`. */
+export function usePutWording() {
+  const qc = useQueryClient();
+  return useWordingWrite((body: (v: WordingView) => WordingPut) => api<WordingView>('PUT', WORDING_PATH, body(qc.getQueryData<WordingView>(WORDING)!)));
+}
+export const useApproveWording = () => useWordingWrite((shown: { updatedAt: number; hash: string }) => api<WordingView>('POST', `${WORDING_PATH}/approve`, shown), ['resumes', 'skills', 'profile']);
+export const useUndoWording = () => useWordingWrite(() => api<WordingView>('POST', `${WORDING_PATH}/undo`), ['resumes', 'skills', 'profile']);
+export const downloadWording = () => saveFile(`${WORDING_PATH}/pdf`);

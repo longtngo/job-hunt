@@ -164,7 +164,7 @@ export function App() {
   const [found, setFound] = useState<Found>({ search: linked.search ?? null, run: linked.srun ?? null });
   const [searchPage, setSearchPage] = useState(false);
   const [newSearch, setNewSearch] = useState(false);
-  const [resumePage, setResumePage] = useState(false);
+  const [resumePage, setResumePage] = useState<boolean | 'window'>(false);
   const [resumeHome, setResumeHome] = useState(0);
 
   // A job saved by hand sorts last, often below the fold, and the Inbox row renders a frame after the switch from the Board: look
@@ -845,6 +845,8 @@ export function App() {
 
   // What a phone's page or chat covers is out of reach.
   const under = pageUp || (compact && chatShown);
+  // The Resumes tab's full window (the wording review) takes the app's bars at every size.
+  const fullWindow = !q && tab === 'resumes' && resumePage === 'window';
   // A phone's Settings page and search page have the screen to themselves: the app's bars and notices step aside, as for a job's.
   const subPage = compact && !q && company === null && ((tab === 'profile' && settingsTab !== 'list') || (tab === 'searches' && searchPage) || (tab === 'applying' && !!run));
 
@@ -856,7 +858,7 @@ export function App() {
       <ChatOn.Provider value={{ on: chatShown ? chatJob : null, close: closeChat }}>
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
-        <div inert={under} className={expanded || subPage || (compact && !q && ((company !== null) || (tab === 'resumes' && resumePage))) ? 'hidden' : 'contents'}>
+        <div inert={under} className={expanded || subPage || fullWindow || (compact && !q && ((company !== null) || (tab === 'resumes' && resumePage))) ? 'hidden' : 'contents'}>
           <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={() => (company === null ? closeSearch() : goNow(tab))} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} resumesShown={tabs.resumes} />
         </div>
         <div className="flex min-h-0 flex-1">
@@ -865,7 +867,7 @@ export function App() {
             <p role="status" className="sr-only">{counting ? `${matchCount(hits.length)} found` : closing !== null && closing !== spoken.current.over ? copy.closedPost.announce : ''}</p>
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
             {/* The notices give way (and scroll) before the message bar lies over the tabs: the row keeps 40dvh, the bar's height at most. */}
-            <div inert={pageUp} className={expanded || subPage ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
+            <div inert={pageUp} className={expanded || subPage || fullWindow ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
             <main ref={row} className="flex min-h-[40dvh] flex-1">
               <div inert={pageUp || (compact && chatShown)} className={cn('flex min-h-0 min-w-0 flex-col', nar && tab === 'applying' && chatShown && 'hidden', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className={HANDLE} />}
@@ -902,7 +904,7 @@ export function App() {
                 </div>
               )}
             </main>
-            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={(t) => { if (t === 'resumes') setResumeHome((n) => n + 1); go(t); }} applyingShown={drawApplying} resumesShown={tabs.resumes} inboxCount={inboxCount} inboxNew={inboxNew} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
+            {compact && !expanded && !subPage && !fullWindow && <div inert={under} className="contents"><BottomNav tab={tab} onTab={(t) => { if (t === 'resumes') setResumeHome((n) => n + 1); go(t); }} applyingShown={drawApplying} resumesShown={tabs.resumes} inboxCount={inboxCount} inboxNew={inboxNew} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
           </div>
         </div>
         <LeaveDialog />

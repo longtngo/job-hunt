@@ -9,7 +9,7 @@ export const refused = (b: Element) => {
 };
 type Press = { detail: number; currentTarget: Element };
 /** `tooSoon`, and a refused press shows. */
-const justBefore = (e: Press, since: number, ms?: number, keys?: boolean) => {
+export const justBefore = (e: Press, since: number, ms?: number, keys?: boolean) => {
   const soon = tooSoon(e, since, ms, keys);
   if (soon) refused(e.currentTarget);
   return soon;

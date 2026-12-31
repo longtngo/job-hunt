@@ -3,6 +3,11 @@
 @import 'shadcn/tailwind.css';
 @import '@fontsource-variable/geist';
 
+/* The printed resume's font, for the draft on screen (apps/api/src/assets/fonts, OFL.txt beside it). */
+@font-face { font-family: Carlito; src: url('/fonts/Carlito-Regular.ttf'); font-weight: 400; }
+@font-face { font-family: Carlito; src: url('/fonts/Carlito-Bold.ttf'); font-weight: 700; }
+@font-face { font-family: Carlito; src: url('/fonts/Carlito-Italic.ttf'); font-weight: 400; font-style: italic; }
+
 @custom-variant dark (&:where(.dark, .dark *));
 /* The phone layout, on its side too (the same limit as lib/use-compact): where a finger needs 44 px. */
 @custom-variant compact { @media (width < 840px), (height < 480px) { @slot; } }
@@ -66,7 +71,9 @@
 
 @keyframes confirm-drain { from { width: 100%; } to { width: 0; } }
 
-:root {
+:root,
+/* A resume page stays white in dark mode, so what is drawn on it takes the light tokens. */
+.paper {
   /* Tokens from the agreed prototype (v2.html): pine accent, score bands. */
   --background: #f4f6f5;
   --foreground: #1f2a2e;

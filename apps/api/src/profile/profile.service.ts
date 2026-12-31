@@ -257,7 +257,7 @@ export class ProfileService {
 
   /** Runs `write` in a transaction (a savepoint when nested). Where it changes what `aboutOf` reads, the profile version is bumped once
    * (`bumped` says that `write` did it itself) and the listeners are called after the outermost commit. Returns what `write` returned. */
-  effective<T>(why: 'approve' | 'switch' | 'store', write: () => T, bumped: (r: T) => boolean = () => false): T {
+  effective<T>(why: 'approve' | 'switch' | 'store' | 'undo', write: () => T, bumped: (r: T) => boolean = () => false): T {
     const nested = this.handle.sqlite.inTransaction;
     const key = () => JSON.stringify(aboutOf(this.handle)); // exact: prompts tell no text from an empty one, so scores do too
     let version: number | undefined;

@@ -1,5 +1,6 @@
-import { normDates, type Block, type Career, type Head, type Job, type Line, type ResumeDoc, type Run, type Study } from '@jh/shared';
+import { normDates, standsAt, type Block, type Career, type Head, type Job, type Line, type ResumeDoc, type Run, type Study, type TextBlock } from '@jh/shared';
 import { BULLET, join, norm, RESUME_HEADINGS, sourceText, tokens, type Person } from '../career/text';
+import { cells, sub } from './print';
 
 /** The general resume as a document: the uploaded text gives the order, the record every printed word (backlog 246). */
 
@@ -8,6 +9,8 @@ export type BuildInput = { text: string; career: Career; emphasis: Run[][] | nul
 /** `line`: 1-based, into `sourceText().own`; null when `text` is a record line with no place in the upload. */
 export type Built = { doc: ResumeDoc } | { refused: { line: number | null; text: string } };
 
+/** Whether a job's head and lines print. */
+export const printedJob = (j: Job) => j.status === 'in' && j.onResume === 'yes';
 /** Between the parts of a job's meta line; captured, so the line is put back as it was. */
 const SEPARATOR = /(\s+[•|·]\s+)/;
 const YEAR = /(?:19|20)\d{2}/;
@@ -38,6 +41,38 @@ function afterBullets(blocks: Block[], from: number, to: number, otherwise: numb
   return otherwise;
 }
 
+/** "Label:" at a line's start; "10:30" and a URL hold none. Longer than a pair's may be in the upload: a term lengthens it. */
+const LABEL = /^[^:]{1,60}:(?=\s|$)/;
+
+/** A bold label that was reworded stays a label, with or without its colon in the bold: its run takes the new words
+ * (first run only: it is the one at the start). Raw text, as `inText` reads it: `print` alone swaps the characters. */
+function relabelled(src: string, text: string, runs: Run[]) {
+  const was = LABEL.exec(src)?.[0];
+  const now = LABEL.exec(text)?.[0];
+  return runs.map((run, n) => {
+    if (n || !was || !now) return run;
+    if (run.s === was) return { ...run, s: now };
+    return run.s === was.slice(0, -1) ? { ...run, s: now.slice(0, -1) } : run;
+  });
+}
+
+/** The runs an edited line keeps (I13): each only where the place `print` would mark it, in every part it prints on its own,
+ * is whole words. A dropped run moves no part's place. */
+function editedRuns(parts: string[], runs: Run[]) {
+  const printed = parts.map(sub);
+  const done = printed.map(() => 0);
+  return runs.filter((run) => {
+    const s = sub(run.s);
+    const found = printed.flatMap((text, n) => {
+      const at = text.indexOf(s, done[n]);
+      return at < 0 ? [] : [{ text, n, at }];
+    });
+    const keep = found.length > 0 && found.every(({ text, at }) => standsAt(text, s, at));
+    if (keep) for (const { n, at } of found) done[n] = at + s.length;
+    return keep;
+  });
+}
+
 export function buildDocument({ text, career, emphasis, person, city }: BuildInput): Built {
   const t = sourceText(text, 'resume', person);
   // A name or a contact value in capitals is no heading.
@@ -54,7 +89,6 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
   const kept = t.own.flatMap((line, i) =>
     personal(line, i) && (i < firstHeading || (t.own.indexOf(line) !== t.own.lastIndexOf(line) && nothingElse(line))) ? [] : [{ line, i }]);
 
-  const printedJob = (j: Job) => j.status === 'in' && j.onResume === 'yes';
   const jobLines = career.jobs.flatMap((j) => j.lines);
   const used = new Set<Line>();
   /** The longest run of lines from `k` that is an item's source words, the current job's first. */
@@ -68,7 +102,9 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
     }
     return null;
   };
-  const runs = (lines: typeof kept, printed: string) => lines.flatMap((x) => emphasis?.[x.i] ?? []).filter((r) => printed.includes(r.s));
+  const marked = (lines: typeof kept) => lines.flatMap((x) => emphasis?.[x.i] ?? []);
+  const inText = (found: Run[], printed: string) => found.filter((r) => printed.includes(r.s));
+  const runs = (lines: typeof kept, printed: string) => inText(marked(lines), printed);
 
   const headed = new Set<Job>();
   /** The job whose head is these two lines; its dates only tell two of one name apart. */
@@ -110,6 +146,8 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
   /** The sections that held the summary's and the lists' own lines, in order. */
   const home = new Map<Line[], Set<ResumeDoc['sections'][number]>>();
   const skillLines = new Set<Block>();
+  /** Placed lines whose words are no longer the upload's, with the upload's. */
+  const reworded = new Map<TextBlock, string>();
   let job: Job | null = null;
   for (let k = 0; k < kept.length;) {
     const { line, i } = kept[k];
@@ -131,7 +169,8 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
       if (box && section) home.set(box, (home.get(box) ?? new Set()).add(section));
       const owner = career.jobs.find((j) => j.lines.includes(item));
       if (item.status === 'in' && (!owner || printedJob(owner))) {
-        block = { kind: BULLET.test(line) ? 'bullet' : 'plain', text: item.text, runs: runs(run, item.text), ids: [item.id] };
+        block = { kind: BULLET.test(line) ? 'bullet' : 'plain', text: item.text, runs: inText(relabelled(item.src, item.text, marked(run)), item.text), ids: [item.id] };
+        if (item.text !== item.src) reworded.set(block, item.src);
       }
       taken = run.length;
     } else if (k + 1 < kept.length && (head = jobAt(line, kept[k + 1].line))) {
@@ -196,7 +235,11 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
   // A section of "Label: rest" lines is a table.
   for (const { blocks } of sections) {
     const rest = blocks.filter((b) => b.kind !== 'bullet');
-    if (rest.every((b) => b.kind === 'plain' && /^[^:]{1,40}: \S/.test(b.text))) for (const b of rest) b.kind = 'pair';
+    // A reworded line is as short-labelled as the upload's: its new label only has to still be there.
+    const row = (b: TextBlock) => /^[^:]{1,40}: \S/.test(reworded.get(b) ?? b.text) && /^[^:]{1,60}: \S/.test(b.text);
+    if (rest.every((b) => b.kind === 'plain' && row(b))) for (const b of rest) b.kind = 'pair';
   }
+  // After the tables are made: a row's cells are marked one by one.
+  for (const b of reworded.keys()) b.runs = editedRuns(b.kind === 'pair' ? cells(b.text) : [b.text], b.runs);
   return { doc: { v: 1, sections } };
 }

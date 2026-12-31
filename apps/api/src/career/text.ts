@@ -40,9 +40,24 @@ const NAME = /\[name\]/g;
 const nameRe = (name: string) =>
   new RegExp(`(?<![\\p{L}\\p{N}])${name.split(/\s+/).map(escapeRegExp).join('\\s+(?:\\p{L}\\.?\\s+)?')}(?![\\p{L}\\p{N}])`, 'giu');
 
+/** The stored number however a line spaces it: all its digits, else its last 10 after a country code. */
+function phoneRe(phone: string): RegExp | null {
+  const all = phone.replace(/\D/g, '');
+  const last = all.slice(-10);
+  // Under 7 digits it is no number to look for: a count in a line would be cut.
+  if (last.length < 7) return null;
+  const gap = '[\\s()./\\-‐-―]*';
+  const spaced = (digits: string) => [...digits].join(gap);
+  const open = '(?:\\(\\+?|\\+\\(?)?';
+  // Without its own code (all its digits), a country code needs a "+": any other number before the phone stays.
+  const code = `(?:\\(?\\+\\(?\\d{1,3}${gap})?`;
+  // A national form: its trunk 0 or first digits, above the last 10, stand against them.
+  return new RegExp(`(?<!\\d)(?:${open}${spaced(all)}|${code}\\(?\\d{0,3}${spaced(last)})(?!\\d)`, 'gu');
+}
+
 /** The line without contact values. */
-function cut(line: string, exact: string[]): string {
-  let out = line;
+function cut(line: string, exact: string[], phone: RegExp | null): string {
+  let out = phone ? line.replace(phone, '') : line;
   for (const v of exact) out = out.replace(new RegExp(escapeRegExp(v), 'giu'), '');
   return out.replace(EMAIL, '').replace(URL_LIKE, '').replace(INTL_PHONE, '').replace(NA_PHONE, '');
 }
@@ -55,7 +70,8 @@ export function sourceText(text: string, kind: Kind, person: Person): SourceText
   // A stored address is matched without its scheme, so the short form on a page is cut too.
   const exact = [person.email, person.phone, person.website, person.linkedin]
     .map((v) => v?.trim().replace(/^https?:\/\/(www\.)?|\/+$/gi, '') ?? '').filter((v) => v.length >= 5);
-  const bare = own.map((l) => cut(l, exact));
+  const phone = phoneRe(person.phone ?? '');
+  const bare = own.map((l) => cut(l, exact, phone));
   const contact = bare.map((l, i) => l !== own[i]);
   const unnamed = (l: string) => names.reduce((out, name) => out.replace(nameRe(name), '[name]'), l);
   const sent: (string | null)[] = bare.map(unnamed);
@@ -76,7 +92,7 @@ export function sourceText(text: string, kind: Kind, person: Person): SourceText
       }
     }
   }
-  return { kind, own, sent, withheld, contact, names, mask: (s) => unnamed(cut(s, exact)) };
+  return { kind, own, sent, withheld, contact, names, mask: (s) => unnamed(cut(s, exact, phone)) };
 }
 
 /** A reply that does not fit the text: the call is made again. */
@@ -104,7 +120,7 @@ function date(value: string, cited: Set<string>): string {
   return out;
 }
 
-const ADDRESS = /\b[A-Z]{2}\s+\d{5}\b|\b[A-Z]\d[A-Z] ?\d[A-Z]\d\b|\b\d+\s+(?:\p{Lu}[\p{L}.]*\s+){0,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Drive|Lane|Way|Court)\b/u;
+export const ADDRESS = /\b[A-Z]{2}\s+\d{5}\b|\b[A-Z]\d[A-Z] ?\d[A-Z]\d\b|\b\d+\s+(?:\p{Lu}[\p{L}.]*\s+){0,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Drive|Lane|Way|Court)\b/u;
 const PHONE_ONLY = /^(?:(?:phone|tel|mobile|cell)\b|[^\p{L}])+$/iu;
 
 /** Whether a resume line the reply cites nowhere is no part of the career: a heading (one in capitals counts when the reply ignores it), a page number, contact or an address. */

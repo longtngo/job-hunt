@@ -14,6 +14,8 @@ export const COMMENTS_MAX = 100;
 export const PREF_TEXT_MAX = 200;
 /** The one way a rule's or chip's text is compared with another: trimmed, inner whitespace collapsed to one space, lower-cased. */
 export const normText = (s: string): string => s.trim().replace(/\s+/g, ' ').toLowerCase();
+/** `normText` of the NFC form: a letter typed two ways is one letter. */
+export const normNfc = (s: string): string => normText(s).normalize('NFC');
 /** A learned rule's hit is also in dealbreakersHit (the score caps on it); the hits left are the user's own chips. */
 export const chipHits = (hit: string[] = [], learnedHits: { text: string }[] = []): string[] => hit.filter((t) => !learnedHits.some((h) => h.text === t));
 /** Opens the reason of a conflict the learn run claimed but the API could not verify against the user's note or chips. */

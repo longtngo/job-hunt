@@ -70,6 +70,33 @@ describe('what the AI is sent', () => {
 describe('cutting', () => {
   const sent = (text: string, who: Parameters<typeof sourceText>[2] = person) => sourceText(text, 'resume', who).sent;
 
+  it('cuts the stored phone however the line spaces it, and no longer number', () => {
+    const forms = ['416 555 0100', '416/555/0100', '4165550100', '+14165550100', '14165550100', '(416)\u00a0555\u20130100'];
+    const longer = ['Order 41655501009', 'Order 99994165550100'];
+    const { mask } = sourceText('', 'resume', { phone: '+1 (416) 555-0100' });
+    expect(forms.map((f) => mask(`Call ${f} today`))).toEqual(forms.map(() => 'Call  today'));
+    expect(longer.map(mask)).toEqual(longer);
+  });
+
+  it('cuts all of a stored number that has more than 10 digits', () => {
+    for (const phone of ['+86 138 1234 5678', '+49 1512 3456789', '+44 (0)20 7946 0958', '(+86) 138 1234 5678'])
+      expect(sourceText('', 'resume', { phone }).mask(`Call ${phone} today`)).toBe('Call  today');
+    expect(sourceText('', 'resume', { phone: '+86 138 1234 5678' }).mask('Call 8613812345678 today')).toBe('Call  today');
+    // The header rule withholds a line with a digit left in it.
+    const t = sourceText('Jordan Doe\nLondon +44 (0)20 7946 0958\nExperience', 'resume', { phone: '+44 (0)20 7946 0958' });
+    expect([t.sent[1], t.withheld]).toEqual(['London ', []]);
+  });
+
+  it('cuts a stored international number in its national form', () => {
+    for (const [phone, printed] of [['+44 20 7946 0958', '020 7946 0958'], ['+86 138 1234 5678', '138 1234 5678'], ['416-555-0100', '14165550100']])
+      expect(sourceText('', 'resume', { phone }).mask(`Call ${printed} today`), printed).toBe('Call  today');
+  });
+
+  it('takes a country code only with its "+" or when it is the stored one', () => {
+    expect(sourceText('', 'resume', { phone: '416-555-0100' }).mask('Call +1 416 555 0100 today')).toBe('Call  today');
+    expect(sourceText('', 'resume', { phone: '416-555-0100' }).mask('Suite 200 416-555-0100')).toBe('Suite 200 ');
+  });
+
   it('cuts only the phone before a year range', () => {
     expect(sent('+44 20 7946 0958 2019 - Present')).toEqual([' 2019 - Present']);
   });

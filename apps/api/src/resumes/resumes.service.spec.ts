@@ -363,4 +363,120 @@ describe('the general resume', () => {
     h.db.update(resumes).set({ approvedPdf: Buffer.from('%PDF-old') }).run();
     expect((await svc.pdf()).bytes.toString()).toBe('%PDF-old');
   });
+
+  const edited = () => record('I run web services.');
+  const tick = () => new Promise((done) => setImmediate(done));
+
+  it('current(record) with the switch off throws 404', () => {
+    putCareer(h, { enabled: false });
+    expect(() => svc.current(edited())).toThrow(NotFoundException);
+    expect(printer).not.toHaveBeenCalled();
+  });
+
+  it('the stored print and a draft record print side by side, and neither is made again', async () => {
+    await svc.general();
+    const stored = release;
+    expect((await svc.draftOf(edited())).view.state).toBe('printing');
+    const draft = release;
+    await svc.general();
+    await svc.draftOf(edited());
+    expect(printed.map((r) => r.lines.at(-1)!.text)).toEqual(['I build web services.', 'I run web services.']);
+    stored();
+    draft();
+    await tick();
+    expect(await svc.general()).toMatchObject({ state: 'ready', hash: printed[0].hash });
+    expect((await svc.draftOf(edited())).view).toMatchObject({ state: 'ready', hash: printed[1].hash });
+    expect(printer).toHaveBeenCalledTimes(2);
+  });
+
+  it('printed waits for the print, and two records waiting at once are each printed once', async () => {
+    let done = 0;
+    const first = svc.printed(edited()).finally(() => done++);
+    const releaseFirst = release;
+    const second = svc.printed(record('I test web services.'));
+    await tick();
+    expect(done).toBe(0);
+    releaseFirst(); // its print has lost the slot to the second record's by now
+    await tick();
+    expect(printer).toHaveBeenCalledTimes(2);
+    release();
+    expect((await Promise.all([first, second])).map((d) => d.view.hash)).toEqual(printed.map((r) => r.hash));
+  });
+
+  it('a failed draft print is told to everyone waiting, once, then printed again', async () => {
+    outcome = async () => answer({ ok: false, pages: 1, why: 'order' });
+    const both = [svc.printed(edited()), svc.printed(edited())];
+    await tick();
+    release();
+    expect((await Promise.all(both)).map((d) => d.view.state)).toEqual(['check-failed', 'check-failed']);
+    expect(printer).toHaveBeenCalledTimes(1);
+    outcome = async () => answer();
+    expect((await svc.draftOf(edited())).view.state).toBe('printing');
+    expect(printer).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed draft print is not printed again by a poll, only after printed() took the failure', async () => {
+    outcome = async () => answer({ ok: false, pages: 1, why: 'order' });
+    await svc.draftOf(edited());
+    release();
+    await tick();
+    for (const n of [1, 2]) expect([n, (await svc.draftOf(edited())).view.state]).toEqual([n, 'check-failed']);
+    expect(printer).toHaveBeenCalledTimes(1);
+    expect((await svc.printed(edited())).view.state).toBe('check-failed');
+    expect((await svc.draftOf(edited())).view.state).toBe('printing');
+    expect(printer).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['only the draft holds', '\uE123', 'I build web\uE123 services.', 'Change this suggestion'],
+    ['the record holds too', 'w', 'I test web services.', 'Change this line in My career'],
+    ['neither record holds (a heading)', '\uE999', 'I test web services.', 'Change this line in My career'],
+  ])('a draft print missing a character %s says what to change', async (_, char, words, what) => {
+    outcome = async () => answer({ ok: false, pages: 1, why: 'char', char, line: 4, where: 's1' });
+    const waits = svc.printed(record(words));
+    await tick();
+    release();
+    expect((await waits).view.reason).toBe(`The resume font has no “${char}”. ${what}: “${words}”`);
+  });
+
+  it('a failed print that lost the draft slot leaves the newer print in it', async () => {
+    outcome = async () => answer({ ok: false, pages: 1, why: 'order' });
+    const old = svc.printed(edited());
+    await tick();
+    const first = release;
+    outcome = async () => answer();
+    await svc.draftOf(record('I test web services.'));
+    first();
+    expect((await old).view.state).toBe('check-failed');
+    await svc.draftOf(record('I test web services.'));
+    expect(printer).toHaveBeenCalledTimes(2);
+  });
+
+  it('after adoptDraftPrint the saved draft is not printed again', async () => {
+    const waits = svc.printed(edited());
+    await tick();
+    release();
+    const d = await waits;
+    svc.adoptDraftPrint(d.print);
+    setRecord(edited());
+    expect(await svc.general()).toMatchObject({ state: 'ready', hash: d.view.hash });
+    expect(printer).toHaveBeenCalledTimes(1);
+  });
+
+  it('approveRow writes the given draft as the general row, new or over the old one, and bumps nothing', async () => {
+    jobCopy();
+    const from = version();
+    for (const [text, pdf] of [['I run web services.', '%PDF-one'], ['I test web services.', '%PDF-two']]) {
+      outcome = async () => ({ pdf: Buffer.from(pdf), check: passed });
+      const waits = svc.printed(record(text));
+      await tick();
+      release();
+      const d = await waits;
+      svc.approveRow(d);
+      expect(rows().slice(1)).toEqual([{ id: 2, jobId: null, approvedJson: JSON.stringify(d.doc), approvedText: `Alex Doe\nSpringfield\n555-0100 • alex@example.com\nSUMMARY\n${text}`, approvedPdf: Buffer.from(pdf), approvedHash: d.view.hash, approvedAt: new Date(7), updatedAt: new Date(7) }]);
+      expect(d.view.hash).toBe(printed.at(-1)!.hash);
+    }
+    expect(rows()[0].approvedText).toBe('FOR JOB 3');
+    expect(version()).toBe(from);
+  });
 });

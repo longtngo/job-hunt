@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { normText, round1 } from './learning';
+import { normNfc, normText, round1 } from './learning';
 import { BREAKDOWN_KEYS, type BreakdownKey, type ScoreOutput } from './schemas';
 import { effectiveScore, type YourScores } from './your-scores';
 
@@ -183,34 +183,35 @@ export const skillKey = (name: string): string => {
   return key === 'golang' ? 'go' : key;
 };
 
-/** `part` stands in `text` as whole words: where it starts or ends in a letter or digit, the word does not go on there. A "+" or
+/** The `part` found at `at` is whole words there: where it starts or ends in a letter or digit, the word does not go on. A "+" or
  * "#" goes on with a word ("C" is not in "C#"); a dot does not, so ".NET" stands in "ASP.NET". After a "+" or "#" only another of
  * the two goes on ("C++" stands in "C++17"). */
-function standsIn(text: string, part: string): boolean {
+export function standsAt(text: string, part: string, at: number): boolean {
   // The last character by hand: V8 misses a two-unit letter with /[\p{L}]$/u.
   const last = (s: string) => Array.from(s.slice(-2)).at(-1) ?? '';
   const opens = /^[\p{L}\p{M}\p{N}]/u.test(part);
   const closes = /^[\p{L}\p{M}\p{N}+#]/u.test(last(part));
   const goesOn = /[+#]$/.test(part) ? /^[+#]/ : /^[\p{L}\p{M}\p{N}+#]/u;
-  for (let i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + 1)) {
-    const end = i + part.length;
-    if (opens && /^[\p{L}\p{M}\p{N}]/u.test(last(text.slice(0, i)))) continue;
-    if (closes && goesOn.test(text.slice(end, end + 2))) continue;
-    return true;
-  }
+  const end = at + part.length;
+  if (opens && /^[\p{L}\p{M}\p{N}]/u.test(last(text.slice(0, at)))) return false;
+  return !(closes && goesOn.test(text.slice(end, end + 2)));
+}
+
+/** `part` stands in `text` as whole words somewhere. */
+export function standsIn(text: string, part: string): boolean {
+  for (let i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + 1)) if (standsAt(text, part, i)) return true;
   return false;
 }
 
 /** A reply's option keeps its yes or close, when no list skill is behind it, only if its evidence is in the resume. Evidence
  * under 3 characters says something only as the skill's own name. */
 export function prove(reply: SkillMatchCall, resume: string): StoredMatch {
-  const norm = (s: string) => normText(s).normalize('NFC');
-  const text = norm(resume);
+  const text = normNfc(resume);
   const checked = <G extends SkillGate>(g: G) => ({
     ...g,
     options: g.options.map((o) => {
-      const evidence = norm(o.evidence);
-      const says = evidence.length >= 3 || skillKey(evidence) === skillKey(norm(o.skill));
+      const evidence = normNfc(o.evidence);
+      const says = evidence.length >= 3 || skillKey(evidence) === skillKey(normNfc(o.skill));
       return { ...o, proven: evidence !== '' && says && standsIn(text, evidence) };
     }),
   });

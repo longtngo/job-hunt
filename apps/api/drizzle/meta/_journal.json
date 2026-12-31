@@ -351,6 +351,13 @@
       "when": 1798699771697,
       "tag": "0049_resumes",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1798716459670,
+      "tag": "0050_resume_drafts",
+      "breakpoints": true
     }
   ]
 }
