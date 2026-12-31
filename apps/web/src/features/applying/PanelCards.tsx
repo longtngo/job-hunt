@@ -155,8 +155,8 @@ function QuestionCard({ r, q, first, late, onAddToChat }: { r: ApplyRunDetail; q
         </label>
       )}
       <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-        Or <Button variant="link" className={LINK} disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>take control and type it yourself</Button> ·{' '}
-        <Leave busy={busy} onSkip={skip} bare />
+        Or <Button variant="link" className={LINK} disabled={busy} onClick={() => once('take', () => ctl.mutateAsync(true))}>take control and type it yourself</Button>
+        <span>or <Leave busy={busy} onSkip={skip} bare /></span>
       </div>
     </div>
   );
