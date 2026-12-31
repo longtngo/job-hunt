@@ -4,7 +4,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 // approved copy stays, and is inert with the switch off): this file is in the shared-profile project (one worker).
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 30_000 };
-// No name or contact lines: the profile needs no apply details, and the file is `Resume.pdf`.
+// No name or contact lines: the profile needs no apply details.
 const RESUME = ['Summary', 'I build web services.', 'Experience', 'Engineer', 'Acme • Jan 2020 - Present', '- Built the billing service',
   // Enough lines that the reading view scrolls at every width below.
   ...Array.from({ length: 60 }, (_, n) => `- Shipped report ${n + 1}`)].join('\n');
@@ -62,7 +62,8 @@ test('switch on, Resumes tab, page, Approve, status line; switch off hides the t
   }
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole('button', { name: 'Approve' }).click();
-  await expect(page.getByText(/^Approved .+\. Applications get Resume\.pdf\.$/)).toBeVisible(WAIT);
+  // The name starts with the initials another spec may have left in the profile.
+  await expect(page.getByText(/^Approved .+\. Applications get ([A-Z]+-)?Resume\.pdf\.$/)).toBeVisible(WAIT);
   await on(request, false);
   await page.reload();
   // The link to the hidden tab lands on the Inbox once the app knows the switch is off: before that, no tab count means anything.
