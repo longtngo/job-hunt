@@ -30,7 +30,7 @@ function tailOf(raw: string): string | undefined {
 export const noAnswer = () => new ApiError(503, DOWN);
 
 // Resolved against the page origin so relative paths also work under Node's fetch (tests).
-export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive?: boolean): Promise<T> {
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive?: boolean): Promise<Response> {
   const isForm = body instanceof FormData;
   const res = await fetch(new URL(`/api/${path}`, window.location.origin), {
     method,
@@ -43,6 +43,16 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     const raw = await res.text().catch(() => '');
     throw new ApiError(res.status, errorText(raw, res.status), tailOf(raw));
   }
-  const text = await res.text();
+  return res;
+}
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive?: boolean): Promise<T> {
+  const text = await (await send(method, path, body, signal, keepalive)).text();
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** A file and the name the server gives it (Content-Disposition); the same errors as `api`. */
+export async function apiBlob(path: string, signal?: AbortSignal): Promise<{ blob: Blob; name: string | null }> {
+  const res = await send('GET', path, undefined, signal);
+  return { blob: await res.blob(), name: /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? null };
 }

@@ -1,28 +1,13 @@
 // A fake RunHost for the runner's chrome specs: records every call in order, with the profile rules of the catalogs.
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { ApplyReason, ApplyReviewAt, ApplyStop, ApplyTurn, RunStep, SavedAnswer } from '@jh/shared';
 import type { LanguageModel } from 'ai';
 import { fakeModels, type Models } from '../../ai/models';
 import type { RunJson } from '../../db/schema';
+import type { ResumeFile } from '../../resumes/current';
 import { ApplyRunner, type RunHost, type RunnerOpts } from '../runner';
 import { type FormRoute, type Forms, type Gated, withGated } from './forms';
 
 type State = 'running' | 'waiting' | 'review' | 'stopped' | 'confirm';
-
-/** The catalogs' 3000-byte resume: one shared file, written atomically when missing (no temp dir per process). */
-export const resumeFile = (): string => {
-  const dir = join(tmpdir(), 'jh-apply-resume');
-  mkdirSync(dir, { recursive: true });
-  const resume = join(dir, 'resume.pdf'); // the specs expect this file name in the POST
-  if (!existsSync(resume) || statSync(resume).size !== 3000) {
-    const part = `${resume}.${process.pid}.${Math.random().toString(36).slice(2)}`;
-    writeFileSync(part, Buffer.alloc(3000, 'r'));
-    renameSync(part, resume);
-  }
-  return resume;
-};
 
 export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; toolCalls?: number; firstForEmployer?: (host: string) => boolean; blocked?: (url: string, full: boolean) => number | { other: number; pending: boolean } | null; saved?: SavedAnswer[]; include?: string[] } = {}) {
   const calls: string[] = [];
@@ -49,7 +34,9 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; toolCa
       job: () => ({ company: 'Acme', title: 'Engineer', url: 'http://127.0.0.1/', description: 'Build things.', ingested: st.ingested }),
       profile: () => ({
         details: { fullName: 'Ada Lovelace', email: 'ada@x.io', phone: '5550100', authorizedUs: 'Yes' as const },
-        resumePath: resumeFile(),
+        resume: { name: 'resume.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(3000, 'r') } as ResumeFile | null, // the specs expect this file name in the POST
+        resumeName: 'resume.pdf' as string | null,
+        resumeSource: 'uploaded' as 'uploaded' | 'general',
         resumeText: 'Ada Lovelace. Engineer.',
         stop: o.stop ?? 'never',
         reviewAt: o.reviewAt ?? 'page',
@@ -59,6 +46,7 @@ export function fakeHost(o: { stop?: ApplyStop; reviewAt?: ApplyReviewAt; toolCa
         const b = o.blocked?.(url, full) ?? null;
         return typeof b === 'number' ? { other: b, pending: false } : b;
       },
+      resumeName: (): string | null => 'resume.pdf',
       saved: () => o.saved ?? [],
       include: () => o.include ?? [],
       firstForEmployer: (h: string): boolean => {

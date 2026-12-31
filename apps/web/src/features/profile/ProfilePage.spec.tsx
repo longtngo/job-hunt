@@ -59,6 +59,14 @@ describe('ProfilePage', () => {
     expect(screen.queryByText(/You changed your profile/)).toBeNull();
   });
 
+  it('the Resume card names the uploaded file, not the one applications get', async () => {
+    serve({ applyResume: 'AD-Resume.pdf' });
+    renderWithClient(<ProfilePage />);
+    const card = within(need((await screen.findByRole('heading', { name: 'Resume' })).closest('section'), 'Resume section'));
+    expect(card.getByText('cv.pdf')).toBeTruthy();
+    expect(card.queryByText('AD-Resume.pdf')).toBeNull();
+  });
+
   it('first run: empty preferences render with defaults', async () => {
     serve({ preferences: {}, resumeFile: null });
     renderWithClient(<ProfilePage />);

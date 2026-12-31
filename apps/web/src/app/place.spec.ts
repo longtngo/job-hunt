@@ -23,6 +23,11 @@ describe('place', () => {
     expect(formatPlace(parsePlace(input))).toBe(out);
   });
 
+  it('parses ?tab=resumes and writes it back', () => {
+    expect(parsePlace('?tab=resumes').tab).toBe('resumes');
+    expect(formatPlace(parsePlace('?tab=resumes'))).toBe('?tab=resumes');
+  });
+
   it('keeps a section on the profile tab', () => {
     expect(parsePlace('?tab=settings&section=apply')).toEqual({ tab: 'profile', section: 'apply', job: null, chat: null, run: null });
   });

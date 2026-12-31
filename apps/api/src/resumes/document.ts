@@ -1,0 +1,202 @@
+import { normDates, type Block, type Career, type Head, type Job, type Line, type ResumeDoc, type Run, type Study } from '@jh/shared';
+import { BULLET, join, norm, RESUME_HEADINGS, sourceText, tokens, type Person } from '../career/text';
+
+/** The general resume as a document: the uploaded text gives the order, the record every printed word (backlog 246). */
+
+/** `emphasis`: per line of `sourceText().own`. */
+export type BuildInput = { text: string; career: Career; emphasis: Run[][] | null; person: Person; city: string | null };
+/** `line`: 1-based, into `sourceText().own`; null when `text` is a record line with no place in the upload. */
+export type Built = { doc: ResumeDoc } | { refused: { line: number | null; text: string } };
+
+/** Between the parts of a job's meta line; captured, so the line is put back as it was. */
+const SEPARATOR = /(\s+[•|·]\s+)/;
+const YEAR = /(?:19|20)\d{2}/;
+const YEAR_LED = /^(?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?\b/;
+/** "February - May 2026": the start takes the end's year. */
+const dateOf = (s: string) => normDates(s.replace(/^(\p{L}+\.?)(\s*(?:[-–—]|\bto\b)\s*\p{L}+\.?,? )((?:19|20)\d{2})$/iu, '$1 $3$2$3'));
+const segments = (meta: string) => meta.split(SEPARATOR).filter((_, n) => n % 2 === 0);
+
+/** The meta line with only the parts the person changed swapped; a changed field it never had goes at its end. */
+function metaLine(meta: string, { picks }: Job, was: Head) {
+  const parts = meta.split(SEPARATOR);
+  const at = (test: (s: string) => boolean) => parts.findIndex((s, n) => n % 2 === 0 && test(s));
+  const employer = at((s) => norm(s) === norm(was.employer));
+  const place = at((s) => !!was.place && norm(s) === norm(was.place));
+  const dates = parts.findIndex((s, n) => n % 2 === 0 && n !== employer && n !== place && YEAR.test(s));
+  for (const [field, n] of [['employer', employer], ['place', place], ['dates', dates]] as const) {
+    const now = picks[field]?.value;
+    if (now === undefined || now === was[field]) continue;
+    if (n < 0) parts.push(parts[1] ?? ' • ', now);
+    else parts[n] = now;
+  }
+  return parts.reduce((out, s, n) => (n % 2 || !s ? out : out ? out + parts[n - 1] + s : s), '');
+}
+
+/** Where a new bullet goes: after the last one in the range, else at `otherwise`. */
+function afterBullets(blocks: Block[], from: number, to: number, otherwise: number) {
+  for (let n = to - 1; n >= from; n--) if (blocks[n].kind === 'bullet') return n + 1;
+  return otherwise;
+}
+
+export function buildDocument({ text, career, emphasis, person, city }: BuildInput): Built {
+  const t = sourceText(text, 'resume', person);
+  // A name or a contact value in capitals is no heading.
+  // ponytail: any other short line in capitals is one, an acronym-only line with no bullet too; the upload's font sizes would tell them apart.
+  const isHeading = (l: string) =>
+    !BULLET.test(l) && (RESUME_HEADINGS.test(l) || (l.length <= 40 && l === l.toUpperCase() && /\p{L}/u.test(l) && !/[:.]$/.test(l) && t.mask(l) === l));
+
+  const cityWords = new Set(tokens(city ?? ''));
+  const personal = (l: string, i: number) => t.contact[i] || t.mask(l).includes('[name]');
+  const nothingElse = (l: string) => tokens(t.mask(l).replace(/\[name\]/g, '')).every((w) => cityWords.has(w));
+  const firstHeading = t.own.findIndex(isHeading);
+  // The header and its repeats go before lines are joined: one can fall inside a bullet.
+  // Above the first heading, whatever else a line holds goes with its name or contact value (a postal code).
+  const kept = t.own.flatMap((line, i) =>
+    personal(line, i) && (i < firstHeading || (t.own.indexOf(line) !== t.own.lastIndexOf(line) && nothingElse(line))) ? [] : [{ line, i }]);
+
+  const printedJob = (j: Job) => j.status === 'in' && j.onResume === 'yes';
+  const jobLines = career.jobs.flatMap((j) => j.lines);
+  const used = new Set<Line>();
+  /** The longest run of lines from `k` that is an item's source words, the current job's first. */
+  const placed = (k: number, job: Job | null) => {
+    const items = [...(job?.lines ?? []), ...career.summary, ...career.lists, ...career.unplaced, ...jobLines];
+    for (let n = Math.min(8, kept.length - k); n > 0; n--) {
+      const run = kept.slice(k, k + n);
+      const src = join(run.map((x) => x.line));
+      const item = items.find((x) => !used.has(x) && x.src === src);
+      if (item) return { item, run };
+    }
+    return null;
+  };
+  const runs = (lines: typeof kept, printed: string) => lines.flatMap((x) => emphasis?.[x.i] ?? []).filter((r) => printed.includes(r.s));
+
+  const headed = new Set<Job>();
+  /** The job whose head is these two lines; its dates only tell two of one name apart. */
+  const jobAt = (title: string, meta: string) => {
+    const parts = segments(meta);
+    const found = career.jobs.flatMap((j) => {
+      const was = j.heads.resume;
+      return j.onResume === 'yes' && !headed.has(j) && was && norm(was.title) === norm(title) && parts.some((s) => norm(s) === norm(was.employer))
+        ? [{ job: j, was }] : [];
+    });
+    return found.find(({ was }) => parts.some((s) => dateOf(s) === was.dates)) ?? found[0];
+  };
+
+  const studied = new Set<Study>();
+  /** A year-led line and what follows it, when the record holds two of its degree, school and year there. */
+  const studyAt = (k: number) => {
+    let end = k + 1;
+    while (end < kept.length && !isHeading(kept[end].line) && !YEAR_LED.test(kept[end].line)) end++;
+    const run = kept.slice(k, end);
+    const words = new Set(tokens(run.map((x) => x.line).join(' ')));
+    const held = (e: Study) => [e.degree, e.school, e.year].filter((v) => tokens(v).every((w) => words.has(w))).length;
+    const study = [3, 2].flatMap((count) => career.education.filter((e) => !studied.has(e) && held(e) === count))[0];
+    return study ? { study, run, edited: held(study) < 3 } : null;
+  };
+
+  /** A "Label:" line, over up to four lines, that lists the job's skills. */
+  const skillsAt = (k: number, job: Job) => {
+    const label = /^[^:]+:/.exec(kept[k].line)?.[0];
+    if (!label || !job.skills.length) return null;
+    const want = norm(`${label} ${job.skills.join(', ')}`);
+    for (let n = 1; n <= Math.min(4, kept.length - k); n++) {
+      const run = kept.slice(k, k + n);
+      if (norm(join(run.map((x) => x.line))) === want) return { label, run };
+    }
+    return null;
+  };
+
+  const sections: ResumeDoc['sections'] = [];
+  /** The sections that held the summary's and the lists' own lines, in order. */
+  const home = new Map<Line[], Set<ResumeDoc['sections'][number]>>();
+  const skillLines = new Set<Block>();
+  let job: Job | null = null;
+  for (let k = 0; k < kept.length;) {
+    const { line, i } = kept[k];
+    const refused = { refused: { line: i + 1, text: line } };
+    if (isHeading(line)) {
+      sections.push({ title: line, blocks: [] });
+      job = null;
+      k++;
+      continue;
+    }
+    const section = sections.at(-1);
+    let block: Block | null = null;
+    let taken = 1;
+    let hit, head, years, study, skills;
+    if ((hit = placed(k, job))) {
+      const { item, run } = hit;
+      used.add(item);
+      const box = [career.summary, career.lists].find((b) => b.includes(item));
+      if (box && section) home.set(box, (home.get(box) ?? new Set()).add(section));
+      const owner = career.jobs.find((j) => j.lines.includes(item));
+      if (item.status === 'in' && (!owner || printedJob(owner))) {
+        block = { kind: BULLET.test(line) ? 'bullet' : 'plain', text: item.text, runs: runs(run, item.text), ids: [item.id] };
+      }
+      taken = run.length;
+    } else if (k + 1 < kept.length && (head = jobAt(line, kept[k + 1].line))) {
+      const { job: found, was } = head;
+      job = found;
+      headed.add(found);
+      const now = (f: keyof Head) => found.picks[f]?.value ?? was[f];
+      const current = { title: now('title'), employer: now('employer'), place: now('place'), dates: now('dates') };
+      if (printedJob(found)) block = { kind: 'job', id: found.id, head: current, lines: [current.title, metaLine(kept[k + 1].line, found, was)] };
+      taken = 2;
+    } else if ((years = YEAR_LED.exec(line)?.[0]) && (study = studyAt(k))) {
+      const { study: e, run, edited } = study;
+      studied.add(e);
+      const lines = edited ? [e.degree, e.school] : [line.slice(years.length).trim(), ...run.slice(1).map((x) => x.line)];
+      const head = { title: e.degree, employer: e.school, place: '', dates: edited ? e.year : years };
+      if (e.status === 'in') block = { kind: 'education', id: e.id, head, lines: lines.filter(Boolean) };
+      taken = run.length;
+    } else if (job && (skills = skillsAt(k, job))) {
+      if (printedJob(job)) {
+        const text = `${skills.label} ${job.skills.join(', ')}`;
+        block = { kind: 'plain', text, runs: runs(skills.run, text), ids: [] };
+        skillLines.add(block);
+      }
+      taken = skills.run.length;
+    } else if (!BULLET.test(line) && line.length <= 40 && line.endsWith(':')) {
+      if (!job || printedJob(job)) block = { kind: 'label', text: line, runs: runs([kept[k]], line), ids: [] };
+    } else return refused;
+    if (block) {
+      if (!section) return refused;
+      section.blocks.push(block);
+    }
+    k += taken;
+  }
+
+  // Every other `in` line of the record: with its job's bullets, or its section's.
+  // Not `unplaced`: each is a line of the upload, and one missed here is a header line that must not print.
+  const unused = (lines: Line[]) => lines.filter((x) => x.status === 'in' && !used.has(x));
+  const bullets = (lines: Line[]) => lines.map((x): Block => ({ kind: 'bullet', text: x.text, runs: [], ids: [x.id] }));
+  const noPlace = (x: Line) => ({ refused: { line: null, text: x.text } });
+  for (const j of career.jobs.filter(printedJob)) {
+    const add = unused(j.lines);
+    if (!add.length) continue;
+    const isHead = (b: Block) => b.kind === 'job' && b.id === j.id;
+    const blocks = sections.find((s) => s.blocks.some(isHead))?.blocks;
+    if (!blocks) return noPlace(add[0]);
+    const from = blocks.findIndex(isHead) + 1;
+    const next = blocks.findIndex((b, n) => n >= from && 'head' in b);
+    const to = next < 0 ? blocks.length : next;
+    const tail = blocks.findIndex((b, n) => n >= from && n < to && (b.kind === 'label' || skillLines.has(b)));
+    blocks.splice(afterBullets(blocks, from, to, tail < 0 ? to : tail), 0, ...bullets(add));
+  }
+  for (const box of [career.summary, career.lists]) {
+    const add = unused(box);
+    if (!add.length) continue;
+    const held = [...(home.get(box) ?? [])];
+    const bulleted = held.find((s) => s.blocks.some((b) => b.kind === 'bullet' && box.some((x) => x.id === b.ids[0])));
+    const blocks = (bulleted ?? held[0])?.blocks;
+    if (!blocks) return noPlace(add[0]);
+    blocks.splice(afterBullets(blocks, 0, blocks.length, blocks.length), 0, ...bullets(add));
+  }
+
+  // A section of "Label: rest" lines is a table.
+  for (const { blocks } of sections) {
+    const rest = blocks.filter((b) => b.kind !== 'bullet');
+    if (rest.every((b) => b.kind === 'plain' && /^[^:]{1,40}: \S/.test(b.text))) for (const b of rest) b.kind = 'pair';
+  }
+  return { doc: { v: 1, sections } };
+}

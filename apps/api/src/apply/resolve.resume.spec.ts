@@ -9,10 +9,14 @@ const f = (label: string, o: Partial<Field> = {}): Field => ({
   id: `f${++n}`, kind: 'file', label, name: null, required: false, options: [], value: '', stamped: false, userValue: false, formValue: '', attrs: '', placeholder: null, section: '', ...o,
 });
 const details: ApplyDetails = { fullName: 'Ada Lovelace', email: 'ada@x.io' };
-const ctx = (o: Partial<ResolveCtx> = {}): ResolveCtx => ({ details, resumePath: '/r/resume.pdf', saved: [], answers: {}, ...o });
+const ctx = (o: Partial<ResolveCtx> = {}): ResolveCtx => ({ details, resumeName: 'resume.pdf', saved: [], answers: {}, ...o });
 const uploads = (fields: Field[], c = ctx()) => resolveRules(fields, c).plans.map((p) => p.action === 'upload');
 
 describe('the resume goes to one slot, the best-labelled', () => {
+  it('the resume plan value is the file name string (the run record keeps a name)', () => {
+    const [plan] = resolveRules([f('Resume')], ctx({ resumeName: 'AD-Resume.pdf' })).plans;
+    expect(plan).toMatchObject({ action: 'upload', value: 'AD-Resume.pdf', source: 'resume-file' });
+  });
   const docs = { section: 'Resume & Documents' };
   it('under "Resume & Documents" only the Resume slot gets the file', () => {
     const fields = [f('Resume *', { ...docs, required: true }), f('Transcript', docs), f('Writing sample', docs), f('Attach', docs), f('Certificate of study', docs), f('References', docs)];
@@ -30,10 +34,10 @@ describe('the resume goes to one slot, the best-labelled', () => {
   });
   it('resumeSlot: none without a resume path or a resume field; with two, the first labelled for it', () => {
     const [a, b, c] = [f('Portfolio', { required: true }), f('Attach', { section: 'Resume' }), f('CV')];
-    expect(resumeSlot([a, b, c], '/r/resume.pdf')).toBe(c.id);
-    expect(resumeSlot([a, b], '/r/resume.pdf')).toBe(b.id);
+    expect(resumeSlot([a, b, c], 'resume.pdf')).toBe(c.id);
+    expect(resumeSlot([a, b], 'resume.pdf')).toBe(b.id);
     expect(resumeSlot([a, b, c], null)).toBeUndefined();
-    expect(resumeSlot([a], '/r/resume.pdf')).toBeUndefined();
+    expect(resumeSlot([a], 'resume.pdf')).toBeUndefined();
   });
 });
 

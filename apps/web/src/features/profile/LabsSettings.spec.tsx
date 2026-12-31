@@ -55,6 +55,14 @@ describe('LabsSettings', () => {
     expect(word('Off')).toBeTruthy();
   });
 
+  it('says what Optimized resumes does on, and what off means', async () => {
+    serve(() => data({ enabled: false }));
+    server.use(http.get('*/api/career', () => HttpResponse.json({ on: true, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 })));
+    renderWithClient(<LabsSettings />);
+    expect(await screen.findByText('Reads your resume and LinkedIn into one career record and prints your resume from it.')).toBeTruthy();
+    expect(screen.getByText('Off: applications get the file you uploaded, and the Resumes tab is hidden.')).toBeTruthy();
+  });
+
   it.each([
     ['always', /and stops for you to review before submitting\.$/],
     ['unsure', /and stops for you to review when it is unsure, you answered something, or the employer is new to you\.$/],

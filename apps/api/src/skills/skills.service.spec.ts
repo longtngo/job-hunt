@@ -4,7 +4,8 @@ import { APICallError, LoadAPIKeyError } from 'ai';
 import { and, asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModels } from '../ai/models';
-import { jobs, profile, ratingEvents, runs, skillList, skillMatches, statusEvents } from '../db/schema';
+import { putCareer } from '../career/state';
+import { jobs, profile, ratingEvents, resumes, runs, skillList, skillMatches, statusEvents } from '../db/schema';
 import { makeFixture, scoreOut, seedRun, type Fixture } from '../jobs/test-helpers';
 import { handlers } from '../pipeline/handlers';
 import type { PipelineService } from '../pipeline/pipeline.service';
@@ -12,7 +13,7 @@ import { FakeReader } from '../reader/page-reader';
 import { ProfileService } from '../profile/profile.service';
 import { SkillsView } from './skills-view';
 import { SkillsService } from './skills.service';
-import { hashOf, LIST_FAILED, putList, queueMatch, readSettings, resumeKeyOf, savePage, skillSettings } from './state';
+import { aboutOf, hashOf, LIST_FAILED, putList, queueMatch, readSettings, resumeKeyOf, savePage, skillSettings, uploadedAbout } from './state';
 import { fakes, HOLD, LIST, option, PARSE, REPLY, skill, type Task } from './test-helpers';
 
 const loggedOut = () => new APICallError({ message: 'please log in', url: 'x', requestBodyValues: {}, data: { errorKind: 'rate_limit' } });
@@ -83,6 +84,22 @@ const ensure = (id: number) => {
   svc.wake();
   return waits;
 };
+
+it('aboutOf gives the approved text while on, uploadedAbout the upload', () => {
+  setResume('UPLOADED', 'LINKEDIN');
+  putCareer(f.handle, { enabled: true });
+  db().insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: 'GENERAL', approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+  expect(aboutOf(f.handle)).toEqual({ resumeText: 'GENERAL', linkedinText: 'LINKEDIN' });
+  expect(uploadedAbout(f.handle)).toEqual({ resumeText: 'UPLOADED', linkedinText: 'LINKEDIN' });
+});
+
+it('an upload while a copy is approved leaves a stopped list stopped (I10)', () => {
+  putCareer(f.handle, { enabled: true });
+  db().insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: 'GENERAL', approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+  putList(f.handle, { heldKey: 'held', heldWhy: 'stopped' });
+  profiles.update({ resumeText: 'NEW UPLOAD' });
+  expect(readSettings(f.handle).heldKey).toBe('held');
+});
 
 describe('mode off (I11)', () => {
   it('queues nothing, saves no page and makes no call; a queued row stays queued', async () => {
@@ -842,8 +859,7 @@ describe('Stop and Undo', () => {
     await flush();
   };
   const newText = async (t: string) => {
-    setResume(t);
-    (profiles as unknown as { textChanged(): void }).textChanged();
+    profiles.update({ resumeText: t });
     await flush();
   };
   /** A first list, then what each further list call answers. */

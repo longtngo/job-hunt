@@ -11,7 +11,7 @@ const f = (label: string, o: Partial<Field> = {}): Field => ({
   id: 'f', kind: 'text', label, name: null, required: false, options: [], value: '', stamped: false, userValue: false, formValue: '', attrs: '', placeholder: null, section: '', ...o,
 });
 const details: ApplyDetails = { fullName: 'Alex Example', email: 'alex@example.com', gender: 'Male', race: 'Asian', veteran: 'I am not a protected veteran', disability: 'No, I do not have a disability' as ApplyDetails['disability'] }; // the brief's long form, kept so the main-text absence check is meaningful
-const ctx = (saved: SavedAnswer[] = []): ResolveCtx => ({ details, resumePath: null, saved, answers: {} });
+const ctx = (saved: SavedAnswer[] = []): ResolveCtx => ({ details, resumeName: null, saved, answers: {} });
 const sv = (question: string, answer: string): SavedAnswer => ({ id: 1, key: question.toLowerCase(), question, answer, uses: 0, lastUsedOn: null, secret: false });
 const g = f('Gender', { id: 'g', kind: 'select', options: ['Man', 'Woman', 'Decline'] });
 const title = f('Title', { id: 'title', kind: 'select', options: ['Mr', 'Ms', 'Mx'] });

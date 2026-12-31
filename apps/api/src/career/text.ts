@@ -23,7 +23,7 @@ export type Extract = {
 export const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}+#]/gu, '');
 export const tokens = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}+#]+/gu) ?? [];
 
-const RESUME_HEADINGS = /^(summary|profile|about|objective|experience|work experience|professional experience|employment|employment history|work history|education|skills|technical skills|certifications|areas of expertise|relevant experience|professional summary|career summary|career history|projects|core competencies|key skills|languages|awards):?$/i;
+export const RESUME_HEADINGS = /^(summary|profile|about|objective|experience|work experience|professional experience|employment|employment history|work history|education|skills|technical skills|certifications|areas of expertise|relevant experience|professional summary|career summary|career history|projects|core competencies|key skills|languages|awards):?$/i;
 /** LinkedIn's headings above other people, and above the person's own parts. */
 const OTHERS = /^(activity|recommendations|who your viewers also viewed|people you may know|people also viewed|more profiles for you|you might like|pages for you)$/i;
 const OWN = /^(about|experience|education|licenses & certifications|skills|projects|volunteering|languages|honors & awards)$/i;
@@ -85,9 +85,9 @@ const refuse = (why: string): never => {
   throw new ReplyRefused(why);
 };
 
-const BULLET = /^(?:[•●▪■◦‣⁃∙·]\s*|[*\-–—]\s+)+/;
+export const BULLET = /^(?:[•●▪■◦‣⁃∙·]\s*|[*\-–—]\s+)+/;
 /** Cited lines as one: a word broken by a "-" at a line's end joins without a space. */
-const join = (lines: string[]) => lines.reduce((all, l) => (!all ? l.replace(BULLET, '') : /\S-$/.test(all) ? all + l : `${all} ${l}`), '');
+export const join = (lines: string[]) => lines.reduce((all, l) => (!all ? l.replace(BULLET, '') : /\S-$/.test(all) ? all + l : `${all} ${l}`), '');
 
 const has = (cited: Set<string>, value: string) => tokens(value).every((w) => cited.has(w));
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];

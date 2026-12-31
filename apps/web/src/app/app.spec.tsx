@@ -114,6 +114,114 @@ describe('App shell', () => {
     expect(screen.getByRole('tab', { name: 'Inbox 1' })).toBeTruthy();
     expect(within(screen.getByRole('tab', { name: /^Searches/ })).queryByRole('img')).toBeNull();
   });
+  describe('the Resumes tab', () => {
+    const career = (on: boolean) => http.get('*/api/career', () => HttpResponse.json({ on, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 }));
+    beforeEach(() => server.use(
+      http.get('*/api/resumes/general', () => HttpResponse.json({ state: 'not-read', reason: 'My career has not read your resume yet.', action: 'career', check: null, hash: null, approvedAt: null, changed: false, uploadedName: null, generalName: 'AD-Resume.pdf', career: 'none' })),
+    ));
+    const names = (all: HTMLElement[]) => all.map((b) => b.textContent!.replace(/\d.*$/, '').trim());
+
+    it('shows only while Optimized resumes is on, between Applying and Board, desktop and phone', async () => {
+      for (const on of [false, true]) {
+        for (const phone of [false, true]) {
+          const l = phone ? layout() : null;
+          server.use(career(on), http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, jobs: [job(1)] })));
+          renderApp();
+          const items = () => (phone ? within(screen.getByRole('navigation', { name: 'Main' })).getAllByRole('button') : screen.getAllByRole('tab'));
+          try {
+            await waitFor(() => expect(qc.getQueryData(['career'])).toBeTruthy());
+            await waitFor(() => expect(names(items())).toEqual(['Inbox', 'Applying', ...(on ? ['Resumes'] : []), 'Board', 'Searches', 'Activity']));
+          } finally { l?.restore(); } // left in place, the phone layout would fail the tests after this one
+          cleanup();
+          localStorage.removeItem('jh.tabs');
+        }
+      }
+    });
+
+    it('is drawn at once, before the switch has answered, when it showed last time', async () => {
+      localStorage.setItem('jh.tabs', JSON.stringify({ resumes: true }));
+      server.use(http.get('*/api/career', () => new Promise<never>(() => undefined)));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      expect(await screen.findByRole('tab', { name: 'Resumes' })).toBeTruthy();
+    });
+
+    it('opens its page and writes it to the address', async () => {
+      server.use(career(true));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Resumes' }));
+      expect(await screen.findByRole('tabpanel', { name: 'Resumes' })).toBeTruthy();
+      expect(window.location.search).toBe('?tab=resumes');
+    });
+
+    it('the contact fix opens Application answers', async () => {
+      server.use(career(true), http.get('*/api/resumes/general', () => HttpResponse.json({ state: 'check-failed', reason: 'x', action: 'profile', check: null, hash: null, approvedAt: null, changed: false, uploadedName: null, generalName: 'AD-Resume.pdf', career: 'done' })));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Resumes' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open Application answers' }));
+      expect(await screen.findByRole('heading', { level: 2, name: 'Application answers' })).toBeTruthy();
+    });
+
+    it('a link to Resumes with the switch off lands on the Inbox, replacing the address', async () => {
+      window.history.replaceState(null, '', '/?tab=resumes');
+      const before = window.history.length;
+      server.use(career(false));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      await waitFor(() => expect(window.location.search).toBe(''));
+      expect(window.history.length).toBe(before);
+      expect(screen.getByRole('tab', { name: 'Inbox 1' }).getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('its Go to Inbox and Read my resume lead there', async () => {
+      server.use(career(true));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      const openTab = async () => fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Resumes' }));
+      await openTab();
+      fireEvent.click(await screen.findByRole('button', { name: 'Go to Inbox' }));
+      expect(window.location.search).toBe('');
+      await openTab();
+      fireEvent.click(await screen.findByRole('button', { name: 'Read my resume' }));
+      expect(window.location.search).toBe('?tab=settings&section=career');
+    });
+
+    it('phone layout: the resume page takes the title bar and keeps the page switch', async () => {
+      const l = layout();
+      try {
+        server.use(career(true));
+        serve({ jobs: [job(1)] });
+        renderApp();
+        const nav = within(await screen.findByRole('navigation', { name: 'Main' }));
+        fireEvent.click(await nav.findByRole('button', { name: 'Resumes' }));
+        expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Resumes');
+        fireEvent.click(await screen.findByRole('button', { name: /^General resume/ }));
+        const titleBar = () => screen.getByRole('heading', { level: 1 }).closest('.hidden'); // jsdom lays nothing out: the class is what hides it
+        await waitFor(() => expect(titleBar()).toBeTruthy());
+        expect(screen.getAllByRole('navigation', { name: 'Main' })).toHaveLength(1);
+        expect(screen.getAllByRole('main')).toHaveLength(1);
+        fireEvent.click(within(screen.getByRole('region', { name: 'General resume' })).getByRole('button', { name: 'Resumes' }));
+        await waitFor(() => expect(titleBar()).toBeNull());
+        // The current page's own button, pressed on the resume page, goes back to the list.
+        fireEvent.click(screen.getByRole('button', { name: /^General resume/ }));
+        await waitFor(() => expect(titleBar()).toBeTruthy());
+        fireEvent.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('button', { name: 'Resumes' }));
+        expect(await screen.findByRole('button', { name: /^General resume/ })).toBeTruthy();
+        expect(titleBar()).toBeNull();
+      } finally { l.restore(); }
+    });
+
+    it('a link to Resumes with the switch on stays', async () => {
+      window.history.replaceState(null, '', '/?tab=resumes');
+      server.use(career(true));
+      serve({ jobs: [job(1)] });
+      renderApp();
+      expect((await screen.findByRole('tab', { name: 'Resumes' })).getAttribute('aria-selected')).toBe('true');
+      expect(window.location.search).toBe('?tab=resumes');
+    });
+  });
   it('Inbox is the default tab, counts initialized + ingested jobs', async () => {
     serve({
       jobs: [job(1), job(2), job(3, { status: 'initialized', progress: { step: 1, label: 'Reading' } }), job(4), job(5),

@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewInfo, AnswerInput, ApplyReason, ApplyTurn, Question } from '@jh/shared';
 import type { z } from 'zod';
 import type { Models } from '../ai/models';
-import { applyRuns, jobs, profile, ratingEvents, runs, savedAnswers, skillMatches, statusEvents } from '../db/schema';
+import { putCareer } from '../career/state';
+import { applyRuns, jobs, profile, ratingEvents, resumes, runs, savedAnswers, skillMatches, statusEvents } from '../db/schema';
 import { makeFixture, scoreOut, seedRun, type Fixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { ApplyService, basicsOf, urlRefused, type ApplyOpts, type Runner } from './apply.service';
@@ -536,11 +537,13 @@ describe('enqueue and remove (I9)', () => {
     expect(host(3).firstForEmployer('boards.example')).toBe(true);
   });
 
-  it('the host reads the profile: details, resume path and text, the stop policy, the review scope (on every call)', async () => {
+  it('the host reads the profile: details, resume file and text, the stop policy, the review scope (on every call)', async () => {
     f.handle.db.update(profile).set({ applyJson: JSON.stringify({ email: 'a@b.co', basicsConfirmed: true }), resumeFile: 'cv.pdf', resumeText: 'Ada', applyStop: 'always' }).where(eq(profile.id, 1)).run();
+    mkdirSync(join(f.home, 'resume'), { recursive: true });
+    writeFileSync(join(f.home, 'resume', 'cv.pdf'), '%PDF-cv');
     svc.enqueue([job()]);
     await flush();
-    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co', basicsConfirmed: true }, resumePath: join(f.home, 'resume', 'cv.pdf'), resumeText: 'Ada', stop: 'always', reviewAt: 'page', toolCalls: 8 });
+    expect(host(1).profile()).toEqual({ details: { email: 'a@b.co', basicsConfirmed: true }, resume: { name: 'cv.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-cv') }, resumeName: 'cv.pdf', resumeSource: 'uploaded', resumeText: 'Ada', stop: 'always', reviewAt: 'page', toolCalls: 8 });
     f.handle.db.update(profile).set({ applyReviewAt: 'end' }).where(eq(profile.id, 1)).run();
     expect(host(1).profile().reviewAt).toBe('end');
     f.handle.db.update(profile).set({ toolCalls: 23 }).where(eq(profile.id, 1)).run();
@@ -2161,7 +2164,65 @@ describe('attach a file', () => {
     expect(svc.detail(runId)).toMatchObject({ ask: null, savedResume: null });
     runners[0].ask = { key: 'k', label: 'Resume', resume: true, from: 'page', seq: 1 };
     f.handle.db.update(profile).set({ resumeFile: 'Ada_CV.pdf' }).where(eq(profile.id, 1)).run();
+    mkdirSync(join(f.home, 'resume'), { recursive: true });
+    writeFileSync(join(f.home, 'resume', 'Ada_CV.pdf'), CV);
     expect(svc.detail(runId)).toMatchObject({ ask: { key: 'k', label: 'Resume', resume: true, from: 'page', seq: 1 }, savedResume: 'Ada_CV.pdf' });
+  });
+});
+
+describe('the file applications get (backlog 246)', () => {
+  /** An uploaded resume on disk and an approved copy, with the switch `enabled`. */
+  const resumes246 = (enabled: boolean) => {
+    mkdirSync(join(f.home, 'resume'), { recursive: true });
+    writeFileSync(join(f.home, 'resume', 'Ada_CV.pdf'), '%PDF-up');
+    f.handle.db.update(profile).set({ applyJson: JSON.stringify({ fullName: 'Alex Doe', basicsConfirmed: true }), resumeFile: 'Ada_CV.pdf', resumeText: 'UPLOADED' }).where(eq(profile.id, 1)).run();
+    f.handle.db.insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: 'GENERAL', approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+    putCareer(f.handle, { enabled });
+  };
+  const started = async () => {
+    const { runId } = svc.enqueue([job()]).queued[0];
+    await flush();
+    runners[0].control = 'user';
+    return runId;
+  };
+
+  it.each([
+    [true, 'AD-Resume.pdf', '%PDF-g', 'GENERAL', 'general'],
+    [false, 'Ada_CV.pdf', '%PDF-up', 'UPLOADED', 'uploaded'],
+  ])('switch %s: a run gets the file and the text of the same resume (I1, I9)', async (enabled, name, bytes, text, source) => {
+    resumes246(enabled);
+    await started();
+    const p = host(1).profile();
+    expect([p.resume?.name, p.resume?.buffer.toString(), p.resumeText, p.resumeSource]).toEqual([name, bytes, text, source]);
+  });
+
+  it('a stored file that is gone keeps its name for the run, which stops on it, and on the label', async () => {
+    resumes246(false);
+    rmSync(join(f.home, 'resume', 'Ada_CV.pdf'));
+    const runId = await started();
+    expect(host(1).profile()).toMatchObject({ resume: null, resumeName: 'Ada_CV.pdf' });
+    expect(host(1).resumeName()).toBe('Ada_CV.pdf');
+    expect(svc.detail(runId).savedResume).toBe('Ada_CV.pdf');
+  });
+
+  it('attach with the saved resume sends the approved copy while on, and logs which resume', async () => {
+    resumes246(true);
+    const runId = await started();
+    const logged = vi.spyOn(Logger.prototype, 'log');
+    const p = svc.attach(runId, { saved: true }, new AbortController().signal);
+    await flush();
+    expect(runners[0].got).toMatchObject({ name: 'AD-Resume.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-g'), saved: true });
+    expect(logged.mock.calls.map(([m]) => m)).toContainEqual({ event: 'resume-source', source: 'general' });
+    runners[0].finishAttach();
+    await p;
+  });
+
+  it('detail names the file applications get', async () => {
+    resumes246(true);
+    const runId = await started();
+    expect(svc.detail(runId).savedResume).toBe('AD-Resume.pdf');
+    putCareer(f.handle, { enabled: false });
+    expect(svc.detail(runId).savedResume).toBe('Ada_CV.pdf');
   });
 });
 

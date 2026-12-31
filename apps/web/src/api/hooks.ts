@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
-import { api, ApiError, DOWN, noAnswer, notFound } from './client';
+import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
 
 export const hasPending = (d?: JobsData) => !!d && (!!d.aiPaused || d.jobs.some((j) => j.progress || j.matching));
 
@@ -309,7 +309,7 @@ export function usePostCheck(on: { started: (of: number) => void; finished: (las
   return q;
 }
 export const useRunPostCheck = () => useApi(() => api<{ started?: number } | undefined>('POST', 'post-check/run'), ['post-check'], { silent: true });
-export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile', 'career'], { silent: true }); // ProfilePage shows the error inline
+export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile', 'career', 'resumes'], { silent: true }); // ProfilePage shows the error inline
 export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so two score writes (a save, a note, a move back) never land out of order (I9).
 export const useSetScores = (jobId: number, meta?: { silent: true }) =>
@@ -772,16 +772,32 @@ const CAREER = ['career'];
 export const useCareer = () => useQuery({ queryKey: CAREER, queryFn: () => api<CareerView>('GET', 'career'), refetchInterval: (q) => (q.state.data?.state === 'running' ? 2000 : false) });
 export type CareerDone = { view: CareerView; undo: CareerPatch[]; undone?: number };
 /** Every write answers with the record: it is shown at once. One at a time, so each Undo restores the state before its own. */
-function useCareerWrite<V, R>(fn: (v: V) => Promise<R>, view: (r: R) => CareerView, meta?: { silent: true }) {
+function useCareerWrite<V, R>(fn: (v: V) => Promise<R>, view: (r: R) => CareerView, meta?: { silent: true }, stale: string[] = []) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn, meta, scope: { id: 'career' },
     onMutate: () => qc.cancelQueries({ queryKey: CAREER }),
-    onSuccess: (r) => { qc.setQueryData(CAREER, view(r)); },
+    onSuccess: (r) => { qc.setQueryData(CAREER, view(r)); for (const k of stale) void qc.invalidateQueries({ queryKey: [k] }); },
     onError: () => { void qc.invalidateQueries({ queryKey: CAREER }); },
   });
 }
 export const useCareerEdit = () => useCareerWrite((e: CareerEdit) => api<CareerDone>('POST', 'career/edit', e), (r) => r.view, { silent: true });
 export const useCareerRead = () => useCareerWrite(() => api<CareerView>('POST', 'career/read'), (r) => r);
 export const useCareerStop = () => useCareerWrite(() => api<CareerView>('POST', 'career/stop'), (r) => r);
-export const useCareerOn = () => useCareerWrite((on: boolean) => api<CareerView>('POST', 'career/on', { on }), (r) => r, { silent: true });
+// The switch changes which resume applications get, so everything that names or matches against it is read again.
+export const useCareerOn = () => useCareerWrite((on: boolean) => api<CareerView>('POST', 'career/on', { on }), (r) => r, { silent: true }, ['jobs', 'job', 'skills', 'resumes', 'profile']);
+
+/** The general resume (Resumes tab). Every route is a 404 while Optimized resumes is off, so `on` says whether to ask. */
+export const useGeneralResume = (on: boolean) => useQuery({ queryKey: ['resumes'], enabled: on, queryFn: () => api<GeneralView>('GET', 'resumes/general'), refetchInterval: (q) => (working(q.state.data?.state) ? 1000 : false) });
+/** The reading view of one print; a print never changes, so each hash is asked for once. */
+export const useResumeView = (hash: string | null) => useQuery({ queryKey: ['resumes', 'view', hash], enabled: hash !== null, staleTime: Infinity, queryFn: () => api<{ html: string }>('GET', `resumes/general/view?hash=${encodeURIComponent(hash!)}`) });
+export const useApproveResume = () => useApi((hash: string) => api<GeneralView>('POST', 'resumes/general/approve', { hash }), ['skills', 'resumes', 'profile'], { silent: true }); // the page shows the error inline
+export async function downloadGeneral(): Promise<void> {
+  const { blob, name } = await apiBlob('resumes/general/pdf');
+  const url = URL.createObjectURL(blob);
+  Object.assign(document.createElement('a'), { href: url, download: name ?? 'resume.pdf' }).click();
+  // Later, not now: older Safari and iOS read the address after the click has returned.
+  setTimeout(() => URL.revokeObjectURL(url));
+}
+/** A failure is toasted (query-client). */
+export const useDownloadResume = () => useMutation({ mutationFn: downloadGeneral });

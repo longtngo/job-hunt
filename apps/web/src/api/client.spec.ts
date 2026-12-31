@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw';
 import { server } from '../test/setup';
-import { api, ApiError } from './client';
+import { api, apiBlob, ApiError } from './client';
 
 const fail = (status: number, body: unknown, json = true) =>
   server.use(http.get('*/api/x', () => (json ? HttpResponse.json(body as object, { status }) : new HttpResponse(body as string, { status }))));
@@ -53,5 +53,22 @@ describe('api request header', () => {
     await api('DELETE', 'h');
     await api('POST', 'h', new FormData());
     expect(seen).toEqual(['GET:1', 'POST:1', 'PUT:1', 'DELETE:1', 'POST:1']);
+  });
+});
+
+describe('apiBlob', () => {
+  const pdf = (disposition?: string) => server.use(http.get('*/api/pdf', ({ request }) =>
+    new HttpResponse(`%PDF ${request.headers.get('x-job-hunt')}`, { headers: { 'content-type': 'application/pdf', ...(disposition && { 'content-disposition': disposition }) } })));
+  it('returns the bytes and the file name from Content-Disposition, or no name', async () => {
+    pdf('attachment; filename="-AD Resume $|[*].pdf"');
+    const got = await apiBlob('pdf');
+    expect([got.name, got.blob.size]).toEqual(['-AD Resume $|[*].pdf', '%PDF 1'.length]); // jsdom's Blob has no text(); the length says the body, x-job-hunt included, came through
+    pdf();
+    expect((await apiBlob('pdf')).name).toBeNull();
+  });
+  it('throws ApiError with the server message on a 409', async () => {
+    server.use(http.get('*/api/pdf', () => HttpResponse.json({ message: 'There is no PDF to download.' }, { status: 409 })));
+    const e = await apiBlob('pdf').then(() => null, (x: ApiError) => x);
+    expect([e instanceof ApiError, e?.status, e?.message]).toEqual([true, 409, 'There is no PDF to download.']);
   });
 });

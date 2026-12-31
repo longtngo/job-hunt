@@ -18,6 +18,7 @@ import { DB } from '../db/tokens';
 import { CLOCK, newestDone, originalLabel } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { storedApply } from '../profile/profile.service';
+import { effectiveText } from '../resumes/current';
 import { storedObject } from '../stored-json';
 import { jobForPage } from './job-for-page';
 import { clean, leaks, leftWhy, mayTell } from './policy';
@@ -140,6 +141,7 @@ export class FillService implements OnModuleDestroy {
     const prof = this.handle.db.select().from(profile).where(eq(profile.id, 1)).get()!;
     const details = storedApply(prof.applyJson);
     const saved = this.answers.list();
+    const resume = effectiveText(this.handle).text; // one read: the answers, the drafts and the quote check agree
 
     const run: Run = {
       id: randomUUID(), at: this.now(), ac: new AbortController(), items: new Map(),
@@ -158,7 +160,7 @@ export class FillService implements OnModuleDestroy {
     });
 
     // Any path: the rules only pick the file field; the bytes are read below, and a missing file says so there.
-    const { plans, leftover } = resolveRules(open, { details, resumePath: 'saved', saved, answers: {} });
+    const { plans, leftover } = resolveRules(open, { details, resumeName: 'saved', saved, answers: {} });
     const byId = new Map(open.map((f) => [f.id, f]));
     const essays: Asked[] = [];
     for (const p of plans) {
@@ -193,9 +195,9 @@ export class FillService implements OnModuleDestroy {
     this.trim();
     this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: input.mainFields.length, voluntary: vol.length, drafts: drafts.length });
 
-    if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, prof.resumeText, saved, details)).then(() => this.trim());
+    if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, resume, saved, details)).then(() => this.trim());
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
-    if (job && drafts.length) void this.draft(run, drafts, job, prof.resumeText, saved, details).then(() => this.trim());
+    if (job && drafts.length) void this.draft(run, drafts, job, resume, saved, details).then(() => this.trim());
     return this.reply(run);
   }
 

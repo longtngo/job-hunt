@@ -23,12 +23,14 @@ export interface TopBarProps {
   onProfile: () => void; onIntegrations?: () => void; name?: string | null; profileOpen?: boolean; onAdd?: () => void; searching?: boolean;
   /** The Applying tab: off with Apply for me, unless a run waits at "Did it go through?". */
   applyingShown?: boolean;
+  /** The Resumes tab: only while Optimized resumes is on. */
+  resumesShown?: boolean;
 }
 
 // A page tab as a plain word with a line under the current one. The `!` beats the dark theme's transparent border on the line variant.
 const TAB = 'h-full flex-none rounded-none border-0 border-b-2 border-transparent px-1 min-[900px]:px-2 after:hidden data-active:border-b-primary! data-active:font-semibold min-[1100px]:px-3';
 
-export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true }: TopBarProps) => {
+export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true, resumesShown = false }: TopBarProps) => {
   const compact = useCompact();
   const input = useRef<HTMLInputElement>(null);
   const icon = useRef<HTMLButtonElement>(null);
@@ -39,7 +41,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
     (icon.current ?? input.current)?.focus();
   };
   const box = (
-    <div className={cn('flex min-w-0 items-center gap-2 rounded-md border border-input bg-background pl-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50', compact ? 'h-11 flex-1' : 'ml-auto h-9 max-w-65 min-w-56 flex-[1_1_0]')}>
+    <div className={cn('flex min-w-0 items-center gap-2 rounded-md border border-input bg-background pl-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50', compact ? 'h-11 flex-1' : 'ml-auto h-9 max-w-65 min-w-56 flex-[1_1_0] max-[900px]:min-w-54')}>
       <Search className="size-4 flex-none text-muted-foreground" aria-hidden />
       <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact}
         className={cn('w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none', compact ? 'text-base' : 'text-sm')}
@@ -51,7 +53,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
   const logo = <img key="logo" src="/icon.svg" alt="" width={28} height={28} />;
   // One <header> and keyed children for both layouts: the profile menu stays mounted, open and focused, across the limit.
   return (
-    <header className={compact ? 'flex min-h-14 flex-none items-center gap-1 border-b bg-card py-1 pr-1 pl-4 [@media(height<480px)]:min-h-11 [@media(height<480px)]:py-0' : 'flex min-h-14 flex-none flex-wrap items-center gap-x-2 border-b bg-card px-4'}>
+    <header className={compact ? 'flex min-h-14 flex-none items-center gap-1 border-b bg-card py-1 pr-1 pl-4 [@media(height<480px)]:min-h-11 [@media(height<480px)]:py-0' : 'flex min-h-14 flex-none flex-wrap items-center gap-x-2 border-b bg-card px-4 max-[900px]:gap-x-1.5 max-[900px]:px-3'}>
       {compact ? (boxOpen ? [<div key="box" className="flex min-w-0 flex-1 pr-3">{box}</div>] : [
         logo,
         <h1 key="title" tabIndex={-1} className="ml-1 min-w-0 flex-1 truncate text-xl font-semibold outline-none">{title}</h1>,
@@ -72,12 +74,14 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
               <Capped n={applying} />{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}
             </Badge>
           )}</TabsTrigger>}
+          {resumesShown && <TabsTrigger value="resumes" data-nav="resumes" onClick={onNav} className={TAB}>Resumes</TabsTrigger>}
           <TabsTrigger value="board" data-nav="board" onClick={onNav} className={TAB}>Board</TabsTrigger>
           <TabsTrigger value="searches" data-nav="searches" onClick={onNav} className={TAB}>Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>
           <TabsTrigger value="activity" data-nav="activity" onClick={onNav} className={TAB}>Activity</TabsTrigger>
         </TabsList>,
         <Fragment key="box">{box}</Fragment>,
-        <Button key="add" variant="outline" aria-label="Add jobs" title="Add jobs" className="h-9 max-[1000px]:w-9 max-[1000px]:px-0" onClick={onAdd}><Plus /><span className="max-[1000px]:hidden">Add jobs</span></Button>,
+        // The Resumes tab takes the room of "Add jobs" a little sooner: with every count shown, one row holds.
+        <Button key="add" variant="outline" aria-label="Add jobs" title="Add jobs" className={cn('h-9', resumesShown ? 'max-[1100px]:w-9 max-[1100px]:px-0' : 'max-[1000px]:w-9 max-[1000px]:px-0')} onClick={onAdd}><Plus /><span className={resumesShown ? 'max-[1100px]:hidden' : 'max-[1000px]:hidden'}>Add jobs</span></Button>,
         profile,
       ]}
     </header>

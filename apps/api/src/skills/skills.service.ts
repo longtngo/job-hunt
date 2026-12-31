@@ -83,7 +83,7 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
       this.kick();
     });
     this.jobs.onIngested(() => this.kick());
-    this.profiles.onTextChanged(() => {
+    this.profiles.onEffectiveChanged(() => {
       this.db.update(skillList).set({ heldKey: null, heldWhy: null }).run(); // a new text is read, whatever was stopped or undone
       this.wake();
     });

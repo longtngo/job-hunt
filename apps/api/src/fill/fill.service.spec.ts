@@ -5,10 +5,11 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { classOf, selfIdTopic } from '../apply/resolve';
 import { BASE, row, ROWS } from '../apply/self-id.fixture';
-import { profile } from '../db/schema';
+import { putCareer } from '../career/state';
+import { profile, resumes } from '../db/schema';
 import { FillService } from './fill.service';
 import { leftWhy } from './policy';
-import { DESCRIPTION, DETAILS, field, idsIn, missing, setup, type Row, type Setup } from './test-fill';
+import { DESCRIPTION, DETAILS, field, idsIn, missing, RESUME, setup, type Row, type Setup } from './test-fill';
 
 let s: Setup;
 let fill: FillService;
@@ -124,6 +125,26 @@ describe('what never reaches the AI (I5, I18)', () => {
 });
 
 describe('what the AI wrote is checked', () => {
+  it('a fill drafts from, and checks quotes against, the approved text while on (backlog 246)', async () => {
+    const GENERAL = 'Led the ledger rewrite at Acme.';
+    s.h.db.insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: GENERAL, approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+    s.job(PAGE);
+    s.onMap = answer({ id: 'a', value: 'ledger', quote: 'led the ledger rewrite' });
+    const fill1 = async (enabled: boolean) => {
+      putCareer(s.h, { enabled });
+      s.map.length = s.essay.length = 0;
+      const r = await done(start([field('a', 'Q1'), essayField('w')]));
+      return [item(r, 'a'), [s.map[0], s.essay[0]].map((c) => [c.prompt.includes(GENERAL), c.prompt.includes(RESUME)])];
+    };
+    const on = await fill1(true);
+    expect(on[0]).toMatchObject({ quote: 'led the ledger rewrite' });
+    expect(on[1]).toEqual([[true, false], [true, false]]);
+    const off = await fill1(false);
+    expect(off[0]).toMatchObject({ state: 'fill', value: 'ledger' });
+    expect(off[0]).not.toHaveProperty('quote');
+    expect(off[1]).toEqual([[false, true], [false, true]]);
+  });
+
   const run = async (fields: ReturnType<typeof field>[], ...rows: Row[]) => {
     s.onMap = answer(...rows);
     return done(start(fields));

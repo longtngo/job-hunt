@@ -17,7 +17,7 @@ import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService, storedApply } from '../profile/profile.service';
 import { bounded, failure } from '../skills/skills.service';
-import { type About, aboutOf, hashOf, resumeKeyOf } from '../skills/state';
+import { type About, hashOf, resumeKeyOf, uploadedAbout } from '../skills/state';
 import { storedObject } from '../stored-json';
 import { applyEdit, EditRefused } from './edit';
 import { comparison, merge, removeLinkedin } from './merge';
@@ -102,7 +102,7 @@ export class CareerService implements OnModuleInit, OnModuleDestroy {
 
   /** The texts as they are read: LinkedIn's with the extra pages. */
   private texts(): About {
-    const { resumeText, linkedinText } = aboutOf(this.handle);
+    const { resumeText, linkedinText } = uploadedAbout(this.handle);
     const pages = Object.values(this.pages());
     return { resumeText, linkedinText: linkedinText?.trim() ? [linkedinText, ...pages].join('\n\n') : null };
   }
@@ -147,10 +147,10 @@ export class CareerService implements OnModuleInit, OnModuleDestroy {
   setOn(on: boolean): CareerView {
     if (on !== this.on()) {
       if (on) {
-        putCareer(this.handle, { enabled: true, heldKey: null });
+        this.profiles.effective('switch', () => putCareer(this.handle, { enabled: true, heldKey: null }));
         this.wake();
       } else {
-        putCareer(this.handle, { enabled: false, ...(readCareer(this.handle).state === 'running' && { state: 'none' as const }) });
+        this.profiles.effective('switch', () => putCareer(this.handle, { enabled: false, ...(readCareer(this.handle).state === 'running' && { state: 'none' as const }) }));
         this.ac?.abort();
       }
     }

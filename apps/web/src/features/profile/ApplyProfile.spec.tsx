@@ -666,3 +666,20 @@ describe('Voluntary questions', () => {
     expect(room()).toEqual(['', '58px']);
   });
 });
+
+describe('the resume applications get', () => {
+  const says = () => screen.getByText(/^When a form asks for a resume/).textContent;
+  // The upload may carry the general resume's own name: the server says which it is.
+  it.each([
+    ['uploaded', 'attaches your uploaded AD-Resume.pdf.'],
+    ['general', 'attaches AD-Resume.pdf, your approved general resume.'],
+  ])('Application details name the %s file, names being equal', async (applyResumeSource, words) => {
+    await open({ resumeFile: 'AD-Resume.pdf', applyResume: 'AD-Resume.pdf', applyResumeSource });
+    expect(says()).toContain(words);
+  });
+
+  it('with no file at all it says to upload one', async () => {
+    await open({ resumeFile: null, applyResume: null, applyResumeSource: null });
+    expect(says()).toContain('attaches your uploaded resume (none yet: upload one under Resume and preferences).');
+  });
+});

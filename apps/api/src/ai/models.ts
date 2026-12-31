@@ -231,18 +231,21 @@ const fakeReportSkills = (text: string): ReportSkillsCall => ({
 });
 
 const JOB_HEAD = /^(.+) at (.+?), ((?:[A-Z][a-z]{2} )?\d{4}) - ((?:[A-Z][a-z]{2} )?\d{4}|Present)$/;
-/** The fake career reading knows these lines: `<Title> at <Employer>, Jan 2020 - Present` starts a job; the `- ` lines and the
- * `Skills: a, b` line under it are its own; `Certification: <name>, <issuer>, <year>` and `Education: <degree>, <school>, <year>`;
+const UNDER_HEAD = /^(.+) • ([A-Z][a-z]{2} \d{4}) - ([A-Z][a-z]{2} \d{4}|Present)$/;
+/** The fake career reading knows these lines: `<Title> at <Employer>, Jan 2020 - Present` starts a job, as does a title line over
+ * `<Employer> • Jan 2020 - Present`; the `- ` lines and the `Skills: a, b` line under it are its own; `Certification: <name>, <issuer>, <year>` and `Education: <degree>, <school>, <year>`;
  * a line that starts with `I ` is a summary. Nothing else is cited. */
 const fakeCareerRead = (text: string): CareerReadCall => {
   const out: CareerReadCall = { jobs: [], education: [], certifications: [], summary: [], skillLists: [], ignore: [] };
   let job: CareerReadCall['jobs'][number] | undefined;
-  for (const [, number, raw] of text.matchAll(/^(\d+)\| (.*)$/gm)) {
-    const n = Number(number);
-    const line = JSON.parse(`"${raw}"`) as string;
+  const sent = [...text.matchAll(/^(\d+)\| (.*)$/gm)].map(([, number, raw]) => ({ n: Number(number), line: JSON.parse(`"${raw}"`) as string }));
+  for (let i = 0; i < sent.length; i++) {
+    const { n, line } = sent[i];
     const head = JOB_HEAD.exec(line);
     const skills = /^Skills: (.+)$/.exec(line)?.[1];
+    const under = UNDER_HEAD.exec(sent[i + 1]?.line ?? '');
     if (head) out.jobs.push((job = { title: head[1], employer: head[2], place: null, start: head[3], end: head[4], head: [n], lines: [], skillLines: [], skills: [] }));
+    else if (under) out.jobs.push((job = { title: line, employer: under[1], place: null, start: under[2], end: under[3], head: [n, sent[++i].n], lines: [], skillLines: [], skills: [] }));
     else if (job && /^[-•] /.test(line)) job.lines.push([n]);
     else if (job && skills) {
       job.skillLines.push(n);

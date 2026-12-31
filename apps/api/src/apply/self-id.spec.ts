@@ -49,13 +49,13 @@ describe('one list of personal questions', () => {
   it('non-binary and major life activity questions are never rememberable and never sent', () => {
     for (const label of ['Do you identify as non-binary?', 'Do you have a condition that limits a major life activity?']) {
       const f = { ...row(45), label };
-      expect(resolveRules([f], { details: BASE, resumePath: null, saved: [], answers: {} }).plans[0].ask).toMatchObject({ reason: 'voluntary', rememberable: false });
+      expect(resolveRules([f], { details: BASE, resumeName: null, saved: [], answers: {} }).plans[0].ask).toMatchObject({ reason: 'voluntary', rememberable: false });
       expect([mapInputs([], BASE, [saved(label, 'x')]).sent, leftWhy(f, true)]).toEqual([[], 'voluntary']);
     }
   });
 
   it('I7: a newly voluntary question is never rememberable and never sent as a saved answer', () => {
-    expect(resolveRules([row(45)], { details: BASE, resumePath: null, saved: [], answers: {} }).plans[0].ask).toMatchObject({ reason: 'voluntary', rememberable: false });
+    expect(resolveRules([row(45)], { details: BASE, resumeName: null, saved: [], answers: {} }).plans[0].ask).toMatchObject({ reason: 'voluntary', rememberable: false });
     expect(mapInputs([], BASE, [saved('What is your religion?', 'x'), saved('Years of Go', '8')]).sent.map((s) => s.question)).toEqual(['Years of Go']);
   });
 });
@@ -264,7 +264,7 @@ describe('one voluntary call per field', () => {
 
   it('I2: no voluntary field in the main call, on or off; candidate keys are the allow-list', () => {
     for (const d of [BASE, ON]) {
-      const left = ROWS.flatMap((_, i) => resolveRules([row(i)], { details: d, resumePath: null, saved: [], answers: {} }).leftover);
+      const left = ROWS.flatMap((_, i) => resolveRules([row(i)], { details: d, resumeName: null, saved: [], answers: {} }).leftover);
       // another person's question stays in the main call, saved-only and with no detail
       const m = mapInputs(left.filter((f) => f.id !== 'r98'), d, []);
       expect(m.mainFields.filter((f) => selfIdTopic(f) || isVoluntary([f.label, f.attrs, ...f.options].join('\n'))).map((f) => f.id)).toEqual([]);

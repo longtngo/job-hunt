@@ -145,13 +145,13 @@ const show = (p: FillPlan): string => (p.action === 'ask' ? 'ASK' : p.action ===
 
 /** What the rules alone do with one field; LEFT when they leave it to the AI. */
 export function rulePlan(f: Field, details: ApplyDetails, answers: ResolveCtx['answers'] = {}): string {
-  const p = resolveRules([f], { details, resumePath: null, saved: [], answers }).plans[0];
+  const p = resolveRules([f], { details, resumeName: null, saved: [], answers }).plans[0];
   return p ? show(p) : 'LEFT';
 }
 
 /** What the rules, then the split into the two AI calls, do with one field. */
 export function planOf(f: Field, details: ApplyDetails): string {
-  const { plans, leftover } = resolveRules([f], { details, resumePath: null, saved: [], answers: {} });
+  const { plans, leftover } = resolveRules([f], { details, resumeName: null, saved: [], answers: {} });
   if (plans[0]) return show(plans[0]);
   const m = mapInputs(leftover, details, []);
   const vol = m.vol[0]?.input.fields[0] as { detail: string; label: string } | undefined;

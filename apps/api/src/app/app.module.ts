@@ -12,6 +12,7 @@ import { LearningModule } from '../learning/learning.module';
 import { PipelineModule } from '../pipeline/pipeline.module';
 import { PostCheckModule } from '../post-check/post-check.module';
 import { ProfileModule } from '../profile/profile.module';
+import { ResumesModule } from '../resumes/resumes.module';
 import { RoundsModule } from '../rounds/rounds.module';
 import { SearchModule } from '../search/search.module';
 import { SHELL } from '../shell/shell-mode';
@@ -21,7 +22,7 @@ import { HealthController } from './health.controller';
 import { PairingModule } from './pairing.controller';
 
 @Module({
-  imports: [ActivityModule, AiToolsModule, ApplyModule, CareerModule, ChatModule, DbModule, FillModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule, PairingModule] : [])],
+  imports: [ActivityModule, AiToolsModule, ApplyModule, CareerModule, ChatModule, DbModule, FillModule, IntegrationsModule, JobsModule, LearningModule, PipelineModule, PostCheckModule, ProfileModule, ResumesModule, RoundsModule, SearchModule, SkillsModule, ...(SHELL ? [ShellModule, PairingModule] : [])],
   controllers: [HealthController],
 })
 export class AppModule {}

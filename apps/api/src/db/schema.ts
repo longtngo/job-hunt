@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { APPLY_OPEN_STATES, APPLY_SLOT_STATES, DUP_AUTO_DEFAULT, TOOL_CALLS_DEFAULT, type ApplyRecord } from '@jh/shared';
-import { check, index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { blob, check, index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const ts = (name: string) => integer(name, { mode: 'timestamp_ms' });
 
@@ -560,3 +560,15 @@ export const career = sqliteTable('career', {
   /** +1 on each change of `careerJson`. */
   version: integer('version').notNull().default(0),
 });
+
+/** An approved resume (backlog 246): the general one has no job (at most one), or one per job. */
+export const resumes = sqliteTable('resumes', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  jobId: integer('job_id').unique(),
+  approvedJson: text('approved_json').notNull(),
+  approvedText: text('approved_text').notNull(),
+  approvedPdf: blob('approved_pdf', { mode: 'buffer' }).notNull(),
+  approvedHash: text('approved_hash').notNull(),
+  approvedAt: ts('approved_at').notNull(),
+  updatedAt: ts('updated_at').notNull(),
+}, () => [uniqueIndex('resumes_one_general').on(sql`(1)`).where(sql`job_id is null`)]);

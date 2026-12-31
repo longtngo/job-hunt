@@ -3,12 +3,13 @@
 // newsletter, a character counter, voluntary answers never remembered. The pages are the reviewers' shapes.
 import type { SavedAnswer } from '@jh/shared';
 import type { LanguageModel } from 'ai';
-import { describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
 import { savedKey } from './saved-answers';
-import { NE, OK_PAGE } from './test/forms';
-import { answering, posts, withRunner } from './test/host';
+import { type Forms, NE, OK_PAGE } from './test/forms';
+import { answering, type FakeHost, posts, withRunner } from './test/host';
 
 const T = 60_000;
 const form = (action: string, inner = NE, button = 'Submit') => `<form method=post action=${action}>${inner}<button type=submit>${button}</button></form>`;
@@ -57,10 +58,18 @@ describe('files: the resume is attached', () => {
   const wd = '<h3>Resume</h3><label for=cv>Select files</label><input id=cv type=file name=cv>';
   for (const [name, inner] of [['Greenhouse', gh], ['Workday', wd]] as const)
     it(`${name}: the resume is attached`, withRunner({ '/p': page(NE + inner), '/done': { html: OK_PAGE } }, { stop: 'always' }, async ({ f, h, runner }) => {
+      const prof = h.host.profile;
+      h.host.profile = () => ({ ...prof(), resumeSource: 'general' });
+      const logged = vi.spyOn(Logger.prototype, 'log');
       void runner.run(f.url('/p'));
       await h.until('review');
+      expect(logged.mock.calls.map(([m]) => m).filter((m) => (m as { event?: string }).event === 'resume-source')).toEqual([{ event: 'resume-source', source: 'general' }]);
+      logged.mockRestore();
       expect(await runner.page?.evaluate(() => document.querySelector<HTMLInputElement>('input[type=file]')?.files?.length)).toBe(1);
       expect(runner.snapshot().review?.fields.map((x) => x.value)).toContain('resume.pdf');
+      // The run record holds the file's name, never the file.
+      runner.approve();
+      await vi.waitFor(() => expect(h.records.flatMap((r) => r.fields ?? []).find((x) => x.label === 'Resume')?.value).toBe('resume.pdf'), { timeout: 20_000 });
     }), T);
 });
 
@@ -169,6 +178,27 @@ describe('a file the agent cannot attach stops the run', () => {
   }), T);
   it('an optional Portfolio file is skipped and the form goes on', withRunner({ '/p': filePage(NE + portfolio.replace(' required', '').replace(' *', '')), '/done': { html: OK_PAGE } }, { stop: 'never' }, async ({ f, h, runner }) => {
     await runner.run(f.url('/p'));
+    expect(h.calls).toContain('submitted');
+  }), T);
+});
+
+describe('a saved resume that is gone from disk (backlog 246)', () => {
+  const optional = '<label for=cv>Resume</label><input id=cv type=file name=cv>';
+  /** The profile's file cannot be read; `name` is the one it stores. */
+  const run = (name: string | null, check: (t: { f: Forms; h: FakeHost }) => void) =>
+    withRunner({ '/p': filePage(NE + optional), '/done': { html: OK_PAGE } }, { stop: 'never' }, async ({ f, h, runner }) => {
+      const prof = h.host.profile;
+      h.host.profile = () => ({ ...prof(), resume: null, resumeName: name });
+      await runner.run(f.url('/p'));
+      check({ f, h });
+    });
+
+  it('stops the run, even on an optional field: no application goes without the resume', run('resume.pdf', ({ f, h }) => {
+    expect(h.state).toEqual({ s: 'stopped', reason: 'needs-file' });
+    expect(h.steps).toContainEqual({ kind: 'bad', text: 'Your saved resume is missing. Nothing was sent.' });
+    expect(posts(f)).toEqual([]);
+  }), T);
+  it('with no file stored at all, the optional field is skipped and the form goes on', run(null, ({ h }) => {
     expect(h.calls).toContain('submitted');
   }), T);
 });

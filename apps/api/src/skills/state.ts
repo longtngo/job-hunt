@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { DbHandle } from '../db/db';
 import { jobs, profile, runs, skillList, skillMatches } from '../db/schema';
+import { effectiveText } from '../resumes/current';
 import { storedArray, storedObject } from '../stored-json';
 
 /** A queued match's error when the list failed for good and there is none stored. */
@@ -63,7 +64,13 @@ export function resumeKeyOf(p: About): string | null {
   return texts.some((t) => t.trim()) ? createHash('sha256').update(JSON.stringify(texts)).digest('hex') : null;
 }
 
+/** The resume applications get (backlog 246) and LinkedIn: what jobs are judged against. */
 export function aboutOf(h: DbHandle): About {
+  return { ...uploadedAbout(h), resumeText: effectiveText(h).text };
+}
+
+/** The texts as uploaded: what My career reads. */
+export function uploadedAbout(h: DbHandle): About {
   return h.db.select({ resumeText: profile.resumeText, linkedinText: profile.linkedinText }).from(profile).where(eq(profile.id, 1)).get()!; // row 1 always exists (db.ts)
 }
 

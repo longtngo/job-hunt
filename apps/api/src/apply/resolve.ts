@@ -15,7 +15,7 @@ import { longNumber, PHONE, savedKey } from './saved-answers';
 export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question; /** Left alone, aimed at an AI: listed with what the page holds. */ aimed?: true };
 export type ResolveCtx = {
   details: ApplyDetails;
-  resumePath: string | null;
+  resumeName: string | null;
   saved: SavedAnswer[];
   answers: Record<string, { value: string; source: 'asked' | 'essay' | 'essay-edited' | 'drafted' } | { skip: true }>;
   /** The user has had Take control in this run. */
@@ -154,8 +154,8 @@ const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference|photo
 const isResume = (f: Field): boolean => RESUME.test(f.label) || (RESUME.test(`${f.section} ${f.attrs}`) && !OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`));
 /** The one file field of the page that gets the resume: the first whose label names it and asks nothing about AI, then one asking about AI
  * that is not another document, then the first whose label names it, else the first that can take it. */
-export const resumeSlot = (fields: Field[], resumePath: string | null): string | undefined => {
-  const slots = resumePath ? fields.filter((f) => f.kind === 'file' && !f.userValue && isResume(f) && aimOf(f) !== 'trap') : [];
+export const resumeSlot = (fields: Field[], resumeName: string | null): string | undefined => {
+  const slots = resumeName ? fields.filter((f) => f.kind === 'file' && !f.userValue && isResume(f) && aimOf(f) !== 'trap') : [];
   const named = (f: Field) => RESUME.test(f.label);
   const best = slots.find((f) => named(f) && !aimOf(f)) ?? slots.find((f) => aimOf(f) && !OTHER_DOC.test(f.label));
   return (best ?? slots.find(named) ?? slots[0])?.id;
@@ -387,7 +387,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   // A file field that addresses an AI is left empty and listed; a required one then stops the run as any file we cannot attach.
   if (f.kind === 'file' && aimOf(f) === 'trap') return leftAimed(f, 'trap');
   if (f.kind === 'file')
-    return c.resumePath && f.id === resumeId ? { fieldId: f.id, action: 'upload', value: c.resumePath, source: 'resume-file' } : skip(f);
+    return c.resumeName && f.id === resumeId ? { fieldId: f.id, action: 'upload', value: c.resumeName, source: 'resume-file' } : skip(f);
   const a = c.answers[f.id];
   const aim = aimOf(f, c.flagged);
   if (aim) {
@@ -456,7 +456,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
 export function resolveRules(fields: Field[], ctx: ResolveCtx): { plans: FillPlan[]; leftover: Field[] } {
   const plans: FillPlan[] = [];
   const leftover: Field[] = [];
-  const resumeId = resumeSlot(fields, ctx.resumePath);
+  const resumeId = resumeSlot(fields, ctx.resumeName);
   for (const f of fields) {
     const p = rule(f, ctx, resumeId);
     if (p) plans.push(p);

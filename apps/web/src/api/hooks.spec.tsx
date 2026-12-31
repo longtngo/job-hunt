@@ -11,7 +11,7 @@ import {
   hasPending, useActivity, useAddAnswer, useAnswer, useApply, useApplyAction, useApplyRun, useApprove, useConfirmSent, useControl, useCreateManual, useDeleteAnswer, useDeleteRound, useDraftAgain, useEnqueue,
   useDupAnswer, useJob, useJobs, useKeepOpen, useOkRejected, useSameCopy, useUndoDupAnswer, useUndoNotDuplicate, useUndoOk, useMarkViewed, useMoveBack, useNotDuplicate, usePatchAnswer, usePatchJob, usePauseQueue, useResearchRound, useRun, useRunNext, useRuns, useSetAdjust, useSetNote, useSetScores, useSetStatus, useStartOver, useUndoMove, useSetMoveNote, useSetSourceFile,
   usePutProfile, useLostSave, useJobSkills, useMatchJob, useSkills, useSearches, useSearchRuns, useAddHit, useAiProbe, useWakeRefetch,
-  usePostRemoved,
+  usePostRemoved, downloadGeneral, useApproveResume, useCareerOn, useGeneralResume, useUploadResume,
 } from './hooks';
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
 
@@ -1121,5 +1121,71 @@ describe('the answers on a copy name their jobs (backlog 200)', () => {
     await waitFor(() => expect(gets).toBe(2));
     await new Promise((r) => setTimeout(r, 100));
     expect(gets).toBe(2);
+  });
+});
+
+describe('the general resume', () => {
+  const KEYS = ['jobs', 'job', 'skills', 'resumes', 'profile'];
+  const refreshed = async (run: (wrapper: ReturnType<typeof wrap>) => Promise<void>) => {
+    const qc = testQueryClient();
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+    await run(wrap(qc));
+    return new Set(spy.mock.calls.map(([f]) => f?.queryKey?.[0]));
+  };
+
+  it('approve posts the hash and refreshes jobs, job, skills, resumes and profile', async () => {
+    let sent: unknown;
+    server.use(http.post('*/api/resumes/general/approve', async ({ request }) => { sent = await request.json(); return HttpResponse.json({}); }));
+    const keys = await refreshed(async (wrapper) => {
+      const { result } = renderHook(() => useApproveResume(), { wrapper });
+      await act(() => result.current.mutateAsync('h1'));
+    });
+    expect(sent).toEqual({ hash: 'h1' });
+    for (const k of KEYS) expect(keys, k).toContain(k);
+  });
+
+  it('switching Optimized resumes refreshes the same keys', async () => {
+    server.use(http.post('*/api/career/on', () => HttpResponse.json({ on: true })));
+    const keys = await refreshed(async (wrapper) => {
+      const { result } = renderHook(() => useCareerOn(), { wrapper });
+      await act(() => result.current.mutateAsync(true));
+    });
+    for (const k of KEYS) expect(keys, k).toContain(k);
+  });
+
+  it('a new upload refreshes the general resume', async () => {
+    server.use(http.post('*/api/profile/resume', () => HttpResponse.json({})));
+    const keys = await refreshed(async (wrapper) => {
+      const { result } = renderHook(() => useUploadResume(), { wrapper });
+      await act(() => result.current.mutateAsync(new File(['x'], 'cv.pdf')));
+    });
+    expect(keys).toContain('resumes');
+  });
+
+  it('reads nothing while off, polls every second while reading or printing, and stops when ready', async () => {
+    let n = 0;
+    const states = ['reading', 'printing', 'ready'];
+    server.use(http.get('*/api/resumes/general', () => HttpResponse.json({ state: states[Math.min(n++, 2)] })));
+    const { result, rerender } = renderHook(({ on }) => useGeneralResume(on), { wrapper: wrap(testQueryClient()), initialProps: { on: false } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(n).toBe(0);
+    rerender({ on: true });
+    await waitFor(() => expect(result.current.data?.state).toBe('ready'), { timeout: 4000 });
+    await new Promise((r) => setTimeout(r, 1300));
+    expect(n).toBe(3);
+  }, 12000);
+
+  it('downloadGeneral clicks a link named by the server and frees its address', async () => {
+    server.use(http.get('*/api/resumes/general/pdf', () => new HttpResponse('%PDF', { headers: { 'content-disposition': 'attachment; filename="AD-Resume.pdf"' } })));
+    const made = vi.fn(() => 'blob:x'), freed = vi.fn();
+    Object.assign(URL, { createObjectURL: made, revokeObjectURL: freed });
+    const clicked: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicked.push(`${this.download} ${this.href} ${freed.mock.calls.length}`); });
+    await downloadGeneral();
+    click.mockRestore();
+    expect(clicked).toEqual(['AD-Resume.pdf blob:x 0']);
+    // Not in the click's own turn: older Safari has not started on the address yet.
+    expect(freed).not.toHaveBeenCalled();
+    await waitFor(() => expect(freed).toHaveBeenCalledWith('blob:x'));
   });
 });

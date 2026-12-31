@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { MatchVerdict, PostsCall, prompts, type ParseOutput } from '@jh/shared';
+import { CareerReadCall, MatchVerdict, PostsCall, prompts, type ParseOutput } from '@jh/shared';
 import { aiModels, fakeModels, mcpAttached, settingsFor, TOOLS, type Task } from './models';
 import { runTask } from './tasks';
 
@@ -218,6 +218,14 @@ describe('the fake learn and score models and learned dealbreakers', () => {
     const score = prompts.score({ resumeText: null, linkedinText: null, preferences: prefs }, parse, { none: 'unknown' }, [], null, {}, [{ id: 3, text: 'r' }, { id: 5, text: 's' }]);
     expect(await run('score', score)).toMatchObject({ learnedHit: ['d3'] });
     expect(await run('score', prompts.score({ resumeText: null, linkedinText: null, preferences: prefs }, parse, { none: 'unknown' }))).not.toHaveProperty('learnedHit');
+  });
+});
+
+describe('fake career read', () => {
+  it('reads a title line over `<Employer> • <dates>` as one job, and keeps its lines', async () => {
+    const lines = ['Experience', 'Engineer', 'Acme • Jan 2020 - Present', '- Built the billing service'];
+    const r = await runTask(fakeModels(), 'careerRead', prompts.careerRead('resume', lines), CareerReadCall, new AbortController().signal);
+    expect(r.output.jobs).toEqual([{ title: 'Engineer', employer: 'Acme', place: null, start: 'Jan 2020', end: 'Present', head: [2, 3], lines: [[4]], skillLines: [], skills: [] }]);
   });
 });
 

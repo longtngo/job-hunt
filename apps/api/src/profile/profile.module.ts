@@ -8,6 +8,6 @@ import { PROFILE_HOME, ProfileService } from './profile.service';
   imports: [PipelineModule],
   controllers: [ProfileController],
   providers: [ProfileService, { provide: PROFILE_HOME, useFactory: () => readConfig().home }],
-  exports: [ProfileService],
+  exports: [ProfileService, PROFILE_HOME],
 })
 export class ProfileModule {}

@@ -738,6 +738,9 @@ export const scoreWeights = z.strictObject({ skills: Weight, level: Weight, loca
 export interface ProfileData {
   preferences: Partial<Preferences>;
   resumeFile: string | null;
+  /** The name of the file applications get: the approved general resume's while on, else the upload's. */
+  applyResume: string | null;
+  applyResumeSource: 'uploaded' | 'general' | null;
   resumeImportedAt: number | null;
   version: number;
   /** Each criterion's weight. Every install reads all 1 until the Score weights card saves (scoreWeightsFromProfile). */

@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { DbModule } from '../db/db.module';
-import { applyRuns, jobs, profile, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { putCareer } from '../career/state';
+import { applyRuns, jobs, profile, ratingEvents, resumes, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import { JobsModule } from '../jobs/jobs.module';
 import { companyRecord, JobsService, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
@@ -916,6 +917,25 @@ describe('LinkedIn gate', () => {
 });
 
 describe('score claim', () => {
+  it('the score snapshot holds the approved text while on, the upload while off (I1, backlog 246)', async () => {
+    db().update(profile).set({ resumeText: 'UPLOADED' }).run();
+    db().insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: 'GENERAL', approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+    const f = fakes((r) => (r.kind === 'score' ? 'hold' : 'ok'));
+    const s = system(f);
+    const snapshot = async (enabled: boolean) => {
+      putCareer(handle, { enabled });
+      const [job] = mkJobs(s.svc, 1);
+      s.start();
+      await flush();
+      const read = f.of(job, 'score')[0].profile;
+      f.of(job, 'score')[0].resolve();
+      await flush();
+      return read;
+    };
+    expect(await snapshot(true)).toMatchObject({ resumeText: 'GENERAL' });
+    expect(await snapshot(false)).toMatchObject({ resumeText: 'UPLOADED' });
+  });
+
   it('snapshots the profile at claim and stores profile_version', async () => {
     db().update(profile).set({ version: 4, prefsJson: '{"a":1}', resumeText: 'cv', linkedinText: 'li' }).run();
     const f = fakes((r) => (r.kind === 'score' ? 'hold' : 'ok'));

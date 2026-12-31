@@ -126,7 +126,7 @@ describe('readPage: Lever Custom pronouns, scope and radios', () => {
     const custom = fields.filter((f) => f.kind === 'text');
     expect(custom.map((f) => f.label)).toEqual(['Custom']);
     expect(custom[0].attrs).toContain('Pronouns');
-    const ctx: ResolveCtx = { details: {}, resumePath: null, saved: [], answers: {} };
+    const ctx: ResolveCtx = { details: {}, resumeName: null, saved: [], answers: {} };
     expect(resolveRules(custom as never, ctx).plans).toMatchObject([{ action: 'ask', ask: { reason: 'voluntary' } }]);
   }, T2);
   it('a form#application-form holding a non-Lever .application-question (no .application-label) reads as main', async () => {

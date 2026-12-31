@@ -16,6 +16,7 @@ import { ReaderError } from '../reader/page-reader';
 import { AiTimeout } from '../ai/tasks';
 import { AI_PAUSE } from '../ai/classify';
 import { retryAt } from '../ai/reset-time';
+import { effectiveText } from '../resumes/current';
 import { queueMatch } from '../skills/state';
 import { needsLinkedinLane, type MatchPass } from './handlers';
 
@@ -411,6 +412,7 @@ export class PipelineService implements Enqueuer {
         ? tx.select({ version: profile.version, prefsJson: profile.prefsJson, resumeText: profile.resumeText, linkedinText: profile.linkedinText })
           .from(profile).where(eq(profile.id, 1)).get()
         : undefined;
+      if (snap) snap.resumeText = effectiveText(this.handle).text; // the resume applications get, read inside this claim
       const run = tx.update(runs)
         .set({ state: 'running', attempts: queued.attempts + 1, startedAt: new Date(), ...(snap && { profileVersion: snap.version }) })
         .where(and(eq(runs.id, queued.id), eq(runs.state, 'queued')))

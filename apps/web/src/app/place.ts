@@ -2,7 +2,7 @@ import type { SettingsTab } from '@/features/profile/SettingsPage';
 import type { JobSummary } from '@jh/shared';
 import { inboxLists, stageOf, type ListId, type PlaceContext, type Stage } from '@/lib/lists';
 
-export type Tab = 'inbox' | 'applying' | 'board' | 'searches' | 'activity' | 'profile';
+export type Tab = 'inbox' | 'applying' | 'resumes' | 'board' | 'searches' | 'activity' | 'profile';
 
 // Where the user is in the app, as the URL's query string spells it. `section` is the Settings sub-tab, only set when tab is 'profile'.
 // `list` is the Inbox list, only set on the Inbox and when it is not To decide. `stage` is the Board's: Finished, or the list a phone
@@ -23,7 +23,7 @@ const STAGES = new Map<string, NonNullable<Place['stage']>>((['screening', 'inte
 
 // URL spelling -> Tab. The inbox is the default (no `tab=`) and 'profile' is spelled `settings`, so neither is a key here.
 // A Map, not an object: `?tab=constructor` must not find Object.prototype members.
-const TAB_OF = new Map<string, Tab>([['board', 'board'], ['applying', 'applying'], ['searches', 'searches'], ['activity', 'activity'], ['settings', 'profile']]);
+const TAB_OF = new Map<string, Tab>([['board', 'board'], ['applying', 'applying'], ['resumes', 'resumes'], ['searches', 'searches'], ['activity', 'activity'], ['settings', 'profile']]);
 // A Record, so a new SettingsTab member fails to compile here until it is listed.
 const SECTIONS = Object.keys({ list: 1, profile: 1, career: 1, skills: 1, scoring: 1, learned: 1, apply: 1, integrations: 1, 'ai-tools': 1, app: 1, extension: 1, labs: 1 } satisfies Record<SettingsTab, 1>) as SettingsTab[];
 // The pages a company can stand over. Settings and an apply run have their own place.

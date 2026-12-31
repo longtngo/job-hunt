@@ -1,7 +1,6 @@
 // The runner's agent path (design §4 The runner): open the post, find the application form (clicking Apply), resolve
 // and fill it, ask what it cannot answer, stop for review per the policy, release (click forward) and check the outcome.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { basename } from 'node:path';
 import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import {
   type AnswerInput,
@@ -39,12 +38,14 @@ import { atSignInWall, pressesSend, CONFIRMATION, control, field, GREENHOUSE_HOS
 import type { Gate, UserRequest } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
+import type { ResumeFile, Source } from '../resumes/current';
 import { mapLeftover } from './ai-map';
 import { type Aim, aimOf, aimText, ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, sends, theirs, unmarked } from './resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)
-  profile(): { details: ApplyDetails; resumePath: string | null; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt; toolCalls: number };
+  profile(): { details: ApplyDetails; resume: ResumeFile | null; resumeName: string | null; resumeSource: Source; resumeText: string | null; stop: ApplyStop; reviewAt: ApplyReviewAt; toolCalls: number };
+  resumeName(): string | null; // `profile().resumeName` alone, without loading the file
   saved(): SavedAnswer[];
   include(): string[]; // the Reports row's include list; a draft's folders are filtered to it
   firstForEmployer(host: string): boolean; // no submitted run to this job's company on this host (Q-C)
@@ -725,7 +726,7 @@ export class ApplyRunner {
     }
     const f = fields.find((x) => x.id === id);
     if (!f || p !== this.runPage || this.ctl !== 'user') return; // the agent's own clicks raise none that count (I6); checked after the await, when control may have moved
-    this.chosen = { key: keyOf(f, fields), label: unmarked(f.label), resume: f.id === resumeSlot(fields, this.o.host.profile().resumePath), from: 'page', seq: ++this.askSeq, id: f.id, origin: new URL(p.url()).origin, ident: fileIdent(f, fields), doc: this.latest?.doc ?? '', raw: fileIdent(f, [f]) };
+    this.chosen = { key: keyOf(f, fields), label: unmarked(f.label), resume: f.id === resumeSlot(fields, this.o.host.resumeName()), from: 'page', seq: ++this.askSeq, id: f.id, origin: new URL(p.url()).origin, ident: fileIdent(f, fields), doc: this.latest?.doc ?? '', raw: fileIdent(f, [f]) };
     this.o.host.changed();
   }
 
@@ -1396,7 +1397,7 @@ export class ApplyRunner {
         const i = plans.findIndex((p) => p.fieldId === f.id);
         if (i >= 0 && theirs(f, this.flagged)) plans[i] = { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
       }
-      const filled = await this.fill(page, fresh.fields, plans);
+      const filled = await this.fill(page, fresh.fields, plans, prof);
       if (filled === 'stop') return this.notReadyStop(fresh, plans);
       if (filled === 'retry') {
         await sleep(this.t.actionMs, undefined, { signal: this.ac.signal });
@@ -1739,7 +1740,7 @@ export class ApplyRunner {
   /** Rules, then the AI for what is left; every question asked and answered. Null when aborted. */
   private async resolve(fields: Field[], prof: ReturnType<RunHost['profile']>, job: RunJob): Promise<FillPlan[] | null> {
     const { host } = this.o;
-    const ctx = (): ResolveCtx => ({ details: prof.details, resumePath: prof.resumePath, saved: host.saved(), answers: this.answers, controlled: this.tookControl > 0, flagged: this.flagged });
+    const ctx = (): ResolveCtx => ({ details: prof.details, resumeName: prof.resumeName, saved: host.saved(), answers: this.answers, controlled: this.tookControl > 0, flagged: this.flagged });
     // What each field's note says the page shows, recorded where the note is made (the context string is never parsed back).
     const noted: Record<string, string> = {};
     // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) is never
@@ -1856,10 +1857,10 @@ export class ApplyRunner {
     return { text: aimed ? null : (out?.output.text ?? null), lookups: mcp.length, folders, serversAttached: out?.mcpAttached ?? false, aimed };
   }
 
-  /** A file field the run cannot go past: one whose upload the page refused, one the user attached that reads empty after their input (`touched`), or a required one the agent has no file for. */
+  /** A file field the run cannot go past: one whose upload the page refused, one the user attached that reads empty after their input (`touched`), a required one the agent has no file for, or the resume's when the saved file cannot be read. */
   private fileStop(fields: Field[], prof: ReturnType<RunHost['profile']>): Field | undefined {
-    const slot = resumeSlot(fields, prof.resumePath);
-    return fields.find((f) => f.kind === 'file' && (this.uploads?.refusedOf(keyOf(f, fields)) !== undefined || (f.value === '' && this.touched.has(keyOf(f, fields))) || (f.required && !f.userValue && f.id !== slot)));
+    const slot = resumeSlot(fields, prof.resumeName);
+    return fields.find((f) => f.kind === 'file' && (this.uploads?.refusedOf(keyOf(f, fields)) !== undefined || (f.value === '' && this.touched.has(keyOf(f, fields))) || (f.required && !f.userValue && f.id !== slot) || (f.id === slot && !prof.resume)));
   }
 
   /** Stops the run on the field `fileStop` names (after any upload still unanswered is); true when it stopped. */
@@ -1873,12 +1874,14 @@ export class ApplyRunner {
     const file = this.fileStop(fields, prof);
     if (!file) return false;
     const reason = this.uploads?.refusedOf(keyOf(file, fields));
-    const resume = file.id === resumeSlot(fields, prof.resumePath);
+    const resume = file.id === resumeSlot(fields, prof.resumeName);
     host.step({
       kind: 'bad',
       text:
         reason === undefined && file.value === '' && this.touched.has(keyOf(file, fields))
           ? `${unmarked(file.label)} no longer shows your file. Attach it again${resume ? ', or use your saved resume' : ''}. ${applyCopy.notSent(gate.firstFill)}`
+          : reason === undefined && resume && !prof.resume
+          ? `Your saved resume is missing. ${applyCopy.notSent(gate.firstFill)}`
           : reason === undefined
           ? `This form asks for a file the agent can't attach: ${unmarked(file.label)}. ${applyCopy.notSent(gate.firstFill)} Open the post in your browser to finish.`
           : `${unmarked(file.label)} needs a file. The page did not take it (${reason}). ${applyCopy.notSent(gate.firstFill)}`,
@@ -1893,7 +1896,7 @@ export class ApplyRunner {
    * Fills each plan in DOM order: an instant visible/enabled check, then one action bounded by actionMs. A field not
    * ready is tried again next step ('retry'); not ready twice is the user's turn ('stop').
    */
-  private async fill(page: Page, fields: Field[], plans: FillPlan[]): Promise<'ok' | 'retry' | 'stop'> {
+  private async fill(page: Page, fields: Field[], plans: FillPlan[], prof: ReturnType<RunHost['profile']>): Promise<'ok' | 'retry' | 'stop'> {
     const { gate, host } = this.o;
     let missed = false;
     let n = 0;
@@ -1930,14 +1933,14 @@ export class ApplyRunner {
       }
       // A select that already reads what the agent wrote for this plan is not selected again (its change event would run the page's handlers again: a dependent list swapped, an autosave).
       if (p.action === 'select' && f.chosen?.length === 1 && f.chosen[0] === p.value && this.written[k] === p.value) continue;
-      const got = await this.act(page, f, p, k);
+      const got = await this.act(page, f, p, k, prof);
       if (got !== null) {
         if (picks) {
           gate.addFilled(got);
           plans[i] = loose(got) ? { ...withoutSaved(p), value: got, source: 'loose' } : { ...p, value: got }; // replaced, never mutated: the plan object is cached in aiPlans
           this.pickedFor[k] = asked;
         }
-        this.written[k] = p.action === 'upload' ? basename(got) : got;
+        this.written[k] = got;
         if (plans[i].source) this.wroteWith[k] = plans[i].source; // the plan as filled: a pick by overlap stays `loose`
         if (plans[i].savedId !== undefined) this.wroteSaved[k] = plans[i].savedId!;
         else delete this.wroteSaved[k];
@@ -1957,7 +1960,7 @@ export class ApplyRunner {
   }
 
   /** Puts the plan's value into the page: the value set (a typeahead's is the option it picked), or null when not ready. */
-  private async act(page: Page, f: Field, p: FillPlan, key: string): Promise<string | null> {
+  private async act(page: Page, f: Field, p: FillPlan, key: string, prof: ReturnType<RunHost['profile']>): Promise<string | null> {
     const value = p.value as string;
     let loc = page.locator(field(f.id));
     if (p.action === 'check') {
@@ -2001,12 +2004,13 @@ export class ApplyRunner {
         const up = this.uploads as UploadTracker;
         up.open(key);
         if (fileIdent(f, [f])) this.setInto[fileIdent(f, [f])] = { label: f.label, doc: this.latest?.doc ?? '', stepOf: this.latest?.stepOf ?? null, resume: true };
-        await loc.setInputFiles(value, o);
+        await loc.setInputFiles(prof.resume as ResumeFile, o); // `value` is its name; `fileStopped` stops before an upload `prof` has no file for
         const taken = await up.settle(key, this.ac.signal);
         if (taken !== 'taken') {
           this.o.host.step({ kind: 'bad', text: `${unmarked(f.label)}: the page did not take the file (${taken.refused})` });
           return null;
         }
+        this.log.log({ event: 'resume-source', source: prof.resumeSource });
       }
       return value;
     } catch {
@@ -2178,7 +2182,7 @@ export class ApplyRunner {
       const changed = !!aim && !p.aimed && now !== planned;
       const goes = p.aimed || changed ? now : (planned as string);
       const secret = isSecret(f);
-      const value = goes && secret ? HIDDEN : p.action === 'upload' ? basename(goes) : goes; // a secret is filled, never shown or recorded
+      const value = goes && secret ? HIDDEN : goes; // a secret is filled, never shown or recorded
       const label = unmarked(f.label);
       // An AI-use question left alone whose page default goes out anyway is not blank.
       const source = changed || (p.aimed && value) ? 'aimed' : p.source;

@@ -10,7 +10,7 @@ import { Shortcuts } from '@/features/shell/Shortcuts';
 import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
 import type { JobsData } from '@jh/shared';
-import { useAiAuth, useApply, useApplyEnabled, useApplyRun, useRunShown, useBrowser, useFinishSetup, useFollowJobs, useHealth, useJob, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
+import { useAiAuth, useApply, useApplyEnabled, useApplyRun, useRunShown, useBrowser, useCareer, useFinishSetup, useFollowJobs, useHealth, useJob, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
 import { AiPausedBanner, BrowserBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
 import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
@@ -22,6 +22,7 @@ import { useWakeToasts } from './useWakeToasts';
 import { readTabs, saveTabs } from './tabs-memory';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
+import { ResumesPage } from '@/features/resumes/ResumesPage';
 import { matches } from '@/lib/match';
 import { afterGone, focusFallback, focusLost, focusRest, focusShown, panel, undoOwnsFocus } from '@/lib/return-focus';
 import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
@@ -47,7 +48,7 @@ import { UnreadSide } from '@/features/inbox/UnreadLinks';
 import { CompanyAbout } from '@/features/company/CompanyAbout';
 import { CompanyList } from '@/features/company/CompanyList';
 import { atCompany, companyHits, companyPage } from '@/lib/company-page';
-import { useSplit, BOARD_KEEPS, JOB_KEEPS, LIST_MIN, SIDE_MIN } from '@/lib/resize';
+import { useSplit, HANDLE, BOARD_KEEPS, JOB_KEEPS, LIST_MIN, SIDE_MIN } from '@/lib/resize';
 import { useCompact, useMedia } from '@/lib/use-compact';
 
 
@@ -60,8 +61,6 @@ const entry = () => window.history.state as Entry;
 /** Cancelable, so the layer that takes it can say so and the ones under it leave it alone. */
 const ESCAPE = { key: 'Escape', bubbles: true, cancelable: true };
 
-/** The look of a divider that sets a column's width (lib/resize.ts). */
-const HANDLE = 'relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary';
 /** The words for the place under a company. */
 const placeName = (p: Place) => (p.tab === 'inbox' ? PLACE_NAMES[p.list ?? 'decide'] : p.stage === 'finished' ? PLACE_NAMES.finished : PAGE_NAMES[p.tab]);
 
@@ -137,9 +136,16 @@ export function App() {
   const showApplying = applyOn || confirms > 0 || (!apply && tab === 'applying');
   // Off, the page lists only the runs at "Did it go through?": the badge counts those, and answering the last one leaves the tab.
   useEffect(() => { if (apply && !showApplying && tab === 'applying') setTab('inbox'); }, [apply, showApplying, tab]);
+  // Optimized resumes: off hides the Resumes tab, and a link to it lands on the Inbox. Not known yet is not off.
+  const career = useCareer().data;
+  const resumesOff = career?.on === false;
+  useEffect(() => { if (resumesOff && tab === 'resumes') setTab('inbox'); }, [resumesOff, tab]);
   // While off, the Applying tab (unless a run is at "Did it go through?") and a run that is not shown fall back in the URL (by replace);
   // judged once the read has data. The Apply section is cleaned in state, just below.
-  const fallback = (p: Place): Place => (!apply ? p : { ...p, tab: p.tab === 'applying' && !showApplying ? 'inbox' : p.tab, run: p.run !== null && runShown(p.run) ? p.run : null });
+  const fallback = (was: Place): Place => {
+    const p: Place = resumesOff && was.tab === 'resumes' ? { ...was, tab: 'inbox' } : was;
+    return !apply ? p : { ...p, tab: p.tab === 'applying' && !showApplying ? 'inbox' : p.tab, run: p.run !== null && runShown(p.run) ? p.run : null };
+  };
   // The chat beside the open job: on or off. Which job it is about follows the screen.
   const [chatOn, setChatOn] = useState(linked.chat !== null);
   // The apply run open on the Applying page. `link`: it came from the address, which may name a run that is gone.
@@ -158,6 +164,8 @@ export function App() {
   const [found, setFound] = useState<Found>({ search: linked.search ?? null, run: linked.srun ?? null });
   const [searchPage, setSearchPage] = useState(false);
   const [newSearch, setNewSearch] = useState(false);
+  const [resumePage, setResumePage] = useState(false);
+  const [resumeHome, setResumeHome] = useState(0);
 
   // A job saved by hand sorts last, often below the fold, and the Inbox row renders a frame after the switch from the Board: look
   // for it frame by frame, then bring it into view and focus it (focus only, so it stays new).
@@ -760,6 +768,7 @@ export function App() {
     applying: apply ? applyOn || confirms > 0 : last.applying,
     ...(apply ? { count: applyingCount, needsYou } : { count: last.count, needsYou: last.needsYou }),
     searching: searches ? searching : last.searching,
+    resumes: career ? career.on === true : last.resumes,
   };
   const drawApplying = showApplying || (!apply && tabs.applying);
   useEffect(() => saveTabs(tabs), [JSON.stringify(tabs)]);
@@ -818,6 +827,7 @@ export function App() {
         {!run && !oneColumn && <p className="flex-1 self-center text-center text-sm text-muted-foreground">Select a run to see what the agent did</p>}
         {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
       </TabsContent>
+      <TabsContent value="resumes" {...named('resumes')} className="min-h-0 overflow-auto"><ResumesPage onCareer={() => goSettings('career')} onProfile={() => goSettings('apply')} onInbox={() => go('inbox')} onPage={setResumePage} home={resumeHome} /></TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
       <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} bySignIn={bySignIn} /></TabsContent>
       </div>
@@ -846,8 +856,8 @@ export function App() {
       <ChatOn.Provider value={{ on: chatShown ? chatJob : null, close: closeChat }}>
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The bar spans the window. The run's own screen replaces it. */}
-        <div inert={under} className={expanded || subPage || (compact && company !== null && !q) ? 'hidden' : 'contents'}>
-          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={() => (company === null ? closeSearch() : goNow(tab))} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} />
+        <div inert={under} className={expanded || subPage || (compact && !q && ((company !== null) || (tab === 'resumes' && resumePage))) ? 'hidden' : 'contents'}>
+          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={() => (company === null ? closeSearch() : goNow(tab))} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} resumesShown={tabs.resumes} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -892,7 +902,7 @@ export function App() {
                 </div>
               )}
             </main>
-            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={go} applyingShown={drawApplying} inboxCount={inboxCount} inboxNew={inboxNew} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
+            {compact && !expanded && !subPage && <div inert={under} className="contents"><BottomNav tab={tab} onTab={(t) => { if (t === 'resumes') setResumeHome((n) => n + 1); go(t); }} applyingShown={drawApplying} resumesShown={tabs.resumes} inboxCount={inboxCount} inboxNew={inboxNew} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
           </div>
         </div>
         <LeaveDialog />

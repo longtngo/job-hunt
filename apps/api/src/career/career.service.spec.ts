@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import { openDb, type DbHandle } from '../db/db';
-import { profile } from '../db/schema';
+import { profile, resumes } from '../db/schema';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
 import { fakes, HOLD } from '../skills/test-helpers';
@@ -111,6 +111,17 @@ describe('reading', () => {
     expect(v.questions.map((q: CareerQuestion) => [q.kind, q.open])).toEqual([['field', true], ['line', true], ['education', true]]);
     expect(prompts).toHaveLength(3);
     expect(prompts.join()).not.toMatch(/Jordan Doe|Jordie|jordan@example/);
+  });
+
+  it('an approved copy is not read into the record (I12)', async () => {
+    await on();
+    handle.db.insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: `${RESUME}\n- Not in the record`, approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+    const before = ai.calls.length;
+    svc.read();
+    await ended();
+    const reads = ai.calls.slice(before).filter((c) => c.task === 'careerRead');
+    expect(reads).toHaveLength(1);
+    expect(reads[0].prompt).not.toContain('Not in the record');
   });
 
   it('an edit made while a read runs is kept (I4)', async () => {
@@ -291,6 +302,33 @@ describe('reading', () => {
 });
 
 describe('the switch, Stop and start-up', () => {
+  const version = () => handle.db.select().from(profile).get()!.version;
+
+  it('a switch flip with a copy approved bumps and wakes skills once each way', async () => {
+    profiles.update({ resumeText: RESUME });
+    handle.db.insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: 'GENERAL', approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+    const eff = vi.fn();
+    profiles.onEffectiveChanged(eff);
+    const before = version();
+    svc.setOn(true);
+    expect([version(), eff.mock.calls.length]).toEqual([before + 1, 1]);
+    await ended();
+    svc.setOn(false);
+    svc.setOn(false);
+    expect([version(), eff.mock.calls.length]).toEqual([before + 2, 2]);
+  });
+
+  it('a switch flip with no copy changes no version', async () => {
+    profiles.update({ resumeText: RESUME });
+    const eff = vi.fn();
+    profiles.onEffectiveChanged(eff);
+    const before = version();
+    svc.setOn(true);
+    await ended();
+    svc.setOn(false);
+    expect([version(), eff.mock.calls.length]).toEqual([before, 0]);
+  });
+
   const held = async () => {
     ai.plan = () => HOLD;
     profiles.update({ resumeText: RESUME });

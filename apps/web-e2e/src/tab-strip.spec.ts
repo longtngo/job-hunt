@@ -4,12 +4,13 @@ import { detail, job, patientMenus } from './support';
 test.beforeEach(({ page }) => patientMenus(page));
 
 // The app's shell, on answers given here: 124 new jobs, a search running, a run queued (so Applying shows) and one that needs you.
-async function crowded(page: Page, n = 124) {
+async function crowded(page: Page, n = 124, resumes = false) {
   const jobs = Array.from({ length: n }, (_, i) => job(i + 1, `Co${i + 1}`, { isNew: true }));
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: Array.from({ length: n > 999 ? n : 1 }, (_, i) => ({ id: i + 1, jobId: 1, company: 'Co1', title: 'Engineer', state: 'queued' })), finished: [], paused: false, needsYou: 1 } });
+    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: Array.from({ length: n > 999 ? n : 1 }, (_, i) => ({ id: i + 1, jobId: 1, company: 'Co1', title: 'Engineer', state: 'queued' })), finished: [], paused: false, needsYou: resumes ? 100 : 1 } });
+    if (resumes && path === '/api/career') return route.fulfill({ json: { on: true, state: 'done', questions: [], unplaced: [], career: null, reading: [] } });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 's', running: true, last: null }] } });
     if (path === '/api/jobs/1') return route.fulfill({ json: detail(jobs[0]) });
     if (path === '/api/jobs/1/chat') return route.fulfill({ json: { messages: [], busy: false, sources: [] } });
@@ -60,6 +61,24 @@ test('at 840 px with every count shown, the search box keeps 140 px of text', as
   expect(bar.last, `${width}`).toBeLessThanOrEqual(width);
   }
   await expect(page.getByRole('button', { name: 'Add jobs' })).toHaveAttribute('title', 'Add jobs');
+});
+
+// The Resumes tab (Optimized resumes on) is one more word in the same row: 840 is the narrowest, 1000 where the title comes back.
+test('with the Resumes tab and every count shown, the top bar keeps one row', async ({ page }) => {
+  await crowded(page, 1234, true);
+  for (const width of [840, 1000]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/');
+    await expect(page.getByRole('tab', { name: 'Resumes' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /^Applying/ })).toContainText('100 needs you');
+    const box = page.getByRole('searchbox', { name: 'Find a job' });
+    await box.fill('nothing');
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    expect((await box.boundingBox())!.width, `${width}`).toBeGreaterThanOrEqual(140);
+    const bar = await page.locator('header').evaluate((h) => ({ over: h.scrollWidth - h.clientWidth, height: h.clientHeight }));
+    expect(bar.over, `${width}`).toBeLessThanOrEqual(0);
+    expect(bar.height, `${width}`).toBeLessThanOrEqual(56);
+  }
 });
 
 test('at 840 px three and four digit counts cut nothing', async ({ page }) => {

@@ -132,7 +132,7 @@ describe('a relabelled node is a new field', () => {
       const [ssn] = (await readPage(page, known)).fields;
       expect(ssn).toMatchObject({ label: 'Social security number *', stamped: false, userValue: false });
       expect(ssn.id).not.toBe(s.id);
-      const ctx = { details: {}, resumePath: null, saved: [], answers: { [s.id]: { value: '120000', source: 'asked' as const } } };
+      const ctx = { details: {}, resumeName: null, saved: [], answers: { [s.id]: { value: '120000', source: 'asked' as const } } };
       expect(resolveRules([ssn], ctx).plans).toMatchObject([{ action: 'ask', ask: { reason: 'required', rememberable: false } }]);
     }), T);
 });

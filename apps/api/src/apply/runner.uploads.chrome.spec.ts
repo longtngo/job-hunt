@@ -1,7 +1,8 @@
 // A file the page did not take (its upload blocked by the gate, answered non-2xx or never answered) stops the run on that
 // field with needs-file, never in review. The page is Greenhouse-shaped: it uploads by XHR as soon as the file is set. The
 // fixture host has no upload rule in the gate, so the agent's upload there is blocked unless UNGATED=1.
-import { describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
 import { GH_FIRST_NAME, ghPage, ghUpload } from './test/react-select';
 import { until } from './test/forms';
 import { posts, type FakeHost, withRunner } from './test/host';
@@ -48,9 +49,12 @@ describe('the agent attaches the resume on a page that uploads on change', () =>
   }), T);
 
   it('answered 403: the same stop, reason status 403', ungated(() => withRunner(routes({ status: 403 }), { stop: 'always' }, async ({ f, h, runner }) => {
+    const logged = vi.spyOn(Logger.prototype, 'log');
     await runner.run(f.url('/p'));
     stoppedOnResume(h, runner, f, 'status 403');
     expect(s3(f)).toBe(1);
+    expect(logged.mock.calls.map(([m]) => (m as { event?: string }).event)).not.toContain('resume-source'); // a refused upload logs no resume
+    logged.mockRestore();
   })()), T);
 
   it('answered 200: attached, and review lists the Resume', ungated(() => withRunner(routes(), { stop: 'always' }, async ({ f, h, runner }) => {

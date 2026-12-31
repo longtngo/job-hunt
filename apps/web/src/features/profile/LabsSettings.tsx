@@ -49,8 +49,8 @@ function CareerRow() {
         </label>
         <span role="status" className="sr-only">{set.isPending && 'Saving'}</span>
       </div>
-      <p className="text-sm">First step: your resume and LinkedIn become My career.</p>
-      <p className="text-xs text-muted-foreground">Off hides it everywhere. Nothing you settled is lost.</p>
+      <p className="text-sm">Reads your resume and LinkedIn into one career record and prints your resume from it.</p>
+      <p className="text-xs text-muted-foreground">Off: applications get the file you uploaded, and the Resumes tab is hidden.</p>
       {set.isError && <p role="alert" className="text-sm text-destructive">Could not save: {set.error.message.replace(/\.$/, '')}.</p>}
     </div>
   );

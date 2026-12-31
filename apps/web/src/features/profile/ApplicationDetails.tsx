@@ -86,7 +86,9 @@ export function ApplicationDetails({ p, children }: { p: ProfileData; children?:
       <div onKeyDown={onKeyDown}>
         <Section id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them.">
           {DETAILS.map(row)}
-          <p className="pt-2.5 text-sm text-muted-foreground">When a form asks for a resume, the agent attaches your uploaded {p.resumeFile ? <b className="wrap-anywhere">{p.resumeFile}</b> : 'resume (none yet: upload one under Resume and preferences)'}. Cover letters, &quot;why us&quot; and other paragraph questions are drafted from your resume and the post, and the run waits for you to confirm or edit each one.</p>
+          <p className="pt-2.5 text-sm text-muted-foreground">When a form asks for a resume, the agent attaches {p.applyResumeSource === 'general'
+            ? <><b className="wrap-anywhere">{p.applyResume}</b>, your approved general resume</>
+            : <>your uploaded {p.resumeFile ? <b className="wrap-anywhere">{p.resumeFile}</b> : 'resume (none yet: upload one under Resume and preferences)'}</>}. Cover letters, &quot;why us&quot; and other paragraph questions are drafted from your resume and the post, and the run waits for you to confirm or edit each one.</p>
           <p className="text-sm text-muted-foreground">Answers to other questions: <a href="#saved-answers" className="inline-block min-h-6 underline">Saved answers</a></p>
         </Section>
         <Section title="Voluntary questions" hint="US forms ask these. You may decline.">

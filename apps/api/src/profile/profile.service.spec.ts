@@ -1,12 +1,13 @@
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_WEIGHTS, effectiveScore, staleOkKey, type RunKind, type ScoreOutput } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
-import { duplicateAnswers, jobs, profile, runs } from '../db/schema';
+import { duplicateAnswers, jobs, profile, resumes, runs } from '../db/schema';
+import { putCareer } from '../career/state';
 import { JobsService, type RunRow } from '../jobs/jobs.service';
 import { defaultClassify } from '../jobs/test-helpers';
 import { SnoozeWaker } from '../jobs/snooze-waker';
@@ -84,6 +85,117 @@ afterEach(() => {
 
 const row = () => handle.db.select().from(profile).where(eq(profile.id, 1)).get()!;
 const mkJob = () => jobsSvc.create([`https://a.com/job/${Math.random()}`], false).created[0].id;
+
+describe('the version follows the resume applications get (backlog 246)', () => {
+  const approve = () => handle.db.insert(resumes).values({ jobId: null, approvedJson: '{}', approvedText: 'GENERAL', approvedPdf: Buffer.from('%PDF-g'), approvedHash: 'x', approvedAt: new Date(5), updatedAt: new Date(5) }).run();
+  const v = () => row().version;
+  const listen = () => {
+    const eff = vi.fn(), txt = vi.fn();
+    svc.onEffectiveChanged(eff);
+    svc.onTextChanged(txt);
+    return { eff, txt };
+  };
+
+  it('chatProfile gives the approved text while on, the upload while off', () => {
+    svc.update({ resumeText: 'UPLOADED' });
+    approve();
+    putCareer(handle, { enabled: true });
+    expect(svc.chatProfile().resumeText).toBe('GENERAL');
+    putCareer(handle, { enabled: false });
+    expect(svc.chatProfile().resumeText).toBe('UPLOADED');
+  });
+
+  it('ProfileData.applyResume names the file applications get; resumeFile stays the upload', () => {
+    mkdirSync(join(home, 'resume'), { recursive: true });
+    writeFileSync(join(home, 'resume', 'cv.pdf'), '%PDF-up');
+    handle.db.update(profile).set({ resumeFile: 'cv.pdf', applyJson: JSON.stringify({ fullName: 'Alex Doe' }) }).where(eq(profile.id, 1)).run();
+    approve();
+    putCareer(handle, { enabled: true });
+    expect(svc.get()).toMatchObject({ applyResume: 'AD-Resume.pdf', applyResumeSource: 'general', resumeFile: 'cv.pdf' });
+    putCareer(handle, { enabled: false });
+    expect(svc.get()).toMatchObject({ applyResume: 'cv.pdf', applyResumeSource: 'uploaded', resumeFile: 'cv.pdf' });
+    rmSync(join(home, 'resume', 'cv.pdf'));
+    expect(svc.get()).toMatchObject({ applyResume: 'cv.pdf', applyResumeSource: 'uploaded' });
+  });
+
+  it('an upload while a copy is approved: no bump, skills not woken, career woken (I10)', () => {
+    putCareer(handle, { enabled: true });
+    approve();
+    const { eff, txt } = listen();
+    const before = v();
+    svc.update({ resumeText: 'NEW UPLOAD' });
+    expect([v(), eff.mock.calls.length, txt.mock.calls.length]).toEqual([before, 0, 1]);
+  });
+
+  it('switch off: an upload bumps once and wakes both once, past a listener that throws', () => {
+    approve();
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    svc.onEffectiveChanged(() => { throw new Error('boom'); });
+    const { eff, txt } = listen();
+    const log = vi.spyOn(Logger.prototype, 'log');
+    const before = v();
+    svc.update({ resumeText: 'NEW UPLOAD' });
+    expect([v(), eff.mock.calls.length, txt.mock.calls.length]).toEqual([before + 1, 1, 1]);
+    expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'profile-version-bumped' }));
+    log.mockRestore();
+  });
+
+  it('a change between blank values still bumps: the score prompt tells them apart', () => {
+    handle.db.update(profile).set({ resumeText: null, linkedinText: 'L' }).where(eq(profile.id, 1)).run();
+    const before = v();
+    svc.update({ resumeText: '' });
+    expect(v()).toBe(before + 1);
+  });
+
+  it('a write with no text in it does not look the resume up', () => {
+    const prepare = vi.spyOn(handle.sqlite, 'prepare');
+    const sql = () => prepare.mock.calls.map(([q]) => q).join();
+    svc.setApplyPaused(true);
+    expect(sql()).not.toContain('from "career"');
+    svc.update({ resumeText: 'cv' });
+    expect(sql()).toContain('from "career"');
+    prepare.mockRestore();
+  });
+
+  it('preferences and text in one write bump once', () => {
+    const before = v();
+    svc.update({ preferences: PREFS, resumeText: 'BOTH' });
+    expect(v()).toBe(before + 1);
+  });
+
+  it('an approve bumps once, is logged, and gives back what it wrote', () => {
+    putCareer(handle, { enabled: true });
+    const { eff } = listen();
+    const log = vi.spyOn(Logger.prototype, 'log');
+    const before = v();
+    expect(svc.effective('approve', () => (approve(), 'done'))).toBe('done');
+    expect([v(), eff.mock.calls.length]).toEqual([before + 1, 1]);
+    expect(log).toHaveBeenCalledWith({ event: 'profile-version-bumped', why: 'approve' });
+    log.mockRestore();
+  });
+
+  it('nested in a transaction that rolls back: no bump stays, nothing fires', async () => {
+    const { eff } = listen();
+    const before = v();
+    expect(() => handle.db.transaction(() => {
+      svc.update({ resumeText: 'X' });
+      throw new Error('outer');
+    })).toThrow('outer');
+    await Promise.resolve();
+    expect([v(), eff.mock.calls.length]).toEqual([before, 0]);
+  });
+
+  it('nested in a transaction that commits: fires once, after the outer commit', async () => {
+    const inTx: boolean[] = [];
+    svc.onEffectiveChanged(() => inTx.push(handle.sqlite.inTransaction));
+    handle.db.transaction(() => {
+      svc.update({ resumeText: 'Y' });
+      expect(inTx).toEqual([]);
+    });
+    await Promise.resolve();
+    expect(inTx).toEqual([false]);
+  });
+});
 
 describe('I11 profile version', () => {
   it('rescore-stale with fewer seen than would run is refused and queues nothing; with enough, or none sent, it runs', async () => {
@@ -566,7 +678,7 @@ describe('GET', () => {
   it('shape: defaults, then filled', async () => {
     // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
     // change to the default breaks this pin instead of passing through it.
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, closedEveryHours: 24, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, applyResume: null, applyResumeSource: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, closedEveryHours: 24, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

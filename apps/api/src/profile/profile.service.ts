@@ -10,7 +10,8 @@ import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
 import { DB } from '../db/tokens';
 import { PipelineService } from '../pipeline/pipeline.service';
-import { putList, readSettings } from '../skills/state';
+import { effectiveText, resumeLabel } from '../resumes/current';
+import { aboutOf, putList, readSettings } from '../skills/state';
 import type { ReadOutcome } from '../reader/linkedin-browser';
 import { profileIsEmpty } from './empty';
 import { readResume } from './extract';
@@ -109,10 +110,13 @@ export class ProfileService {
     } catch {
       /* file gone: unknown */
     }
+    const applies = resumeLabel(this.handle);
     return {
       preferences: JSON.parse(p.prefsJson) as Partial<Preferences>,
       resumeFile: p.resumeFile,
       resumeImportedAt,
+      applyResume: applies.name,
+      applyResumeSource: applies.source,
       version: p.version,
       scoreWeights: scoreWeightsFromProfile(p.scoreWeights).weights,
       staleCount: stale.length,
@@ -154,7 +158,7 @@ export class ProfileService {
   chatProfile(): { resumeText: string | null; linkedinText: string | null; preferences: Preferences; toolCalls: number } {
     const p = this.row();
     const preferences = Preferences.partial().parse(JSON.parse(p.prefsJson));
-    return { resumeText: p.resumeText, linkedinText: p.linkedinText, toolCalls: p.toolCalls, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences };
+    return { resumeText: effectiveText(this.handle).text, linkedinText: p.linkedinText, toolCalls: p.toolCalls, preferences: { ...preferences, dealbreakers: preferences.dealbreakers ?? [] } as Preferences };
   }
 
   /** Your email and phone, for the side chat's search guard; never in a prompt from here. */
@@ -228,37 +232,73 @@ export class ProfileService {
   }
 
   private readonly textListeners: (() => void)[] = [];
+  private readonly effectiveListeners: (() => void)[] = [];
 
   /** Called after a write that changed the resume or the LinkedIn text. An outer transaction may still be open, so defer any work. */
   onTextChanged(fn: () => void): void {
     this.textListeners.push(fn);
   }
 
+  /** Called after a committed write that changed what jobs are judged against: the resume applications get, or LinkedIn. */
+  onEffectiveChanged(fn: () => void): void {
+    this.effectiveListeners.push(fn);
+  }
+
   /** One that throws neither stops the next nor fails the write. */
-  private textChanged(): void {
-    for (const fn of this.textListeners) {
+  private notify(listeners: (() => void)[], event: 'text-listener-failed' | 'effective-listener-failed'): void {
+    for (const fn of listeners) {
       try {
         fn();
       } catch (e) {
-        this.log.error({ event: 'text-listener-failed', kind: e instanceof Error ? e.name : typeof e });
+        this.log.error({ event, kind: e instanceof Error ? e.name : typeof e });
       }
     }
   }
 
-  /** Bumps the profile version once, and only if `set` changes stored content (I11). */
+  /** Runs `write` in a transaction (a savepoint when nested). Where it changes what `aboutOf` reads, the profile version is bumped once
+   * (`bumped` says that `write` did it itself) and the listeners are called after the outermost commit. Returns what `write` returned. */
+  effective<T>(why: 'approve' | 'switch' | 'store', write: () => T, bumped: (r: T) => boolean = () => false): T {
+    const nested = this.handle.sqlite.inTransaction;
+    const key = () => JSON.stringify(aboutOf(this.handle)); // exact: prompts tell no text from an empty one, so scores do too
+    let version: number | undefined;
+    const result = this.db.transaction(() => {
+      const before = key();
+      const r = write();
+      if (key() !== before) {
+        if (!bumped(r)) this.db.update(profile).set({ version: sql`${profile.version} + 1` }).where(eq(profile.id, 1)).run();
+        version = this.row().version;
+      }
+      return r;
+    });
+    if (version === undefined) return result;
+    const committed = () => {
+      if (why !== 'store') this.log.log({ event: 'profile-version-bumped', why });
+      this.notify(this.effectiveListeners, 'effective-listener-failed');
+    };
+    if (!nested) committed();
+    // ponytail: the stored version stands in for "the outer transaction committed" (no commit hook). A further bump before this
+    // microtask would skip the call; no caller makes one. Upgrade: queue the listeners and drain them where the outer one ends.
+    else queueMicrotask(() => { if (this.row().version === version) committed(); });
+    return result;
+  }
+
+  /** Bumps the profile version once, and only if `set` changes the preferences or what `aboutOf` reads (I11). */
   private store(set: Partial<typeof profile.$inferInsert>) {
     if (!Object.keys(set).length) return;
     let texts = false;
-    this.db.transaction((tx) => {
+    const write = () => this.db.transaction((tx) => {
       const cur = tx.select().from(profile).where(eq(profile.id, 1)).get()!;
       const differs = (k: 'prefsJson' | 'resumeText' | 'linkedinText') => k in set && said(k, set[k]) !== said(k, cur[k]);
       texts = differs('resumeText') || differs('linkedinText');
-      const changed = differs('prefsJson') || texts;
-      tx.update(profile).set({ ...set, ...(changed && { version: sql`${profile.version} + 1` }) }).where(eq(profile.id, 1)).run();
+      const prefs = differs('prefsJson'); // a text's bump is effective()'s: an upload under an approved copy changes no score
+      tx.update(profile).set({ ...set, ...(prefs && { version: sql`${profile.version} + 1` }) }).where(eq(profile.id, 1)).run();
       // LinkedIn's extra pages (the career record's) belong to the text they were read with: any new write of it clears them.
       if ('linkedinText' in set) tx.update(career).set({ pagesJson: null }).run();
+      return prefs;
     });
-    if (texts) this.textChanged();
+    if ('resumeText' in set || 'linkedinText' in set) this.effective('store', write, (prefs) => prefs);
+    else write(); // no text: `aboutOf` cannot change
+    if (texts) this.notify(this.textListeners, 'text-listener-failed');
   }
 
   applyPaused(): boolean {

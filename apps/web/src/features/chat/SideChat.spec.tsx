@@ -28,7 +28,7 @@ const saved = (calls: ToolCall[], down: { key: string; name: string }[] = []) =>
 
 type Hit = { method: string; path: string; body: unknown };
 /** `reply`: the POST's chunks (20 ms apart); a thrown 'drop' cuts the body after them. The GET answers after 30 ms. */
-function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]; earlier?: ChatData['earlier']; job?: Parameters<typeof detail>[1]; resume?: string | null; run?: Partial<ApplyRunDetail> | null; chatStatus?: number; post?: () => Response | Promise<Response> } = {}) {
+function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]; earlier?: ChatData['earlier']; job?: Parameters<typeof detail>[1]; resume?: string | null; applies?: string; run?: Partial<ApplyRunDetail> | null; chatStatus?: number; post?: () => Response | Promise<Response> } = {}) {
   const hits: Hit[] = [];
   const st = { rows: o.rows ?? [], busy: o.busy ?? false };
   const reply = (chunks: string[], end: 'done' | 'drop', saved: Partial<ChatMessage> = {}, type = 'text/plain') => async () => {
@@ -52,7 +52,7 @@ function serve(o: { rows?: ChatMessage[]; busy?: boolean; sources?: ChatSource[]
     }),
     http.delete('*/api/jobs/:id/chat', ({ request }) => { hits.push({ method: 'DELETE', path: new URL(request.url).pathname, body: null }); st.rows = []; return new HttpResponse(null, { status: 204 }); }),
     http.get('*/api/jobs/:id', () => HttpResponse.json(detail(101, { company: CO, title: 'Senior Engineer', ...(o.run !== null && { applying: { runId: 9, state: o.run?.state ?? 'waiting' } }), ...o.job }))),
-    http.get('*/api/profile', () => HttpResponse.json({ resumeFile: o.resume === undefined ? 'cv.pdf' : o.resume })),
+    http.get('*/api/profile', () => { const resumeFile = o.resume === undefined ? 'cv.pdf' : o.resume; return HttpResponse.json({ resumeFile, applyResume: o.applies ?? resumeFile }); }),
     http.get('*/api/apply/runs/:id', () => HttpResponse.json({ id: 9, jobId: 101, state: 'waiting', questions: [text, essay], ...o.run })),
     http.get('*/api/apply', () => HttpResponse.json({ now: o.run === null ? null : { id: 9, jobId: 101, state: 'waiting' }, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
     http.get('*/api/jobs', async () => { await new Promise((r) => setTimeout(r, 30)); return HttpResponse.json({ jobs: [], rejected: [], line: null, noProfile: false }); }),
@@ -562,6 +562,14 @@ describe('SideChat', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
     for (const c of ['Job post', '3 facts', '7/10', 'cv.pdf']) expect(await screen.findByText(c)).toBeTruthy();
     expect(screen.getByText('Company research is still running. Answers use the post, the score and your resume until it finishes.')).toBeTruthy();
+  });
+
+  it('names the resume applications get, not the uploaded one', async () => {
+    serve({ resume: 'cv.pdf', applies: 'AD-Resume.pdf' });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /^Uses the post/ }));
+    expect(await screen.findByText('AD-Resume.pdf')).toBeTruthy();
+    expect(screen.queryByText('cv.pdf')).toBeNull();
   });
 
   it('with no research, score or resume: only the post and "Research not done yet", no note', async () => {

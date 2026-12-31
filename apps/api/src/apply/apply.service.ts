@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { basename, extname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
   APPLY_OPEN_STATES, APPLY_SLOT_STATES, companyKey, needsYouOf, noUsableApply,
@@ -25,6 +25,7 @@ import { ProfileService, storedApply } from '../profile/profile.service';
 import { Changes, startScreencast } from '../reader/live-view';
 import type { LinkedinBrowser } from '../reader/linkedin-browser';
 import { prefixedInclude, reportsConfig } from '../ai-tools/reports-config';
+import { resumeFor, resumeName, type ResumeFile } from '../resumes/current';
 import { APPLY_BROWSER, APPLY_GATE, APPLY_PROFILE, dropSessions } from './apply-browser';
 import { clearUnsent } from './cleanup';
 import type { Gate } from './gate';
@@ -70,7 +71,6 @@ const CAST_GAP_MS = 100;
 const CAST_IDLE_MS = 20_000;
 const NO_FILE = 'There is no file to attach right now.';
 const ATTACHING = 'Attaching your file…';
-const MIME: Record<string, string> = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 const LOOPBACK = /^(localhost|.*\.localhost)$/;
 
 /** The run that holds the browser slot. */
@@ -549,21 +549,12 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** The saved resume's file in the home folder (the stored name cut to its base name). */
-  private resumePath(file: string | null): string | null {
-    return file ? join(this.opts.cfg.home, 'resume', basename(file)) : null;
-  }
-
-  /** The profile's saved resume; 409 when there is none. */
-  savedResume(): { name: string; mimeType: string; buffer: Buffer } {
-    const path = this.resumePath(this.prof().resumeFile);
-    try {
-      if (!path) throw new Error('none');
-      const name = basename(path);
-      return { name, mimeType: MIME[extname(name).toLowerCase()] ?? 'application/octet-stream', buffer: readFileSync(path) };
-    } catch {
-      throw new ConflictException('Your saved resume is missing.');
-    }
+  /** The resume file applications get (backlog 246); 409 when there is none. */
+  savedResume(): ResumeFile {
+    const { file, source } = resumeFor(this.handle, this.opts.cfg.home, null);
+    if (!file) throw new ConflictException('Your saved resume is missing.');
+    this.log.log({ event: 'resume-source', source });
+    return file;
   }
 
   async input(runId: number, e: ViewInput): Promise<void> {
@@ -636,7 +627,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       page: snap?.page ?? json?.pages ?? 1,
       appliedBefore: json?.appliedBefore ? this.jobs.ref(json.appliedBefore) : null,
       ask: snap?.ask ?? null,
-      savedResume: this.prof().resumeFile,
+      savedResume: resumeName(this.handle),
       pageUrl: snap?.url ?? this.usableUrl(json ?? EMPTY, this.jobUrl(r.jobId)),
       reopenOf: json?.reopenOf ?? null,
       youSent: json?.youSent,
@@ -828,7 +819,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   /** A run whose generation is stale (a chore timed out since it started) never touches the slot or the browser again. Reads are never refused. */
   private hostFor(l: Live): RunHost {
     const raw = this.rawHostFor(l);
-    const reads = new Set<string>(['job', 'profile', 'saved', 'firstForEmployer', 'include', 'blocked']);
+    const reads = new Set<string>(['job', 'profile', 'resumeName', 'saved', 'firstForEmployer', 'include', 'blocked']);
     const guard = (name: string, f: (...a: unknown[]) => void) => (...a: unknown[]): void => {
       if (l.gen === this.generation) return f(...a);
       this.log.warn({ event: 'stale-host-call', run: l.id, call: name });
@@ -845,8 +836,10 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
       },
       profile: () => {
         const p = this.prof();
-        return { details: storedApply(p.applyJson), resumePath: this.resumePath(p.resumeFile), resumeText: p.resumeText, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt, toolCalls: p.toolCalls }; // needsReview reads anything but 'end' as page
+        const r = resumeFor(this.handle, this.opts.cfg.home, null); // one read: the file and the text are of the same resume
+        return { details: storedApply(p.applyJson), resume: r.file, resumeName: r.name, resumeSource: r.source, resumeText: r.text, stop: p.applyStop as ApplyStop, reviewAt: p.applyReviewAt as ApplyReviewAt, toolCalls: p.toolCalls }; // needsReview reads anything but 'end' as page
       },
+      resumeName: () => resumeName(this.handle),
       saved: () => this.saved.list(),
       include: () => {
         const r = this.db.select().from(mcpServers).where(eq(mcpServers.kind, 'reports')).get();

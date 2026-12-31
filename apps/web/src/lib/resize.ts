@@ -11,15 +11,19 @@ const SIDES = {
   list: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_USABLE, grows: 1, label: 'Resize the list', normal: () => (window.innerWidth <= 1180 ? 330 : 400) },
   job: { min: SIDE_MIN, max: SIDE_MAX, keeps: BOARD_KEEPS, other: BOARD_KEEPS, grows: -1, label: 'Resize the job', normal: () => (window.innerWidth >= 1366 ? 608 : 560) },
   applying: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: 1, label: 'Resize the run list', normal: () => 360 },
+  resumes: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: 1, label: 'Resize the resume list', normal: () => 360 },
 } as const;
 /** The chat's column: what it must leave is told by the caller, since it depends on what stands beside it. */
 export const CHAT_MIN = 300, CHAT_MAX = 760;
 const CHAT = { min: CHAT_MIN, max: CHAT_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: -1, label: 'Resize the chat', normal: () => 360 } as const;
 const KEY = 'jh.widths';
-type Stored = { list?: unknown; job?: unknown; chat?: unknown; applying?: unknown };
+type Stored = { list?: unknown; job?: unknown; chat?: unknown; applying?: unknown; resumes?: unknown };
 const read = (): Stored => {
   try { return (safeJson(localStorage.getItem(KEY)) as Stored | null) ?? {}; } catch { return {}; }
 };
+
+/** The look of a divider that sets a column's width (useSplit). */
+export const HANDLE = 'relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize touch-none bg-clip-content px-[5px] outline-none after:absolute after:top-1/2 after:left-[3px] after:h-9 after:w-1.5 after:-translate-y-1/2 after:rounded-full after:border after:bg-card hover:bg-primary hover:after:bg-primary focus-visible:bg-primary focus-visible:after:bg-primary';
 
 /** The width of the side the divider sets, and the divider. A width set here is remembered in this browser; a row too small for it narrows
  * the side without forgetting it. `row`: give it to the element that holds both. `taken`: what a third column has of that row. */
