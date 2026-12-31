@@ -76,7 +76,31 @@ describe('fromProposal', () => {
       reason: '3 jobs ask for PostgreSQL. Your resume says Postgres.', checked: null, status: 'new',
     }]);
     expect(base.jobs).toBe(5);
-    expect(base.missing[2]).toEqual({ term: 'Kanban', key: 'kanban', spellings: ['Kanban'], jobs: 3, home: null, answer: { used: false } });
+    expect(base.missing.at(-1)).toEqual({ term: 'Kanban', key: 'kanban', spellings: ['Kanban'], jobs: 3, home: null, answer: { used: false } });
+  });
+  it('a worded skill no kept change names joins the box, most asked first, with its home', () => {
+    const many = { ...found, worded: [term('PostgreSQL', 'worded', [1, 2, 3]), term('automated testing', 'worded', [2, 3, 4, 5])] };
+    const d = fromProposal(many, OFFERED, { changes: [PG], homes: [{ term: 'automated testing', lineId: 'tool' }, { term: 'PostgreSQL', lineId: 'db' }] }, ctx, ids());
+    expect(d.missing.map((m) => [m.term, m.home])).toEqual([['automated testing', 'tool'], ['Agile', null], ['Scrum', null], ['Kanban', null]]);
+    expect(d.terms.map((t) => t.group)).toEqual(['worded', 'worded', 'missing', 'missing']);
+    expect(on(plus(d, 'automated testing')).plus).toEqual(['automated testing']);
+    expect(dismissedOf(put(d, { answers: { 'automated testing': { used: false } } }))).toEqual(['automated testing', 'kanban']);
+  });
+  it('a skill the AI worked in without listing it is not in the box', () => {
+    const d = propose([rewrite('api', 'Built REST services on PostgreSQL with automated testing', 'PostgreSQL')]);
+    expect(d.missing.map((m) => m.term)).toEqual(['Agile', 'Scrum', 'Kanban']);
+  });
+  it('a skill the resume lacks is not in the box while a card names it', () => {
+    const d = propose([rewrite('api', 'Built REST services on PostgreSQL in Agile', 'PostgreSQL')]);
+    expect(d.changes).toHaveLength(1);
+    expect(d.missing.map((m) => m.term)).toEqual(['automated testing', 'Scrum', 'Kanban']);
+  });
+  it('a dropped change leaves its skill in the box', () =>
+    expect(propose([rewrite('api', 'Built 9 REST services on PostgreSQL', 'PostgreSQL')]).missing.map((m) => m.term)).toEqual(['Agile', 'automated testing', 'PostgreSQL', 'Scrum', 'Kanban']));
+  it('the box holds 12, the least asked are cut, and the ones kept off come on top', () => {
+    const n = (group: FoundTerm['group'], from: number, count: number) => Array.from({ length: count }, (_, i) => term(`S${from + i}`, group, Array.from({ length: 40 - from - i }, (_x, j) => j)));
+    const d = fromProposal({ worded: n('worded', 10, 8), missing: n('missing', 20, 8), kept: found.kept }, [], { changes: [], homes: [] }, ctx, ids());
+    expect(d.missing.map((m) => m.term)).toEqual(['S10', 'S11', 'S12', 'S13', 'S14', 'S15', 'S16', 'S17', 'S20', 'S21', 'S22', 'S23', 'Kanban']);
   });
   it("trims the AI's text and cuts a long reason", () => {
     const c = propose([{ ...PG, text: `${PG.text}\n`, reason: 'x'.repeat(200) }]).changes[0];
@@ -344,8 +368,49 @@ describe('rebase, edits and the record', () => {
   });
   it('rebase takes away a home that no longer prints', () => {
     const gone = { ...career, lists: career.lists.map((l) => (l.id === 'tool' ? { ...l, status: 'removed' as const } : l)) };
-    expect(rebase(base, ctxOf(gone)).draft.missing.map((m) => m.home)).toEqual([null, null, null]);
+    expect(rebase(base, ctxOf(gone)).draft.missing.map((m) => m.home)).toEqual([null, null, null, null]);
     expect(rebase(base, ctxOf(edited('tool', 'Tooling: Docker'))).draft.missing[0].home).toBe('tool');
+  });
+  it('rebase puts a skill whose rewrite went in the box, by its jobs, on its list line', () => {
+    const wide = { ...found, worded: [term('PostgreSQL', 'worded', [1, 2, 3, 4])], missing: [term('Agile', 'missing', [1, 2, 3, 4, 5]), term('Scrum', 'missing', [1, 2, 3])] };
+    const d = fromProposal(wide, offer({ db: ['PostgreSQL'] }), { changes: [rewrite('db', 'Databases: PostgreSQL', 'PostgreSQL')], homes: [] }, ctx, ids());
+    expect(d.missing.map((m) => m.term)).toEqual(['Agile', 'Scrum', 'Kanban']);
+    const out = rebase(d, ctxOf(edited('db', 'Databases: Postgres, Redis'))).draft;
+    expect(out.missing.map((m) => m.term)).toEqual(['Agile', 'PostgreSQL', 'Scrum', 'Kanban']);
+    expect(out.missing[1]).toEqual({ term: 'PostgreSQL', key: 'postgresql', spellings: ['PostgreSQL'], jobs: 4, home: 'db', answer: null });
+    expect(on(plus(out, 'PostgreSQL'), 'db').plus).toEqual(['PostgreSQL']);
+    expect(rebase(out, ctxOf(edited('db', 'Databases: Postgres, Redis')))).toEqual({ draft: out, removed: 0 });
+  });
+  it('rebase: a skill the new line names stays out of the box, and one off a job line has no home', () => {
+    const d = propose([rewrite('db', 'Databases: PostgreSQL', 'PostgreSQL')]);
+    const at = (text: string) => {
+      const c = fromProposal(found, offer({ api: ['PostgreSQL'] }), { changes: [PG], homes: [] }, ctx, ids());
+      return rebase(c, { ...ctx, lines: new Map(ctx.lines).set('api', { ...ctx.lines.get('api')!, text }) }).draft.missing.filter((m) => m.term === 'PostgreSQL');
+    };
+    expect(d.changes).toEqual([]);
+    expect(at('Built services on PostgreSQL')).toEqual([]);
+    expect(at('Built services on Postgres')).toMatchObject([{ home: null, answer: null }]);
+  });
+  it('rebase: a skill the AI worked in without listing it joins the box too, before the ones kept off', () => {
+    const wide = { ...found, worded: [term('PostgreSQL', 'worded', [1, 2]), term('automated testing', 'worded', [2, 3])] };
+    const d = fromProposal(wide, OFFERED, { changes: [rewrite('api', 'Built REST services on PostgreSQL with automated testing', 'PostgreSQL')], homes: [] }, ctx, ids());
+    const out = rebase(d, { ...ctx, lines: new Map(ctx.lines).set('api', { ...ctx.lines.get('api')!, text: 'Built services on Postgres' }) }).draft;
+    expect(out.missing.map((m) => m.term)).toEqual(['Agile', 'Scrum', 'PostgreSQL', 'automated testing', 'Kanban']);
+  });
+  it('rebase: a skill whose rewrite went is in the box once, also when edited out, and not while another card names it', () => {
+    const at = (d: WordingDraft) => rebase(d, { ...ctx, lines: new Map(ctx.lines).set('api', { ...ctx.lines.get('api')!, text: 'Built services on Postgres' }) }).draft.missing.map((m) => m.term);
+    const d = propose([PG]);
+    expect(at({ ...d, changes: d.changes.map((c) => ({ ...c, text: 'Built REST services' })) })).toEqual(['Agile', 'automated testing', 'Scrum', 'PostgreSQL', 'Kanban']);
+    // A draft stored before this rule: its card names a skill of the box.
+    expect(at({ ...d, changes: d.changes.map((c) => ({ ...c, ai: `${c.ai} in Agile` })) })).toEqual(['Agile', 'automated testing', 'Scrum', 'PostgreSQL', 'Kanban']);
+    expect(at({ ...d, changes: [...d.changes, { ...d.changes[0], id: 'w9', lineId: 'db', old: 'Databases: Postgres', ai: 'Databases: PostgreSQL', text: 'Databases: PostgreSQL' }] })).toEqual(['Agile', 'automated testing', 'Scrum', 'Kanban']);
+  });
+  it('rebase: a missing skill the AI worked in joins the box, on the list line when two cards named it', () => {
+    const d = propose([rewrite('api', 'Built REST services on PostgreSQL in Agile', 'PostgreSQL')]);
+    const two = { ...d, changes: [...d.changes, { ...d.changes[0], id: 'w9', lineId: 'tool', old: 'Tooling: Docker, Git', ai: 'Tooling: Docker, Git, Agile' }] };
+    const lines = new Map(ctx.lines);
+    for (const id of ['api', 'tool']) lines.set(id, { ...lines.get(id)!, text: 'Changed by hand' });
+    expect(rebase(two, { ...ctx, lines }).draft.missing.filter((m) => m.term === 'Agile')).toMatchObject([{ home: 'tool', answer: null }]);
   });
   it('rebase keeps the answer of a term its note still prints', () => {
     const out = rebase(plus(base, 'Agile', 'Worked in Agile teams'), ctxOf(edited('tool', 'Tooling: Docker')));

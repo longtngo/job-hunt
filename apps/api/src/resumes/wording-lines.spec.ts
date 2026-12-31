@@ -57,7 +57,8 @@ describe('promptInput', () => {
       null,
     );
     expect(got.groups).toEqual([{ lineId: 'a', terms: [{ term: 'PostgreSQL', jobs: 9 }, { term: 'RESTful', jobs: 4 }] }]);
-    expect(got.missing).toEqual([{ term: 'Kafka', jobs: 5 }, { term: 'Scrum', jobs: 6 }]);
+    // Caching's one line is not sent, so no group asks for it: it is asked a home like the missing ones.
+    expect(got.missing).toEqual([{ term: 'Kafka', jobs: 5 }, { term: 'Caching', jobs: 3 }, { term: 'Scrum', jobs: 6 }]);
   });
 
   it('I8: the prompt holds no name, phone or email even when a line carries them', () => {

@@ -807,4 +807,6 @@ describe('prompts.resumeWording', () => {
     expect(p).not.toContain('<script');
     expect(p).not.toMatch(/\bposts?\b/i);
   });
+  it('resumeWording asks a home for the terms of both parts', () =>
+    expect(prompts.resumeWording({ lines: [], groups: [], missing: [] })).toContain('homes: for each term of MISSING and each term of GROUPS, lineId = '));
 });

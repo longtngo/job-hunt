@@ -7,6 +7,9 @@ import { keyOf, type FoundTerm, type findTerms } from './wording-find';
 
 /** Backlog 247, the draft (design 4): the AI's reply and the person's answers, folded into line changes. */
 
+/** The most skills in the box, both kinds together. The ones you keep off come after them. */
+const BOX = 12;
+
 const changed = () => new ConflictException('It changed. Look again.');
 
 const named = (term: FoundTerm, name: string) => term.spellings.some((s) => keyOf(s) === keyOf(name));
@@ -51,10 +54,13 @@ export function fromProposal(
     home: reply.homes.find((h) => named(t, h.term) && ctx.lines.get(h.lineId)?.kind === 'list')?.lineId ?? null,
     answer,
   });
+  // A skill no kept change names joins the ones the resume does not have.
+  const open = counted.filter((t) => !changes.some((c) => says(c.text, t.term)))
+    .sort((a, b) => b.jobs - a.jobs || (a.key < b.key ? -1 : 1)).slice(0, BOX);
   return {
     terms: counted.map(({ term, key, spellings, jobs, group }) => ({ term, key, spellings, jobs, group })),
     changes,
-    missing: [...found.missing.map((t) => miss(t, null)), ...found.kept.map((t) => miss(t, { used: false }))],
+    missing: [...open.map((t) => miss(t, null)), ...found.kept.map((t) => miss(t, { used: false }))],
     jobs: new Set(counted.flatMap((t) => t.jobIds)).size,
     removed: 0,
   };
@@ -163,7 +169,18 @@ export function rebase(draft: WordingDraft, ctx: CheckContext): { draft: Wording
   const stays = (c: WordingChange) => (c.lineId === null ? ctx.jobLines.has(c.job ?? '') : ctx.lines.get(c.lineId)?.text === c.old);
   const next = structuredClone(draft);
   next.changes = next.changes.filter(stays);
-  free(next, draft.changes.filter((c) => !stays(c)).flatMap((c) => c.terms));
+  const dropped = draft.changes.filter((c) => !stays(c));
+  free(next, dropped.flatMap((c) => c.terms));
+  // A skill whose rewrite went joins the box, unless the resume names it now. Its place there is a list line it was reworded on.
+  const lines = [...ctx.lines.values()];
+  for (const { term, key, spellings, jobs } of next.terms) {
+    // By the AI's words: they also hold a skill it did not list, or one you edited out.
+    const from = dropped.filter((x) => says(x.ai, term));
+    if (!from.length || next.missing.some((m) => m.term === term) || [...lines, ...next.changes].some((x) => says(x.text, term))) continue;
+    const home = from.find((x) => ctx.lines.get(x.lineId ?? '')?.kind === 'list')?.lineId ?? null;
+    const at = next.missing.findIndex((m) => m.jobs < jobs || !next.terms.some((t) => t.term === m.term));
+    next.missing.splice(at < 0 ? next.missing.length : at, 0, { term, key, spellings, jobs, home, answer: null });
+  }
   // A home that no longer prints takes no +.
   for (const m of next.missing) if (m.home !== null && !ctx.lines.has(m.home)) m.home = null;
   const removed = draft.changes.length - next.changes.length;

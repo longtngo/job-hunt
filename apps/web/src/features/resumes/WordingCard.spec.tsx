@@ -7,6 +7,7 @@ import { renderWithClient } from '../../test/fixtures';
 import { server } from '../../test/setup';
 import { spoken } from '../../test/toasts';
 import { ResumesPage } from './ResumesPage';
+import { BOX_TITLE } from './TermBox';
 
 vi.mock('@/features/profile/leave', async (orig) => {
   const m = await orig<typeof import('@/features/profile/leave')>();
@@ -85,7 +86,7 @@ const card = (id: string) => within(document.querySelector<HTMLElement>(`[data-c
 const title = (id: string) => card(id).getByRole('heading').textContent;
 const words = (id: string) => document.querySelector(`[data-card="${id}"] p`)!.textContent;
 const button = (id: string, name: string) => card(id).getByRole('button', { name });
-const box = () => within(screen.getByRole('region', { name: 'Asked for by many jobs, not on your resume' }));
+const box = () => within(screen.getByRole('region', { name: BOX_TITLE }));
 const badge = (name: string) => document.querySelector(`[data-title="t:${name}"]`)!.textContent;
 const sent = (body: WordingPut, id: string) => body.changes.find((c) => c.id === id)!;
 const type = (text: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Your words' }), { target: { value: text } });

@@ -65,13 +65,15 @@ export function promptInput(
   });
   const asked = ({ term, jobs }: FoundTerm) => ({ term, jobs });
   const groups = new Map<string, ReturnType<typeof asked>[]>();
+  const nowhere: FoundTerm[] = [];
   for (const term of worded) {
     const id = homeLine(term, sent);
     if (id) groups.set(id, [...(groups.get(id) ?? []), asked(term)]);
+    else nowhere.push(term);
   }
   return {
     lines: sent.map(({ id, kind, text }) => ({ id, kind, text })),
     groups: [...groups].map(([lineId, terms]) => ({ lineId, terms })),
-    missing: [...missing, ...kept].map(asked),
+    missing: [...missing, ...nowhere, ...kept].map(asked),
   };
 }

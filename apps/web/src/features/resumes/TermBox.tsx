@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { justOpened } from '@/lib/too-soon';
 
+/** True of both kinds in the box: a skill the resume lacks, and one it shows in other words only. */
+export const BOX_TITLE = 'Asked for by many jobs, not named on your resume';
+
 /** The words for ×. */
 export const NOT_USED = { title: (term: string) => `I have not used ${term}`, badge: (term: string) => `${term}: not used`, legend: '× I have not used it' };
 
@@ -14,7 +17,7 @@ const BADGE = 'inline-flex flex-wrap min-h-8 max-w-full items-stretch rounded-lg
 const KEY = 'h-auto min-h-[30px] min-w-8 rounded-none border-l border-l-border text-base font-bold compact:min-h-[44px] compact:min-w-[44px]';
 const NAME = 'flex min-w-0 flex-[1_1_min-content] flex-wrap items-center gap-x-1 px-2.5 wrap-break-word';
 
-/** The skills many jobs ask for that the resume does not say. `form`: the term whose + is open, with what was typed. */
+/** The skills many jobs ask for that the resume does not name. `form`: the term whose + is open, with what was typed. */
 export function TermBox({ missing, changes, jobs, form, onPlus, onClose, onType, onAnswer }: {
   missing: WordingMissing[];
   changes: WordingChange[];
@@ -31,8 +34,8 @@ export function TermBox({ missing, changes, jobs, form, onPlus, onClose, onType,
   if (!missing.length && !open) return null;
   const alone = asked?.home === null;
   return (
-    <section aria-label="Asked for by many jobs, not on your resume" className="mb-3 rounded-xl border px-3 py-2.5 wrap-anywhere @max-[18rem]:px-[6px]">
-      <h3 className="mb-2 font-semibold">Asked for by many jobs, not on your resume</h3>
+    <section aria-label={BOX_TITLE} className="mb-3 rounded-xl border px-3 py-2.5 wrap-anywhere @max-[18rem]:px-[6px]">
+      <h3 className="mb-2 font-semibold">{BOX_TITLE}</h3>
       <ul className="flex flex-wrap gap-2">
         {missing.map(({ term, jobs: count, answer }) => {
           const badge = !answer ? null : !answer.used ? NOT_USED.badge(term) : usedBadge({ changes }, term) === 'added' ? `${term} added` : `${term}: taken out`;

@@ -286,7 +286,7 @@ changes: for each entry of GROUPS, at most one new text for that line, carrying 
 - Keep every number exactly: the same figure, with the same word, in the same place. Keep every date, title and employer too, and add no new one.
 - Never claim anything the line does not already say. You may give work its general name only when the line's own words already say everything that name says (tests that run on every merge may be called automated testing; a line that only says tests may not). Add no technology the line does not already name, by that term or another spelling of it.
 lineId = the line's id. text = the whole new line. terms = the terms the new text carries, copied exactly. reason = one short sentence on what the resume says now ("Your resume says Postgres.").
-homes: for each term of MISSING, lineId = the id of the line of kind "list" (a skills list) it belongs on. Leave a term out when no such line fits. Do not add MISSING terms to any change.
+homes: for each term of MISSING and each term of GROUPS, lineId = the id of the line of kind "list" (a skills list) it belongs on. Leave a term out when no such line fits. Do not add MISSING terms to any change.
 LINES${fence('lines', json(i.lines))}
 GROUPS${fence('groups', json(i.groups))}
 MISSING${fence('missing', json(i.missing))}`,
