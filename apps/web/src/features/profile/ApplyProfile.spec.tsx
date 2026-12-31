@@ -10,6 +10,7 @@ import { SavedAnswers } from './SavedAnswers';
 import { LeaveDialog, leave } from './leave';
 import { spoken } from '../../test/toasts';
 import { runUndo } from '@/lib/messages';
+import { COMPACT } from '@/lib/use-compact';
 
 vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
@@ -641,5 +642,27 @@ describe('Voluntary questions', () => {
     expect(kept()).toBe('58px');
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(kept()).toBe('');
+  });
+
+  it('272: the Save bar moves its room to the box that scrolls in the other layout', async () => {
+    let fire: () => void = () => undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { fire = cb; } observe = vi.fn(); disconnect = vi.fn(); });
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(52);
+    // the phone layout, switchable: `set(v)` tells every listener, inside `act`
+    const real = window.matchMedia;
+    const heard = new Set<() => void>();
+    let compact = false;
+    window.matchMedia = ((q: string) => ({ ...real(q), media: q, get matches() { return q === COMPACT && compact; }, addEventListener: (_: string, f: () => void) => { if (q === COMPACT) heard.add(f); }, removeEventListener: (_: string, f: () => void) => heard.delete(f) })) as never;
+    const set = (v: boolean) => act(() => { compact = v; heard.forEach((f) => f()); });
+    onTestFinished(() => { height.mockRestore(); vi.unstubAllGlobals(); window.matchMedia = real; });
+    serveProfile();
+    renderWithClient(<div data-testid="outer" style={{ overflowY: 'auto' }}><div data-testid="inner"><Page /></div></div>);
+    const room = () => [screen.getByTestId('outer').style.scrollPaddingBottom, screen.getByTestId('inner').style.scrollPaddingBottom];
+    await screen.findByRole('heading', { name: 'Apply for me' });
+    type('Pronouns', 'She/her'); act(() => fire());
+    expect(room()).toEqual(['58px', '']);
+    screen.getByTestId('inner').style.overflowY = 'auto';
+    set(true); act(() => fire());
+    expect(room()).toEqual(['', '58px']);
   });
 });

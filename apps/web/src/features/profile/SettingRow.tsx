@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
 import { forgetUndo, toast, type Undo, undoEpoch } from '@/lib/messages';
 import { Button } from '@/components/ui/button';
 import { focusAfterUndo, focusLost } from '@/lib/return-focus';
+import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 
 /** Heights and text size of a settings control: taller, and 16 px text, in the phone layout. */
@@ -150,8 +151,9 @@ export const WARN = 'rounded-lg bg-mid-soft px-3.5 py-2.5 text-sm text-mid';
 
 /** The one Save for a page's typed fields. */
 export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string; busy: boolean; error?: React.ReactNode; onSave: () => void; onDiscard: () => void }) {
+  const compact = useCompact();
   const bar = useRef<HTMLDivElement>(null);
-  // The bar is stuck over the foot of what scrolls: that much is kept clear, so a focused control is never under it. It grows with its error.
+  // The bar is stuck over the foot of what scrolls: that much is kept clear, so a focused control is never under it. It grows with its error. The phone layout scrolls another box: found again when the layout changes.
   useLayoutEffect(() => {
     const el = bar.current!;
     let pane = el.parentElement;
@@ -160,7 +162,7 @@ export function SaveBar({ name, busy, error, onSave, onDiscard }: { name: string
     const watch = new ResizeObserver(() => { to.style.scrollPaddingBottom = `${el.offsetHeight + 6}px`; });
     watch.observe(el);
     return () => { watch.disconnect(); to.style.scrollPaddingBottom = ''; };
-  }, []);
+  }, [compact]);
   return (
     <div ref={bar} role="region" aria-label="Unsaved changes" className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t bg-card px-4 py-2.5 text-sm">
       <span className="min-w-0 flex-1 basis-32"><b>{name}:</b> not saved yet</span>
