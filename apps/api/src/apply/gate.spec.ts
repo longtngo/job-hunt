@@ -875,6 +875,17 @@ describe('Gate: onUserPost (the person sends anything in the user window)', () =
     ]);
   });
 
+  it('a user-window POST that carries nothing keeps its body only when onUserPost returns true', async () => {
+    const { g, send, user } = await setup();
+    user();
+    const answers: unknown[] = [true, 1, true]; // only `true` asks for the body, and only of a request that has one
+    g.onUserPost = () => answers.shift();
+    await send('POST', 'XHR', { postData: 'a=1', headers: json });
+    await send('POST', 'XHR', { postData: 'b=2' });
+    await send('POST', 'XHR');
+    expect(g.passes().map((p) => [p.carries, p.body])).toEqual([[false, { text: 'a=1', contentType: 'application/json' }], [false, undefined], [false, undefined]]);
+  });
+
   it('onUserPost counts what only looks like a read: a PUT of a query body, and a mutation', async () => {
     const { posts, send, user } = await setup();
     user();

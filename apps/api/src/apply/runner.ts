@@ -35,7 +35,7 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { atSignInWall, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Control, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
+import { atSignInWall, pressesSend, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Control, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
 import type { Gate, UserRequest } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
@@ -548,7 +548,8 @@ export class ApplyRunner {
    * The user may have sent under control: every end of the run is `confirm` (S1). After the form was seen, a carrying
    * non-GET counts; in an assumed period (control taken before it was seen), any send the gate's onUserPost names too.
    * That period begins at your first click, key or text on a page that is not a sign-in wall (input()), so a sign-in
-   * is not counted.
+   * is not counted. After the form was seen, your click or Enter on a control that sends it makes any send the gate's
+   * onUserPost names count for the rest of the period (input(), `pressed`), whatever its body carries.
    */
   private maybeSent = false;
   /** The stop policy and review scope, fixed when the run starts (a Settings change applies to the next run). */
@@ -585,8 +586,8 @@ export class ApplyRunner {
   private confirming: Promise<void> | null = null;
   /** The move to confirm has begun and its write has not landed. */
   private confirmPending = false;
-  /** The control period not yet decided at a hand-back: the gate's pass count and the latest read when it began. */
-  private period: { mark: number; before: PageRead | null; formSeen: boolean; assumed: boolean } | null = null;
+  /** The control period not yet decided at a hand-back: the gate's pass count and the latest read when it began; `pressed`: you pressed a control that sends the form in it, or may have sent before. */
+  private period: { mark: number; before: PageRead | null; formSeen: boolean; assumed: boolean; pressed: boolean } | null = null;
   private latest: PageRead | null = null;
   private tookControl = 0;
   private cdp?: { page: Page; s: Promise<CDPSession> };
@@ -849,7 +850,7 @@ export class ApplyRunner {
     // A period whose hand-back was not decided (a hand-back interrupted) keeps its start: its sends still count.
     // Assumed from the start only when the form was read before a reopen (any page of it may be this one) or you may have
     // sent already; else from your first input past a sign-in wall (input()).
-    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null, assumed: this.formDoc === null && (this.formBefore || this.maybeSent) };
+    this.period ??= { mark: this.o.gate.passes().length, before: this.latest, formSeen: this.formDoc !== null, assumed: this.formDoc === null && (this.formBefore || this.maybeSent), pressed: this.maybeSent };
     this.ctl = 'user';
     // The essay drafts asked so far stay readable while you type (the questions go: nothing is asked under your control).
     for (const q of this.questions) if (q.kind === 'essay' && q.draft) this.drafts.set(q.label, q.draft);
@@ -930,6 +931,10 @@ export class ApplyRunner {
       if (!(await this.signInPage(page))) period.assumed = true;
       this.inputPage(); // a hand-back, a reload or a close may have begun during the look
     }
+    if (period?.formSeen && !period.pressed && (e.type === 'click' || (e.type === 'key' && e.key === 'Enter'))) {
+      if (await this.sendPress(page, e)) period.pressed = true;
+      this.inputPage();
+    }
     this.o.gate.noteUserAction(e.type);
     if (e.type !== 'wheel') {
       this.inputs++;
@@ -954,9 +959,20 @@ export class ApplyRunner {
   /** Whether `page` is a sign-in. One that does not answer is not: then your send counts (the safe side). */
   private async signInPage(page: Page): Promise<boolean> {
     if ((this.o.signInUrl ?? SIGN_IN_URL).test(page.url())) return true;
-    // A navigation cuts a look off (a double click on Sign in): taken once more, within the same bound.
-    const wall = atSignInWall(page).catch(() => atSignInWall(page));
-    return (await within(wall, READ_MS)) && (await wall.catch(() => false));
+    return this.look(() => atSignInWall(page), false);
+  }
+
+  /** Whether your click or Enter sends the form. A page that does not answer: it does (the safe side). Never on a sign-in. */
+  private async sendPress(page: Page, e: Extract<ViewInput, { type: 'click' | 'key' }>): Promise<boolean> {
+    if ((this.o.signInUrl ?? SIGN_IN_URL).test(page.url())) return false;
+    const press = e.type === 'click' ? { x: e.x, y: e.y } : 'enter';
+    return this.look(async () => (await pressesSend(page, press)) && !(await atSignInWall(page)), true); // one bound for both
+  }
+
+  /** A look at the page, within READ_MS: `none` when it does not answer. A navigation cuts a look off (a double click on Sign in): taken once more, within the same bound. */
+  private async look(ask: () => Promise<boolean>, none: boolean): Promise<boolean> {
+    const answer = ask().catch(ask).catch(() => none);
+    return (await within(answer, READ_MS)) ? answer : none;
   }
 
   /**
@@ -1013,10 +1029,13 @@ export class ApplyRunner {
         this.runCarrying ||= gate.hasCarryingPass();
         // Sent in an assumed period: only a confirmation page with no fields left is the end; any other goes on, reviewed.
         const assumedSend = !!p?.assumed && this.maybeSent;
-        const out = assumedSend
-          ? read.text.search(CONFIRMATION) >= 0 && !read.fields.length ? 'submitted' : 'continue'
+        // Sent by your press with nothing of yours in it: the same, but the confirmation must be new since you took control.
+        const bareSend = !!p?.pressed && !p.assumed && this.maybeSent && !sendsOf(userPasses).some((x) => x.carries);
+        const thanked = !read.fields.length && (bareSend ? read.phrases > (p?.before?.phrases ?? 0) : read.text.search(CONFIRMATION) >= 0);
+        const out = assumedSend || bareSend
+          ? thanked ? 'submitted' : 'continue'
           : decideHandBack({ userPasses, runCarrying: this.runCarrying, formSeenBefore: !!p?.formSeen, before: p?.before ?? read, read });
-        if (assumedSend && out === 'continue') {
+        if ((assumedSend || bareSend) && out === 'continue') {
           // Neither a form nor an Apply entry: the page the person's send reached is read as the form's next page.
           if (!read.formSeen && !read.apply.length) this.reachedByRelease = true;
           this.forceReview();
@@ -1150,10 +1169,14 @@ export class ApplyRunner {
       if (this.maybeSent) return;
       this.maybeSent = true;
       this.o.host.record({ maybeSent: true }); // committed now: a restart reads it (I8)
-      if (this.period?.assumed) this.log.log({ event: 'user-post', ...r });
+      const p = this.period;
+      if (p?.assumed || p?.pressed) this.log.log({ event: p.assumed ? 'user-post' : 'pressed-post', ...r });
     };
     this.o.gate.onUserPost = (r) => {
-      if (this.period?.assumed) counted(r);
+      const p = this.period;
+      if (!p?.assumed && !p?.pressed) return false;
+      counted(r);
+      return !p.assumed; // counted by your press: the record needs the body to say what went
     };
     this.o.gate.onUserSend = (r) => {
       if (this.period?.formSeen || this.period?.assumed) counted(r); // not before your first input past a wall: the sign-in carries your email
@@ -2170,11 +2193,20 @@ export class ApplyRunner {
    * other body; none of the listed fields when the user sent from another page; the list made again (relist) when the same
    * page was loaded again. A body value replaces a planned field's
    * (by name; `typed` when it differs); a body field not in the plan is added as `typed` only when it is a plain visible
-   * field of the read at control, not secret-looking, and changed from what that read saw. Anything else is left out; a field the body lacks stays as prepared.
+   * field of the read at control, not secret-looking, and changed from what that read saw. Anything else is left out; a field the body lacks stays as prepared,
+   * unless you sent with nothing carried and no body is this page's form: then only what a body holds is claimed.
    */
-  private async wentFields(p: { mark: number; before: PageRead | null } | null, read: PageRead): Promise<SentField[]> {
-    // A kept body is a carrying non-GET's (gate.ts), and a period's passes are the user window's.
-    const bodies = p ? this.o.gate.passes().slice(p.mark).flatMap((x) => (x.body ? [x.body] : [])) : [];
+  private async wentFields(p: ApplyRunner['period'], read: PageRead): Promise<SentField[]> {
+    // A kept body is a carrying non-GET's or a pressed send's (gate.ts), and a period's passes are the user window's.
+    const passes = p ? this.o.gate.passes().slice(p.mark) : [];
+    const posted = sendsOf(passes);
+    // Beside a send that carries, a body kept only for the record is another request's (analytics).
+    const carrying = posted.some((x) => x.carries);
+    const bodies = passes.flatMap((x) => (x.body && (x.carries || !carrying) ? [x.body] : []));
+    // Ashby's answers go as drafts and its submit carries nothing: with a carrying draft to that host, the answers did go.
+    const drafted = this.o.gate.passes().some((d) => d.draft && !d.lookup && d.carries && posted.some((x) => x.host === d.host));
+    // With no body at all there is nothing to judge by: the record stays as prepared.
+    const bare = !!p?.pressed && !p.assumed && bodies.length > 0 && !carrying && !drafted;
     const forms = await Promise.all(
       bodies.map(async ({ text, contentType: ct = '' }) => {
         const type = ct.toLowerCase(); // the type only: a multipart boundary is case-sensitive
@@ -2198,19 +2230,27 @@ export class ApplyRunner {
     // The period may have sent more than one page: this page's is the last body with a planned name or value (loaded again, any
     // name the page has: what was listed again may be only a chip, which has none).
     const shown = new Set(reloaded ? other?.fields.flatMap((f) => [f.name, ...(f.optionNames ?? [])]) : []);
-    const own = forms.filter((e) => e?.some(([k, v]) => names.has(k) || shown.has(k) || (typeof v === 'string' && values.has(v)))).at(-1);
+    // Also what a blank is claimed from below: a body holding every named text field listed. When nothing carries, only such a
+    // body is this page's: any other may be another request that shares a name.
+    const texted = this.pageFields.flatMap((x) => (x.text && x.name !== null ? [x.name] : []));
+    const full = (e: (typeof forms)[number]) => texted.every((n) => e?.some(([k]) => k === n));
+    // Nothing is listed when the run waited on a question: then a body holding every named text field of the page as read at
+    // control is this page's form.
+    const wanted = (p?.before?.fields ?? []).flatMap((x) => (TEXT_KINDS.has(x.kind) && x.name ? [x.name] : []));
+    const unlisted = (e: (typeof forms)[number]) => bare && wanted.length > 0 && wanted.every((n) => e?.some(([k]) => k === n));
+    const listedIn = (e: (typeof forms)[number]) => (!bare || full(e)) && e?.some(([k, v]) => names.has(k) || shown.has(k) || (typeof v === 'string' && values.has(v)));
+    const own = forms.filter(this.pageFields.length ? listedIn : unlisted).at(-1);
     // Every body was read and none is this page's, nor holds one of its values inside a JSON part: the user left it unsent (a
     // link to the next page).
     if (!own && forms.length && names.size + values.size && forms.every((e) => e !== null) && ![...values].some(carried)) this.leave();
-    const body = own ?? forms.at(-1) ?? null;
+    const body = own ?? (bare ? null : forms.at(-1)) ?? null;
     const all = new Map<string, string[]>();
     for (const [k, v] of body ?? []) if (typeof v === 'string') all.set(k, [...(all.get(k) ?? []), v]);
     // A tick group shares its name, so every value counts; under any other name the last wins (a hidden "0" before its box).
     const last = (vs: string[], f: Field | undefined): string => (f?.formValues ? vs.filter(Boolean).join(', ') : (vs.at(-1) as string));
     const asRead = (v: string, f: Field): boolean => v === (f.formValues ? f.formValues.join(', ') : f.formValue);
-    // A blank is claimed only from a body holding every named text field listed: any other may be another request that shares a name.
-    const texted = this.pageFields.flatMap((x) => (x.text && x.name !== null ? [x.name] : []));
-    const whole = !!own && texted.length > 0 && texted.every((n) => own.some(([k]) => k === n));
+    // A blank is claimed only from a body holding them all.
+    const whole = !!own && texted.length > 0 && full(own);
     // A checkbox group's inputs are named by their option: the record holds the options its own inputs sent, and nothing
     // when a form body went with none of them. Only a urlencoded or multipart body is read: Ashby's own JSON submit records the plan.
     // An option name another group also uses ("Other") counts only when this group's own value has that option; a box the
@@ -2223,7 +2263,7 @@ export class ApplyRunner {
         .filter((c) => (all.get(c.name) ?? []).some((v) => v === 'on' || v === c.value) && (has(own, c.text) || ((uses.get(c.name) ?? 0) < 2 && !c.was)))
         .map((c) => c.text)
         .join(', ');
-    const out = this.pageFields.flatMap(({ sent, name, opts, secret, aim }) => {
+    const listed = this.pageFields.flatMap(({ sent, name, opts, secret, aim }) => {
       /** Whatever route set it, a secret's value is never recorded. */
       const shown = (value: string) => (secret && value ? HIDDEN : value);
       /** What went in place of what was listed: the user's, except on a field aimed at an AI, never `typed`. */
@@ -2251,6 +2291,7 @@ export class ApplyRunner {
       })();
       return isLeftAimed(sent.source) && !whole ? as.filter((x) => x.value !== '') : as;
     });
+    const out = bare && !own ? listed.filter((x) => x.value && carried(x.value)) : listed;
     const seen = new Set<string>();
     for (const [k, vs] of all) {
       if (names.has(k)) continue;

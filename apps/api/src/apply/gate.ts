@@ -19,7 +19,7 @@ export type Pass = {
   draft?: true;
   /** The draft is Ashby's location lookup (a read): not waited on, not in the record, not a carrying save. */
   lookup?: true;
-  /** A carrying non-GET's body, kept for the run's record of what went (a few per run). */
+  /** A carrying non-GET's body, or one onUserPost asked for, kept for the run's record of what went (a few per run). */
   body?: { text: string; contentType?: string };
   status: number | null;
   at: number;
@@ -302,9 +302,9 @@ export class Gate {
   /**
    * Set by the run: any non-GET passed in the user window that could be a send, flagged at request time (a pass keeps no
    * body when nothing is carried). Not beacons, CSP reports, preflights, GraphQL reads, non-send ops or drafts. Fired
-   * before onUserSend for the same request.
+   * before onUserSend for the same request. Returning `true` keeps the request's body for the record, carried or not.
    */
-  onUserPost?: (r: UserRequest) => void;
+  onUserPost?: (r: UserRequest) => unknown;
   /** Set by the run: a POST to Ashby's GraphQL URL from an Ashby page, naming one of Ashby's answer-saving draft ops (not the lookup), was blocked: an answer did not save. `op` is that op. */
   onDraftBlocked?: (op: string) => void;
   /** Every decision (pass, fail, 204), in any window. Nothing is kept here: a spec collects them. */
@@ -483,7 +483,7 @@ export class Gate {
           (request.method === 'POST' && isGraphqlQuery(request.postData, contentType, request.url)) || isNonSendOp(request.postData);
         if (window === 'user' && request.method !== 'GET') {
           const r: UserRequest = { method: request.method, host: url.host, path: url.pathname, resourceType: e.resourceType };
-          if (!notASend()) this.onUserPost?.(r);
+          if (!notASend() && this.onUserPost?.(r) === true && request.postData) pass.body = { text: request.postData, contentType };
           if (carrying || afterDraft()) this.onUserSend?.(r);
         }
         return bc.send('Fetch.continueRequest', { requestId });

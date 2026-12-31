@@ -107,8 +107,8 @@ export const scanArgs = (known: Known, probe?: Probe) => ({
 });
 
 /** Which pair to probe: the one under its input's name, else the one stamped with its id. `rs`: the react-select box stamped `id` instead.
- * `wall`: neither, but whether the page is a sign-in wall. */
-export type Probe = { name: string | null; id: string; rs?: true; wall?: true };
+ * `wall`: neither, but whether the page is a sign-in wall; with `press`, whether that click or Enter would send the form. */
+export type Probe = { name: string | null; id: string; rs?: true; wall?: true; press?: { x: number; y: number } | 'enter' };
 
 /** Runs in the page: self-contained, no closures over module scope. */
 export function scan(
@@ -785,12 +785,58 @@ export function scan(
           : null;
   };
 
+  // Whether the person's click or Enter presses a control that sends the form: what a request's body cannot tell (a one-click
+  // "Submit application" posts no more than analytics does). Where the words cannot tell, it sends (the safe side).
+  const sends = (press: NonNullable<Probe['press']>) => {
+    let hit: Element | null = null;
+    let el: Element | null = null;
+    // Down the open shadow roots: the innermost control wins.
+    for (let root: Document | ShadowRoot = document; ; ) {
+      const e: Element | null = press === 'enter' ? root.activeElement : root.elementFromPoint(press.x, press.y);
+      if (!e || e === hit) break;
+      hit = e;
+      el = e.closest(CONTROLS) ?? el;
+      if (!e.shadowRoot) break;
+      root = e.shadowRoot;
+    }
+    // Enter in a field presses its form's default button; in a textarea or an open suggestion list it sends nothing.
+    if (!el && press === 'enter' && hit instanceof HTMLInputElement && hit.getAttribute('aria-expanded') !== 'true') el = [...(hit.form?.elements ?? [])].find(isSubmit) ?? null;
+    // "Submit application" says it, whatever the element and the form. For what is no control: only a short text of its own,
+    // never a heading, a legend or a box holding one ("Submit your application").
+    const said = el ?? (press === 'enter' ? null : hit);
+    const t = said ? trimmed(said) : '';
+    const HEADING = 'h1, h2, h3, h4, h5, h6, legend, [role=heading]';
+    const prose = !el && said !== null && (t.length > 40 || said.closest(HEADING) !== null || said.querySelector(HEADING) !== null);
+    if (!prose && /^(?:submit|send)\b(?!\s+me\b).{0,20}\bapplication\b/i.test(t) && !/\blater\b/i.test(t)) return true;
+    if (!el) return false;
+    const own = (el as HTMLButtonElement).form ?? el.closest('form'); // a button may name its form from outside it
+    if (own ? dropped(own) : !el.matches(BUTTONS)) return false; // a search or picker; a link outside every form
+    // "Save and finish later", and a cookie box's buttons.
+    if (NOT_APPLY.test(t) || /\blater\b|\bmy choices\b|\bwithout accepting\b/i.test(t)) return false;
+    const asked = units.filter((u) => own && u.form === own);
+    if (own !== scope && /\bapply\b/i.test(t) && asked.length && asked.every((u) => u.kind === 'select')) return false; // a language picker's "Apply"
+    if (/\b(?:submit|send|apply|finish|complete)\b/i.test(t)) return true;
+    // A form with no field is the application's too when the read is page-wide or its button goes forward: a review step's
+    // "Confirm" (the read may have taken a newsletter for the form).
+    const word = FORWARD.test(t) || /\bconfirm\b/i.test(t);
+    if (own !== scope && (asked.length > 0 || (scope !== 'page' && !(own && word)))) return false;
+    // A cookie box or a sign-in provider's button that is its own form (no field, after the line above).
+    if (own && own !== scope && (/\bcookies?\b/i.test(joined(own)) || /^continue with\b/i.test(t))) return false;
+    if (word) {
+      const step = STEP.exec(document.body.innerText);
+      return !/\bnext\b/i.test(t) && !(step && Number(step[1]) < Number(step[2]));
+    }
+    // No word we know: a submit, unless another control of the form goes forward (this one is then "Save draft").
+    return isSubmit(el) && !forwardIn(own ? own.querySelectorAll(CONTROLS) : [...document.querySelectorAll(CONTROLS)].filter(inScope));
+  };
+
   // A sign-in wall: a wall on a page that is not the application by the cold rule, and that embeds no other form. A field
   // that asks (no search box, select, checkbox or field of a dropped form) may be a later step's, and a textarea, radio or
   // file field is never a user name. A button that says submit, send, finish or complete and later application may
   // send one, unless it begins as a sign-in ("Sign in to submit your application"); beside a CAPTCHA frame, which
   // stays once solved, so may any button saying submit, send, apply or application. Returns before the stamps: the page is not changed.
   if (a.probe?.wall) {
+    if (a.probe.press) return { sends: sends(a.probe.press) } as never;
     const w = wallOf();
     const asked = units.filter((u) => !isSearch(u) && u.kind !== 'select' && u.kind !== 'checkbox' && !(u.form && dropped(u.form)));
     const named = (re: RegExp) => [...document.querySelectorAll(BUTTONS)].some((el) => re.test(textOfControl(el)) && usable(el));

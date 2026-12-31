@@ -1,7 +1,7 @@
 // readPage: which page is the application form (formSeen), its Apply controls, and the required custom controls it cannot
 // read (unread). Real headless Chrome behind port 0; the pages are the reviewers' ATS shapes and fixtures.
 import { describe, expect, it } from 'vitest';
-import { atSignInWall, readPage } from './extract';
+import { atSignInWall, pressesSend, readPage } from './extract';
 import { ATS_PAGES } from './test/ats-pages';
 import { cold, form, NE, on, withGated } from './test/forms';
 
@@ -450,6 +450,82 @@ describe('atSignInWall', () => {
       await page.evaluate('window.scrolls = 0');
       expect(await atSignInWall(page)).toBe(true);
       expect(await scrolls()).toEqual([0, 1000, 1000]);
+      expect(await page.locator('[data-jh-f], [data-jh-c], [data-jh-doc]').count()).toBe(0);
+    }), T);
+});
+
+describe('pressesSend: what a click or Enter would press', () => {
+  const app = (more = '', button = 'Submit application') => `<form method=post>${NE}${more}<button type=submit>${button}</button></form>`;
+  const own = (inner: string) => `${app()}${inner}`;
+  const NEWS = '<form method=post><label for=nn>Name</label><input id=nn><label for=ne>Email</label><input id=ne type=email><button>Subscribe</button></form>';
+  const LOOSE = '<label for=ln>Full name</label><input id=ln>';
+  it.each([
+    ['Submit application, clicked on a span inside the button', `<form method=post>${NE}<button><span id=t>Submit</span></button></form>`, true],
+    ['a button outside the form that names it', `<form id=app method=post>${NE}</form><button form=app id=t>OK</button>`, true],
+    ['a fieldless review step', '<form method=post><p>Review your application</p><button id=t>Submit</button></form>', true],
+    ['a button in an open shadow root', '<div><template shadowrootmode=open><button id=t>Submit application</button></template></div>', true],
+    ['a submit in a language we have no word for', `<form method=post>${NE}<button id=t>Bewerbung absenden</button></form>`, true],
+    ['Save draft beside Submit', app('<button id=t>Save draft</button>'), false],
+    ['Next', app('<button id=t>Next</button>'), false],
+    ['Continue on step 1 of 2', `<p>Step 1 of 2</p><form method=post>${NE}<button id=t>Continue</button></form>`, false],
+    ['Continue with no step', `<form method=post>${NE}<button id=t>Continue</button></form>`, true],
+    ['an upload button of the form', `<form method=post>${NE}<button type=button id=t>Attach</button></form>`, false],
+    ['Details outside the form', own('<button id=t>Details</button>'), false],
+    ['a GET search button', own('<form method=get><input aria-label=Keywords><button id=t>Submit search</button></form>'), false],
+    ['a cookie box that is its own form', own('<form method=post><button id=t>Accept all</button></form>'), false],
+    ['Apply with LinkedIn', app('<button type=button id=t>Apply with LinkedIn</button>'), false],
+    ['a nav link that says Apply', own('<nav><a id=t href=#>Apply</a></nav>'), false],
+    ['a fieldless review step that says Confirm', '<form method=post><p>Review your application</p><button id=t>Confirm</button></form>', true],
+    ['a language picker that says Apply', own('<form method=post><select aria-label=Language><option>English</option></select><button id=t>Apply</button></form>'), false],
+    ['Save and finish later', app('<button id=t>Save and finish later</button>'), false],
+    ['a select-only last step beside another form', `${NEWS}<form method=post><label for=g>Gender</label><select id=g><option>x</option></select><button id=t>Finish application</button></form>`, true],
+    ['Confirm on a review step beside a newsletter', `${NEWS}<form method=post><p>Review</p><button type=button id=t>Confirm</button></form>`, true],
+    ['a div that says Submit application', own('<div id=t>Submit application</div>'), true],
+    ['a heading Submit your application', own('<h2 id=t>Submit your application</h2>'), false],
+    ['the background of a form under that heading', '<form method=post id=t style=height:300px><h2>Submit your application</h2><input aria-label=Name></form>', false],
+    ['a sentence that starts with those words', own('<p id=t>Submit your application before Friday to be considered</p>'), false],
+    ['a cookie box, Confirm My Choices, on a page with loose fields', `${LOOSE}<button id=t>Confirm My Choices</button>`, false],
+    ['a cookie box, Continue without accepting, on a page with loose fields', `${LOOSE}<button id=t>Continue without accepting</button>`, false],
+    ['a div role=button that says Submit, outside the form', own('<div role=button id=t>Submit</div>'), true],
+    ['a long link that starts with Submit your application', own('<a id=t href=#>Submit your application for the Engineer role</a>'), true],
+    ['a div that says Sign in to submit your application', own('<div id=t>Sign in to submit your application</div>'), false],
+    ['Submit application later', app('<button id=t>Submit application later</button>'), false],
+    ['Apply on a last step that asks one select', '<form method=post><label for=g>Gender</label><select id=g><option>x</option></select><button id=t>Apply</button></form>', true],
+    ['Apply now on a review step beside a newsletter', `${NEWS}<form method=post><p>Review</p><button id=t>Apply now</button></form>`, true],
+    ['Continue of another form that asks something', own('<form method=post><label for=p>Promo code</label><input id=p><button id=t>Continue</button></form>'), false],
+    ['Continue beside loose fields', `${LOOSE}<button type=button id=t>Continue</button>`, true],
+    ['Save draft beside Next in a box with no field, on a page with loose fields', `${LOOSE}<form method=post><button id=t>Save draft</button><button>Next</button></form>`, false],
+    ['a foreign submit on a later step with one question', '<form method=post><label for=c>City</label><input id=c><button id=t>Absenden</button></form>', true],
+    ['a cookie box that is its own form, Accept and continue', own('<form method=post><p>We use cookies.</p><button id=t>Accept and continue</button></form>'), false],
+    ['Continue with Google in its own form', own('<form method=post><button id=t>Continue with Google</button></form>'), false],
+    ['Continue on the step the read took, its text naming cookies', '<form method=post><p>See our cookie policy.</p><button id=t>Continue</button></form>', true],
+    ['the text of a tick box, Send me application updates', own('<label><input type=checkbox><span id=t>Send me application updates</span></label>'), false],
+  ])('a click: %s', (_n, html, sends) => on(html, async (page) => {
+    const b = (await page.locator('#t').boundingBox())!;
+    expect(await pressesSend(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe(sends);
+  }), T);
+
+  it.each([
+    ['in an input', app(), true],
+    ['in a textarea', app('<textarea id=t></textarea>'), false],
+    ['in an input with an open suggestion list', app('<input id=t role=combobox aria-expanded=true>'), false],
+    ['in a form whose first submit is Save draft', app('<button>Save draft</button>'), false],
+  ])('Enter %s', (_n, html, sends) => on(html, async (page) => {
+    await page.locator((await page.locator('#t').count()) ? '#t' : '#fn').focus();
+    expect(await pressesSend(page, 'enter')).toBe(sends);
+  }), T);
+
+  it('leaves no trace: no stamp and no scroll event, with fields above and below the viewport', () =>
+    on(`<form method=post>${NE}<div style=height:3000px></div><button id=t>Bewerbung absenden</button><div style=height:3000px></div><label for=c>City</label><input id=c></form>`, async (page) => {
+      const scrolls = () => page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([window.scrolls, scrollY]))))');
+      await page.locator('#t').scrollIntoViewIfNeeded();
+      const b = (await page.locator('#t').boundingBox())!;
+      const at = await page.evaluate('scrollY');
+      await page.evaluate("addEventListener('scroll', () => window.scrolls++, true)");
+      await scrolls(); // the set-up's own scroll event has fired
+      await page.evaluate('window.scrolls = 0');
+      expect(await pressesSend(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe(true);
+      expect(await scrolls()).toEqual([0, at]);
       expect(await page.locator('[data-jh-f], [data-jh-c], [data-jh-doc]').count()).toBe(0);
     }), T);
 });
