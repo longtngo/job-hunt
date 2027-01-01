@@ -741,7 +741,9 @@ describe('ActivityPage fix round 1', () => {
     show();
     await ready();
     await dates(day(1), day(1));
-    expect(picker('Time range').textContent).toBe(short(day(1)));
+    // On January 1, yesterday is last year's: the year is named too.
+    const lastYear = day(1).slice(0, 4) !== day(0).slice(0, 4);
+    expect(picker('Time range').textContent).toBe(`${short(day(1))}${lastYear ? `, ${day(1).slice(0, 4)}` : ''}`);
   });
 
   it('the chart says each day up to 31 days, not beyond', async () => {
