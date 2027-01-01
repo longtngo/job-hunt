@@ -41,7 +41,9 @@ Commit, then run the full gate:
 node scripts/gate.mjs
 ```
 
-It takes about 25 minutes and needs about 8 GB of memory and 12 cores. It ends with `GATE GREEN`, or names what is red; its logs are in `dist/gate`. Look into every red before you run it again. The browser tests run in shards, each with its own API, data home and ports (3601 to 3604 and 4601 to 4604). To even the shards out again after adding slow specs, pass the logs of a green run: `node scripts/gate.mjs --timings dist/gate/<run>/shard1.log --timings ...`.
+GitHub runs the same tests on every branch you push, each part on a machine of its own (`.github/workflows/full-tests.yml`). Only its last job, `all`, counts: it is green when every part is. A part runs here as it does there with `node scripts/gate.mjs --only api --part 2/3`.
+
+Here it takes about 25 minutes and needs about 8 GB of memory and 12 cores. It ends with `GATE GREEN`, or names what is red; its logs are in `dist/gate`. Look into every red before you run it again. The browser tests run in shards, each with its own API, data home and ports (3601 to 3604 and 4601 to 4604). To even the parts out again after adding slow specs, pass every log of a green run on GitHub (`gh run download <id>`; they are kept for 3 days): `node scripts/gate.mjs --timings logs-0-static/static.log --timings ...`.
 
 On a smaller machine, run the same suites one after another, in about an hour:
 
@@ -72,6 +74,16 @@ Commit messages follow Conventional Commits (`feat:`, `fix:`, `test:`, ...).
 git push -u origin fix/short-name
 gh pr create --base main --fill
 ```
+
+This repository is public: whatever is pushed can be read by anyone at once, every commit of it. On a machine that runs job-hunt with real data, push with `node scripts/push.mjs <branch>` instead. It reads each commit GitHub does not have yet for private data (home paths, machine names, emails, phone numbers, keys, and text of the live database) and pushes nothing when it finds any or cannot look. Turn plain pushes off there, once per clone (its worktrees are covered, and `--no-verify` does not get past it):
+
+```sh
+git config --add url."refused, use scripts/push.mjs: ".pushInsteadOf https://github.com/longtngo/job-hunt
+git config --add url."refused, use scripts/push.mjs: ".pushInsteadOf git@github.com:longtngo/job-hunt
+git config --add url."refused, use scripts/push.mjs: ".pushInsteadOf ssh://git@github.com/longtngo/job-hunt
+```
+
+New pictures are not read: look at them, then name them or their folder with `--seen site/public/img/`.
 
 Pull requests are squash-merged into `main`. If `main` moved, rebase and run the gate again before merging:
 

@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { browser, files, listed, plan, timed, wrong } from './gate.mjs';
+import { browser, files, listed, plan, share, timed, wrong } from './gate.mjs';
 
 const list = (names, total = names.length) => `Listing tests:\n${names.map((n) => `  [chromium] › ${n}\n`).join('')}Total: ${total} tests in 9 files\n`;
 const some = ['a.spec.ts:1:1 › one', 'a.spec.ts:2:1 › group › two', 'b.spec.ts:1:1 › one', 'typed.spec.ts:1:1 › one', 'typed.spec.ts:2:1 › two', 'c.spec.ts:1:1 › one'];
@@ -26,9 +26,15 @@ test('every test lands in one shard; a file stays whole unless its tests may be 
   assert.equal(plan(tests, { 'a.spec.ts': 1, 'b.spec.ts': 1, 'c.spec.ts': 1, 'typed.spec.ts › one': 50, 'typed.spec.ts › two': 50 }, 2).filter((s) => s.some((t) => t.file === 'typed.spec.ts')).length, 2);
 });
 
+test('a part is named as 2/5', () => {
+  assert.deepEqual(share('2/5'), [2, 5]);
+  for (const no of ['0/5', '6/5', '2', '2/5/1', '', '1/0']) assert.throws(() => share(no), /is no part/, no);
+});
+
 test('times are added up per file, per test of a split one', () => {
   const log = ['  ✓  1 [chromium] › src/a.spec.ts:1:1 › one (1.5s)', '  ✓  2 [chromium] › src/a.spec.ts:2:1 › two (500ms)', '  ✓  3 [last] › src/typed.spec.ts:1:1 › one (1.0m)'].join('\n');
-  assert.deepEqual(timed([log]), { 'a.spec.ts': 2, 'typed.spec.ts › one': 60 });
+  const unit = ' ✓  api  src/slow.spec.ts (14 tests) 14517ms\n ✓  web  src/fast.spec.tsx (1 test) 20ms\n ✓  alone  test/a-cost.chrome.spec.ts (1 test) 9000ms\n   ✓ a group (2)\n';
+  assert.deepEqual(timed([log, unit]), { 'a.spec.ts': 2, 'api/src/slow.spec.ts': 14.5, 'extension/test/a-cost.chrome.spec.ts': 9, 'typed.spec.ts › one': 60 });
 });
 
 test('a suite that ran another number of test files than there are is wrong', () => {
@@ -51,6 +57,7 @@ test('only a shard whose every test passed is right', () => {
 
 // The real thing but for pnpm: a stand-in that lists eight tests and passes them, and goes wrong in shard 2 (or before it) as MODE says.
 const STAND_IN = `#!/bin/sh
+[ -n "$CI$GITHUB_ACTIONS" ] && exit 1
 case " $* " in
   *" --list "*) [ "$MODE" = nolist ] && exit 1
     [ "$MODE" = empty ] && { echo "Total: 0 tests in 0 files"; exit 0; }
@@ -68,11 +75,12 @@ echo "  $n passed (1s)"
 
 test('the browser suite goes red for each way a shard can go wrong, and says every shard', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-'));
-  const path = process.env.PATH;
-  t.after(() => { process.env.PATH = path; delete process.env.MODE; rmSync(dir, { recursive: true, force: true }); });
+  const { PATH: path, CI } = process.env;
+  t.after(() => { process.env.PATH = path; delete process.env.MODE; if (CI === undefined) delete process.env.CI; rmSync(dir, { recursive: true, force: true }); });
   writeFileSync(join(dir, 'pnpm'), STAND_IN);
   chmodSync(join(dir, 'pnpm'), 0o755);
   process.env.PATH = dir + delimiter + path;
+  process.env.CI = 'true'; // as on GitHub: the suites must not see it
   const go = async (mode, more) => {
     process.env.MODE = mode;
     const said = [];
@@ -93,6 +101,9 @@ test('the browser suite goes red for each way a shard can go wrong, and says eve
   assert.equal((await go('ok', { only: ['f1.spec.ts'] }))[0], '');
   assert.equal((await go('ok', { only: ['typo.spec.ts'] }))[0], 'no test in typo.spec.ts');
   assert.match((await go('ok', { shards: 9 }))[0], /shard 9 has no tests/);
+  assert.match((await go('ok', { shards: 9, part: 9 }))[0], /shard 9 has no tests/);
+  assert.deepEqual(await go('ok', { part: 1 }), ['', ['  shard 1: 2 passed']]);
+  assert.match((await go('fails', { part: 2 }))[0], /^shard 2: 1 of 2 passed/);
   const taken = createServer();
   taken.unref(); // a failed check below must not keep this process alive
   await new Promise((r) => taken.listen(4683, '127.0.0.1', r));

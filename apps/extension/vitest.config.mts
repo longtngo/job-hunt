@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
@@ -9,6 +10,9 @@ delete process.env['VITEST_MAX_WORKERS'];
 
 /** Specs that judge a time, a long task or a CPU ratio, which another Chrome on the machine can break. */
 const ALONE = ['test/plus-perf.chrome.spec.ts', 'test/*-cost.chrome.spec.ts'];
+
+/** One Chrome per core: 12 of them on 4 cores ran tests past their waits (measured on GitHub's machines). */
+const WORKERS = Math.min(12, availableParallelism());
 
 export default defineConfig({
   root: here,
@@ -30,7 +34,7 @@ export default defineConfig({
     // Spec files run side by side, each with its own Chrome, ports and folders. Then, and only then, the ALONE ones
     // run one after the other: measured, a scan's longest task is 231 ms alone and 307 ms beside other browsers.
     projects: [
-      { extends: true, test: { name: 'extension', include: ['{src,test}/**/*.spec.ts'], exclude: ALONE, maxWorkers: 12, sequence: { groupOrder: 0 } } },
+      { extends: true, test: { name: 'extension', include: ['{src,test}/**/*.spec.ts'], exclude: ALONE, maxWorkers: WORKERS, sequence: { groupOrder: 0 } } },
       { extends: true, test: { name: 'alone', include: ALONE, fileParallelism: false, sequence: { groupOrder: 1 } } },
     ],
     // The generous timeouts are for Chrome: launchPersistentContext, a service worker and CDP calls each take

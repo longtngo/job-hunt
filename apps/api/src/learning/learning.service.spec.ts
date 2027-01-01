@@ -692,11 +692,14 @@ describe('learnedBias across the chunk of score runs it reads at once', () => {
     const run = db().select().from(runs).where(and(eq(runs.jobId, first), eq(runs.kind, 'score'))).get()!;
     const at = new Date(f.clock.t);
     const out = run.outputJson;
-    for (let i = 0; i < 5000; i++) {
-      const { id } = db().insert(jobs).values({ url: `https://c.com/j/${i}`, urlKey: `c.com/j/${i}`, status: 'ingested', statusChangedAt: at, createdAt: at }).returning({ id: jobs.id }).get();
-      const r = db().insert(runs).values({ jobId: id, kind: 'score', state: 'done', outputJson: out, createdAt: at, finishedAt: at }).returning({ id: runs.id }).get();
-      db().insert(ratingEvents).values({ ...row, id: undefined, jobId: id, scoreRunId: r.id, at }).run();
-    }
+    // One transaction: 15,000 writes to disk on their own took most of the test's 5 s.
+    db().transaction(() => {
+      for (let i = 0; i < 5000; i++) {
+        const { id } = db().insert(jobs).values({ url: `https://c.com/j/${i}`, urlKey: `c.com/j/${i}`, status: 'ingested', statusChangedAt: at, createdAt: at }).returning({ id: jobs.id }).get();
+        const r = db().insert(runs).values({ jobId: id, kind: 'score', state: 'done', outputJson: out, createdAt: at, finishedAt: at }).returning({ id: runs.id }).get();
+        db().insert(ratingEvents).values({ ...row, id: undefined, jobId: id, scoreRunId: r.id, at }).run();
+      }
+    });
     expect(learnedBias(f.handle).pay).toEqual({ lower: -2 });
     // The last job's score run is in the second chunk: it moved pay +2, so its 9 is a gap of 9 - (6 - 2) = 5 against what the AI said before.
     const lastRun = db().select().from(runs).orderBy(asc(runs.id)).all().at(-1)!;

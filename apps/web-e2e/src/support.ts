@@ -6,8 +6,9 @@ export const frames = (page: Page) => page.evaluate(() => new Promise<void>((r) 
 /** Nothing reaches past the active tab panel's right edge. Every element, not the document alone: the panel scrolls on its own
  * (overflow-auto) and a card clips (overflow-hidden), so what overflows inside them never widens the document.
  * An element inside a tab list, or the Inbox's section row (not the list or row itself), that really scrolls sideways (overflow-x auto or scroll, and wider inside than
- * out) is skipped, as both do by design; nothing else is: a table wrapper that scrolls, or a tab list that does not scroll, is still measured. */
-export const noOverflow = (page: Page) => page.evaluate(() => {
+ * out) is skipped, as both do by design; nothing else is: a table wrapper that scrolls, or a tab list that does not scroll, is still measured.
+ * It waits as an expect does: after a resize the page picks its layout in script, a moment later. */
+export const noOverflow = (page: Page) => page.waitForFunction(() => {
   const p = document.querySelector('[role="tabpanel"][data-state="active"]');
   if (!p) return false;
   const right = p.getBoundingClientRect().right;
@@ -16,7 +17,7 @@ export const noOverflow = (page: Page) => page.evaluate(() => {
     return !!list && ['auto', 'scroll'].includes(getComputedStyle(list).overflowX) && list.scrollWidth > list.clientWidth;
   };
   return document.documentElement.scrollWidth <= window.innerWidth && [...p.querySelectorAll('*')].every((e) => e.getBoundingClientRect().right <= right + 1 || scrollsSideways(e));
-});
+}, undefined, { timeout: 5000 }).then(() => true, (e: Error) => { if (e.name === 'TimeoutError') return false; throw e; });
 
 /** The lowest WCAG contrast among `loc`'s elements, from the colours the browser computed: each text colour faded by its own and its
  * ancestors' opacity over the nearest opaque background. A translucent background is refused, not guessed at. */

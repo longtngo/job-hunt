@@ -303,7 +303,8 @@ describe('submitCode and the sign-in child going away', () => {
     await new Promise((r) => setTimeout(r, 150));
   });
   it('links from a CLI that already exited non-zero are not handed on', async () => {
-    const s = make('exit1links', { graceMs: 0, linkWaitMs: 5000 });
+    // The grace leaves the CLI time to end: with none, a look between its links and its exit hands them on, as it should.
+    const s = make('exit1links', { graceMs: 2000, linkWaitMs: 5000 });
     await expect(s.svc.login()).rejects.toMatchObject({ status: 502 });
   });
   it('a wrong code: the CLI keeps running and the error count rises; a new sign-in resets it', async () => {

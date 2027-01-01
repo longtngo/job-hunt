@@ -1,17 +1,18 @@
 // The full test run before a release, with its long suites side by side:  node scripts/gate.mjs
 //
-// 1. lint, typecheck, build   2. the small unit suites, alone: the extension's timing tests need a quiet machine
+// 1. lint, typecheck, build   2. the small unit suites and the extension's, alone: its timing tests need a quiet machine
 // 3. the web unit tests, alone: many of them wait a fixed short time for the page
 // 4. side by side: the browser tests in shards (each with its own API, database, home folder and ports) and the api tests
 //
 // Every suite runs even after a red one, and a red one is said at once. A suite is also red when it hangs, or runs another number of
 // tests than there are: Vitest and Playwright can both exit 0 having run none.
-// Exit: 0 all green | 1 red | 2 green, but only part was asked for (--only, --files): that is no gate.
+// Exit: 0 all green | 1 red | 2 green, but only part was asked for (--only, --part, --files): that is no gate.
+// GitHub runs every part on a machine of its own (.github/workflows/full-tests.yml): --only api --part 2/3.
 // It needs about 8 GB of memory and 12 cores. Logs: dist/gate/<start time>/.
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -35,7 +36,7 @@ const unit = (t) => (SPLIT.has(t.file) ? `${t.file} › ${t.title}` : t.file);
 export function plan(tests, timings, n) {
   const units = new Map();
   for (const t of tests) units.set(unit(t), [...(units.get(unit(t)) ?? []), t]);
-  const cost = ([key, of]) => timings[key] ?? of.length * 3;
+  const cost = ([key, of]) => timings[key] ?? (key.includes('/') ? 1 : of.length * 3); // a unit test file, api/src/a.spec.ts: the slow ones have a time
   const shards = Array.from({ length: n }, () => ({ cost: 0, keys: new Set() }));
   for (const u of [...units].sort((a, b) => cost(b) - cost(a))) {
     const least = shards.reduce((a, b) => (b.cost < a.cost ? b : a));
@@ -45,9 +46,17 @@ export function plan(tests, timings, n) {
   return shards.map((s) => tests.filter((t) => s.keys.has(unit(t))));
 }
 
+/** "2/5": the second of five parts. */
+export function share(text) {
+  const [, i, n] = /^(\d+)\/(\d+)$/.exec(text)?.map(Number) ?? [];
+  if (!(i >= 1 && i <= n)) throw new Error(`"${text}" is no part, such as 2/5`);
+  return [i, n];
+}
+
 /** Seconds per file (per test of a SPLIT file) from the logs of a run, for `plan`. */
 export function timed(logs) {
   const sum = {};
+  for (const [, project, file, n, u] of logs.map(plain).join('\n').matchAll(/^ *[✓❯] +(api|extension|alone|web) +(\S+) \(\d+ tests?[^)]*\) +(\d+(?:\.\d+)?)(ms|s)\s*$/gm)) if (seconds(n, u) >= 3) sum[`${project === 'alone' ? 'extension' : project}/${file}`] = seconds(n, u);
   for (const [, file, title, n, u] of logs.map(plain).join('\n').matchAll(/^\s*\S\s+\d+ \[\S+\] › (?:src\/)?(\S+?):\d+:\d+ › (.*) \((\d+(?:\.\d+)?)(ms|s|m)\)\s*$/gm)) {
     const key = unit({ file, title: title.trim() });
     sum[key] = (sum[key] ?? 0) + seconds(n, u);
@@ -85,7 +94,8 @@ function run(cmd, args, { log, limit, env, cwd = ROOT, grace = 30 }) {
   return new Promise((done) => {
     const out = openSync(log, 'w');
     // Its own process group, so a stop reaches everything it started.
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, NX_DAEMON: 'false', ...env }, stdio: ['ignore', out, out], detached: true });
+    // The same run everywhere: for GitHub, nx writes its log in another form, and Nx's Playwright preset tries a failed test again.
+    const child = spawn(cmd, args, { cwd, env: { ...process.env, CI: undefined, GITHUB_ACTIONS: undefined, NX_DAEMON: 'false', ...env }, stdio: ['ignore', out, out], detached: true });
     closeSync(out);
     running.add(child);
     let late = false, hard;
@@ -97,7 +107,7 @@ function run(cmd, args, { log, limit, env, cwd = ROOT, grace = 30 }) {
 }
 
 /** The browser suite. Resolves to what is wrong, or ''. */
-export async function browser({ out, shards: n, api = 3600, web = 4600, only, limit = 1500, grace, say = console.log }) {
+export async function browser({ out, shards: n, part, api = 3600, web = 4600, only, limit = 1500, grace, say = console.log }) {
   const ports = Array.from({ length: n }, (_, i) => [api + i + 1, web + i + 1]);
   for (const p of ports.flat()) if (!(await free(p))) return `port ${p} is in use`;
   const nx = await run('pnpm', ['nx', 'run-many', '-t', 'build', '-p', 'api', 'extension', '--configuration=development', '--skip-nx-cache', '--output-style=static'], { log: join(out, 'browser-build.log'), limit: 600, grace });
@@ -108,9 +118,11 @@ export async function browser({ out, shards: n, api = 3600, web = 4600, only, li
   if ((await run('pnpm', [...playwright, '--list'], { log: list, limit: 300, cwd, grace })).code !== 0) return 'the tests could not be listed';
   let of;
   try { of = plan(listed(read(list)), JSON.parse(readFileSync(TIMINGS, 'utf8')), n); } catch (e) { return e.message; }
+  if (part) of = of.map((tests, i) => (i + 1 === part ? tests : null));
   if (only) of = of.map((tests) => tests.filter((t) => only.includes(t.file)));
   if (!of.flat().length) return `no test in ${only}`;
   const found = await Promise.all(of.map(async (tests, i) => {
+    if (!tests) return '';
     if (!tests.length) return only ? '' : `shard ${i + 1} has no tests`;
     const mine = join(out, `shard${i + 1}.txt`), log = join(out, `shard${i + 1}.log`);
     writeFileSync(mine, tests.map((t) => `[${t.project}] › ${t.file} › ${t.title}\n`).join(''));
@@ -128,41 +140,45 @@ export async function browser({ out, shards: n, api = 3600, web = 4600, only, li
 async function main() {
   const { values: o } = parseArgs({ options: {
     shards: { type: 'string', default: '4' }, 'api-workers': { type: 'string', default: '6' }, 'web-workers': { type: 'string', default: '6' }, out: { type: 'string' },
-    only: { type: 'string' }, files: { type: 'string' }, 'api-files': { type: 'string' }, timings: { type: 'string', multiple: true },
+    only: { type: 'string' }, part: { type: 'string' }, files: { type: 'string' }, 'api-files': { type: 'string' }, timings: { type: 'string', multiple: true },
   } });
   if (o.timings) return writeFileSync(TIMINGS, `${JSON.stringify(timed(o.timings.map((f) => readFileSync(f, 'utf8'))), null, 2)}\n`);
-  const part = o.only ?? o.files ?? o['api-files'];
+  const part = o.only ?? o.part ?? o.files ?? o['api-files'];
+  const mine = o.part && share(o.part);
+  if (mine && !['api', 'extension', 'web', 'browser'].includes(o.only)) throw new Error('--part needs one suite: --only api, extension, web or browser');
   if (!part && execFileSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' })) throw new Error('the tree has changes that are in no commit');
-  const out = o.out ?? join(ROOT, 'dist/gate', new Date().toISOString().replace(/[:.]/g, '-'));
+  const out = o.out ? resolve(o.out) : join(ROOT, 'dist/gate', new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(out, { recursive: true });
   const start = Date.now();
-  const tracked = (dir) => execFileSync('git', ['ls-files', dir], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => /\.(test|spec)\.([cm]?[jt]s|[jt]sx)$/.test(f)).length;
+  const tracked = (dir) => execFileSync('git', ['ls-files', dir], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => /\.(test|spec)\.([cm]?[jt]s|[jt]sx)$/.test(f));
   const nx = async (name, args, workers) => {
     const log = join(out, `${name}.log`);
     const { code, late } = await run('pnpm', ['nx', ...args], { log, limit: 1800, env: workers && { VITEST_MAX_WORKERS: String(workers) } });
     return { log: read(log), bad: late ? 'ran out of time' : code === 0 ? '' : `exit ${code}` };
   };
   const flags = ['--skip-nx-cache', '--output-style=static'];
+  /** One project's Vitest files, or this part of them. */
+  const vitest = async (project, workers, only) => {
+    let specs = tracked(`apps/${project}`).map((f) => f.slice('apps/'.length));
+    if (mine) specs = plan(specs.map((file) => ({ file })), JSON.parse(readFileSync(TIMINGS, 'utf8')), mine[1])[mine[0] - 1].map((t) => t.file);
+    const pick = only ?? (mine ? specs.map((f) => f.slice(project.length + 1)) : []);
+    const { log, bad } = await nx(project, ['test', project, ...flags, '--', '--allowOnly=false', ...pick], workers);
+    return bad || (only ? '' : files(log, project, specs.length));
+  };
   const suites = {
     static: async () => (await nx('static', ['run-many', '-t', 'lint', 'typecheck', 'build', '--parallel=2', ...flags])).bad,
     // Two calls: only Vitest takes --allowOnly=false (a focused test then fails), and everything else, a new project too, runs as it is.
     small: async () => {
-      const vitest = ['shared', 'extension', 'desktop'];
       const small = (name, pick, rest = []) => nx(name, ['run-many', '-t', 'test', '--parallel=1', ...pick, ...flags, ...rest], 2);
-      const { log, bad } = await small('small', ['-p', ...vitest], ['--', '--allowOnly=false']);
-      const other = await small('small-node', [`--exclude=api,web,${vitest}`]);
+      const { log, bad } = await small('small', ['-p', 'shared', 'desktop'], ['--', '--allowOnly=false']);
+      const other = await small('small-node', ['--exclude=api,web,extension,shared,desktop']);
       const node = [...other.log.matchAll(/^ℹ pass [1-9]/gm)].length; // the scripts and site suites run on node --test
-      return [bad, other.bad, files(log, 'shared', tracked('libs/shared')), files(log, 'extension', tracked('apps/extension')), files(log, 'desktop', tracked('apps/desktop/src')), node < 2 && 'scripts or site ran no tests'].filter(Boolean).join(', ');
+      return [bad, other.bad, files(log, 'shared', tracked('libs/shared').length), files(log, 'desktop', tracked('apps/desktop/src').length), node < 2 && 'scripts or site ran no tests'].filter(Boolean).join(', ');
     },
-    browser: () => browser({ out, shards: Number(o.shards), only: o.files?.split(',') }),
-    api: async () => {
-      const { log, bad } = await nx('api', ['test', 'api', ...flags, '--', '--allowOnly=false', ...(o['api-files']?.split(',') ?? [])], o['api-workers']);
-      return bad || (o['api-files'] ? '' : files(log, 'api', tracked('apps/api')));
-    },
-    web: async () => {
-      const { log, bad } = await nx('web', ['test', 'web', ...flags, '--', '--allowOnly=false'], o['web-workers']);
-      return bad || files(log, 'web', tracked('apps/web'));
-    },
+    extension: () => vitest('extension', 2),
+    browser: () => browser({ out, shards: mine?.[1] ?? Number(o.shards), part: mine?.[0], only: o.files?.split(',') }),
+    api: () => vitest('api', o['api-workers'], o['api-files']?.split(',')),
+    web: () => vitest('web', o['web-workers']),
   };
   const wanted = o.only?.split(',') ?? Object.keys(suites);
   for (const w of wanted) if (!suites[w]) throw new Error(`no suite "${w}": ${Object.keys(suites).join(', ')}`);
@@ -178,6 +194,7 @@ async function main() {
   console.log(`logs: ${out}`);
   await suite('static');
   await suite('small');
+  await suite('extension');
   await suite('web');
   await Promise.all(['browser', 'api'].map(suite));
   console.log(`${red.length ? `RED: ${red.join(', ')}` : part ? 'green, but only a part: not a gate' : 'GATE GREEN'}, ${minutes(start)}`);

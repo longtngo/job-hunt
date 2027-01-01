@@ -4,7 +4,7 @@
   "sourceRoot": "apps/extension/src",
   "projectType": "application",
   "tags": [],
-  "// targets": "build runs three Vite configs: ES modules for the worker and the options page, IIFE for the content script and the injected fill script (a content script cannot import, so @jh/shared must be bundled, not copied). test depends on build because the real-Chrome specs load dist/apps/extension.",
+  "// targets": "build runs three Vite configs: ES modules for the worker and the options page, IIFE for the content script and the injected fill script (a content script cannot import, so @jh/shared must be bundled, not copied). test depends on build because the real-Chrome specs load dist/apps/extension, and on the api's because fill-forms starts dist/apps/api.",
   "targets": {
     "build": {
       "executor": "nx:run-commands",
@@ -19,7 +19,7 @@
     "test": {
       "executor": "nx:run-commands",
       "cache": true,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", { "projects": ["api"], "target": "build" }],
       "options": {
         "cwd": "apps/extension",
         "command": "vitest run {args}"
