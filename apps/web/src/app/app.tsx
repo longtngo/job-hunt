@@ -25,6 +25,7 @@ import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { ResumesPage } from '@/features/resumes/ResumesPage';
 import { JobReview } from '@/features/resumes/JobReview';
+import { SentNav, type SentTo } from '@/features/detail/sent-nav';
 import { OpenJobReview, ResumeNav } from '@/features/resumes/open-review';
 import { toReview } from '@/features/resumes/ResumeList';
 import { useResumeNews } from '@/features/resumes/useResumeNews';
@@ -155,6 +156,7 @@ export function App() {
   // Every job's resume: the tab's count, and the messages when one is made or not.
   const resumeRows = useJobResumes(career?.on === true).data;
   // A page loaded on a review: the job under it is to show its Resume tab, as the one it was opened from did.
+  const [showSent, setShowSent] = useState<SentTo | null>(linked.showSent !== undefined && linked.job !== null ? { job: linked.job, ...(linked.showSent !== null && { form: linked.showSent }) } : null);
   const [showResume, setShowResume] = useState<number | null>(linked.showResume || (linked.review && linked.review === linked.job) ? linked.job : null);
   // A resume read that ends has changed the record, and with it what is out of date.
   const reading = career?.state === 'running';
@@ -774,10 +776,12 @@ export function App() {
     showChat(id);
   };
   // A message's Show: the job, on its Resume tab.
+  const showJobSent = (job: number, run: number) => leave(() => { setReview(null); setShowSent({ job, run }); openJobNow(job); });
   const showJobResume = (id: number) => leave(() => { setReview(null); setShowResume(id); openJobNow(id); });
   // What a message offers may be older than what was read before the run: read again, not drawn from that.
   const reviewNews = (id: number) => { qc.removeQueries({ queryKey: jobResumeKey(id), exact: true }); openReview(id); };
   useResumeNews(resumeRows, review, reviewNews, showJobResume);
+  const sentNav = { show: showSent, shown: () => setShowSent(null) };
   const resumeNav = { show: showResume, shown: () => setShowResume(null), career: () => goSettings('career') };
   // A run has its page.
   const openRun = (runId: number) => {
@@ -817,7 +821,7 @@ export function App() {
   const followRun = (id: number) => { runTitle.current = true; setRun((now) => ({ id, mode: now?.mode ?? 'side' })); };
   // A phone's run page draws the message itself, above its own buttons.
   const runPage = review === null && compact && !q && tab === 'applying' && !!run && !chatShown;
-  const applyProps = { onRun: followRun, focus: runTitle, messages: runPage, listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat, onAddToChat };
+  const applyProps = { onRun: followRun, focus: runTitle, messages: runPage, listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSeeSent: showJobSent, onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat, onAddToChat };
   const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
   // The badge, the same on the desktop's tab and the phone's: what needs the person, else what is queued or going, else none.
   const applyingCount = !apply ? null : needsYou || (applyOn ? (apply.now ? 1 : 0) + apply.queue.length : 0) || null;
@@ -919,6 +923,7 @@ export function App() {
       {settingUp ? <main className="flex h-dvh"><LoadingScreen /></main> : firstRun ? <><FirstRun onDone={() => { finishSetup(); setWelcome(true); }} /><div className="sticky bottom-0"><MessageBar /></div></> : (
       <ChatOn.Provider value={{ on: chatShown ? chatJob : null, close: closeChat }}>
       <OpenJobReview.Provider value={openReview}>
+      <SentNav.Provider value={sentNav}>
       <ResumeNav.Provider value={resumeNav}>
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The job's review window covers all of this, and takes it out of reach. */}
@@ -991,6 +996,7 @@ export function App() {
         <Shortcuts />
       </Tabs>
       </ResumeNav.Provider>
+      </SentNav.Provider>
       </OpenJobReview.Provider>
       </ChatOn.Provider>
       )}

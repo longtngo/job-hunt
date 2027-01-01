@@ -9,7 +9,7 @@ export type Tab = 'inbox' | 'applying' | 'resumes' | 'board' | 'searches' | 'act
 // shows, only set on the Board and when it is not Applied. `search` is the saved search shown and `srun` its run, only on Searches
 // (`run` is an apply run's). `review` is the job whose resume's review window lies over the page. `company` is the key of the company page over the tab, which stays named under it: where Back goes. `about`:
 // its research, where a job would stand.
-export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number; review?: number; company?: string; about?: true; /** The job is to open on its Resume tab: only read, never written (the extension's Update resume). */ showResume?: true };
+export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number; review?: number; company?: string; about?: true; /** The job is to open on its Progress tab, with this submitted form open (null: the newest). Read once, never written. */ showSent?: number | null; /** The job is to open on its Resume tab: only read, never written (the extension's Update resume). */ showResume?: true };
 
 const LISTS = new Map<string, NonNullable<Place['list']>>([['follow', 'follow'], ['snoozed', 'snoozed'], ['filtered', 'filtered'], ['unread', 'unread']]);
 // The Inbox's sections of before the four lists, as an address may still name one.
@@ -51,7 +51,7 @@ export function parsePlace(search: string, hash = ''): Place {
   const company = WITH_COMPANY.has(tab) ? (q.get('company') ?? '').trim() : '';
   const about = !!company && job === null && q.get('about') === '1';
   const review = id(q.get('review'));
-  return { tab, section, job, chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }), ...(company && { company }), ...(about && { about }), ...(review !== null && { review }), ...(job !== null && q.get('show') === 'resume' && { showResume: true as const }) };
+  return { tab, section, job, chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }), ...(company && { company }), ...(about && { about }), ...(review !== null && { review }), ...(job !== null && q.get('show') === 'resume' && { showResume: true as const }), ...(job !== null && q.get('show') === 'sent' && { showSent: id(q.get('sent')) }) };
 }
 
 export function formatPlace(p: Place): string {

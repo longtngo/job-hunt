@@ -22,9 +22,10 @@ describe('service worker storage lock', () => {
       action: { onClicked: none },
       tabs: { onRemoved: none, onActivated: none, onUpdated: none },
       storage: {
-        session: { get: async () => ({}) },
+        session: { get: async () => ({}), set: async () => undefined },
         onChanged: none,
         local: {
+          get: async () => ({}),
           setAccessLevel: () => new Promise<void>((resolve) => (lock = resolve)),
           set: async () => {
             events.push('write');

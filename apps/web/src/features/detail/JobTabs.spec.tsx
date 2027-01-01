@@ -412,8 +412,9 @@ describe('small things on the job view', () => {
   });
 
   it("on the job's record no row is tinted, only the word is marked", async () => {
-    await open(detail(1, { status: 'applied', applyRecord: { runId: 3, at: '2026-12-21T12:00:00.000Z', record: { host: 'h', pages: 1, answered: 0, tookControl: 0, confirmation: null, sent: [], fields: [{ page: 1, label: 'Why', value: 'Because', source: 'guess' }] } } }));
+    await open(detail(1, { status: 'applied', applyRecords: [{ runId: 3, at: '2026-12-21T12:00:00.000Z', record: { host: 'h', pages: 1, answered: 0, tookControl: 0, confirmation: null, sent: [], fields: [{ page: 1, label: 'Why', value: 'Because', source: 'guess' }] } }] }));
     await openTab(/^Progress/);
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Show what was sent, Dec 21' }));
     const row = within(panel()).getByText('Because').closest('tr')!;
     expect(row.dataset.marked).toBe('check');
     expect(row.className).not.toContain('mid-soft');

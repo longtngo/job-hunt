@@ -1,5 +1,7 @@
 // The message allowlist between a content script and the service worker (invariant 3). A message that does not
 // parse is null and the worker ignores it; nothing else the page can send reaches the network.
+import type { SentAnswer } from '@jh/shared';
+
 /** How many links one `known` message may ask about. The answer costs the page one screen update, however many. */
 export const KNOWN_MAX = 200;
 
@@ -31,12 +33,34 @@ export type Msg =
   | { type: 'fill-link'; id: number }
   | { type: 'fill-unlink' }
   | { type: 'fill-link-undo'; change: number }
+  // The form was submitted, or a step of it (backlog 287): what it held, self-ID answers and secrets left out by then. `form`: which one of the page's.
+  | { type: 'fill-sent'; kind: 'send' | 'step'; form: number; answers: NotedAnswer[]; selfId: number; file?: { name: string; ours?: true } }
+  // What the form's own document shows after it: the site's word that it went, or did not, or another address.
+  | { type: 'fill-sent-sign'; what: 'accepted' | 'refused' | 'moved' }
+  // Our answers stand in a form: the worker is to be awake for the press.
+  | { type: 'fill-sent-awake' }
+  // The panel's answers about a form that was submitted.
+  | { type: 'fill-sent-do'; what: SentDo }
+  | { type: 'fill-sent-jobs' }
+  | { type: 'fill-sent-link'; id: number; title: string }
   // From a frame being filled: where its focused field (with a number naming it) and its send buttons stand.
   | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
 
 export type FillMsg = Extract<Msg, { type: `fill-${string}` }>;
 const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check', 'general', 'own', 'update-resume'] as const;
 export type FillDo = (typeof FILL_DO)[number];
+const SENT_DO = ['yes', 'no', 'undo', 'back', 'retry', 'drop', 'close', 'see', 'add', 'again', 'is', 'is-not'] as const;
+export type SentDo = (typeof SENT_DO)[number];
+/** `q`: names the question, so that a step sent twice is one. */
+export type NotedAnswer = SentAnswer & { q: string };
+export type SentMsg = Extract<Msg, { type: `fill-sent${string}` }>;
+const ANSWERS_MAX = 300;
+function answer(v: unknown): NotedAnswer[] {
+  const o = v as Record<string, unknown> | null;
+  if (!isPlainObject(o) || typeof o.label !== 'string' || typeof o.value !== 'string' || typeof o.q !== 'string') return [];
+  const from = (['details', 'ai', 'saved'] as const).find((f) => f === o.from);
+  return [{ q: o.q, label: o.label, value: o.value, ...(o.long === true && { long: true }), ...(from && { from }), ...(o.changed === true && { changed: true }) }];
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -88,6 +112,8 @@ export function parseMessage(m: unknown): Msg | null {
     case 'fill-stop':
     case 'fill-quiet':
     case 'fill-jobs':
+    case 'fill-sent-awake':
+    case 'fill-sent-jobs':
     case 'fill-unlink':
       return { type: o.type };
     case 'fill-rects':
@@ -102,6 +128,19 @@ export function parseMessage(m: unknown): Msg | null {
       return isId(o.id) ? { type: 'fill-link', id: o.id } : null;
     case 'fill-link-undo':
       return isId(o.change) ? { type: 'fill-link-undo', change: o.change } : null;
+    case 'fill-sent': {
+      if ((o.kind !== 'send' && o.kind !== 'step') || !Number.isInteger(o.form) || !Array.isArray(o.answers) || !Number.isInteger(o.selfId)) return null;
+      const file = isPlainObject(o.file) && typeof o.file.name === 'string' ? { name: o.file.name, ...(o.file.ours === true && { ours: true as const }) } : undefined;
+      return { type: 'fill-sent', kind: o.kind, form: o.form as number, answers: o.answers.slice(0, ANSWERS_MAX).flatMap(answer), selfId: o.selfId as number, ...(file && { file }) };
+    }
+    case 'fill-sent-sign':
+      return o.what === 'accepted' || o.what === 'refused' || o.what === 'moved' ? { type: 'fill-sent-sign', what: o.what } : null;
+    case 'fill-sent-do': {
+      const what = SENT_DO.find((w) => w === o.what);
+      return what === undefined ? null : { type: 'fill-sent-do', what };
+    }
+    case 'fill-sent-link':
+      return isId(o.id) && typeof o.title === 'string' ? { type: 'fill-sent-link', id: o.id, title: o.title } : null;
     case 'fill-state':
       return isPlainObject(o.state) ? { type: 'fill-state', state: o.state } : null;
     case 'fill-do': {

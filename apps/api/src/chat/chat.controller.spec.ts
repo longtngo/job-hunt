@@ -8,7 +8,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeChatCalls, fakeModels } from '../ai/models';
 import { configureApp } from '../app/configure';
-import { applyRuns, chatMessages, jobs, mcpServers, profile } from '../db/schema';
+import { applyRuns, chatMessages, jobs, mcpServers, profile, sentForms } from '../db/schema';
 import { DB } from '../db/tokens';
 import { ENQUEUER } from '../jobs/enqueuer';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
@@ -736,6 +736,21 @@ describe('earlier applications', () => {
     expect(s).toContain('SAME-JOB-NO-KEY');
     expect(s).not.toContain('OTHER-COMPANY');
     expect(s).not.toContain('NOT-SENT');
+  });
+
+  it('a form that was submitted counts by its long answers, whoever wrote them, and by nothing else of it', async () => {
+    const sent = (jobId: number, state: 'sent' | 'open', value: string) => f.handle.db.insert(sentForms).values({
+      key: value, jobId, state, at: new Date('2026-12-01T10:00:00Z'), pageUrl: 'https://x.com/p', formJson: JSON.stringify({ selfId: 0, answers: [
+        { label: 'Why us?', value, long: true, from: 'ai' }, { label: 'And?', value: `${value}-OWN`, long: true }, { label: 'Address', value: `${value}-DETAIL`, long: true, from: 'details' }, { label: 'Name', value: `${value}-SHORT` },
+      ] }),
+    }).run();
+    const same = posting('Acme', 'Backend Eng', 'p1');
+    sent(same, 'sent', 'FORM');
+    sent(same, 'open', 'UNCLEAR');
+    sent(posting('Beta', 'Eng', 'p2'), 'sent', 'OTHER');
+    const s = await system();
+    for (const v of ['FORM', 'FORM-OWN', 'Backend Eng']) expect(s).toContain(v);
+    for (const v of ['FORM-DETAIL', 'FORM-SHORT', 'UNCLEAR', 'OTHER']) expect(s).not.toContain(v);
   });
 
   it('a job with no company takes no other job\'s run', async () => {

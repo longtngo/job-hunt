@@ -2,12 +2,11 @@
 // Runs before any AI input is built, on the page's fields and on each saved question before it may be sent. The words that
 // hold a question for both fillers are in apply/held.ts.
 import type { ApplyDetails, FillField, LeftWhy, SavedAnswer } from '@jh/shared';
-import { clean, gate, isCut, isPay, readAll, words } from '../apply/held';
-import { aimOf, classOf, isVoluntary, selfIdTopic } from '../apply/resolve';
+import { asksSelfId, clean } from '@jh/shared/private-answers';
+import { gate, isCut, isPay } from '../apply/held';
+import { aimOf, classOf, selfIdTopic } from '../apply/resolve';
 export { clean };
 
-/** A section that is a self-identification block, whatever its questions are called. */
-const VOLUNTARY_SECTION = words(String.raw`\bself[- ]identification\b|\bdemographics?\b|\bdiversity\b|\bequal (?:employment )?opportunit(?:y|ies)\b|\beeoc?\b`);
 /** Why this question is never sent to the AI and is left for the user; null: it may go on to the rules and the AI.
  * `on` (the fill switch): a voluntary question with one self-identification topic goes on too. */
 export function leftWhy(f: FillField, on = false): LeftWhy | null {
@@ -17,7 +16,7 @@ export function leftWhy(f: FillField, on = false): LeftWhy | null {
   const g = gate(f, false);
   if (g) return g;
   const c = { ...f, name: f.name && clean(f.name), label: clean(f.label), section: clean(f.section), attrs: clean(f.attrs), options: f.options.map(clean) };
-  if (isVoluntary(readAll(f)) || VOLUNTARY_SECTION.test(c.section)) return on && selfIdTopic(c) ? null : 'voluntary';
+  if (asksSelfId(f)) return on && selfIdTopic(c) ? null : 'voluntary';
   if (isPay(f)) return 'pay';
   if (classOf(c) === 'section-other') return 'other-person';
   return gate(f, true);

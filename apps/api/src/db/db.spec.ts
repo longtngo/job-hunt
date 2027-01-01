@@ -25,7 +25,7 @@ const tables = (s: Database.Database) =>
 describe('openDb', () => {
   it('fresh home: creates dirs, tables, profile row, pragmas; no backup', async () => {
     const h = await openDb(home);
-    expect(tables(h.sqlite)).toEqual(['apply_runs', 'career', 'chat_messages', 'duplicate_answers', 'job_posts', 'jobs', 'learn_runs', 'learned_prefs', 'link_changes', 'mcp_servers', 'profile', 'rating_events', 'report_files', 'report_scan', 'resume_drafts', 'resumes', 'rounds', 'runs', 'saved_answers', 'search_adapter_state', 'search_hits', 'search_runs', 'searches', 'sent_resumes', 'skill_list', 'skill_matches', 'status_events']);
+    expect(tables(h.sqlite)).toEqual(['apply_runs', 'career', 'chat_messages', 'duplicate_answers', 'job_posts', 'jobs', 'learn_runs', 'learned_prefs', 'link_changes', 'mcp_servers', 'profile', 'rating_events', 'report_files', 'report_scan', 'resume_drafts', 'resumes', 'rounds', 'runs', 'saved_answers', 'search_adapter_state', 'search_hits', 'search_runs', 'searches', 'sent_forms', 'sent_resumes', 'skill_list', 'skill_matches', 'status_events']);
     expect(h.sqlite.prepare("select \"notnull\" from pragma_table_info('jobs') where name = 'apply_again_at'").pluck().get()).toBe(0); // 0027: nullable, unset on every old row
     expect(existsSync(join(home, 'ai-cwd'))).toBe(true);
     expect(backups()).toEqual([]);

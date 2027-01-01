@@ -1,6 +1,6 @@
 // The bar's error cards, and a form in a vendor's frame or one that is sent away.
 import { describe, expect, it } from 'vitest';
-import { wait, until, SUBMITS, doc, input, FORM, h, app, page, load, press, tell, drawn, onFields, find, by, words, sum, click, focused, shot, filled, everywhere, GH, framedForm, gone, vals, sends, answers, send, sentOnce, setup } from './fill-bar';
+import { wait, until, SUBMITS, doc, input, FORM, h, app, page, load, press, tell, drawn, onFields, find, by, words, sum, click, focused, shot, filled, everywhere, GH, framedForm, gone, vals, sends, answers, send, sentOnce, setup, waits } from './fill-bar';
 
 describe('the fill bar (real Chrome)', () => {
   setup();
@@ -137,22 +137,25 @@ describe('the fill bar (real Chrome)', () => {
     await gone();
   });
 
-  it('I2: the form replaced by a thank-you after the person’s own send: no bar, no "Submit it yourself"', async () => {
+  it('I2: the form replaced by a thank-you after the person’s own send: the bar asks if it went through, and never says "Submit it yourself"', async () => {
     app.state.answers = { 'Full name': 'Ada Lovelace' };
     // As a page that sends by script: it stops the browser's send, then swaps the form away.
     await load(doc(input('Full name', 'name')).replace('<input type="file" name="cv">', '<input type="file" name="cv"><!---->') +
       `<script>document.querySelector('form').addEventListener('submit', () => { if (window.sends) document.querySelector('form').outerHTML = '<h1>Thank you</h1>' })</script>`);
     await press();
     await sum('All checked. Submit it yourself when ready.');
-    // Stopped by the page's own check: nothing changes.
+    // Stopped by the page's own check, which marks nothing.
     await page.click('#send');
-    await wait(1_500);
-    await sum('All checked. Submit it yourself when ready.');
+    await waits();
+    await wait(2_100);
     await page.evaluate(() => {
       (window as unknown as { sends: boolean }).sends = true;
       history.pushState({}, '', '/thanks');
     });
     await page.click('#send');
+    await sum('Did it go through?');
+    expect(await words()).not.toContain('All checked. Submit it yourself when ready.');
+    await click('x');
     await gone();
     await page.evaluate(() => ((window as unknown as { __submits: number }).__submits = 0));
   });
@@ -161,9 +164,11 @@ describe('the fill bar (real Chrome)', () => {
     ['style', "form.style.display = 'none'"],
     ['hidden', 'form.hidden = true'],
     ['visibility', "form.style.visibility = 'hidden'"],
-  ])('N1: a form hidden by %s after the send takes the bar with it', async (_n, hide) => {
+  ])('N1: a form hidden by %s after the send takes the fill with it, not the question', async (_n, hide) => {
     await filled(doc(FORM) + sends(`${hide}; form.insertAdjacentHTML('afterend', '<h1>Thank you</h1>')`));
     await send();
+    await sum('Did it go through?');
+    await click('x');
     await gone();
     await sentOnce();
   });
@@ -171,7 +176,11 @@ describe('the fill bar (real Chrome)', () => {
   it.each(['form', 'form.cloneNode(true)'])('N2: a send the site refuses, then puts back %s, brings the bar back with its marks and counts', async (back) => {
     await filled(doc(FORM) + sends(`const s = document.createElement('p'); s.textContent = 'Sending'; form.replaceWith(s); setTimeout(() => s.replaceWith(${back}), 1500)`));
     await send();
-    await gone();
+    await waits();
+    await sum('Did it go through?');
+    await click('no');
+    await sum('Not marked as applied. Saved answers removed.');
+    await click('x');
     await sum('2 to check, 0 left for you');
     await by('undo');
     expect(await answers()).toBe(2);

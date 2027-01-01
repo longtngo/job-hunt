@@ -30,7 +30,6 @@ import { byPointer, refused as showRefused, tooSoon } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
 import { barPlace, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
 import { CompanyName, type CompanyLink } from '@/features/company/CompanyName';
-import { ApplicationSent } from './ApplicationSent';
 import { CompanyHistory } from './CompanyHistory';
 import { FailedSource } from './FailedSource';
 import { FollowUpDialog, useFollowUp } from './FollowUp';
@@ -46,7 +45,9 @@ import { useArchive } from './useArchive';
 import { JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { jobControl, jobPanel } from './job-control';
 import { Skills } from './Skills';
-import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Timeline, Why } from './Sections';
+import { Company, companySummary, Description, handNoAi, KnowClient, Loading, Notes, Why } from './Sections';
+import { SentQuestion, Timeline } from './Timeline';
+import { SentNav } from './sent-nav';
 
 // Jobs whose stale research this page load already asked the server to refresh: once per job, however often the view renders or opens.
 const staleAsked = new Set<number>();
@@ -518,7 +519,9 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const [basics, setBasics] = useState(false);
   // Silent: after a closed post was moved back, a refused start is said together with that move.
   const startMoved = useEnqueue({ silent: true });
-  const canApply = applyOn && d.status === 'ingested' && !!d.url && !d.applying && !d.agentApplied && !d.copyBlock;
+  // A form of yours may have been sent: until you say, nothing else offers to apply.
+  const askSent = !!d.sentForms?.some((f) => f.state === 'open');
+  const canApply = applyOn && d.status === 'ingested' && !!d.url && !d.applying && !d.agentApplied && !d.copyBlock && !askSent;
   const refused = (skipped: { why: string }[]) => {
     for (const s of skipped) toast(s.why === 'already-submitted' ? `You already applied to ${d.company ?? 'this company'} through the agent.` : `Couldn't start ${jobInSentence(d)}: ${SKIP[s.why] ?? 'the queue did not take it'}.`);
   };
@@ -592,7 +595,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const readFailed = working && d.error?.run === 'read';
   // A stopped copy is carried on only from its note: the three runs would skip that decision.
   const runs = { read: !d.stopped && d.url !== '', research: !d.stopped, score: !d.stopped && !handNoAi(d), busy: run.isPending || !!d.progress, sending: setStatus.isPending || pending('apply') };
-  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, applyOn, canApply, runOpen, listedCopy: !!listed, runs };
+  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, applyOn, canApply, askSent, runOpen, listedCopy: !!listed, runs };
 
   // A copy waiting on you (also when its check did not finish), or moved by the AI, opens on the two posts side by side.
   const several = severalLooks(d);
@@ -605,7 +608,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     if (postOf !== undefined && (window.history.state as { jh?: { post?: number } } | null)?.jh?.post === read.id) comparing(postOf, read.id);
   });
   // Back from a Compare opened in the Job post tab, that tab.
-  const [tab, setTab] = useState<TabKey>(() => (returning(read.id) ? 'post' : 'why'));
+  const [tab, setTab] = useState<TabKey>(() => (returning(read.id) ? 'post' : read.sentForms?.some((f) => f.state === 'open') ? 'progress' : 'why'));
   // A tab is drawn on its first visit and then kept: what was typed in it survives a look at another.
   const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>([tab]));
   // The Resume tab was opened to see what was sent.
@@ -637,6 +640,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="resume"]')?.scrollIntoView?.({ block: 'start' }));
     resumeNav.shown();
   }, [resumeNav.show, resumeOn, d.id]);
+  const sentNav = useContext(SentNav);
+  useEffect(() => { if (sentNav.show?.job === d.id) pick('progress'); }, [sentNav.show, d.id]);
   const seeSent = () => {
     flushSync(() => { pick('resume'); setSentOpen(true); });
     root.current?.querySelector<HTMLElement>('[data-tab="resume"]')?.focus({ preventScroll: true });
@@ -685,8 +690,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       body: (
         <>
           {/* On a folded link the timeline alone, to read: a note or a round would make it a job of your own again. */}
-          {!folded && <><ApplicationSent d={d} onOpenRun={onOpenRun} /><Rounds d={d} /></>}
-          <Block title="Timeline"><Timeline d={d} onSent={resumeOn ? seeSent : undefined} /></Block>
+          {!folded && <><SentQuestion d={d} /><Rounds d={d} /></>}
+          <Block title="Timeline"><Timeline d={d} onSent={resumeOn ? seeSent : undefined} onOpenRun={onOpenRun} /></Block>
           {!folded && <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>}
         </>
       ),

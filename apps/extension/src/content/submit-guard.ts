@@ -8,6 +8,8 @@ const g = globalThis as {
   jhArmed?: number; jhOurs?: number; jhPressed?: number; jhMark?: object; jhNow?: object; jhKeyAt?: number;
   jhEnter?: { until: number; held: boolean; again?: boolean };
   jhSent?: number;
+  /** fill.js's ears for the person's press to send and for the submit it raised (backlog 287): called from here, the first on the window, so no page script can keep them from it. */
+  jhOnPress?: (e: Event, el: Element) => void; jhOnSubmit?: (e: Event) => void;
 };
 
 /**
@@ -121,6 +123,9 @@ export function notePress(e: { isTrusted: boolean; type: string; key?: string; c
       : e.key === 'Enter' && path[0]?.localName === 'input' && LINE.test((path[0] as HTMLInputElement).type);
   if (!sends) return;
   g.jhPressed = performance.now();
+  try {
+    g.jhOnPress?.(e as Event, e.type === 'click' ? path.find((n) => n.matches(BUTTON))! : path[0]);
+  } catch { /* what is noted of a press must never cost the press */ }
   // What their press sends in its own task passes our mark. A timer they set from it runs after the mark's own, and so
   // passes too: the mark is gone by then.
   const now = (g.jhNow = {});
@@ -142,7 +147,10 @@ addEventListener(
     // ponytail: a page that sends itself some time after a change (two timers, a frame) is past our mark, and can do so
     // when the person clicks a button during a fill. From here it looks like their own submit after a check.
     if (!inOurs() && (!g.jhMark || g.jhNow) && (!((g.jhArmed ?? 0) > 0) || held())) {
-      if (e.isTrusted && held()) g.jhSent = performance.now();
+      if (e.isTrusted && held()) {
+        g.jhSent = performance.now();
+        g.jhOnSubmit?.(e);
+      }
       return;
     }
     e.preventDefault();

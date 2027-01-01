@@ -34,6 +34,7 @@ beforeAll(async () => {
           fire('storage', Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { newValue: v }])), 'local');
         },
       },
+      session: { get: async () => ({}), set: async () => undefined },
       onChanged: event('storage'),
     },
     runtime: { id: 'me', onConnect: event('connect'), onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup') },

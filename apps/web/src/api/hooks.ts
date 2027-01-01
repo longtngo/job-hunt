@@ -214,6 +214,9 @@ export const useMarkWakeSeen = (meta?: { silent: true }) => useApi((b: { ids: nu
 export const useRun = (meta?: { silent: true }) => useApi(({ id, ...b }: RunBody) => api('POST', `jobs/${id}/run`, b), ['runs', 'company'], meta, undefined, queuesOnly);
 /** × (removed) and Undo on one of a job's other posts. */
 export const usePostRemoved = () => useApi(({ id, urlKey, removed }: { id: number; urlKey: string; removed: boolean }) => api('PATCH', `jobs/${id}/posts`, { urlKey, removed }), [], undefined, { id: 'posts' }, () => false); // one at a time: an Undo never lands before its ×
+/** "Did it go through?" about a form you submitted (backlog 287), and its Undo. The box says what went wrong. */
+export const useAnswerSent = (jobId: number) => useApi(({ id, sent }: { id: number; sent: boolean }) => api<JobDetail>('POST', `jobs/${jobId}/sent/${id}`, { sent }), ['resumes'], { silent: true }, undefined, undefined, DECIDES);
+export const useReopenSent = (jobId: number) => useApi((id: number) => api<JobDetail>('POST', `jobs/${jobId}/sent/${id}/undo`), ['resumes'], { silent: true }, undefined, undefined, UNDOES);
 // A link or a job made another post of a job (backlog 69), and its Undo. The boxes say what went wrong.
 export const useLinkPost = () => useApi(({ id, ...b }: { id: number; url: string; confirm?: number }) => api<LinkResult>('POST', `jobs/${id}/links`, b), ['picks'], { silent: true });
 export const useSameAs = () => useApi(({ id, into }: { id: number; into: number }) => api<LinkResult>('POST', `jobs/${id}/same-as`, { into }), ['picks'], { silent: true }, undefined, undefined, DECIDES);

@@ -40,3 +40,16 @@ export function postingOf(url: string): Posting | null {
   const tail = id === undefined ? '' : `${vendor === 'greenhouse' ? '/jobs' : ''}/${id.toLowerCase()}`;
   return { vendor, board: board.toLowerCase(), id: id?.toLowerCase() ?? null, url: `https://${home}/${board}${tail}` };
 }
+
+/** The posting whose "your application was sent" page this address is: Greenhouse's `/confirmation`, Lever's `/thanks` (backlog 287). Anyone can
+ * open these, so they say nothing without a submit just before. null for any other page; Ashby stays at the form's address. */
+export function sentPage(url: string): Posting | null {
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  const end = { greenhouse: '/confirmation', lever: '/thanks', ashby: null }[HOSTS.get(u.hostname) ?? 'ashby'];
+  const path = u.pathname.replace(/\/$/, '');
+  if (!end || !path.endsWith(end)) return null;
+  u.pathname = path.slice(0, -end.length);
+  const posting = postingOf(u.href);
+  return posting?.id ? posting : null;
+}

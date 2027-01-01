@@ -8,6 +8,9 @@ import { configureApp } from '../app/configure';
 import { profile } from '../db/schema';
 import { FillController } from './fill.controller';
 import { FillService } from './fill.service';
+import { SentFormsController } from './sent-forms.controller';
+import { SentFormsService } from './sent-forms.service';
+import { JobsService } from '../jobs/jobs.service';
 import { DETAILS, field, setup, type Setup } from './test-fill';
 
 @Controller('other')
@@ -20,7 +23,7 @@ let app: NestExpressApplication;
 let port: number;
 beforeAll(async () => {
   s = await setup();
-  const mod = await Test.createTestingModule({ controllers: [FillController, OtherController], providers: [{ provide: FillService, useValue: new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links) }] }).compile();
+  const mod = await Test.createTestingModule({ controllers: [SentFormsController, FillController, OtherController], providers: [{ provide: SentFormsService, useValue: new SentFormsService(s.h, s.now, s.jobs, s.links, s.home) }, { provide: JobsService, useValue: s.jobs }, { provide: FillService, useValue: new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links) }] }).compile();
   app = mod.createNestApplication<NestExpressApplication>();
   configureApp(app);
   await app.listen(0, '127.0.0.1');
@@ -114,5 +117,27 @@ describe('/api/fill', () => {
   it('a write without x-job-hunt is 403', async () => {
     expect((await send('POST', '/api/fill', body([]), {})).status).toBe(403);
     expect((await send('DELETE', '/api/fill/x', undefined, {})).status).toBe(403);
+  });
+});
+
+describe('a submitted form (backlog 287)', () => {
+  const sent = (o: object = {}) => ({ key: '3f0b0c0a-7a4e-4b6e-9b5e-0c7f3a1d2e4f', pageUrl: 'https://jobs.lever.co/acme/0a1b2c3d-1111-4222-8333-444455556666', at: '2026-12-31T20:14:00.000Z', confirmed: null, selfId: 0, answers: [{ label: 'City', value: 'Austin' }], ...o });
+
+  it('save, answer on the job page, its undo, and undo by the extension', async () => {
+    const id = s.job(sent().pageUrl);
+    const r = await send('POST', '/api/fill/sent', sent());
+    expect([r.status, r.cache, r.body.state]).toEqual([200, 'no-store', 'open']);
+    const yes = await send('POST', `/api/jobs/${id}/sent/${r.body.id}`, { sent: true });
+    expect([yes.status, yes.body.status, yes.body.sentForms[0].by]).toEqual([200, 'applied', 'user']);
+    expect((await send('POST', `/api/jobs/${id}/sent/${r.body.id}/undo`)).body.sentForms[0].state).toBe('open');
+    expect((await send('POST', '/api/fill/sent/undo', { key: sent().key })).body).toEqual({ stage: 'To decide' });
+    // A reply that was lost: asked again, it is no error.
+    expect((await send('POST', '/api/fill/sent/undo', { key: sent().key }))).toMatchObject({ status: 200, body: {} });
+    expect((await send('POST', `/api/jobs/${id}/sent/99`, { sent: true })).status).toBe(404);
+  });
+
+  it('refuses another shape, and a page\'s own request', async () => {
+    for (const bad of [{ key: 'x' }, { confirmed: 'page' }, { at: 'now' }, { answers: [{ label: 1, value: '' }] }, { selfId: -1 }]) expect((await send('POST', '/api/fill/sent', sent(bad))).status).toBe(400);
+    for (const path of ['/api/fill/sent', '/api/fill/sent/undo', '/api/jobs/1/sent/1', '/api/jobs/1/sent/1/undo']) expect((await send('POST', path, sent(), {})).status).toBe(403);
   });
 });

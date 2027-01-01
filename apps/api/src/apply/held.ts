@@ -1,51 +1,7 @@
 // The questions no AI answers, in either filler (backlog 264). The page is hostile: every text here is its own.
-// A leaf: resolve.ts and fill/policy.ts both read it, and it imports neither.
-import { isSecret, REQUIRED_MARK } from '@jh/shared/form-scan';
-import type { Field } from './extract';
+// A leaf: resolve.ts and fill/policy.ts both read it, and it imports neither. What is never saved (self-ID, secrets) is in the shared private-answers.ts.
+import { AGE_ELIGIBILITY, asksSecret, bare, idWords, readTexts as read, words, type Texts } from '@jh/shared/private-answers';
 
-const AGE = String.raw`(?:16|18|21|eighteen|twenty[- ]one)(?: \((?:16|18|21)\))?`;
-/** Being old enough to work: the user's own to answer (the extension's `YOURS`), not a personal detail. */
-export const AGE_ELIGIBILITY: string[] = [
-  String.raw`\b${AGE}(?: years)?(?: of age| old)? (?:or|and) (?:older|over|above)\b`,
-  String.raw`\b(?:are you|you are|you['’]re) (?:at least |over |above |under |older than )(?:the age of )?${AGE}(?:(?: years| yrs)? (?:of age|old)\b|(?=\s*(?:$|[?.*:(,]|years\b|yrs\b)))`,
-  String.raw`\bare you (?:16|18|21)\+|\b(?:at least|over|under) (?:the age of ${AGE}|${AGE} years (?:of age|old))\b`,
-  String.raw`\bare you ${AGE} years (?:of age|old)(?=\s*(?:$|[?*]))`,
-  String.raw`^(?:at least|over|above) (?:16|18|21)(?=\s*(?:$|[?.*:(]))`,
-];
-// ponytail: homoglyphs (a Cyrillic "а" inside a word) pass. Upgrade: a confusables table.
-/** What the words are looked for in: invisible, control and format characters and marks that do not compose dropped, every dash "-", spaces folded, NFKC. */
-export const clean = (s: string): string =>
-  s
-    .replace(/\p{Cs}/gu, '') // lone surrogates first: two left side by side would join into a new character
-    .replace(/[\s\x85]+/g, ' ')
-    .replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}]/gu, '')
-    .normalize('NFKC')
-    .replace(/\p{M}/gu, '')
-    .normalize('NFKC') // again: letters a mark stood between may now compose
-    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
-/** An id or name read as words: "expected_pay", "smsConsent". */
-const idWords = (s: string) => s.replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])/g, '$1$3 $2$4').replace(/[_-]+/g, ' ');
-
-// ponytail: phrase lists in English; an unknown wording passes. Upgrade: add the wording with a row in policy.spec.ts.
-// Each text (label, section, attrs, option) is one line, so ^ and $ are the start and end of one of them.
-export const words = (...alternatives: string[]): RegExp => new RegExp(alternatives.join('|'), 'im');
-
-/** Secrets isSecret does not name: "social" alone, and plural or "#" passport and licence numbers. */
-const SECRET = words(
-  String.raw`\b(?:your|of) social(?: security)?(?=\s*(?:$|[?.:*(#]|numbers?\b|no\b))`,
-  String.raw`\b(?:last (?:4|four)|digits)(?: digits)? of (?:your |the )?social\b`,
-  String.raw`\b(?:passport|licen[cs]e)s? ?(?:numbers\b|nos\b|#)`,
-  String.raw`\b(?:mother|father)(?:['’]s)? family name\b`,
-  String.raw`\bmemorable (?:word|phrase|information)\b`,
-  String.raw`\bname of your first pet\b(?! project)|\bfirst pet['’]?s name\b`,
-  // To the end of the question: "6-digit code systems" is about codes.
-  String.raw`\b(?:4|5|6|8|four|five|six|eight)[- ]digit (?:code|passcode)(?=\s*(?:$|[*:?(.]))`,
-  String.raw`^(?:(?:your|enter (?:the|your)) )?recovery codes?\b|\byour recovery codes?\b`,
-  // Bank account, IBAN, routing number and sort code are isSecret's already.
-  String.raw`\bbank(?:ing)? (?:details|information)\b`,
-);
 const SIGNATURE = words(
   // The whole question is a signature, not one about signatures ("Signature verification experience").
   String.raw`^(?:(?:your|applicant(?:['’]s)?|candidate(?:['’]s)?|electronic|digital|typed|e)[- ]?)*signatures?(?=\s*(?:$|[*:(?.]|of (?:the )?(?:applicant|candidate)\b|(?:and|&) date\b))`,
@@ -204,15 +160,6 @@ const SERIOUS: [asks: RegExp, states: RegExp][] = [
     String.raw`\b(?:do|are) you (?:currently )?(?:a )?(?:smoke|vape|use (?:tobacco|nicotine))\b(?! (?:test|industry)\b)|\bsmoker\b|\bused (?:tobacco|nicotine)\b|\bare you (?:\w+ )?tobacco[- ]free\b|\buse any (?:tobacco|nicotine)\b|\bhave you smoked\b|\btobacco use\b`,
   ), words(String.raw`\b(?:smok\w*|tobacco|nicotine|vap(?:e|es|ing))\b`)],
 ];
-type Texts = Pick<Field, 'label' | 'name' | 'attrs' | 'section'> & { options?: string[]; kind?: Field['kind']; placeholder?: string | null };
-/** A text without its required marks, at the end or the front: the patterns start and end where the words do. */
-const bare = (s: string) => clean(s).replace(REQUIRED_MARK, '').replace(/^(?:(?:[*✱]|\(required\)) ?)+/i, '');
-const read = (f: Texts) => {
-  const c = { name: f.name && clean(f.name), label: bare(f.label), section: bare(f.section), attrs: clean(f.attrs), options: (f.options ?? []).map(bare) };
-  const own = [c.label, c.attrs, idWords(c.attrs), idWords(c.name ?? '')].join('\n');
-  const asked = [c.label, c.section, c.attrs, idWords(c.attrs), idWords(c.name ?? '')].join('\n');
-  return { ...c, asked, mine: own, own: [own, ...c.options].join('\n'), all: [asked, ...c.options].join('\n') };
-};
 type Why = 'secret' | 'signature' | 'you' | 'consent';
 const CHOICES: ReadonlySet<string> = new Set(['select', 'radio', 'checkbox', 'buttons', 'combobox']);
 /** One checkbox, or a radio with one option. */
@@ -221,7 +168,7 @@ export const loneBox = (f: Texts): boolean => (f.kind === 'checkbox' && (f.optio
  * over a field that offers choices (never a text box), and a box alone. */
 export function gate(f: Texts, loose: boolean): Why | null {
   const c = read(f);
-  if (isSecret({ name: c.name, label: c.label, attrs: c.asked }) || SECRET.test(c.asked)) return 'secret';
+  if (asksSecret(c)) return 'secret';
   if (SIGNATURE.test(c.all)) return 'signature';
   // Consent words are read before "only you": "I authorize a background check" is a consent, and is never filled from a saved answer.
   const moves = ASKS_MOVE.test(c.label) && !TERMS_OF_MOVE.test(c.own);
@@ -250,7 +197,5 @@ export const seriousTopics = (f: Texts): RegExp[] => {
 export const isPay = (f: Texts): boolean => PAY.test(read(f).all);
 /** A label the reader cut (at 299 and "...") or the server did: what it asks is not all there. */
 export const isCut = (f: { cut?: true; label: string }): boolean => !!f.cut || f.label.length >= 300;
-/** Every text of the field, cleaned, its options too. */
-export const readAll = (f: Texts): string => read(f).all;
 /** How many of these are held (consent, signature, only the user's), for the logs. */
 export const heldCount = (fields: Texts[]): number => fields.filter((f) => !['secret', null].includes(gate(f, true))).length;

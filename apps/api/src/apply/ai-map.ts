@@ -6,7 +6,8 @@ import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import { leaks, mayTell } from '../fill/policy';
 import type { Field } from './extract';
-import { clean, seriousTopics } from './held';
+import { clean } from '@jh/shared/private-answers';
+import { seriousTopics } from './held';
 import { applyAi, classOf, entry, type FillPlan, listed, mapInputs, type MapIn, type MapOut, type ResolveCtx, type VolIn } from './resolve';
 
 const count = (fields: Field[]): Record<string, number> => {

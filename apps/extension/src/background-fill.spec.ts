@@ -15,7 +15,7 @@ const created: Array<{ id: string; contexts: string[] }> = [];
 
 beforeAll(async () => {
   vi.stubGlobal('chrome', {
-    storage: { local: { setAccessLevel: async () => undefined, get: async () => ({ showMenu: false }), set: async () => undefined }, onChanged: event('storage') },
+    storage: { local: { setAccessLevel: async () => undefined, get: async () => ({ showMenu: false }), set: async () => undefined }, session: { get: async () => ({}), set: async () => undefined }, onChanged: event('storage') },
     runtime: { id: 'me', onConnect: event('connect'), onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup'), lastError: undefined },
     contextMenus: { onClicked: event('menu'), create: (item: (typeof created)[number]) => created.push(item), update: async () => undefined, remove: () => undefined, removeAll: (done: () => void) => done() },
     commands: { onCommand: event('command') },

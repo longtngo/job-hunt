@@ -65,6 +65,7 @@ export async function setup() {
     answers: new SavedAnswers(h),
     jobResumes: null as unknown as JobResumeService,
     links: null as unknown as LinksService,
+    jobs: null as unknown as JobsService,
     now: () => s.time,
     /** A stored job at `url`; `read`: its read run's state, with a post when done. */
     job(url: string, read: 'done' | 'queued' | 'running' | 'failed' | null = 'done', description = DESCRIPTION) {
@@ -85,8 +86,9 @@ export async function setup() {
   };
   s.applyEssay.mockImplementation(() => model(s.essay, () => s.onEssay, s.essayModel));
   s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay } as unknown as Models;
-  const enq = { onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, enqueue: () => 0 } as unknown as Enqueuer;
-  s.links = new LinksService(h, new JobsService(h, enq, s.now), enq, s.now);
+  const enq = { state: () => ({}), onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, enqueue: () => 0 } as unknown as Enqueuer;
+  s.jobs = new JobsService(h, enq, s.now);
+  s.links = new LinksService(h, s.jobs, enq, s.now);
   s.jobResumes = { outOfDate: s.outOfDate, withFile: s.withFile } as unknown as JobResumeService;
   return s;
 }

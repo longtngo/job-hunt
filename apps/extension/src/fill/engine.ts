@@ -2,6 +2,8 @@
 // the worker are all behind `io`. No value of the user goes into a report.
 import type { FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
 import type { Field } from '@jh/shared/form-scan';
+import { neverSaved } from '@jh/shared/private-answers';
+import type { NotedAnswer } from '../messages';
 import type { AskResult } from './api';
 import { canReturn } from './choice';
 import type { held } from '../content/submit-guard';
@@ -154,6 +156,15 @@ type Rec = {
   taking?: (() => boolean)[];
 };
 
+export type Noted = { answers: NotedAnswer[]; selfId: number; file?: { name: string; ours?: true } };
+/** A field's final answer as a person reads it. */
+function shownValue(f: Field): string {
+  if (f.chosen) return f.chosen.filter((c) => c !== '' && c !== f.placeholder).join(', ');
+  // A box alone: its label is what was agreed to.
+  if (f.kind === 'checkbox') return f.formValue || f.value ? 'Yes' : '';
+  return f.value || (f.kind === 'file' ? '' : f.formValue);
+}
+
 export type Whose = 'ours' | 'theirs' | 'doubt';
 /**
  * Whose the value of a field is, the one rule for every kind of field, also after a redraw (ruling O4b). `same`: our
@@ -286,6 +297,7 @@ export function createEngine(io: EngineIo) {
       name,
       ...(down && { down }),
       ...(silent && { away: silent }),
+      ...(holds && { filled: true }),
       took: recs.some((r) => r.before !== undefined),
       changed: over === 'undone' ? recs.filter(changed).length : 0,
       counts: counts(list),
@@ -994,6 +1006,56 @@ export function createEngine(io: EngineIo) {
       else down = res?.why ?? 'failed';
       emit();
     },
+
+    /**
+     * The form as the person sends it (backlog 287), read at their press: each question with what stands in it now, who wrote that, and whether the
+     * file is the very one we attached. Self-ID answers, passwords and codes are left out here, before anything of them leaves the page.
+     * null: nothing of ours stands in it. `inForm`: whether an element is of the form that is sent.
+     */
+    note(inForm: (el: Element) => boolean): Noted | null {
+      if (page === undefined || over === 'no-form') return null;
+      reconcile();
+      const holds = (r: Rec) => r.wrote !== undefined && (OURS.has(r.entry.state) || r.entry.state === 'edited');
+      // One we filled that still stands, in another form: this press is not for what we filled. A form in steps has taken its first ones away.
+      const mine = recs.filter(holds);
+      if (!mine.length || (mine.some((r) => r.t.el.isConnected) && !mine.some((r) => r.t.el.isConnected && inForm(r.t.el)))) return null;
+      const out: Noted = { answers: [], selfId: 0 };
+      let other: string | undefined;
+      for (const f of io.readFields()) {
+        const el = io.element(f.id);
+        if (!el || !inForm(el)) continue;
+        const why = neverSaved(f);
+        const value = shownValue(f);
+        if (why) {
+          if (why === 'self-id' && value) out.selfId++;
+          continue;
+        }
+        const r = recs.find((x) => !x.gone && x.entry.id === f.id);
+        const ours = r && holds(r) && value ? r : undefined;
+        const theirs = !!ours && (ours.entry.state === 'edited' || judge(ours) === 'theirs');
+        if (f.kind === 'file') {
+          // The resume is told as the file, not as an answer too.
+          if (ours?.item?.state === 'file') {
+            out.file = { name: value, ...(!theirs && { ours: true as const }) };
+            continue;
+          }
+          if (value && other === undefined && /resume|\bcv\b|curriculum/i.test(`${f.label} ${f.name} ${f.attrs}`)) {
+            other = value;
+            continue;
+          }
+        }
+        const item = ours?.item?.state === 'fill' ? ours.item : undefined;
+        const from = ours && (item?.from === 'ai' ? (item.basis === 'saved' ? 'saved' as const : 'ai' as const) : 'details' as const);
+        out.answers.push({ q: `${f.section}\n${f.label}`, label: f.label.replace(/\s*[*✱]+\s*$/, ''), value, ...(f.kind === 'textarea' && { long: true as const }), ...(from && { from }), ...(theirs && { changed: true as const }) });
+      }
+      // A page may take the file's box away once it is up: its name still stands by our own record of it.
+      const up = out.file ? undefined : recs.find((r) => holds(r) && r.item?.state === 'file' && !r.gone);
+      if (up) out.file = { name: io.readBack(up.t), ...(judge(up) !== 'theirs' && { ours: true as const }) };
+      if (!out.file && other) out.file = { name: other };
+      return out;
+    },
+    /** Something of ours stands in the form. */
+    filled: () => recs.some((r) => r.wrote !== undefined && (OURS.has(r.entry.state) || r.entry.state === 'edited')),
 
     /** What the field shows now: what a strip drawn now is about. */
     words(id: string): string | undefined {

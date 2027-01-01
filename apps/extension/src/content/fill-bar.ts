@@ -2,11 +2,12 @@
 // User and page text (labels, the job's title) is in CSS generated content (attr) and aria-label only, so window.find()
 // and the page cannot read it. No answer comes here: the fill's report has ids, states, labels and counts.
 import type { FillMaybe, FillReply, JobPicks } from '@jh/shared';
-import type { FillDo, Msg } from '../messages';
+import type { FillDo, Msg, SentDo } from '../messages';
 import { aiWords, TEXTS } from '../texts';
 import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
 import { LINK_CSS, linkNews, linkSpoken, picker, twoButtons, typeInto, type LinkActs, type LinkState } from './fill-link';
 import { registerSheet } from './look';
+import { atForm, sentSpecs, sentSpoken, sentStatus, type SentView } from './sent-bar';
 import { holdEnter, OUR_HOSTS } from './submit-guard';
 import { raise, trusted, unwatch, watch } from './press-guard';
 import { submitButtons } from './submits';
@@ -31,6 +32,8 @@ export type FillView = {
   away?: boolean;
   /** The app was not reached, or would not take an ask: what it said. */
   down?: string;
+  /** Answers of ours stand in the form. */
+  filled?: boolean;
   /** The run has taken answers out. */
   took?: boolean;
   /** After a Reset: the answers the person changed that could be cleared too. */
@@ -43,6 +46,9 @@ export type BarState =
   | { name: 'error'; text: string; retry?: boolean; run?: number }
   | { name: 'starting' }
   | { name: 'ready' }
+  /** A form that was submitted: in the run's place until it is closed (backlog 287). */
+  | SentView
+  | { name: 'sent-none' }
   | FillView;
 /** The names of a report that the bar with its counts shows; every other name is a card with one line. */
 const RUN_NAMES = ['working', 'done', 'ai-failed', 'stopped', 'undoing', 'undone', 'next-page'] as const;
@@ -151,11 +157,12 @@ function row(...buttons: HTMLButtonElement[]): HTMLElement {
 
 function close(): void {
   parts.forEach(unwatch);
-  if (view) bar?.querySelectorAll('*').forEach(unwatch);
+  if (view || sent) bar?.querySelectorAll('*').forEach(unwatch);
   parts = [];
   typeInto(undefined);
   shownState = '';
   view = undefined;
+  sent = undefined;
   listening?.abort();
   listening = undefined;
   clearInterval(orphan);
@@ -197,6 +204,9 @@ export type Spec = {
 type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back'; /** The picker and what was last said of a link (backlog 69). */ link?: LinkState };
 let own: Own = { run: 0, small: false, list: undefined };
 let view: FillView | undefined;
+let sent: SentView | undefined;
+/** The send the panel was last drawn for, its picker, and a small panel of the person's. */
+let sentOwn: { key?: string; link?: LinkState; small?: boolean; at: number } = { at: 0 };
 /** The run whose card the person closed: it stays closed until the next press. */
 let shut: number | undefined;
 /** The run of the card that is up. */
@@ -311,14 +321,113 @@ const linkActs: LinkActs = {
   },
 };
 
+/* ---------- a form that was submitted (backlog 287) ---------- */
+
+/** A press on the panel of a send: a second one right after what was there changed is the same press. */
+function sentDo(what: SentDo): void {
+  if (performance.now() - sentOwn.at < 350) return;
+  sentOwn.at = performance.now();
+  if (!chrome.runtime?.id) return fillBar.show({ name: 'error', text: TEXTS.updated });
+  sendMessage({ type: 'fill-sent-do', what }, (reply, failed) => {
+    if (sent && (failed || reply?.ok !== true)) {
+      sent = { ...sent, err: failed || reply?.reason || TEXTS.unconfirmed };
+      paint();
+    }
+  });
+}
+const sentLink: LinkActs = {
+  ...linkActs,
+  open() {
+    const link = (sentOwn.link = linkState({ mode: 'loading' }));
+    paint();
+    focusOn('back');
+    sendMessage({ type: 'fill-sent-jobs' }, (reply, failed) => {
+      if (sentOwn.link !== link) return;
+      const r = reply as Record<string, unknown> | undefined;
+      const ok = !failed && r?.['ok'] === true;
+      sentOwn.link = ok ? linkState({ mode: 'pick', picks: r['picks'] as JobPicks }) : linkState({ mode: 'off' });
+      const held = holds();
+      paint();
+      if (held) focusOn(ok ? 'find' : 'reopen');
+    });
+  },
+  back() {
+    sentOwn.link = undefined;
+    paint();
+    focusOn('have', 'sum');
+  },
+  pick({ id, title }) {
+    sentOwn.link = undefined;
+    sentOwn.at = performance.now();
+    sent = { ...sent!, state: 'linking', title, maybe: undefined, err: undefined, note: undefined };
+    paint();
+    focusOn('sum');
+    sendMessage({ type: 'fill-sent-link', id, title }, (_reply, failed) => {
+      if (failed && sent) sent = { ...sent, state: 'nojob', err: failed };
+      paint();
+    });
+  },
+  add() {
+    sentOwn.link = undefined;
+    sentDo('add');
+  },
+};
+const sentHead = (v: SentView): Spec => {
+  const small = atForm(v);
+  const label = small ? TEXTS.minimise : v.state === 'nojob' || (v.state === 'unclear' && v.free) ? TEXTS.closeAskLater : TEXTS.close;
+  return { k: 'head', cls: 'jh-head jh-row', kids: [{ k: 'icon', tag: 'span', own: '', icon: true }, { k: 'h', cls: 'jh-title', tag: 'span', own: TEXTS.appName },
+    btn(small ? 'min' : 'x', small ? '−' : '×', () => {
+      if (small) {
+        sentOwn.small = true;
+        paint();
+        return focusOn('show');
+      }
+      const away = holds();
+      back = pageFocus;
+      sentDo('close');
+      endSent();
+      if (away) giveFocusBack();
+    }, { attrs: { 'aria-label': label, title: label } })] };
+};
+/** The panel of the send goes; a run's that still stands comes back. */
+function endSent(): void {
+  sent = undefined;
+  sentOwn = { at: 0 };
+  if (view) paint();
+  else if (bar?.dataset['card'] === undefined) close();
+}
+function showSent(v: SentView): void {
+  const fresh = v.key !== sentOwn.key;
+  const was = sent;
+  if (fresh) sentOwn = { key: v.key, at: 0 };
+  // A state that came after the press that led to it: the cursor stays on the panel, on its first line.
+  const held = holds();
+  if (!bar?.isConnected || bar.dataset['card'] !== undefined || (!view && !was)) {
+    const run = view;
+    close();
+    open();
+    watchPage();
+    view = run;
+  }
+  sent = v;
+  if (was && was.state !== v.state) {
+    sentOwn.at = performance.now();
+    if (v.state !== 'nojob') sentOwn.link = undefined;
+    // What needs the person is not left small.
+    if (!atForm(v)) sentOwn.small = false;
+  }
+  paint();
+  if (held && !holds()) focusOn('sum', 'show');
+}
+
 /** Keys in the picker: Escape leaves it, the arrows walk the box and the rows, Enter takes the only result. */
 function pickerKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     e.preventDefault();
-    return linkActs.back();
+    return (sent ? sentLink : linkActs).back();
   }
   const stops = [...(bar?.querySelectorAll<HTMLElement>('.jh-find, button.jh-pick') ?? [])];
-  if (e.key === 'Enter' && !e.isComposing && stops.length === 2 && own.link?.q.trim()) {
+  if (e.key === 'Enter' && !e.isComposing && stops.length === 2 && picked()?.q.trim()) {
     e.preventDefault();
     return stops[1].click();
   }
@@ -327,6 +436,9 @@ function pickerKey(e: KeyboardEvent): void {
   const at = stops.indexOf((bar!.getRootNode() as ShadowRoot).activeElement as HTMLElement);
   stops[Math.min(Math.max(at + (e.key === 'ArrowDown' ? 1 : -1), 0), stops.length - 1)]?.focus();
 }
+
+/** The picker that is up. */
+const picked = () => (sent ? sentOwn.link : own.link);
 
 function make(spec: Spec): HTMLElement {
   const el = document.createElement(spec.tag ?? 'div');
@@ -345,7 +457,8 @@ function onPress(e: Event): void {
   if (act.guard) {
     const words = act.guard.map(byKey).filter((x): x is HTMLElement => !!x);
     const covered = () => {
-      own.said = TEXTS.tagCovered;
+      if (sent) sent = { ...sent, err: TEXTS.tagCovered };
+      else own.said = TEXTS.tagCovered;
       paint();
     };
     if (!trusted(e, [el, ...words], covered)) return;
@@ -561,6 +674,7 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     ),
     !!old && line('old-waits', TEXTS.resumeWaits),
     !!sum && { k: 'sum', cls: 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
+    sum === TEXTS.allChecked && v.filled && line('before', TEXTS.sentBefore),
     buttons(
       'acts',
       name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
@@ -607,36 +721,47 @@ function spoken(v: FillView): string {
 }
 
 function paint(): void {
-  const v = view;
-  if (!v || !bar) return;
+  const v = view, s = sent;
+  if ((!v && !s) || !bar) return;
   const root = bar.getRootNode() as ShadowRoot;
   const held = root.activeElement !== null && bar.contains(root.activeElement);
-  const small = own.small || own.away !== undefined;
+  const small = isSmall();
   bar.classList.toggle('jh-small', small);
-  const open = v.counts.check + v.counts.left;
-  const shown: (Spec | false | undefined)[] = small
+  const open = v ? v.counts.check + v.counts.left : 0;
+  const shown: (Spec | false | undefined)[] = s
+    ? small ? [btn('show', TEXTS.appName, () => {
+        sentOwn.small = false;
+        if (own.away !== undefined) [own.keep, own.away] = [own.away, undefined];
+        paint();
+        focusOn('sum');
+      }, { icon: true, attrs: { 'aria-label': TEXTS.showBar(sentStatus(s)) } })]
+      : sentOwn.link?.mode ? picker(sentOwn.link, undefined, false, sentLink) : sentSpecs(s, sentHead(s), { send: sentDo, have: sentLink.open })
+    : small
     ? [btn('show', open ? `${TEXTS.appName} ${open}` : TEXTS.appName, () => {
         own.small = false;
         if (own.away !== undefined) [own.keep, own.away] = [own.away, undefined];
         paint();
         byKey('sum')?.focus({ preventScroll: true });
-      }, { icon: true, attrs: { 'aria-label': TEXTS.showBar(summary(v)) } })]
-    : specs(v);
+      }, { icon: true, attrs: { 'aria-label': TEXTS.showBar(summary(v!)) } })]
+    : specs(v!);
   // The live region stays first and is never rebuilt.
   patch(bar, [{ k: 'say', cls: 'jh-say', attrs: { 'aria-live': 'polite' } }, ...shown]);
   const find = byKey('find') as HTMLInputElement | undefined;
   typeInto(find && { el: find, root, key: pickerKey, input: () => {
-    own.link!.q = find.value;
+    picked()!.q = find.value;
     paint();
     byKey('rows')!.scrollTop = 0;
   } });
   const say = byKey('say')!;
-  const text = spoken(v);
+  const text = s ? linkSpoken(sentOwn.link) ?? sentSpoken(s) : spoken(v!);
   if (say.textContent !== text) say.textContent = text;
   // The pressed button is gone: never to the page's body.
   if (held && !(root.activeElement && bar.contains(root.activeElement))) (byKey('sum') ?? byKey('show') ?? bar).focus({ preventScroll: true });
   settle();
 }
+
+/** Small by the person's own press, or because nothing is free of the field they are in. */
+const isSmall = () => (sent ? !!sentOwn.small : own.small) || own.away !== undefined;
 
 type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 const meets = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -704,21 +829,21 @@ function onFixed(b: Box): boolean {
  */
 function settle(): void {
   if (!bar) return;
-  if (view || bar.dataset['card'] !== undefined) bar.style.display = document.querySelector('dialog:modal') ? 'none' : '';
+  if (view || sent || bar.dataset['card'] !== undefined) bar.style.display = document.querySelector('dialog:modal') ? 'none' : '';
   // Never from under the pointer.
   if (bar.style.display === 'none' || bar.matches(':hover')) return;
   const { field, avoid } = inTheWay();
   if (own.away !== undefined && own.away !== field) {
     own.away = undefined;
-    if (view) return paint();
+    if (view || sent) return paint();
   }
   // The person is in our own list, not in the field: it stays whole.
-  const picking = !!own.link?.mode;
-  const small = own.small || own.away !== undefined;
+  const picking = !!picked()?.mode;
+  const small = isSmall();
   /** `strict`: off what stays on screen too, at full size. */
   const place = (strict: boolean): boolean =>
     // A card with one line keeps its line: only the bar of a run has less to show.
-    [[false, false], [true, false], ...(view && !small && !strict && !picking ? [[false, true], [true, true]] : [])].some(([up, tight]) => {
+    [[false, false], [true, false], ...((view || sent) && !small && !strict && !picking ? [[false, true], [true, true]] : [])].some(([up, tight]) => {
       bar!.classList.remove('jh-up');
       bar!.classList.toggle('jh-tight', tight);
       // Off the round button first (corner.ts).
@@ -728,7 +853,7 @@ function settle(): void {
       return !avoid.some((r) => meets(r, b)) && !(strict && onFixed(b));
     });
   if (place(true) || place(false)) return;
-  if (view && !small && !picking && field !== undefined && own.keep !== field) {
+  if ((view || sent) && !small && !picking && field !== undefined && own.keep !== field) {
     own.away = field;
     paint();
   }
@@ -770,6 +895,7 @@ function watchPage(): void {
   addEventListener('keydown', (e) => {
     // A page's own made-up Escape could only close our list or card.
     if (e.key !== 'Escape') return;
+    if (sent) return;
     if (!view) {
       if (bar?.dataset['card'] !== 'error' || bar.style.display === 'none' || g.jhStripAt !== undefined) return;
       return dismiss();
@@ -824,6 +950,8 @@ function showRun(v: FillView): void {
   const fresh = v.run !== own.run;
   if (fresh) own = { run: v.run, small: false, list: undefined };
   if (v.post || v.job) own.adding = false;
+  // The send's panel stands in this one's place.
+  if (sent) return void (view = v);
   // A new press brings back a bar the page took away.
   if (!view || (fresh && !bar?.isConnected)) {
     const held = holds();
@@ -857,7 +985,14 @@ export const fillBar = {
     settle();
   },
   show(s: BarState): void {
+    if (s.name === 'sent') return showSent(s);
+    if (s.name === 'sent-none') return sent && endSent();
     if (s.name === 'fill') return showRun(s);
+    if (sent) {
+      // The run's own end, or a word about it: the send's panel stays.
+      if (s.name !== 'starting' && !(s.name === 'error' && s.text === TEXTS.updated)) return void (view = undefined);
+      sent = undefined;
+    }
     const next = JSON.stringify(s);
     // The worker says "working" at every poll: the same state is left as it stands.
     if (next === shownState) return;
@@ -958,6 +1093,7 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(o.stuckFile && { stuckFile: true }),
     ...(typeof o.down === 'string' && { down: o.down }),
     ...(o.took && { took: true }),
+    ...(o.filled && { filled: true }),
     ...(typeof o.changed === 'number' && { changed: o.changed }),
     ...(o.framed && { framed: true }),
     ...(typeof o.site === 'string' && { site: o.site }),
@@ -969,6 +1105,8 @@ export function barState(raw: unknown): BarState {
   const s = (raw ?? {}) as Record<string, unknown>;
   // The form is gone: sent, or its frame left.
   if (s['name'] === 'gone') return { name: 'ready' };
+  if (s['name'] === 'sent' && typeof s['key'] === 'string') return s as never;
+  if (s['name'] === 'sent-none') return { name: 'sent-none' };
   const run = RUN_NAMES.find((n) => n === s['name']);
   const reported = Array.isArray(s['entries']);
   if (run && reported) return report(s, run);

@@ -2559,14 +2559,13 @@ describe('DetailSheet', () => {
       expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull();
     });
 
-    it('what the agent sent sits above Interview rounds, and its step log opens the run', async () => {
+    it('what the agent sent opens from its line in the timeline, and its step log opens the run', async () => {
       const onOpenRun = vi.fn();
-      serve(detail(1, { status: 'applied', applyRecord: { runId: 5, at, record } }));
+      serve(detail(1, { status: 'applied', applyRecords: [{ runId: 5, at, record }] }));
       renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
       await openTab(/^Progress/);
-      const sent = await screen.findByRole('region', { name: 'Application sent by the app' });
-      const rounds = screen.getByRole('heading', { name: 'Interview rounds' });
-      expect(sent.compareDocumentPosition(rounds) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(await screen.findByRole('button', { name: /^Show what was sent/ }));
+      const sent = screen.getByRole('region', { name: 'Application sent by the app' });
       fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
       expect(onOpenRun).toHaveBeenCalledWith(5, 1);
     });

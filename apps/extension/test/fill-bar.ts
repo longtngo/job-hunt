@@ -76,6 +76,7 @@ export async function fakeApp() {
         state.job = pick ? { ...pick, read: 'ready', other: true } : null;
         return json(200, { change: state.linked.length, off: !pick });
       }
+      if (path.startsWith('/api/fill/sent')) return json(200, path.endsWith('/undo') ? {} : { none: true });
       let id = path.split('/').pop()!;
       const resume = req.method === 'POST' ? state.resume?.(body.resume) : undefined;
       if (req.method === 'POST') {
@@ -246,6 +247,8 @@ export async function framedForm(form: string, style = 'width:100%;height:600px'
   await press();
   await find((d) => d.k === 'sum' && d.data.includes('to check'));
 }
+/** A form was sent: that is what the bar is about, until the site says more (backlog 287). */
+export const waits = () => sum('Waiting for the site to confirm...');
 export const gone = () => until(drawn, (all) => all.length === 0);
 export const vals = (names: string[]) => Promise.all(names.map((n) => page.inputValue(`[name=${n}]`)));
 

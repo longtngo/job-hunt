@@ -4806,10 +4806,10 @@ describe('apply runs on the job (I9, I18)', () => {
     expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toBeUndefined();
   });
 
-  it.each(['{bad json', '[1,', '[1]', '"text"', 'null'])('applyRecord is absent for a submitted run whose fields_json is %s; the job still answers', (bad) => {
+  it.each(['{bad json', '[1,', '[1]', '"text"', 'null'])('applyRecords is absent for a submitted run whose fields_json is %s; the job still answers', (bad) => {
     const a = inbox();
     addRun(a, 'submitted', bad);
-    expect(f.svc.detail(a).applyRecord).toBeUndefined();
+    expect(f.svc.detail(a).applyRecords).toBeUndefined();
     expect(f.svc.detail(a).id).toBe(a);
   });
 
@@ -4817,20 +4817,23 @@ describe('apply runs on the job (I9, I18)', () => {
     ['{}', { host: '', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] }],
     ['{"fields":"x"}', { host: '', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] }],
     ['{"host":"h","confirmation":5}', { host: 'h', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] }],
-  ])('applyRecord for a wrong-shaped fields_json %s is the normalized record', (v, record) => {
+  ])('applyRecords for a wrong-shaped fields_json %s is the normalized record', (v, record) => {
     const a = inbox();
     const runId = addRun(a, 'submitted', v);
-    expect(f.svc.detail(a).applyRecord).toEqual({ runId, at: new Date(f.clock.t).toISOString(), record });
+    expect(f.svc.detail(a).applyRecords).toEqual([{ runId, at: new Date(f.clock.t).toISOString(), record }]);
   });
 
-  it('applyRecord is the newest submitted run', () => {
+  it('applyRecords holds every submitted run, oldest first, and the move each one made names it', () => {
     const a = inbox();
     const rec = (host: string) => JSON.stringify({ host, pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [], filled: true, screenshot: null });
-    addRun(a, 'submitted', rec('old.example'));
+    const older = addRun(a, 'submitted', rec('old.example'));
+    f.svc.agentApplied(a, new Date(f.clock.t));
     const newer = addRun(a, 'submitted', rec('new.example'));
     addRun(a, 'closed', rec('closed.example'));
-    expect(f.svc.detail(a).applyRecord).toEqual({ runId: newer, at: new Date(f.clock.t).toISOString(), record: { host: 'new.example', pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [] } });
-    expect(f.svc.detail(inbox()).applyRecord).toBeUndefined();
+    const at = new Date(f.clock.t).toISOString(), more = { pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [] };
+    expect(f.svc.detail(a).applyRecords).toEqual([{ runId: older, at, record: { host: 'old.example', ...more } }, { runId: newer, at, record: { host: 'new.example', ...more } }]);
+    expect(f.svc.detail(a).timeline.flatMap((e) => e.run ?? [])).toHaveLength(1);
+    expect(f.svc.detail(inbox()).applyRecords).toBeUndefined();
   });
 
   it('onLeftInbox runs after a move out of the Inbox or an archive, not for other moves', async () => {

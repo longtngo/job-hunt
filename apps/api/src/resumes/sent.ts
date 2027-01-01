@@ -35,13 +35,14 @@ export function noteAttached(h: DbHandle, job: Job, r: ReturnType<typeof resumeF
 
 /** An application to this job went out: which resume it had is kept for good. It is what the extension attached, unless the job's own was
  * approved after that; else the job's own approved one. With neither nothing is known, and nothing is kept: null.
+ * `inForm`: what we attached is known to be what the form had, so nothing else is taken for it.
  * `statusEventId`: the move to Applied that says so; its Undo takes this with it. Null where no move was made (`dropSent` then undoes it). */
-export function recordSent(h: DbHandle, job: Job, { statusEventId, at }: { statusEventId: number | null; at: Date }): number | null {
+export function recordSent(h: DbHandle, job: Job, { statusEventId, at, inForm }: { statusEventId: number | null; at: Date; inForm?: true }): number | null {
   if (!readCareer(h).enabled) return null;
   const attached = h.db.select().from(sentResumes).where(attachedTo(job.id)).get();
   const own = h.db.select({ at: resumes.approvedAt }).from(resumes).where(eq(resumes.jobId, job.id)).get();
   // `home` is for the uploaded file, which a job with its own resume never gets.
-  const copy: Copy | null = attached && !(own && own.at > attached.attachedAt) ? attached : own ? copyOf(h, job, resumeFor(h, '', job), at) : null;
+  const copy: Copy | null = attached && (inForm || !(own && own.at > attached.attachedAt)) ? attached : own && !inForm ? copyOf(h, job, resumeFor(h, '', job), at) : null;
   if (!copy) return null;
   return h.db.insert(sentResumes).values({ ...copy, id: undefined, statusEventId, sentAt: at } as typeof sentResumes.$inferInsert).returning({ id: sentResumes.id }).get().id;
 }

@@ -737,26 +737,6 @@ export function Description({ d, onCompare, onMine }: { d: JobDetail } & Pick<Re
   );
 }
 
-/** `onSent`: shows the resume that went out with a move (backlog 249). */
-export function Timeline({ d, onSent }: { d: JobDetail; onSent?: () => void }) {
-  return (
-    <ul className="my-1">
-      {d.timeline.map((e, i) => (
-        <li key={i} className="flex flex-row-reverse items-baseline gap-3 py-1">
-          <time className="shrink-0 text-muted-foreground">{shortDate(e.at)}</time>
-          {/* "duplicate" is the app's word on the move of a copy (yours with "Same job", or the AI's), never shown. */}
-          <span className="min-w-0 flex-1 wrap-anywhere">
-            {e.closed ? (e.note ?? copy.closedPost.group)
-              : e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
-              : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome === 'Abandoned' ? (e === d.timeline.filter((x) => x.toStatus === 'done').at(-1) ? outcomeWord({ ...d, outcome: e.outcome }) || 'Set aside' : 'Passed') : e.outcome})`}{e.note && `: ${e.note}`}</>}
-            {e.resumeSent && onSent && <> <Button variant="link" className="h-auto p-0 px-1 underline compact:min-h-11" onClick={onSent}>See what you sent</Button></>}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 const NOTES_DEBOUNCE_MS = 600;
 const awaited = new WeakMap<QueryClient, Map<string, () => void>>();
 /** Notes alone are sent again by themselves: `send` runs once, when the connection is back. A later call for a key takes the place of the one before. */

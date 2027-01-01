@@ -47,7 +47,7 @@ export async function getFill(target: Target, id: string, { f = fetch, ms = READ
 }
 
 /** The page's jobs, link, unlink and their Undo (backlog 69). `text`: why the app would not. */
-export async function postPage<T>(target: Target, rest: '/jobs' | '/link' | '/unlink' | '/link/undo', body: unknown, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<{ ok: true; reply: T } | { ok: false; why: 'offline' | 'failed'; text?: string }> {
+export async function postPage<T>(target: Target, rest: '/jobs' | '/link' | '/unlink' | '/link/undo' | '/sent' | '/sent/undo', body: unknown, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<{ ok: true; reply: T } | { ok: false; why: 'offline' | 'failed'; text?: string }> {
   const res = target.address === '' ? null : await call(target, rest, { method: 'POST', body: JSON.stringify(body) }, ms, f);
   if (res === null) return { ok: false, why: 'offline' };
   const json: unknown = await res.json().catch(() => null);

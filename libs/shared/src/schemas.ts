@@ -2,6 +2,7 @@ import type { PostLine } from './ai-text';
 import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
 import { DAY, MAX_DAY, MIN_DAY, addDays } from './dates';
+import type { SentForm } from './fill';
 import type { ApplyDetails, ApplyRecord, ApplyReviewAt, ApplyState, ApplyStop } from './apply';
 import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
@@ -583,9 +584,11 @@ export interface JobDetail extends JobSummary {
   /** The filter's line (`ScoreRules.line`). */
   scoreLine: number;
   rounds: Round[];
-  /** What the agent sent when it applied for you; absent when it never submitted. */
-  applyRecord?: { runId: number; at: string; record: ApplyRecord };
-  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string; /** The still-open check closed the job here. */ closed?: true; /** Which resume went out with this move is known (backlog 249). */ resumeSent?: true }[];
+  /** What the agent sent each time it applied for you, oldest first; absent when it never did. */
+  applyRecords?: { runId: number; at: string; record: ApplyRecord }[];
+  /** The forms you submitted after Fill the form, oldest first (backlog 287). */
+  sentForms?: SentForm[];
+  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string; /** The still-open check closed the job here. */ closed?: true; /** Which resume went out with this move is known (backlog 249). */ resumeSent?: true; /** The form of yours, or the agent's run, that made this move. */ form?: number; run?: number }[];
   /** What the last still-open check of the post found; only while the job is in To decide. */
   postCheck?: { result: 'open' | 'signed_out' | 'blocked'; at: string };
   /** A job back in To decide that the check once closed: why and when. */

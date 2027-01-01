@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { postingOf } from './posting';
+import { postingOf, sentPage } from './posting';
 
 const U = '0b6c9a1e-1111-4222-8333-944455556666';
 const gh = (board: string, id: string | null) => ({ vendor: 'greenhouse', board, id, url: `https://job-boards.greenhouse.io/${board}${id ? `/jobs/${id}` : ''}` });
@@ -79,4 +79,20 @@ describe('postingOf', () => {
     ['not a URL', 'jobs.lever.co/acme'],
     ['empty', ''],
   ])('null: %s', (_l, url) => expect(postingOf(url)).toBeNull());
+});
+
+describe('sentPage', () => {
+  it.each([
+    ['https://job-boards.greenhouse.io/Acme/jobs/1/confirmation', 'greenhouse acme 1'],
+    ['https://boards.greenhouse.io/acme/jobs/1/confirmation/?gh_src=x', 'greenhouse acme 1'],
+    ['https://job-boards.greenhouse.io/embed/job_app/confirmation?for=acme&token=1', 'greenhouse acme 1'],
+    [`https://jobs.lever.co/acme/${U}/thanks`, `lever acme ${U}`],
+  ])('%s', (url, want) => {
+    const p = sentPage(url)!;
+    expect(`${p.vendor} ${p.board} ${p.id}`).toBe(want);
+  });
+  it.each([
+    'https://job-boards.greenhouse.io/acme/jobs/1', 'https://job-boards.greenhouse.io/acme/confirmation', 'https://acme.test/confirmation', `https://jobs.lever.co/acme/${U}/confirmation`,
+    `https://jobs.ashbyhq.com/acme/${U}/confirmation`, 'https://job-boards.greenhouse.io.evil.test/acme/jobs/1/confirmation', 'https://job-boards.greenhouse.io/acme/jobs/1#/confirmation', 'x',
+  ])('not %s', (url) => expect(sentPage(url)).toBeNull());
 });

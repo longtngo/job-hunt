@@ -16,7 +16,7 @@ import type { DbHandle } from '../db/db';
 import { closedJobIds, isListed, parseCheck, parseReason, unansweredClosing } from './closed';
 import { clearAnswerRemoved, knownPost, linkedElsewhere, markAnswerRemoved, otherPostsOf, sureKnownPost, writePostRemoved } from './job-posts';
 import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, closedGroups, waitingCopies, waitsForAnswer, writeDupAnswer, copiesOf, dismissedOn, foldsIn, foldsOf, foldsThrough, rootOf, rowsKey, RATED_KINDS, type Fold, type Move } from './duplicates';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, jobPosts, learnedPrefs, learnRuns, profile, ratingEvents, resumeDrafts, resumes, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, jobPosts, learnedPrefs, learnRuns, profile, ratingEvents, resumeDrafts, resumes, rounds, runs, searchHits, sentForms, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { isEmployerUrl, postsOwed } from '../pipeline/posts'; // it imports this module back: function bodies only
@@ -28,6 +28,7 @@ import { PREREQ } from '../pipeline/prereq';
 import { queueMatch } from '../skills/state';
 import { ENQUEUER, type Enqueuer } from './enqueuer';
 import { recordSent, sentEvents } from '../resumes/sent';
+import { openForms, sentFormsOf } from './sent-forms';
 import { APPLIED_RUN_STATES, APPLIED_STATUSES, appliedAt, appliedOf, type Applied, type ApplySignal } from './applied';
 
 export const CLOCK = Symbol('CLOCK');
@@ -1061,6 +1062,9 @@ export class JobsService implements OnModuleInit {
     });
     this.lessonsChanged();
     if (toStatus! === 'ingested') this.leftInbox(jobId); // back out of the Inbox
+    // Its steps may all have run while it was away: nothing else would take it to To decide.
+    const rs = this.job(jobId).status === 'initialized' ? this.pipelineRuns(jobId) : [];
+    if (newestDone(rs, 'read') && !rs.some((r) => r.state === 'queued' || r.state === 'running') && carrySteps(rs) === null) this.markIngested(jobId);
   }
 
   /** An Undo that would take the job out of the Inbox is refused once an application may have gone out since the act at `since`. */
@@ -1302,7 +1306,7 @@ export class JobsService implements OnModuleInit {
       const j = this.job(jobId);
       const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).all();
       const reads = this.db.select().from(runs).where(eq(runs.jobId, jobId)).all();
-      const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
+      const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers, sentForms].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
         || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(eq(duplicateAnswers.otherId, jobId)).get()
         || !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get() // keyed by its job, no id of its own
         || this.hasResume(jobId);
@@ -1317,6 +1321,33 @@ export class JobsService implements OnModuleInit {
       this.db.delete(runs).where(eq(runs.jobId, jobId)).run();
       this.db.delete(statusEvents).where(eq(statusEvents.jobId, jobId)).run();
       this.db.delete(jobs).where(eq(jobs.id, jobId)).run();
+    });
+  }
+
+  /** Undo of a job the extension added for a form just sent (backlog 287): out again, whatever its own steps have done by now, but only while
+   * the person has done nothing with it. Its steps are stopped first, a turn ahead, or the one under way would hold its place in the queue. */
+  async removeAdded(jobId: number): Promise<boolean> {
+    const mine = () => {
+      const j = this.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+      const has = (t: typeof rounds | typeof ratingEvents | typeof chatMessages | typeof applyRuns | typeof sentForms) => !!this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get();
+      return !j || this.now() - j.createdAt.getTime() > UNDO_WINDOW || j.byHand || (j.status !== 'initialized' && j.status !== 'ingested') || !!j.archivedAt || j.followUpOn !== null || j.clientOverride !== null || !!j.notes?.trim()
+        || has(rounds) || has(ratingEvents) || has(chatMessages) || has(applyRuns) || has(sentForms) || this.hasResume(jobId)
+        || this.db.select({ n: sql<number>`count(*)` }).from(duplicateAnswers).where(or(eq(duplicateAnswers.jobId, jobId), eq(duplicateAnswers.otherId, jobId))).get()!.n > 0
+        || !!this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).get()
+        || !!this.db.select({ id: jobPosts.id }).from(jobPosts).where(and(eq(jobPosts.jobId, jobId), isNotNull(jobPosts.linkedAt))).get()
+        || !!this.db.select({ id: searchHits.id }).from(searchHits).where(or(eq(searchHits.jobId, jobId), eq(searchHits.addedAnywayJobId, jobId))).get();
+    };
+    if (mine()) return false;
+    this.enqueuer.cancelJob(jobId);
+    await new Promise((r) => setTimeout(r));
+    return this.db.transaction(() => {
+      if (mine()) return false;
+      this.db.delete(skillMatches).where(eq(skillMatches.jobId, jobId)).run();
+      this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
+      this.db.delete(runs).where(eq(runs.jobId, jobId)).run();
+      this.db.delete(statusEvents).where(eq(statusEvents.jobId, jobId)).run();
+      this.db.delete(jobs).where(eq(jobs.id, jobId)).run();
+      return true;
     });
   }
 
@@ -1368,7 +1399,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets or a later stage clears; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason; backFrom?: number } = {}): { eventId: number | null; followUpCleared?: true } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason; backFrom?: number; /** A submitted form made the move: whether the resume in it is what we attached for this job. */ form?: 'ours' | 'other' } = {}): { eventId: number | null; followUpCleared?: true } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
@@ -1460,7 +1491,8 @@ export class JobsService implements OnModuleInit {
       // already, or a round added to a job (`keepFollowUp`), which offers no Undo.
       const byApp = () => tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, [...APPLIED_RUN_STATES]))).get();
       const before = () => tx.select({ id: statusEvents.id }).from(statusEvents).where(and(eq(statusEvents.jobId, jobId), inArray(statusEvents.toStatus, [...APPLIED_STATUSES]), lt(statusEvents.id, ev.id))).get();
-      if (by === 'user' && opts.agentSignal === undefined && !opts.keepFollowUp && APPLIED_STATUSES.includes(to) && !APPLIED_STATUSES.includes(origin ?? '') && !(origin === 'done' && before()) && !byApp()) {
+      if (opts.form === 'ours') recordSent(this.handle, { id: jobId, company: '' }, { statusEventId: ev.id, at, inForm: true });
+      else if (opts.form === undefined && by === 'user' && opts.agentSignal === undefined && !opts.keepFollowUp && APPLIED_STATUSES.includes(to) && !APPLIED_STATUSES.includes(origin ?? '') && !(origin === 'done' && before()) && !byApp()) {
         recordSent(this.handle, { id: jobId, company: originalLabel(this.db, jobId)?.company ?? '' }, { statusEventId: ev.id, at });
       }
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
@@ -2205,6 +2237,7 @@ export class JobsService implements OnModuleInit {
     for (const { jobId, ...a } of this.db.select({ jobId: duplicateAnswers.jobId, runId: duplicateAnswers.runId, otherId: duplicateAnswers.otherId, same: duplicateAnswers.same, at: duplicateAnswers.at })
       .from(duplicateAnswers).orderBy(desc(duplicateAnswers.id)).all()) push(idx.answers, jobId, a);
     const signals = new Map<number, ApplySignal[]>();
+    for (const { jobId, ...a } of openForms(this.db)) push(signals, jobId, a);
     for (const a of this.db.select({ jobId: applyRuns.jobId, state: applyRuns.state, startedAt: applyRuns.startedAt, endedAt: applyRuns.endedAt, createdAt: applyRuns.createdAt })
       .from(applyRuns).where(inArray(applyRuns.state, [...APPLIED_RUN_STATES])).all()) push(signals, a.jobId, a);
     const pair = (a: number, b: number) => {
@@ -2631,8 +2664,16 @@ export class JobsService implements OnModuleInit {
     const { summary, pipeline, parse, score, scoreRun, mine, match, eff } = this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, undefined, undefined, undefined, idx);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
-    const sent = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(desc(applyRuns.id)).limit(1).get();
-    const sentRecord = storedRun(sent?.fieldsJson);
+    const applyRecords = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(asc(applyRuns.id)).all().flatMap((r) => {
+      const record = storedRun(r.fieldsJson);
+      return record ? [{ runId: r.id, at: (r.endedAt ?? r.createdAt).toISOString(), record: applyRecordOf(record) }] : [];
+    });
+    const forms = sentFormsOf(this.db, id);
+    // The agent's send moves the job as it ends: its move is the nearest one to Applied within a minute, that no form of yours made.
+    const runOf = new Map(applyRecords.flatMap((r) => {
+      const near = events.filter((e) => e.toStatus === 'applied' && !forms.byEvent.has(e.id)).map((e) => ({ id: e.id, off: Math.abs(e.at.getTime() - Date.parse(r.at)) })).sort((a, b) => a.off - b.off)[0];
+      return near && near.off <= 60_000 ? [[near.id, r.runId] as const] : [];
+    }));
     // What the still-open check says: its last read while the job waits in To decide, and the closing it was moved back from.
     const check = parseCheck(j.checkJson);
     const shown = check?.result === 'open' || check?.result === 'signed_out' || check?.result === 'blocked' ? check.result : null;
@@ -2648,7 +2689,8 @@ export class JobsService implements OnModuleInit {
       } }),
       ...(j.status === 'ingested' && j.checkAt && shown && { postCheck: { result: shown, at: j.checkAt.toISOString() } }),
       ...(before && { closedBefore: { reason: this.reasonOf(before), at: before.at.toISOString() } }),
-      ...(sentRecord && { applyRecord: { runId: sent!.id, at: (sent!.endedAt ?? sent!.createdAt).toISOString(), record: applyRecordOf(sentRecord) } }),
+      ...(applyRecords.length && { applyRecords }),
+      ...(forms.list.length && { sentForms: forms.list }),
       parse,
       otherPosts: otherPostsOf(this.db, id, this.foldedPosts(id, folds, idx, summary.company, summary.title), copiesOf(folds, id)),
       postLine: this.postLineOf(id),
@@ -2669,6 +2711,7 @@ export class JobsService implements OnModuleInit {
       timeline: events.map((e) => ({
         fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
         note: e.note, at: e.at.toISOString(), ...(e.closedJson !== null && { closed: true as const }), ...(resumeSent.has(e.id) && { resumeSent: true as const }),
+        ...(forms.byEvent.has(e.id) && { form: forms.byEvent.get(e.id)! }), ...(runOf.has(e.id) && { run: runOf.get(e.id)! }),
       })),
       ...doneMove(events.at(-1)),
       noProfile,

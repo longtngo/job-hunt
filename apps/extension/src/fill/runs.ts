@@ -2,7 +2,7 @@
 // site and board, and the relay between that document, the top frame and the app. The worker can be stopped at any
 // time, so the run lives in storage.session: ids, documents, origin and consent key (the address where there is no key),
 // never an answer or the resume.
-import { isVendorHost, postingOf, rsHelper, stripTracking, urlKey, type FillLinked, type FillReply, type JobPicks, type FillResume, type Posting } from '@jh/shared';
+import { isVendorHost, postingOf, rsHelper, stripTracking, type FillLinked, type FillReply, type JobPicks, type FillResume, type Posting } from '@jh/shared';
 import type { FillMsg } from '../messages';
 import { TEXTS } from '../texts';
 import { asPairing, isDesktop, sendLink, type Target } from '../send';
@@ -10,9 +10,11 @@ import { deleteFill, getFill, postFill, postPage } from './api';
 import { frameShown } from './frame-shown';
 import { askUser, closeQuestion, questionOpen, showAgain, unsetPopup, type Answer } from './question';
 import { notify } from '../notify';
+import { nextStep, onSentMessage, sentDocument, startOver, tabGone } from './sent';
+import { pageOf, serial, stored, targetOf } from './tab';
 
 export type Frame = { frameId: number; documentId: string; url: string; origin: string };
-type Run = {
+export type Run = {
   /** The top frame's document, where the question and the bar are. */
   top: string;
   /** The document the values go to, its frame and origin: every message and injection is checked against these. */
@@ -54,6 +56,12 @@ type Run = {
   /** The job the address at the press shows, and that a Reset took our answers out: the next press in this document starts from nothing. */
   from: string;
   undone?: boolean;
+  /** The form's address at the press. */
+  formUrl: string;
+  /** Our answers stand in the form: a page that says it was sent is asked about even with no press on record. */
+  filled?: boolean;
+  /** The job's name, as the bar shows it. */
+  named?: { id: number; title: string; company: string };
 };
 export type PollReply = { replies: FillReply[]; gone: string[]; failed: string[] };
 
@@ -91,12 +99,6 @@ const keyOf = (f: { origin: string; url: string }) => consentKey(f.origin, named
 /** A second press this soon is the same one: a run that was done at once would ask its open fields twice. */
 const DOUBLE_MS = 500;
 const bare = (url: string) => url.split('#')[0];
-/** Which job an address shows, as the app keys it: a hash can be all that tells two apart. */
-const pageOf = (url: string) => {
-  const posting = postingOf(url);
-  const key = posting?.id ? undefined : urlKey(url);
-  return posting?.id ? `${posting.vendor} ${posting.board} ${posting.id}` : key && 'key' in key ? key.key : url;
-};
 /** Whether the run's "yes" still covers what is in its document now. */
 const sameForm = (run: Run, f: { origin: string; url: string }) => (run.key === null ? bare(f.url) === run.at : keyOf(f) === run.key);
 
@@ -224,7 +226,6 @@ async function shownIn(tabId: number, top: string, frame: Frame): Promise<boolea
 type Forms = Record<number, { documentId: string; n: number; vendor?: true; on?: true }>;
 const runKey = (tabId: number) => `run:${tabId}`;
 const formsKey = (tabId: number) => `forms:${tabId}`;
-const stored = async <T>(key: string): Promise<T | undefined> => (await chrome.storage.session.get(key))[key] as T | undefined;
 
 export async function chooseDocument(tabId: number, clicked?: { frameId?: number }, frames?: Frame[]) {
   frames ??= await framesOf(tabId);
@@ -241,15 +242,6 @@ export async function chooseDocument(tabId: number, clicked?: { frameId?: number
   return { documentId, frameId, origin, url, posting: namedIn(url), top: top! };
 }
 
-/** Runs one at a time, in order, per key: a read-modify-write of storage, or two presses at once, would lose one. */
-function serial() {
-  const tails = new Map<number, Promise<unknown>>();
-  return <T>(key: number, job: () => Promise<T>): Promise<T> => {
-    const done = (tails.get(key) ?? Promise.resolve()).then(job);
-    tails.set(key, done.catch(() => undefined));
-    return done;
-  };
-}
 // By tab: a tab that hangs holds only its own.
 const writing = serial();
 const starting = serial();
@@ -266,11 +258,6 @@ const update = (tabId: number, token: string, change: (r: Run) => Run): Promise<
     await chrome.storage.session.set({ [runKey(tabId)]: change(run) });
     return true;
   });
-
-async function targetOf(): Promise<Target> {
-  const { address, pairing } = await chrome.storage.local.get(['address', 'pairing']);
-  return { address: typeof address === 'string' ? address : '', pairing: asPairing(pairing) };
-}
 
 /** Not awaited: a page that hangs would hold the sender. One with no listener, or gone, rejects. */
 function tell(tabId: number, documentId: string | undefined, message: Record<string, unknown>): void {
@@ -350,6 +337,7 @@ const inTurn = <T>(tabId: number, job: () => Promise<T>): Promise<T | { ok: true
 export function forgetTab(tabId: number): Promise<void> {
   return starting(tabId, async () => {
     await end(tabId);
+    await tabGone(tabId);
     await writing(tabId, () => chrome.storage.session.remove(formsKey(tabId)));
   });
 }
@@ -426,6 +414,7 @@ export async function startFill(tabId: number, clicked?: { frameId?: number }): 
     }
     const frames = await framesOf(tabId);
     if (old) await end(tabId);
+    await startOver(tabId);
     const picked = await chooseDocument(tabId, clicked, frames);
     if ('none' in picked) return tellUser(tabId, picked.top, picked.none);
     const { documentId, frameId, origin, url, posting, top } = picked;
@@ -435,7 +424,7 @@ export async function startFill(tabId: number, clicked?: { frameId?: number }): 
     // The same form again: the file is in it, so what is asked now is written from the same resume.
     const kept = old?.resume && old.documentId === documentId && old.from === pageOf(url) && !old.undone
       ? { resume: old.resume, ...(old.attached && { attached: true as const }), ...(old.resume === 'job' && old.jobId !== undefined && { jobId: old.jobId }) } : {};
-    const run: Run = { top, documentId, frameId, origin, key, ...(key === null && { at: bare(url) }), asking, token: crypto.randomUUID(), ids: [], pressed, from: pageOf(url), ...kept };
+    const run: Run = { top, documentId, frameId, origin, key, ...(key === null && { at: bare(url) }), asking, token: crypto.randomUUID(), ids: [], pressed, from: pageOf(url), formUrl: url, ...kept };
     await writing(tabId, () => chrome.storage.session.set({ [runKey(tabId)]: run }));
     if (!asking) return void (await inject(tabId, run));
     // A bar of the run before would stand beside the question.
@@ -554,6 +543,10 @@ async function linkPage(tabId: number, msg: LinkMsg, sender: chrome.runtime.Mess
 }
 
 /** undefined is no reply: the sender is not who may send that. */
+const namedJob = (v: unknown): Run['named'] => {
+  const { id, title, company } = (v ?? {}) as Record<string, unknown>;
+  return typeof id === 'number' && typeof title === 'string' && typeof company === 'string' ? { id, title, company } : undefined;
+};
 export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const tabId = sender.tab?.id;
   if (tabId === undefined) return undefined;
@@ -562,6 +555,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
     // presses, so it cannot end the run that one is making for this very document.
     await starting(tabId, async () => {
       const run = await stored<Run>(runKey(tabId));
+      await sentDocument(tabId, sender, run);
       if (run && ((sender.frameId === 0 && sender.documentId !== run.top) || (sender.frameId === run.frameId && sender.documentId !== run.documentId))) {
         await end(tabId);
         // The form's frame went to another page under a page that stays: its bar goes.
@@ -570,6 +564,8 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
     });
   }
   if (!allowed(sender.origin, sender.url)) return undefined;
+  // What was submitted (backlog 287), and the bar's answers about it: the run may be over by then.
+  if (msg.type.startsWith('fill-sent')) return onSentMessage(tabId, msg as never, sender, await stored<Run>(runKey(tabId)));
 
   if (msg.type === 'fill-form') {
     await writing(tabId, async () => {
@@ -697,8 +693,11 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
       // Also of a stopped run: Undo works there too.
       undoing: name === 'undoing',
       done: name === 'done',
+      filled: msg.state['filled'] === true,
+      named: namedJob(msg.state['job']),
       ...(!r.stopped && { ended: name === 'working' ? false : ENDED.has(name) || r.ended }),
     }));
+    if (name === 'next-page') await nextStep(tabId, run.documentId);
     // The site the values are on, which for a vendor's frame is not the page's: the browser's word, not the document's.
     say(tabId, run.top, { ...msg.state, site: new URL(run.origin).hostname, ...(run.frameId !== 0 && { framed: true }) });
     return { ok: true };

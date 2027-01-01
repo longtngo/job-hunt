@@ -38,6 +38,8 @@ export async function fakeApp() {
     posts: [] as Field[][],
     gets: 0,
     deletes: [] as string[],
+    /** Forms told as submitted (backlog 287). */
+    sent: [] as { confirmed: string | null; pageUrl: string; frameUrl?: string; selfId: number; answers: { label: string; value: string }[]; file?: object }[],
   };
   const runs = new Map<string, Field[]>();
   const item = (f: Field) => {
@@ -59,6 +61,11 @@ export async function fakeApp() {
         res.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html; charset=utf-8' });
         return void res.end(html ?? '');
       }
+      if (path === '/api/fill/sent') {
+        state.sent.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return void res.end(JSON.stringify({ id: 1, state: 'moved', job: { id: 3, title: 'Engineer', company: 'Acme' }, answers: 1, stage: 'Applied' }));
+      }
       let id = path.split('/').pop()!;
       if (req.method === 'DELETE') state.deletes.push(id);
       if (req.method === 'GET') state.gets++;
@@ -78,7 +85,7 @@ export async function fakeApp() {
   return {
     state,
     reset: () => {
-      Object.assign(state, { answers: {}, gone: false, broken: false, posts: [], gets: 0, deletes: [] });
+      Object.assign(state, { answers: {}, gone: false, broken: false, posts: [], gets: 0, deletes: [], sent: [] });
       runs.clear();
     },
     close: async () => {

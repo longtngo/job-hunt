@@ -6,6 +6,7 @@ import { submitButtons } from '../content/submits';
 import { idle, type TopIdle } from './dropdown';
 import { createEngine, type EngineIo, type Kept } from './engine';
 import { createOverlay } from './overlay';
+import { watchSends } from './send-watch';
 import { elementsOf, locate, onePass, readBack, readFields, restore, sleep, touched, gave, gestureSince, writeField } from './write';
 
 const SETTLE_MS = 500;
@@ -146,6 +147,15 @@ function boot(): Fill {
   const places = window === window.top ? undefined : tellPlaces();
   /** What we wrote, for as long as the document lives. */
   const memory = new WeakMap<Element, Kept>();
+  const sends = watchSends({
+    note: (inForm) => engine?.note(inForm) ?? null,
+    filled: () => !!engine?.filled(),
+    send: (m) => void send(m),
+    after: (b) => {
+      const first = document.querySelector('[data-jh-f]');
+      return !!first && !!(first.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    },
+  });
 
   function start(): void {
     const run = ++runs;
@@ -231,6 +241,7 @@ function boot(): Fill {
     engine.leave();
   });
   watch(() => {
+    sends.check();
     if (chrome.runtime?.id) engine?.refresh();
   });
 

@@ -610,6 +610,27 @@ export const sentResumes = sqliteTable('sent_resumes', {
   fileCleanedAt: ts('file_cleaned_at'),
 }, (t) => [index('sent_resumes_job').on(t.jobId), index('sent_resumes_event').on(t.statusEventId)]);
 
+/** An application form the person submitted after Fill the form (backlog 287): what the page held at the press. `key` is the extension's, so a
+ * send told twice is one. `open`: the site did not say if it was sent. `dropped`: the person said no; deleted once that can no longer be undone. */
+export const sentForms = sqliteTable('sent_forms', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  key: text('key').notNull().unique(),
+  jobId: integer('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  /** The move to Applied it made; its Undo takes this with it. */
+  statusEventId: integer('status_event_id').references(() => statusEvents.id, { onDelete: 'cascade' }),
+  state: text('state', { enum: ['open', 'sent', 'dropped'] }).notNull(),
+  /** Who said that it was sent. */
+  saidBy: text('said_by', { enum: ['site', 'user'] }),
+  /** When Submit was pressed. */
+  at: ts('at').notNull(),
+  pageUrl: text('page_url').notNull(),
+  /** `{answers, selfId, file, archivedAt}`. */
+  formJson: text('form_json').notNull(),
+  /** The kept copy of the resume, where no move was made. */
+  sentResumeId: integer('sent_resume_id').references(() => sentResumes.id, { onDelete: 'set null' }),
+  droppedAt: ts('dropped_at'),
+}, (t) => [index('sent_forms_job').on(t.jobId), index('sent_forms_event').on(t.statusEventId)]);
+
 /** Wording suggestions for a resume (backlog 247): the general one has no job (at most one), or one per job. */
 export const resumeDrafts = sqliteTable('resume_drafts', {
   id: integer('id').primaryKey({ autoIncrement: true }),

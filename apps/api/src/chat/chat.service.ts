@@ -8,7 +8,8 @@ import type { Models, Server } from '../ai/models';
 import { searchGuard } from '../ai/search-guard';
 import { AiTimeout, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
-import { applyRuns, chatMessages } from '../db/schema';
+import { applyRuns, chatMessages, sentForms } from '../db/schema';
+import { formOf } from '../jobs/sent-forms';
 import { DB } from '../db/tokens';
 import { JobsService, originalLabel } from '../jobs/jobs.service';
 import { parse } from '../parse';
@@ -94,17 +95,18 @@ export class ChatService {
     try {
       const key = companyKey(originalLabel(this.db, jobId)?.company ?? '');
       const same = key ? or(eq(applyRuns.jobId, jobId), sql`${safeExtract(applyRuns.fieldsJson, '$.companyKey')} = ${key}`) : eq(applyRuns.jobId, jobId);
-      const out: EarlierApplication[] = [];
-      // ponytail: reads every matching run (one company's applications); page it if that ever grows large.
-      for (const r of this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), same)).orderBy(desc(applyRuns.id)).all()) {
-        const answers = (storedRun(r.fieldsJson)?.fields ?? [])
-          .filter((f) => ESSAY_SOURCES.has(f.source) && f.value.trim())
-          .map((f) => ({ question: f.label, answer: cut(f.value, EARLIER_ANSWER_MAX) }));
-        if (!answers.length) continue;
-        out.push({ title: originalLabel(this.db, r.jobId)?.title ?? '', at: (r.endedAt ?? r.createdAt).toISOString(), answers });
-        if (out.length === EARLIER_RUNS_MAX) break;
+      // ponytail: reads every matching run (one company's applications) and every submitted form; page them if that ever grows large.
+      const found = this.db.select().from(applyRuns).where(and(eq(applyRuns.state, 'submitted'), same)).orderBy(desc(applyRuns.id)).all()
+        .map((r) => ({ jobId: r.jobId, at: r.endedAt ?? r.createdAt, essays: (storedRun(r.fieldsJson)?.fields ?? []).filter((f) => ESSAY_SOURCES.has(f.source)) as { label: string; value: string }[] }));
+      for (const r of this.db.select().from(sentForms).where(eq(sentForms.state, 'sent')).all()) {
+        if (r.jobId !== jobId && (!key || companyKey(originalLabel(this.db, r.jobId)?.company ?? '') !== key)) continue;
+        // The long answers only, whoever wrote them: no contact detail is one.
+        found.push({ jobId: r.jobId, at: r.at, essays: formOf(r).answers.filter((a) => a.long && a.from !== 'details') });
       }
-      return out;
+      return found.sort((a, b) => b.at.getTime() - a.at.getTime()).flatMap(({ jobId: id, at, essays }) => {
+        const answers = essays.filter((f) => f.value.trim()).map((f) => ({ question: f.label, answer: cut(f.value, EARLIER_ANSWER_MAX) }));
+        return answers.length ? [{ title: originalLabel(this.db, id)?.title ?? '', at: at.toISOString(), answers }] : [];
+      }).slice(0, EARLIER_RUNS_MAX);
     } catch {
       this.log.warn(`chat-earlier-unreadable ${JSON.stringify({ jobId })}`); // code only
       return [];

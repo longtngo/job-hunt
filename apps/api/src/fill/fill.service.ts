@@ -33,7 +33,7 @@ type PageRef = Pick<FillBody, 'pageUrl' | 'frameUrl' | 'title'>;
 type MovedPage = PageRef & { attached?: true; on?: number };
 /** The address that stands for the form, as "Add to Job hunt" sends it: its posting's own link, else the page's. */
 const linkOf = (b: PageRef) => [b.frameUrl, b.pageUrl].flatMap((u) => (u && postingOf(u)?.id ? [postingOf(u)!.url] : []))[0] ?? stripTracking(b.pageUrl);
-const aboutPage = (b: PageRef): About => ({ title: b.title?.slice(0, 500) ?? null, board: [b.frameUrl, b.pageUrl].map((u) => u && postingOf(u)?.board).find(Boolean) || null });
+export const aboutPage = (b: PageRef): About => ({ title: b.title?.slice(0, 500) ?? null, board: [b.frameUrl, b.pageUrl].map((u) => u && postingOf(u)?.board).find(Boolean) || null });
 type Job = NonNullable<FillReply['job']> & { description: string };
 type Run = { id: string; at: number; ac: AbortController; job: FillReply['job']; maybe: FillReply['maybe']; resume?: FillResumeInfo; items: Map<string, FillItem> };
 /** A field as the rules and the prompts read it (cleaned), with the page's own option texts, which are what goes back. */

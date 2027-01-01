@@ -575,7 +575,7 @@ describe('a send (I5)', () => {
     // The submitted run's pages closed (its runner told), and only then the next run started.
     expect(log.indexOf('1 close closed-by-you')).toBeGreaterThanOrEqual(0);
     expect(log.indexOf('1 close closed-by-you')).toBeLessThan(log.indexOf('2 run'));
-    expect(f.svc.detail(a).applyRecord).toMatchObject({ runId: queued[0].runId, record: { host: 'acme.example', pages: 2, confirmation: 'Thank you for applying' } });
+    expect(f.svc.detail(a).applyRecords).toMatchObject([{ runId: queued[0].runId, record: { host: 'acme.example', pages: 2, confirmation: 'Thank you for applying' } }]);
     expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toBeUndefined();
   });
 

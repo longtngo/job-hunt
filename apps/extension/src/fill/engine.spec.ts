@@ -2761,3 +2761,82 @@ describe('the bar is told what stands in the fields (Task 11a review)', () => {
     expect(report(w).took).toBe(true);
   });
 });
+
+describe('what the form held when it was sent (backlog 287)', () => {
+  const all = () => true;
+  const q = (id: string, more: object = {}) => ({ id, ...more }) as never;
+  it('is the final answer of each question, with who wrote it and whether the person changed it', async () => {
+    const w = world(q('a'), q('b', { kind: 'textarea' }), q('c', { value: 'mine' }), q('d'));
+    w.answer = (fs, n) => reply(`r${n}`, ...fs.map((f) => (f.id === 'b' ? ai('b') : f.id === 'd' ? leftItem('d') : fill(f.id))));
+    await w.start();
+    await w.run();
+    w.set('b', 'my words');
+    expect(w.engine.note(all)).toEqual({ selfId: 0, answers: [
+      { q: '\nQ a', label: 'Q a', value: 'v-a', from: 'details' }, { q: '\nQ b', label: 'Q b', value: 'my words', long: true, from: 'ai', changed: true },
+      { q: '\nQ c', label: 'Q c', value: 'mine' }, { q: '\nQ d', label: 'Q d', value: '' },
+    ] });
+  });
+
+  it('a question whose words changed is noted by what it says now', async () => {
+    const w = world(q('a'));
+    await w.start();
+    await w.run();
+    (w.list[0] as unknown as { label: string }).label = 'Why Acme? *';
+    expect(w.engine.note(all)!.answers[0]).toMatchObject({ label: 'Why Acme?', value: 'v-a' });
+  });
+
+  it('self-ID answers are counted only, and a code or a password is not there at all', async () => {
+    const w = world(q('a'), q('g', { label: 'Gender', kind: 'select', value: 'Woman' }), q('p', { label: 'Password', value: 'hunter2' }), q('s', { label: 'Security code', value: '123456' }), q('v', { label: 'Veteran status', value: '' }));
+    await w.start();
+    await w.run();
+    const got = w.engine.note(all)!;
+    expect(got.answers.map((a) => a.label)).toEqual(['Q a']);
+    expect(got.selfId).toBe(2);
+    expect(JSON.stringify(got)).not.toMatch(/Woman|hunter2|123456/);
+  });
+
+  const withFile = async (after?: (w: ReturnType<typeof world>) => void) => {
+    const w = world(q('a'), q('cv', { kind: 'file', label: 'Resume' }));
+    w.answer = (fs, n) => reply(`r${n}`, ...fs.map((f): FillItem => (f.id === 'cv' ? { id: 'cv', required: true, state: 'file', name: 'cv.pdf', base64: '' } as never : fill(f.id))));
+    await w.start();
+    await w.run();
+    after?.(w);
+    return w.engine.note(all)!.file;
+  };
+  it('the file is ours only while it is the very one we attached', async () => {
+    expect(await withFile()).toEqual({ name: 'cv.pdf', ours: true });
+    expect(await withFile((w) => w.set('cv', 'mine.pdf'))).toEqual({ name: 'mine.pdf' });
+    expect(await withFile((w) => w.set('cv', ''))).toBeUndefined();
+  });
+  it('a resume the person attached where we wrote none is named as not ours', async () => {
+    const w = world(q('a'), q('cv', { kind: 'file', label: 'Resume', value: 'own.pdf' }));
+    w.answer = (fs, n) => reply(`r${n}`, ...fs.map((f) => (f.id === 'cv' ? leftItem('cv', 'needs-resume') : fill(f.id))));
+    await w.start();
+    await w.run();
+    const got = w.engine.note(all)!;
+    expect(got.file).toEqual({ name: 'own.pdf' });
+    expect(got.answers.map((a) => a.label)).toEqual(['Q a']);
+  });
+
+  it('nothing is noted of a form none of whose answers is ours: not filled, another form, or taken back', async () => {
+    const w = world(q('a'));
+    expect(w.engine.note(all)).toBeNull();
+    await w.start();
+    await w.run();
+    expect(w.engine.filled()).toBe(true);
+    expect(w.engine.note(() => false)).toBeNull();
+    void w.engine.undo();
+    await w.run();
+    expect(w.engine.note(all)).toBeNull();
+    expect(w.engine.filled()).toBe(false);
+  });
+
+  it('a later step of the form is noted though nothing in it is ours', async () => {
+    const w = world(q('a'));
+    await w.start();
+    await w.run();
+    w.list[0].el.isConnected = false;
+    w.add({ id: 'z', value: 'typed' } as never);
+    expect(w.engine.note(all)!.answers.map((a) => a.value)).toEqual(['typed']);
+  });
+});

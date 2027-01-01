@@ -56,6 +56,8 @@ export interface BarProps {
   canApply: boolean;
   /** Apply for me is on, whatever this job is. */
   applyOn?: boolean;
+  /** A form of yours waits for "Did it go through?". */
+  askSent?: boolean;
   /** The job's open apply run can be shown. */
   runOpen: boolean;
   /** A moved copy still listed as waiting for your OK: it takes Same job too. */
@@ -141,7 +143,7 @@ export function Toolbar({ on, label, className, children }: { on: boolean; label
 
 /** The buttons of the job's place: what ends it, what delays it, the post, then the main step. At most one is filled. */
 export function PlaceButtons(p: BarProps) {
-  const { d, place, compact, act, followUp, last, canApply, runOpen, listedCopy, runs } = p;
+  const { d, place, compact, act, followUp, last, canApply, askSent, runOpen, listedCopy, runs } = p;
   const answering = useAnswering();
   const name = jobInSentence(d);
   const h = H(compact);
@@ -158,7 +160,7 @@ export function PlaceButtons(p: BarProps) {
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
           {!(compact && canApply) && <Post key="post" d={d} compact={compact} icon={compact || canApply} roomy />}
           {run}
-          {d.status === 'ingested' && applied(!canApply && !runOpen)}
+          {d.status === 'ingested' && !askSent && applied(!canApply && !runOpen)}
           {canApply && <Button key="apply" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applyForMe}>Apply for me</Button>}
         </>
       );

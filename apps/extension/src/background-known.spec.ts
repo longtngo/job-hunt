@@ -9,7 +9,7 @@ const listeners: Record<string, Listener> = {};
 const event = (name: string) => ({ addListener: (l: Listener) => (listeners[name] = l) });
 beforeAll(async () => {
   vi.stubGlobal('chrome', {
-    storage: { local: { setAccessLevel: async () => undefined, get: async () => ({ address: 'http://127.0.0.1:1', rules: [] }), set: async () => undefined }, onChanged: event('storage') },
+    storage: { local: { setAccessLevel: async () => undefined, get: async () => ({ address: 'http://127.0.0.1:1', rules: [] }), set: async () => undefined }, session: { get: async () => ({}), set: async () => undefined }, onChanged: event('storage') },
     runtime: { id: 'me', onConnect: event('connect'), onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup') },
     contextMenus: { onClicked: event('menu') },
     commands: { onCommand: event('command') },

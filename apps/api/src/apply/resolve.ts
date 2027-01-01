@@ -9,10 +9,13 @@
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
 import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, localDay, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { clean, GENDER, genderList, isVoluntary, MARKS, orientList, pronounList, RACE, RACE_ASKED, raceList, raceTerms, type Topic, VOLUNTARY } from '@jh/shared/private-answers';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
-import { AGE_ELIGIBILITY, clean, gate, isCut, isPay, loneBox, seriousTopics } from './held';
+import { gate, isCut, isPay, loneBox, seriousTopics } from './held';
 import { longNumber, PHONE, savedKey } from './saved-answers';
+
+export { isVoluntary };
 
 export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question; /** Left alone, aimed at an AI: listed with what the page holds. */ aimed?: true; quote?: string; guess?: true };
 export type ResolveCtx = {
@@ -55,94 +58,9 @@ const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
 const NOT_YOURS = /referr|emergency|reference|employer|company|school|manager|extension|experience|office|relocat|hear about|\bwork\b/i;
 /** A section or label about another person (C1). A section never reaches the profile, saved answers or the AI; a label alone takes a word-for-word saved answer or is asked, never the profile or the AI. */
 const OTHERS = /\b(?:references?|referees?|emergency|next of kin|guarantors?|supervisors?|managers?|spouses?|parents?|partners?|child(?:ren)?|dependents?(?!\s+(?:up)?on\b)|co-applicants?|household|family members?|beneficiar(?:y|ies))\b/i;
-/** The detail a voluntary question is answered from; null: always asked. */
-type Topic = 'gender' | 'race' | 'veteran' | 'disability';
-const VOLUNTARY: [RegExp, Topic | null][] = [
-  [/\b(?:genders?|sex)\b/i, 'gender'],
-  [/\b(?:races?|ethnic(?:ity|ities)?|racial (?:background|identity|group|origin))\b/i, 'race'],
-  [/\bveterans?\b/i, 'veteran'],
-  [/\b(?:disabilit(?:y|ies)|disabled(?![\s-]*veterans?\b)|handicap(?:s|ped|ping)?)\b/i, 'disability'],
-  [/\b(?:hispanic|latin[oax]s?|sexual orientation|lgbt|transgender|pronouns?)/i, null],
-];
 /** Profile details the AI may see: never the voluntary ones (I15). */
 export const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'website', 'earliestStart', 'authorizedUs', 'sponsorship', 'employment'] as const;
 
-// The end of an asked phrase, so "impairment testing experience" or "member of the reserve study committee" miss.
-const END = String.raw`(?=\s*(?:[?,.;:/*(!]|\s[-–—]\s|or\b|and\b|in\b|that\b|which\b|before\b|including\b|at\b|for\b|during\b|within\b|since\b|as\b|of\b|$))`;
-// The service a self-ID question names; the served and member-of phrases share it.
-const SERVICE = String.raw`(?:armed forces|military|active duty(?: military)?|(?:army |air )?national guard|reserves?|army|navy|air force|marine corps|marines|coast guard|space force)`;
-const phrase = (src: string) => new RegExp(src, 'im');
-/** The race values a question may ask about by name. */
-const RACE_ASKED = String.raw`asian|black|white|caucasian|african[- ]american|native[- ]american|american indian|alaska native|pacific islander|native hawaiian`;
-/** Self-ID asked by another name or by value: always asked, never a profile key or a counted topic. */
-const ASK_ONLY: RegExp[] = [
-  phrase(String.raw`\b(?:do|did|have) you (?:ever )?(?:have |had )?(?:an? |any )?(?:form of )?(?:disablement|impairments?|(?:chronic|long-term) (?:health |medical )?conditions?|medical conditions?)` + END),
-  phrase(String.raw`\b(?:do|did|have) you (?:ever )?(?:have |had )?(?:an? |any )?(?:(?:physical|mental|or) )*conditions? (?:that|which) (?:substantially )?limits? [\w ]{0,30}?major life activit(?:y|ies)\b`),
-  phrase(String.raw`\bare you (?:neurodivergent|neurodiverse|differently[- ]abled)\b`),
-  phrase(String.raw`\b(?:are you|identify as) (?:an? )?(?:man|woman|male|female|${RACE_ASKED})(?:[ -]american| woman| man| male| female)?` + END),
-  phrase(String.raw`\b(?:have|did|do|are) you (?:ever |currently |previously |formerly )?serv(?:e|ed|ing) (?:in|on|with) (?:the )?(?:u\.? ?s\.? |united states )?${SERVICE}(?: of the united states| reserves?)?` + END),
-  phrase(String.raw`\bare you (?:currently )?(?:an? )?(?:current or former |former |current )?members? of the (?:u\.? ?s\.? |united states )?${SERVICE}(?: of the united states| reserves?)?` + END),
-  phrase(String.raw`\bare you (?:currently )?(?:on|serving on) active duty` + END),
-];
-const MALE = /^(?:(?:cis|trans)(?:gender)?[ -]?)?(?:male|man|men)(?: \([^)\n]*\)| [-–—] [^\n]*)?\.?$/im;
-const FEMALE = /^(?:(?:cis|trans)(?:gender)?[ -]?)?(?:female|woman|women)(?: \([^)\n]*\)| [-–—] [^\n]*)?\.?$/im;
-/** A gender list by value: whole option lines, joined by `texts`. */
-const genderList = (t: string) => MALE.test(t) && FEMALE.test(t);
-
-/** Personal questions beyond the self-ID topics, one list for the runner and the extension. Birth dates are not here: isSecret already takes "birth". Each text is one line, so ^ and $ are the start and end of one of them. */
-const PERSONAL = phrase([
-  String.raw`\bhow old are you\b|\b(?:your|current) age\b|\bage (?:range|group|bracket)\b|^age(?=\s*(?:$|[*:?(]))|\byears of age\b|\bare you \d+ years old\b`,
-  String.raw`\b(?:marital|civil partnership)(?: or civil partnership)? status\b|\brelationship status\b|\bare you (?:currently )?married\b`,
-  String.raw`\b(?:your|what) religion\b|^religions?\b|\breligious (?:beliefs?|affiliations?|background|preference|observances?)\b`,
-  String.raw`\bpregnant\b|^pregnancy\b|\b(?:your pregnancy|pregnancy status)\b`,
-  String.raw`\b(?:your|current) nationalit(?:y|ies)\b|^nationalit(?:y|ies)\b`,
-  // "How do you identify with our mission?" asks nothing personal. Only these work phrases are ordinary: any other ending is asked.
-  // Their spaces never cross a line: the next line is another text of the field (`leftWhy` joins them).
-  String.raw`\bhow do you (?:self[- ])?identify\b(?!` + [
-    String.raw`[^\S\n]+with[^\S\n]+(?:(?:our|this)(?:[^\S\n]+(?:company|team)(?:['’]s)?)?|the[^\S\n]+(?:company|team)(?:['’]s)?)[^\S\n]+(?:mission|values?|vision|brand|product|role|position)(?=[^\S\n]*(?:$|[?.!,:]))`,
-    String.raw`[^\S\n]+(?:(?:a|an|the)[^\S\n]+)?(?:(?:good|great|strong|right|best|potential|key)[^\S\n]+)?(?:candidates?|risks?|problems?|issues?|opportunities|customers?|clients?|needs?|tasks?|priorities|trends?|gaps?|bugs?|areas?|requirements?|stakeholders?|root causes?)\b`,
-    String.raw`[^\S\n]+which[^\S\n]+(?:tasks?|priorities|risks?|issues?|problems?|bugs?|features?)\b`,
-    String.raw`[^\S\n]+as[^\S\n]+an?[^\S\n]+team\b|[^\S\n]+yourself[^\S\n]+as[^\S\n]+an?[^\S\n]+(?:leader|team|manager|professional)\b`,
-  ].join('|') + ')',
-  String.raw`\bdo you have (?:a |an |any )?(?:(?:long[- ]term|long[- ]standing|chronic|mental|physical|serious|underlying) )*(?:(?:health|medical) (?:conditions?|problems?|issues?)|illness(?:es)?)(?=\s*(?:$|[?*.:(,]|(?:or|that|which)\b))`,
-  String.raw`\b(?:are you|(?:do you )?identify as|consider yourself) (?:an? )?(?:(?:trans|queer)(?=\s*(?:$|[?*.:(,]|(?:or|person|man|woman)\b))|(?:person|woman|man) of colou?r\b)`,
-  String.raw`\b(?:are you|(?:do you )?identify as|consider yourself) (?:an? )?(?:non[- ]?binary|gender[- ]?queer|gender[- ]?non[- ]?conforming)(?=\s*(?:$|[?*.:(,/]|(?:and|or|person)\b))`,
-  String.raw`^(?:person|woman|man|people) of colou?r(?=\s*(?:$|[*:?(]))`,
-  String.raw`^(?:your )?(?:political (?:party|affiliations?|opinions?|views|beliefs)|(?:trade|labou?r) union)(?: (?:affiliation|membership|member))?(?=\s*(?:$|[*:?(]))`,
-  String.raw`\b(?:your|which) (?:political (?:party|affiliation|opinions?|views|beliefs)|(?:trade|labou?r) union membership)\b`,
-  String.raw`\bmember of (?:a|any) (?:political party|(?:trade |labou?r )?union)\b|\bare you an? (?:trade |labou?r )?union member\b`,
-  String.raw`\bdo you have (?:any )?(?:children|kids)(?=\s*(?:$|[?*.:(]|under\b|at home\b))`,
-  String.raw`\bhow many (?:children|kids) do you have\b`,
-  String.raw`^(?:your )?(?:number|ages?) of (?:your )?(?:children|kids)\b`,
-  String.raw`\b(?:sexuality|sexual identity|latine|spanish origin)\b`,
-  String.raw`\b(?:are you|identify as) (?:an? )?(?:transgender|queer|gay|lesbian|bisexual|heterosexual)\b`,
-].join('|'));
-/** The race terms the lines name, one per line; latino is hispanic. */
-const raceTerms = (lines: string[]): Set<string> =>
-  new Set(lines.flatMap((x) => { const m = x.match(RACE)?.[0].toLowerCase(); return m ? [/^latin/.test(m) ? 'hispanic' : m] : []; }));
-/** An orientation, pronoun or race list by value, whatever the question is called. */
-// A list names one side per option. A line naming both is a sentence, which the extension reads twice (attrs and idWords of it).
-const orientList = (lines: string[]) => {
-  const straight = lines.map((x) => /\b(?:straight|heterosexual)\b/i.test(x));
-  const other = lines.map((x) => /\b(?:gay|lesbian|bisexual)\b/i.test(x));
-  return lines.some((_, i) => straight[i] && !other[i]) && lines.some((_, i) => other[i] && !straight[i]);
-};
-const pronounList = (lines: string[]) => new Set(lines.flatMap((x) => x.match(/^\s*(he|she|they)\W*(?:him|her|them)\b/i)?.[1].toLowerCase() ?? [])).size >= 2;
-const raceList = (lines: string[]) => raceTerms(lines).size >= 3;
-const ELIG = new RegExp(AGE_ELIGIBILITY.join('|'), 'gim');
-/** A required mark, wherever it stands; it parts the words beside it, so a space takes its place. */
-const MARKS = /(?:[*✱＊]|\(required\))/gi;
-const parted = (text: string): string => text.replace(MARKS, ' ').replace(/ +/g, ' ').replace(/^ | $/gm, '');
-
-/** As written, or with the marks out: "Age *" and "Gender*Required" ask what the words ask. */
-export const isVoluntary = (text: string): boolean => asksVoluntary(text) || asksVoluntary(parted(text));
-function asksVoluntary(text: string): boolean {
-  // An eligibility phrase keeps its words but "of age" / "old", which PERSONAL reads as asking the age; wherever it is
-  // (attrs repeats the label). Anything else the text asks stays.
-  const t = text.replace(ELIG, (m) => m.replace(/ (?:of age|old)\b/i, ''));
-  const lines = t.split('\n');
-  return VOLUNTARY.some(([re]) => re.test(t)) || ASK_ONLY.some((re) => re.test(t)) || genderList(t) || PERSONAL.test(t) || orientList(lines) || pronounList(lines) || raceList(lines);
-}
 /** Every text the page gave the field (label, id, placeholder, aria-label, title, nearby text), for the voluntary words. */
 const ownTexts = (f: Pick<Field, 'label' | 'attrs'>): string => `${f.label}\n${f.attrs}`;
 /** The same, plus the option texts of a field answered from its options (`listed`): a question whose options name a voluntary topic is voluntary whatever it is titled. */
@@ -174,8 +92,6 @@ const OTHER_LABEL = /\breferrers?\b(?![- ]policy)|\bwho referred you\b|^\W*refer
 const HOW_HEARD = /^\W*(?:how|where) did you hear\b/i;
 /** The one cleaning step: label and section as the rules read them; options stay the page's own. */
 export const entry = <F extends { label: string; section: string }>(f: F): F => ({ ...f, label: clean(f.label), section: clean(f.section) });
-const GENDER = /\b(?:man|woman|male|female|non-?binary)\b/i;
-const RACE = /\b(?:asian|black|african|white|caucasian|hispanic|latin[oax]?|native|american indian|alaska|pacific islander|hawaiian|two or more|multiracial)\b/i;
 /** A closed allow-list: the whole normalized label must be one of these self-identification questions; its topic comes from the pattern. */
 const ASKED: [RegExp, Topic][] = [
   [/^(?:(?:what is|how would you describe) )?(?:your )?(?:gender|sex)(?: identity)?$/, 'gender'],

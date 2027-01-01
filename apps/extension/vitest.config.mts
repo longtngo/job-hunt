@@ -17,6 +17,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@jh/shared/form-scan': join(here, '../../libs/shared/src/form-scan.ts'),
+      '@jh/shared/private-answers': join(here, '../../libs/shared/src/private-answers.ts'),
       '@jh/shared': join(here, '../../libs/shared/src/index.ts'),
     },
   },

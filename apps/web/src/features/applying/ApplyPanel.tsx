@@ -24,6 +24,8 @@ interface ApplyPanelProps {
   runId: number; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
   /** Opens a job's Detail (See what was sent). */
   onOpenJob: (id: number) => void;
+  /** See what was sent: that run's record on the job. */
+  onSeeSent?: (jobId: number, runId: number) => void;
   /** Opens Settings, Apply for me (Change when it stops; the timed-out note). */
   onSettings: () => void;
   /** Opens Profile (Add a saved resume). */
@@ -316,7 +318,7 @@ function StateCard({ r, loaded, closingIn, onSettings, onOpenJob, onProfile, onR
 }
 
 /** The run's page, its cards and its steps: beside Applying's list, or the run screen that fills the page. */
-export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages, onAddToChat }: ApplyPanelProps) {
+export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSeeSent, onSettings, onProfile, onApplying, onChat, listShown, onRun, focus, messages, onAddToChat }: ApplyPanelProps) {
   useGuard();
   const { data: r, errorUpdateCount, isFetching, refetch } = useApplyRun(runId);
   const applyOn = useApplyEnabled();
@@ -430,7 +432,7 @@ export function ApplyPanel({ runId, mode, onMode, onClose, onOpenJob, onSettings
   // What the run's buttons act on: a change of it is a new meaning for each of them (press.ts).
   const sig = [r.id, r.state, r.control, r.turn, r.reason, r.questions.map((q) => `${q.fieldId}:${q.label}`).join(), r.review && (r.review.key ?? r.review.page), closingIn != null, r.ask?.seq].join('|');
   // One way out per screen, in the top bar: Close beside the list, Show the list on the full screen, Back to Applying on a phone.
-  const cards = <><StateCard r={r} loaded={loaded} closingIn={closingIn} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
+  const cards = <><StateCard r={r} loaded={loaded} closingIn={closingIn} onSettings={onSettings} onOpenJob={onOpenJob} onProfile={onProfile} onRun={onRun} /><PanelCards run={r} onOpenJob={onOpenJob} onSeeSent={onSeeSent} onSettings={onSettings} onProfile={onProfile} onAddToChat={onAddToChat} /></>;
   const steps = <StepList steps={r.steps} startedAt={r.startedAt} live={!ENDED.includes(r.state) && r.state !== 'stopped'} />;
   const chat = onChat && <Button variant="ghost" data-key="c" data-run-chat="" size="icon-lg" aria-label="Ask chat" title="Ask chat" onClick={() => onChat(r.jobId)}><MessageCircleIcon /></Button>;
   const toExpand = <Button ref={expand} variant="ghost" size="icon-lg" aria-label="Expand" title="Expand" onClick={() => onMode('expanded')}><Maximize2Icon /></Button>;

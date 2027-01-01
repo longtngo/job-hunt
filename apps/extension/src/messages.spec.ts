@@ -128,4 +128,19 @@ describe('parseMessage: fill', () => {
     for (const bad of [{ type: 'fill-link' }, { type: 'fill-link', id: '3' }, { type: 'fill-link', id: 0 }, { type: 'fill-link-undo', change: 1.5 }]) expect(parseMessage(bad)).toBeNull();
     expect(parseMessage({ type: 'fill-ask', fields: [], resume: 'x' })).toEqual({ type: 'fill-ask', fields: [] });
   });
+
+  it('what was sent keeps the known parts of each answer only', () => {
+    const a = { q: 's\nWhy?', label: 'Why?', value: 'x', long: true, from: 'ai', changed: true };
+    const m = { type: 'fill-sent', kind: 'send', form: 1, answers: [a], selfId: 2, file: { name: 'cv.pdf', ours: true } };
+    expect(parseMessage(m)).toEqual(m);
+    expect(parseMessage({ ...m, key: 'k', jobId: 3, url: 'https://evil.test', answers: [{ ...a, from: 'site', evil: 1 }, { label: 'x' }, null], file: { name: 'a', ours: 'yes', source: 'job' } }))
+      .toEqual({ ...m, answers: [{ q: a.q, label: 'Why?', value: 'x', long: true, changed: true }], file: { name: 'a' } });
+    expect((parseMessage({ ...m, answers: Array(400).fill(a) }) as unknown as { answers: unknown[] }).answers).toHaveLength(300);
+  });
+  it.each([
+    [{ type: 'fill-sent' }], [{ type: 'fill-sent', kind: 'sent', form: 1, answers: [], selfId: 0 }], [{ type: 'fill-sent', kind: 'send', form: '1', answers: [], selfId: 0 }],
+    [{ type: 'fill-sent', kind: 'send', form: 1, answers: {}, selfId: 0 }], [{ type: 'fill-sent-sign' }], [{ type: 'fill-sent-sign', what: 'yes' }], [{ type: 'fill-sent-do', what: 'sent' }], [{ type: 'fill-sent-do' }],
+    [{ type: 'fill-sent-link', id: 0, title: 'x' }], [{ type: 'fill-sent-link', id: 3 }],
+  ])('of a send, %j is null', (m) => expect(parseMessage(m)).toBeNull());
+  it.each([[{ type: 'fill-sent-awake' }], [{ type: 'fill-sent-jobs' }], [{ type: 'fill-sent-sign', what: 'refused' }], [{ type: 'fill-sent-do', what: 'is-not' }], [{ type: 'fill-sent-link', id: 3, title: 'x' }]])('of a send, %j passes', (m) => expect(parseMessage(m)).toEqual(m));
 });

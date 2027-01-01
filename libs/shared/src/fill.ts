@@ -33,5 +33,18 @@ export type FillJob = { id: number; title: string; company: string; read: 'ready
 export type FillMaybe = { id: number; title: string; company: string; resume?: true; link?: string };
 /** What linking a page, or its Undo, came to. `off`: the page is on no job now. `own`: a job's own resume comes in or goes with it. `from`: the title it was moved from. No `change`: the page was on that job already. */
 export type FillLinked = { change?: number; own?: true; off?: true; from?: string } | { refused: string };
+/** One answer of a form the person submitted (backlog 287), as the page held it at the press; '' for one left empty. `from`: who wrote it, when
+ * it was us (`saved`: their own saved answer); `changed`: the person changed that since. Self-ID answers and secrets are never among them. */
+export type SentAnswer = { label: string; value: string; long?: true; from?: 'details' | 'ai' | 'saved'; changed?: true };
+/** The resume in the form at the press. `ours`: the very file we attached, for the job `of`, from `source`. */
+export type SentFile = { name: string; ours?: true; source?: FillResume; of?: number };
+/** What the extension says of one send. `key`: its own, made at the press. `confirmed`: who said that it was sent; null: nobody yet. `jobId`: the person's yes to a question about that job. */
+export type FillSend = { key: string; pageUrl: string; frameUrl?: string; title?: string; jobId?: number; at: string; confirmed: 'site' | 'user' | null; answers: SentAnswer[]; selfId: number; file?: SentFile };
+/** What it came to. `applied`: it moved the job; `kept`: saved, the job stays where it was; `open`: saved, not confirmed. Without `id` nothing was saved: the page is no job's yet. */
+export type FillSent = { id: number; job: { id: number; title: string; company: string }; state: 'applied' | 'kept' | 'open'; stage: string; answers: number } | { maybe: FillMaybe } | { none: true };
+/** `stage`: where the job is now. `removed`: a job added for this send is out of Job hunt again. */
+export type FillUnsent = { stage?: string; removed?: true };
+/** A submitted form as the job page shows it. */
+export type SentForm = { id: number; at: string; state: 'open' | 'sent'; by?: 'site' | 'user'; /** It moved the job. */ moved?: true; host: string; pageUrl: string; file: string | null; selfId: number; answers: SentAnswer[] };
 /** `maybe.resume`: that job has a resume of its own, so what depends on the resume waits for the answer. */
 export type FillReply = { resume?: FillResumeInfo; id: string; job: FillJob | null; maybe?: FillMaybe; items: FillItem[] };

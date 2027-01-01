@@ -11,6 +11,7 @@ import { asFound, asPairing, isDesktop, lookUp, sendLink, type Found, type SendR
 import { stripTracking } from '@jh/shared';
 import { parseLook, type Look } from './content/look';
 import { dropQuestions, forgetTab, onFillMessage, startFill, targetChanged } from './fill/runs';
+import { sentAtStart } from './fill/sent';
 import { onAskConnect, tabSwitched } from './fill/question';
 import { notify } from './notify';
 
@@ -375,6 +376,7 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
   if (windowId !== chrome.windows.WINDOW_ID_NONE) void siteTitle();
 });
 void dropQuestions();
+void accessLevel.then(sentAtStart);
 
 chrome.tabs.onRemoved.addListener((tabId) => void forgetTab(tabId));
 

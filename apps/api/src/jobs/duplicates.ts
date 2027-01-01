@@ -2,7 +2,7 @@ import { APPLY_OPEN_STATES, companyKey, MatchOutput, ParseOutput, type Look, typ
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, parseCheck } from './closed';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, ratingEvents, resumeDrafts, resumes, rounds, runs, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, ratingEvents, resumeDrafts, resumes, rounds, sentForms, runs, statusEvents } from '../db/schema';
 import { APPLIED_RUN_STATES, APPLIED_STATUSES } from './applied';
 // jobs.service imports this module: use this only inside function bodies, so the import cycle stays harmless.
 import { dismissedOf } from './jobs.service';
@@ -208,6 +208,7 @@ export function workedOn(db: DbHandle['db'], ids: number[] | SQLWrapper): Set<nu
     ...db.select({ id: chatMessages.jobId }).from(chatMessages).where(inArray(chatMessages.jobId, ids)).all(),
     // A resume of its own (backlog 248): a folded job would show it nowhere.
     ...[resumeDrafts, resumes].flatMap((t) => db.select({ id: t.jobId }).from(t).where(inArray(t.jobId, ids)).all().map((r) => ({ id: r.id! }))),
+    ...db.select({ id: sentForms.jobId }).from(sentForms).where(inArray(sentForms.jobId, ids)).all(),
     ...db.select({ id: rounds.jobId }).from(rounds).where(inArray(rounds.jobId, ids)).all(),
     ...db.select({ id: ratingEvents.jobId }).from(ratingEvents).where(and(eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS), inArray(ratingEvents.jobId, ids))).all(),
     ...db.select({ id: applyRuns.jobId }).from(applyRuns).where(and(inArray(applyRuns.state, [...APPLY_OPEN_STATES, ...APPLIED_RUN_STATES]), inArray(applyRuns.jobId, ids))).all(),

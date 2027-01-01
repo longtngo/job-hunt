@@ -227,13 +227,15 @@ async function reasonOf(r: ApiResult): Promise<string | null> {
 const postJobs = (target: Target, body: unknown, f: FetchLike): Promise<ApiResult> =>
   apiFetch(target, '/api/jobs', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) }, f);
 
-export async function sendLink(target: Target, url: string, f: FetchLike = fetch): Promise<SendResult & { found?: Found; proofFailed?: ProofFailure }> {
+/** `created`: the job the app made of it; absent when it had the link already. */
+export async function sendLink(target: Target, url: string, f: FetchLike = fetch): Promise<SendResult & { created?: number; found?: Found; proofFailed?: ProofFailure }> {
   if (target.address === '') return { ok: false, reason: TEXTS.setAddress };
   const sent = await postJobs(target, { urls: [url] }, f);
   const found = sent.found && { found: sent.found };
   // Any 2xx is a check, including one that lists the url in `invalid` (user decision, Review Focus 3).
   const reason = await reasonOf(sent);
-  return reason === null ? { ok: true, ...found } : { ok: false, reason, ...found, ...(sent.proofFailed && { proofFailed: sent.proofFailed }) };
+  const made = reason === null ? ((await sent.res!.clone().json().catch(() => null)) as Partial<CreateJobsResult> | null)?.created?.[0]?.id : undefined;
+  return reason === null ? { ok: true, ...(typeof made === 'number' && { created: made }), ...found } : { ok: false, reason, ...found, ...(sent.proofFailed && { proofFailed: sent.proofFailed }) };
 }
 
 /**

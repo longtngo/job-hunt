@@ -6,10 +6,12 @@ import { PipelineModule } from '../pipeline/pipeline.module';
 import { ResumesModule } from '../resumes/resumes.module';
 import { FillController } from './fill.controller';
 import { FILL_HOME, FillService } from './fill.service';
+import { SentFormsController } from './sent-forms.controller';
+import { SentFormsService } from './sent-forms.service';
 
 @Module({
   imports: [ApplyModule, JobsModule, PipelineModule, ResumesModule], // the AI models and the clock come from PipelineModule
-  controllers: [FillController],
-  providers: [FillService, { provide: FILL_HOME, useFactory: () => readConfig().home }],
+  controllers: [SentFormsController, FillController],
+  providers: [FillService, SentFormsService, { provide: FILL_HOME, useFactory: () => readConfig().home }],
 })
 export class FillModule {}

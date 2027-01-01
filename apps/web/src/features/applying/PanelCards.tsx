@@ -23,6 +23,7 @@ interface PanelCardsProps {
   run: ApplyRunDetail;
   /** See what was sent: the job's Detail. */
   onOpenJob: (id: number) => void;
+  onSeeSent?: (jobId: number, runId: number) => void;
   /** Change when it stops: Settings, Apply for me. */
   onSettings: () => void;
   /** Add a saved resume: Profile. */
@@ -299,7 +300,7 @@ function ReviewCard({ r, review, onSettings }: { r: ApplyRunDetail; review: Revi
   );
 }
 
-function Submitted({ r, onOpenJob }: { r: ApplyRunDetail } & Omit<PanelCardsProps, 'run' | 'onSettings'>) {
+function Submitted({ r, onOpenJob, onSeeSent }: { r: ApplyRunDetail } & Omit<PanelCardsProps, 'run' | 'onSettings'>) {
   const job = useJob(r.jobId).data;
   const qc = useQueryClient();
   // Silent: the server's refusal (past the undo window) shows on the card, not as a toast.
@@ -327,7 +328,7 @@ function Submitted({ r, onOpenJob }: { r: ApplyRunDetail } & Omit<PanelCardsProp
   return (
     <>
       <Callout tone="hi"><b>Submitted at {r.endedAt ? clock(r.endedAt) : ''}.</b> {said}{moved}</Callout>
-      <Actions><Button key="sent" onClick={() => onOpenJob(r.jobId)}>See what was sent</Button></Actions>
+      <Actions><Button key="sent" onClick={() => (onSeeSent ? onSeeSent(r.jobId, r.id) : onOpenJob(r.jobId))}>See what was sent</Button></Actions>
       {undo.error && <p role="alert" className="text-xs text-lo">{undo.error.message}</p>}
       {/* At the far end: "Yes, it was sent" stood at the near end, and more taps there must undo nothing. */}
       {canUndo && (
@@ -423,7 +424,7 @@ export function PanelCards(p: PanelCardsProps): React.JSX.Element | null {
   if (asked.current.ids.some((id) => !ids.includes(id))) asked.current.gone++;
   asked.current.ids = ids;
   const { gone } = asked.current;
-  if (r.state === 'submitted') return <Submitted r={r} onOpenJob={p.onOpenJob} />;
+  if (r.state === 'submitted') return <Submitted r={r} onOpenJob={p.onOpenJob} onSeeSent={p.onSeeSent} />;
   if (r.state === 'confirm') return <ConfirmCard r={r} />;
   if (r.control === 'user') {
     // A page's file request shows while you control the run, stopped or not (a stopped run you do not control gets the stop's card).

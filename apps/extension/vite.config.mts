@@ -7,11 +7,12 @@ import { defineConfig } from 'vite';
 const here = import.meta.dirname;
 const shared = join(here, '../../libs/shared/src/index.ts');
 const formScan = join(here, '../../libs/shared/src/form-scan.ts');
+const privateAnswers = join(here, '../../libs/shared/src/private-answers.ts');
 
 export default defineConfig({
   root: join(here, 'src'),
   publicDir: join(here, 'public'),
-  resolve: { alias: { '@jh/shared/form-scan': formScan, '@jh/shared': shared } },
+  resolve: { alias: { '@jh/shared/form-scan': formScan, '@jh/shared/private-answers': privateAnswers, '@jh/shared': shared } },
   build: {
     outDir: join(here, '../../dist/apps/extension'),
     emptyOutDir: true, // this config runs first; the content config must not empty what it wrote
