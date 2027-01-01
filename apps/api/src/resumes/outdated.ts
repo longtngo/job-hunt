@@ -25,7 +25,9 @@ function linesOf({ doc, ids, draft }: Sheet): Map<string, string> {
 
 const headsOf = ({ sections }: ResumeDoc) =>
   new Map(sections.flatMap((s) => s.blocks).flatMap((b: Block) => ('head' in b ? [[`${b.kind} ${b.id}`, b] as const] : [])));
-const who = (b: HeadBlock) => b.head.employer;
+/** Who a head is named by: a job's employer, an education's school, and a certification's name, because its issuer may
+ * be empty and the name is the one thing always there (backlog 298). */
+const who = (b: HeadBlock) => (b.kind === 'certification' ? b.head.title : b.head.employer);
 /** "Feb 2021 - May 2024": which end of it moved. */
 function dates(was: string, now: string): string {
   const [a, b] = [was, now].map((s) => s.split(/\s*[-–—]\s*|\s+to\s+/));
@@ -34,10 +36,16 @@ function dates(was: string, now: string): string {
 
 function headChange(was: ResumeDoc, now: ResumeDoc): string | null {
   const [a, b] = [headsOf(was), headsOf(now)];
-  const kind = (x: HeadBlock) => (x.kind === 'job' ? 'job' : 'education');
+  const kind = (x: HeadBlock) => x.kind;
   for (const [key, x] of a) {
     const y = b.get(key);
     if (!y) return `your ${who(x)} ${kind(x)} is gone`;
+    // A certification prints as one line under its name and year, so there is no title, employer or place to name apart:
+    // anything that moved is the certification itself (backlog 298).
+    if (x.kind === 'certification') {
+      if (!isDeepStrictEqual([x.head, x.lines], [y.head, y.lines])) return `your ${who(y)} certification changed`;
+      continue;
+    }
     if (x.head.title !== y.head.title) return `your ${who(y)} title changed`;
     if (x.head.employer !== y.head.employer) return 'an employer name changed';
     if (x.head.place !== y.head.place) return `your ${who(y)} place changed`;

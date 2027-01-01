@@ -1,4 +1,4 @@
-import { emptyCareer, type Block, type Career, type Head, type Job, type Line, type Study } from '@jh/shared';
+import { emptyCareer, type Block, type Career, type Head, type HeadBlock, type Job, type Line, type Study } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { buildDocument, type BuildInput } from './document';
 import { render } from './print';
@@ -267,7 +267,7 @@ const job = (over: Partial<Job> = {}, head: Partial<Head> = {}): Job =>
 const study = (over: Partial<Study> = {}): Study =>
   ({ id: `e${++n}`, source: 'resume', status: 'in', onResume: 'yes', degree: 'BSc Computing', school: 'State University', year: '2016', ...over });
 const blocks = (i: BuildInput): Block[] => doc(i).sections.flatMap((s) => s.blocks);
-const jobHead = (i: BuildInput) => blocks(i).find((b) => b.kind === 'job') as Extract<Block, { kind: 'job' | 'education' }>;
+const jobHead = (i: BuildInput) => blocks(i).find((b) => b.kind === 'job') as HeadBlock;
 const HEAD_LINES = ['Senior Engineer', 'Acme • Full Remote • Feb 2021 - May 2024'];
 const under = (jobs: Job[], meta = HEAD_LINES[1]) => input(['EXPERIENCE', 'Senior Engineer', meta], { career: career({ jobs }) });
 

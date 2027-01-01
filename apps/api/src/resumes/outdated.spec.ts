@@ -64,6 +64,38 @@ describe('outdatedOf (design 6.2)', () => {
   it('cannot be told while no document can be built', () => expect(outdatedOf(approved, null)).toBeUndefined());
 });
 
+// Backlog 298: a certification is named by its name, because its issuer may be empty.
+const CERT = { kind: 'certification' as const, id: 'x1', head: { title: 'AWS Certified Solutions Architect', employer: 'Amazon Web Services', place: '', dates: '2023' }, lines: ['AWS Certified Solutions Architect, Amazon Web Services'] };
+const withCert = (...certs: (typeof CERT)[]): ResumeDoc => ({ v: 1, sections: [...doc(...LINES).sections, { title: 'CERTIFICATIONS', blocks: certs }] });
+const against = (was: ResumeDoc, now: ResumeDoc) => outdatedOf(sheet(was), { ...sheet(now), dropped: 0, record: new Map() });
+
+describe('outdatedOf and a certification (backlog 298)', () => {
+  it('one added after the approval is serious', () => {
+    expect(today(withCert(CERT))).toEqual(serious('your AWS Certified Solutions Architect certification was added'));
+  });
+
+  it('one gone from the record is serious', () => {
+    expect(against(withCert(CERT), doc(...LINES))).toEqual(serious('your AWS Certified Solutions Architect certification is gone'));
+  });
+
+  it('one changed is serious, and its name stands where the employer would have been', () => {
+    const bare = { ...CERT, head: { ...CERT.head, employer: '' }, lines: ['AWS Certified Solutions Architect'] };
+    expect(against(withCert(bare), withCert({ ...bare, head: { ...bare.head, dates: '2024' } }))).toEqual(serious('your AWS Certified Solutions Architect certification changed'));
+    // The issuer moving is the same change, not an employer name.
+    expect(against(withCert(CERT), withCert({ ...CERT, head: { ...CERT.head, employer: 'CompTIA' }, lines: ['AWS Certified Solutions Architect, CompTIA'] }))).toEqual(serious('your AWS Certified Solutions Architect certification changed'));
+  });
+
+  it('a resume approved before this change, with none on record, is not out of date', () => {
+    expect(today(doc(...LINES))).toBeNull();
+    expect(against(doc(...LINES), doc(...LINES))).toBeNull();
+  });
+
+  it('jobs and education read as they did', () => {
+    expect(today({ v: 1, sections: [...doc(...LINES).sections, { title: 'EDUCATION', blocks: [{ kind: 'education' as const, id: 'e1', head: { title: 'BSc', employer: 'State University', place: '', dates: '2016' }, lines: ['BSc', 'State University'] }] }] }))
+      .toEqual(serious('your State University education was added'));
+  });
+});
+
 describe('jobResumeName', () => {
   it.each([
     ['Lý Nguyễn', 'Quietloom', 'LN-Quietloom-2044.pdf'],

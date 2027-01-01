@@ -1,4 +1,4 @@
-import { normDates, standsAt, type Block, type Career, type Head, type Job, type Line, type ResumeDoc, type Run, type Study, type TextBlock } from '@jh/shared';
+import { normDates, standsAt, type Block, type Career, type Cert, type Head, type Job, type Line, type ResumeDoc, type Run, type Study, type TextBlock } from '@jh/shared';
 import { BULLET, join, norm, RESUME_HEADINGS, sourceText, tokens, type Person } from '../career/text';
 import { figuresOf } from './figures';
 import { cells, sub } from './print';
@@ -12,6 +12,14 @@ export type Built = { doc: ResumeDoc } | { refused: { line: number | null; text:
 
 /** Whether a job's head and lines print. */
 export const printedJob = (j: Job) => j.status === 'in' && j.onResume === 'yes';
+/** A heading that says the upload holds its own certifications (backlog 298). */
+const CERT_HEAD = /certificat|licen[cs]e/i;
+/** One certification, printed as Education prints one: the year beside the name, the issuer after a comma. */
+const certBlock = (c: Cert): Block => ({
+  kind: 'certification', id: c.id,
+  head: { title: c.name, employer: c.issuer, place: '', dates: c.year },
+  lines: [c.issuer ? `${c.name}, ${c.issuer}` : c.name],
+});
 /** Between the parts of a job's meta line; captured, so the line is put back as it was. */
 const SEPARATOR = /(\s+[•|·]\s+)/;
 const YEAR = /(?:19|20)\d{2}/;
@@ -144,13 +152,17 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
 
   const jobLines = career.jobs.flatMap((j) => j.lines);
   const used = new Set<Line>();
+  /** Where a record line can stand: the current job's lines, the boxes, and every job's lines. */
+  const placeables = (job: Job | null) => [...(job?.lines ?? []), ...career.summary, ...career.lists, ...career.unplaced, ...jobLines];
   /** The longest run of lines from `k` that is an item's source words, the current job's first. */
-  const placed = (k: number, job: Job | null) => {
-    const items = [...(job?.lines ?? []), ...career.summary, ...career.lists, ...career.unplaced, ...jobLines];
+  const placed = (k: number, job: Job | null, certSection: boolean) => {
+    const items = placeables(job);
     for (let n = Math.min(8, kept.length - k); n > 0; n--) {
       const run = kept.slice(k, k + n);
       const src = join(run.map((x) => x.line));
-      const item = items.find((x) => !used.has(x) && x.src === src);
+      // A line of the upload's own certifications section is a certification's name when the record holds it: the
+      // certification prints as a certification below, so the line must not print as a line as well (backlog 298).
+      const item = items.find((x) => !used.has(x) && x.src === src && !(certSection && certIn(run)));
       if (item) return { item, run };
     }
     return null;
@@ -183,6 +195,28 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
     return study ? { study, run, edited: held(study) < 3 } : null;
   };
 
+  const certified = new Set<Cert>();
+  /** A certification of the record whose whole name is in one line of the upload's own certifications section, or in
+   * two, whichever its status is: one left out of the record still stands in the upload, and its line has to be taken
+   * from there or the build refuses it, as an education left out is (backlog 298). Never anywhere else: outside such a
+   * section a line is what it always was. */
+  /** The certification of the record whose whole name is in these lines' words, and not printed yet. */
+  const certIn = (run: typeof kept) => {
+    const words = new Set(tokens(run.map((x) => x.line).join(' ')));
+    return career.certifications.find((c) => {
+      const name = tokens(c.name);
+      return !certified.has(c) && name.length > 0 && name.every((w) => words.has(w));
+    });
+  };
+  const certAt = (k: number) => {
+    for (let n = 1; n <= 2 && k + n <= kept.length; n++) {
+      if (n > 1 && isHeading(kept[k + 1].line)) break;
+      const cert = certIn(kept.slice(k, k + n));
+      if (cert) return { cert, run: kept.slice(k, k + n) };
+    }
+    return null;
+  };
+
   /** A "Label:" line, over up to four lines, that lists the job's skills. */
   const skillsAt = (k: number, job: Job) => {
     const label = /^[^:]+:/.exec(kept[k].line)?.[0];
@@ -212,10 +246,12 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
       continue;
     }
     const section = sections.at(-1);
+    /** Whether this line sits inside the upload's own certifications section. */
+    const certSection = section ? CERT_HEAD.test(section.title) : false;
     let block: Block | null = null;
     let taken = 1;
-    let hit, head, years, study, skills;
-    if ((hit = placed(k, job))) {
+    let hit, head, years, study, skills, certHit;
+    if ((hit = placed(k, job, certSection))) {
       const { item, run } = hit;
       used.add(item);
       const box = [career.summary, career.lists].find((b) => b.includes(item));
@@ -253,6 +289,16 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
       taken = skills.run.length;
     } else if (!BULLET.test(line) && line.length <= 40 && line.endsWith(':')) {
       if (!job || printedJob(job)) block = { kind: 'label', text: line, runs: runs([kept[k]], line), ids: [] };
+    } else if (certSection && (certHit = certAt(k))) {
+      certified.add(certHit.cert);
+      // The upload's line is the certification's name: a record line of the same words - unplaced, or filed under
+      // Summary by the reading - is that line, and prints once, as the certification (backlog 298).
+      const src = join(certHit.run.map((x) => x.line));
+      const line = placeables(job).find((x) => !used.has(x) && x.src === src);
+      if (line) used.add(line);
+      // As Education does: one left out of the record is taken out of the upload and not printed.
+      if (certHit.cert.status === 'in') block = certBlock(certHit.cert);
+      taken = certHit.run.length;
     } else return refused;
     if (block) {
       if (!section) return refused;
@@ -297,5 +343,24 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
   }
   // After the tables are made: a row's cells are marked one by one.
   for (const b of reworded.keys()) b.runs = editedRuns(b.kind === 'pair' ? cells(b.text) : [b.text], b.runs);
+
+  // Backlog 298: the certifications the upload never named. Inside its own section they follow its last one and no
+  // second section is made; nowhere else they make one, after Education's, in the record's order and in the letter
+  // case the headings around it use. With none of status `in`, nothing here runs and the document is as it was.
+  const left = career.certifications.filter((c) => c.status === 'in' && !certified.has(c));
+  if (left.length) {
+    const own = sections.find((s) => CERT_HEAD.test(s.title));
+    if (own) {
+      const last = own.blocks.map((b, n) => (b.kind === 'certification' ? n : -1)).filter((n) => n >= 0).at(-1);
+      own.blocks.splice(last === undefined ? own.blocks.length : last + 1, 0, ...left.map(certBlock));
+    } else {
+      const edu = sections.find((s) => s.blocks.some((b) => b.kind === 'education'));
+      const after = edu ?? sections.at(-1);
+      sections.splice(edu ? sections.indexOf(edu) + 1 : sections.length, 0, {
+        title: after && after.title === after.title.toUpperCase() ? 'CERTIFICATIONS' : 'Certifications',
+        blocks: left.map(certBlock),
+      });
+    }
+  }
   return { doc: { v: 1, sections } };
 }

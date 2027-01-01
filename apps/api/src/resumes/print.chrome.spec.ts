@@ -1,4 +1,4 @@
-import type { ResumeDoc, TextBlock } from '@jh/shared';
+import type { Block, ResumeDoc, TextBlock } from '@jh/shared';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { startFixtureServer } from '../test/fixture-server';
 import { printPdf, render } from './print';
@@ -64,4 +64,28 @@ it.each<[string, number[], TextBlock['kind']]>([
     expect(pages.length, `fill ${fill}`).toBeGreaterThan(1);
     for (const page of pages.slice(0, -1)) expect(page.trim(), `fill ${fill}`).not.toMatch(/(Employer \d • 2020|Developer \d|Highlights:|EXPERIENCE)$/);
   }
+}, 60_000);
+
+// Backlog 298: three certifications push the resume onto one more page, and the fill above them was measured (16 points).
+it('a list of certifications pushes the resume onto one more page, and none of them splits', async () => {
+  const words = 'keeps the billing service running and writes the notes for the next person who has to read them';
+  const points = (n: number) => Array.from({ length: n }, (_, i) => bullet(`Point ${i} ${words} ${words}`));
+  const cert = (n: number): Block => ({ kind: 'certification', id: `x${n}`, head: { title: `Certification ${n}`, employer: `Issuer ${n}`, place: '', dates: `20${10 + n}` }, lines: [`Certification ${n}, Issuer ${n}`] });
+  const doc = (n: number): ResumeDoc => ({
+    v: 1,
+    sections: [
+      { title: 'EXPERIENCE', blocks: points(16) },
+      { title: 'EDUCATION', blocks: [{ kind: 'education', id: 'e1', head: { title: 'BSc Computing', employer: 'State University', place: '', dates: '2012 - 2016' }, lines: ['BSc Computing', 'State University'] }] },
+      // With none, the document has no certifications section at all, as today.
+      ...(n ? [{ title: 'CERTIFICATIONS', blocks: Array.from({ length: n }, (_, i) => cert(i + 1)) }] : []),
+    ],
+  });
+  expect(await pagesOf(await printPdf(render(doc(0), contact).html))).toHaveLength(1);
+  const pages = await pagesOf(await printPdf(render(doc(3), contact).html));
+  expect(pages).toHaveLength(2);
+  // The heading never stands alone at the end of a page, and a certification keeps its year beside its name.
+  for (const page of pages.slice(0, -1)) expect(page.trim()).not.toMatch(/CERTIFICATIONS$/);
+  const certs = pages.flatMap((p) => p.split('\n')).filter((l) => /Certification \d, Issuer \d/.test(l));
+  expect(certs).toHaveLength(3);
+  for (const line of certs) expect(line).toMatch(/^\d{4} Certification \d, Issuer \d$/);
 }, 60_000);

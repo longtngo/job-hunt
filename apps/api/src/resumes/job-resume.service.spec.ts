@@ -805,4 +805,33 @@ describe('a resume that was sent (backlog 249)', () => {
     setRecord(career({ jobs: [{ ...JOB, lines: [{ ...JOB.lines[0], text: 'Ran 6 servers.' }, ...JOB.lines.slice(1)] }] }));
     expect(await svc.outOfDate(10)).toEqual({ serious: true, what: 'a number changed' });
   });
+
+  // Backlog 298: the copy that went out keeps what it went out with, whatever the record now holds.
+  it('a certification added or changed after the send leaves the sent copy as it was', async () => {
+    await reopened();
+    const before = await svc.get(10);
+    const file = approvedRow(10)!.approvedPdf;
+    press();
+    const cert = (over: Partial<{ issuer: string; year: string }> = {}) => ({ id: 'x1', source: 'you' as const, status: 'in' as const, name: 'AWS Certified Solutions Architect', issuer: 'Amazon Web Services', year: '2023', ...over });
+    for (const record of [career({ certifications: [cert()] }), career({ certifications: [cert({ issuer: 'CompTIA', year: '2024' })] })]) {
+      setRecord(record);
+      const view = await svc.get(10);
+      expect([view.state, view.approved]).toEqual(['sent', null]);
+      expect(view.sent!.copy!.doc).toEqual(before.approved!.doc);
+      expect(await svc.sentFile(10, view.sent!.id)).toEqual({ mimeType: 'application/pdf', bytes: file });
+      expect(await svc.list()).toEqual([expect.objectContaining({ jobId: 10, state: 'sent', outdated: null })]);
+    }
+  });
+
+  // The same record against a copy that has not gone out is out of date, and says which certification moved.
+  it('an approved copy is out of date when a certification changes', async () => {
+    const cert = (over: Partial<{ issuer: string; year: string }> = {}) => ({ id: 'x1', source: 'you' as const, status: 'in' as const, name: 'AWS Certified Solutions Architect', issuer: 'Amazon Web Services', year: '2023', ...over });
+    setRecord(career({ certifications: [cert()] }));
+    await approvedOne();
+    expect(await svc.outOfDate(10)).toBeNull();
+    setRecord(career({ certifications: [cert({ issuer: 'CompTIA', year: '2024' })] }));
+    expect(await svc.outOfDate(10)).toEqual({ serious: true, what: 'your AWS Certified Solutions Architect certification changed' });
+    setRecord(career());
+    expect(await svc.outOfDate(10)).toEqual({ serious: true, what: 'your AWS Certified Solutions Architect certification is gone' });
+  });
 });

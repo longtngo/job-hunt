@@ -82,6 +82,16 @@ export async function toWord(doc: ResumeDoc, { name, city, reach }: Rendered['co
           children: [...(n ? [] : [new TextRun(xml(b.head.dates)), tab()]), ...rich(l, [], n ? {} : { bold: true })],
         }));
         return;
+      // A certification: Education's one line, the name bold and the issuer after it. The year is only there when it has
+      // one, and the tab still puts the name at the column. Never split over two pages (backlog 298).
+      case 'certification':
+        b.lines.forEach((l, n) => put({
+          above: n ? 0 : 4, under: n === b.lines.length - 1 ? 4 : 0, keepNext: n < b.lines.length - 1, keepLines: true,
+          indent: { left: pt(66), ...(!n && { hanging: pt(63) }) }, tabStops: [{ type: TabStopType.LEFT, position: pt(66) }],
+          spacing: { line: pt(15.8), lineRule: LineRuleType.EXACT },
+          children: [...(n || !b.head.dates ? [] : [new TextRun(xml(b.head.dates))]), tab(), ...rich(l, [{ s: b.head.title, b: true }])],
+        }));
+        return;
       case 'bullet':
         return put({ numbering: { reference: 'bullets', level: 0 }, children: rich(b.text, b.runs) });
       case 'label':

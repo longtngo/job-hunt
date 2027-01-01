@@ -7,8 +7,9 @@ export const Run = z.object({ s: z.string(), b: z.literal(true).optional(), i: z
 export type Run = z.infer<typeof Run>;
 export const TextBlock = z.object({ kind: z.enum(['bullet', 'plain', 'label', 'pair']), text: z.string(), runs: z.array(Run), ids: z.array(z.string()) });
 export type TextBlock = z.infer<typeof TextBlock>;
-/** A job: `lines` is [titleLine, metaLine]. Education: `head.dates` is the year column, `lines` the printed lines beside it. */
-export const HeadBlock = z.object({ kind: z.enum(['job', 'education']), id: z.string(), head: Head, lines: z.array(z.string()) });
+/** A job: `lines` is [titleLine, metaLine]. Education: `head.dates` is the year column, `lines` the printed lines beside it.
+ * A certification (backlog 298): the same, with one line, `name` or `name, issuer`. */
+export const HeadBlock = z.object({ kind: z.enum(['job', 'education', 'certification']), id: z.string(), head: Head, lines: z.array(z.string()) });
 export type HeadBlock = z.infer<typeof HeadBlock>;
 export type Block = TextBlock | HeadBlock;
 export const ResumeDoc = z.object({ v: z.literal(1), sections: z.array(z.object({ title: z.string(), blocks: z.array(z.union([TextBlock, HeadBlock])) })) });

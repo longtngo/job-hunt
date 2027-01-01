@@ -147,26 +147,34 @@ export const labelEnd = (b: TextBlock, text: string) => (b.kind === 'pair' ? tex
 const BULLET = "relative ml-9 compact:ml-5 before:absolute before:-left-4 before:content-['•']";
 export const blockClass = (b: TextBlock) => cn(b.kind === 'bullet' && BULLET, b.kind === 'label' && 'mt-2 mb-1 ml-5 compact:ml-0', (b.kind === 'pair' || (b.kind === 'plain' && b.ids.length === 0)) && 'ml-5 compact:ml-0');
 
-/** `press`: given on a job's draft, where a head says where it is changed. */
+/** `press`: given on a job's draft, where a head says where it is changed. A certification takes no press: it prints, and
+ * My career is where it is changed, so it has no button and nothing stands under it (backlog 298). */
 export function Head({ block: b, press }: { block: Exclude<Block, TextBlock>; press?: { open: boolean; toggle: () => void; career: () => void } }) {
-  const acts = press && pressable(press.toggle);
+  const p = b.kind === 'certification' ? undefined : press;
+  const acts = p && pressable(p.toggle);
   return (
     <>
       {b.kind === 'job' ? (
-        <div {...acts} aria-expanded={press?.open} className="mt-4 rounded-sm">
+        <div {...acts} aria-expanded={p?.open} className="mt-4 rounded-sm">
           <p className="text-[15px] font-bold"><span>{b.lines[0]}</span></p>
           <p className="ml-5 compact:ml-0"><span>{b.lines[1]}</span></p>
         </div>
+      ) : b.kind === 'certification' ? (
+        // The print's own look: the year in the left column, the name bold and the issuer after it.
+        <div className="mt-1 flex gap-3 rounded-sm">
+          <span className="w-20 shrink-0">{b.head.dates}</span>
+          <div className="min-w-0">{b.lines.map((l, n) => <p key={n}><span><Words text={l} runs={[{ s: b.head.title, b: true }]} /></span></p>)}</div>
+        </div>
       ) : (
-        <div {...acts} aria-expanded={press?.open} className="mt-1 flex gap-3 rounded-sm">
+        <div {...acts} aria-expanded={p?.open} className="mt-1 flex gap-3 rounded-sm">
           <span className="w-20 shrink-0">{b.head.dates}</span>
           <div className="min-w-0">{b.lines.map((l, n) => <p key={n} className={cn(n === 0 && 'font-bold')}><span>{l}</span></p>)}</div>
         </div>
       )}
-      {press?.open && (
+      {p?.open && (
         <div className="my-1.5 flex flex-wrap items-center gap-2 rounded-lg border p-2.5 font-sans text-sm">
           <span>Change it in My career.</span>
-          <Button variant="outline" className={ACT} onClick={press.career}>Open My career</Button>
+          <Button variant="outline" className={ACT} onClick={p.career}>Open My career</Button>
         </div>
       )}
     </>

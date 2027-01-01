@@ -94,6 +94,9 @@ function markup(b: Block): string {
       return `<div class="job"><p class="title">${rich(b.lines[0], [])}</p><p class="meta">${rich(b.lines[1], [])}</p></div>`;
     case 'education':
       return `<table class="edu"><tr><td class="yr">${rich(b.head.dates, [])}</td><td>${b.lines.map((l, n) => `<div>${n ? rich(l, []) : `<b>${rich(l, [])}</b>`}</div>`).join('')}</td></tr></table>`;
+    // A certification is Education's look with one line: the year beside it, the name bold and the issuer after it.
+    case 'certification':
+      return `<table class="edu"><tr><td class="yr">${rich(b.head.dates, [])}</td><td>${b.lines.map((l) => `<div>${rich(l, [{ s: b.head.title, b: true }])}</div>`).join('')}</td></tr></table>`;
     case 'bullet':
       return `<p class="li">${rich(b.text, b.runs)}</p>`;
     case 'label':
@@ -106,8 +109,9 @@ function markup(b: Block): string {
   }
 }
 
-/** The printed strings of a block, in print order. */
-const printed = (b: Block) => (!('head' in b) ? [b.text] : b.kind === 'job' ? b.lines : [b.head.dates, ...b.lines]);
+/** The printed strings of a block, in print order. A certification gives its year only when it has one, so no empty
+ * string reaches the check that the PDF holds every string (backlog 298). */
+const printed = (b: Block) => (!('head' in b) ? [b.text] : b.kind === 'job' ? b.lines : b.kind === 'certification' ? (b.head.dates ? [b.head.dates, ...b.lines] : b.lines) : [b.head.dates, ...b.lines]);
 const recordIds = (b: Block) => ('id' in b ? b.id : b.ids.join(',') || 'heading');
 
 export function render(doc: ResumeDoc, contact: Contact): Rendered {
