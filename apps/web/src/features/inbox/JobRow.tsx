@@ -13,7 +13,7 @@ import { Badge, NewChip, WokeBadge } from '@/features/shared/MetaLine';
 import { CopyMark, copyMark, lookState, oneOthers, paren } from '@/features/shared/DuplicateNote';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
-import { companyLabel, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
+import { companyLabel, dayOrToday, jobAndTitle, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
 import { inFollowUp, type ListId } from '@/lib/lists';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { cn } from '@/lib/utils';
@@ -30,6 +30,8 @@ export interface RowActs {
   decide: (id: number) => AfterActs | undefined;
   pass: (j: JobSummary) => void;
   followDialog: (id: number, focus: 'date' | 'reason') => void;
+  /** Follow up's Select. */
+  tick?: (id: number, on: boolean) => void;
   /** Asks to send a Filtered row's answer with its press (false while Keep all out is out, or just after a row went); `end` once it settles. */
   begin: (e: { detail: number; currentTarget: Element }) => boolean;
   end: () => void;
@@ -58,6 +60,8 @@ export interface JobRowProps {
   /** An edit of its scores was not saved. */
   notSaved: boolean;
   noProfile: boolean;
+  /** Select is on: its tick. A press anywhere on the row is the tick's, and nothing else on it is pressed. */
+  ticked?: boolean;
 }
 
 /** Why the app put the job aside, short for its row and whole for the hover. */
@@ -230,20 +234,29 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
 
 /** One job in an Inbox list: score, company, title, one line and one mark, and its two icons in the same places on every row. */
 export const JobRow = memo(function JobRow(p: JobRowProps) {
-  const { job: j, list, acts, been, selected } = p;
+  const { job: j, list, acts, been, selected, ticked } = p;
+  const picking = ticked !== undefined;
   const name = companyLabel(j);
   const title = j.title ?? (j.company ? '' : linkLabel(j.url));
   const line3 = third(p);
   return (
     <article
       data-job-id={j.id}
-      tabIndex={0}
+      tabIndex={picking ? undefined : 0}
       aria-current={selected || undefined}
-      onClick={() => acts.open(j.id)}
+      onClick={picking ? undefined : () => acts.open(j.id)}
       // preventDefault: the panel opens and focuses inside this keydown, and the Enter's keypress would click what it lands on.
-      onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
-      className={cn('relative flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', ((list === 'decide' && j.isNew) || p.fresh) && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
+      onKeyDown={picking ? undefined : (e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
+      className={cn('relative flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', ((list === 'decide' && j.isNew) || p.fresh) && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent',
+        // As tall as with its two icons: no row moves as Select comes and goes.
+        picking && 'min-h-[93px] pl-12 [@media(min-width:841px)_and_(min-height:480px)]:min-h-[77px]')}
     >
+      {picking && (
+        // The label is the hit area.
+        <label className="absolute inset-0 flex cursor-pointer items-center pl-4">
+          <input type="checkbox" aria-label={`Select ${jobAndTitle(j)}`} className="size-5 scroll-my-28 accent-primary outline-offset-2 outline-ring focus-visible:outline-3" checked={ticked} onChange={(e) => acts.tick?.(j.id, e.target.checked)} />
+        </label>
+      )}
       <Chip {...p} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
@@ -260,14 +273,14 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
         </div>
       </div>
       {/* The click stays off the row; React bubbles the portalled menu's clicks here too. */}
-      <div className="-my-3 -mr-2 flex shrink-0 cursor-default flex-col items-center justify-between py-0.5" onClick={(e) => e.stopPropagation()}>
+      {!picking && <div className="-my-3 -mr-2 flex shrink-0 cursor-default flex-col items-center justify-between py-0.5" onClick={(e) => e.stopPropagation()}>
         {list === 'decide' && (j.status === 'ingested' || (j.status === 'initialized' && j.error && !j.progress)) && !j.stopped ? (
           <Button variant="ghost" className={ICON} data-act="pass" data-key="p" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
         ) : list === 'follow' || (list === 'stage' && inFollowUp(j, p.today)) ? <FollowBell job={j} acts={acts} />
           : list === 'filtered' && (p.closed || p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.closed ?? p.entry} duplicate={p.duplicate} acts={acts} />
             : <span />}
         <ChatButton className={ICON} jobId={j.id} company={name} hasChat={j.hasChat} onChat={acts.chat} />
-      </div>
+      </div>}
     </article>
   );
 });

@@ -22,3 +22,12 @@ it('Start goes a render before the rows it started: focus ends on the first row 
   await frame();
   expect(document.activeElement).toBe(screen.getByText('3'));
 });
+
+it('a button that names a row by its place gives focus to the row that comes to stand there', async () => {
+  const List2 = ({ jobs, on }: { jobs: string[]; on: boolean }) => <div {...useKeptFocus()}>{jobs.map((id) => <article key={id} data-job-id={id} tabIndex={0}>{id}</article>)}{on && <button data-to-row={1}>Close</button>}</div>;
+  const { rerender } = render(<List2 on jobs={['1', '2', '3', '4']} />);
+  screen.getByRole('button').focus();
+  rerender(<List2 on={false} jobs={['1', '4']} />);
+  await frame();
+  expect(document.activeElement).toBe(screen.getByText('4'));
+});

@@ -1890,3 +1890,254 @@ describe('rows of a post with several look-alikes', () => {
     expect(within(row(11)).queryByRole('button', { name: /^Different/ })).toBeNull();
   });
 });
+
+// Follow up holds 5, 4 and 6, in that order.
+describe('closing several follow-ups (backlog 279)', () => {
+  const box = (n: number) => within(row(n)).getByRole<HTMLInputElement>('checkbox');
+  const all = (n: number) => screen.getByRole<HTMLInputElement>('checkbox', { name: `All ${n}` });
+  const sends = () => calls.filter((c) => c.path.startsWith('/api/jobs/close'));
+  const said = () => document.querySelector('[data-message-bar] span:not(.sr-only)')?.textContent;
+  const pick = async (why: string) => { fireEvent.keyDown(screen.getByRole('combobox', { name: 'Reason for all of them' }), { key: 'Enter' }); fireEvent.click(await screen.findByRole('option', { name: why })); };
+  let left: { id: number; done: boolean }[];
+  let reads: number;
+  let gate: Promise<void> | undefined;
+  beforeEach(() => {
+    left = []; reads = 0; gate = undefined;
+    server.use(
+      http.get('*/api/jobs', () => { reads++; return HttpResponse.json(data); }),
+      http.post('*/api/jobs/close', async ({ request }) => {
+        const body = await request.json() as { items: { id: number }[]; outcome: JobSummary['outcome'] };
+        calls.push({ method: 'POST', path: '/api/jobs/close', body });
+        await gate;
+        if (fail?.test('/api/jobs/close')) return HttpResponse.json({ message: 'The disk is full.' }, { status: 500 });
+        const closed = body.items.filter((i) => !left.some((l) => l.id === i.id)).map(({ id }) => ({ id, eventId: id * 100 }));
+        for (const { id } of closed) { before.set(id, data.jobs.find((j) => j.id === id)!); change(id, { status: 'done', outcome: body.outcome, followUpOn: null }); }
+        return HttpResponse.json({ closed, left });
+      }),
+      write('post', 'jobs/close/undo', (_id, b) => { const back = (b.items as { id: number }[]).map((i) => i.id).filter((id) => id !== 999); for (const id of back) change(id, before.get(id)!); return { back, left: [] }; }),
+    );
+  });
+  const select = async (p: P = {}) => { const r = await live({ start: 'follow', ...p }); fireEvent.click(button('Select')); return r; };
+
+  it('closing them all leaves the empty list and its heading', async () => {
+    await select();
+    fireEvent.click(all(3));
+    button('Close 3').focus();
+    fireEvent.click(button('Close 3'));
+    const h = await screen.findByRole('heading', { name: 'No follow-ups due' });
+    await waitFor(() => expect(document.activeElement).toBe(h));
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('closes the ticked ones with one request and one list read, and one Undo brings them all back', async () => {
+    await live({ start: 'follow' });
+    expect(screen.getByText('3 due')).toBeTruthy();
+    fireEvent.click(button('Select'));
+    expect(button('Close').getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(box(5)); fireEvent.click(box(6));
+    expect([all(3).checked, all(3).indeterminate, screen.getByRole('status').textContent]).toEqual([false, true, '2 selected']);
+    const was = reads;
+    let open = () => undefined as void;
+    gate = new Promise((r) => { open = r; });
+    button('Close 2').focus();
+    fireEvent.click(button('Close 2'));
+    await waitFor(() => expect(ids()).toEqual([4])); // at the press: the answer is still out
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row(4)));
+    open();
+    await waitFor(() => expect(said()).toBe('Closed 2 jobs: no reply.'));
+    await gap();
+    expect(reads - was).toBe(1);
+    expect(sends()).toEqual([{ method: 'POST', path: '/api/jobs/close', body: { outcome: 'Abandoned', ending: 'noReply', items: [{ id: 5, from: 'screening', followUpOn: addDays(today, -9) }, { id: 6, from: 'ingested', followUpOn: today }] } }]);
+    fireEvent.click(button('Undo'));
+    await waitFor(() => expect(ids()).toEqual([5, 4, 6]));
+    expect(sends()[1].body).toEqual({ outcome: 'Abandoned', ending: 'noReply', items: [{ id: 5, eventId: 500 }, { id: 6, eventId: 600 }] });
+    await waitFor(() => expect(said()).toBe('2 jobs are back in Follow up.'));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('All ticks and clears every one; the reason goes with the close, and is No reply again at the next start', async () => {
+    await select();
+    fireEvent.click(all(3));
+    expect(button('Close 3')).toBeTruthy();
+    fireEvent.click(all(3));
+    fireEvent.click(box(4));
+    await pick('They said no');
+    fireEvent.click(button('Close 1'));
+    await waitFor(() => expect(said()).toBe('Closed Co4: rejected.'));
+    expect(sends()[0].body).toEqual({ outcome: 'Rejected', items: [{ id: 4, from: 'applied', followUpOn: addDays(today, -2) }] });
+    await gap();
+    fireEvent.click(button('Select'));
+    expect(screen.getByRole('combobox').textContent).toBe('No reply');
+  });
+
+  it('a second press of Close sends nothing more', async () => {
+    await select();
+    fireEvent.click(box(4));
+    const b = button('Close 1');
+    fireEvent.click(b, { detail: 1 }); fireEvent.click(b, { detail: 2 });
+    await waitFor(() => expect(said()).toContain('Closed Co4'));
+    expect(sends()).toHaveLength(1);
+  });
+
+  it('a refused close puts the rows back, still ticked, with the reason; Try again sends them once more', async () => {
+    await select();
+    fail = /close$/;
+    fireEvent.click(box(5)); fireEvent.click(box(4));
+    await pick('I withdrew');
+    fireEvent.click(button('Close 2'));
+    await waitFor(() => expect(said()).toBe("Couldn't close 2 jobs. The disk is full."));
+    await waitFor(() => expect(ids()).toEqual([5, 4, 6]));
+    expect([box(5).checked, box(4).checked, box(6).checked, screen.getByRole('combobox').textContent]).toEqual([true, true, false, 'I withdrew']);
+    fail = null;
+    fireEvent.click(button('Try again'));
+    await waitFor(() => expect(said()).toBe('Closed 2 jobs: I withdrew.'));
+    expect(ids()).toEqual([6]);
+  });
+
+  it('Cancel and Escape leave Select, close nothing and take the failure away; a fresh Select has no ticks', async () => {
+    await select();
+    fail = /close$/;
+    fireEvent.click(box(4));
+    fireEvent.click(button('Close 1'));
+    await screen.findByRole('button', { name: 'Try again' });
+    await gap();
+    fireEvent.click(button('Cancel'));
+    await waitFor(() => expect(said()).toBeUndefined());
+    await gap();
+    fireEvent.click(button('Select'));
+    expect(box(4).checked).toBe(false);
+    fireEvent.keyDown(box(4), { key: 'Escape' });
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(sends()).toHaveLength(1);
+  });
+
+  it.each([
+    [[{ id: 4, done: false }], 'Closed Co5: no reply. Co4 changed in another window and stays.'],
+    [[{ id: 4, done: true }], 'Closed Co5: no reply. Co4 was already closed.'],
+    [[{ id: 5, done: false }, { id: 4, done: false }], 'No job was closed. Co5 and 1 more changed in another window and stay.'],
+  ])('what had changed meanwhile stays and is named: %j', async (stay, text) => {
+    await select();
+    left = stay;
+    fireEvent.click(box(5)); fireEvent.click(box(4));
+    fireEvent.click(button('Close 2'));
+    await waitFor(() => expect(said()).toBe(text));
+    await waitFor(() => expect(row(4)).toBeTruthy());
+    expect(!!screen.queryByRole('button', { name: 'Undo' })).toBe(stay.length === 1);
+  });
+
+  it('a close refused after a new Select began is said, and leaves the new ticks and reason alone; Try again sends its own', async () => {
+    await select();
+    fail = /close$/;
+    let open = () => undefined as void;
+    gate = new Promise((r) => { open = r; });
+    fireEvent.click(box(5));
+    await pick('I withdrew');
+    fireEvent.click(button('Close 1'));
+    await gap();
+    fireEvent.click(button('Select'));
+    fireEvent.click(box(4));
+    open();
+    await waitFor(() => expect(said()).toBe("Couldn't close Co5. The disk is full."));
+    await waitFor(() => expect(box(5).checked).toBe(false));
+    expect([button('Close 1') && box(4).checked, screen.getByRole('combobox').textContent]).toEqual([true, 'No reply']);
+    fireEvent.click(button('Try again'));
+    await waitFor(() => expect(sends()).toHaveLength(2));
+    expect(sends()[1].body).toMatchObject({ ending: 'withdrew', items: [{ id: 5 }] });
+  });
+
+  it('refused after a new Select was left again: its own ticks and reason come back', async () => {
+    await select();
+    fail = /close$/;
+    let open = () => undefined as void;
+    gate = new Promise((r) => { open = r; });
+    fireEvent.click(box(5));
+    await pick('I withdrew');
+    fireEvent.click(button('Close 1'));
+    await gap();
+    fireEvent.click(button('Select'));
+    await gap();
+    fireEvent.click(button('Cancel'));
+    open();
+    await waitFor(() => expect(box(5).checked).toBe(true));
+    expect(screen.getByRole('combobox').textContent).toBe('I withdrew');
+  });
+
+  it('refused while on another list: the failure is still there on the way back', async () => {
+    await select();
+    fail = /close$/;
+    let open = () => undefined as void;
+    gate = new Promise((r) => { open = r; });
+    fireEvent.click(box(5));
+    fireEvent.click(button('Close 1'));
+    fireEvent.click(button(/^To decide/));
+    open();
+    await screen.findByRole('button', { name: 'Try again' });
+    fireEvent.click(button(/^Follow up \d/));
+    expect(button('Try again')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('a double tap on Select does not press the Cancel that takes its place', async () => {
+    await live({ start: 'follow' });
+    fireEvent.click(button('Select'), { detail: 1 }); fireEvent.click(button('Cancel'), { detail: 2 });
+    expect(all(3)).toBeTruthy();
+  });
+
+  it('only those closed leave the list while it is read again', async () => {
+    await select();
+    left = [{ id: 6, done: false }];
+    fireEvent.click(box(4)); fireEvent.click(box(6));
+    server.use(http.get('*/api/jobs', () => new Promise<never>(() => undefined)));
+    button('Close 2').focus();
+    fireEvent.click(button('Close 2'));
+    await waitFor(() => expect(said()).toContain('Closed Co4'));
+    await waitFor(() => expect(ids()).toEqual([5, 6]));
+  });
+
+  it('Undo says which job had changed since', async () => {
+    server.use(write('post', 'jobs/close/undo', () => { change(5, before.get(5)!); return { back: [5], left: [4] }; }));
+    await select();
+    fireEvent.click(box(5)); fireEvent.click(box(4));
+    fireEvent.click(button('Close 2'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(said()).toBe('Co5 is back in Follow up. Co4 has changed since.'));
+  });
+
+  it('a ticked job that leaves by itself is said and no longer counted; a new one comes unticked', async () => {
+    const { qc } = await select();
+    fireEvent.click(all(3));
+    change(5, { followUpOn: addDays(today, 9) }); change(7, { followUpOn: today });
+    await act(() => qc.invalidateQueries({ queryKey: ['jobs'] }));
+    await waitFor(() => expect(said()).toBe('Co5 left Follow up. 2 still selected.'));
+    expect([button('Close 2') && box(7).checked, all(3).indeterminate]).toEqual([false, true]);
+    fireEvent.click(button('Close 2'));
+    await waitFor(() => expect((sends()[0].body as { items: { id: number }[] }).items.map((i) => i.id)).toEqual([4, 6]));
+  });
+
+  it('while selecting, a row opens nothing and has no bell or chat; other lists have no Select, and going to one ends it', async () => {
+    const onOpen = vi.fn();
+    await select({ onOpen });
+    fireEvent.click(row(5)); fireEvent.keyDown(row(5), { key: 'Enter' });
+    expect([onOpen.mock.calls.length, within(row(5)).queryAllByRole('button').length, row(5).tabIndex]).toEqual([0, 0, -1]);
+    fireEvent.click(box(5));
+    fireEvent.click(button(/^To decide/));
+    expect(screen.queryByRole('button', { name: /^(Select|Cancel|Close)/ })).toBeNull();
+    fireEvent.click(button(/^Follow up \d/));
+    expect(button('Select')).toBeTruthy();
+    fireEvent.click(row(5));
+    expect(onOpen).toHaveBeenCalledWith(5);
+  });
+
+  it.each([[[], 1], [[{ id: 4, done: false }], 0]])('the open job, closed with others, gives way to one that was not (stayed: %j)', async (stay, moved) => {
+    const go = vi.fn(), onPassedOpen = vi.fn(() => ({ go, reopen: () => () => undefined }));
+    await select({ selectedId: 4, onPassedOpen });
+    left = stay;
+    fireEvent.click(box(5)); fireEvent.click(box(4));
+    fireEvent.click(button('Close 2'));
+    await waitFor(() => expect(said()).toContain('Closed'));
+    expect(onPassedOpen).toHaveBeenCalledWith(4, new Set([5, 4]));
+    expect(go).toHaveBeenCalledTimes(moved);
+  });
+});

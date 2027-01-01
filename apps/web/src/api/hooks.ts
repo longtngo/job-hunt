@@ -14,7 +14,8 @@ export function useJobs() {
   const moves = useMutationState({ filters: { mutationKey: MOVES, status: 'pending' }, select: (m) => ({ ...(m.state.variables as SetStatus), at: m.state.submittedAt }) });
   // A follow-up day being saved shows over the list too, until the list read after it is in.
   const days = useMutationState({ filters: { mutationKey: DECIDES, status: 'pending' }, select: (m) => m.state.variables as Partial<JobPatch> | undefined });
-  const select = useCallback((d: JobsData) => days.reduce<JobsData>(followUpIn, moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d)), [moves, days]);
+  const closes = useMutationState({ filters: { mutationKey: CLOSES, status: 'pending' }, select: (m) => ({ ...(m.state.variables as CloseJobs), at: m.state.submittedAt }) });
+  const select = useCallback((d: JobsData) => days.reduce<JobsData>(followUpIn, closes.reduce<JobsData>((acc, v) => closedIn(acc, v, v.at), moves.reduce<JobsData>((acc, v) => setStatusIn(acc, v, v.at), d))), [moves, closes, days]);
   return useQuery({ queryKey: ['jobs'], queryFn: fetchJobs, select, refetchInterval: (q) => (hasPending(q.state.data) ? 2000 : 30_000), refetchOnWindowFocus: true }); // idle: catches jobs added from another tab or the API
 }
 
@@ -117,6 +118,7 @@ const REFRESHED = ['jobs', 'job', 'activity'];
 /** The key of every move, answer and archive while it is out: Z waits for them. */
 export const DECIDES = ['decision'];
 const MOVES = [...DECIDES, 'status'];
+const CLOSES = [...DECIDES, 'close'];
 /** The key of an answer's Undo while it is out: no look-alike is answered meanwhile. */
 export const UNDOES = ['answer-undo'];
 export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, extra: string[] = [], meta?: { silent: true }, scope?: { id: string }, writesActivity: (v: V) => boolean = () => true, mutationKey?: string[]) {
@@ -153,6 +155,9 @@ function setStatusIn(d: JobsData, v: SetStatus, at: number): JobsData {
   const { id, status, outcome, snoozeUntil, snoozeForever } = v;
   return { ...d, jobs: d.jobs.map((j) => (j.id === id ? { ...j, status, outcome: outcome ?? null, ended: endedAfter(j, v), appMoved: status === 'done' && j.status === 'done' ? j.appMoved : undefined, snoozeUntil: status === 'snoozed' ? (snoozeForever ? null : (snoozeUntil ?? j.snoozeUntil)) : null, snoozedFrom: status === 'snoozed' ? (j.status === 'snoozed' ? j.snoozedFrom : j.status) : null, wokeAt: null, statusChangedAt: new Date(at).toISOString() } : j)) };
 }
+/** Several follow-ups closed for one reason; `from` and `followUpOn` are what the person saw. */
+export type CloseJobs = { items: { id: number; from: Status; followUpOn: string }[]; outcome: Outcome; ending?: Ending };
+const closedIn = (d: JobsData, { items, outcome, ending }: CloseJobs, at: number) => items.reduce((acc, { id }) => setStatusIn(acc, { id, status: 'done', outcome, ending }, at), d);
 function followUpIn(d: JobsData, v: Partial<JobPatch> | undefined): JobsData {
   if (v?.followUpOn === undefined) return d; // another decision: it changes no day
   const { id, followUpOn, followUpReason } = v;
@@ -186,6 +191,23 @@ export function useSetStatus(meta?: { silent: true }) {
     onSuccess: (_r, v) => { qc.setQueryData<JobsData>(['jobs'], (d) => d && setStatusIn(d, v, Date.now())); void refresh(); },
   });
 }
+/** One request for all of them, shown by useJobs while out; the list is read once after it, not waited for. `left`: those that had changed. */
+export function useCloseJobs() {
+  const qc = useQueryClient();
+  const refresh = () => void Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  return useMutation({
+    mutationKey: CLOSES,
+    meta: { silent: true },
+    mutationFn: (b: CloseJobs) => api<{ closed: { id: number; eventId: number }[]; left: { id: number; done: boolean }[] }>('POST', 'jobs/close', b),
+    onError: refresh,
+    onSuccess: ({ closed }, v) => {
+      const ids = new Set(closed.map((c) => c.id));
+      qc.setQueryData<JobsData>(['jobs'], (d) => d && closedIn(d, { ...v, items: v.items.filter((i) => ids.has(i.id)) }, Date.now()));
+      refresh();
+    },
+  });
+}
+export const useUndoClose = () => useApi((b: { items: { id: number; eventId: number }[]; outcome: Outcome; ending?: Ending }) => api<{ back: number[]; left: number[] }>('POST', 'jobs/close/undo', b), [], { silent: true }, undefined, undefined, UNDOES);
 // The Undo on a move toast: the server takes back only the move that event recorded, and refuses (400) once the job has moved on. A refusal toasts from the MutationCache.
 export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }), ['resumes'], { silent: true }, undefined, undefined, UNDOES);
 // Undo mutations are silent: the Undo's message says why it was refused (lib/messages).

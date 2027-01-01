@@ -688,9 +688,9 @@ export function App() {
   };
   const undoneFromBar = (id: number) => returnTo.current(id, true);
   // A job passed from its own row while it is open: the same rule as from the job, and focus stays in the list.
-  const passedOpen = (id: number) => {
+  const passedOpen = (id: number, gone?: ReadonlySet<number>) => {
     if (selectedId === null) setSelectedId(id); // the pass makes the first job theirs, and a refused one stays on it
-    return afterMove({ ids: rows, id, still, open: setSelectedId, close: closeJob, back: (j) => returnTo.current(j, false) });
+    return afterMove({ ids: gone ? rows.filter((r) => r === id || !gone.has(r)) : rows, id, still, open: setSelectedId, close: closeJob, back: (j) => returnTo.current(j, false) });
   };
   const closeChat = () => setChatOn(false);
   // What was pressed, to go back to. Never a page's tab: focusing one opens its page.

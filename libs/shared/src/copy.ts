@@ -273,6 +273,19 @@ export const copy = {
     empty: (on: string[]) => (on.length ? `${[on.slice(0, -1).join(', '), on.at(-1)].filter(Boolean).join(' and ').replace(/^./, (c) => c.toUpperCase())} appear here.` : 'Nothing is filtered out automatically.'),
   },
   /** Links folded into jobs you have (backlog 289): Filtered's first group. */
+  /** Several follow-ups closed at once (backlog 279). `who`: one job's name; `more`: how many others go with it. */
+  closeMany: {
+    button: (n: number) => (n ? `Close ${n}` : 'Close'),
+    closed: (who: string, n: number, why: string) => `Closed ${n === 1 ? who : `${n} jobs`}: ${why}.`,
+    none: 'No job was closed.',
+    stays: (who: string, more: number) => (more ? `${who} and ${more} more changed in another window and stay.` : `${who} changed in another window and stays.`),
+    already: (who: string, more: number) => `${who}${more ? ` and ${more} more were` : ' was'} already closed.`,
+    failed: (who: string, n: number) => `Couldn't close ${n === 1 ? who : `${n} jobs`}.`,
+    back: (who: string, n: number) => `${n === 1 ? `${who} is` : `${n} jobs are`} back in Follow up.`,
+    notBack: (who: string, more: number) => `${who}${more ? ` and ${more} more have` : ' has'} changed since.`,
+    undoFailed: (who: string, n: number) => `Couldn't bring back ${n === 1 ? who : `${n} jobs`}.`,
+    left: (who: string, n: number, still: number) => `${n === 1 ? who : `${n} jobs`} left Follow up.${still ? ` ${still} still selected.` : ''}`,
+  },
   folded: {
     group: (n: number) => (n === 1 ? 'Links added to a job you have' : 'Links added to jobs you have'),
     line: (site: string, sure: number | undefined, standing: string) => `${site} link${sure === undefined ? '' : `, ${sure}% sure`}. Job ${standing}`,

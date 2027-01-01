@@ -14,7 +14,7 @@ export function useKeptFocus() {
     const row = el.closest<HTMLElement>('article[data-job-id]');
     const links = rows().filter((r) => r.hasAttribute('data-link'));
     const ids = links.map((r) => r.dataset.jobId!);
-    held.current = { el, job: row?.dataset.jobId, at: row ? rows().indexOf(row) : el.hasAttribute('data-to-row') ? 0 : -1,
+    held.current = { el, job: row?.dataset.jobId, at: row ? rows().indexOf(row) : el.hasAttribute('data-to-row') ? Number(el.getAttribute('data-to-row')) || 0 : -1,
       // A folded link's row (backlog 289): the links around it, by id: others may leave or arrive before it goes.
       link: row?.hasAttribute('data-link') ? { before: ids.slice(0, links.indexOf(row)), after: ids.slice(links.indexOf(row) + 1) } : undefined };
   };
@@ -44,7 +44,7 @@ export function useKeptFocus() {
       }
       const to = all.find((r) => r.dataset.jobId === h.job) ?? (h.at < 0 ? undefined : all[Math.min(h.at, all.length - 1)]);
       (to ?? root.current?.querySelector<HTMLElement>('[data-focus-home]'))?.focus({ preventScroll: !to });
-      // Start's button can go a render before the rows it started: this first row may be one of them, so it is held too.
+      // Close's button can go a render before the rows it closed: this row may be one of them, so it is held too.
       if (to && !h.job) held.current = { el: to, at: h.at };
     }, () => false);
   });

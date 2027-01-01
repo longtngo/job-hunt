@@ -601,3 +601,27 @@ it('the held first job is let go once the person left the Inbox', async () => {
   fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
   await shows('Beta');
 });
+
+it('the open follow-up closed with the one after it: the next that stays due opens, and Undo comes back to it', async () => {
+  const day = '2020-01-0';
+  jobs = ['Acme', 'Beta', 'Cyan', 'Delta'].map((company, i) => job(i + 1, { company, status: 'applied', followUpOn: `${day}${i + 1}` }));
+  const was = jobs;
+  server.use(
+    http.post('*/api/jobs/close', async ({ request }) => {
+      const ids = ((await request.json()) as { items: { id: number }[] }).items.map((i) => i.id);
+      jobs = jobs.map((j) => (ids.includes(j.id) ? { ...j, status: 'done', outcome: 'Abandoned', followUpOn: null } : j));
+      return HttpResponse.json({ closed: ids.map((id) => ({ id, eventId: id })), left: [] });
+    }),
+    http.post('*/api/jobs/close/undo', () => { jobs = was; return HttpResponse.json({ back: [2, 3], left: [] }); }),
+  );
+  window.history.replaceState(null, '', '/?list=follow&job=2');
+  renderApp();
+  await shows('Beta');
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+  for (const id of [2, 3]) fireEvent.click(within(row(id)).getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Close 2' }));
+  await shows('Delta');
+  await later();
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  await shows('Beta');
+});

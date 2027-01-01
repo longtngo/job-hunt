@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { STATUSES,
   addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, overall, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
   LOOK_CAP, skillKey, type Look, type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type FoldedLink, type OtherPost, siteName, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
@@ -1061,6 +1061,47 @@ export class JobsService implements OnModuleInit {
     // Its steps may all have run while it was away: nothing else would take it to To decide.
     const rs = this.job(jobId).status === 'initialized' ? this.pipelineRuns(jobId) : [];
     if (newestDone(rs, 'read') && !rs.some((r) => r.state === 'queued' || r.state === 'running') && carrySteps(rs) === null) this.markIngested(jobId);
+  }
+
+  /** Closes several follow-ups in one write. A job that is no longer as the list showed it (`from`, `followUpOn`, not archived) is left as it
+   * is and named in `left` (`done`: closed already); any other failure writes nothing. */
+  closeMany(items: { id: number; from: Status; followUpOn: string }[], how: { outcome: Outcome; ending?: Ending }): { closed: { id: number; eventId: number }[]; left: { id: number; done: boolean }[] } {
+    return this.db.transaction(() => {
+      const closed: { id: number; eventId: number }[] = [], left: { id: number; done: boolean }[] = [];
+      for (const { id, from, followUpOn } of items) {
+        const j = this.db.select().from(jobs).where(eq(jobs.id, id)).get();
+        let eventId: number | null = null;
+        if (j && j.status === from && j.followUpOn === followUpOn && j.archivedAt === null) {
+          try { ({ eventId } = this.setStatus(id, 'done', 'user', { ...how, from })); } catch (e) { if (!(e instanceof HttpException)) throw e; }
+        }
+        if (eventId === null) left.push({ id, done: j?.status === 'done' });
+        else closed.push({ id, eventId });
+      }
+      return { closed, left };
+    });
+  }
+
+  /** The Undo of `closeMany`, told `how` it closed them: every job still as that close left it comes back, the others are in `left`. With none
+   * back, the last refusal. */
+  undoCloseMany(items: { id: number; eventId: number }[], how: { outcome: Outcome; ending?: Ending }): { back: number[]; left: number[] } {
+    return this.db.transaction(() => {
+      const back: number[] = [], left: number[] = [];
+      let refusal: unknown;
+      for (const { id, eventId } of items) {
+        try {
+          // How it ended was changed since: that writes no event for undoMove to see.
+          if (this.job(id).outcome !== how.outcome || (this.newestEvent(id)?.ending ?? null) !== (how.ending ?? null)) throw new BadRequestException('Nothing to undo.');
+          this.undoMove(id, eventId);
+          back.push(id);
+        } catch (e) {
+          if (!(e instanceof HttpException)) throw e;
+          refusal = e;
+          left.push(id);
+        }
+      }
+      if (!back.length) throw refusal;
+      return { back, left };
+    });
   }
 
   /** An Undo that would take the job out of the Inbox is refused once an application may have gone out since the act at `since`. */

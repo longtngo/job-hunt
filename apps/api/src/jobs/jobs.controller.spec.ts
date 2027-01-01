@@ -757,6 +757,23 @@ describe('POST /jobs/:id/status/undo', () => {
   });
 });
 
+describe('POST /jobs/close and its undo', () => {
+  it('closes and brings back with 200; refuses a repeated id, no day, none, too many and a finished job', async () => {
+    const id = (await call('POST', '/jobs', { urls: ['https://t.com/close'] })).body.created[0].id;
+    f.svc.markIngested(id);
+    f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-01' });
+    const item = { id, from: 'applied', followUpOn: '2026-11-08' }, how = { outcome: 'Abandoned', ending: 'noReply' };
+    for (const items of [[item, item], [{ id, from: 'applied' }], [], Array.from({ length: 501 }, (_, i) => ({ ...item, id: i + 1 })), [{ ...item, from: 'done' }], [{ ...item, from: 'snoozed' }]]) {
+      expect((await call('POST', '/jobs/close', { items, ...how })).status).toBe(400);
+    }
+    expect((await call('POST', '/jobs/close', { items: [item] })).status).toBe(400);
+    const r = await call('POST', '/jobs/close', { items: [item], ...how });
+    expect(r).toEqual({ status: 200, body: { closed: [{ id, eventId: expect.any(Number) }], left: [] } });
+    expect(await call('POST', '/jobs/close/undo', { items: r.body.closed, ...how })).toEqual({ status: 200, body: { back: [id], left: [] } });
+    expect(await call('POST', '/jobs/close/undo', { items: r.body.closed, ...how })).toMatchObject({ status: 400, body: { message: 'Nothing to undo.' } });
+  });
+});
+
 describe('Dismiss score stale: stale-ok and its Undo', () => {
   const READ = { companyName: 'Acme', positionTitle: 'Eng', location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [] };
   const SCORE = { score: 7, rationale: 'r', strengths: [], gaps: [], dealbreakersHit: [] };

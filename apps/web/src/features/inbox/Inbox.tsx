@@ -1,15 +1,17 @@
 import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { toast } from '@/lib/messages';
+import { toast, unsay } from '@/lib/messages';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDownIcon, ChevronRightIcon, Trash2Icon, XIcon } from 'lucide-react';
-import { copy, localDay, type ClosedEntry, type DuplicateEntry, type DupAuto, type FoldedLink, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
+import { copy, endedWord, localDay, type ClosedEntry, type DuplicateEntry, type DupAuto, type FoldedLink, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ApiError } from '@/api/client';
-import { useClosedSeen, useMarkViewed, useOkRejected, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
+import { useClosedSeen, useCloseJobs, useMarkViewed, useOkRejected, useSetStatus, useUndoClose, useUndoMove, useUndoOk } from '@/api/hooks';
 import { FollowUpDialog, useFollowUp } from '@/features/detail/FollowUp';
 import { useSaveNote } from '@/features/detail/MoveNote';
 import { moveFailedToast, moveToast } from '@/features/detail/moveToast';
+import { ENDING } from '@/features/detail/JobView';
 import { scoresNotSaved } from '@/features/detail/Sections';
 import { CountBubble } from '@/features/shared/MetaLine';
 import { companyNotes } from '@/lib/company';
@@ -31,8 +33,9 @@ export interface InboxProps {
   /** The list shown, as the address names it. */
   list: ListId; onList: (list: ListId) => void;
   selectedId: number | null; onOpen: (id: number) => void; onAdd: () => void; onBoard: () => void; noProfile?: boolean;
-  /** The open job was passed from its row: the host moves on as after any decision, and returns how to come back to it. */
-  onPassedOpen?: (id: number) => AfterActs;
+  /** The open job was passed from its row, or closed with others (`gone`): the host moves on as after any decision, to none of those, and
+   * returns how to come back to it. */
+  onPassedOpen?: (id: number, gone?: ReadonlySet<number>) => AfterActs;
   /** The links that could not be read show in the job's place, not here. */
   unreadAside?: boolean;
   /** Something stands over the Inbox, which stays drawn and hidden: a search's results or a company. */
@@ -78,6 +81,11 @@ const LINK = `px-0 underline underline-offset-4 pointer-coarse:min-w-11 max-[840
 const WRAP = 'h-auto min-h-9 py-1 text-left whitespace-normal max-[840px]:min-h-11 [@media(height<480px)]:min-h-11';
 /** A link inside the notice's sentence: a line high, so a wrapped notice stays one row of the bar; the press area reaches past it. */
 const IN_LINE = `${LINK} relative h-auto max-[840px]:h-auto [@media(height<480px)]:h-auto after:absolute after:inset-x-0 after:-top-4 after:-bottom-2`;
+/** Why several follow-ups are closed: not "Accepted", which is no answer for many. */
+const WHY = [['noReply', 'No reply'], ['rejected', 'They said no'], ['withdrew', 'I withdrew']] as const;
+type Why = (typeof WHY)[number][0];
+/** The failure of a close: it goes once the person leaves Select. */
+const CLOSE_FAILED = 'close-failed';
 /** Two presses this close are one: the second lands on what took the first one's place. */
 const PRESS_GAP = 350;
 
@@ -148,8 +156,25 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     markSeen(ids);
   }, [here, covered, unseen.map((c) => c.eventId).join()]);
 
-  // Another list: its own page of rows.
-  useLayoutEffect(() => setShown({}), [list]);
+  // Follow up's Select: several jobs closed for one reason.
+  const [selecting, setSelecting] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
+  const [why, setWhy] = useState<Why>('noReply');
+  const chosen = selecting ? lists.follow.filter((j) => ticked.has(j.id)) : [];
+  const endSelect = () => { setSelecting(false); setTicked(new Set()); unsay(CLOSE_FAILED); };
+  // Another list: its own page of rows, and no Select.
+  useLayoutEffect(() => { setShown({}); if (selecting) endSelect(); }, [list]);
+  // A ticked job that went by itself is said, and no longer counted. One not there yet (its close was just refused) is not one that went.
+  const inFollow = useRef<ReadonlyMap<number, JobSummary>>(new Map());
+  useLayoutEffect(() => {
+    const now = new Map(lists.follow.map((j) => [j.id, j]));
+    const went = selecting ? [...inFollow.current.values()].filter((j) => ticked.has(j.id) && !now.has(j.id)) : [];
+    inFollow.current = now;
+    if (selecting && !now.size) endSelect();
+    if (!went.length) return;
+    setTicked((t) => new Set([...t].filter((id) => !went.some((j) => j.id === id))));
+    toast(copy.closeMany.left(jobInSentence(went[0], true), went.length, ticked.size - went.length), { waits: true }); // an Undo still offered stays
+  }, [lists.follow.map((j) => j.id).join()]);
 
   const setStatus = useSetStatus({ silent: true });
   const undoMove = useUndoMove();
@@ -175,6 +200,44 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       }, { ended: 'passed', save: saveNote }); },
       (e: Error) => moveFailedToast(j, e, () => pass(j)),
     );
+  };
+
+  const closeJobs = useCloseJobs();
+  const undoClose = useUndoClose();
+  const close = (js: JobSummary[], why: Why) => {
+    const said = copy.closeMany, name = (id: number) => jobInSentence(js.find((j) => j.id === id)!, true);
+    const open = js.find((j) => j.id === selectedId);
+    const after = open && onPassedOpen?.(open.id, new Set(js.map((j) => j.id)));
+    const how = ENDING[why];
+    const sent = closeJobs.mutateAsync({ items: js.map((j) => ({ id: j.id, from: j.status, followUpOn: j.followUpOn! })), ...how });
+    endSelect();
+    barRedrawn();
+    sent.then(({ closed, left }) => {
+      const stay = left.filter((l) => !l.done), gone = left.filter((l) => l.done), first = closed[0];
+      const others = [stay.length > 0 && said.stays(name(stay[0].id), stay.length - 1), gone.length > 0 && said.already(name(gone[0].id), gone.length - 1)];
+      if (!first) return toast([said.none, ...others].filter(Boolean).join(' '));
+      const openClosed = open && closed.some((c) => c.id === open.id);
+      if (openClosed) after?.go();
+      const word = why === 'withdrew' ? 'I withdrew' : endedWord(why).toLowerCase();
+      toast([said.closed(jobInSentence(js.find((j) => j.id === first.id)!), closed.length, word), ...others].filter(Boolean).join(' '), { undo: {
+        said: said.back(name(first.id), closed.length), failed: said.undoFailed(jobInSentence(js.find((j) => j.id === first.id)!), closed.length), run: () => {
+          const back = undoClose.mutateAsync({ items: closed, ...how });
+          // The first of those that came back.
+          focusAfterUndo(() => closed.map((c) => kept.ref.current?.querySelector<HTMLElement>(`article[data-job-id="${c.id}"]`)).find(Boolean) ?? null, back);
+          const arrive = openClosed ? after?.reopen?.() : undefined;
+          if (arrive) void back.then((r) => { if (r.back.includes(open!.id)) arrive(); }, () => undefined);
+          return back.then((r) => `${said.back(name(r.back[0]), r.back.length)}${r.left.length ? ` ${said.notBack(name(r.left[0]), r.left.length - 1)}` : ''}`);
+        },
+      } });
+    }, (e: Error) => {
+      // As it was before the press, unless the person went to another list or has begun anew: a job must not take another's reason.
+      if (latest.current.here === 'follow' && !latest.current.selecting) {
+        const on = document.activeElement?.closest('article[data-job-id]');
+        flushSync(() => { setWhy(why); setSelecting(true); setTicked(new Set(js.map((j) => j.id))); });
+        on?.querySelector('input')?.focus(); // a row takes no focus in Select: its box does
+      }
+      toast.error(`${said.failed(jobInSentence(js[0]), js.length)} ${e.message}`, { id: CLOSE_FAILED, action: { label: 'Try again', onClick: () => latest.current.close(js, why) } });
+    });
   };
 
   // Keep all out and the rows' own answers exclude each other: a row's answer during it would be a 409 and a second toast. Refs, not
@@ -253,9 +316,9 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
 
   const [follow, setFollow] = useState<{ id: number; focus: 'date' | 'reason' } | null>(null);
   // Stable for the life of the list, so typing, hovering and a poll draw only the rows whose job changed.
-  const latest = useRef({ onOpen, onChat, pass, decide: (_id: number): AfterActs | undefined => undefined });
+  const latest = useRef({ onOpen, onChat, pass, decide: (_id: number): AfterActs | undefined => undefined, here, selecting, close });
   const decide = (id: number) => (id === selectedId ? onPassedOpen?.(id) : undefined);
-  latest.current = { onOpen, onChat, pass, decide };
+  latest.current = { onOpen, onChat, pass, decide, here, selecting, close };
   const [acts] = useState<RowActs>(() => ({
     open: (id) => latest.current.onOpen(id),
     chat: (id) => latest.current.onChat(id),
@@ -267,6 +330,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       latest.current.pass(j);
     },
     followDialog: (id, focus) => setFollow({ id, focus }),
+    tick: (id, on) => setTicked((t) => { const next = new Set(t); if (on) next.add(id); else next.delete(id); return next; }),
     begin: (e) => { if (allOut.current || rowGone(e)) return false; setOut(++rowsOut.current); return true; },
     end: () => setOut(--rowsOut.current),
   }));
@@ -281,6 +345,8 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   // No row, and no button of the bar, takes a press just after the person's own press in the bar or on "Show more" redrew it: the bar's
   // buttons take each other's places, and the rows move.
   const [barRedrawn, justRedrawn] = useOwnRedraw();
+  // Cancel stands where Select was: a second tap does not press it. A row just below may be ticked at once.
+  const [selectPressed, justSelect] = useOwnRedraw({ ms: PRESS_GAP });
   const hold = (selector: string) => (e: MouseEvent) => {
     const at = (e.target as Element).closest(selector);
     if (!at || !justRedrawn({ detail: e.detail, currentTarget: (e.target as Element).closest('button, label') ?? at })) return;
@@ -328,7 +394,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
       entry={here === 'filtered' ? entries.get(j.id) : undefined} duplicate={here === 'filtered' ? copies.get(j.id) : undefined}
       closed={here === 'filtered' ? closedBy.get(j.id) : undefined} onlyClosed={here === 'filtered' && closed !== undefined && present.join() === 'closed'}
       fresh={here === 'filtered' && closedBy.has(j.id) && newIn.has(closedBy.get(j.id)!.eventId)}
-      selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} />
+      selected={selectedId === j.id} notSaved={selectedId !== j.id && scoresNotSaved(qc, j.id)} ticked={selecting && here === 'follow' ? ticked.has(j.id) : undefined} />
   );
   const keepButton = (all: JobSummary[], about?: string) => {
     const words = all.length === 1 ? 'Keep it out' : `Keep all ${all.length} out`;
@@ -401,10 +467,17 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     : only === 'score' ? `${items.length} below your line of ${line}` : `${nCopies ? `${nCopies === 1 ? '1 copy' : `${nCopies} copies`}, ` : ''}${items.length - nCopies} below your line of ${line}`;
 
   return (
-    <div {...kept} className="mx-auto max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card">
+    <div {...kept} onKeyDown={(e) => {
+      // Not from the reason's own list, which closes on it.
+      if (e.key !== 'Escape' || !selecting || e.defaultPrevented || !e.currentTarget.contains(e.target as Element)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      endSelect();
+    }} className={`${selecting ? 'flex flex-col ' : ''}mx-auto w-full max-w-2xl min-[672px]:border-x min-h-full bg-card [&_[data-variant=outline]:not(:hover):not([aria-expanded=true])]:bg-card`}>
       {here === 'unread' ? <UnreadLinks jobs={jobs} unread={lists.unread} onOpen={onOpen} onBack={() => { unreadLink.current = true; onList('decide'); }} /> : (
         <>
-          <div role="group" aria-label="Show" className="sticky top-0 z-10 flex flex-wrap gap-0.5 border-b bg-card p-2 compact:flex-nowrap compact:overflow-x-auto compact:[scrollbar-width:none]">
+          <div className="sticky top-0 z-10 bg-card">
+          <div role="group" aria-label="Show" className="flex flex-wrap gap-0.5 border-b bg-card p-2 compact:flex-nowrap compact:overflow-x-auto compact:[scrollbar-width:none]">
             {INBOX_LISTS.map((k) => (
               <Button key={k} variant="ghost" aria-pressed={here === k} onClick={() => onList(k)} onFocus={(e) => reveal(e.currentTarget)}
                 className="h-auto min-h-9 flex-[1_0_auto] px-1 py-1 text-muted-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground max-[840px]:min-h-11 [@media(height<480px)]:min-h-11">
@@ -412,6 +485,25 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
                 <span className="relative mx-[27px]">{NAMES[k]}{lists[k].length > 0 && ' '}<CountBubble n={lists[k].length} max={99} tone={TONES[k]} className="left-[calc(100%+1px)] [[aria-pressed=true]_&]:ring-accent" /></span>
               </Button>
             ))}
+          </div>
+          {here === 'follow' && follows > 0 && (
+            <div className="flex min-h-11 items-center justify-between gap-x-3 border-b px-4 py-0.5">
+              {selecting ? (
+                <label className={`flex cursor-pointer items-center gap-3 whitespace-nowrap ${H} h-auto min-h-9 max-[840px]:min-h-11`}>
+                  <input type="checkbox" className="size-5 accent-primary outline-offset-2 outline-ring focus-visible:outline-3" checked={chosen.length === follows} ref={(b) => { if (b) b.indeterminate = chosen.length > 0 && chosen.length < follows; }}
+                    onChange={(e) => setTicked(new Set(e.target.checked ? lists.follow.map((j) => j.id) : []))} />
+                  All {follows}
+                </label>
+              ) : <span className="text-muted-foreground">{follows} due</span>}
+              <Button variant="link" className={LINK} onClick={(e) => {
+                if (justSelect(e)) return;
+                selectPressed();
+                if (selecting) return endSelect();
+                setWhy('noReply');
+                setSelecting(true);
+              }}>{selecting ? 'Cancel' : 'Select'}</Button>
+            </div>
+          )}
           </div>
           <section aria-labelledby="inbox-list" data-focus-group onClickCapture={hold('article[data-job-id]')}>
             <h2 id="inbox-list" data-focus-home={items.length + links.length > 0 || undefined} tabIndex={-1} className="sr-only">{NAMES[here]}</h2>
@@ -474,6 +566,17 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
               </div>
             ) : foot && <p className="px-4 py-3 text-xs text-muted-foreground">{foot}</p>}
           </section>
+          {selecting && (
+            <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-[8px] border-t bg-card px-[12px] py-[8px]">
+              <p role="status" className="sr-only">{chosen.length} selected</p>
+              <Select value={why} onValueChange={(v) => setWhy(v as Why)}>
+                <SelectTrigger aria-label="Reason for all of them" className="data-[size=default]:h-auto data-[size=default]:min-h-9 max-[840px]:data-[size=default]:min-h-11 [@media(height<480px)]:data-[size=default]:min-h-11"><SelectValue /></SelectTrigger>
+                <SelectContent>{WHY.map(([k, label]) => <SelectItem key={k} value={k}>{label}</SelectItem>)}</SelectContent>
+              </Select>
+              {/* It goes with its rows: focus goes to the row now in the first one's place. */}
+              <Button data-to-row={lists.follow.findIndex((j) => ticked.has(j.id))} className={`${H} flex-1`} disabled={!chosen.length} onClick={() => close(chosen, why)}>{copy.closeMany.button(chosen.length)}</Button>
+            </div>
+          )}
         </>
       )}
       {followJob && <FollowDialog job={followJob} focus={follow!.focus} onClose={() => setFollow(null)} />}

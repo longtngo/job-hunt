@@ -1186,6 +1186,85 @@ describe('follow-up', () => {
   });
 });
 
+describe('closeMany and undoCloseMany (backlog 279)', () => {
+  const DUE = '2026-11-20';
+  const how = { outcome: 'Abandoned', ending: 'noReply' } as const;
+  let n = 0;
+  const due = (to: Status = 'applied') => {
+    const id = mk(`https://a.com/j/${++n}`);
+    f.svc.setStatus(id, 'ingested', 'system');
+    if (to !== 'ingested') f.svc.setStatus(id, 'applied', 'user', { today: '2026-11-01' });
+    if (to !== 'ingested' && to !== 'applied') f.svc.setStatus(id, to, 'user', { today: '2026-11-02' });
+    f.svc.patch(id, { followUpOn: DUE, followUpReason: `ask ${id}` });
+    return id;
+  };
+  const item = (id: number) => ({ id, from: status(id).status as Status, followUpOn: DUE });
+  /** All a close may touch. */
+  const all = () => JSON.stringify([jobs, statusEvents, ratingEvents].map((t) => f.handle.db.select().from(t).all()));
+
+  it('closes each for the one reason, and Undo puts every row, event and signal back as it was', () => {
+    const ids = [due(), due('screening'), due('ingested'), due('interviewing')];
+    const before = all();
+    f.clock.t += 60_000;
+    const { closed, left } = f.svc.closeMany(ids.map(item), how);
+    expect([closed.map((c) => c.id), left]).toEqual([ids, []]);
+    for (const id of ids) {
+      expect(status(id)).toMatchObject({ status: 'done', outcome: 'Abandoned', followUpOn: null });
+      expect(events(id).at(-1)).toMatchObject({ toStatus: 'done', ending: 'noReply' });
+    }
+    expect(f.svc.undoCloseMany(closed, how)).toEqual({ back: ids, left: [] });
+    expect(all()).toBe(before);
+  });
+
+  it('leaves each job that is not as the list showed it, and closes the rest', () => {
+    const [ok, moved, dated, archived, done, last] = [due(), due(), due(), due(), due(), due()];
+    const items = [...[ok, moved, dated, archived, done].map(item), { ...item(ok), id: 9999 }, item(last)];
+    f.svc.setStatus(moved, 'screening', 'user', { keepFollowUp: true });
+    f.svc.patch(dated, { followUpOn: '2026-12-20' });
+    f.svc.patch(archived, { archived: true });
+    f.svc.setStatus(done, 'done', 'user', { outcome: 'Rejected' });
+    const was = [moved, dated, archived, done].map(status);
+    const r = f.svc.closeMany(items, how);
+    expect(r.closed.map((c) => c.id)).toEqual([ok, last]);
+    expect(r.left).toEqual([{ id: moved, done: false }, { id: dated, done: false }, { id: archived, done: false }, { id: done, done: true }, { id: 9999, done: false }]);
+    expect([moved, dated, archived, done].map(status)).toEqual(was);
+  });
+
+  it('a failure part way writes nothing, closing or undoing', () => {
+    const ids = [due(), due(), due()];
+    const failAt = (name: 'setStatus' | 'undoMove') => {
+      const real = f.svc[name].bind(f.svc) as (...a: unknown[]) => unknown;
+      return vi.spyOn(f.svc, name).mockImplementation(((...a: unknown[]) => { if (a[0] === ids[2]) throw new Error('disk'); return real(...a); }) as never);
+    };
+    let before = all(), spy = failAt('setStatus');
+    expect(() => f.svc.closeMany(ids.map(item), how)).toThrow('disk');
+    expect(all()).toBe(before);
+    spy.mockRestore();
+    const { closed } = f.svc.closeMany(ids.map(item), how);
+    before = all();
+    spy = failAt('undoMove');
+    expect(() => f.svc.undoCloseMany(closed, how)).toThrow('disk');
+    expect(all()).toBe(before);
+  });
+
+  it('Undo leaves alone a job changed since, by a move or by how it ended, and refuses when none is as it was', () => {
+    const [ok, reopened, outcome, ending] = [due(), due(), due(), due()];
+    const { closed } = f.svc.closeMany([ok, reopened, outcome, ending].map(item), how);
+    f.svc.setStatus(reopened, 'ingested', 'user');
+    f.svc.setStatus(outcome, 'done', 'user', { outcome: 'Rejected' });
+    f.svc.setStatus(ending, 'done', 'user', { outcome: 'Abandoned', ending: 'withdrew' });
+    const was = [reopened, outcome, ending].map(status);
+    expect(f.svc.undoCloseMany(closed, how)).toEqual({ back: [ok], left: [reopened, outcome, ending] });
+    expect([reopened, outcome, ending].map(status)).toEqual(was);
+    expect(status(ok)).toMatchObject({ status: 'applied', followUpOn: DUE, followUpReason: `ask ${ok}` });
+    expect(() => f.svc.undoCloseMany(closed, how)).toThrow('Nothing to undo.');
+    // Rejected and Accepted have no ending to tell them apart.
+    const r = due(), no = { outcome: 'Rejected' } as const, one = f.svc.closeMany([item(r)], no).closed;
+    f.svc.setStatus(r, 'done', 'user', { outcome: 'Accepted' });
+    expect(() => f.svc.undoCloseMany(one, no)).toThrow('Nothing to undo.');
+  });
+});
+
 describe('an archived job takes no AI work (item 152)', () => {
   const REFUSAL = new BadRequestException('Restore the job first');
   /** An archived job beside a live one, both with pasted text; the enqueue log starts empty. */

@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query, Req, UploadedFile, UseFilters, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { copy, Ending, IsoDate, JOBS_BATCH_MAX, LISTED_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
+import { CLOSE_MAX, copy, Ending, IsoDate, JOBS_BATCH_MAX, LISTED_MAX, ManualJobInput, Outcome, RunKind, Status, YourScoresPatch } from '@jh/shared';
 import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
 import { paired } from '../app/pairing';
@@ -38,6 +38,13 @@ const RejectedItems = z.strictObject({ items: z.array(RejectedItem).min(1).max(L
  * the look-alike the user picked, only with `same`. */
 const OkItems = z.strictObject({ items: z.array(RejectedItem.extend({ same: z.literal(true).optional(), other: z.int().positive().optional() })
   .refine((i) => i.other === undefined || i.same, { message: 'other goes with same: true' })).min(1).max(LISTED_MAX) });
+const oneEach = (items: { id: number }[]) => new Set(items.map((i) => i.id)).size === items.length;
+/** Follow-ups closed at once. `from` and `followUpOn`: what the list showed (Follow up has no snoozed or finished job). */
+const CloseBody = z.strictObject({
+  items: z.array(z.strictObject({ id: z.int().positive(), from: Status.exclude(['snoozed', 'done']), followUpOn: IsoDate })).min(1).max(CLOSE_MAX).refine(oneEach, 'each job once'),
+  outcome: Outcome, ending: Ending.optional(),
+});
+const UndoCloseBody = z.strictObject({ items: z.array(z.strictObject({ id: z.int().positive(), eventId: z.int().positive() })).min(1).max(CLOSE_MAX).refine(oneEach, 'each job once'), outcome: Outcome, ending: Ending.optional() });
 /** `source` is the Back / Undo marker, never a score. */
 const ScoresBody = z.intersection(YourScoresPatch, z.strictObject({ source: z.enum(['back', 'undo']).optional() }));
 /** `housekeeping`: the app putting jobs back (Bring them back, an Undo), which is no opinion of them. */
@@ -81,6 +88,16 @@ export class JobsController {
 
   @Post('rejected/ok/undo') undoOk(@Body() body: unknown) {
     return this.jobs.undoOk(parse(RejectedItems, body).items);
+  }
+
+  @Post('close') @HttpCode(200) close(@Body() body: unknown) {
+    const { items, ...how } = parse(CloseBody, body);
+    return this.jobs.closeMany(items, how);
+  }
+
+  @Post('close/undo') @HttpCode(200) undoClose(@Body() body: unknown) {
+    const { items, ...how } = parse(UndoCloseBody, body);
+    return this.jobs.undoCloseMany(items, how);
   }
 
   @Post('stale-ok') staleOk(@Body() body: unknown) {
