@@ -544,6 +544,22 @@ describe('read back', () => {
     el.addEventListener('change', () => el.value !== '' && (el.value = shown));
     expect(await writeField(target('Pick'), fill('4155552671'))).toBe('refused');
   });
+
+  // Backlog 288: a box with its own country picker keeps the number national and holds the country beside it, so the code
+  // we wrote is not in what it shows (intl-tel-input 29.5.13, measured in b288/page).
+  it('a box that keeps the number national shows the same number without the code: ok', async () => {
+    page('<label>Pick<input type="tel"></label>');
+    const el = $('[type=tel]');
+    el.addEventListener('change', () => el.value !== '' && (el.value = '4155552671'));
+    expect(await writeField(target('Pick'), fill('+14155552671'))).toBe('ok');
+  });
+
+  it.each(['415555267', '4155552672', '5552671'])('a box showing %s after +1 is not that number', async (shown) => {
+    page('<label>Pick<input type="tel"></label>');
+    const el = $('[type=tel]');
+    el.addEventListener('change', () => el.value !== '' && (el.value = shown));
+    expect(await writeField(target('Pick'), fill('+14155552671'))).toBe('refused');
+  });
 });
 
 describe('a file', () => {

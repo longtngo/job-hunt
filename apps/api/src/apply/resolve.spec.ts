@@ -57,6 +57,44 @@ describe('a location', () => {
   });
 });
 
+// Backlog 288: a phone box with its own country picker and no country chosen reads a bare number as a foreign one.
+describe('a phone box with no country chosen', () => {
+  const austin = ctx({ details: { ...details, city: 'Austin, TX', phone: '5125550100' } });
+  const box = (o: Partial<FillField> = {}) => f('Phone', { kind: 'tel', noCountry: true, ...o });
+  const at = (o: Partial<ApplyDetails>) => ctx({ details: { ...austin.details, ...o } });
+  const value = (field: Field, c: ResolveCtx) => one(field, c).plan?.value;
+
+  it('the saved number goes in with the US code, and the library picks the country from it', () => {
+    expect(value(box(), austin)).toBe('+15125550100');
+    // Eleven digits starting with 1 are the same number: its code is not written twice.
+    expect(value(box(), at({ phone: '15125550100' }))).toBe('+15125550100');
+    expect(value(box(), at({ city: 'Washington, DC' }))).toBe('+15125550100');
+  });
+
+  it('every other case keeps the saved number exactly as it is', () => {
+    const cases: [string, Field, ResolveCtx, string][] = [
+      ['a number that carries its own code', box(), at({ phone: '+44 20 7946 0000' }), '+44 20 7946 0000'],
+      // A code of its own is never written a second time, and the number keeps the shape it was saved in.
+      ['a number that already carries the US code', box(), at({ phone: '+1 512 555 0100' }), '+1 512 555 0100'],
+      ['nine digits', box(), at({ phone: '512555010' }), '512555010'],
+      ['eleven digits that do not start with 1', box(), at({ phone: '442079460000' }), '442079460000'],
+      ['a city in Canada', box(), at({ city: 'Toronto, ON' }), '5125550100'],
+      ['a city with another country named', box(), at({ city: 'Toronto, ON, Canada' }), '5125550100'],
+      ['a city with no state', box(), at({ city: 'Austin' }), '5125550100'],
+      ['no city', box(), at({ city: '' }), '5125550100'],
+      ['an unmarked box', f('Phone', { kind: 'tel' }), austin, '5125550100'],
+    ];
+    for (const [what, field, c, want] of cases) expect(value(field, c), what).toBe(want);
+  });
+
+  it('a value the person typed stays, and a saved answer is written word for word', () => {
+    expect(one(box({ value: '2125550100', userValue: true }), austin).plan).toMatchObject({ action: 'keep', value: '2125550100', source: 'typed' });
+    // No profile phone at all: the saved answer of that form goes in as saved wrote it, with no code added.
+    const c = ctx({ details: { ...austin.details, phone: undefined }, saved: [saved('Phone', '212 555 0100')] });
+    expect(one(box(), c).plan).toMatchObject({ value: '212 555 0100', source: 'saved' });
+  });
+});
+
 describe('matchOption', () => {
   it('options exact', () => {
     expect(matchOption(['Canada', 'United States'], ' united states ')).toEqual({ option: 'United States', loose: false });

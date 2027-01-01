@@ -43,6 +43,8 @@ export type Field = {
   placeholder: string | null /* a select's own empty choice (an option with an empty value, or disabled), still among options */;
   section: string /* its fieldset's legend, else the nearest heading before it in its form; '' for none */;
   maxLength?: number /* a text input's or textarea's maxlength, when it has one */;
+  /** A phone box whose own country picker shows no country: react-phone-number-input's select on "International" (ZZ), or intl-tel-input's globe. The page would read a bare number as a foreign one. */
+  noCountry?: boolean;
 };
 /** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
 // Letter-bounded where a word is short or common ("pin" in opinion, "code" in zip code, "tax" in tax status).
@@ -935,6 +937,27 @@ export function scan(
     return box ? rsValues(el, box).join(', ') : el.value;
   };
 
+  /** A phone box whose own country picker shows no country, so the page reads a bare number as a foreign one (backlog 288).
+   *  Two shapes, recognised positively; anything else stays unmarked. react-phone-number-input: the country `<select>` sits
+   *  inside the box's own wrapper, at opacity 0 on purpose, so it is looked for directly and the fields listed stay the
+   *  same. intl-tel-input: the box is inside `.iti`, whose globe is its no-country flag.
+   *  ponytail: the wrapper is the closest ancestor holding only this one text or tel input, so a picker one level above it
+   *  is not seen; both shapes are keyed on the two libraries' markup. Upgrade path: a re-capture and a wider walk once a
+   *  live page needs it. */
+  const noCountry = (el: HTMLInputElement): boolean => {
+    if (el.type !== 'tel') return false;
+    const iti = el.closest('.iti');
+    if (iti !== null) return iti.querySelector('.iti__globe') !== null;
+    const OTHER = 'input[type=text], input[type=tel], textarea';
+    for (let box = el.parentElement, up = 0; box && up < 3; up++, box = box.parentElement) {
+      // A wrapper holding another text or tel input is not this box's own: the walk goes on past it.
+      if ([...box.querySelectorAll(OTHER)].some((x) => x !== el)) continue;
+      const sel = box.querySelector('select');
+      return sel !== null && sel.value === 'ZZ' && [...sel.options].some((o) => o.value !== 'ZZ' && /^[A-Z]{2}$/.test(o.value));
+    }
+    return false;
+  };
+
   /** The fieldset legend, else the nearest heading before `el` inside its form (a page heading is the job's, not a section). */
   const sectionOf = (el: Own): string => {
     const legend = el.closest('fieldset')?.querySelector(':scope > legend');
@@ -1028,6 +1051,7 @@ export function scan(
             ? ([...el.options].map((o) => (o.value === '' || o.disabled ? norm(o.text) : '')).find(Boolean) ?? null)
             : null,
         ...((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0 ? { maxLength: el.maxLength } : {}),
+        ...(u.kind === 'tel' && el instanceof HTMLInputElement && noCountry(el) ? { noCountry: true } : {}),
       };
     });
 

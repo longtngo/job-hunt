@@ -7,7 +7,7 @@
 // fits is asked; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
-import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { AGE_ELIGIBILITY, clean, gate, isCut, isPay, loneBox, seriousTopics } from './held';
@@ -397,6 +397,19 @@ export const ask = (f: Field, reason: Question['reason'], context: string | null
     },
   };
 };
+/** The saved phone for a box whose own country picker shows no country (backlog 288): `+1` and its ten digits, so the
+ *  library picks the country from the code. Only for a US city and a number that carries no code of its own; every other
+ *  saved number goes in exactly as it is. Never a typed value or a saved answer of that form: only the profile's phone. */
+const picker = (f: Field, d: ApplyDetails): string | undefined => {
+  if (f.noCountry !== true) return undefined;
+  const saved = (d.phone ?? '').trim();
+  if (saved.startsWith('+')) return undefined;
+  const digits = saved.replace(/\D/g, '');
+  if (digits.length !== 10 && !(digits.length === 11 && digits.startsWith('1'))) return undefined;
+  if (!isUsPlace(d.city ?? '')) return undefined;
+  return `+1${digits.length === 11 ? digits.slice(1) : digits}`;
+};
+
 const skip = (f: Field): FillPlan => ({ fieldId: f.id, action: 'skip' });
 const leftAimed = (f: Field, aim: Aim): FillPlan => ({ ...skip(f), aimed: true, source: aim === 'trap' ? 'aimed' : 'left-blank' });
 /** A field aimed at an AI with no answer from the user: an optional trap is left alone, anything else is asked. */
@@ -425,7 +438,8 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   const key = unnamed(f) ? '' : savedKey(f.label); // no key: no saved answer by its words
   const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
-  const byProfile = p && (put(f, p[1](c.details), 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, p[1](c.details) ?? '') ?? undefined, 'profile') : null));
+  const profiled = p?.[1](c.details);
+  const byProfile = p && (put(f, p[0] === PHONE ? picker(f, c.details) ?? profiled : profiled, 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, profiled ?? '') ?? undefined, 'profile') : null));
   // Held (consent, signature, only the user's): never guessed. A profile value of the user's own question still fills, but never
   // as a signature; "only you" also takes their own word-for-word saved answer.
   const g = gate(f, weakToo(cls));

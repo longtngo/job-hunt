@@ -3,10 +3,12 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { request } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
+import { profile } from '../db/schema';
 import { FillController } from './fill.controller';
 import { FillService } from './fill.service';
-import { field, setup, type Setup } from './test-fill';
+import { DETAILS, field, setup, type Setup } from './test-fill';
 
 @Controller('other')
 class OtherController {
@@ -55,6 +57,19 @@ describe('/api/fill', () => {
     expect([got.status, got.cache, got.body.id]).toEqual([200, 'no-store', r.body.id]);
     expect((await send('DELETE', `/api/fill/${r.body.id}`)).status).toBe(204);
     expect((await send('GET', `/api/fill/${r.body.id}`)).status).toBe(404);
+  });
+
+  // Backlog 288: the mark on a phone box must survive the request's own schema, or the rules never see it.
+  it('a marked phone box arrives marked and takes the US code; an unmarked one keeps the saved number', async () => {
+    s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, phone: '5125550100', city: 'Austin, TX' }) }).where(eq(profile.id, 1)).run();
+    try {
+      const marked = await send('POST', '/api/fill', body([field('p', 'Phone', { kind: 'tel', noCountry: true })]));
+      expect(marked.body.items[0]).toMatchObject({ state: 'fill', value: '+15125550100' });
+      const plain = await send('POST', '/api/fill', body([field('q', 'Phone', { kind: 'tel' })]));
+      expect(plain.body.items[0]).toMatchObject({ state: 'fill', value: '5125550100' });
+    } finally {
+      s.h.db.update(profile).set({ applyJson: JSON.stringify(DETAILS) }).where(eq(profile.id, 1)).run();
+    }
   });
 
   it('101 fields: 100 answered, one left', async () => {

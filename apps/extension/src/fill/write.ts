@@ -422,12 +422,16 @@ export function readBack(t: Target): string {
   return (scan(scanArgs({ formKnown: false, written: {}, nextId }, probe)) as unknown as { shows: string[] }).shows.join(', ');
 }
 
-/** The page may show what was typed in its own form: a phone number with its punctuation and country code. */
+/** The page may show what was typed in its own form: a phone number with its punctuation and country code. A box with its
+ *  own country picker keeps the number national and holds the country beside it, so the code we wrote is not in what it
+ *  shows (backlog 288, measured on intl-tel-input 29.5.13 and react-phone-number-input 3.4.18): the same number without
+ *  its 1-3 digit code. */
 function kept(kind: Field['kind'], shows: string, wanted: string): boolean {
   if (shows === wanted) return true;
   if (kind !== 'tel') return false;
   const [a, b] = [shows.replace(/\D/g, ''), wanted.replace(/\D/g, '')];
-  return b.length >= 7 && a.endsWith(b) && a.length - b.length <= 3;
+  if (b.length >= 7 && a.endsWith(b) && a.length - b.length <= 3) return true;
+  return wanted.startsWith('+') && [1, 2, 3].some((n) => b.slice(n).length >= 7 && a === b.slice(n));
 }
 
 const empty = (f: Field, els: HTMLElement[]) =>

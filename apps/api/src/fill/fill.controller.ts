@@ -10,7 +10,7 @@ const FillField = z.object({
   id: z.string().min(1).max(100),
   kind: z.enum(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select', 'radio', 'checkbox', 'file', 'buttons', 'combobox']),
   label: text, name: text.nullable(), required: z.boolean(), options: texts, value: text, stamped: z.boolean(), userValue: z.boolean(),
-  formValue: text, attrs: text, placeholder: text.nullable(), section: text,
+  formValue: text, attrs: text, placeholder: text.nullable(), section: text, noCountry: z.boolean().optional(),
   optionNames: texts.optional(), optionValues: texts.optional(), optionTicked: z.array(z.boolean()).optional(), chosen: texts.optional(),
   formValues: texts.optional(), was: text.optional(), maxLength: z.number().int().positive().optional(), cut: z.literal(true).optional(),
 });

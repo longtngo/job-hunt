@@ -56,6 +56,14 @@ export function placeOption(options: string[], place: string): string | null {
   return null;
 }
 
+/** Whether `place` is a city of the United States: a region that is one of the 50 states or DC, and no other country named. The same reading `placeOption` and `dialOption` make of it. */
+export function isUsPlace(place: string): boolean {
+  const parts = place.split(',').map(key);
+  if (parts.length < 2 || parts.length > 3 || parts.some((p) => !p)) return false;
+  const [, region, country] = parts;
+  return (!country || US.includes(country)) && US_STATES.some((s) => s.includes(region));
+}
+
 /** The one option of a phone's country list ("United States +1") for the country of `place`, or null. Only when every option ends in a dial code; a `phone` written with its own code must agree. */
 export function dialOption(options: string[], place: string, phone: string): string | null {
   const parts = place.split(',').map(key);

@@ -25,7 +25,7 @@ export const WHY = '<label>Why us<textarea name="why" required></textarea></labe
 
 /** A string is a detail, `ai` an AI answer, `wait` one still pending; a label not named is left. */
 export type Answer = string | { ai: string } | 'wait' | { file: string };
-export type Field = { id: string; label: string; required: boolean; value: string; cut?: true; options: string[]; kind: string };
+export type Field = { id: string; label: string; required: boolean; value: string; cut?: true; options: string[]; kind: string; noCountry?: boolean };
 
 export async function fakeApp() {
   const state = {
