@@ -66,6 +66,11 @@ export async function fakeApp() {
         res.writeHead(200, { 'content-type': 'application/json' });
         return void res.end(JSON.stringify({ id: 1, state: 'moved', job: { id: 3, title: 'Engineer', company: 'Acme' }, answers: 1, stage: 'Applied' }));
       }
+      // No reading by the AI here: fill-read.chrome.spec.ts has those.
+      if (path.startsWith('/api/fill/read')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return void res.end(JSON.stringify({ refused: 'page' }));
+      }
       let id = path.split('/').pop()!;
       if (req.method === 'DELETE') state.deletes.push(id);
       if (req.method === 'GET') state.gets++;

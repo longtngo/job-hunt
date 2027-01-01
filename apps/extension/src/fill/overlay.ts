@@ -8,9 +8,10 @@ import { keepFromPage, raise, SETTLE_MS, trusted, unwatch, watch } from '../cont
 import { deepActive, holdEnter, inOurs, OUR_HOSTS, typing } from '../content/submit-guard';
 import { aiWords, TEXTS } from '../texts';
 import type { createEngine, Entry } from './engine';
+import { pointAt } from './point';
 import { elementsOf, guarded, labelsOf, onePass, standIn } from './write';
 
-type Engine = Pick<ReturnType<typeof createEngine>, 'entries' | 'clearable' | 'words' | 'check' | 'clear' | 'putBack' | 'blur' | 'next'>;
+type Engine = Pick<ReturnType<typeof createEngine>, 'pointed' | 'pointing' | 'entries' | 'clearable' | 'words' | 'check' | 'clear' | 'putBack' | 'blur' | 'next'>;
 type Act = 'ok' | 'ghost' | 'clear' | 'back';
 /** Where the answer came from: a line, and for a saved answer the question it was saved for. */
 type Source = { source?: string; question?: string };
@@ -220,7 +221,7 @@ function view(e: Entry, run: string): View | undefined {
       };
     case 'left': {
       const aimed = e.why === 'trap' || e.why === 'ai-use';
-      if (!e.required && !aimed) return;
+      if (!e.required && !aimed && e.why !== 'cant-read') return;
       return {
         ...(e.required && { mark: 'left' }),
         tag: { word: e.why === 'trap' ? TEXTS.tagAimed : TEXTS.tagLeft, tone: 'left', icon: 'pen' },
@@ -228,7 +229,7 @@ function view(e: Entry, run: string): View | undefined {
       };
     }
     case 'unread':
-      return { mark: 'left', tag: { word: TEXTS.tagUnread, tone: 'left', icon: 'ask' } };
+      return { mark: 'left', tag: { word: e.reading ? TEXTS.tagReading : TEXTS.tagUnread, tone: 'left', icon: 'ask' } };
     case 'stuck':
       return {
         mark: 'left',
@@ -381,6 +382,7 @@ export function createOverlay(engine: Engine) {
   /** The button that gets the focus once it is drawn: the one pressed is gone. */
   let wantFocus: string | undefined;
   let frame: number | undefined;
+  let pointer: (() => void) | undefined;
   let gone = false;
   /** The person's Tab is moving the cursor on the page, this way. Set for the key's own task only. */
   let tabbing: { back: boolean } | undefined;
@@ -748,7 +750,10 @@ export function createOverlay(engine: Engine) {
     frame = undefined;
     const held = (root.activeElement as HTMLElement | null)?.dataset['k'];
     // All reads of the page first, then all writes: one layout a draw.
-    const entries = engine.entries();
+    // The page moved on, or the run ended: nothing is pointed at any more.
+    if (pointer && !engine.pointing()) pointer = void pointer();
+    // None of them while the person looks for a question.
+    const entries = pointer ? [] : engine.entries();
     fieldsOf(entries);
     // The window without its scroll bars: what reaches under one is cut.
     const se = document.scrollingElement ?? document.documentElement;
@@ -982,7 +987,7 @@ export function createOverlay(engine: Engine) {
   }
 
   function onKey(ev: KeyboardEvent): void {
-    if (!ev.isTrusted) return;
+    if (!ev.isTrusted || pointer) return;
     // A key in our own tags is part of the detour; a page that takes the cursor back between two such keys is still told.
     if (!root.activeElement) theirs(ev);
     // Their Tab ends any wait for a tag of ours. With the cursor on nothing it has lost its place: back to the question,
@@ -1023,8 +1028,26 @@ export function createOverlay(engine: Engine) {
   return {
     draw,
     open,
+    /** The person is to press the question we missed. */
+    point(): void {
+      openId = undefined;
+      pointer?.();
+      pointer = pointAt((at) => {
+        pointer = undefined;
+        void engine.pointed(at);
+        draw();
+      });
+      draw();
+    },
+    /** They gave up in the panel. */
+    unpoint(): void {
+      pointer?.();
+      pointer = undefined;
+      draw();
+    },
     destroy(): void {
       gone = true;
+      pointer?.();
       listening.abort();
       clearInterval(follow);
       if (frame !== undefined) cancelAnimationFrame(frame);

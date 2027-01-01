@@ -3,10 +3,11 @@
 import { postingOf, urlKey } from '@jh/shared';
 import { held, OUR_HOSTS, sentSince } from '../content/submit-guard';
 import { submitButtons } from '../content/submits';
-import { idle, type TopIdle } from './dropdown';
+import { idle, readOptions, type TopIdle } from './dropdown';
 import { createEngine, type EngineIo, type Kept } from './engine';
 import { createOverlay } from './overlay';
 import { watchSends } from './send-watch';
+import { cantRead, readForm, worth, type ReadWhat } from './read-form';
 import { elementsOf, gaps, locate, onePass, readBack, readFields, restore, sleep, touched, gave, gestureSince, writeField } from './write';
 
 const SETTLE_MS = 500;
@@ -178,6 +179,17 @@ function boot(): Fill {
       readFields, gaps, element, locate, held, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
       ask: (fields, resume) => send({ type: 'fill-ask', fields, gaps: gaps().map(({ kind, required }) => ({ kind, required })), ...(resume && { resume }) }),
       poll: () => send({ type: 'fill-poll' }),
+      // Never there, in the page or in a frame of it: the worker and the app say no too.
+      ...(!/(^|\.)linkedin\.com$/.test(location.hostname) && {
+        worth, cantRead,
+        read: (what: ReadWhat, signal: AbortSignal) =>
+          readForm(what, {
+            start: (body) => send({ type: 'fill-read', ...body, wrote: mine.wrote(), page: page() }),
+            poll: (id) => send({ type: 'fill-read-poll', id }),
+            stop: (id) => void send({ type: 'fill-read-stop', id }),
+            options: readOptions, idle, topIdle, wait: sleep, clock: () => Date.now(),
+          }, signal),
+      }),
       stop: () => {
         if (!hearing && mine === engine) void send({ type: 'fill-stop' });
       },
@@ -213,6 +225,15 @@ function boot(): Fill {
     else if (m.what === 'put-back') void engine.putBack(id);
     else if (m.what === 'go') {
       if (id !== undefined) tags?.open(id);
+    }
+    else if (m.what === 'missing') void engine.missing();
+    else if (m.what === 'read') void engine.readAgain();
+    else if (m.what === 'point') {
+      engine.point();
+      if (engine.pointing()) tags?.point();
+    } else if (m.what === 'unpoint') {
+      tags?.unpoint();
+      void engine.pointed();
     }
     else if (m.what === 'retry') void engine.retry();
     else if (m.what === 'more') void engine.more();

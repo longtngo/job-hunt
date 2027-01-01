@@ -45,9 +45,20 @@ export type Field = {
   maxLength?: number /* a text input's or textarea's maxlength, when it has one */;
   /** A phone box whose own country picker shows no country: react-phone-number-input's select on "International" (ZZ), or intl-tel-input's globe. The page would read a bare number as a foreign one. */
   noCountry?: boolean;
-  /** A `select` whose list the page hides behind a box it draws itself (bunq): written by pressing that box and the option in its list. */
+  /** A list the page draws itself (bunq's box over a native one it hides; one the AI named): written by pressing its box and the option. */
   drawn?: true;
+  /** The AI named it (backlog 5): this reader had not read it. */
+  found?: true;
+  /** By it stands text that gives orders to an AI. */
+  aimed?: true;
 };
+/**
+ * A question the AI named and this reader had not read (backlog 5), kept by the extension from read to read: its elements in the order of its
+ * choices. Its label must still stand by them, and the reader takes everything else from the page. `signs`: how its elements are told once the page has drawn them anew.
+ */
+export type Found = { els: Element[]; kind: FieldKind; label: string; required: boolean; options: string[]; drawn?: true; aimed?: true; signs?: string[]; /** All the page says of it, as first read: another text there is another question. */ says?: string; /** What a person presses for a file box the page hides: the AI named that. */ at?: Element };
+/** The form as numbered lines for the AI, and the element of each number (1 is the first). */
+export type Outline = { text: string; els: Element[] };
 /** A question the form shows that no field was read for (backlog 5). `kind` is what stands there, for the log: no word of the page. */
 export type Gap = { id: string /* data-jh-g value */; label: string; required: boolean; kind: 'list' | 'choice' | 'text' | 'file' | 'buttons' };
 /** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
@@ -75,6 +86,8 @@ export type PageRead = {
   chips: { label: string; name: string }[];
   /** What the form asks and `fields` does not hold. Empty with no form. */
   gaps: Gap[];
+  /** An `Outline` when asked for. null: there is nothing here that looks like an application. */
+  outline?: unknown;
 };
 
 /** Tested after trimming non-letters at both ends. */
@@ -100,6 +113,17 @@ export type Known = {
   formKnown: boolean;
   written: Record<string, string>;
   nextId: number;
+  /** An `InPage`, from `quietScan` alone: it holds elements, which no other caller can pass into the page. */
+  inPage?: unknown;
+};
+/** What only a caller in the page itself can give (backlog 5). */
+export type InPage = {
+  /** The questions the AI named, in this document. Their `els` follow the page. */
+  found?: Found[];
+  /** Fields the AI says the page marks as required. */
+  raised?: WeakSet<Element>;
+  /** Write the outline too: of the form, or of the block `at`. */
+  outline?: { at?: Element };
 };
 type Re = { s: string; f: string };
 const re = (r: RegExp): Re => ({ s: r.source, f: r.flags });
@@ -128,6 +152,7 @@ export function scan(
     (r) => new RegExp(r.s, r.f),
   );
   let nextId = a.nextId;
+  const given = (a.inPage ?? {}) as InPage;
   /** Text read off the page: no control or bidi-override characters (a newline and a tab stay). */
   const strip = (t: string) => t.replace(/[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu, '');
   // Collapsed again after the strip: a mark between two spaces leaves two, and a text normed twice must read the same.
@@ -1047,11 +1072,11 @@ export function scan(
   };
 
   /** The fieldset legend, else the nearest heading before `el` inside its form (a page heading is the job's, not a section). */
-  const sectionOf = (el: Own): string => {
+  const sectionOf = (el: Element, within: Element | null = (el as Own).form): string => {
     const legend = el.closest('fieldset')?.querySelector(':scope > legend');
     const t = legend ? joined(legend) : '';
-    if (t || !el.form) return t;
-    const heads = [...el.form.querySelectorAll('h1, h2, h3, h4, h5, h6, [role=heading]')].filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (t || !within) return t;
+    const heads = [...within.querySelectorAll('h1, h2, h3, h4, h5, h6, [role=heading]')].filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
     const h = heads.at(-1);
     return h ? joined(h) : '';
   };
@@ -1096,6 +1121,7 @@ export function scan(
           MARK.test(u.label) ||
           // Its group's name carries the mark (Personio: "Name*" over First and Last).
           (MARK.test(groupName(el)) && !/\boptional\b/i.test(u.label)) ||
+          given.raised?.has(el) === true ||
           !!u.marked,
         options:
           u.kind === 'buttons'
@@ -1153,6 +1179,197 @@ export function scan(
       };
     });
 
+  // The questions the AI named (backlog 5). The words that decide what may be told (section, name, nearby text) are read here, never the AI's.
+  const squash = (t: string) => t.toLowerCase().replace(/[\s*✱]+/g, '');
+  const listedEls = new Set<Element>(units.filter((u) => inScope(u.els[0])).flatMap((u) => [...u.els, ...[u.input, drawnBox(u.els[0])].filter((e) => !!e)]));
+  const foundEls = new Set<Element>();
+  /** What tells an element from its neighbours after a redraw. A list's own label may say what is chosen in it. */
+  const signOf = (q: Found, e: Element) =>
+    JSON.stringify([e.localName, ...['type', 'role', 'name', 'placeholder', 'aria-haspopup', ...(q.drawn ? [] : ['aria-label'])].map((x) => e.getAttribute(x)), q.els.length > 1 || e.hasAttribute('aria-pressed') ? joined(e) : '']);
+  const CONTROL =
+    'input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), textarea, select, [role=radio], [role=checkbox], [role=switch], [role=combobox], [role=listbox], [role=textbox], [role=searchbox], [role=spinbutton], [role=slider], [contenteditable]:not([contenteditable=false]), button[aria-haspopup=listbox], [role=button][aria-haspopup=listbox]';
+  const HEADS = 'label, legend, h1, h2, h3, h4, h5, h6, [role=heading]';
+  const blockOf = (n: Node): Element | null => {
+    let p = n.parentElement;
+    while (p && p !== document.body && /^(?:inline|contents)/.test(getComputedStyle(p).display)) p = p.parentElement;
+    return p;
+  };
+  const isAfter = (x: Node, y: Node) => (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const isBox = (e: Element) => (e instanceof HTMLInputElement ? checkable(e) : e.matches('[role=radio], [role=checkbox], [role=switch]'));
+  /** What answers a question: the controls a person sees, what the code reads, what the AI named. */
+  let answers: Element[] | undefined;
+  const answersNow = () => {
+    answers ??= [...new Set([...[...document.querySelectorAll(CONTROL)].filter((e) => visible(e) && !cutAway(e)), ...listedEls, ...(given.found ?? []).flatMap((q) => q.els).filter((e) => e.isConnected)])];
+    return answers;
+  };
+  const apart = (o: Element, els: Element[]) => !els.some((e) => e === o || e.contains(o) || o.contains(e));
+  /** The controls before and after these, in the page's order. */
+  const around = (el: Element, els: Element[]) => {
+    const last = els.at(-1)!;
+    let prev: Element | undefined;
+    let next: Element | undefined;
+    for (const o of answersNow()) {
+      if (!apart(o, els)) continue;
+      if (isAfter(o, el)) { if (!prev || isAfter(prev, o)) prev = o; }
+      else if (isAfter(last, o) && (!next || isAfter(o, next))) next = o;
+    }
+    return { prev, next };
+  };
+  type Line = { at: Element | null; t: string };
+  /** The shown text from `from` to `to`, one entry for each block of the page. */
+  const linesIn = (from: Element | null, to: Element | null, within: Element = document.body, but: Element[] = []): Line[] => {
+    const out: Line[] = [];
+    const w = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+    if (from) w.currentNode = from;
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (to && (to.contains(n) || !isAfter(n, to))) break;
+      const t = n as Text;
+      if (from?.contains(t) || but.some((e) => e.contains(t)) || !t.data.trim() || !t.parentElement || t.parentElement.closest(NOT_TEXT) || !cssShown(t.parentElement)) continue;
+      const at = blockOf(t);
+      if (out.length && out.at(-1)!.at === at) out.at(-1)!.t += t.data;
+      else out.push({ at, t: t.data });
+    }
+    return out.map((l) => ({ ...l, t: norm(l.t) })).filter((l) => l.t !== '');
+  };
+  /** The boxes around these elements that hold no other question's control, the smallest first. */
+  const ownBoxes = (els: Element[]): Element[] => {
+    const out: Element[] = [];
+    for (let p = parentOf(els[0]); p && p !== document.body && !answersNow().some((o) => apart(o, els) && p?.contains(o)); p = parentOf(p)) out.push(p);
+    return out;
+  };
+  /** Labels in one row and their controls in the next: the label at this one's place. */
+  const inRow = (up: Line[], el: Element, prev: Element | undefined): Line[] => {
+    const run = [el];
+    for (let p = prev; p && !linesIn(p, run[0]).length; p = around(p, [p]).prev) run.unshift(p);
+    const at = run.length - 1;
+    for (let n = around(el, [el]).next; n && !linesIn(run.at(-1)!, n).length; n = around(n, [n]).next) run.push(n);
+    if (run.length < 2) return up;
+    const first = at ? linesIn(around(run[0], [run[0]]).prev ?? null, run[0]) : up;
+    const row = first.slice(-run.length);
+    const like = (l: Line) => `${l.at?.localName} ${l.at?.className}`;
+    return row.length === run.length && row.every((l) => like(l) === like(row[0]) && l.at?.parentElement === row[0].at?.parentElement) ? [row[at]] : up;
+  };
+  /**
+   * What the page itself asks at these elements, when that holds the AI's words; null when it does not. Only the text after the control
+   * before them counts, and their own names: one question's words are never taken for its neighbour's. `label`: the whole of the line that
+   * says it, for the AI may say less than the page ("Email" for "Your manager's email"); `near`: all that stands there.
+   */
+  const asks = (q: Found, els: Element[]): { label: string; near: string } | null => {
+    const want = squash(q.label.replace(MARK, ''));
+    if (want === '') return null;
+    const [el] = els;
+    // A file box the page hides may stand anywhere: its button is where the question is.
+    const at = q.at ?? el;
+    const { prev, next } = around(at, q.at ? [...els, q.at] : els);
+    // What stands in the box of the control before is that one's hint, or its label.
+    const theirs = prev && ownBoxes([prev]).at(-1);
+    const up = inRow(linesIn(prev ?? null, at).filter((l) => !(l.at && theirs?.contains(l.at))), at, prev).map((l) => l.t).slice(-12);
+    const near = up.slice(-4).join(' ').slice(-290);
+    /** The words nearest around it that are in no other question's box. */
+    const box = ownBoxes(q.at ? [q.at, ...els] : els).map((p) => linesIn(null, null, p, els).map((l) => l.t)).find((l) => l.length) ?? [];
+    const from = (lines: string[]) => {
+      // The fewest lines together that say it, the nearest first.
+      for (let n = 1; n <= Math.min(6, lines.length); n++)
+        for (let i = lines.length - n; i >= 0; i--) {
+          const t = lines.slice(i, i + n).join(' ');
+          if (squash(t).includes(want)) return { label: t, near };
+        }
+      return null;
+    };
+    const group = el.closest('[role=radiogroup], [role=group], fieldset');
+    const labels = [...((el as HTMLInputElement).labels ?? [])].map(joined);
+    const own = [el, ...(group && els.every((e) => group.contains(e)) && ![...listedEls].some((o) => group.contains(o)) ? [group] : [])]
+      .flatMap((e) => [labelledBy(e), ...['aria-label', 'placeholder', 'title'].map((x) => norm(e.getAttribute(x)))]);
+    own.push(...labels);
+    if (q.at) own.push(joined(q.at));
+    // A list's own name may say what is chosen in it, and then changes with it: the words over it go first.
+    const shows = q.drawn ? joined(el) : '';
+    const names = (q.drawn ? from(up) : null) ?? from(own.map((t) => (shows ? norm(t.replace(shows, '')) : t)).filter((t) => t !== '' && !(q.drawn && q.options.includes(t))));
+    if (q.els.length > 1 || !isBox(el)) return names ?? from(up) ?? from(box);
+    // One box: its words are right by it, mostly after it, and those before it are the box's before it.
+    const beside = joined(el) || labels[0] || labelledBy(el) || (box.length === 1 ? box[0] : '') || linesIn(el, next ?? null)[0]?.t || '';
+    if (beside === '') return names ?? from(up);
+    const said = names ?? from([beside]);
+    if (said) return { ...said, near };
+    const [words] = q.options;
+    return words && squash(words) !== want && squash(beside).includes(squash(words)) && !(prev && isBox(prev)) ? from(up) : null;
+  };
+  /** How many are chosen, which a label may count: "Skills (0 of 1)". */
+  const counted = (t: string) => t.replace(/\(?\d+\s*(?:of|\/)\s*\d+\)?|\(\d+\)/g, '').replace(/\s+/g, ' ').trim();
+  /** More at the same place is the page's complaint, or another question. */
+  const COMPLAINS = /\b(?:required|invalid|error|please|must|missing|can(?:no|')t)\b/i;
+  /** The elements of a question the page drew anew: the only ones like them that stand by its label. */
+  const held = new Set((given.found ?? []).flatMap((q) => q.els).filter((e) => e.isConnected));
+  const lost = (given.found ?? []).filter((q) => q.signs && q.els.some((e) => !e.isConnected));
+  const again = (q: Found): Element[] | null => {
+    const like = q.signs!.map((sign) => {
+      const [tag] = JSON.parse(sign) as [string];
+      return [...document.querySelectorAll(CSS.escape(tag))].filter((e) => !listedEls.has(e) && !held.has(e) && signOf(q, e) === sign);
+    });
+    const firsts = like[0].filter((e) => asks(q, [e]));
+    // Two that read the same ("State" twice): in the order they had, when none of them is missing.
+    const twins = lost.filter((o) => o.says === q.says && o.signs?.join() === q.signs!.join());
+    if (!firsts.length || firsts.length !== twins.length) return null;
+    const out = [firsts[twins.indexOf(q)]];
+    for (const more of like.slice(1)) {
+      const next = more.find((e) => out.at(-1)!.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (!next) return null;
+      out.push(next);
+    }
+    return out;
+  };
+  // All of them before any is taken: each is looked for beside the others.
+  const refound = new Map(lost.map((q) => [q, again(q)]));
+  const foundField = (q: Found): Field[] => {
+    const now = refound.get(q);
+    if (now) q.els = now;
+    const { els, kind } = q;
+    const [el] = els;
+    // What the code reads itself is the code's.
+    if (!els.every((e) => e.isConnected && enabled(e) && !listedEls.has(e) && !foundEls.has(e))) return [];
+    const said = asks(q, els);
+    if (!said) return [];
+    const says = said.label.replace(MARK, '').trim();
+    const same = q.says === undefined || counted(q.says) === counted(says) || (says.startsWith(q.says) && COMPLAINS.test(says.slice(q.says.length)));
+    // Drawn anew, it is not that question. In place it is a new one on the same element, as with one the code reads.
+    if (!same && now) return [];
+    q.says = same ? (q.says ?? says) : says;
+    const label = q.says.length > 299 ? `${q.says.slice(0, 299)}…` : q.says;
+    // Only a choice or a file box may be styled away, and then what is around it shows.
+    const styled = (e: Element) => {
+      if (!checkable(e as Input) && !isFile(e)) return false;
+      if (q.at && visible(q.at)) return true;
+      for (let p = parentOf(e), i = 0; p && i < 4 && ![...listedEls].some((o) => p?.contains(o)); p = parentOf(p), i++) if (visible(p)) return true;
+      return false;
+    };
+    if (!els.every((e) => (visible(e) && !cutAway(e)) || styled(e))) return [];
+    q.signs = els.map((e) => signOf(q, e));
+    for (const e of els) foundEls.add(e);
+    const on = (e: Element) => (checkable(e as Input) ? (e as HTMLInputElement).checked : (e.getAttribute('aria-checked') ?? e.getAttribute('aria-pressed')) === 'true');
+    const group = kind === 'radio' || kind === 'checkbox' || kind === 'buttons';
+    const shows = q.drawn ? joined(el) || norm((el as HTMLInputElement).value) : '';
+    const chosen = group ? q.options.filter((_, i) => on(els[i]))
+      : q.drawn ? q.options.filter((o) => o === shows)
+        : el instanceof HTMLSelectElement ? [...el.selectedOptions].map((o) => norm(o.text)) : undefined;
+    const value = strip(group || q.drawn ? chosen!.join(', ') : valueOf({ els: els as Own[], kind, label, form: null }));
+    const box = el.closest('form') ?? document.body;
+    const near = [named(el as Own), before(parentOf(el), el), groupName(el)].filter((t) => t && squash(t) !== squash(label));
+    const { id, stamped, was } = stamp(els, 'jhF', label);
+    return [{
+      id, kind, label, name: el.getAttribute('name'), found: true,
+      required: q.required || MARK.test(said.label) || els.some((e) => e.matches(REQ)),
+      options: el instanceof HTMLSelectElement ? [...el.options].map((o) => norm(o.text)).filter(Boolean) : q.options,
+      value, stamped, userValue: value !== '', formValue: group || q.drawn ? value : isFile(el) ? '' : (el as HTMLInputElement).value,
+      ...(chosen && { chosen }), ...(was && { was }), ...(q.drawn && { drawn: true as const }), ...(q.aimed && { aimed: true as const }),
+      attrs: [el.id, ...['autocomplete', 'placeholder', 'aria-label', 'title'].map((x) => el.getAttribute(x)), ...near].map(norm).join(' ').slice(0, 300) + (squash(said.near) === squash(says) ? '' : ` ${said.near}`),
+      section: sectionOf(el, box),
+      placeholder: el instanceof HTMLSelectElement ? ([...el.options].map((o) => (o.value === '' || o.disabled ? norm(o.text) : '')).find(Boolean) ?? null) : null,
+      ...((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0 && { maxLength: el.maxLength }),
+      ...(kind === 'tel' && noCountry(el as HTMLInputElement) && { noCountry: true }),
+    }];
+  };
+  fields.push(...(given.found ?? []).flatMap(foundField));
+
   const asControl = (el: Element | undefined): Control | null =>
     el ? { id: stamp([el], 'jhC').id, text: textOfControl(el), names: namesOfControl(el) } : null;
   const controls = [...document.querySelectorAll(CONTROLS)];
@@ -1176,7 +1393,7 @@ export function scan(
   for (const e of document.querySelectorAll<HTMLElement>('input[type=radio][data-jh-f], input[type=checkbox][data-jh-f], button[data-jh-f]'))
     // A button is stamped only as part of a pair this read took (only an Ashby pair has one), so one outside every pair
     // drops its stamp whether or not its question is read now.
-    if (!all.includes(e as Input) && (e.localName === 'button' || read.has(e.dataset['jhF'] ?? ''))) delete e.dataset['jhF'];
+    if (!all.includes(e as Input) && !foundEls.has(e) && (e.localName === 'button' || read.has(e.dataset['jhF'] ?? ''))) delete e.dataset['jhF'];
 
   // Required custom controls with no readable input: any aria-required element this read did not list (a radiogroup, a
   // react-select's 2 px input), a button pair with its own label beside a hidden input (Ashby; a pager has none).
@@ -1230,8 +1447,8 @@ export function scan(
   // it up to the next one. It is a gap when that holds a control and no field, or no more than links and buttons that answer.
   const gaps: Gap[] = [];
   const gapEls = new Set<Element>();
-  const findGaps = () => {
-    // Outside every form: no further than what the fields read have around them.
+  /** Outside every form: no further than what the fields read have around them. */
+  const formRoot = () => {
     let root: Element | null = scope instanceof HTMLFormElement ? scope : document.body;
     if (scope === 'page') {
       const own = units.filter((u) => inScope(u.els[0])).map((u) => u.els[0] as Element);
@@ -1239,21 +1456,23 @@ export function scan(
       do root = root?.parentElement ?? null;
       while (root && !own.every((e) => root?.contains(e)));
     }
+    return root;
+  };
+  const isSearchBox = (e: Element) =>
+    e.matches('[type=search], [role=searchbox], [role=search] *') ||
+    (e.matches('input[type=text], input:not([type]), [role=textbox]') && /search/i.test(['name', 'aria-label', 'placeholder'].map((x) => e.getAttribute(x) ?? '').join(' ')));
+  const findGaps = () => {
+    const root = formRoot();
     if (!root) return;
-    const CONTROL =
-      'input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), textarea, select, [role=radio], [role=checkbox], [role=switch], [role=combobox], [role=listbox], [role=textbox], [role=searchbox], [role=spinbutton], [role=slider], [contenteditable]:not([contenteditable=false]), button[aria-haspopup=listbox], [role=button][aria-haspopup=listbox]';
     const PRESS = 'button, a[href], [role=button], input[type=button]';
     const HEAD = 'label, legend, h1, h2, h3, h4, h5, h6, [role=heading]';
     const OUT = 'nav, header, footer, [role=search], [role=navigation], [role=contentinfo], [role=dialog], [role=alertdialog], [role=menu], [role=alert]';
     const ACTS = /^(?:yes|no|(?:add|upload|attach|choose|select|browse|record|sign|draw)\b.*)$/i;
     const FILE = /^(?:upload|attach|choose|select|browse)\b.*\b(?:files?|r[ée]sum[ée]|cv|cover letter|documents?)(?![a-zé])/i;
-    const mine = new Set<Element>([...all, ...units.flatMap((u) => [u.input, drawnBox(u.els[0]), rsBox(u.els[0]), fileGroup(u.els[0])]), ...chipGroups.keys()].filter((e) => e !== undefined && e !== null));
+    const mine = new Set<Element>([...all, ...units.flatMap((u) => [u.input, drawnBox(u.els[0]), rsBox(u.els[0]), fileGroup(u.els[0])]), ...chipGroups.keys(), ...foundEls].filter((e) => e !== undefined && e !== null));
     const around = new Set<Element>();
     for (const m of mine) for (let p = parentOf(m); p && !around.has(p); p = parentOf(p)) around.add(p);
     const holdsField = (e: Element) => mine.has(e) || around.has(e);
-    const isSearchBox = (e: Element) =>
-      e.matches('[type=search], [role=searchbox], [role=search] *') ||
-      (e.matches('input[type=text], input:not([type]), [role=textbox]') && /search/i.test(['name', 'aria-label', 'placeholder'].map((x) => e.getAttribute(x) ?? '').join(' ')));
     const ofField = (e: Element) => [...mine].some((m) => m.contains(e));
     /** A file input laid see-through over the button a page draws for it (Bootstrap): a person presses it. */
     const seeThrough = (e: Element) => {
@@ -1402,6 +1621,165 @@ export function scan(
   // A gap that is none any more, and a page's copy of one.
   for (const e of document.querySelectorAll<HTMLElement>('[data-jh-g]')) if (!gapEls.has(e)) delete e.dataset['jhG'];
 
+  /**
+   * The form as the AI reads it (backlog 5, design §2): its shown words, and a numbered line for each element that could be an answer. Never
+   * what a control holds: no value, no text of an editable box, no choice a list shows, no state of a choice, no file's name.
+   */
+  const outlineOf = (at?: Element): Outline | null => {
+    const OUTSIDE = 'nav, footer, [role=search], [role=navigation], [role=contentinfo]';
+    let root = at ?? (formSeen ? formRoot() : null);
+    // A question may stand just outside what the fields read have around them.
+    if (!at && scope === 'page' && root?.parentElement && root !== document.body && !root.parentElement.matches('body, main')) root = root.parentElement;
+    if (!root) {
+      const mains = document.querySelectorAll('main, [role=main]');
+      const main = mains.length === 1 ? mains[0] : document.body;
+      const asks = [...main.querySelectorAll(CONTROL)].filter((e) => !e.closest(`header, ${OUTSIDE}`) && !isSearchBox(e) && visible(e));
+      const said = [document.title, location.href, ...[...document.querySelectorAll('h1, h2, h3, [role=heading]')].map(joined)].join(' ');
+      if (asks.length < 2 || document.querySelector('input[type=password]') || !/\b(?:appl(?:y|ying|ications?|icants?)|candida\w*|bewerb\w*|solicit\w*|postul\w*)\b/i.test(said)) return null;
+      root = main;
+    }
+    const LIST = '[role=combobox], [aria-haspopup=listbox]';
+    /** A button that opens something, or shows that it did, may show what was chosen in it. */
+    const OPENS = ':is(button, a, [role=button], input[type=button]):is([aria-haspopup]:not([aria-haspopup=false]), [aria-expanded])';
+    const SILENT = `${LIST}, ${OPENS}, [role=textbox], [role=searchbox], [role=spinbutton], [role=slider], [contenteditable]:not([contenteditable=false])`;
+    const quiet = (e: Element) =>
+      e.matches(SILENT) &&
+      // One that only folds a part of the page open says what the part is, unless a question stands right over it.
+      !(e.matches(OPENS) && !e.matches('[aria-haspopup], [role=combobox]') && !/[*✱?:]\s*$/.test(linesIn(null, e).at(-1)?.t ?? '')) && !(e.matches(OPENS) && !e.matches(LIST) && (e.closest(HEADS) !== null || e.querySelector(HEADS) !== null || /[*✱?]\s*$|^(?:add|upload|attach|browse|record)\b/i.test(joined(e))));
+    const ROLES = new Set(['button', 'link', 'radio', 'checkbox', 'switch', 'combobox', 'listbox', 'textbox', 'searchbox', 'spinbutton', 'slider', 'tab', 'menuitem']);
+    const ATTRS = ['type', 'role', 'aria-label', 'placeholder', 'required', 'aria-required', 'aria-haspopup', 'accept'];
+    /** What the person wrote, which a page may print again beside it. */
+    const typed = [...document.querySelectorAll<HTMLInputElement>('textarea, input, [contenteditable]:not([contenteditable=false])')]
+      .filter((e) => !['radio', 'checkbox', 'file', 'hidden', 'submit', 'button', 'reset', 'image', 'range'].includes(e.type))
+      .map((e) => norm(e.value ?? e.textContent)).filter((v) => v.length > 2);
+    const ofTyped = (t: string, n: Node) => {
+      const low = t.toLowerCase();
+      // The words of a choice or a question stay, whatever was typed elsewhere.
+      if (n.parentElement?.closest(`${HEADS}, button, [role=option], [role=radio], [role=checkbox]`)) return t;
+      const asked = /[*✱?:]\s*$/.test(t);
+      for (const v of typed) {
+        const has = v.toLowerCase();
+        if (low === has || (low.length > 11 && has.includes(low))) return '';
+        if (!asked && has.length > 4 && low.includes(has)) t = t.split(new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')).join('[removed]');
+      }
+      return t;
+    };
+    const REMOVES = /^(?:(?:remove|delete|deselect)\b.*|[×✕✖⨯x])$/i;
+    /** A chosen thing with its own "Remove". */
+    const chips = new Set<Element>();
+    for (const b of root.querySelectorAll(BUTTONS)) {
+      if (!REMOVES.test(textOfControl(b)) && !REMOVES.test(norm(b.getAttribute('aria-label')))) continue;
+      const own = joined(b);
+      let p = parentOf(b);
+      while (p && p !== root && !p.querySelector(CONTROL) && joined(p).replace(own, '').trim() === '') p = parentOf(p);
+      if (p && p !== root && !p.querySelector(`${CONTROL}, ${HEADS}`) && !p.matches(HEADS) && joined(p).length < 120 && !MARK.test(joined(p))) chips.add(p);
+    }
+    /**
+     * Text right by a list that may be what is chosen in it: in the smallest box around the list with any, where the question's words stand
+     * further out. A list with one text alone by it keeps that: it is its question.
+     */
+    const beside = new Set<Text>();
+    for (const el of root.querySelectorAll(`select, ${LIST}, ${OPENS}`)) {
+      const texts = (p: Element) => {
+        const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        const out: Text[] = [];
+        for (let n = w.nextNode(); n; n = w.nextNode()) if (!el.contains(n) && norm(n.nodeValue) && n.parentElement && !n.parentElement.closest(NOT_TEXT) && cssShown(n.parentElement)) out.push(n as Text);
+        return out;
+      };
+      const asked = (t: Text) => t.parentElement!.closest('label, legend') !== null || /[*✱?:]\s*$/.test(t.data);
+      const names = squash(labelledBy(el));
+      const { prev } = around(el, [el]);
+      let own: Element | undefined;
+      for (let p = parentOf(el), i = 0; p && i < 5; p = parentOf(p), i++) {
+        // With another question in the same box, what stands after the list may be that one's.
+        const shared = [...p.querySelectorAll(CONTROL)].some((o) => o !== el && !o.contains(el) && !el.contains(o) && visible(o));
+        const near = texts(p).filter((t) => !(prev && !isAfter(prev, t)) && !(shared && !isAfter(t, el) && !own?.contains(t)) && !t.parentElement!.closest('label')?.control);
+        if (!near.length) continue;
+        // Past the words that are plainly the question, a short text is the choice. With no such words nothing is told apart.
+        const at = near.reduce((was, t, n) => (asked(t) && isAfter(t, el) ? n : was), -1);
+        if (at >= 0) for (const t of near.slice(at + 1)) if (norm(t.data).length < 60 && !asked(t) && !t.parentElement!.closest(`${HEADS}, ${BUTTONS}`) && !(names && names.includes(squash(t.data)))) beside.add(t);
+        if (at >= 0 || shared || p === root) break;
+        own = p;
+      }
+    }
+    /** What a list shows as chosen, where it shows it. */
+    const shown = [...units.filter((u) => inScope(u.els[0]) && (u.kind === 'select' || u.kind === 'combobox' || u.kind === 'file')).map((u) => ({ el: u.els[0] as Element, t: valueOf(u) })), ...fields.filter((f) => f.found && f.drawn).map((f) => ({ el: [...foundEls].find((e) => (e as HTMLElement).dataset['jhF'] === f.id)!, t: f.value }))]
+      .filter((x) => x.t !== '')
+      .map(({ el, t }) => {
+        let box = el;
+        for (let p = parentOf(el), i = 0; p && i < 5 && ![...listedEls, ...foundEls].some((o) => o !== el && p?.contains(o)); p = parentOf(p), i++) box = p;
+        return { box, t: squash(t) };
+      });
+    const els: Element[] = [];
+    const lines: string[] = [];
+    const put = (d: number, t: string) => void lines.push(' '.repeat(d) + t);
+    const choices = (d: number, all: string[]) => all.length > 0 && put(d, `choices: ${all.slice(0, 30).join(' | ')}${all.length > 30 ? ` (+${all.length - 30})` : ''}`);
+    const optionsOf = (sel: HTMLSelectElement) => [...sel.options].map((o) => norm(o.text)).filter(Boolean);
+    /** The native list a page hides behind the box it draws. */
+    const behind = (e: Element) => {
+      for (let p = parentOf(e), i = 0; p && i < 3; p = parentOf(p), i++) {
+        const sels = p.querySelectorAll('select');
+        if (sels.length) return sels.length === 1 && p.querySelectorAll(LIST).length === 1 && !visible(sels[0]) ? sels[0] : null;
+      }
+      return null;
+    };
+    const walk = (n: Node, d: number, silent: boolean): void => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        let t = ofTyped(norm(n.textContent), n);
+        // A file's name may have spaces: all of a short text that holds one.
+        const FILE = /[\p{L}\p{N})_-]\.(?:pdf|docx?|odt|rtf|txt|pages)\b/iu;
+        if (FILE.test(t)) t = t.length < 120 && !/[?*:]\s*$/.test(t) ? '[file]' : t.replace(/[^\s/]+\.(?:pdf|docx?|odt|rtf|txt|pages)\b/gi, '[file]');
+        if (!silent && t && !beside.has(n as Text) && !shown.some((x) => x.box.contains(n) && squash(t) === x.t && !n.parentElement?.closest('label, legend, [role=option]'))) put(d, t);
+        return;
+      }
+      if (!(n instanceof Element) || chips.has(n) || n.matches('output, script, style, svg, noscript, template, option, iframe, input[type=hidden]')) return;
+      const e = n;
+      const control = e.matches('input, textarea, select');
+      const styled = (isFile(e) || checkable(e as Input)) && parentOf(e) !== null && visible(parentOf(e) as Element);
+      if (!styled && !cssShown(e)) return;
+      if (e.matches(OUTSIDE) || (!formSeen && !at && e.matches('header'))) return;
+      // What a page says as things change ("Ohio selected").
+      if (!e.querySelector(CONTROL) && e.matches('[aria-live]:not([aria-live=off]), [role=status], [role=log], [role=alert]')) return;
+      if (control && ((!styled && !rsShown(e as Input) && (!visible(e) || cutAway(e))) || !enabled(e))) return;
+      // What is drawn for the eye alone is no answer; a star in it says "required".
+      const drawnOnly = !styled && e.closest('[aria-hidden=true]') !== null;
+      if (control && drawnOnly) return;
+      const role = e.getAttribute('role');
+      const ref = !drawnOnly && (control || e.matches('button, a[href]') || (role !== null && ROLES.has(role)));
+      let nd = d;
+      if (ref || e.matches('label, fieldset, legend, h1, h2, h3, h4, h5, h6, [role=group], [role=radiogroup]')) {
+        if (ref) els.push(e);
+        const list = e.matches(`${LIST}, ${OPENS}`);
+        const holds = control && !checkable(e as Input) ? norm((e as HTMLInputElement).value) : '';
+        const at = ATTRS.filter((x) => e.hasAttribute(x) && !(x === 'placeholder' && (list || e.matches('[readonly]')))).map((x) => {
+          let v = norm(e.getAttribute(x));
+          if (x === 'aria-label' && (list || silent || holds)) {
+            // A list may say its choice in its name, and a box what was typed in it.
+            const line = list ? (linesIn(null, e).at(-1)?.t ?? '').replace(MARK, '').trim() : '';
+            v = v.replace(/\s*[,:;(\u2013\u2014].*$|\s*(?:currently )?selected\b.*$/i, '');
+            if (line && v.toLowerCase().startsWith(line.toLowerCase())) v = line;
+            for (const t of [holds, joined(e)]) if (t && v.toLowerCase().includes(t.toLowerCase())) v = v.toLowerCase() === t.toLowerCase() ? '' : v.split(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')).join('').trim();
+          }
+          return `${x}="${v.slice(0, 300)}"`;
+        });
+        if (e.matches('input[type=submit], input[type=reset]')) at.push(`text="${norm((e as HTMLInputElement).value)}"`);
+        put(d, `<${ref ? `#${els.length} ` : ''}${e.localName}${at.length ? ` ${at.join(' ')}` : ''}>`);
+        nd++;
+      }
+      if (e instanceof HTMLSelectElement) return void choices(nd, optionsOf(e));
+      if (e.matches(LIST)) {
+        const sel = behind(e);
+        if (sel) choices(nd, optionsOf(sel));
+      }
+      const many = e.matches('ul, [role=listbox]') && !e.querySelector(CONTROL) ? [...e.querySelectorAll('[role=option], li')] : [];
+      if (many.length > 30) return void choices(nd, many.map(joined));
+      for (const c of e.childNodes) walk(c, nd, silent || quiet(e) || control);
+    };
+    walk(root, 0, false);
+    return { text: lines.join('\n'), els };
+  };
+  const outline = given.outline && outlineOf(given.outline.at);
+
   const wall = wallOf();
 
   /** An open shadow root (nested ones included) holding 2+ visible inputs. */
@@ -1453,6 +1831,7 @@ export function scan(
     embedded,
     unread,
     gaps,
+    ...(outline !== undefined && { outline }),
     chips: [...chipGroups].map(([g, name]) => ({ label: labelledBy(g), name })),
     nextId,
   };
@@ -1497,6 +1876,6 @@ export function quietly<T>(run: () => T): T {
 }
 
 /** `scan` scrolls each field into view to place it: in a content script it does so quietly. */
-export function quietScan(args: ScanArgs): ReturnType<typeof scan> {
-  return quietly(() => scan(args));
+export function quietScan(args: ScanArgs, inPage?: InPage): Omit<ReturnType<typeof scan>, 'outline'> & { outline?: Outline | null } {
+  return quietly(() => scan({ ...args, inPage })) as ReturnType<typeof quietScan>;
 }

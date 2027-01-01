@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm';
 import { configureApp } from '../app/configure';
 import { profile } from '../db/schema';
 import { FillController } from './fill.controller';
+import { FormReads } from './form-reads';
 import { FillService } from './fill.service';
 import { SentFormsController } from './sent-forms.controller';
 import { SentFormsService } from './sent-forms.service';
@@ -23,7 +24,7 @@ let app: NestExpressApplication;
 let port: number;
 beforeAll(async () => {
   s = await setup();
-  const mod = await Test.createTestingModule({ controllers: [SentFormsController, FillController, OtherController], providers: [{ provide: SentFormsService, useValue: new SentFormsService(s.h, s.now, s.jobs, s.links, s.home) }, { provide: JobsService, useValue: s.jobs }, { provide: FillService, useValue: new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links) }] }).compile();
+  const mod = await Test.createTestingModule({ controllers: [SentFormsController, FillController, OtherController], providers: [{ provide: SentFormsService, useValue: new SentFormsService(s.h, s.now, s.jobs, s.links, s.home) }, { provide: JobsService, useValue: s.jobs }, { provide: FillService, useValue: new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links) }, { provide: FormReads, useValue: new FormReads(s.h, s.models, s.now, s.answers) }] }).compile();
   app = mod.createNestApplication<NestExpressApplication>();
   configureApp(app);
   await app.listen(0, '127.0.0.1');

@@ -52,6 +52,8 @@ export async function setup() {
     time: 1_000_000,
     map: [] as Call[],
     essay: [] as Call[],
+    read: [] as Call[],
+    onRead: (() => ({ questions: [], aimedAtAi: [] })) as Reply,
     /** By default every listed field is unknown. */
     onMap: (({ prompt }) => ({ fields: idsIn(prompt).map((id) => ({ id, value: null, basis: 'unknown', essay: false })) })) as Reply,
     onEssay: (() => ({ text: 'A short draft.' })) as Reply,
@@ -85,7 +87,7 @@ export async function setup() {
     },
   };
   s.applyEssay.mockImplementation(() => model(s.essay, () => s.onEssay, s.essayModel));
-  s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay } as unknown as Models;
+  s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay, formRead: () => model(s.read, () => s.onRead) } as unknown as Models;
   const enq = { state: () => ({}), onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, enqueue: () => 0 } as unknown as Enqueuer;
   s.jobs = new JobsService(h, enq, s.now);
   s.links = new LinksService(h, s.jobs, enq, s.now);

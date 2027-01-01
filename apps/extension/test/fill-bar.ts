@@ -34,6 +34,12 @@ export async function fakeApp() {
     /** The picker's list, and the links sent: each answers with the next change and makes the pick the page's job. */
     picks: { company: null, near: [], rest: [] } as JobPicks,
     linked: [] as { path: string; body: Record<string, unknown> }[],
+    /** The fields of each ask. */
+    fields: [] as Record<string, unknown>[][],
+    /** The AI's readings (backlog 5): what was sent, and what it says by then ('wait': nothing yet). Without one a reading is refused. */
+    readings: [] as { outline: string; wrote: string[]; one?: true; page: string; tab: string }[],
+    onRead: undefined as ((outline: string, nth: number) => object | 'wait' | 'fail') | undefined,
+    stopped: [] as string[],
   };
   const runs = new Map<string, { id: string; label: string; required: boolean }[]>();
   const item = (f: { id: string; label: string; required: boolean }, asked: boolean) => {
@@ -65,6 +71,14 @@ export async function fakeApp() {
         res.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html; charset=utf-8' });
         return void res.end(html ?? '');
       }
+      if (path.startsWith('/api/fill/read')) {
+        if (req.method === 'DELETE') return state.stopped.push(path.split('/').pop()!), void res.writeHead(204).end();
+        if (req.method === 'POST') state.readings.push(body as never);
+        const n = req.method === 'POST' ? state.readings.length : Number(path.split('-').pop());
+        const out = state.onRead?.(state.readings[n - 1]?.outline ?? '', n) ?? { refused: 'page' };
+        return json(200, out === 'wait' ? { id: `read-${n}`, state: 'reading' } : out === 'fail' ? { id: `read-${n}`, state: 'failed' }
+          : 'refused' in out ? out : { id: `read-${n}`, state: 'done', questions: [], aimedAtAi: [], ...out });
+      }
       if (req.method === 'DELETE') return void res.writeHead(204).end();
       if (state.status === 0) return void res.socket?.destroy();
       if (state.status !== undefined) return json(state.status, { message: 'no' });
@@ -83,6 +97,7 @@ export async function fakeApp() {
         id = `run-${runs.size + 1}`;
         runs.set(id, body.fields!);
         state.asked.push(body.fields!.length);
+        state.fields.push(body.fields!);
         state.sentResume.push(body.resume);
         if (!body.fields!.length && state.reads.length) state.job = { id: 3, title: 'Engineer', company: 'Acme', read: state.reads.length > 1 ? state.reads.shift()! : state.reads[0] };
       }
@@ -93,7 +108,7 @@ export async function fakeApp() {
   state.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     state,
-    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [] }),
+    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [], fields: [], readings: [], onRead: undefined, stopped: [] }),
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

@@ -14,6 +14,7 @@ import {
   listOf,
   locate,
   norm,
+  opened,
   readBack,
   READ_BACK_MS,
   setValue,
@@ -33,6 +34,8 @@ const TYPE_AFTER_MS = 500;
 const SETTLED = 5;
 /** An exact option, typed for or not, has this long to show. The probe's slow lists took 300 ms. */
 const PICK_MS = 3_000;
+/** A list that has drawn its rows without it is scrolled for it after this. */
+const SHORT_MS = 500;
 const POLL_MS = 50;
 /** A menu that scrolls the page to itself does so as it opens: react-select's animation is 16 frames. */
 const PIN_MS = 400;
@@ -370,14 +373,27 @@ export function pickOption(t: Target, value: string, topIdle: TopIdle = onTop, s
   });
 }
 
+type Open = {
+  /** The options a person sees now, in the page's order. */
+  offered: () => HTMLElement[];
+  /** Why nothing more may be pressed; undefined: go on. */
+  stop: (open?: boolean) => Result | undefined;
+  /** Runs `look` on what is drawn, then down the list: a long one draws only what shows (Recruitee's countries). */
+  through: <T>(look: (now: HTMLElement[]) => T | undefined) => Promise<T | undefined>;
+  pin: () => Promise<void>;
+};
+/** A list that draws 6 rows at a time has 250 countries in 52 steps. */
+const MAX_STEPS = 80;
+
 /**
- * A list the page draws over a native one it hides (bunq, Radix): opens it, presses the option that reads `value`, and
- * reads the native list back. `holds`: what it must still show when its turn comes, for a choice taken back.
+ * A list the page draws (bunq, Radix, BambooHR): opens it, runs `work` on it, and closes it. `holds`: what it must still
+ * show when its turn comes, for a choice taken back.
  */
-export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, signal?: AbortSignal, holds = ''): Promise<Result> {
+function openList<T>(t: Target, topIdle: TopIdle, signal: AbortSignal | undefined, holds: string, work: (o: Open) => Promise<T>): Promise<T | Result> {
   const href = location.href;
-  return alone(async () => {
+  return alone(async (): Promise<T | Result> => {
     if (!(await quiet(BUSY_MS, topIdle, signal))) return 'busy';
+    const box = drawnFor(t.el)!;
     /** In the task that presses: the same page and question, showing what it did, the person not at it, and seen. */
     const stop = (open = false): Result | undefined => {
       if (signal?.aborted || held()) return 'busy';
@@ -386,8 +402,31 @@ export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, 
       if (typeof now === 'string') return now;
       const at = deepActive();
       // The list may have a search box of its own, and put the cursor there.
-      if (readBack(t) !== holds || (typing(at) && !(open && listOf(drawnFor(t.el)!)?.parentElement?.contains(at)))) return 'busy';
+      if (readBack(t) !== holds || (typing(at) && !(open && (listOf(box)?.parentElement?.contains(at) || inMenu(at))))) return 'busy';
       return open || allSeen(now.els, 'select') ? undefined : 'not-seen';
+    };
+    const isOpen = () => box.getAttribute('aria-expanded') === 'true';
+    // Options a person sees before the press are another question's, unless the box names its list. One kept on the page while
+    // it is closed is see-through, hidden or cut to nothing.
+    const named = t.field.found ? listOf(box) !== null : box.hasAttribute('aria-controls') || box.hasAttribute('aria-owns');
+    const shows = (o: Element) => {
+      if (!o.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+      for (let p: Element | null = o; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible' && p.getBoundingClientRect().height < 2) return false;
+      return true;
+    };
+    const every = () => [...document.querySelectorAll<HTMLElement>('[role=option]')].filter(shows);
+    let others = new Set<HTMLElement>();
+    const offered = () => {
+      // A list the AI named may stand anywhere on the page, with nothing in the box that says where (BambooHR).
+      const all = t.field.found && !listOf(box) ? every().filter((o) => o.getAttribute('aria-disabled') !== 'true') : options(box);
+      const now = all.filter((o) => !others.has(o));
+      for (const o of now) opened.add(o);
+      return now;
+    };
+    /** The cursor is in the open list's own search box. */
+    const inMenu = (at: Element | null) => {
+      for (let p: Element | null = offered()[0] ?? null; at && p && !p.contains(box); p = p.parentElement) if (p.contains(at)) return true;
+      return false;
     };
     let no = stop();
     while (no === 'not-seen' && menuOpen()) {
@@ -395,10 +434,8 @@ export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, 
       no = stop();
     }
     if (no) return no;
-    const box = drawnFor(t.el)!;
     const prev = deepActive();
     const scroll = scrollKeeper(box);
-    const isOpen = () => box.getAttribute('aria-expanded') === 'true';
     /** Its innermost part under its middle: the page may listen there, and a press on the box itself never gets so far in. */
     const press = async () => {
       const part = quietly(() => {
@@ -407,6 +444,8 @@ export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, 
         return (box.getRootNode() as Document).elementsFromPoint(b.left + b.width / 2, b.top + b.height / 2).find((e) => box.contains(e));
       });
       const at = part ?? box;
+      // As the mouse does: some open only when the cursor is in them (BambooHR).
+      if (box.matches('button, [tabindex]')) dispatch(() => box.focus({ preventScroll: true }), box);
       if (!clickPlanned(at, t, 'down')) return false;
       // Radix takes the first release after it opens for the one of the press that opened it, and picks nothing on it.
       await scroll.pin();
@@ -416,48 +455,85 @@ export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, 
       return true;
     };
     if (isOpen()) return 'busy';
-    // Options a person sees before the press are another question's, unless the box names its list. One kept on the page while
-    // it is closed is see-through, hidden or cut to nothing.
-    const named = box.hasAttribute('aria-controls') || box.hasAttribute('aria-owns');
-    const shows = (o: Element) => {
-      if (!o.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-      for (let p: Element | null = o; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible' && p.getBoundingClientRect().height < 2) return false;
-      return true;
-    };
-    const others = new Set(named ? [] : [...document.querySelectorAll('[role=option]')].filter(shows));
-    const offered = () => options(box).filter((o) => !others.has(o));
+    others = new Set(named ? [] : every());
     menuUntil = Infinity;
     try {
       if (!(await press())) return 'refused';
-      /** The one option with these words: two that read the same are told apart by nothing. */
-      const wanted = () => {
-        const hits = offered().filter((o) => norm(o.textContent) === value);
-        return hits.length === 1 ? hits[0] : undefined;
+      const through: Open['through'] = async (look) => {
+        const hit = look(offered());
+        if (hit !== undefined) return hit;
+        let list: HTMLElement | null = offered()[0] ?? null;
+        while (list && !(list.scrollHeight > list.clientHeight + 5 && /auto|scroll/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
+        if (!list || list.contains(box)) return undefined;
+        list.scrollTo({ top: 0, behavior: 'instant' });
+        for (let i = 0, was = ''; i < MAX_STEPS && !held() && !signal?.aborted; i++) {
+          await sleep(POLL_MS);
+          const found = look(offered());
+          if (found !== undefined) return found;
+          // All of it is drawn at once: nothing comes by scrolling.
+          const now = offered().map((o) => norm(o.textContent)).join('\n');
+          if (now === was || list.scrollTop + list.clientHeight >= list.scrollHeight - 1) return undefined;
+          was = now;
+          list.scrollBy({ top: list.clientHeight * 0.8, behavior: 'instant' });
+        }
+        return undefined;
       };
-      const started = performance.now();
-      let option = wanted();
-      while (!option && !held() && !signal?.aborted && performance.now() - started < PICK_MS) {
-        await sleep(POLL_MS);
-        option = wanted();
-      }
-      const late = stop(true);
-      if (late) return late;
-      if (!option || !clickPlanned(option, t)) return 'refused';
-      await scroll.pin();
-      await sleep(READ_BACK_MS);
-      const after = locate(t);
-      if (typeof after === 'string') return after;
-      return readBack(t) === value ? 'ok' : 'refused';
+      return await work({ offered, stop, through, pin: scroll.pin });
     } finally {
       // The same press closes it. Never a key: it would reach the page around it.
       // A page may not say that it is open.
       if (box.isConnected && (isOpen() || offered().some(shows)) && !held()) await press();
       const at = deepActive();
-      if (at !== prev && !typing(at)) dispatch(() => (prev && prev !== document.body ? (prev as HTMLElement).focus({ preventScroll: true }) : (at as HTMLElement | null)?.blur()), prev, prev);
+      if (at !== prev && (!typing(at) || at === box || inMenu(at))) dispatch(() => (prev && prev !== document.body ? (prev as HTMLElement).focus({ preventScroll: true }) : (at as HTMLElement | null)?.blur()), prev, prev);
       await scroll.end();
       menuUntil = performance.now() + READ_BACK_MS;
     }
   });
+}
+
+/** Opens the list, presses the option that reads `value`, and reads back what the page then shows. */
+export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, signal?: AbortSignal, holds = ''): Promise<Result> {
+  return openList(t, topIdle, signal, holds, async ({ offered, stop, through, pin }) => {
+    /** The one option with these words: two that read the same are told apart by nothing. */
+    const wanted = (now = offered()) => {
+      const hits = now.filter((o) => norm(o.textContent) === value);
+      return hits.length === 1 ? hits[0] : undefined;
+    };
+    const started = performance.now();
+    let option = wanted();
+    while (!option && !held() && !signal?.aborted && performance.now() - started < (t.field.found && offered().length ? SHORT_MS : PICK_MS)) {
+      await sleep(POLL_MS);
+      option = wanted();
+    }
+    option ??= await through(wanted);
+    const late = stop(true);
+    if (late) return late;
+    if (!option || !clickPlanned(option, t)) return 'refused';
+    await pin();
+    await sleep(READ_BACK_MS);
+    const after = locate(t);
+    if (typeof after === 'string') return after;
+    return readBack(t) === value ? 'ok' : 'refused';
+  });
+}
+
+/** The choices of a list that are not on the page until it is opened (backlog 5). [] when it did not open; 'busy': not now. */
+export async function readOptions(t: Target, topIdle: TopIdle = onTop, signal?: AbortSignal): Promise<string[] | 'busy'> {
+  const got = await openList(t, topIdle, signal, readBack(t), async ({ offered, through }) => {
+    const all: string[] = [];
+    const started = performance.now();
+    for (let n = 0, same = 0; same < SETTLED && !held() && !signal?.aborted && performance.now() - started < PICK_MS; await sleep(POLL_MS)) {
+      const now = offered().length;
+      same = now && now === n ? same + 1 : 0;
+      n = now;
+    }
+    await through((now) => {
+      for (const o of now) if (!all.includes(norm(o.textContent))) all.push(norm(o.textContent));
+      return undefined;
+    });
+    return all.filter(Boolean);
+  });
+  return got === 'busy' ? got : typeof got === 'string' ? [] : got;
 }
 
 export function clearBox(t: Target, was: string, topIdle: TopIdle = onTop, holds?: string, signal?: AbortSignal): Promise<boolean> {

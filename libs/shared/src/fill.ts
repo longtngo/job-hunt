@@ -1,5 +1,6 @@
 // Fill the form (backlog 95): the types the API and the extension share.
 import type { Field } from './form-scan';
+import type { FormReadOutput } from './apply';
 import type { ResumeSource } from './resumes';
 
 /** Why a question is left for the user. `leftWhy` (api fill/policy) takes the first that applies of: cut, trap / ai-use, secret, signature, consent, you, voluntary, pay, other-person, and last the weak signs of consent and you (a consent heading over a choice, a box alone). */
@@ -47,4 +48,8 @@ export type FillUnsent = { stage?: string; removed?: true };
 /** A submitted form as the job page shows it. */
 export type SentForm = { id: number; at: string; state: 'open' | 'sent'; by?: 'site' | 'user'; /** It moved the job. */ moved?: true; host: string; pageUrl: string; file: string | null; selfId: number; answers: SentAnswer[] };
 /** `maybe.resume`: that job has a resume of its own, so what depends on the resume waits for the answer. */
+/** Why an outline is not read. `page`: this page was read twice; `form`: this application six times; `long`: more than is sent to an AI at once. */
+export type ReadRefused = 'page' | 'form' | 'site' | 'busy' | 'long';
+/** A reading of the form's outline (backlog 5), as the extension polls it. */
+export type FormReading = { id: string; state: 'reading' } | { id: string; state: 'done'; questions: FormReadOutput['questions']; aimedAtAi: string[] } | { id: string; state: 'failed' } | { refused: ReadRefused };
 export type FillReply = { resume?: FillResumeInfo; id: string; job: FillJob | null; maybe?: FillMaybe; items: FillItem[] };

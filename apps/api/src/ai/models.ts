@@ -12,7 +12,7 @@ import { breaker } from './breaker';
 import type { searchGuard } from './search-guard';
 import { SHELL } from '../shell/shell-mode';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'posts' | 'resumeWording' | 'jobResume' | 'resumeAsk';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'formRead' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'posts' | 'resumeWording' | 'jobResume' | 'resumeAsk';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
@@ -39,6 +39,7 @@ export const TOOLS: Record<Task, string[]> = {
   resumeWording: [],
   jobResume: [],
   resumeAsk: [],
+  formRead: [],
   applyMap: [],
   applyEssay: [],
   // No WebFetch (I11): a fetched page is attacker-controlled text the side chat would read next to the resume.
@@ -94,7 +95,7 @@ export function aiModels(home: string): Models {
     const hooks = o?.guard ? { ...s.hooks, PreToolUse: [...(s.hooks?.PreToolUse ?? []), o.guard] } : s.hooks;
     return provider(SONNET, { ...s, ...(hooks && { hooks }), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
   };
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), formRead: make('formRead'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
 /** Whether this model can draw on material beside its prompt: MCP servers (their instructions and tool descriptions reach it with no tool call at all), or the context folders. */
@@ -153,6 +154,7 @@ export const FIXED: Record<Task, unknown> = {
   resumeWording: { changes: [], homes: [] } satisfies ResumeWordingCall,
   jobResume: { rewords: [], adds: [], moves: [], outs: [], homes: [] } satisfies JobResumeCall,
   resumeAsk: { rewords: [], adds: [], moves: [], outs: [], backs: [], no: 'unclear' } satisfies ResumeAskCall,
+  formRead: { questions: [], aimedAtAi: [] },
   applyMap: { fields: [] },
   applyEssay: { text: 'Fake essay draft.' },
   chat: { text: 'Fake reply.' },
@@ -455,5 +457,5 @@ export function fakeModels(): Models {
       };
     },
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), formRead: make('formRead'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
 }

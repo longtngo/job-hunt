@@ -707,6 +707,7 @@ describe('outside text is data', () => {
     score: [prompts.score(profile, parse, { none: 'skipped' })],
     learn: [prompts.learn({ lessons: [], own: [], current: [], deleted: [], preferences, comments: [], rules: [], dropped: [], ruleMin: 2 })],
     search: [prompts.search({ queries: [], sites: [], titles: 'Eng', locations: [], today: '2026-12-26', windowStart: '2026-12-01' }), prompts.search({ queries: ['q'], sites: ['s'], titles: '', locations: [], today: '2026-12-26', windowStart: '2026-12-01' })],
+    formRead: [prompts.formRead('<#1 input>')],
     applyMap: [prompts.applyMap({ fields: [], job, candidate: {}, resume: null, saved: [] })],
     applyEssay: [prompts.applyEssay({ question: 'q', job, resume: null }), prompts.applyEssay({ question: 'q', job, resume: null, mine: 'm' })],
     chat: [prompts.chat(chatJob, profile), prompts.chat(chatJob, profile, { tools: true, reports: true })],

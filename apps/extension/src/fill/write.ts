@@ -1,7 +1,7 @@
 // Writing into an employer's page (design §4 "Extension", I1, I4, I14, I16, I17). Everything a page could swap is
 // checked again in the task that writes, and which question it was again after. Nothing here sends a form: the one
 // click on the page is `clickPlanned`, and the submit guard is armed around every write.
-import { quietly, quietScan, scan, scanArgs, SHOWN, type Field, type Gap } from '@jh/shared/form-scan';
+import { quietly, quietScan, scan, scanArgs, SHOWN, type Field, type Found, type Gap, type Outline } from '@jh/shared/form-scan';
 import type { FillItem } from '@jh/shared';
 import { armGuard, deepActive, held, inOurs, ours, OUR_HOSTS } from '../content/submit-guard';
 import { OUR_NODES } from '../content/press-guard';
@@ -165,6 +165,10 @@ export function onePass<T>(read: () => T): T {
 
 let nextId = 1;
 let asked: Gap[] = [];
+/** The questions the AI named, for as long as this document lives, and the fields it says are required (backlog 5). */
+let found: Found[] = [];
+const raised = new WeakSet<Element>();
+export const raise = (el: Element) => void raised.add(el);
 /** What a control the reader could not read showed when first seen, and when. It is answered once it shows something else
  *  after the person pressed it or typed in it: a page that only finished loading, or an answer elsewhere, is neither. */
 const first = new WeakMap<Element, { shows: string; at: number }>();
@@ -190,7 +194,7 @@ export const gaps = (): Gap[] =>
 export function readFields(): Field[] {
   for (const e of document.querySelectorAll<HTMLElement>('[data-jh-f], [data-jh-c], [data-jh-g]'))
     for (const k of ['jhF', 'jhC', 'jhG']) nextId = Math.max(nextId, Number(e.dataset[k]) + 1 || 0);
-  const read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }));
+  const read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }), { found, raised });
   nextId = read.nextId;
   asked = read.gaps;
   // The read has just given ids to new elements.
@@ -207,6 +211,31 @@ export function readFields(): Field[] {
     for (const el of f.els) known.set(el, { identity: f.identity, form: f.form, alone });
   }
   return read.fields;
+}
+
+/** The form as numbered lines for the AI, of the block `at` or whole; null when nothing here looks like an application. */
+export const outline = (at?: Element): Outline | null => {
+  const read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }), { found, raised, outline: { at } });
+  nextId = read.nextId;
+  asked = read.gaps;
+  if (pass) pass.byId = undefined;
+  return read.outline ?? null;
+};
+
+/** Takes up what the AI named. Gives back those the page bears out: the reader must find each where it is said to be. */
+export function addFound(add: Found[]): Found[] {
+  found.push(...add);
+  const read = new Set(readFields().filter((f) => f.found).flatMap((f) => elementsOf(f.id)));
+  const ok = (q: Found) => q.els.every((e) => read.has(e as HTMLElement));
+  const kept = add.filter(ok);
+  // One that is not there now is no question of this page: only those read once may come back.
+  found = found.filter((q) => !add.includes(q) || kept.includes(q));
+  return kept;
+}
+
+/** Leaves them to a later reading: they are questions the page has and nobody read. */
+export function dropFound(drop: Found[]): void {
+  found = found.filter((q) => !drop.includes(q));
 }
 
 /** Every element of the field `el` belongs to, in the order of its options. */
@@ -261,8 +290,12 @@ const big = (el: Element) => {
   return el.checkVisibility(SHOWN) && b.width > 4 && b.height > 4 && opacity(el) > 0.1;
 };
 
+/** What opens a list a page draws. */
+export const LISTS = '[role=combobox], [aria-haspopup=listbox]';
 /** The box the page draws for a native list it hides, as the reader marked it beside the list; and the way back. */
 export function drawnFor(el: Element): HTMLElement | null {
+  // A list the AI named is its own box.
+  if (el.localName !== 'select' && el.matches(LISTS)) return el as HTMLElement;
   const id = el.localName === 'select' ? el.getAttribute('data-jh-f') : null;
   for (let p = id === null ? null : above(el), i = 0; p && i < 3; p = above(p), i++) {
     const box = [...p.querySelectorAll<HTMLElement>('[data-jh-d]')].find((b) => b.dataset['jhD'] === id);
@@ -293,6 +326,11 @@ export function standIn(el: HTMLElement, kind: Field['kind']): Element {
   const label = labelsOf(el).find(big);
   if (label && !g) return label;
   if (g) return g;
+  // One the AI named, styled away with no label: the nearest thing around it that shows and is no other question's (Breezy).
+  const named = found.find((q) => q.els.includes(el));
+  if (named?.at && big(named.at)) return named.at;
+  if (named)
+    for (let p = above(el), i = 0; p && i < 4 && ![...p.querySelectorAll('[data-jh-f]')].some((o) => o !== el && o.getAttribute('data-jh-f') !== el.getAttribute('data-jh-f')); p = above(p), i++) if (big(p)) return p;
   return (file && el.closest('form#application-form .application-question') && el.parentElement) || el;
 }
 
@@ -385,6 +423,11 @@ export function listOf(el: Element): Element | null {
   return null;
 }
 
+/** The options of the list that is open by our press (dropdown.ts). */
+export const opened = new WeakSet<Element>();
+/** Roles that stand for a radio or a box: what such an element says of itself. */
+const ON = 'aria-checked';
+
 /**
  * The only click on the page. Takes a radio, checkbox or pressed-button pair of the planned field, or an option of its
  * list; everything else is refused. `half`: a drawn list's box is pressed in two tasks, as a person does.
@@ -397,22 +440,29 @@ export function clickPlanned(el: Element, t: Target, half?: 'down' | 'up'): bool
   const SENDS = 'button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]';
   // Around a part of a drawn box too: the page hears the press there.
   const sends = drawn ? el.closest(SENDS) !== null : el.matches(SENDS);
-  const of = (type: string) => el.localName === 'input' && (el as HTMLInputElement).type === type && own.includes(el as HTMLElement);
+  // One the AI named may be drawn (role radio, checkbox, switch): a closed list, so a link or a plain box is never pressed for it.
+  const of = (type: string) =>
+    own.includes(el as HTMLElement) &&
+    ((el.localName === 'input' && (el as HTMLInputElement).type === type) || (t.field.found === true && !sends && el.matches(`[role=${type}], [role=switch]`)));
   const planned =
     (kind === 'radio' && of('radio')) ||
     (kind === 'checkbox' && of('checkbox')) ||
     (kind === 'buttons' && el.localName === 'button' && el.hasAttribute('aria-pressed') && own.includes(el as HTMLElement)) ||
     (kind === 'combobox' && !sends && el.matches('[role=option]') && listOf(t.el)?.contains(el) === true) ||
     // A list the page draws: its box, which the reader took only as no sender and no link, or an option of its open list.
-    (drawn !== null && !sends && (drawn.contains(el) || (el.matches('[role=option]') && listOf(drawn)?.contains(el) === true)));
+    (drawn !== null && !sends && (drawn.contains(el) || (el.matches('[role=option]') && (listOf(drawn)?.contains(el) === true || (t.field.found === true && opened.has(el))))));
   const theirs = el.closest('form');
-  if (!planned || el.closest('a[href]') || (theirs !== null && theirs !== form)) return false;
+  // One the AI named may stand inside a button that sends.
+  if (!planned || (t.field.found && el.closest(SENDS)) || el.closest('a[href]') || (theirs !== null && theirs !== form)) return false;
   dispatch(() => {
     // Such a list may open as the mouse goes down and pick as it comes up (Radix).
     const all = ['pointerdown', 'mousedown', 'pointerup', 'mouseup'] as const;
     if (drawn) for (const type of half === 'down' ? all.slice(0, 2) : half === 'up' ? all.slice(2) : all)
       el.dispatchEvent(new (type.startsWith('p') ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true, button: 0, ...(type.startsWith('p') && { pointerType: 'mouse', pointerId: 1, isPrimary: true }) }));
-    if (half !== 'down') (el as HTMLElement).click();
+    if (half === 'down') return;
+    // BambooHR takes a click only with its count, which `click()` leaves at 0.
+    if (drawn) el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 }));
+    else (el as HTMLElement).click();
   });
   return true;
 }
@@ -434,7 +484,7 @@ const unchosen = (el: HTMLSelectElement) =>
   [...el.options].find((o) => o.value === '') ?? [...el.options].filter((o) => o.defaultSelected).pop() ?? el.options[0];
 
 const pressed = (el: HTMLElement) =>
-  el.localName === 'button' ? el.getAttribute('aria-pressed') !== 'false' : (el as HTMLInputElement).checked;
+  el.hasAttribute(ON) && el.localName !== 'input' ? el.getAttribute(ON) === 'true' : el.localName === 'button' ? el.getAttribute('aria-pressed') !== 'false' : (el as HTMLInputElement).checked;
 
 /** The name the page shows for a file: its own chip or name line, else the input's. */
 const chips = new WeakMap<Element, string>();
@@ -465,6 +515,10 @@ export function readBack(t: Target): string {
   if (!el.isConnected) return '';
   if (TEXT.has(kind)) return el.value;
   if (kind === 'select') {
+    if (el.localName !== 'select') {
+      const shows = norm(el.textContent) || norm(el.value);
+      return t.field.options.includes(shows) ? shows : '';
+    }
     const select = el as unknown as HTMLSelectElement;
     const o = select.options[select.selectedIndex];
     return o && o.value !== '' ? norm(o.text) : '';

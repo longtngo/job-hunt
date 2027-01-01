@@ -8,6 +8,7 @@ import type { AskResult } from './api';
 import { canReturn, opens } from './choice';
 import type { held } from '../content/submit-guard';
 import type { idle, TopIdle } from './dropdown';
+import type { Read, ReadWhat } from './read-form';
 import type { PollReply } from './runs';
 import type { gave, gestureSince, locate, readBack, readFields, restore, Target, touched, writeField } from './write';
 
@@ -41,7 +42,7 @@ export type Entry = {
   required: boolean;
   state: EntryState;
   /** A `LeftWhy`, or 'stopped', 'more' (waits for `more`), 'new' (not looked at yet). */
-  why?: LeftWhy | 'stopped' | 'more' | 'new' | Unsent;
+  why?: LeftWhy | 'stopped' | 'more' | 'new' | 'cant-read' | Unsent;
   quote?: string;
   /** What an AI answer rests on; 'saved': the user's saved answer to the question `saved`. */
   basis?: Extract<FillItem, { state: 'fill' }>['basis'];
@@ -55,6 +56,18 @@ export type Entry = {
   essay?: boolean;
   /** `writing` for a Clear: it is being taken out. */
   taking?: boolean;
+  /** `unread`: the AI is reading it. */
+  reading?: boolean;
+};
+
+/** What a reading by the AI is for (backlog 5): what the code missed; `more`: Something is missing; `one`: the question pointed at; `page`: no form was found. */
+export type Look = 'auto' | 'more' | 'one' | 'page';
+/** The reading as the panel shows it. `note`: what the last one came to, `n` questions; `link`: the button that asks for another. */
+export type AiView = {
+  busy?: Look | 'point';
+  note?: 'read' | 'found' | 'none' | 'one' | 'already' | 'left' | 'refused' | 'cant' | 'stopped' | 'stopped-more' | 'stopped-page' | 'failed' | 'limit' | 'long' | 'page';
+  n?: number;
+  link?: 'missing' | 'point';
 };
 
 /** What we wrote into an element, as its run left it, for a later run in the same document. */
@@ -72,6 +85,11 @@ export type EngineIo = {
   element: (id: string) => Element | undefined;
   /** Which element a question is, for one whose element is gone. */
   locate: typeof locate;
+  /** One reading by the AI. Without it there is none (LinkedIn). */
+  read?: (what: ReadWhat, signal: AbortSignal) => Promise<Read>;
+  /** The questions a reading may still answer, and whether one was read for in vain. */
+  worth?: () => string[];
+  cantRead?: (id: string) => boolean;
   /** The 5 s after the person's press on a button of the page. */
   held: typeof held;
   writeField: typeof writeField;
@@ -241,11 +259,25 @@ export function createEngine(io: EngineIo) {
   let fileNow: 'out' | 'stuck' | undefined;
   /** The job post a press asked the app to read: under way, or given up on. */
   let post: 'reading' | 'failed' | undefined;
+  /** The reading that is under way, and what ends it. */
+  let looking: Look | undefined;
+  let lookStop = new AbortController();
+  let pointing = false;
+  let note: { k: NonNullable<AiView['note']>; ids?: string[] } | undefined;
+  /** The last one, for Try again. None by itself after a Stop, a failure or a refusal. */
+  let last: { look: Look; at?: Element } | undefined;
+  let noAuto = false;
+  let soon = false;
+  /** Lists that are opened for their choices before they are questions. */
+  let opening: { id: string; label: string; required: boolean }[] = [];
+  let pressed = false;
+  let limit = false;
   const inflight = new Set<Promise<unknown>>();
   let queue: Promise<unknown> = Promise.resolve();
 
   /** An entry that waits for its Clear says so. */
   let gaps: Gap[] = [];
+  let worth = new Set<string>();
   const entries = (): Entry[] =>
     recs
       .filter((r) => !r.gone)
@@ -254,7 +286,10 @@ export function createEngine(io: EngineIo) {
           ? { ...r.entry, state: 'writing' as const, unchecked: undefined, taking: true }
           : { ...r.entry },
       )
-      .concat(gaps.map(({ id, label, required }) => ({ id, label, required, state: 'unread' as const, long: false })));
+      .concat(gaps.map(({ id, label, required }) =>
+        io.cantRead?.(id) ? { id, label, required, state: 'left' as const, why: 'cant-read' as const, long: false }
+          : { id, label, required, state: 'unread' as const, long: false, ...(looking && worth.has(id) && { reading: true }) }))
+      .concat(opening.map((o) => ({ ...o, state: 'unread' as const, long: false, reading: true })));
   const moved = () => io.page() !== page;
   const rec = (id: string) => recs.find((r) => !r.gone && r.entry.id === id);
   /** The person's words stand there, and could be put back once taken out. */
@@ -290,6 +325,7 @@ export function createEngine(io: EngineIo) {
   function emit(): void {
     remember();
     gaps = io.gaps?.() ?? [];
+    worth = new Set(io.worth?.() ?? []);
     const list = entries();
     const left = (why: Entry['why']) => list.some((e) => e.why === why);
     // What stands in the fields, not how the last ask went: with an answer of ours in, the bar stays.
@@ -298,7 +334,7 @@ export function createEngine(io: EngineIo) {
     const writing = list.some((e) => e.state === 'writing');
     // The form is no longer there: nothing to check, and nothing to send.
     const vanished = recs.length > 0 && !writing && over !== 'next-page' && (recs.every((r) => r.gone) || recs.every((r) => !r.t.el.isConnected));
-    const running = over === 'undone' && undoing ? 'undoing' : (over ?? (writing ? 'working' : ended));
+    const running = over === 'undone' && undoing ? 'undoing' : (over ?? (writing || looking === 'page' ? 'working' : !recs.length ? 'stopped' : ended));
     const name = vanished || away || over === 'sent' ? 'gone' : running;
     io.report({
       name,
@@ -309,7 +345,8 @@ export function createEngine(io: EngineIo) {
       changed: over === 'undone' ? recs.filter(changed).length : 0,
       counts: counts(list),
       more: list.filter((e) => e.why === 'more').length,
-      entries: list.map(({ id, label, required, state, why, long, unchecked, basis, taking }) => ({ id, label, required, state, why, long, unchecked, basis, taking })),
+      entries: list.map(({ id, label, required, state, why, long, unchecked, basis, taking, reading }) => ({ id, label, required, state, why, long, unchecked, basis, taking, reading })),
+      ...(io.read && { ai: aiView() }),
       ...(job && { job }),
       ...(maybe && { maybe }),
       ...(post && { post }),
@@ -343,6 +380,7 @@ export function createEngine(io: EngineIo) {
     const running = live.size > 0 || asking > 0;
     over = name;
     gen++;
+    endLook(name === 'stopped' ? 'stopped' : undefined);
     live.clear();
     post = down = undefined;
     silent = false;
@@ -491,14 +529,17 @@ export function createEngine(io: EngineIo) {
       recs.splice(i--, 1);
       spare--;
     }
-    for (const x of unknown) if (x.f.required) add(x.f, x.el, x.f.value ? 'typed' : 'left', x.f.value ? undefined : 'new');
+    // What the AI found is taken up when its reading ends (`take`).
+    for (const x of unknown) if (x.f.required && !(looking && x.f.found)) add(x.f, x.el, x.f.value ? 'typed' : 'left', x.f.value ? undefined : 'new');
   }
 
   function apply(reply: FillReply): void {
     job = reply.job;
     maybe = reply.maybe;
     const done = !reply.items.some((i) => i.state === 'pending');
-    for (const r of recs) {
+    // A country's list may bring other lists with it (BambooHR's states): it goes first.
+    const first = (r: Rec) => Number(!!r.t.field.found && opens(r.t.field) && /\bcountry\b/i.test(r.entry.label));
+    for (const r of [...recs].sort((a, b) => first(b) - first(a))) {
       if (r.run !== reply.id || r.entry.state !== 'writing' || r.queued) continue;
       const item = reply.items.find((i) => i.id === r.sentId);
       if (item?.state === 'pending') {
@@ -605,6 +646,107 @@ export function createEngine(io: EngineIo) {
     void io.wait(RESCAN_MS).then(() => {
       if (!inflight.size && g === gen) refresh();
     });
+  }
+
+  /** The reading as it stands. */
+  function aiView(): AiView {
+    const busy = pointing ? 'point' as const : looking;
+    const out: AiView = { ...(busy && { busy }) };
+    if (note) {
+      const of = (note.ids ?? []).flatMap((id) => rec(id) ?? []);
+      const open = (r: Rec) => isOpen(r.entry) || r.entry.state === 'writing';
+      out.note = note.k;
+      if (note.k === 'found') out.n = of.length;
+      if (note.k === 'read') out.n = of.filter((r) => !open(r)).length;
+      if (note.k === 'one' && of[0]) {
+        const { state, why } = of[0].entry;
+        if (state === 'writing') [out.busy, out.note] = ['one', undefined];
+        else if (isOpen(of[0].entry)) out.note = why === 'refused' ? 'refused' : 'left';
+      }
+      // Nothing of it was filled: the counts say what is left.
+      if (note.k === 'read' && !out.n) delete out.note;
+    }
+    if (!out.busy && !limit && !['stopped', 'stopped-page', 'failed'].includes(out.note ?? '')) out.link = pressed ? 'point' : 'missing';
+    return out;
+  }
+
+  /** Ends the reading under way. `stopped`: the person did. */
+  function endLook(why?: 'stopped'): void {
+    pointing = false;
+    if (!looking) return;
+    lookStop.abort();
+    note = why && { k: looking === 'page' ? 'stopped-page' : looking === 'auto' ? 'stopped' : 'stopped-more' };
+    looking = undefined;
+    opening = [];
+    noAuto = true;
+    // The lists it had yet to open are questions nobody read.
+    if (!moved()) io.readFields();
+  }
+
+  /** New questions in the form's own order, and their answers asked for. */
+  async function take(ids: string[], g: number): Promise<void> {
+    if (!ids.length || g !== gen) return;
+    for (const f of io.readFields()) {
+      const el = ids.includes(f.id) ? io.element(f.id) : undefined;
+      if (!el || recs.some((r) => r.t.el === el)) continue;
+      // A list that would not open has no choices to answer with.
+      add(f, el, f.value ? 'typed' : 'left', f.value ? undefined : f.drawn && !f.options.length ? 'cant-read' : 'new');
+      const at = recs.findIndex((r) => r.t.el !== el && el.compareDocumentPosition?.(r.t.el) & 4 /* follows */);
+      if (at >= 0) recs.splice(at, 0, recs.pop()!);
+    }
+    reconcile();
+    const fresh = recs.filter((r) => !r.gone && ids.includes(r.entry.id) && r.entry.why === 'new');
+    if (fresh.length) await send(fresh);
+  }
+
+  /** One reading by the AI, and the answers of what it finds. */
+  async function look(kind: Look, at?: Element): Promise<void> {
+    if (!io.read || looking || dead()) return;
+    if (moved()) return newPage();
+    const g = gen;
+    const { signal } = (lookStop = new AbortController());
+    last = { look: kind, at };
+    [looking, note, pointing] = [kind, undefined, false];
+    if (kind !== 'auto') pressed = true;
+    emit();
+    const r: Read = await io.read({ ...(kind === 'one' && { one: true as const, at }), ...(kind === 'more' && { more: true as const }) }, signal).catch(() => ({ ok: false, why: 'failed' }));
+    // A Stop has said so itself.
+    if (signal.aborted) return;
+    if (!r.ok) {
+      looking = undefined;
+      noAuto = true;
+      if (r.why === 'form') limit = true;
+      if (kind === 'page' && r.why !== 'failed' && r.why !== 'long') return halt('no-form');
+      // By itself: what is not read says so on its own.
+      if (r.why === 'failed' || r.why === 'long') note = { k: r.why };
+      else if (kind !== 'auto') note = { k: r.why === 'form' ? 'limit' : kind === 'one' ? 'cant' : 'none' };
+      return emit();
+    }
+    // Plain fields at once; a list waits for the person to stop typing, and is opened for its choices.
+    opening = r.opening;
+    const plain = take(r.ids, g);
+    const late = await r.late.catch(() => []);
+    await plain;
+    if (signal.aborted || g !== gen) return;
+    opening = [];
+    const asked = take(late, g);
+    looking = undefined;
+    const ids = [...r.ids, ...late];
+    if (kind === 'page' && !ids.length) return halt('no-form');
+    note = { k: kind === 'auto' ? 'read' : kind === 'page' ? 'page' : kind === 'more' ? (ids.length ? 'found' : 'none') : ids.length ? 'one' : 'cant', ids };
+    emit();
+    await asked;
+  }
+
+  /** What the code could not read starts a reading, once it has stood for a moment. */
+  async function lookIfMissed(): Promise<void> {
+    if (!io.read || noAuto || soon || over || failure || looking || pointing || !(io.worth?.() ?? []).length) return;
+    const g = gen;
+    soon = true;
+    await io.wait(RESCAN_MS);
+    soon = false;
+    if (g !== gen || over || looking || pointing || noAuto) return;
+    if (io.worth!().length) await look('auto');
   }
 
   async function poll(): Promise<void> {
@@ -764,15 +906,16 @@ export function createEngine(io: EngineIo) {
     if (over || failure) {
       for (const r of fresh) r.entry.why = over ? 'stopped' : failure;
     } else if (fresh.length) {
-      const take = autoAsks < AUTO_ASKS ? fresh.slice(0, AUTO_FIELDS - autoFields) : [];
+      const now = autoAsks < AUTO_ASKS ? fresh.slice(0, AUTO_FIELDS - autoFields) : [];
       for (const r of fresh) r.entry.why = 'more';
-      if (take.length) {
+      if (now.length) {
         autoAsks++;
-        autoFields += take.length;
-        void send(take);
+        autoFields += now.length;
+        void send(now);
         return;
       }
     }
+    void lookIfMissed();
     emit();
   }
 
@@ -883,6 +1026,13 @@ export function createEngine(io: EngineIo) {
     emit();
   }
 
+  /** On the person's press: also after a Stop. */
+  async function userLook(kind: Look, at?: Element): Promise<void> {
+    if (over === 'stopped') over = undefined;
+    noAuto = false;
+    await look(kind, at);
+  }
+
   return {
     entries,
     refresh,
@@ -908,13 +1058,44 @@ export function createEngine(io: EngineIo) {
           else add(f, el, f.value ? 'typed' : 'writing');
         }
       });
-      if (!recs.length) return halt('no-form');
+      // No form the code knows: the AI reads the page, when it looks like an application.
+      if (!recs.length) return io.read ? look('page') : halt('no-form');
+      void lookIfMissed();
       await send(recs.filter((r) => r.entry.state === 'writing'));
     },
 
     stop(): void {
       // A second Stop, or the worker's echo of ours, does nothing.
-      if (page !== undefined && !over) halt('stopped');
+      if (page === undefined || over) return;
+      // Only a reading is under way: the run itself is done, and stays so.
+      if (looking && recs.length && !live.size && !asking && !recs.some((r) => r.entry.state === 'writing')) {
+        endLook('stopped');
+        return emit();
+      }
+      halt('stopped');
+    },
+
+    /** Something is missing: the form is read again. */
+    missing: () => userLook('more'),
+    /** Read them, Try again, Read the page. */
+    readAgain: () => userLook(last?.look ?? 'auto', last?.at),
+    /** Show us the question: the person is to press it (overlay.ts). */
+    point(): void {
+      if (dead() || looking) return;
+      [pointing, note] = [true, undefined];
+      emit();
+    },
+    pointing: () => pointing,
+    /** What they pressed; nothing: they gave up. */
+    async pointed(at?: Element): Promise<void> {
+      if (!pointing) return;
+      pointing = false;
+      const r = at && recs.find((x) => !x.gone && at.contains(x.t.el));
+      if (!at) return emit();
+      if (!r) return userLook('one', at);
+      const { state, why } = r.entry;
+      note = { k: state === 'stuck' || why === 'refused' ? 'refused' : isOpen(r.entry) ? 'left' : 'already' };
+      emit();
     },
 
     /**
@@ -939,6 +1120,7 @@ export function createEngine(io: EngineIo) {
 
     /** This run is left behind (the page came back from the browser's cache, or a new press): nothing of it waits on. */
     leave(): void {
+      endLook();
       const waiting = live.size > 0 || asking > 0 || recs.some((r) => r.entry.state === 'writing');
       takeStop.abort();
       takeStop = new AbortController();
@@ -1061,6 +1243,8 @@ export function createEngine(io: EngineIo) {
       if (!out.file && other) out.file = { name: other };
       return out;
     },
+    /** What we put into text boxes: a page that prints it back is not to send it to the AI that reads the form. */
+    wrote: (): string[] => [...new Set(recs.flatMap((r) => (r.wrote && AGAIN.has(r.t.field.kind) ? [r.wrote] : [])))],
     /** Something of ours stands in the form. */
     filled: () => recs.some((r) => r.wrote !== undefined && (OURS.has(r.entry.state) || r.entry.state === 'edited')),
 

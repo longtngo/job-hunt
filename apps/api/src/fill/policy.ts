@@ -11,7 +11,8 @@ export { clean };
  * `on` (the fill switch): a voluntary question with one self-identification topic goes on too. */
 export function leftWhy(f: FillField, on = false): LeftWhy | null {
   if (isCut(f)) return 'cut';
-  const aim = aimOf(f);
+  // The AI that read the form told of an order to an AI by it (backlog 5).
+  const aim = f.aimed ? 'trap' : aimOf(f);
   if (aim) return aim;
   const g = gate(f, false);
   if (g) return g;

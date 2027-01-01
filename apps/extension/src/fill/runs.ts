@@ -6,7 +6,7 @@ import { isVendorHost, postingOf, rsHelper, stripTracking, type FillLinked, type
 import type { FillMsg } from '../messages';
 import { TEXTS } from '../texts';
 import { asPairing, isDesktop, sendLink, type Target } from '../send';
-import { deleteFill, getFill, postFill, postPage } from './api';
+import { deleteFill, getFill, getRead, postFill, postPage, postRead, stopRead } from './api';
 import { frameShown } from './frame-shown';
 import { askUser, closeQuestion, questionOpen, showAgain, unsetPopup, type Answer } from './question';
 import { notify } from '../notify';
@@ -542,6 +542,14 @@ async function linkPage(tabId: number, msg: LinkMsg, sender: chrome.runtime.Mess
   return out ?? { ok: false };
 }
 
+/** A name for the tab, for the app's count of readings: the browser uses a tab's number again after a restart. */
+async function tabName(tabId: number): Promise<string> {
+  const { tabsNamed } = await chrome.storage.session.get('tabsNamed');
+  const name = typeof tabsNamed === 'string' ? tabsNamed : crypto.randomUUID();
+  if (name !== tabsNamed) await chrome.storage.session.set({ tabsNamed: name });
+  return `${name} ${tabId}`;
+}
+
 /** undefined is no reply: the sender is not who may send that. */
 const namedJob = (v: unknown): Run['named'] => {
   const { id, title, company } = (v ?? {}) as Record<string, unknown>;
@@ -625,7 +633,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
       // Yes to the job question: only to the one the app asked about in this run.
       if (msg.what === 'job' && (run.maybe === undefined || msg.id !== String(run.maybe))) return undefined;
       // These ask the app again.
-      const again = msg.what === 'job' || msg.what === 'retry' || msg.what === 'more' || msg.what === 'add-job' || msg.what === 'general' || msg.what === 'own';
+      const again = msg.what === 'job' || msg.what === 'retry' || msg.what === 'more' || msg.what === 'add-job' || msg.what === 'general' || msg.what === 'own' || msg.what === 'missing' || msg.what === 'read' || msg.what === 'point';
       /** Why the press was not taken: said by the bar that made it. */
       let refused: string | undefined;
       await inTurn(tabId, async () => {
@@ -685,6 +693,8 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
 
   let run = await stored<Run>(runKey(tabId));
   if (!run || !fromRun(run, sender)) return undefined;
+  // Also of a stopped run: what it asked the app to read is given up on.
+  if (msg.type === 'fill-read-stop') return void (await stopRead(await targetOf(), msg.id));
   if (msg.type === 'fill-state') {
     const name = String(msg.state['name']);
     // A stopped run stays ended whatever was still on the way. A name not listed changes nothing.
@@ -716,6 +726,15 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
   }
   if (run.stopped) return undefined;
   const target = await targetOf();
+  if (msg.type === 'fill-read-poll') return getRead(target, msg.id);
+  if (msg.type === 'fill-read') {
+    const framed = run.frameId !== 0;
+    // The browser's own word for both addresses, as for an ask. The app counts by the tab, the job and the page.
+    return postRead(target, {
+      pageUrl: sender.tab!.url, ...(framed && { frameUrl: sender.url }), tab: await tabName(tabId), page: `${run.documentId} ${msg.page}`.slice(0, 200),
+      outline: msg.outline, wrote: msg.wrote, ...(msg.one && { one: true }),
+    });
+  }
   if (msg.type === 'fill-ask') {
     // The page's job changed: its resume is asked for as for a new form once the last file is out. One that stays is never said to be a job's own.
     if (msg.resume) {

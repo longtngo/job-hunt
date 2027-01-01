@@ -47,4 +47,10 @@ export type SavedAnswer = { id: number; key: string; question: string; answer: s
 /** The model's second opinion that a field's own text addresses an AI. A flag it spells wrong is no flag, never a failed answer. */
 const aimedAtAi = z.boolean().optional().catch(undefined);
 export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean(), saved: z.number().nullable().optional(), quote: z.string().nullable().optional(), aimedAtAi })) });
+/** What a reading of a form's outline gives back (backlog 5): its questions, each with the numbers of the elements that answer it. */
+export const FormReadOutput = z.object({
+  questions: z.array(z.object({ label: z.string(), kind: z.enum(['text', 'list', 'radio', 'checkbox', 'file', 'add']), required: z.boolean(), refs: z.array(z.number().int()), choices: z.array(z.string()) })),
+  aimedAtAi: z.array(z.string()),
+});
+export type FormReadOutput = z.infer<typeof FormReadOutput>;
 export const ApplyEssayOutput = z.object({ text: z.string(), aimedAtAi });

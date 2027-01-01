@@ -2,6 +2,7 @@
 // User and page text (labels, the job's title) is in CSS generated content (attr) and aria-label only, so window.find()
 // and the page cannot read it. No answer comes here: the fill's report has ids, states, labels and counts.
 import type { FillMaybe, FillReply, JobPicks } from '@jh/shared';
+import type { AiView } from '../fill/engine';
 import type { FillDo, Msg, SentDo } from '../messages';
 import { aiWords, TEXTS } from '../texts';
 import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
@@ -12,7 +13,7 @@ import { holdEnter, OUR_HOSTS } from './submit-guard';
 import { raise, trusted, unwatch, watch } from './press-guard';
 import { submitButtons } from './submits';
 
-type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean };
+type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean; reading?: boolean };
 type Job = { id: number; title: string; company: string; read?: string; /** Backlog 69: as in `FillJob`. */ standing?: string; other?: true; line?: string };
 /** One report of a run (fill/engine.ts), and the site the worker says it fills. */
 export type FillView = {
@@ -41,6 +42,8 @@ export type FillView = {
   site?: string;
   /** The form is in a vendor's frame. */
   framed?: boolean;
+  /** The AI's reading of what the code missed (backlog 5). Without it there is none. */
+  ai?: AiView;
 };
 export type BarState =
   | { name: 'error'; text: string; retry?: boolean; run?: number }
@@ -88,12 +91,19 @@ const CSS = `
 .jh-w{flex:none;max-width:55%;font-size:12px;color:#5f6d73}
 .jh-ai .jh-w{color:#6a45b8}
 .jh-left .jh-w,.jh-mid{color:#845200}
+.jh-busy{display:flex;gap:8px;align-items:center}
+.jh-busy::after{content:"";order:-1;flex:none;width:12px;height:12px;border:2px solid #d8dfdc;border-top-color:#2f6b5e;border-radius:50%;animation:jh-turn 1s linear infinite}
+@keyframes jh-turn{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.jh-busy::after{animation:none}}
+.jh-row button.jh-txt{border:0;padding:4px 2px;background:none;color:#2f6b5e;text-decoration:underline;text-underline-offset:2px}
 .jh-say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* Out of the way of what it would cover: the head and the counts only. */
 .jh-bar.jh-tight>:not(.jh-head,.jh-sum,.jh-say){display:none}
 .jh-bar.jh-small{left:8px;right:auto;margin:0;width:auto;padding:0;border-radius:18px}
 .jh-small button{display:flex;align-items:center;gap:6px;min-height:36px;padding:4px 12px;border:0;border-radius:18px;background:none}
 .jh-small .icon{width:20px;height:20px}
+/* A line of its own, where the window is not a small one: there each line hides more of the form. */
+@media (min-width:1024px){.jh-row button.jh-txt{flex-basis:100%;text-align:left}}
 @media (max-width:639px){.jh-bar button,.jh-bar summary{min-width:44px;min-height:44px}.jh-bar summary{box-sizing:border-box;padding:14px 0}}
 @media (max-width:1023px){.jh-bar{left:0;right:0;margin:0 auto;width:min(520px,calc(100% - 24px))}}
 @media (prefers-color-scheme:dark){
@@ -101,6 +111,7 @@ const CSS = `
   .jh-s{color:#9aa8a4}
   .jh-err::before{color:#f0948b;background:#3b2321}
   .jh-row button{background:#1a201f;border-color:#34423f}
+  .jh-row button.jh-txt{background:none;color:#7fc2af}
   .jh-row button.jh-pri{background:#5fa693;border-color:#5fa693;color:#0f1a17}
   .jh-bar summary,.jh-w{color:#9aa8a4}
   .jh-item:hover{background:#232c2a}
@@ -201,7 +212,7 @@ export type Spec = {
  * What the bar keeps of one run. `away`: nothing was free of the field with this key, so it is small until the field is
  * left; `keep`: the person opened it there all the same.
  */
-type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back'; /** The picker and what was last said of a link (backlog 69). */ link?: LinkState };
+type Own = { /** The cursor goes to the reading's line, or to its button, once it is drawn. */ toAi?: boolean; toLink?: boolean; /** Closed by the person: nothing more of this run is drawn. */ closed?: boolean; run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back'; /** The picker and what was last said of a link (backlog 69). */ link?: LinkState };
 let own: Own = { run: 0, small: false, list: undefined };
 let view: FillView | undefined;
 let sent: SentView | undefined;
@@ -510,7 +521,7 @@ const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : ((TEXTS.listWh
 /** The word of a list row. */
 function word(e: BarEntry): { word: string; tone: string } {
   if (e.state === 'stuck') return { word: TEXTS.tagStuck, tone: 'jh-left' };
-  if (e.state === 'unread') return { word: TEXTS.tagUnread, tone: 'jh-left' };
+  if (e.state === 'unread') return { word: e.reading ? TEXTS.tagReading : TEXTS.tagUnread, tone: 'jh-left' };
   if (toCheck(e)) return { word: aiWords(e.basis).tag, tone: 'jh-ai' };
   if (e.state === 'writing') return { word: e.taking ? TEXTS.takingOut : TEXTS.starting, tone: 'jh-ai' };
   return { word: whyOf(e) ?? (e.required ? TEXTS.tagLeft : TEXTS.tagEmpty), tone: 'jh-left' };
@@ -537,7 +548,7 @@ function summary(v: FillView): string {
     case 'working':
       return TEXTS.onTheWay(v.entries.filter((e) => ['yours', 'ai', 'checked', 'edited'].includes(e.state)).length, c.writing);
     default:
-      if (c.check + c.left + c.writing > 0) return TEXTS.toCheck(c.check, c.left);
+      if (c.check + c.left + c.writing > 0 || v.ai?.busy) return TEXTS.toCheck(c.check, c.left);
       return v.entries.some(unanswered) ? '' : c.unread ? TEXTS.notRead(c.unread) : TEXTS.allChecked;
   }
 }
@@ -550,10 +561,41 @@ function trouble(v: FillView): { text: string; again?: string; err?: true } | un
     // Stopped with nothing left unwritten is nothing to say.
     const n = v.entries.filter((e) => e.why === 'stopped').length;
     if (n) return { text: TEXTS.stoppedSome(n), again: TEXTS.writeThem };
-    if (v.counts.check + v.counts.left > 0) return { text: TEXTS.stopped };
+    if (v.counts.check + v.counts.left > 0 && !v.ai?.note) return { text: TEXTS.stopped };
   }
   // Dropdowns the person's own typing kept waiting.
   if (v.run_name === 'done' && v.entries.some((e) => e.why === 'busy')) return { text: TEXTS.listsLate, again: TEXTS.tryAgain };
+  return undefined;
+}
+
+/** What the AI's reading is doing, or came to, as the panel says it. `again`: the button that takes it up again. */
+function aiLine(v: FillView): { text: string; sub?: string; again?: string; busy?: true; err?: true } | undefined {
+  const { busy, note, n = 0 } = v.ai ?? {};
+  const unread = v.counts.unread ?? 0;
+  switch (busy) {
+    case 'auto': return { text: TEXTS.readingAuto(v.entries.filter((e) => e.reading).length), sub: TEXTS.readingSends, busy: true };
+    case 'more': return { text: TEXTS.readingMore, sub: TEXTS.readingSends, busy: true };
+    case 'one': return { text: TEXTS.readingOne, sub: TEXTS.readingSends, busy: true };
+    case 'page': return { text: TEXTS.readingPage, sub: `${TEXTS.noFormYet} ${TEXTS.readingSends}`, busy: true };
+    case 'point': return { text: TEXTS.pointing, sub: TEXTS.pointingSends };
+  }
+  switch (note) {
+    case 'read': return { text: TEXTS.readMore(n) };
+    case 'found': return { text: TEXTS.foundMore(n) };
+    case 'none': return { text: TEXTS.foundNone };
+    case 'one': return { text: TEXTS.readOne };
+    case 'already': return { text: TEXTS.oneIn };
+    case 'left': return { text: TEXTS.oneLeft };
+    case 'refused': return { text: TEXTS.oneRefused };
+    case 'cant': return { text: TEXTS.oneCant };
+    case 'page': return { text: TEXTS.readPageDone };
+    case 'limit': return { text: TEXTS.readLimit };
+    case 'long': return { text: TEXTS.readLong };
+    case 'stopped': return { text: TEXTS.readStopped(unread), again: TEXTS.readThem };
+    case 'stopped-more': return { text: TEXTS.readStopped(0) };
+    case 'stopped-page': return { text: TEXTS.readStoppedPage, again: TEXTS.readPage };
+    case 'failed': return { text: TEXTS.readFailed(unread), again: TEXTS.tryAgain, err: true };
+  }
   return undefined;
 }
 
@@ -614,6 +656,28 @@ function specs(v: FillView): (Spec | false | undefined)[] {
   if (name === 'next-page') return [head, buttons('acts', btn('start', TEXTS.fillThisPage, start, { cls: 'jh-pri', guard: [] }))];
 
   const bad = trouble(v);
+  const ai = settled ? aiLine(v) : undefined;
+  const look = (what: 'missing' | 'point' | 'read') => () => {
+    own.toAi = true;
+    fillDo(what);
+  };
+  const reading = !!ai && [
+    line('ai', ai.text, `jh-t ${ai.err ? 'jh-err' : 'jh-sum'}${ai.busy ? ' jh-busy' : ''}`, { tabindex: '-1' }),
+    !!ai.sub && line('ai-sub', ai.sub),
+    !!ai.again && buttons('ai-again', btn('ai-read', ai.again, look('read'), { cls: 'jh-pri', guard: ['ai'] })),
+  ];
+  const where = v.site !== undefined && line('site', TEXTS.site(v.site));
+  if (v.ai?.busy === 'point') return [head, ...(reading || []), buttons('acts', btn('unpoint', TEXTS.cancel, () => fillDo('unpoint'))), where];
+  // No form yet: nothing to count, and nothing to list.
+  if (reading && !v.entries.length) {
+    const close = btn('x', '×', () => {
+      if (v.ai?.busy) send({ type: 'fill-stop' });
+      own.closed = true;
+      dismiss();
+    }, { attrs: { 'aria-label': TEXTS.close, title: TEXTS.close } });
+    return [{ k: 'head', cls: 'jh-head jh-row', kids: [{ k: 'icon', tag: 'span', own: '', icon: true }, title, close] }, ...reading,
+      !!v.ai?.busy && buttons('acts', btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] })), where];
+  }
   // A job the app is only nearly sure of is used only after a yes.
   const ask = settled && v.maybe && own.answered !== v.maybe.id ? v.maybe : undefined;
   const link = own.link;
@@ -633,7 +697,8 @@ function specs(v: FillView): (Spec | false | undefined)[] {
   // Where the job stands is said of a page that was linked to it.
   const forWords = job ? TEXTS.forJob(job.title, job.company, job.other && job.standing) : '';
   const notInApp = needsJob && !job && !ask && !read;
-  const sum = summary(v);
+  const sum = ai?.again && summary(v) === TEXTS.notRead(v.counts.unread ?? 0) ? '' : summary(v);
+  const refusedOnes = v.entries.filter((e) => e.state === 'left' && e.why === 'refused').length;
   return [
     head,
     !!bad && line('bad', bad.text, bad.err ? 'jh-t jh-err' : 'jh-t'),
@@ -674,16 +739,19 @@ function specs(v: FillView): (Spec | false | undefined)[] {
       general('old'),
     ),
     !!old && line('old-waits', TEXTS.resumeWaits),
-    !!sum && { k: 'sum', cls: 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
-    settled && name !== 'working' && !!v.counts.unread && sum !== TEXTS.notRead(v.counts.unread) && line('unread-q', TEXTS.notRead(v.counts.unread)),
+    ...(reading || []),
+    !!sum && { k: 'sum', cls: ai?.busy ? 'jh-t' : 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
+    settled && refusedOnes > 0 && v.ai?.note !== 'refused' && line('nottaken', TEXTS.notTaken(refusedOnes)),
+    settled && name !== 'working' && !ai?.busy && !ai?.again && !!v.counts.unread && sum !== TEXTS.notRead(v.counts.unread) && line('unread-q', TEXTS.notRead(v.counts.unread)),
     sum === TEXTS.allChecked && v.filled && line('before', TEXTS.sentBefore),
     buttons(
       'acts',
-      name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
-      settled && name !== 'working' && v.counts.check + v.counts.left + (v.counts.unread ?? 0) > 0 &&
+      (name === 'working' || ai?.busy) && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
+      settled && name !== 'working' && v.counts.check + v.counts.left + (ai?.busy ? 0 : (v.counts.unread ?? 0)) > 0 &&
         btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad || old || ask?.resume || ask?.link || link?.failed ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
         btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
+      settled && name !== 'working' && !!v.ai?.link && btn('missing', v.ai.link === 'point' ? TEXTS.showQuestion : TEXTS.missing, look(v.ai.link), { cls: 'jh-txt', guard: [] }),
       name === 'undone' && btn('start', TEXTS.fillMenu, start, { cls: 'jh-pri', guard: [] }),
       name === 'undone' && v.entries.some((e) => e.state === 'cleared') && btn('back', TEXTS.putBack, () => fillDo('put-back'), { guard: [] }),
       name === 'undone' && !!v.changed && btn('theirs', TEXTS.clearChanged(v.changed), () => fillDo('clear-changed'), { guard: ['sum'] }),
@@ -719,7 +787,7 @@ function spoken(v: FillView): string {
   const resume = v.entries.some((e) => e.state === 'left' && e.why === 'no-file');
   const picking = linkSpoken(own.link);
   if (picking) return picking;
-  return [own.said, trouble(v)?.text, resume ? TEXTS.why['no-file'] : undefined, summary(v), v.counts.unread && v.run_name !== 'working' && v.run_name !== 'undoing' && v.run_name !== 'undone' && summary(v) !== TEXTS.notRead(v.counts.unread) ? TEXTS.notRead(v.counts.unread) : undefined].filter(Boolean).join(' ');
+  return [own.said, trouble(v)?.text, v.run_name !== 'undoing' && v.run_name !== 'undone' ? aiLine(v)?.text : undefined, resume ? TEXTS.why['no-file'] : undefined, summary(v), v.counts.unread && !v.ai?.busy && !aiLine(v)?.again && v.run_name !== 'working' && v.run_name !== 'undoing' && v.run_name !== 'undone' && summary(v) !== TEXTS.notRead(v.counts.unread) ? TEXTS.notRead(v.counts.unread) : undefined].filter(Boolean).join(' ');
 }
 
 function paint(): void {
@@ -757,6 +825,12 @@ function paint(): void {
   const say = byKey('say')!;
   const text = s ? linkSpoken(sentOwn.link) ?? sentSpoken(s) : spoken(v!);
   if (say.textContent !== text) say.textContent = text;
+  // A press that asked for a reading leads to what it says; the end of the pointing, back to its button.
+  const to = s || small ? undefined : own.toAi ? byKey('ai') : own.toLink ? byKey('missing') : undefined;
+  if (to) {
+    own.toAi = own.toLink = false;
+    return void (to.focus({ preventScroll: true }), settle());
+  }
   // The pressed button is gone: never to the page's body.
   if (held && !(root.activeElement && bar.contains(root.activeElement))) (byKey('sum') ?? byKey('show') ?? bar).focus({ preventScroll: true });
   settle();
@@ -902,9 +976,12 @@ function watchPage(): void {
       if (bar?.dataset['card'] !== 'error' || bar.style.display === 'none' || g.jhStripAt !== undefined) return;
       return dismiss();
     }
-    if (own.list === undefined || own.list < (g.jhStripAt ?? 0)) return;
+    // The boxes of a form in a frame do not hear a key pressed out here.
+    const pointing = view.ai?.busy === 'point';
+    if (!pointing && (own.list === undefined || own.list < (g.jhStripAt ?? 0))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (pointing) return fillDo('unpoint');
     const root = bar!.getRootNode() as ShadowRoot;
     const inBar = root.activeElement !== null && bar!.contains(root.activeElement);
     own.list = undefined;
@@ -952,6 +1029,8 @@ function showRun(v: FillView): void {
   const fresh = v.run !== own.run;
   if (fresh) own = { run: v.run, small: false, list: undefined };
   if (v.post || v.job) own.adding = false;
+  if (own.closed) return;
+  if (view?.ai?.busy === 'point' && !v.ai?.busy && !v.ai?.note) own.toLink = true;
   // The send's panel stands in this one's place.
   if (sent) return void (view = v);
   // A new press brings back a bar the page took away.
@@ -1099,6 +1178,7 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(typeof o.changed === 'number' && { changed: o.changed }),
     ...(o.framed && { framed: true }),
     ...(typeof o.site === 'string' && { site: o.site }),
+    ...(o.ai && { ai: o.ai }),
   };
 }
 

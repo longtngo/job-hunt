@@ -232,7 +232,8 @@ describe('check and cross on a tag (real Chrome)', () => {
     await ready();
     for (const label of [Y, 'Notice', 'Why us']) await tap('Looks right', label);
     await until(entries, (e) => e.filter((x) => x.state === 'checked').length === 3);
-    expect((await find((d) => d.focused)).label).toBe('Checked: Why us');
+    // The tag is drawn a moment after the count.
+    await find((d) => d.focused && d.label === 'Checked: Why us');
   });
 
   it('the check scrolled away under the cursor: Enter sends nothing, Tab goes on, and back in view it is the cursor’s again', async () => {

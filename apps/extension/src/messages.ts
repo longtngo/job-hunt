@@ -24,6 +24,10 @@ export type Msg =
   /** `gaps`: what the form asks and the reader could not read, as kinds only: for the app's log. */
   | { type: 'fill-ask'; fields: Record<string, unknown>[]; gaps?: Record<string, unknown>[]; resume?: 'out' | 'stuck' }
   | { type: 'fill-poll' }
+  // The AI reads the form (backlog 5): its outline, what we wrote into it, and which page of the application it is.
+  | { type: 'fill-read'; outline: string; wrote: string[]; page: string; one?: true }
+  | { type: 'fill-read-poll'; id: string }
+  | { type: 'fill-read-stop'; id: string }
   | { type: 'fill-stop' }
   | { type: 'fill-state'; state: Record<string, unknown> }
   // From a frame being filled: is the page around it quiet?
@@ -48,7 +52,7 @@ export type Msg =
   | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
 
 export type FillMsg = Extract<Msg, { type: `fill-${string}` }>;
-const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check', 'general', 'own', 'update-resume'] as const;
+const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check', 'general', 'own', 'update-resume', 'missing', 'read', 'point', 'unpoint'] as const;
 export type FillDo = (typeof FILL_DO)[number];
 const SENT_DO = ['yes', 'no', 'undo', 'back', 'retry', 'drop', 'close', 'see', 'add', 'again', 'is', 'is-not'] as const;
 export type SentDo = (typeof SENT_DO)[number];
@@ -56,6 +60,7 @@ export type SentDo = (typeof SENT_DO)[number];
 export type NotedAnswer = SentAnswer & { q: string };
 export type SentMsg = Extract<Msg, { type: `fill-sent${string}` }>;
 const ANSWERS_MAX = 300;
+const WROTE_MAX = 200;
 function answer(v: unknown): NotedAnswer[] {
   const o = v as Record<string, unknown> | null;
   if (!isPlainObject(o) || typeof o.label !== 'string' || typeof o.value !== 'string' || typeof o.q !== 'string') return [];
@@ -125,6 +130,12 @@ export function parseMessage(m: unknown): Msg | null {
       // The app checks each field's shape.
       return Array.isArray(o.fields) && o.fields.every(isPlainObject)
         ? { type: 'fill-ask', fields: o.fields, ...(Array.isArray(o.gaps) && o.gaps.every(isPlainObject) && { gaps: o.gaps }), ...((o.resume === 'out' || o.resume === 'stuck') && { resume: o.resume }) } : null;
+    case 'fill-read':
+      return typeof o.outline === 'string' && typeof o.page === 'string' && Array.isArray(o.wrote) && o.wrote.every((w) => typeof w === 'string')
+        ? { type: 'fill-read', outline: o.outline, wrote: o.wrote.slice(0, WROTE_MAX), page: o.page, ...(o.one === true && { one: true }) } : null;
+    case 'fill-read-poll':
+    case 'fill-read-stop':
+      return typeof o.id === 'string' ? { type: o.type, id: o.id } : null;
     case 'fill-link':
       return isId(o.id) ? { type: 'fill-link', id: o.id } : null;
     case 'fill-link-undo':

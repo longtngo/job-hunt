@@ -1,6 +1,6 @@
 // The fill's calls to the app, made by the worker only and sent by send.ts. `f` and `ms` are injectable for the
 // specs. A paired desktop app takes no fill yet (PAIRED_ROUTES in the API), so nothing goes out to one.
-import type { FillReply } from '@jh/shared';
+import type { FillReply, FormReading } from '@jh/shared';
 import { fillFetch, isDesktop, type FetchLike, type Target } from '../send';
 
 /** POST answers once the rules have run, with the AI still pending. Below the 30 s a worker's fetch is not to be relied past (design P5). */
@@ -54,6 +54,22 @@ export async function postPage<T>(target: Target, rest: '/jobs' | '/link' | '/un
   if (res.ok && json !== null) return { ok: true, reply: json as T };
   const text = (json as { message?: unknown } | null)?.message;
   return { ok: false, why: 'failed', ...((res.status === 409 || res.status === 400) && typeof text === 'string' && { text }) };
+}
+
+/** The AI's reading of a form (backlog 5): its start, or how far it is. undefined: the app gave no word of it. */
+export async function postRead(target: Target, body: unknown, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<FormReading | undefined> {
+  const res = target.address === '' ? null : await call(target, '/read', { method: 'POST', body: JSON.stringify(body) }, ms, f);
+  return asReading(res);
+}
+export async function getRead(target: Target, id: string, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<FormReading | undefined> {
+  return asReading(await call(target, `/read/${encodeURIComponent(id)}`, { method: 'GET' }, ms, f));
+}
+export async function stopRead(target: Target, id: string, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<void> {
+  await call(target, `/read/${encodeURIComponent(id)}`, { method: 'DELETE' }, ms, f);
+}
+async function asReading(res: Response | null): Promise<FormReading | undefined> {
+  const r = res?.ok ? ((await res.json().catch(() => null)) as FormReading | null) : null;
+  return r && ('refused' in r || (typeof r.id === 'string' && (r.state !== 'done' || (Array.isArray(r.questions) && Array.isArray(r.aimedAtAi))))) ? r : undefined;
 }
 
 /** Stop. A run the app cannot be told about is dropped there after 30 minutes. */
