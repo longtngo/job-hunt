@@ -59,8 +59,8 @@ describe('LabsSettings', () => {
     serve(() => data({ enabled: false }));
     server.use(http.get('*/api/career', () => HttpResponse.json({ on: true, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 })));
     renderWithClient(<LabsSettings />);
-    expect(await screen.findByText('Reads your resume and LinkedIn into one career record and prints your resume from it.')).toBeTruthy();
-    expect(screen.getByText('Off: applications get the file you uploaded, and the Resumes tab is hidden.')).toBeTruthy();
+    expect(await screen.findByText('Reads your resume and LinkedIn into one career record and prints your resume from it. Makes a resume for one job, from your facts.')).toBeTruthy();
+    expect(screen.getByText('Off hides it everywhere: applications get the file you uploaded. Resumes you made are kept.')).toBeTruthy();
   });
 
   it.each([

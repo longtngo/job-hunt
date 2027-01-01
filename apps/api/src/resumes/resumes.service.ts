@@ -1,4 +1,4 @@
-import { Career, emptyCareer, type GeneralView, type ResumeDoc, type Run } from '@jh/shared';
+import { Career, emptyCareer, type Gap, type GeneralView, type ResumeDoc, type Run } from '@jh/shared';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { eq, isNull } from 'drizzle-orm';
 import { readFileSync } from 'node:fs';
@@ -34,6 +34,13 @@ type Emphasis = { key: string; done: Promise<void>; runs?: Run[][] | null };
 export type Draft = { view: GeneralView; print?: Print; doc?: ResumeDoc; rendered?: Rendered; pdf?: Buffer; failed?: boolean };
 
 const NOT_RIGHT = 'The PDF did not come out right.';
+
+/** A change to a built document that can leave lines out. */
+export type Shape = (doc: ResumeDoc) => { doc: ResumeDoc; gaps: Gap[] };
+/** Why no document can be built: the page's state, words and button. */
+type No = { state: 'not-read' | 'reading' | 'unmatched'; reason: string | null; action: 'career' | null };
+type Built = { doc: ResumeDoc; rendered: Rendered; gaps: Gap[] };
+export type JobDoc = Built | { cannot: Pick<No, 'reason' | 'action'> };
 /** The stored text of a resume, which every AI consumer reads: one printed line per line. `Rendered.text` is the check's. */
 export const plain = (r: Rendered) => r.lines.map((l) => l.text).join('\n');
 
@@ -53,6 +60,8 @@ export class ResumesService {
   // ponytail: kept by the text's hash, so another file with the same words keeps the first one's bold and italics until a restart.
   // Upgrade: add the file's hash to the key.
   private emphasis?: Emphasis;
+  /** `printOf`'s prints under way, by hash. */
+  private readonly printing = new Map<string, Promise<{ pdf: Buffer; pages: number }>>();
 
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
@@ -162,11 +171,32 @@ export class ResumesService {
         ...more,
       };
     };
-    const notRead = { view: view('not-read', { reason: 'My career has not read your resume yet.', action: 'career' }) };
+    const built = this.docNow(record);
+    if ('load' in built) return built;
+    if ('state' in built) return { view: view(built.state, { reason: built.reason, action: built.action }) };
+    const { rendered } = built;
+    const slot = record ? 'draft' : 'stored';
+    const print = [waited, this.prints[slot]].find((x) => x?.hash === rendered.hash) ?? this.start(rendered, slot);
+    const made = { print, doc: built.doc, rendered };
+    const shown = (state: GeneralView['state'], more?: Partial<GeneralView>) => ({ ...made, view: view(state, more, plain(rendered)) });
+
+    const { result } = print;
+    if (!result) return shown('printing');
+    if (!('error' in result) && result.check.ok) return { ...shown('ready', { hash: print.hash, check: { pages: result.check.pages } }), pdf: result.pdf };
+    const no = this.failure(result, rendered, record);
+    return { ...shown(no.state, { reason: no.reason, action: no.action }), failed: true };
+  }
+
+  /** What `current` does up to the print, from the same stored rows. */
+  docNow(record?: Career, shape?: Shape): Built | No | { load: () => Promise<void> } {
+    const career = readCareer(this.handle);
+    const p = this.handle.db.select().from(profile).where(eq(profile.id, 1)).get()!;
+    const apply = storedApply(p.applyJson);
+    const notRead: No = { state: 'not-read', reason: 'My career has not read your resume yet.', action: 'career' };
 
     const textHash = hashOf(p.resumeText);
     if (textHash === null) return notRead;
-    if (textHash !== career.resumeHash) return career.state === 'running' ? { view: view('reading') } : notRead;
+    if (textHash !== career.resumeHash) return career.state === 'running' ? { state: 'reading', reason: null, action: null } : notRead;
     const shownRecord = record ?? this.record(career);
     if (!shownRecord) return notRead;
 
@@ -184,30 +214,51 @@ export class ResumesService {
     if ('refused' in built) {
       const { line, text } = built.refused;
       const reason = line === null ? `This line from My career has no place in your file: “${text}”` : `This line of your file has no place: “${text}”`;
-      return { view: view('unmatched', { reason, action: 'career' }) };
+      return { state: 'unmatched', reason, action: 'career' };
     }
-    const rendered = render(built.doc, { fullName: apply.fullName ?? null, city: apply.city ?? null, phone: apply.phone ?? null, email: apply.email ?? null });
-    const slot = record ? 'draft' : 'stored';
-    const print = [waited, this.prints[slot]].find((x) => x?.hash === rendered.hash) ?? this.start(rendered, slot);
-    const made = { print, doc: built.doc, rendered };
-    const shown = (state: GeneralView['state'], more?: Partial<GeneralView>) => ({ ...made, view: view(state, more, plain(rendered)) });
+    const { doc, gaps } = shape ? shape(built.doc) : { doc: built.doc, gaps: [] };
+    const rendered = render(doc, { fullName: apply.fullName ?? null, city: apply.city ?? null, phone: apply.phone ?? null, email: apply.email ?? null });
+    return { doc, rendered, gaps };
+  }
 
-    const { result } = print;
-    if (!result) return shown('printing');
-    const failed = (state: GeneralView['state'], reason: string, action: GeneralView['action']) => ({ ...shown(state, { reason, action }), failed: true });
+  /** `docNow` once the upload's emphasis is read. Nothing is printed. */
+  async jobDoc(): Promise<JobDoc> {
+    for (;;) {
+      const d = this.docNow();
+      if ('load' in d) await d.load();
+      else return 'state' in d ? { cannot: { reason: d.reason, action: d.action } } : d;
+    }
+  }
+
+  /** The checked print of one document, shared only while it is under way. A print that fails its check is a 409. */
+  printOf(rendered: Rendered, record?: Career): Promise<{ pdf: Buffer; pages: number }> {
+    let under = this.printing.get(rendered.hash);
+    if (!under) {
+      under = this.print(rendered).then((result) => {
+        if (!('error' in result) && result.check.ok) return { pdf: result.pdf, pages: result.check.pages };
+        throw new ConflictException(`The printed resume did not pass its check: ${this.failure(result, rendered, record).reason}`);
+      });
+      under = under.finally(() => this.printing.delete(rendered.hash));
+      this.printing.set(rendered.hash, under);
+    }
+    return under;
+  }
+
+  /** What a print that may not be kept says. */
+  private failure(result: NonNullable<Print['result']>, rendered: Rendered, record?: Career): { state: GeneralView['state']; reason: string; action: GeneralView['action'] } {
+    const failed = (state: GeneralView['state'], reason: string, action: GeneralView['action']) => ({ state, reason, action });
     if ('error' in result) {
       return result.error instanceof PrintFailed && result.error.stage === 'launch'
         ? failed('chrome-failed', "Can't make the PDF: Chrome did not start.", 'again')
         : failed('check-failed', NOT_RIGHT, 'again');
     }
     const { check } = result;
-    if (check.ok) return { ...shown('ready', { hash: print.hash, check: { pages: check.pages } }), pdf: result.pdf };
     // Only a character and its line can be worded; anything else is a print that went wrong.
-    if (check.char === undefined || check.line === undefined) return failed('check-failed', NOT_RIGHT, 'again');
+    if (check.ok || check.char === undefined || check.line === undefined) return failed('check-failed', NOT_RIGHT, 'again');
     const no = `The resume font has no “${check.char}”.`;
     const { text } = rendered.lines[check.line];
     // A character only the draft holds came with a suggestion: My career has no such line to change.
-    const suggested = !!record && JSON.stringify(record).includes(check.char) && !(career.careerJson ?? '').includes(check.char);
+    const suggested = !!record && JSON.stringify(record).includes(check.char) && !(readCareer(this.handle).careerJson ?? '').includes(check.char);
     // Contact is printed from the application details, not from My career.
     return check.where === 'contact'
       ? failed('check-failed', `${no} Change it in Application answers: “${text}”`, 'profile')
@@ -236,14 +287,16 @@ export class ResumesService {
 
   private start(rendered: Rendered, slot: 'stored' | 'draft'): Print {
     const print = { hash: rendered.hash } as Print;
-    print.done = this.printer(rendered).then(
-      (made) => void (print.result = made),
-      (error: unknown) => {
-        // The print logs its own; the name only, as a message can quote the page.
-        if (!(error instanceof PrintFailed)) this.log.warn({ event: 'resume-print', stage: 'check', error: error instanceof Error ? error.name : typeof error });
-        print.result = { error };
-      },
-    );
+    print.done = this.print(rendered).then((result) => void (print.result = result));
     return (this.prints[slot] = print);
+  }
+
+  /** Never rejects: a failed print is a result too. */
+  private print(rendered: Rendered): Promise<NonNullable<Print['result']>> {
+    return this.printer(rendered).catch((error: unknown) => {
+      // The print logs its own; the name only, as a message can quote the page.
+      if (!(error instanceof PrintFailed)) this.log.warn({ event: 'resume-print', stage: 'check', error: error instanceof Error ? error.name : typeof error });
+      return { error };
+    });
   }
 }

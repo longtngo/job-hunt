@@ -1,4 +1,5 @@
 // Job-site catalog and matching rules for the Search form's Sites suggestions. Web-only, no UI.
+import { fold } from '@/lib/match';
 
 /** Case-insensitive spelling of a lowercase word list, so region names and case-sensitive region codes can share one RegExp. */
 const ci = (names: string) => names.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
@@ -142,7 +143,6 @@ export const JOB_SITES: readonly JobSite[] = ROWS.map((r) => ({ ...r, probed: PR
 export const ANY_SEARCH: readonly JobSite[] = ['linkedin.com', 'greenhouse.io', 'jobs.lever.co', 'jobs.ashbyhq.com', 'apply.workable.com', 'myworkdayjobs.com']
   .map((d) => JOB_SITES.find((s) => s.domain === d)!);
 
-const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd');
 const keys = <K extends string>(o: Record<K, RegExp>) => Object.keys(o) as K[];
 
 export function suggestSites(text: string, locations: string[] = []): { fields: Field[]; regions: Region[]; where: Region | undefined; boards: JobSite[]; missing: Field[] } {

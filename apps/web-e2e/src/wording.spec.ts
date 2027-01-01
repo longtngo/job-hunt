@@ -5,7 +5,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test';
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 30_000 };
 // The fake reader takes the job's lines. Postgres is what jobs call PostgreSQL; Terraform is nowhere.
-const RESUME = ['Summary', 'I build web services.', 'Experience', 'Engineer', 'Quillwork • Jan 2020 - Present', '- Ran Postgres in production', '- Built the ledger export'].join('\n');
+const RESUME = ['Summary', 'I build web services.', 'Experience', 'Engineer', 'Acme • Jan 2020 - Present', '- Ran Postgres in production', '- Built the ledger export'].join('\n');
 const COMPANIES = ['Wording One', 'Wording Two', 'Wording Three'];
 const ids: number[] = [];
 let before: { linkedinText: string | null; added: boolean };
@@ -94,7 +94,7 @@ test('Improve wording, Review, check one, + a skill, Approve, Undo', async ({ pa
 
   await review.getByRole('button', { name: 'I have used Terraform' }).click();
   const form = review.getByRole('form', { name: 'Where you used Terraform' });
-  await form.getByRole('combobox').selectOption({ label: 'Quillwork, Engineer' });
+  await form.getByRole('combobox').selectOption({ label: 'Acme, Engineer' });
   await form.getByRole('textbox').fill('Wrote the Terraform for the ledger service');
   const add = form.getByRole('button', { name: 'Add to my record' });
   // A press just after the form opened is taken for the second of a double press.

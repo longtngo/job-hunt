@@ -25,12 +25,14 @@ export interface TopBarProps {
   applyingShown?: boolean;
   /** The Resumes tab: only while Optimized resumes is on. */
   resumesShown?: boolean;
+  /** Resumes to review or out of date. */
+  toReview?: number;
 }
 
 // A page tab as a plain word with a line under the current one. The `!` beats the dark theme's transparent border on the line variant.
 const TAB = 'h-full flex-none rounded-none border-0 border-b-2 border-transparent px-1 min-[900px]:px-2 after:hidden data-active:border-b-primary! data-active:font-semibold min-[1100px]:px-3';
 
-export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true, resumesShown = false }: TopBarProps) => {
+export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true, resumesShown = false, toReview = 0 }: TopBarProps) => {
   const compact = useCompact();
   const input = useRef<HTMLInputElement>(null);
   const icon = useRef<HTMLButtonElement>(null);
@@ -74,7 +76,7 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
               <Capped n={applying} />{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}
             </Badge>
           )}</TabsTrigger>}
-          {resumesShown && <TabsTrigger value="resumes" data-nav="resumes" onClick={onNav} className={TAB}>Resumes</TabsTrigger>}
+          {resumesShown && <TabsTrigger value="resumes" data-nav="resumes" onClick={onNav} className={TAB}>Resumes{toReview > 0 && <>{' '}<Badge className="bg-mid-soft px-1.5 text-xs font-bold text-mid"><Capped n={toReview} /><span className="sr-only"> to review</span></Badge></>}</TabsTrigger>}
           <TabsTrigger value="board" data-nav="board" onClick={onNav} className={TAB}>Board</TabsTrigger>
           <TabsTrigger value="searches" data-nav="searches" onClick={onNav} className={TAB}>Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>
           <TabsTrigger value="activity" data-nav="activity" onClick={onNav} className={TAB}>Activity</TabsTrigger>

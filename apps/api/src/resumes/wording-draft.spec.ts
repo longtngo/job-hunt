@@ -1,8 +1,8 @@
-import { emptyCareer, lineOf, WORDING_MAX_TEXT, type Answer, type Career, type Job, type Line, type ResumeWordingCall, type WordingChange, type WordingDraft, type WordingPut } from '@jh/shared';
+import { emptyCareer, lineOf, WORDING_MAX_TEXT, type Answer, type Career, type Job, type Line, type ResumeWordingCall, type WordingChange, type WordingDraft, type WordingMissing, type WordingPut } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { buildDocument } from './document';
 import { buildContext } from './wording-check';
-import { applyPut, dismissedOf, draftRecord, fromProposal, rebase } from './wording-draft';
+import { applyPut, dismissed247, dismissedOf, draftRecord, fromProposal, rebase } from './wording-draft';
 import type { FoundTerm } from './wording-find';
 
 const rec = (id: string, src: string): Line => ({ id, source: 'resume', status: 'in', src, text: src });
@@ -212,6 +212,11 @@ describe('applyPut: + and x', () => {
     const kept = plus(base);
     expect(undo(set(kept, on(kept), { status: 'old' })).changes.map((c) => c.lineId)).toEqual(['api']);
   });
+});
+
+it('a + takes its term off the shared list, also where a job\'s window put it there', () => {
+  const next = put(base, { answers: { Agile: { used: true, job: 'j1', note: '' } } });
+  expect(dismissed247(['agile', 'scrum'], base, next)).toEqual(['scrum']);
 });
 
 describe('card semantics', () => {
@@ -443,4 +448,79 @@ describe('rebase, edits and the record', () => {
 describe('fromProposal: one change per line', () => {
   it('I12: a second rewrite of a line in one reply is dropped', () =>
     expect(propose([PG, rewrite('api', 'Built PostgreSQL REST services', 'PostgreSQL')]).changes.map((c) => c.text)).toEqual([PG.text]));
+});
+
+/** Backlog 248: what a job's draft adds to the change model. */
+describe('job draft changes', () => {
+  const offLine: Line = { ...rec('off', 'Led the on-call rota'), source: 'you', off: true };
+  const withOff: Career = { ...career, jobs: [{ ...career.jobs[0], lines: [...career.jobs[0].lines, offLine] }, career.jobs[1]] };
+  const make = (over: Partial<WordingChange>): WordingChange => ({
+    id: 'c', lineId: null, job: null, kind: 'reworded', terms: [], plus: [], old: '', ai: '', text: '', reason: '', checked: null, status: 'new', ...over,
+  });
+  const draftOf = (...changes: WordingChange[]): WordingDraft => ({ terms: [], changes, missing: [], jobs: 0, removed: 0 });
+  const words = 'Built REST services on Postgres';
+  const moved = make({ id: 'm', lineId: 'api', kind: 'moved', after: 'unit', old: words, ai: words, text: words });
+  const sumAdd = make({ id: 's', job: 'summary', kind: 'added', ai: 'Ships weekly', text: 'Ships weekly', facts: [{ id: 'off', text: offLine.text }] });
+  const edited = (id: string, text: string, c = withOff): Career => ({
+    ...c, summary: c.summary.map((l) => (l.id === id ? { ...l, text } : l)), jobs: c.jobs.map((j) => ({ ...j, lines: j.lines.map((l) => (l.id === id ? { ...l, text } : l)) })),
+  });
+  const after = (c: Career, ...changes: WordingChange[]) => rebase(draftOf(...changes), ctxOf(c));
+
+  it('draftRecord writes no line for a left-out change and takes an added summary line', () => {
+    const { career: c, ids } = draftRecord(withOff, draftOf(make({ id: 'o', lineId: 'api', kind: 'out', old: words }), sumAdd));
+    expect(c.jobs).toEqual(withOff.jobs);
+    expect(c.summary.map((l) => l.text)).toEqual(['Builds back ends in Python', 'Ships weekly']);
+    expect(ids).toEqual({ o: 'api', s: 'c50' });
+  });
+
+  it('an added summary line stays while the summary prints', () => {
+    expect(after(withOff, sumAdd).removed).toBe(0);
+    expect(after({ ...withOff, summary: withOff.summary.map((l) => ({ ...l, status: 'removed' as const })) }, sumAdd).removed).toBe(1);
+  });
+
+  it('an added line goes when one of its record lines has other words or is gone', () => {
+    expect(after(edited('off', 'Ran the on-call rota'), sumAdd).removed).toBe(1);
+    expect(after(career, sumAdd).removed).toBe(1);
+    // Taken out of the record in My career: still stored there, and no fact any more.
+    const removed: Career = { ...withOff, jobs: [{ ...withOff.jobs[0], lines: [...career.jobs[0].lines, { ...offLine, status: 'removed' }] }, withOff.jobs[1]] };
+    expect(after(removed, sumAdd).removed).toBe(1);
+  });
+
+  it('a move takes the line new words; a reword of a changed line still goes', () => {
+    const got = after(edited('api', 'Built gRPC services'), { ...moved, checked: words });
+    expect(got.draft.changes).toEqual([{ ...moved, old: 'Built gRPC services', ai: 'Built gRPC services', text: 'Built gRPC services' }]);
+    expect(after(edited('api', 'Built gRPC services'), make({ lineId: 'api', old: words, ai: 'x', text: 'x' })).removed).toBe(1);
+  });
+
+  it('a move takes no + term its line now says by itself', () => {
+    const plussed = { ...moved, terms: ['gRPC', 'Agile'], plus: ['gRPC', 'Agile'] };
+    const [got] = after(edited('api', 'Built REST services on Postgres, gRPC'), plussed).draft.changes;
+    expect(got).toMatchObject({ terms: ['gRPC', 'Agile'], plus: ['Agile'] });
+    expect(lineOf(got)).toBe('Built REST services on Postgres, gRPC, Agile');
+  });
+
+  it('a moved line that was typed on goes when the record line changes, and stays when it does not', () => {
+    const typed = { ...moved, text: 'Built the REST services' };
+    expect(after(withOff, typed).removed).toBe(0);
+    expect(after(edited('api', 'Built gRPC services'), typed).removed).toBe(1);
+  });
+
+  it('a move goes when its line no longer prints or its anchor left the group', () => {
+    const removed = (id: string): Career => ({ ...withOff, jobs: withOff.jobs.map((j) => ({ ...j, lines: j.lines.map((l) => (l.id === id ? { ...l, status: 'removed' as const } : l)) })) });
+    expect(after(removed('api'), moved).removed).toBe(1);
+    expect(after(removed('api'), { ...moved, after: null }).removed).toBe(1);
+    expect(after(removed('unit'), moved).removed).toBe(1);
+    expect(after(removed('unit'), { ...moved, after: null }).removed).toBe(0);
+  });
+
+  const owed = (wrote?: WordingMissing['wrote']): WordingDraft => ({
+    ...draftOf(make({ lineId: 'api', old: words, ai: 'x', text: 'x', terms: ['Agile'] })),
+    missing: [{ term: 'Agile', key: 'agile', spellings: ['Agile'], jobs: 2, home: 'tool', answer: used(), ...(wrote && { wrote }) }],
+  });
+
+  it('the answer of a term the + wrote to the record is not reset when its change is dropped', () => {
+    const c = edited('api', 'Built gRPC services');
+    expect(rebase(owed({ fact: 'off' }), ctxOf(c)).draft.missing[0].answer).toEqual(used());
+    expect(rebase(owed(), ctxOf(c)).draft.missing[0].answer).toBeNull();
+  });
 });

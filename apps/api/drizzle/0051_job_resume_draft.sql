@@ -1,0 +1,1 @@
+ALTER TABLE `resumes` ADD `draft_json` text;

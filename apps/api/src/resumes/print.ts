@@ -38,6 +38,7 @@ const TUNED = `
 @page{margin-top:73.5pt}h1{margin:2pt 0 0}h2{margin:13pt 0 6pt -6pt}
 .li::before{content:'●';font-size:8.5pt;vertical-align:.5pt}
 .contact a{color:#000080;text-decoration:underline}
+.job p,.label:has(+.li){break-after:avoid}
 .meta,.label{padding-left:18pt}.label{margin:8pt 0 3.5pt}.job{margin-top:21pt}.title{margin-bottom:2.8pt}.meta{margin-bottom:1.4pt}
 .pair{margin-top:4pt}.pair th{width:97.5pt;padding:0 6pt 8.9pt 0}.pair td{padding-bottom:8.9pt}
 .edu td.yr{width:66pt;padding-left:3pt}.edu div{line-height:15.8pt}.edu{margin-top:4pt}`;

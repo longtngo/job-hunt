@@ -1,5 +1,7 @@
 import { numberTokens, QUANTITY, normNfc, standsAt, standsIn, type Career, type ResumeDoc, type StoredMatch } from '@jh/shared';
+import { inLines } from '../career/merge';
 import { printedJob } from './document';
+import { groupsOf, landingGroup } from './job-document';
 import { printedLines, type PrintedLine } from './wording-lines';
 
 /** Backlog 247, Check (design 2.3): code decides whether an AI rewrite is dropped or asked about, and whether typed text is. */
@@ -15,10 +17,17 @@ export type CheckContext = {
   jobLines: Map<string, string[]>;
   /** The skills-list and summary lines. */
   shared: string[];
+  /** The words of every `in` line of the record, `off` ones too: what an added line is made from. */
+  record: Map<string, string>;
+  /** The printed lines' groups: a line moves only inside its own. */
+  groups: string[][];
+  /** By job id and "summary": the group a new line there joins. */
+  landing: Map<string, string[]>;
 };
 
 export function buildContext(doc: ResumeDoc, career: Career, matches: StoredMatch[], mine: string[]): CheckContext {
   const lines = printedLines(doc, career);
+  const ids = new Set(lines.map((l) => l.id));
   const options = matches.flatMap((m) => [...m.items, m.mainLanguage, m.kindOfWork].flatMap((g) => g?.options ?? []));
   return {
     lines: new Map(lines.map((l) => [l.id, l])),
@@ -30,6 +39,12 @@ export function buildContext(doc: ResumeDoc, career: Career, matches: StoredMatc
     mine,
     jobLines: new Map(career.jobs.filter(printedJob).map((j) => [j.id, j.lines.filter((l) => l.status === 'in').map((l) => l.text)])),
     shared: lines.filter((l) => l.kind !== 'job').map((l) => l.text),
+    record: new Map([...inLines(career).values()].map((l) => [l.id, l.text])),
+    groups: groupsOf(doc, ids),
+    landing: new Map(['summary', ...career.jobs.filter(printedJob).map((j) => j.id)].map((under) => {
+      const own = lines.filter((l) => (under === 'summary' ? l.kind === 'summary' : l.job === under));
+      return [under, landingGroup(doc, under, new Set(own.map((l) => l.id)), ids)];
+    })),
   };
 }
 
@@ -45,6 +60,16 @@ type Change = {
   ai?: string;
   /** Lines that already have a change. */
   others: Set<string>;
+  /** Backlog 248: false for a job's lines, which need not carry a term. */
+  needTerm?: boolean;
+  /** Record lines behind the change: what stands in one is not asked about. */
+  facts?: string[];
+};
+
+/** A fact says `t`'s figure, and not of another word. */
+export const holdsFigure = (told: { token: string; after: string }[], t: { token: string; after: string }) => {
+  const same = told.filter((f) => f.token.toLowerCase() === t.token.toLowerCase());
+  return same.length > 0 && (!t.after || same.every((f) => !f.after) || same.some((f) => f.after === t.after));
 };
 
 /** "15-25x", "15ms-25ms", "5 to 10": two figures that say one thing. */
@@ -101,10 +126,10 @@ const claims = (word: string, first: boolean) =>
   !PLAIN.test(word) || QUANTITY.test(word) || (CAPITAL.test(word) && !(first && OPENER.test(word)));
 
 /** The words of `text` that say something, and that neither the old line, the term, the job, the lists, the summary nor My skills say. */
-function newWords(ctx: CheckContext, { lineId, job, old, text, spellings }: Change): string[] {
+export function newWords(ctx: CheckContext, { lineId, job, old, text, spellings, facts = [] }: Pick<Change, 'lineId' | 'job' | 'old' | 'text' | 'spellings' | 'facts'>): string[] {
   const own = ctx.lines.get(lineId ?? '')?.job ?? job;
   const near = [old, ...spellings].map(normNfc);
-  const allowed = [...near, ...[...(ctx.jobLines.get(own ?? '') ?? []), ...ctx.shared, ...ctx.mine].map(normNfc)];
+  const allowed = [...near, ...[...facts, ...(ctx.jobLines.get(own ?? '') ?? []), ...ctx.shared, ...ctx.mine].map(normNfc)];
   const stands = (sources: string[], word: string) => sources.some((s) => standsIn(s, normNfc(word)));
   const said = text.split(/\s+/).map((w) => w.replace(EDGES, '')).filter((w) => /[\p{L}\p{N}%\p{Sc}]/u.test(w));
   const words = said
@@ -117,6 +142,13 @@ function newWords(ctx: CheckContext, { lineId, job, old, text, spellings }: Chan
     (k) => standsIn(whole, normNfc(k)) && !stands(allowed, k) && !normNfc(k).split(JOINS).every((part) => stands(near, part)),
   );
   return [...words, ...names];
+}
+
+/** A word of a phrase that is asked about is not asked again. */
+export function askOf(words: string[]): { ask: string[] | null } {
+  const found = new Map(words.map((w) => [normNfc(w), w]));
+  const ask = [...found].filter(([key]) => ![...found.keys()].some((k) => k !== key && standsIn(k, key))).map(([, w]) => w);
+  return { ask: ask.length ? ask : null };
 }
 
 /** AI text that breaks a rule is dropped. Typed text is never dropped: what it breaks is asked about. */
@@ -138,10 +170,13 @@ export function checkChange(ctx: CheckContext, c: Change): { drop: string } | { 
   if (!c.typed) {
     if (!numbers.same) return { drop: 'numbers changed' };
     if (heads.length) return { drop: 'adds a date, title or employer' };
-    if (!c.spellings.some((s) => standsIn(text, normNfc(s)))) return { drop: 'no term' };
+    if (c.needTerm !== false && !c.spellings.some((s) => standsIn(text, normNfc(s)))) return { drop: 'no term' };
   }
-  const found = new Map([...numbers.words, ...heads, ...newWords(ctx, c)].map((w) => [normNfc(w), w]));
-  // A word of a phrase that is asked about is not asked again.
-  const ask = [...found].filter(([key]) => ![...found.keys()].some((k) => k !== key && standsIn(k, key))).map(([, w]) => w);
-  return { ask: ask.length ? ask : null };
+  const told = (c.facts ?? []).flatMap(numberTokens);
+  const had = new Set(numberTokens(c.old).map((t) => t.token));
+  const now = numberTokens(c.text);
+  // A fact answers for a figure the line did not have; one of its own that moved is still asked.
+  const figured = numbers.words.filter((w) => had.has(w) || !now.filter((t) => t.token === w).every((t) => holdsFigure(told, t)));
+  const named = heads.filter((h) => !c.facts?.some((f) => standsIn(normNfc(f), normNfc(h))));
+  return askOf([...figured, ...named, ...newWords(ctx, c)]);
 }

@@ -11,6 +11,7 @@ async function crowded(page: Page, n = 124, resumes = false) {
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: Array.from({ length: n > 999 ? n : 1 }, (_, i) => ({ id: i + 1, jobId: 1, company: 'Co1', title: 'Engineer', state: 'queued' })), finished: [], paused: false, needsYou: resumes ? 100 : 1 } });
     if (resumes && path === '/api/career') return route.fulfill({ json: { on: true, state: 'done', questions: [], unplaced: [], career: null, reading: [] } });
+    if (resumes && path === '/api/resumes/jobs') return route.fulfill({ json: [] });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 's', running: true, last: null }] } });
     if (path === '/api/jobs/1') return route.fulfill({ json: detail(jobs[0]) });
     if (path === '/api/jobs/1/chat') return route.fulfill({ json: { messages: [], busy: false, sources: [] } });

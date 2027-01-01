@@ -6,11 +6,13 @@ import { flushSync } from 'react-dom';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { jobQuery, useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { jobQuery, useApplyEnabled, useCareer, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { standingOf, jobAndStanding } from '@/lib/folded';
 import { useTakeOut } from '@/features/shared/use-take-out';
 import { comparing, returning, shownJob, takenFromCompare } from './other-posts';
 import { api } from '@/api/client';
+import { JobResumeTab } from '@/features/resumes/JobResumeTab';
+import { ResumeNav } from '@/features/resumes/open-review';
 import { MissingBasics, SKIP, skippedText } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
@@ -52,7 +54,7 @@ const keeping = new Set<number>();
 export const ENDING: Record<Ended, { outcome: 'Abandoned' | 'Accepted' | 'Rejected'; ending?: 'noReply' | 'withdrew' }> = {
   passed: { outcome: 'Abandoned' }, noReply: { outcome: 'Abandoned', ending: 'noReply' }, withdrew: { outcome: 'Abandoned', ending: 'withdrew' }, accepted: { outcome: 'Accepted' }, rejected: { outcome: 'Rejected' },
 };
-type TabKey = 'why' | 'skills' | 'post' | 'company' | 'progress' | 'history';
+type TabKey = 'why' | 'skills' | 'resume' | 'post' | 'company' | 'progress' | 'history';
 type SnoozeFrom = 'main' | 'chevron' | 'change';
 
 export interface JobViewProps {
@@ -604,6 +606,15 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     line?.scrollIntoView?.({ block: 'center' });
     line?.focus({ preventScroll: true });
   };
+  // Optimized resumes on: the job has a Resume tab (a folded link has none), and a message's Show comes to it.
+  const resumeOn = useCareer().data?.on === true && !folded;
+  const resumeNav = useContext(ResumeNav);
+  useEffect(() => {
+    if (resumeNav.show !== d.id || !resumeOn) return;
+    pick('resume');
+    requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="resume"]')?.scrollIntoView?.({ block: 'start' }));
+    resumeNav.shown();
+  }, [resumeNav.show, resumeOn, d.id]);
   const history = d.company ? (d.companyJobs?.length ?? 0) : 0;
   const researchFailed = d.error?.run === 'research';
   const rounds = d.rounds.length;
@@ -613,9 +624,11 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const counts = !compact && !d.matching ? d.skillCounts : null;
   const hasWhy = d.score != null || d.matching || d.unscored || d.noProfile || (d.byHand && !d.error);
   const count = (n: number) => <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground">{n}</span>;
+  // With the Resume tab, a narrow strip keeps one row by drawing no score or count beside a word; they are still read out.
+  const spare = resumeOn ? '@max-[400px]:sr-only' : undefined;
   const allTabs: { k: TabKey; label: ReactNode; title?: string; body: ReactNode }[] = [
     {
-      k: 'why', label: compared ? 'Compare' : d.score != null ? `Why ${d.score.toFixed(1)}` : 'Why',
+      k: 'why', label: compared ? 'Compare' : d.score != null ? <>Why <span className={spare}>{d.score.toFixed(1)}</span></> : 'Why',
       body: (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {/* A folded link is set beside the job it is on, never the copy between them, and takes no answer per look. */}
@@ -632,7 +645,9 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       // Drawn only while on show, so each visit orders the badges afresh.
       body: tab === 'skills' && <Skills d={d} onResume={settings?.('#resume h2')} onSettings={settings?.('#my-skills h2')} />,
     }] : []),
-    { k: 'post', label: compact && hasSkills ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} onCompare={onCompare} /></> },
+    // Drawn only while on show: it polls a run, and a message is held back only while it is in sight.
+    ...(resumeOn ? [{ k: 'resume' as const, label: 'Resume', body: tab === 'resume' && <JobResumeTab jobId={d.id} /> }] : []),
+    { k: 'post', label: compact && (hasSkills || resumeOn) ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} onCompare={onCompare} /></> },
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
       label: <>Company{researchFailed && <><span aria-hidden className="size-2 rounded-full bg-mid" /><span className="sr-only">, research failed</span></>}</>,
@@ -640,7 +655,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     },
     {
       k: 'progress', title: rounds ? `${rounds} interview round${rounds === 1 ? '' : 's'}` : undefined,
-      label: <>Progress{!!rounds && <> {count(rounds)}</>}</>,
+      label: <>Progress{!!rounds && <span className={spare}> {count(rounds)}</span>}</>,
       body: (
         <>
           {/* On a folded link the timeline alone, to read: a note or a round would make it a job of your own again. */}
@@ -650,7 +665,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
         </>
       ),
     },
-    ...(history ? [{ k: 'history' as const, title: `${history} other job${history === 1 ? '' : 's'} here`, label: <>History {count(history)}</>, body: <CompanyHistory d={d} onOpen={onLink} /> }] : []),
+    ...(history ? [{ k: 'history' as const, title: `${history} other job${history === 1 ? '' : 's'} here`, label: <>History <span className={spare}>{count(history)}</span></>, body: <CompanyHistory d={d} onOpen={onLink} /> }] : []),
   ];
   // Not on a folded link: ratings would make it a job of your own again.
   const tabs = folded ? allTabs.filter((t) => t.k !== 'skills') : allTabs;
@@ -782,7 +797,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
                 </div>
               )}
               <Tabs value={shown} onValueChange={pick} className="mt-4 gap-4">
-                <TabsList variant="line" aria-label="About this job" className={cn('w-full justify-start gap-5 flex-wrap border-b p-0 group-data-horizontal/tabs:h-auto max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs', hasSkills && 'max-sm:justify-between max-sm:gap-x-0 @max-[400px]:gap-x-0 @max-[370px]:[&_button]:gap-0.5 @max-[370px]:[&_button>span]:px-1')}>
+                <TabsList variant="line" aria-label="About this job" className={cn('w-full justify-start gap-5 flex-wrap border-b p-0 group-data-horizontal/tabs:h-auto max-sm:gap-3 @max-[400px]:gap-2 @max-[370px]:[&_button]:text-xs', hasSkills && 'max-sm:justify-between max-sm:gap-x-0 @max-[400px]:gap-x-0 @max-[370px]:[&_button]:gap-0.5 @max-[370px]:[&_button>span]:px-1', resumeOn && 'max-sm:justify-between max-sm:gap-x-0 @max-[400px]:gap-x-0 @max-[400px]:[&_button]:text-[0.8125rem] @max-[370px]:-mx-2 @max-[370px]:w-[calc(100%+1rem)] @max-[370px]:[&_button]:min-w-0! @max-[370px]:[&_button]:text-xs')}>
                   {tabs.map((t) => <TabsTrigger key={t.k} value={t.k} data-tab={t.k} title={t.title} className="h-11 flex-none px-0 text-sm compact:min-w-11 group-data-horizontal/tabs:after:bottom-0 after:bg-primary">{t.label}</TabsTrigger>)}
                 </TabsList>
                 {tabs.map((t) => <TabsContent key={t.k} value={t.k} forceMount hidden={t.k !== shown} tabIndex={-1}>{(seen.has(t.k) || t.k === shown) && t.body}</TabsContent>)}

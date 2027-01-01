@@ -335,3 +335,52 @@ describe('any four reads with edits between them', () => {
     }
   });
 });
+
+describe('off lines (backlog 248)', () => {
+  /** The record with a line the person added for one job, in their own words. */
+  const withOff = () => {
+    const c = edit(first(resume), { op: 'addLine', job: acmeId(), text: 'Led the on-call rota' });
+    line(c, 'Led the on-call rota').off = true;
+    return c;
+  };
+  const stored = (c: Career, id: string) => allLines(c).find((l) => l.line.id === id)!.line;
+
+  it('a new resume read keeps one it lacks, and one it has takes the file words and prints again', () => {
+    const c = withOff();
+    const { id } = line(c, 'Led the on-call rota');
+    expect(stored(read(c, 'resume', resume), id)).toMatchObject({ off: true, text: 'Led the on-call rota' });
+    const found = read(c, 'resume', { ...resume, jobs: [job('Acme', 'Engineer', '2022 - Present', [...ACME.lines, 'Led the on-call rota.'], ['PHP']), INITECH] });
+    expect(stored(found, id)).toMatchObject({ text: 'Led the on-call rota.', src: 'Led the on-call rota.' });
+    expect(stored(found, id)).not.toHaveProperty('off');
+  });
+
+  it('a new resume that still says the old words of a changed one keeps the person\'s, and prints it again', () => {
+    const c = withOff();
+    const { id } = line(c, 'Led the on-call rota');
+    const changed = edit(c, { op: 'line', id, text: 'Led the on-call rota of 8' });
+    const got = read(changed, 'resume', { ...resume, jobs: [job('Acme', 'Engineer', '2022 - Present', [...ACME.lines, 'Led the on-call rota.'], ['PHP']), INITECH] });
+    expect(stored(got, id)).toMatchObject({ text: 'Led the on-call rota of 8', src: 'Led the on-call rota.' });
+    expect(stored(got, id)).not.toHaveProperty('off');
+  });
+
+  it('a new resume that says one the person edited finds it, and adds no second line', () => {
+    const c = withOff();
+    const { id } = line(c, 'Led the on-call rota');
+    const reworded = edit(c, { op: 'line', id, text: 'Ran the on-call rota' });
+    const says = { ...resume, jobs: [job('Acme', 'Engineer', '2022 - Present', [...ACME.lines, 'Ran the on-call rota'], ['PHP']), INITECH] };
+    const got = read(reworded, 'resume', says);
+    expect(stored(got, id)).toMatchObject({ text: 'Ran the on-call rota', src: 'Ran the on-call rota' });
+    expect(stored(got, id)).not.toHaveProperty('off');
+    expect(allLines(got)).toHaveLength(allLines(reworded).length);
+    // A line that is on the general resume is still matched by the source's words alone.
+    delete stored(reworded, id).off;
+    expect(allLines(read(reworded, 'resume', says))).toHaveLength(allLines(reworded).length + 1);
+  });
+
+  it('a LinkedIn read leaves one off, also when LinkedIn says it too', () => {
+    const c = withOff();
+    const { id } = line(c, 'Led the on-call rota');
+    const got = read(c, 'linkedin', { jobs: [job('Acme', 'Engineer', '2022 - Present', ['Led the on-call rota'])] }, said({ pairs: [{ new: 'nj1', old: acmeId() }] }));
+    expect(stored(got, id)).toMatchObject({ off: true });
+  });
+});

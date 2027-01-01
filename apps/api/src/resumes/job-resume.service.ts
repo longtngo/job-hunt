@@ -1,0 +1,556 @@
+import { JobResumeCall, postText, prompts, ResumeDoc, WORDING_REFUSED, WordingDraft, type Career, type WordingChange, type JobResumePut, type JobResumeRow, type JobResumeState, type JobResumeView, type Outdated, type ReviewView } from '@jh/shared';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { and, eq, isNotNull } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import type { Models } from '../ai/models';
+import { TIMEOUT_MS } from '../ai/tasks';
+import { readCareer, saveCareer, type CareerRow } from '../career/state';
+import { sourceText } from '../career/text';
+import type { DbHandle } from '../db/db';
+import { jobs, resumeDrafts, resumes } from '../db/schema';
+import { DB } from '../db/tokens';
+import { foldsOf } from '../jobs/duplicates';
+import { CLOCK, JobsService, originalLabel } from '../jobs/jobs.service';
+import { readOutput } from '../learning/state';
+import { AI_MODELS } from '../pipeline/pipeline.module';
+import { PipelineService } from '../pipeline/pipeline.service';
+import { storedApply } from '../profile/profile.service';
+import { SkillsView } from '../skills/skills-view';
+import { newestRead } from '../skills/state';
+import { storedObject } from '../stored-json';
+import { jobResumeName } from './current';
+import { answered, applied, askAi, draftIn, itChanged, keptOff, matchOf, mayLand, mustBeOn, mySkills, places, profileOf, putBack, recordOf, skillNames, stillRead, storedMatches, warnNotSaved, whyFailed } from './draft-run';
+import { arrange } from './job-document';
+import { fromJobReply, jobPromptInput } from './job-proposal';
+import { openFigure } from './job-check';
+import { answerTerm, boxOf, sayYes, shownOf } from './job-put';
+import { jobTerms } from './job-terms';
+import { outdatedOf, stillOut, type Sheet } from './outdated';
+import { personOf, plain, ResumesService, type JobDoc } from './resumes.service';
+import { buildContext } from './wording-check';
+import { applyPut, rebase, recheck } from './wording-draft';
+
+const NO_POST = 'Create resume needs the job post. It is not read yet.';
+const FOLDED = 'This link is another post of a job you have. Make the resume on that job.';
+const BEING_READ = 'Your resume is being read.';
+const MAKING = 'This resume is already being made.';
+const APPROVING = 'This resume is being approved.';
+const UNREADABLE = 'The resume could not be read. Delete it and create it again.';
+
+type Built = Extract<JobDoc, { doc: ResumeDoc }>;
+type Made = Exclude<ReturnType<ResumesService['docNow']>, { load: unknown }>;
+type Context = ReturnType<JobResumeService['context']>;
+/** What an approved copy keeps beside its words: the draft as approved, for Changes and Edit. */
+type Approved = Sheet & { gaps: Built['gaps'] };
+/** What Undo takes back. Approve's `at` is also the approved row's time as it left it. */
+type Slot =
+  | { was: 'approve'; at: number; row: Omit<typeof resumes.$inferSelect, 'approvedPdf'> | null }
+  | { was: 'keep'; at: number };
+export type Undo = Pick<Slot, 'was' | 'at'>;
+
+/** No PDF: `undo_pdf` is read by Undo alone. */
+const DRAFT = {
+  jobId: resumeDrafts.jobId, state: resumeDrafts.state, error: resumeDrafts.error, draftJson: resumeDrafts.draftJson, recordVersion: resumeDrafts.recordVersion,
+  undoJson: resumeDrafts.undoJson, findingAt: resumeDrafts.findingAt, updatedAt: resumeDrafts.updatedAt,
+};
+const APPROVED = { jobId: resumes.jobId, approvedJson: resumes.approvedJson, draftJson: resumes.draftJson, approvedAt: resumes.approvedAt, updatedAt: resumes.updatedAt };
+type ApprovedRow = { jobId: number | null; approvedJson: string; draftJson: string | null; approvedAt: Date; updatedAt: Date };
+type DraftRow = NonNullable<ReturnType<JobResumeService['draftRow']>>;
+
+const Kept = z.object({
+  draft: WordingDraft,
+  ids: z.record(z.string(), z.string()),
+  contact: z.object({ name: z.string(), city: z.string(), reach: z.string() }),
+  gaps: z.array(z.object({ changeId: z.string(), section: z.number(), index: z.number() })),
+});
+const docOf = (row: ApprovedRow) => ResumeDoc.safeParse(storedObject(row.approvedJson)).data ?? null;
+/** Null for a row that cannot be read: nothing is then claimed about it, and the others stand. */
+const sheetOf = (row: ApprovedRow): Approved | null => {
+  const doc = docOf(row);
+  const kept = Kept.safeParse(storedObject(row.draftJson)).data;
+  return doc && kept ? { ...kept, doc } : null;
+};
+/** What the person can change in a draft's words; a check mark is no edit. */
+const content = ({ changes, missing }: WordingDraft) => ({ changes: changes.map((c) => ({ ...c, checked: null, aiAsk: undefined, before: undefined })), missing });
+
+/** One resume for one job (backlog 248): each job's own `resume_drafts` and `resumes` rows. A run lives while its own `AbortController`
+ * is in `runs` and not aborted; only it may write the row. Making and Approve write no record and no profile (I3); a save's +, x and
+ * "Yes" do (design 6.3). */
+@Injectable()
+export class JobResumeService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('job-resume');
+  private readonly runs = new Map<number, AbortController>();
+  private readonly approving = new Set<number>();
+  /** `outdatedOf` per job, while what it was read from is the same. */
+  private readonly outdated = new Map<number, { key: string; value: Outdated | null }>();
+  timeoutMs = TIMEOUT_MS.jobResume;
+
+  constructor(
+    @Inject(DB) private readonly handle: DbHandle,
+    private readonly resumes: ResumesService,
+    private readonly jobsService: JobsService,
+    @Inject(PipelineService) private readonly pipeline: PipelineService,
+    @Inject(AI_MODELS) private readonly models: Models,
+    @Inject(CLOCK) private readonly now: () => number,
+    private readonly skills: SkillsView,
+  ) {}
+
+  private get db() {
+    return this.handle.db;
+  }
+
+  onModuleInit(): void {
+    this.db.update(resumeDrafts).set({ findingAt: null, state: 'failed', error: 'Stopped by a restart.', updatedAt: new Date(this.now()) }).where(and(isNotNull(resumeDrafts.jobId), isNotNull(resumeDrafts.findingAt))).run();
+  }
+
+  onModuleDestroy(): void {
+    for (const ac of this.runs.values()) ac.abort();
+  }
+
+  draftRow(jobId: number) {
+    return this.db.select(DRAFT).from(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).get();
+  }
+
+  private approvedRow(jobId: number): ApprovedRow | undefined {
+    return this.db.select(APPROVED).from(resumes).where(eq(resumes.jobId, jobId)).get();
+  }
+
+  private write(jobId: number, set: Partial<typeof resumeDrafts.$inferInsert>): void {
+    this.db.insert(resumeDrafts).values({ updatedAt: new Date(this.now()), ...set, jobId }).onConflictDoUpdate({ target: resumeDrafts.jobId, set }).run();
+  }
+
+  /** The switch is on and the job is there. */
+  private known(jobId: number): void {
+    mustBeOn(this.handle);
+    if (!this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, jobId)).get()) throw new NotFoundException('No such job.');
+  }
+
+  /** Delete, Keep, Reopen and Undo wait for an Approve's print. */
+  private free(jobId: number): void {
+    if (this.approving.has(jobId)) throw new ConflictException(APPROVING);
+  }
+
+  private post(jobId: number) {
+    return readOutput(newestRead(this.handle, jobId));
+  }
+
+  /** The post's box terms with nothing kept off, for the ones an earlier x kept out of the draft. */
+  private asks(jobId: number, base: Built) {
+    const match = matchOf(this.handle, jobId);
+    const { held, missing } = jobTerms({ text: plain(base.rendered), match, technologies: this.post(jobId)?.technologies ?? [], skills: mySkills(this.handle, this.now()), dismissed: [] });
+    return [...held, ...missing];
+  }
+
+  /** The general document, or why there is none. */
+  private async base(): Promise<Built> {
+    const base = await this.resumes.jobDoc();
+    mustBeOn(this.handle);
+    if ('cannot' in base) throw new ConflictException(base.cannot.reason ?? BEING_READ);
+    return base;
+  }
+
+  /** The stored record and what a draft is checked against on it. It parses every stored match: once per call, and only when needed. */
+  private context(base: Built) {
+    const career = readCareer(this.handle);
+    const record = recordOf(career);
+    return { career, record, ctx: this.checkOn(base.doc, record) };
+  }
+
+  /** What a job's lines are checked against, as at Make. */
+  private checkOn(doc: ResumeDoc, record: Career) {
+    return buildContext(doc, record, storedMatches(this.handle).map((m) => m.match), skillNames(mySkills(this.handle, this.now())));
+  }
+
+  /** A draft's document on a record. Synchronous: the upload's emphasis was read for the general one. */
+  private build(draft: WordingDraft, record: Career) {
+    const made = applied(record, draft);
+    const built = this.resumes.docNow(made.career, (doc) => arrange(doc, draft.changes, made.ids, made.career));
+    if ('load' in built) throw itChanged();
+    return { built, record: made.career, ids: made.ids };
+  }
+
+  /** A draft brought up to today's record, and its document. */
+  private today(draft: WordingDraft, { record, ctx }: Context) {
+    const next = rebase(draft, ctx);
+    return { ...next, ...this.build(next.draft, record) };
+  }
+
+  /** Where a document that cannot be built is a 409 with its reason. */
+  private sure({ built }: { built: Made }): Built {
+    if ('state' in built) throw new ConflictException(built.reason ?? BEING_READ);
+    return built;
+  }
+
+  /** `outdatedOf` for an approved row; null when nothing differs or nothing can be told. */
+  private outdatedFor(row: ApprovedRow, base: JobDoc, context: () => Context): Outdated | null {
+    if ('cannot' in base) return null;
+    const jobId = row.jobId!;
+    const p = profileOf(this.handle);
+    const career = readCareer(this.handle);
+    // The upload's own text needs no part here: a document is only built while its hash is `resumeHash`.
+    const key = [career.version, career.resumeHash, p.applyJson, p.linkedinName, row.updatedAt.getTime()].join('\n');
+    const kept = this.outdated.get(jobId);
+    if (kept?.key === key) return kept.value;
+    const approved = sheetOf(row);
+    if (!approved) return null;
+    const on = context();
+    const { draft, removed, built, ids } = this.today(stillOut(approved.draft, on.ctx.lines), on);
+    const value = outdatedOf(approved, 'state' in built ? null : { doc: built.doc, contact: built.rendered.contact, ids, draft, dropped: removed, record: on.ctx.record });
+    if (value === undefined) return null;
+    this.outdated.set(jobId, { key, value });
+    return value;
+  }
+
+  /** One call's context, read when first asked for. */
+  private lazyContext(base: JobDoc): () => Context {
+    let read: Context | undefined;
+    // Asked for only with a document.
+    return () => (read ??= this.context(base as Built));
+  }
+
+  async list(): Promise<JobResumeRow[]> {
+    mustBeOn(this.handle);
+    const base = await this.resumes.jobDoc();
+    mustBeOn(this.handle);
+    const label = (jobId: number) => originalLabel(this.db, jobId) ?? { company: '', title: '' };
+    const rows = new Map<number, JobResumeRow>();
+    const context = this.lazyContext(base);
+    for (const a of this.db.select(APPROVED).from(resumes).where(isNotNull(resumes.jobId)).all()) {
+      rows.set(a.jobId!, { jobId: a.jobId!, ...label(a.jobId!), state: 'approved', at: a.approvedAt.toISOString(), outdated: this.outdatedFor(a, base, context) });
+    }
+    for (const d of this.db.select(DRAFT).from(resumeDrafts).where(isNotNull(resumeDrafts.jobId)).all()) {
+      const state = this.stateOf(d, rows.has(d.jobId!));
+      if (state === 'none' || state === 'approved') continue;
+      rows.set(d.jobId!, { jobId: d.jobId!, ...label(d.jobId!), state, at: d.updatedAt.toISOString(), outdated: rows.get(d.jobId!)?.outdated ?? null });
+    }
+    return [...rows.values()].sort((a, b) => b.at.localeCompare(a.at) || b.jobId - a.jobId);
+  }
+
+  private stateOf(row: DraftRow | undefined, approved: boolean): JobResumeState {
+    if (row?.findingAt) return 'making';
+    if (row?.state === 'ready') return draftIn(row.draftJson) ? 'draft' : 'failed';
+    if (approved) return 'approved';
+    return row?.state === 'failed' ? 'failed' : 'none';
+  }
+
+  /** A ready draft is brought up to the record here, and saved. Nothing is printed. */
+  async get(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    const base = await this.resumes.jobDoc();
+    this.known(jobId);
+    // No await from here: nothing lands between a row's read and its write.
+    const row = this.draftRow(jobId);
+    const approved = this.approvedRow(jobId);
+    const state = this.stateOf(row, !!approved);
+    const sheet = approved && sheetOf(approved);
+    let cannot: JobResumeView['cannot'] = 'cannot' in base ? base.cannot : null;
+    if (foldsOf(this.handle).has(jobId)) cannot = { reason: FOLDED, action: null };
+    if (!cannot && (state === 'none' || state === 'failed') && !this.post(jobId)) cannot = { reason: NO_POST, action: null };
+    let review: ReviewView | null = null;
+    let edited = false;
+    const context = this.lazyContext(base);
+    if (state === 'draft' && !('cannot' in base)) {
+      const on = context();
+      const { career, record, ctx } = on;
+      const { draft: next, removed, built, ids } = this.today(draftIn(row!.draftJson)!, on);
+      // The time moves with it: a window that read the record before cannot save, or say "Yes", over what it did not see.
+      let { updatedAt } = row!;
+      if (removed || career.version !== row!.recordVersion) this.write(jobId, { draftJson: JSON.stringify(next), recordVersion: career.version, updatedAt: (updatedAt = new Date(this.now())) });
+      if ('state' in built) cannot = { reason: built.reason, action: built.action };
+      else {
+        review = { state: 'ready', updatedAt: updatedAt.getTime(), draft: shownOf(next, record, this.asks(jobId, base), keptOff(this.handle)), doc: built.doc, contact: built.rendered.contact, hash: built.rendered.hash, ids, gaps: built.gaps, ...places(base.doc, ctx) };
+        // A copy that cannot be read has no draft to compare: Keep then asks.
+        edited = !!approved && (!sheet || !isDeepStrictEqual(content(next), content(rebase(sheet.draft, ctx).draft)));
+      }
+    }
+    const { company, title } = originalLabel(this.db, jobId) ?? { company: '', title: '' };
+    const slot = row && !row.findingAt ? (storedObject<Slot>(row.undoJson) as Slot | undefined) : undefined;
+    return {
+      jobId, company, title, state, error: state !== 'failed' ? null : row!.state === 'ready' ? UNREADABLE : row!.error, ...(state === 'failed' && row!.state === 'ready' && { unreadable: true as const }), cannot, review, edited,
+      approved: approved ? {
+        at: approved.approvedAt.toISOString(), doc: sheet?.doc ?? docOf(approved), draft: sheet?.draft ?? null, ids: sheet?.ids ?? {},
+        contact: sheet?.contact ?? null, gaps: sheet?.gaps ?? [], outdated: this.outdatedFor(approved, base, context),
+      } : null,
+      same: this.jobsService.appliedAtCompany(jobId),
+      undo: slot ? { was: slot.was, at: slot.at } : null,
+    };
+  }
+
+  private name(jobId: number): string {
+    return jobResumeName(storedApply(profileOf(this.handle).applyJson).fullName, originalLabel(this.db, jobId)?.company ?? '', jobId);
+  }
+
+  /** Everything after the await is synchronous, so two calls cannot both start a run. */
+  async make(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    const startable = () => {
+      if (foldsOf(this.handle).has(jobId)) throw new ConflictException(FOLDED);
+      const row = this.draftRow(jobId);
+      if (row?.findingAt) throw new ConflictException(MAKING);
+      if (row?.state === 'ready' || this.approvedRow(jobId)) throw new ConflictException('This job has a resume already.');
+    };
+    startable();
+    await this.base();
+    this.known(jobId);
+    startable();
+    if (!this.post(jobId)) throw new ConflictException(NO_POST);
+    const at = new Date(this.now());
+    this.write(jobId, { findingAt: at, state: 'none', error: null, draftJson: null, undoJson: null, undoPdf: null, updatedAt: at });
+    const ac = new AbortController();
+    this.runs.set(jobId, ac);
+    void this.run(jobId, ac.signal).catch(warnNotSaved(this.log, 'job-resume-not-saved'));
+    return this.get(jobId);
+  }
+
+  async stop(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    if (!this.draftRow(jobId)?.findingAt) throw new ConflictException('Nothing is being made.');
+    this.halt(jobId);
+    this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
+    return this.get(jobId);
+  }
+
+  private halt(jobId: number): void {
+    this.runs.get(jobId)?.abort();
+    this.runs.delete(jobId);
+  }
+
+  private async run(jobId: number, signal: AbortSignal): Promise<void> {
+    const started = this.now();
+    try {
+      const base = await this.resumes.jobDoc();
+      if ('cannot' in base) throw new Error(base.cannot.reason ?? BEING_READ);
+      signal.throwIfAborted();
+      // One synchronous read of everything the proposal is made from.
+      const career = readCareer(this.handle);
+      const record = recordOf(career);
+      const p = profileOf(this.handle);
+      const post = this.post(jobId);
+      if (!post) throw new Error(NO_POST);
+      const matches = storedMatches(this.handle);
+      const match = matches.find((m) => m.jobId === jobId)?.match ?? null;
+      const skills = mySkills(this.handle, this.now());
+      const ctx = buildContext(base.doc, record, matches.map((m) => m.match), skillNames(skills));
+      const terms = jobTerms({ text: plain(base.rendered), match, technologies: post.technologies, skills, dismissed: keptOff(this.handle) });
+      const { input, sent, offers } = jobPromptInput({
+        post: postText(post), match, career: record, ctx, terms, source: sourceText(p.resumeText!, 'resume', personOf(p)), city: storedApply(p.applyJson).city ?? null,
+      });
+      const { output: reply, costUsd } = await askAi({
+        models: this.models, pipeline: this.pipeline, task: 'jobResume', prompt: prompts.jobResume(input), schema: JobResumeCall, signal, ms: this.timeoutMs,
+        refused: () => this.log.warn({ event: 'job-resume-reply-refused' }),
+      });
+      // No await from here to the write: a stopped run writes nothing.
+      if (signal.aborted) return;
+      const { draft, dropped } = fromJobReply({ reply, terms, ctx, offers, sent, newId: randomUUID });
+      this.log.log({ event: 'job-resume-checked', ...dropped });
+      this.land(jobId, draft, career);
+      this.log.log({ event: 'job-resume-made', terms: draft.terms.length, changes: draft.changes.length, missing: draft.missing.length, ms: this.now() - started, costUsd });
+    } catch (e) {
+      if (signal.aborted) return;
+      const { why, kind } = whyFailed(e);
+      // An update, not an upsert: a row that is gone stays gone.
+      this.db.update(resumeDrafts).set({ findingAt: null, state: 'failed', error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`, updatedAt: new Date(this.now()) }).where(eq(resumeDrafts.jobId, jobId)).run();
+      this.log.warn({ event: 'job-resume-failed', kind, ms: this.now() - started });
+    }
+  }
+
+  /** The draft lands unless the switch went off or the upload changed meanwhile. */
+  private land(jobId: number, draft: WordingDraft, from: CareerRow): void {
+    this.db.transaction(() => {
+      mayLand(this.handle, from);
+      const at = new Date(this.now());
+      this.db.update(resumeDrafts).set({ draftJson: JSON.stringify(draft), state: 'ready', recordVersion: from.version, findingAt: null, error: null, madeAt: at, updatedAt: at })
+        .where(eq(resumeDrafts.jobId, jobId)).run();
+    });
+  }
+
+  /** The job's row and draft, while a draft is ready and no run is out. */
+  private readyDraft(jobId: number) {
+    const row = this.draftRow(jobId);
+    const draft = row?.state === 'ready' && !row.findingAt ? draftIn(row.draftJson) : null;
+    return draft ? { row: row!, draft } : null;
+  }
+
+  /** The job's draft, ready and as the caller saw it. */
+  private shownDraft(jobId: number, updatedAt: number): WordingDraft {
+    const ready = this.readyDraft(jobId);
+    if (!ready || ready.row.updatedAt.getTime() !== updatedAt) throw itChanged();
+    answered(ready.draft);
+    return ready.draft;
+  }
+
+  /** The review's save: the person's lines, the one answer pressed and "Yes, add it to my record", with what those write outside
+   * the draft, all or nothing. */
+  async put(jobId: number, { answer, yes, ...words }: JobResumePut): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    const base = await this.base();
+    this.known(jobId);
+    this.free(jobId);
+    // No await from here: nothing lands between a check and its write.
+    this.db.transaction(() => {
+      stillRead(this.handle);
+      const ready = this.readyDraft(jobId);
+      if (!ready) throw itChanged();
+      const { row, draft: stored } = ready;
+      if (row.updatedAt.getTime() !== words.updatedAt) throw new ConflictException(WORDING_REFUSED.otherWindow);
+      // "Yes" writes the lines it showed: not after the record changed under them.
+      const { career, ctx } = this.context(base);
+      if (yes && row.recordVersion !== career.version) throw itChanged();
+      const { draft } = rebase(stored, ctx);
+      const blocked = (c: WordingChange) => !!openFigure(recordOf(readCareer(this.handle)), c);
+      const next = applyPut(draft, { ...words, missing: [] }, ctx, randomUUID, {
+        blocked,
+        answer: answer
+          ? (d) => answerTerm(d, answer, boxOf(draft, this.asks(jobId, base), keptOff(this.handle)), ctx, randomUUID,
+              { h: this.handle, skills: this.skills, technologies: this.post(jobId)?.technologies ?? [], now: this.now() })
+          : undefined,
+      });
+      if (yes) {
+        const written = sayYes(next, recordOf(readCareer(this.handle)), yes);
+        saveCareer(this.handle, written);
+        // A record the general resume cannot be built from is not saved.
+        const general = this.resumes.docNow(written);
+        if ('load' in general) throw itChanged();
+        if ('state' in general) throw new ConflictException(general.reason ?? BEING_READ);
+        recheck(next, structuredClone(next), new Set(next.changes.filter((c) => c.ask?.ok).map((c) => c.id)), this.checkOn(general.doc, written), { blocked });
+        // Words asked beside the figure are confirmed with it.
+        const said = next.changes.find((c) => c.id === yes.id);
+        if (said?.ask) said.ask.ok = true;
+        delete said?.before;
+      }
+      this.write(jobId, { draftJson: JSON.stringify(next), recordVersion: readCareer(this.handle).version, updatedAt: new Date(this.now()) });
+    });
+    return this.get(jobId);
+  }
+
+  /** The draft's print into the job's approved copy, only as shown (I4). The record and the profile are not written (I3). */
+  async approve(jobId: number, shown: { updatedAt: number; hash: string }): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    this.approving.add(jobId);
+    try {
+      const draft = this.shownDraft(jobId, shown.updatedAt);
+      // For its refusals: the switch, and a general resume that cannot be built.
+      await this.base();
+      const made = this.build(draft, recordOf(readCareer(this.handle)));
+      const built = this.sure(made);
+      if (built.rendered.hash !== shown.hash) throw itChanged();
+      const print = await this.resumes.printOf(built.rendered, made.record);
+      // The general document again: the upload may have been read anew meanwhile.
+      this.commit(jobId, shown, print, await this.resumes.jobDoc());
+    } finally {
+      this.approving.delete(jobId);
+    }
+    return this.get(jobId);
+  }
+
+  /** Synchronous: nothing lands between what is compared and what is written. */
+  private commit(jobId: number, shown: { updatedAt: number; hash: string }, print: { pdf: Buffer; pages: number }, base: JobDoc): void {
+    this.db.transaction(() => {
+      stillRead(this.handle);
+      const stored = this.shownDraft(jobId, shown.updatedAt);
+      if ('cannot' in base) throw itChanged();
+      const next = this.today(stored, this.context(base));
+      answered(next.draft);
+      // The hash is of the rebased draft: a line that changed under a change prints other words, and is refused (I5).
+      const built = this.sure(next);
+      const { ids } = next;
+      if (built.rendered.hash !== shown.hash) throw itChanged();
+      const prior = this.db.select().from(resumes).where(eq(resumes.jobId, jobId)).get();
+      const at = new Date(this.now());
+      const sheet: Omit<Approved, 'doc'> = { draft: { ...next.draft, removed: 0 }, ids, contact: built.rendered.contact, gaps: built.gaps };
+      const row = { approvedJson: JSON.stringify(built.doc), approvedText: plain(built.rendered), approvedPdf: print.pdf, approvedHash: shown.hash, draftJson: JSON.stringify(sheet), approvedAt: at, updatedAt: at };
+      this.db.insert(resumes).values({ ...row, jobId }).onConflictDoUpdate({ target: resumes.jobId, set: row }).run();
+      const { approvedPdf, ...before } = prior ?? {};
+      const slot = { was: 'approve', at: at.getTime(), row: prior ? before : null };
+      this.write(jobId, { state: 'approved', error: null, undoJson: JSON.stringify(slot), undoPdf: approvedPdf ?? null, updatedAt: at });
+    });
+    this.log.log({ event: 'job-resume-approved', pages: print.pages });
+  }
+
+  /** Takes back the Approve or Keep the caller's message names, and no newer one. */
+  async undo(jobId: number, sent: Undo): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    this.db.transaction(() => {
+      const row = this.draftRow(jobId);
+      const slot = storedObject<Slot>(row?.undoJson) as Slot | undefined;
+      if (row?.state !== 'approved' || slot?.was !== sent.was || slot.at !== sent.at) throw itChanged();
+      if (slot.was === 'approve') {
+        if (this.approvedRow(jobId)?.approvedAt.getTime() !== slot.at) throw itChanged();
+        const { pdf } = this.db.select({ pdf: resumeDrafts.undoPdf }).from(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).get()!;
+        putBack(this.handle, eq(resumes.jobId, jobId), slot.row, pdf);
+      }
+      this.write(jobId, { state: 'ready', undoJson: null, undoPdf: null, updatedAt: new Date(this.now()) });
+    });
+    return this.get(jobId);
+  }
+
+  /** Edit and Update: the approved copy's draft on today's record, to review again. The copy stays. */
+  async reopen(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    const base = await this.base();
+    this.known(jobId);
+    this.free(jobId);
+    const approved = this.approvedRow(jobId);
+    const row = this.draftRow(jobId);
+    if (!approved || row?.findingAt) throw itChanged();
+    if (row?.state === 'ready') throw new ConflictException('A newer draft is there already.');
+    const { career, ctx } = this.context(base);
+    const sheet = sheetOf(approved);
+    if (!sheet) throw new ConflictException('The kept copy cannot be edited.');
+    const { draft } = rebase(sheet.draft, ctx);
+    delete draft.wrote;
+    delete draft.stays;
+    this.write(jobId, { state: 'ready', error: null, draftJson: JSON.stringify(draft), recordVersion: career.version, undoJson: null, undoPdf: null, updatedAt: new Date(this.now()) });
+    return this.get(jobId);
+  }
+
+  /** The newer draft is dropped; Undo brings it back. */
+  async keep(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    if (!this.approvedRow(jobId) || this.draftRow(jobId)?.state !== 'ready') throw itChanged();
+    const at = this.now();
+    // The draft's words stay in its row for Undo; in this state nothing reads them.
+    this.write(jobId, { state: 'approved', undoJson: JSON.stringify({ was: 'keep', at }), undoPdf: null, updatedAt: new Date(at) });
+    return this.get(jobId);
+  }
+
+  /** Draft and approved rows go; a run is stopped first. */
+  async delete(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    if (!this.draftRow(jobId) && !this.approvedRow(jobId)) throw itChanged();
+    this.halt(jobId);
+    this.db.transaction(() => {
+      this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
+      this.db.delete(resumes).where(eq(resumes.jobId, jobId)).run();
+    });
+    this.outdated.delete(jobId);
+    this.log.log({ event: 'job-resume-deleted' });
+    return this.get(jobId);
+  }
+
+  async pdf(jobId: number, of: 'draft' | 'approved'): Promise<{ name: string; bytes: Buffer }> {
+    this.known(jobId);
+    const none = () => new ConflictException('There is no PDF to download.');
+    if (of === 'approved') {
+      const row = this.db.select({ pdf: resumes.approvedPdf }).from(resumes).where(eq(resumes.jobId, jobId)).get();
+      if (!row) throw none();
+      return { name: this.name(jobId), bytes: row.pdf };
+    }
+    const base = await this.base();
+    const ready = this.readyDraft(jobId);
+    if (!ready) throw none();
+    const made = this.today(ready.draft, this.context(base));
+    answered(made.draft);
+    const { pdf } = await this.resumes.printOf(this.sure(made).rendered, made.record);
+    mustBeOn(this.handle);
+    return { name: this.name(jobId), bytes: pdf };
+  }
+}

@@ -7,9 +7,9 @@ export type Tab = 'inbox' | 'applying' | 'resumes' | 'board' | 'searches' | 'act
 // Where the user is in the app, as the URL's query string spells it. `section` is the Settings sub-tab, only set when tab is 'profile'.
 // `list` is the Inbox list, only set on the Inbox and when it is not To decide. `stage` is the Board's: Finished, or the list a phone
 // shows, only set on the Board and when it is not Applied. `search` is the saved search shown and `srun` its run, only on Searches
-// (`run` is an apply run's). `company` is the key of the company page over the tab, which stays named under it: where Back goes. `about`:
+// (`run` is an apply run's). `review` is the job whose resume's review window lies over the page. `company` is the key of the company page over the tab, which stays named under it: where Back goes. `about`:
 // its research, where a job would stand.
-export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number; company?: string; about?: true };
+export type Place = { tab: Tab; section: SettingsTab | null; job: number | null; chat: number | null; run: number | null; list?: Exclude<ListId, 'decide'>; stage?: Exclude<Stage, 'applied'>; search?: number; srun?: number; review?: number; company?: string; about?: true };
 
 const LISTS = new Map<string, NonNullable<Place['list']>>([['follow', 'follow'], ['snoozed', 'snoozed'], ['filtered', 'filtered'], ['unread', 'unread']]);
 // The Inbox's sections of before the four lists, as an address may still name one.
@@ -50,7 +50,8 @@ export function parsePlace(search: string, hash = ''): Place {
   const job = id(q.get('job')) ?? (tab === 'applying' ? null : chat);
   const company = WITH_COMPANY.has(tab) ? (q.get('company') ?? '').trim() : '';
   const about = !!company && job === null && q.get('about') === '1';
-  return { tab, section, job, chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }), ...(company && { company }), ...(about && { about }) };
+  const review = id(q.get('review'));
+  return { tab, section, job, chat, run, ...(list && { list }), ...(stage && { stage }), ...(saved !== null && { search: saved }), ...(srun !== null && { srun }), ...(company && { company }), ...(about && { about }), ...(review !== null && { review }) };
 }
 
 export function formatPlace(p: Place): string {
@@ -67,6 +68,7 @@ export function formatPlace(p: Place): string {
   if (p.job !== null) q.push(`job=${p.job}`);
   if (p.tab === 'applying' && p.run !== null) q.push(`run=${p.run}`);
   if (p.chat !== null) q.push(`chat=${p.chat}`);
+  if (p.review !== undefined) q.push(`review=${p.review}`);
   return q.length ? `?${q.join('&')}` : '';
 }
 

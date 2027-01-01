@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { copy } from '@jh/shared';
 import { basename, extname, join } from 'node:path';
 import { eq, isNull } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -22,11 +23,24 @@ export function effectiveText(h: DbHandle): { text: string | null; source: Sourc
   return row ? { text: row.approvedText, source: 'general' } : { text: profileRow(h)?.resumeText ?? null, source: 'uploaded' };
 }
 
-/** Initials of A-Z names, accents dropped: NFKD puts a letter before its marks, so the first character of a word is the letter. */
+/** Letters NFKD does not take apart. */
+const PLAIN: Record<string, string> = { đ: 'd', Đ: 'D', ø: 'o', Ø: 'O', ł: 'l', Ł: 'L', æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ß: 'ss', ẞ: 'SS' };
+/** Accents dropped: NFKD puts a letter before its marks. */
+const plainLetters = (s: string) => s.replace(/[đĐøØłŁæÆœŒßẞ]/g, (c) => PLAIN[c]).normalize('NFKD');
+/** The first letter of each name, of A-Z names only. */
+const initials = (fullName: string | null | undefined) =>
+  plainLetters(fullName ?? '').split(/\s+/).map((word) => word.charAt(0).toUpperCase()).filter((c) => /^[A-Z]$/.test(c)).join('');
+
 export function generalName(fullName: string | null | undefined): string {
-  const initials = (fullName ?? '').replace(/[đĐ]/g, 'D').replace(/[øØ]/g, 'O').replace(/[łŁ]/g, 'L').replace(/[æÆ]/g, 'AE').normalize('NFKD')
-    .split(/\s+/).map((word) => word.charAt(0).toUpperCase()).filter((c) => /^[A-Z]$/.test(c)).join('');
-  return initials ? `${initials}-Resume.pdf` : 'Resume.pdf';
+  const who = initials(fullName);
+  return who ? `${who}-Resume.pdf` : 'Resume.pdf';
+}
+
+/** `LN-Quietloom-2044.pdf`. Only A-Z, a-z and 0-9 get into it, so it needs no escaping in a header. */
+export function jobResumeName(fullName: string | null | undefined, company: string, jobId: number): string {
+  // A post that names no client has these words for its company: no part of the file's name.
+  const named = company === copy.clientNotNamed ? '' : company;
+  return `${[initials(fullName), plainLetters(named).replace(/[^A-Za-z0-9]/g, '').slice(0, 10), jobId].filter(Boolean).join('-')}.pdf`;
 }
 
 export const uploadName = (p: ReturnType<typeof profileRow>): string | null => basename(p?.resumeFile ?? '') || null;

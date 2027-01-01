@@ -7,7 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agreement, autoDismissAfterRefreshNote, autoDismissNote, companyKey, copy, DAY, BREAKDOWN_KEYS, DEFAULT_WEIGHTS, differ, foldRatings, newLessons, RESEARCH_TTL_DAYS, YourScoresPatch, type Status } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, skillMatches, statusEvents, jobPosts } from '../db/schema';
+import { applyRuns, resumeDrafts, resumes, chatMessages, duplicateAnswers, jobs, learnedPrefs, profile, ratingEvents, rounds, runs, searches, searchHits, searchRuns, skillMatches, statusEvents, jobPosts } from '../db/schema';
 import { cardCompany, dismissedOf, historyOf, resumeStep, stoppedByFlag, type RunRow } from './jobs.service';
 import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
@@ -2122,6 +2122,17 @@ describe('createManual', () => {
   it('its Undo refuses, in words, once a skill match row stands on the job', () => {
     const id = made(f.svc.createManual(base));
     f.handle.db.insert(skillMatches).values({ jobId: id }).run();
+    expect(() => f.svc.undoManual(id)).toThrow('so it stays');
+    expect(status(id)).toBeTruthy();
+  });
+
+  it.each([
+    ['being made or reviewed', () => ({ table: resumeDrafts, row: {} })],
+    ['approved', () => ({ table: resumes, row: { approvedJson: '{}', approvedText: '', approvedPdf: Buffer.from(''), approvedHash: '', approvedAt: new Date(1) } })],
+  ])('its Undo refuses while a resume for the job is %s (J15)', (_, make) => {
+    const id = made(f.svc.createManual(base));
+    const { table, row } = make();
+    f.handle.db.insert(table).values({ ...row, jobId: id, updatedAt: new Date(1) } as never).run();
     expect(() => f.svc.undoManual(id)).toThrow('so it stays');
     expect(status(id)).toBeTruthy();
   });

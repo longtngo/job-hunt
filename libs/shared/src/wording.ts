@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { normNfc } from './learning';
 import type { ResumeDoc } from './resumes';
-import { standsIn } from './skill-match';
+import { SkillEdits, standsIn } from './skill-match';
 
 /** The longest line or note a save takes, and the longest term: what would be over them is never made. */
 export const WORDING_MAX_TEXT = 2000;
@@ -14,7 +14,7 @@ export const WordingChange = z.object({
   lineId: z.string().nullable(),
   /** Set only on a note change: the job the new line goes under. */
   job: z.string().nullable(),
-  kind: z.enum(['reworded', 'added']),
+  kind: z.enum(['reworded', 'added', 'moved', 'out']),
   terms: z.array(z.string()),
   plus: z.array(z.string()),
   old: z.string(),
@@ -24,6 +24,15 @@ export const WordingChange = z.object({
   checked: z.string().nullable(),
   status: z.enum(['new', 'old']),
   ask: z.object({ words: z.array(z.string()), ok: z.boolean() }).optional(),
+  // Backlog 248, a job's draft. All optional: 247's stored drafts have none.
+  /** A moved line, or a placed new one: the line it goes after; null is the front of its group. */
+  after: z.string().nullable().optional(),
+  /** An added line's record lines, with their words when it was made. */
+  facts: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
+  /** What "Put the old line back" returns to, while a question is open. */
+  before: z.object({ text: z.string(), status: z.enum(['new', 'old']) }).optional(),
+  /** The questions its AI words were made with, kept while other words are typed over them. */
+  aiAsk: z.array(z.string()).optional(),
 });
 export type WordingChange = z.infer<typeof WordingChange>;
 
@@ -56,6 +65,10 @@ export const WordingMissing = z.object({
   jobs: z.number(),
   home: z.string().nullable(),
   answer: Answer,
+  /** The options of an item with several: the + asks which. */
+  choices: z.array(z.string()).optional(),
+  /** What the + wrote outside the draft; set by the server only. */
+  wrote: z.object({ fact: z.string().optional(), skill: z.object({ name: z.string(), was: SkillEdits.valueType.nullable(), now: SkillEdits.valueType.optional() }).optional() }).optional(),
 });
 export type WordingMissing = z.infer<typeof WordingMissing>;
 
@@ -67,8 +80,15 @@ export const WordingDraft = z.object({
   jobs: z.number(),
   /** Suggestions dropped since the Find, because their lines changed. */
   removed: z.number(),
+  /** A job's draft: a + or a "Yes" wrote My skills or the record, which Keep does not take back. */
+  wrote: z.literal(true).optional(),
+  /** Something written that no Undo takes back: a "Yes", or what an Undo of + found changed and left. */
+  stays: z.literal(true).optional(),
 });
 export type WordingDraft = z.infer<typeof WordingDraft>;
+
+/** Where a left-out line stood: `index` blocks of `section` stand before it in the document that lacks it. */
+export type Gap = { changeId: string; section: number; index: number };
 
 export const WordingPut = z.strictObject({
   updatedAt: z.number(),
@@ -91,6 +111,26 @@ export const WordingPut = z.strictObject({
 });
 export type WordingPut = z.infer<typeof WordingPut>;
 
+/** A job's save (backlog 248): 247's changes, one of which may name a line with no change yet, and only the answer just pressed. */
+export const JobResumePut = z.strictObject({
+  updatedAt: z.number(),
+  changes: z
+    .array(WordingPut.shape.changes.element.extend({ id: z.string().optional(), lineId: z.string().optional() }).refine((c) => !c.id !== !c.lineId, 'Name a change or a line.'))
+    .max(200),
+  /** `was` is what the window showed. `now.skill`: which of the `choices`. */
+  answer: z
+    .strictObject({ term: z.string().max(WORDING_MAX_TERM), was: Answer, now: z.union([Answer.options[0], Answer.options[1], Answer.options[2].extend({ skill: z.string().max(WORDING_MAX_TERM).optional() })]) })
+    .nullable(),
+  /** "Yes, add it to my record" for change `id`. `record`: the person's corrected line; `also`: the other lines ticked. */
+  yes: z.strictObject({ id: z.string(), record: z.string().trim().min(1).max(WORDING_MAX_TEXT).optional(), also: z.array(z.string()).max(200) }).nullable(),
+});
+export type JobResumePut = z.infer<typeof JobResumePut>;
+
+/** What "Yes, add it to my record" will do: a new record line, or the fact's line rewritten, with the other lines that say the figure. */
+export type FigureAsk =
+  | { added: true }
+  | { fact: string; now: string; edit: boolean; also: { lineId: string; text: string; now: string | null; same: boolean }[] };
+
 /** The AI's reply: rewrites, and for a missing term the line it would go on. */
 export const ResumeWordingCall = z.object({
   changes: z.array(
@@ -104,6 +144,16 @@ export const ResumeWordingCall = z.object({
   homes: z.array(z.object({ term: z.string(), lineId: z.string() })),
 });
 export type ResumeWordingCall = z.infer<typeof ResumeWordingCall>;
+
+/** The AI's reply for one job (backlog 248). `after`: a line of the same group, null is the front. `homes`: the skills list a term goes on. */
+export const JobResumeCall = z.object({
+  rewords: z.array(z.object({ lineId: z.string(), text: z.string(), terms: z.array(z.string()), reason: z.string() })),
+  adds: z.array(z.object({ under: z.string(), after: z.string().nullable(), facts: z.array(z.string()), text: z.string(), reason: z.string() })),
+  moves: z.array(z.object({ lineId: z.string(), after: z.string().nullable(), reason: z.string() })),
+  outs: z.array(z.object({ lineId: z.string(), reason: z.string() })),
+  homes: z.array(z.object({ term: z.string(), lineId: z.string() })),
+});
+export type JobResumeCall = z.infer<typeof JobResumeCall>;
 
 export type WordingState =
   | 'none'
@@ -146,10 +196,11 @@ export const lineOf = (c: WordingChange): string => {
   return c.plus.length ? [c.text.replace(/[\s.,;]+$/, ''), ...c.plus].join(', ') : c.text;
 };
 
-export const kindOf = (
-  c: WordingChange,
-): 'Reworded' | 'Added' | 'Your words' =>
-  c.text !== c.ai ? 'Your words' : c.kind === 'added' ? 'Added' : 'Reworded';
+/** The draft leaves the line out: its new words print nothing. An added line taken out is at its old words, so it is not this. */
+export const isOut = (c: WordingChange): boolean => c.status === 'new' && lineOf(c) === '';
+
+const KINDS = { reworded: 'Reworded', added: 'Added', moved: 'Moved', out: 'Left out' } as const;
+export const kindOf = (c: WordingChange) => (isOut(c) ? 'Left out' : c.text !== c.ai ? 'Your words' : KINDS[c.kind]);
 
 /** The words still waiting for "It's right". */
 export const openAsk = (c: WordingChange): string[] | null =>
@@ -169,14 +220,18 @@ const NUMBERS = new RegExp(
   'gu',
 );
 
-/** Each figure in order, with the word right after it. */
-export const numberTokens = (s: string): { token: string; after: string }[] =>
+/** The word right after `end`, past spaces and ")"; "" when a sign comes first. */
+export const wordAfter = (s: string, end: number): string => (/^[\s)]*([\p{L}\p{M}]+)/u.exec(s.slice(end))?.[1] ?? '').toLowerCase();
+
+/** Each figure in order, with the word right after it and where it stands. */
+export const numberTokens = (s: string): { token: string; after: string; at: number; end: number }[] =>
   Array.from(s.matchAll(NUMBERS), (m) => {
     const [all, from, to, left, right] = m;
-    const rest = s.slice(m.index + all.length);
     return {
       token: from ? `${from}→${to}` : left ? `${left}→${right}` : all,
-      after: (/^[\s)]*([\p{L}\p{M}]+)/u.exec(rest)?.[1] ?? '').toLowerCase(),
+      after: wordAfter(s, m.index + all.length),
+      at: m.index,
+      end: m.index + all.length,
     };
   });
 

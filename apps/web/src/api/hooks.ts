@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView } from '@jh/shared';
-import { saveWords, toast } from '@/lib/messages';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumePut, type JobResumeRow, type JobResumeView } from '@jh/shared';
+import { saveWords, toast, forgetUndo, unsay } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
 
@@ -271,7 +271,7 @@ export const useAddRound = () => useApi(({ id, input }: { id: number; input: Rou
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs'], undefined, undefined, queuesOnly);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools', 'resumes'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 /** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
 export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; closedEveryHours?: ProfileData['closedEveryHours'];
   apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; skillShare?: number;
@@ -293,7 +293,7 @@ export function usePatchProfile() {
     const share = b.skillShare;
     if (share !== undefined) qc.setQueryData<SkillsData>(['skills'], (d) => d && { ...d, settings: { ...d.settings, share } });
     return replaced;
-  }, ['profile', 'integrations', 'learning', 'ai-tools', 'post-check', 'skills'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
+  }, ['profile', 'integrations', 'learning', 'ai-tools', 'post-check', 'skills', 'resumes'], { silent: true }, { id: 'profile-put' }); // one scope with the PUT, so the two never land out of order
 }
 /**
  * The still-open check's state, asked every 2 s while a round runs. `started` says how many jobs a round seen starting will read.
@@ -324,7 +324,7 @@ export function usePostCheck(on: { started: (of: number) => void; finished: (las
 }
 export const useRunPostCheck = () => useApi(() => api<{ started?: number } | undefined>('POST', 'post-check/run'), ['post-check'], { silent: true });
 export const useUploadResume = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/resume', f); }, ['profile', 'career', 'resumes'], { silent: true }); // ProfilePage shows the error inline
-export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations'], { silent: true }); // the LinkedIn row shows the error inline
+export const useUploadLinkedin = () => useApi((file: File) => { const f = new FormData(); f.append('file', file); return api('POST', 'profile/linkedin', f); }, ['profile', 'integrations', 'resumes'], { silent: true }); // the LinkedIn row shows the error inline
 // One scope per job, so two score writes (a save, a note, a move back) never land out of order (I9).
 export const useSetScores = (jobId: number, meta?: { silent: true }) =>
   useApi((b: YourScoresPatch) => api('PUT', `jobs/${jobId}/scores`, b), [], meta, { id: `scores-${jobId}` });
@@ -436,7 +436,7 @@ export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: nu
 
 // The LinkedIn row shows these errors (a 409 carries the reason) inline.
 export const useAddLinkedin = () => useApi(() => api('POST', 'integrations/linkedin'), ['integrations'], { silent: true });
-export const useRemoveLinkedin = () => useApi(() => api('DELETE', 'integrations/linkedin'), ['integrations', 'profile'], { silent: true });
+export const useRemoveLinkedin = () => useApi(() => api('DELETE', 'integrations/linkedin'), ['integrations', 'profile', 'resumes'], { silent: true });
 export const useLinkedinTask = (kind: 'check' | 'profile') => useApi(() => api('POST', kind === 'check' ? 'integrations/linkedin/check' : 'integrations/linkedin/profile/read'), ['integrations'], { silent: true });
 // The Greenhouse row shows these errors inline.
 export const useAddGreenhouse = () => useApi(() => api('POST', 'integrations/greenhouse'), ['integrations'], { silent: true });
@@ -798,8 +798,8 @@ function useCareerWrite<V, R>(fn: (v: V) => Promise<R>, view: (r: R) => CareerVi
     onError: () => { void qc.invalidateQueries({ queryKey: CAREER }); },
   });
 }
-export const useCareerEdit = () => useCareerWrite((e: CareerEdit) => api<CareerDone>('POST', 'career/edit', e), (r) => r.view, { silent: true });
-export const useCareerRead = () => useCareerWrite(() => api<CareerView>('POST', 'career/read'), (r) => r);
+export const useCareerEdit = () => useCareerWrite((e: CareerEdit) => api<CareerDone>('POST', 'career/edit', e), (r) => r.view, { silent: true }, ['resumes']);
+export const useCareerRead = () => useCareerWrite(() => api<CareerView>('POST', 'career/read'), (r) => r, undefined, ['resumes']);
 export const useCareerStop = () => useCareerWrite(() => api<CareerView>('POST', 'career/stop'), (r) => r);
 // The switch changes which resume applications get, so everything that names or matches against it is read again.
 export const useCareerOn = () => useCareerWrite((on: boolean) => api<CareerView>('POST', 'career/on', { on }), (r) => r, { silent: true }, ['jobs', 'job', 'skills', 'resumes', 'profile']);
@@ -844,3 +844,45 @@ export function usePutWording() {
 export const useApproveWording = () => useWordingWrite((shown: { updatedAt: number; hash: string }) => api<WordingView>('POST', `${WORDING_PATH}/approve`, shown), ['resumes', 'skills', 'profile']);
 export const useUndoWording = () => useWordingWrite(() => api<WordingView>('POST', `${WORDING_PATH}/undo`), ['resumes', 'skills', 'profile']);
 export const downloadWording = () => saveFile(`${WORDING_PATH}/pdf`);
+
+/** A resume for one job (backlog 248). The list's key is the views' prefix: invalidate it `exact`. */
+const JOB_RESUMES = ['resumes', 'jobs'];
+export const jobResumeKey = (jobId: number) => [...JOB_RESUMES, jobId];
+export const useJobResume = (jobId: number) => useQuery({ queryKey: jobResumeKey(jobId), queryFn: () => api<JobResumeView>('GET', `resumes/jobs/${jobId}`), refetchInterval: (q) => (q.state.data?.state === 'making' ? 2000 : false) });
+export const useJobResumes = (on: boolean) => useQuery({ queryKey: JOB_RESUMES, enabled: on, queryFn: () => api<JobResumeRow[]>('GET', 'resumes/jobs'), refetchInterval: (q) => (q.state.data?.some((r) => r.state === 'making') ? 2000 : false) });
+export const approvedNews = (jobId: number) => `approved-${jobId}`;
+/** One write at a time per job (`isMutating({ mutationKey: ['job-resume', id] })` says one is out); each answers with the job's view.
+ * `ends`: what stood approved no longer does, so the Undo of "Approved." goes. */
+function useJobResumeWrite<V>(jobId: number, fn: (v: V) => Promise<JobResumeView>, stale: (v: V) => boolean = () => false, ends = false) {
+  const qc = useQueryClient();
+  const key = jobResumeKey(jobId);
+  return useMutation({
+    mutationKey: ['job-resume', jobId], mutationFn: fn, meta: { silent: true }, scope: { id: `job-resume:${jobId}` },
+    // A read still out from before the write would bring the old view back over the new one.
+    onMutate: () => qc.cancelQueries({ queryKey: key, exact: true }),
+    // Refused as gone or changed: what is on screen is behind.
+    onError: (e) => { if (e instanceof ApiError && (e.status === 409 || e.status === 404)) for (const k of [key, JOB_RESUMES]) void qc.invalidateQueries({ queryKey: k, exact: true }); },
+    onSuccess: (r, v) => {
+      if (ends) { unsay(approvedNews(jobId)); forgetUndo(approvedNews(jobId)); }
+      qc.setQueryData(key, r);
+      void qc.invalidateQueries({ queryKey: JOB_RESUMES, exact: true });
+      if (stale(v)) for (const k of ['career', 'skills', 'resumes', 'jobs', 'job']) void qc.invalidateQueries({ queryKey: [k] });
+    },
+  });
+}
+/** make, stop, reopen, keep: no body. */
+export const useJobResumeAct = (jobId: number, act: 'make' | 'stop' | 'reopen' | 'keep') => useJobResumeWrite(jobId, () => api<JobResumeView>('POST', `resumes/jobs/${jobId}/${act}`), undefined, act === 'reopen');
+/** The body is made when its turn comes, from the view as it then is. A + , a x, an Undo or a Yes writes outside the draft. */
+export function usePutJobResume(jobId: number) {
+  const qc = useQueryClient();
+  const sent = useRef(new WeakSet<object>());
+  return useJobResumeWrite(jobId, async (body: (v: JobResumeView) => JobResumePut) => {
+    const made = body(qc.getQueryData<JobResumeView>(jobResumeKey(jobId))!);
+    if (made.answer || made.yes) sent.current.add(body);
+    return api<JobResumeView>('PUT', `resumes/jobs/${jobId}`, made);
+  }, (body) => sent.current.has(body));
+}
+export const useApproveJobResume = (jobId: number) => useJobResumeWrite(jobId, (shown: { updatedAt: number; hash: string }) => api<JobResumeView>('POST', `resumes/jobs/${jobId}/approve`, shown), undefined, true);
+export const useUndoJobResume = (jobId: number) => useJobResumeWrite(jobId, (sent: { was: 'approve' | 'keep'; at: number }) => api<JobResumeView>('POST', `resumes/jobs/${jobId}/undo`, sent));
+export const useDeleteJobResume = (jobId: number) => useJobResumeWrite(jobId, () => api<JobResumeView>('DELETE', `resumes/jobs/${jobId}`), undefined, true);
+export const downloadJobResume = (jobId: number, of: 'draft' | 'approved') => saveFile(`resumes/jobs/${jobId}/pdf?of=${of}`);

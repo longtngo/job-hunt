@@ -1,14 +1,18 @@
 import { Module } from '@nestjs/common';
+import { JobsModule } from '../jobs/jobs.module';
 import { PipelineModule } from '../pipeline/pipeline.module';
 import { ProfileModule } from '../profile/profile.module';
+import { SkillsModule } from '../skills/skills.module';
+import { JobResumeController } from './job-resume.controller';
+import { JobResumeService } from './job-resume.service';
 import { ResumesController } from './resumes.controller';
 import { PRINTER, printAndCheck, ResumesService } from './resumes.service';
 import { WordingController } from './wording.controller';
 import { WordingService } from './wording.service';
 
 @Module({
-  imports: [PipelineModule, ProfileModule], // CLOCK comes from the first
-  controllers: [ResumesController, WordingController],
-  providers: [ResumesService, WordingService, { provide: PRINTER, useValue: printAndCheck }],
+  imports: [PipelineModule, ProfileModule, JobsModule, SkillsModule], // CLOCK comes from the first
+  controllers: [ResumesController, WordingController, JobResumeController],
+  providers: [ResumesService, WordingService, JobResumeService, { provide: PRINTER, useValue: printAndCheck }],
 })
 export class ResumesModule {}

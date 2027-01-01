@@ -10,6 +10,11 @@ const VERSION = /\s*v?\d+(\.\d+)*$/;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /** A name that is all version ("v8") stays: an empty word would stand in everything. */
 const unversioned = (key: string) => key.replace(VERSION, '') || key;
+const versionOf = (key: string) => VERSION.exec(key)?.[0].replace(/^\s*v?/, '');
+/** Whether the text says the term. */
+export const says = (text: string, term: string) => standsIn(normNfc(text), normNfc(term));
+/** One name, though one of them may say a version; two versions of it are two things ("ES5", "ES2020"). */
+export const sameName = (a: string, b: string) => unversioned(a) === unversioned(b) && (!versionOf(a) || !versionOf(b) || versionOf(a) === versionOf(b));
 /** `skillKey` of the NFC form: an accented name typed two ways is one name. */
 export const keyOf = (name: string) => skillKey(name.normalize('NFC'));
 const spellingOf = (a: string, b: string) => standsIn(a, b) || standsIn(b, a);

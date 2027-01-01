@@ -135,7 +135,7 @@ describe('Wording cards', () => {
     expect(editorText()).toBe('Tools: Git, Docker, Rust');
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Your words' }));
     type('Tools: Git, Make');
-    await press(button('b', 'Save'));
+    await press(button('b', 'Save line'));
     await puts(api, 1);
     expect(sent(api.put[0], 'b')).toMatchObject({ text: 'Tools: Git, Make', status: 'new', typed: true });
     expect([title('b'), words('b')]).toEqual(['Your words', 'Tools: Git, Make']);
@@ -145,11 +145,11 @@ describe('Wording cards', () => {
   it('an editor left as it was saves nothing, and Escape leaves only such a one', async () => {
     const { api } = await open([LIST]);
     await press(button('b', 'Edit'));
-    await press(button('b', 'Save'));
+    await press(button('b', 'Save line'));
     await press(button('b', 'Edit'));
     // A space after the line is no change.
     type('Tools: Git, Docker, Rust ');
-    await press(button('b', 'Save'));
+    await press(button('b', 'Save line'));
     await press(button('b', 'Edit'));
     type('Tools: Make');
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Your words' }), { key: 'Escape' });
@@ -241,7 +241,7 @@ describe('Wording cards', () => {
     await act(() => new Promise((r) => setTimeout(r, 850)));
     await press(button('a', 'Edit'));
     type('My newer words.');
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await puts(api, 2);
     await act(async () => { undo.onClick(); });
     await waitFor(() => expect(said().title).toBe('Couldn\'t bring your words back. That line changed since.'));
@@ -254,11 +254,11 @@ describe('Wording cards', () => {
     type('Something else.');
     api.refuse = { status: 409, message: 'Changed in another window.' };
     api.now = { ...api.now, updatedAt: 20, draft: { ...api.now.draft!, changes: [{ ...DB, text: 'From the other window.' }] } };
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await waitFor(() => expect(card('a').getByRole('alert')).toBeTruthy());
     api.refuse = null;
     type(DB.text);
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await puts(api, 2);
     expect(sent(api.put[1], 'a').text).toBe(DB.text);
   });
@@ -268,7 +268,7 @@ describe('Wording cards', () => {
     await press(button('a', 'Edit'));
     type('Ran a database.');
     api.refuse = { status: 409, message: 'New suggestions are being found. Stop to keep working on these.' };
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await waitFor(() => expect(card('a').getByRole('alert').textContent).toBe('New suggestions are being found. Stop to keep working on these.'));
     await press(button('a', 'Cancel'));
   });
@@ -279,7 +279,7 @@ describe('Wording cards', () => {
     type('Ran a database.');
     api.refuse = { status: 500, message: 'Disk full.' };
     const go = gate(api);
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await press(button('a', 'Cancel'));
     await go();
     await act(() => new Promise((r) => setTimeout(r, 850)));
@@ -292,7 +292,7 @@ describe('Wording cards', () => {
     await press(button('a', 'Edit'));
     type('One.');
     api.refuse = { status: 500, message: 'Disk full.' };
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await waitFor(() => expect(card('a').getByRole('alert')).toBeTruthy());
     api.refuse = null;
     type('Two.');
@@ -318,7 +318,7 @@ describe('Wording cards', () => {
     await press(button('a', 'Edit'));
     type('Ran a database.');
     api.refuse = { status: 500, message: 'Disk full.' };
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await waitFor(() => expect(card('a').getByRole('alert').textContent).toBe('Not saved: Disk full.'));
     expect(editorText()).toBe('Ran a database.');
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Your words' }));
@@ -334,7 +334,7 @@ describe('Wording cards', () => {
     type('Ran a database.');
     api.refuse = { status: 409, message: 'Changed in another window.' };
     api.now = { ...api.now, updatedAt: 20 };
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await waitFor(() => expect(card('a').getByRole('alert').textContent).toBe('Changed in another window. Your text is kept.'));
     await waitFor(() => expect(api.reads).toBe(2));
     expect(editorText()).toBe('Ran a database.');
@@ -357,7 +357,7 @@ describe('Wording cards', () => {
     type('Ran a database.');
     api.refuse = { status: 409, message: 'It changed. Look again.' };
     api.now = { ...api.now, draft: { ...api.now.draft!, changes: [LIST] } };
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     expect(await screen.findByText('This line is gone. Your text:')).toBeTruthy();
     expect(screen.getByText('Ran a database.')).toBeTruthy();
     await press(screen.getByRole('button', { name: 'Approve' }));
@@ -393,7 +393,7 @@ describe('Wording cards', () => {
     const { api } = await open([DB]);
     await press(button('a', 'Edit'));
     type('Ran a database.');
-    act(() => { fireEvent.click(button('a', 'Save')); });
+    act(() => { fireEvent.click(button('a', 'Save line')); });
     type('Ran two databases.');
     await puts(api, 1);
     expect(editorText()).toBe('Ran two databases.');
@@ -410,7 +410,7 @@ describe('Wording cards', () => {
     await act(() => new Promise((r) => setTimeout(r, 850)));
     await press(button('b', 'Edit'));
     type('Tools: Make');
-    await press(button('b', 'Save'), 1);
+    await press(button('b', 'Save line'), 1);
     await puts(api, 1);
     await press(button('b', 'Use the new version'), 1);
     expect(api.put).toHaveLength(1);
@@ -438,7 +438,7 @@ describe('Wording cards', () => {
     const { api } = await open([DB]);
     await press(button('a', 'Edit'));
     type('Ran a database.');
-    act(() => { fireEvent.click(button('a', 'Save')); });
+    act(() => { fireEvent.click(button('a', 'Save line')); });
     type(DB.text);
     await puts(api, 1);
     expect(editorText()).toBe(DB.text);
@@ -508,7 +508,7 @@ describe('Wording cards', () => {
     expect(editorText()).toBe('Ran a database.');
     expect(api.put).toEqual([]);
     // Saved: the line that asked for it goes.
-    await press(button('a', 'Save'));
+    await press(button('a', 'Save line'));
     await puts(api, 1);
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -716,8 +716,8 @@ describe('Asked-for skills box', () => {
     // As the note last read.
     expect((box().getByRole('textbox') as HTMLInputElement).value).toBe('Wrote a tool.');
     // Nobody typed it: a reload asks nothing.
-    expect(vi.mocked(holdUnload)).toHaveBeenCalledWith('wording:term:Go', false);
-    expect(vi.mocked(holdUnload)).not.toHaveBeenCalledWith('wording:term:Go', true);
+    expect(vi.mocked(holdUnload)).toHaveBeenCalledWith('review:wording:term:Go', false);
+    expect(vi.mocked(holdUnload)).not.toHaveBeenCalledWith('review:wording:term:Go', true);
     await act(() => new Promise((r) => setTimeout(r, 850)));
     if (how === 'typed in') fireEvent.change(box().getByRole('textbox'), { target: { value: 'Wrote two tools.' } });
     else {

@@ -114,7 +114,7 @@ function questions(c: Career, input: ViewInput): CareerQuestion[] {
 }
 
 const inRecord = <T extends { status: string }>(xs: T[]) => xs.filter((x) => x.status === 'in');
-const lineViews = (lines: Line[]): LineView[] => inRecord(lines).map(({ id, text, source, onResume }) => ({ id, text, source, onResume }));
+const lineViews = (lines: Line[]): LineView[] => inRecord(lines).map(({ id, text, source, onResume, off }) => ({ id, text, source, onResume, off }));
 /** Newest first: by the last year and month, then the first. */
 const when = (dates: string) => dates.split(' - ').reverse().map((part) => {
   if (part === 'Present') return '9999';

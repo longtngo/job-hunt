@@ -25,8 +25,9 @@ export const CareerPick = z.object({ by: Source, value: z.string(), at: z.number
 export type CareerPick = z.infer<typeof CareerPick>;
 
 const item = { id: z.string(), source: Source, status: ItemStatus, onResume: OnResume.optional() };
-/** `src`: the source's words; `text`: the person's. `adds`: set on a LinkedIn line that was asked on its own. */
-export const Line = z.object({ ...item, src: z.string(), text: z.string(), adds: z.string().optional() });
+/** `src`: the source's words; `text`: the person's. `adds`: set on a LinkedIn line that was asked on its own.
+ * `off`: confirmed and kept, but not printed on the general resume (backlog 248). */
+export const Line = z.object({ ...item, src: z.string(), text: z.string(), adds: z.string().optional(), off: z.literal(true).optional() });
 export type Line = z.infer<typeof Line>;
 export const Job = z.object({
   ...item,
@@ -115,7 +116,7 @@ const Value = z.string().max(2000);
 export const ItemState = z.object({
   ...item, id: Id,
   src: Read.optional(), text: Read.optional(), adds: Read.optional(), box: Id.optional(),
-  skills: z.array(z.string().max(200)).max(500).optional(),
+  skills: z.array(z.string().max(200)).max(500).optional(), off: z.literal(true).optional(),
   degree: Value.optional(), school: Value.optional(), year: z.string().max(200).optional(),
   name: Value.optional(), issuer: Value.optional(), edited: z.boolean().optional(),
 });
@@ -156,7 +157,7 @@ export type CareerQuestion = {
   picked: Choice | 'you' | null;
   value: string | null;
 };
-export type LineView = { id: string; text: string; source: Source; onResume?: OnResume };
+export type LineView = { id: string; text: string; source: Source; onResume?: OnResume; off?: true };
 export type JobView = Head & { id: string; source: Source; onResume?: OnResume; lines: LineView[]; skills: string[] };
 export type CareerView = {
   on: boolean;

@@ -113,6 +113,8 @@ const chip = (x: { source: string; onResume?: string }) => {
   return null;
 };
 
+const offChip = (x: LineView) => x.off && <span className={cn(CHIP, 'bg-muted')}>Not on your general resume</span>;
+
 function Line({ line, jobId, api }: { line: LineView; jobId: string; api: Send }) {
   const key = `career:line:${line.id}`;
   const [open, setOpen] = useOpen(key);
@@ -137,7 +139,7 @@ function Line({ line, jobId, api }: { line: LineView; jobId: string; api: Send }
       ) : (
         <Button type="button" variant="ghost" data-f={`line-${line.id}`} title="Edit" onClick={() => setOpen(true)}
           className="relative h-auto min-h-8 w-full shrink items-start justify-start py-1.5 pr-2 pl-5 text-left font-normal whitespace-normal wrap-anywhere before:absolute before:top-1.5 before:left-2 before:content-['•'/''] compact:min-h-11">
-          <span>{line.text}{chip(line)}</span>
+          <span>{line.text}{chip(line)}{offChip(line)}</span>
         </Button>
       )}
     </li>
@@ -270,7 +272,7 @@ export function CareerRecord({ career, folds, api, picks }: { career: NonNullabl
       {prose.length > 0 && (
         <div className="border-t">
           <Fold id="career-prose" title="Summary and skill lists" extra="from your resume" def={false} folds={folds}>
-            {prose.map((l) => <p key={l.id} className="mb-1.5 text-sm wrap-anywhere">{l.text}</p>)}
+            {prose.map((l) => <p key={l.id} className="mb-1.5 text-sm wrap-anywhere">{l.text}{offChip(l)}</p>)}
           </Fold>
         </div>
       )}

@@ -23,7 +23,7 @@ export function printedLines(doc: ResumeDoc, career: Career): PrintedLine[] {
 }
 
 /** The line that holds a term's resume-side words: a skills list named for the term, else the most hints, else none. */
-export function homeLine(term: FoundTerm, lines: PrintedLine[]): string | null {
+export function homeLine(term: Pick<FoundTerm, 'term' | 'hints'>, lines: PrintedLine[]): string | null {
   // The shown word only: a merged spelling's filler word ("cost", "design") would name another list.
   const words = new Set(tokens(term.term));
   const found = lines.map((line) => {
@@ -45,24 +45,29 @@ export function homeLine(term: FoundTerm, lines: PrintedLine[]): string | null {
 const wholeWords = (text: string, flags: string) =>
   new RegExp(`(?<![\\p{L}\\p{N}])${text.split(/\s+/).map(escapeRegExp).join('\\s+')}(?![\\p{L}\\p{N}])`, flags);
 
-/** What the AI is sent. A line with anything to hide is left out whole, not cut: its rewrite would come back without it (I8, I18). */
-export function promptInput(
-  lines: PrintedLine[],
-  worded: FoundTerm[],
-  missing: FoundTerm[],
-  kept: FoundTerm[],
-  { mask, names }: Pick<SourceText, 'mask' | 'names'>,
-  city: string | null,
-): Parameters<typeof prompts.resumeWording>[0] {
+/** The lines the AI may see. A line with anything to hide is left out whole, not cut: its rewrite would come back without it (I8, I18). */
+export function sendable<L extends { text: string }>(lines: L[], { mask, names }: Pick<SourceText, 'mask' | 'names'>, city: string | null): L[] {
   // The city without its region: a line names the one and seldom the other.
   const town = city?.split(',')[0].trim().normalize('NFC');
   // A first or last name on its own; as written, so that a plain word spelled the same stays.
   const parts = names.flatMap((n) => n.match(/[\p{L}\p{M}'’-]+/gu) ?? []).filter((p) => (p.match(/\p{L}/gu)?.length ?? 0) >= 2);
   const hidden = [...(town ? [wholeWords(town, 'iu')] : []), ...parts.map((p) => wholeWords(p, 'u'))];
-  const sent = lines.filter((l) => {
+  return lines.filter((l) => {
     const text = l.text.normalize('NFC');
     return mask(text) === text && !ADDRESS.test(text) && !hidden.some((re) => re.test(text));
   });
+}
+
+/** What the AI is sent. */
+export function promptInput(
+  lines: PrintedLine[],
+  worded: FoundTerm[],
+  missing: FoundTerm[],
+  kept: FoundTerm[],
+  source: Pick<SourceText, 'mask' | 'names'>,
+  city: string | null,
+): Parameters<typeof prompts.resumeWording>[0] {
+  const sent = sendable(lines, source, city);
   const asked = ({ term, jobs }: FoundTerm) => ({ term, jobs });
   const groups = new Map<string, ReturnType<typeof asked>[]>();
   const nowhere: FoundTerm[] = [];

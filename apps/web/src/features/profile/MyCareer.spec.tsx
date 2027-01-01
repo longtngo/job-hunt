@@ -48,6 +48,16 @@ const card = (employer: string) => screen.getByRole('heading', { name: `${employ
 const page = (onAccounts = () => undefined) => renderWithClient(<MyCareer onAccounts={onAccounts} />);
 
 describe('MyCareer', () => {
+  it('says beside a job line and a summary line that it is not on the general resume (backlog 248)', async () => {
+    const off = (id: string, text: string) => ({ id, text, source: 'you' as const, off: true as const });
+    serve(view({ career: { jobs: [{ ...job, lines: [job.lines[0], off('l3', 'Led the rota')] }], education: [], certifications: [], summary: [off('s1', 'Mentors new hires')], lists: [] } }));
+    page();
+    expect((await screen.findByText('Led the rota')).textContent).toBe('Led the rotayoursNot on your general resume');
+    expect(screen.getByText('Built the thing').textContent).toBe('Built the thing');
+    fireEvent.click(screen.getByRole('button', { name: /^Summary and skill lists/ }));
+    expect(screen.getByText('Mentors new hires').textContent).toBe('Mentors new hiresNot on your general resume');
+  });
+
   it('settles one by hand and the rest with the button, keeps every card, and its Undo outlives a later pick', async () => {
     const s = serve(view({ questions: [field(1), field(2), field(3)] }), answered);
     page();

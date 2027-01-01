@@ -16,7 +16,7 @@ import type { DbHandle } from '../db/db';
 import { closedJobIds, isListed, parseCheck, parseReason, unansweredClosing } from './closed';
 import { clearAnswerRemoved, knownPost, markAnswerRemoved, otherPostsOf, sureKnownPost, writePostRemoved } from './job-posts';
 import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, closedGroups, waitingCopies, waitsForAnswer, writeDupAnswer, dismissedOn, foldsIn, foldsOf, foldsThrough, rootOf, rowsKey, RATED_KINDS, type Fold, type Move } from './duplicates';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, jobPosts, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, jobPosts, learnedPrefs, learnRuns, profile, ratingEvents, resumeDrafts, resumes, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
 import { isEmployerUrl, postsOwed } from '../pipeline/posts'; // it imports this module back: function bodies only
@@ -1281,7 +1281,8 @@ export class JobsService implements OnModuleInit {
       const reads = this.db.select().from(runs).where(eq(runs.jobId, jobId)).all();
       const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
         || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(eq(duplicateAnswers.otherId, jobId)).get()
-        || !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get(); // keyed by its job, no id of its own
+        || !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get() // keyed by its job, no id of its own
+        || [resumeDrafts, resumes].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get()); // a resume for it (backlog 248)
       const untouched = j.byHand && j.status === 'ingested' && !j.archivedAt && j.followUpOn === null && j.clientOverride === null && (j.notes ?? '') === (notes ?? '')
         && events.length === 1 && reads.length === 1 && reads[0].kind === 'read' && reads[0].model === null && !added
         && !this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).get()
@@ -1972,7 +1973,7 @@ export class JobsService implements OnModuleInit {
         || j.archivedAt !== null || j.applyAgainAt !== null || !!j.notes?.trim()
         || j.followUpOn !== u.followUpOn || j.followUpReason !== u.followUpReason || (j.noAdjust && !u.noAdjust) || j.clientOverride !== u.client || j.sourceText !== u.text
         || String(dismissedOf(j)) !== String(u.dismissed)
-        || any(chatMessages) || any(rounds)
+        || any(chatMessages) || any(rounds) || [resumeDrafts, resumes].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
         || !!this.db.select({ id: ratingEvents.id }).from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS))).get()
         || !!this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), gte(applyRuns.createdAt, first.at))).get()
         || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), gt(duplicateAnswers.id, u.lastAnswer))).get()
@@ -2213,6 +2214,17 @@ export class JobsService implements OnModuleInit {
       .filter((o) => o !== j.duplicateOf && !idx.copiesOf.get(j.id)?.includes(o) && o !== blocking && idx.role.get(o) !== role && idx.applied.has(o)) // never itself: its role is `role`
       .sort((a, b) => idx.applied.get(b)!.at.getTime() - idx.applied.get(a)!.at.getTime())[0];
     return best === undefined ? null : this.jobRef(idx.jobs.get(best)!, idx);
+  }
+
+  /** The latest other job of this job's company that was applied to, and how many more (backlog 248). A send not confirmed does not count. */
+  appliedAtCompany(jobId: number): { jobId: number; title: string; at: string; more: number } | null {
+    const idx = this.copyIndex();
+    const ck = idx.company.get(jobId);
+    const applied = ((ck && idx.byCompany.get(ck)) || [])
+      .flatMap((o) => { const a = idx.applied.get(o); return o !== jobId && a && !a.pending ? [{ o, at: a.at }] : []; })
+      .sort((a, b) => b.at.getTime() - a.at.getTime());
+    const ref = applied[0] && this.jobRef(idx.jobs.get(applied[0].o)!, idx);
+    return ref ? { jobId: ref.id, title: ref.title, at: applied[0].at.toISOString(), more: applied.length - 1 } : null;
   }
 
   private companyJobs(j: JobRow, idx: CopyIndex): JobDetail['companyJobs'] {

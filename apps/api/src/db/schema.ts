@@ -571,6 +571,8 @@ export const resumes = sqliteTable('resumes', {
   approvedHash: text('approved_hash').notNull(),
   approvedAt: ts('approved_at').notNull(),
   updatedAt: ts('updated_at').notNull(),
+  /** A job's only (backlog 248): `{draft, ids, contact, gaps}` as approved, for Changes and Edit. */
+  draftJson: text('draft_json'),
 }, () => [uniqueIndex('resumes_one_general').on(sql`(1)`).where(sql`job_id is null`)]);
 
 /** Wording suggestions for a resume (backlog 247): the general one has no job (at most one), or one per job. */

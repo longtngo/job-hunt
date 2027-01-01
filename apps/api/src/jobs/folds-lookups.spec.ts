@@ -6,8 +6,7 @@ import { jobPosts, jobs, profile, skillList, skillMatches, statusEvents } from '
 import { jobForPage } from '../fill/job-for-page';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
-import { ResumesService } from '../resumes/resumes.service';
-import { WordingService } from '../resumes/wording.service';
+import { storedMatches } from '../resumes/draft-run';
 import { ReportsView } from '../skills/reports-view';
 import { SkillsService } from '../skills/skills.service';
 import { SkillsView } from '../skills/skills-view';
@@ -184,13 +183,12 @@ describe('counts and lists (I2)', () => {
     const worker = new SkillsService(f.handle, pipe, none, () => f.clock.t, profiles, f.svc);
     const view = new SkillsView(f.handle, f.svc, { held: () => false } as never, pipe, () => f.clock.t);
     const reports = new ReportsView(f.handle, none, view, () => f.clock.t, none);
-    const wording = new WordingService(f.handle, none as ResumesService, pipe, none, () => f.clock.t, profiles);
     const owedLeft = () => db().select().from(skillMatches).where(eq(skillMatches.owed, 1)).all().map((m) => m.jobId).sort((x, y) => x - y);
     const seen = () => ({
       stale: profiles.get().staleCount,
       missing: [...(reports as unknown as { missed(w: Set<string>): Map<string, { id: number }[]> }).missed(new Set()).get('gamma') ?? []].map((j) => j.id).sort((x, y) => x - y),
       matches: view.data().matches.done,
-      wording: (wording as unknown as { matches(): { jobId: number }[] }).matches().map((m) => m.jobId).sort((x, y) => x - y),
+      wording: storedMatches(f.handle).map((m) => m.jobId).sort((x, y) => x - y),
     });
     expect(seen()).toEqual({ stale: 1, missing: [plain], matches: 1, wording: [plain] });
     expect(profiles.rescoreStale()).toEqual({ queued: 1 });

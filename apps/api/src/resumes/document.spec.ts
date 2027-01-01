@@ -164,6 +164,36 @@ describe('bold on an edited line (I13)', () => {
     });
   });
 
+  it('keeps a bold phrase bold where only a figure in it was swapped', () => {
+    expect(edited('Cut $45K+/month in costs', 'Cut $150K+/month in costs', ['$45K+/month in costs']).runs).toEqual(['$150K+/month in costs']);
+  });
+
+  it('keeps a bold phrase with up to 4 words put inside it', () => {
+    expect(edited('Ran REST API design', 'Ran REST API and event schema design', ['REST API design'])).toEqual({
+      runs: ['REST API and event schema design'], html: '<p>Ran <b>REST API and event schema design</b></p>',
+    });
+    expect(edited('Ran REST API design', 'Ran REST and SOAP API and schema design', ['REST API design']).runs).toHaveLength(1);
+  });
+
+  it.each([
+    ['5 words between them', 'Ran REST API and the big event schema design'],
+    ['5 across two gaps', 'Ran REST and SOAP and API and schema design'],
+    ['a word lost', 'Ran REST API and schema work'],
+    ['a word inside a longer one', 'Ran REST API and schema designs'],
+  ])('drops a bold phrase with %s', (_, text) => {
+    expect(edited('Ran REST API design', text, ['REST API design']).runs).toEqual([]);
+  });
+
+  it('does not widen a phrase over a clause\'s end or past the next bold run', () => {
+    expect(edited('Ran REST API design', 'Ran REST API; added design', ['REST API design']).runs).toEqual([]);
+    expect(edited('Ran REST design and Go', 'Ran REST and Go design', ['REST design', 'Go']).runs).toEqual(['Go']);
+  });
+  it('answers at once for a phrase of one word said 12 times', () => {
+    const from = performance.now();
+    const bold = `${Array(9).fill('go').join(' ')} end`;
+    edited(bold, `${Array(30).fill('go').join(' ')} stop`, [bold]);
+    expect(performance.now() - from).toBeLessThan(100);
+  });
   it('leaves the runs of an unedited line as they were, inside a word too', () => {
     expect(edited('Built APIs', 'Built APIs', ['API'])).toEqual({ runs: ['API'], html: '<p>Built <b>API</b>s</p>' });
   });
@@ -419,5 +449,16 @@ describe('bold on an edited line, as printed', () => {
     const d = doc(input(['SUMMARY', src], { emphasis, career: career({ summary: [line(src, { text: 'Ran end\u2011to\u2011end checks' })] }) }));
     const [b] = d.sections[0].blocks;
     expect('runs' in b && b.runs).toHaveLength(1);
+  });
+});
+
+describe('off lines (backlog 248)', () => {
+  const kept = line('Built the API', { id: 'k1' });
+  const of = (lines: string[], off: Line) => texts(input(lines, { career: career({ summary: [kept, off] }) }));
+
+  it('does not add an off line to the general resume, and prints one that stands in the upload', () => {
+    const off = line('Led the rota', { id: 'o1', source: 'you', off: true });
+    expect(of(['SUMMARY', 'Built the API'], off)).toEqual(['Built the API']);
+    expect(of(['SUMMARY', 'Built the API', 'Led the rota'], off)).toEqual(['Built the API', 'Led the rota']);
   });
 });

@@ -1,5 +1,6 @@
 import { normDates, standsAt, type Block, type Career, type Head, type Job, type Line, type ResumeDoc, type Run, type Study, type TextBlock } from '@jh/shared';
 import { BULLET, join, norm, RESUME_HEADINGS, sourceText, tokens, type Person } from '../career/text';
+import { figuresOf } from './figures';
 import { cells, sub } from './print';
 
 /** The general resume as a document: the uploaded text gives the order, the record every printed word (backlog 246). */
@@ -56,20 +57,72 @@ function relabelled(src: string, text: string, runs: Run[]) {
   });
 }
 
+/** A bold run that only a swapped figure changed takes the new one: one word differs, a figure before and after. */
+function swappedRuns(src: string, text: string, runs: Run[]) {
+  const [a, b] = [src, text].map((s) => s.split(/\s+/));
+  const changed = a.flatMap((w, n) => (w === b[n] ? [] : [n]));
+  if (a.length !== b.length || changed.length !== 1) return runs;
+  const [was, now] = [a[changed[0]], b[changed[0]]];
+  // Both digits or both words, as a figure is swapped: "half" made "30%" is a rewording.
+  if (!figuresOf(was).length || !figuresOf(now).length || /\d/.test(was) !== /\d/.test(now)) return runs;
+  // Where the two differ, in characters.
+  let from = 0;
+  while (src[from] === text[from]) from++;
+  let tail = 0;
+  while (tail < Math.min(src.length, text.length) - from && src.at(-1 - tail) === text.at(-1 - tail)) tail++;
+  return runs.map((run) => {
+    const at = src.indexOf(run.s);
+    return at < 0 || at > from || at + run.s.length < src.length - tail ? run : { ...run, s: text.slice(at, at + run.s.length + text.length - src.length) };
+  });
+}
+
+/** `phrase` as `text` reads it from `from` on, with up to 4 words put between its own: what was bold stays bold with them. Not
+ * over a sentence's or a clause's end, nor past `until`, where the next run stands. */
+function widened(text: string, phrase: string, from: number, until: string | undefined): string | undefined {
+  const words = phrase.split(/\s+/).filter(Boolean);
+  if (words.length < 2) return undefined;
+  const said = [...text.matchAll(/\S+/g)];
+  const last = words.length - 1;
+  for (let first = 0; first < said.length; first++) {
+    const start = said[first].index + said[first][0].length - words[0].length;
+    if (start < from || !said[first][0].endsWith(words[0])) continue;
+    let at = first;
+    let put = 0;
+    let k = 1;
+    for (let n = first + 1; n < said.length && k <= last && put <= 4; n++) {
+      const [w] = said[n];
+      if (k === last ? w.startsWith(words[k]) : w === words[k]) {
+        at = n;
+        k++;
+      } else if (/[.;:]$/.test(w)) break;
+      else put++;
+    }
+    if (k <= last || put > 4) continue;
+    const end = said[at].index + words[last].length;
+    const next = until ? text.indexOf(until, start) : -1;
+    if (next < 0 || end <= next) return text.slice(start, end);
+  }
+  return undefined;
+}
+
 /** The runs an edited line keeps (I13): each only where the place `print` would mark it, in every part it prints on its own,
  * is whole words. A dropped run moves no part's place. */
 function editedRuns(parts: string[], runs: Run[]) {
   const printed = parts.map(sub);
   const done = printed.map(() => 0);
-  return runs.filter((run) => {
-    const s = sub(run.s);
+  return runs.flatMap((run, i) => {
+    let s = sub(run.s);
+    const after = runs[i + 1] && sub(runs[i + 1].s);
+    const wider = printed.some((text, n) => text.indexOf(s, done[n]) >= 0) ? undefined : printed.map((text, n) => widened(text, s, done[n], after)).find((x) => x !== undefined);
+    s = wider ?? s;
     const found = printed.flatMap((text, n) => {
       const at = text.indexOf(s, done[n]);
       return at < 0 ? [] : [{ text, n, at }];
     });
     const keep = found.length > 0 && found.every(({ text, at }) => standsAt(text, s, at));
-    if (keep) for (const { n, at } of found) done[n] = at + s.length;
-    return keep;
+    if (!keep) return [];
+    for (const { n, at } of found) done[n] = at + s.length;
+    return [wider === undefined ? run : { ...run, s }];
   });
 }
 
@@ -169,7 +222,10 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
       if (box && section) home.set(box, (home.get(box) ?? new Set()).add(section));
       const owner = career.jobs.find((j) => j.lines.includes(item));
       if (item.status === 'in' && (!owner || printedJob(owner))) {
-        block = { kind: BULLET.test(line) ? 'bullet' : 'plain', text: item.text, runs: inText(relabelled(item.src, item.text, marked(run)), item.text), ids: [item.id] };
+        const kind = BULLET.test(line) ? 'bullet' : 'plain';
+        // An edited line's runs are judged below, against the line as printed.
+        const bold = swappedRuns(item.src, item.text, relabelled(item.src, item.text, marked(run)));
+        block = { kind, text: item.text, runs: item.text === item.src ? inText(bold, item.text) : bold, ids: [item.id] };
         if (item.text !== item.src) reworded.set(block, item.src);
       }
       taken = run.length;
@@ -207,7 +263,7 @@ export function buildDocument({ text, career, emphasis, person, city }: BuildInp
 
   // Every other `in` line of the record: with its job's bullets, or its section's.
   // Not `unplaced`: each is a line of the upload, and one missed here is a header line that must not print.
-  const unused = (lines: Line[]) => lines.filter((x) => x.status === 'in' && !used.has(x));
+  const unused = (lines: Line[]) => lines.filter((x) => x.status === 'in' && !x.off && !used.has(x));
   const bullets = (lines: Line[]) => lines.map((x): Block => ({ kind: 'bullet', text: x.text, runs: [], ids: [x.id] }));
   const noPlace = (x: Line) => ({ refused: { line: null, text: x.text } });
   for (const j of career.jobs.filter(printedJob)) {

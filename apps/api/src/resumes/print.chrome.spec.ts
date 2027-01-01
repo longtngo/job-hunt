@@ -43,3 +43,25 @@ it('a page 2+ has the running header, page 1 has not', async () => {
   expect(pages[0].split('alex@example.com')).toHaveLength(2);
   for (const page of pages.slice(1)) expect(page.replace(/\s+/g, ' ').startsWith(r.header)).toBe(true);
 }, 60_000);
+
+// Where a page ends depends on the fill above it, so each arm is printed at the fills that stranded it.
+it.each<[string, number[], TextBlock['kind']]>([
+  ['a heading and a job head under their first bullet', [36, 37], 'bullet'],
+  ['a job head and a label over theirs', [34], 'label'],
+])('a page does not end with %s', async (_, fills, first) => {
+  const words = 'keeps the billing service running and writes the notes for the next person who has to read them';
+  const job = (n: number): ResumeDoc['sections'][number]['blocks'][number] => ({ kind: 'job', id: `j${n}`, head: { title: 'T', employer: 'E', place: '', dates: '' }, lines: [`Developer ${n}`, `Employer ${n} • 2020`] });
+  const two = bullet(`${words} ${words}`);
+  const points = (n: number) => Array.from({ length: n }, (_, i) => bullet(`Point ${i}`));
+  for (const fill of fills) {
+    const doc: ResumeDoc = {
+      v: 1,
+      sections: first === 'label'
+        ? [{ title: 'EXPERIENCE', blocks: [job(1), ...points(fill), job(2), { kind: 'label', text: 'Highlights:', runs: [], ids: [] }, two, bullet('Short'), job(3), bullet('Last')] }]
+        : [{ title: 'SKILLS', blocks: points(fill) }, { title: 'EXPERIENCE', blocks: [job(2), two, two, two] }],
+    };
+    const pages = await pagesOf(await printPdf(render(doc, contact).html));
+    expect(pages.length, `fill ${fill}`).toBeGreaterThan(1);
+    for (const page of pages.slice(0, -1)) expect(page.trim(), `fill ${fill}`).not.toMatch(/(Employer \d • 2020|Developer \d|Highlights:|EXPERIENCE)$/);
+  }
+}, 60_000);

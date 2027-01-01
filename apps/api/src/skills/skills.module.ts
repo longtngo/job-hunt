@@ -14,6 +14,6 @@ import { SkillsService } from './skills.service';
   imports: [AiToolsModule, JobsModule, PipelineModule, ProfileModule],
   controllers: [SkillsController, ReportsController],
   providers: [SkillsService, SkillsView, ReportReader, ReportsView],
-  exports: [SkillsService, ReportReader],
+  exports: [SkillsService, SkillsView, ReportReader],
 })
 export class SkillsModule {}

@@ -9,7 +9,9 @@ import {
   usedBadge,
   wordDiff,
   type WordingChange,
+  WordingDraft,
   WordingPut,
+  isOut,
 } from './wording';
 
 const change = {
@@ -179,4 +181,30 @@ describe('usedBadge', () => {
   });
   it('taken out when only a card at its old words holds it', () => expect(badge({ plus: ['Agile'], status: 'old' })).toBe('taken out'));
   it('taken out when it stands only inside a longer word', () => expect(badge({ text: 'Tools: Agiler' })).toBe('taken out'));
+});
+
+describe('job draft changes (backlog 248)', () => {
+  const c = { ...change, old: 'Ran builds', ai: '', text: '', plus: [], kind: 'out' } as WordingChange;
+
+  it('is left out only at new words that print nothing', () => {
+    expect(isOut(c)).toBe(true);
+    expect(isOut({ ...c, status: 'old' })).toBe(false);
+    expect(isOut({ ...c, old: '', status: 'old', kind: 'added' })).toBe(false);
+  });
+
+  it('names a change left out first, then your words, then its kind', () => {
+    expect(kindOf({ ...c, ai: 'Ran builds', kind: 'moved' })).toBe('Left out');
+    expect(kindOf({ ...c, ai: 'Ran builds', text: 'Ran them', kind: 'moved' })).toBe('Your words');
+    expect(kindOf({ ...c, ai: 'Ran builds', text: 'Ran builds', kind: 'moved' })).toBe('Moved');
+    expect(kindOf({ ...c, status: 'old' })).toBe('Left out');
+  });
+
+  it('a stored draft keeps the new fields', () => {
+    const draft = {
+      terms: [], jobs: 0, removed: 0,
+      changes: [{ id: 'a', lineId: null, job: 'summary', kind: 'added', terms: [], plus: [], old: '', ai: 'x', text: 'x', reason: '', checked: null, status: 'new', after: null, facts: [{ id: 'l', text: 't' }], before: { text: 'y', status: 'old' } }],
+      missing: [{ term: 'T', key: 't', spellings: ['T'], jobs: 1, home: null, answer: null, choices: ['A', 'B'], wrote: { fact: 'l', skill: { name: 'T', was: { name: 'T', counts: 'always' } } } }],
+    };
+    expect(WordingDraft.parse(draft)).toEqual(draft);
+  });
 });

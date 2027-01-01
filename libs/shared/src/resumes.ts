@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Head, type CareerView } from './career';
+import type { FigureAsk, Gap, WordingChange, WordingDraft, WordingView } from './wording';
 
 /** The resume printed from the career record (backlog 246). */
 export const Run = z.object({ s: z.string(), b: z.literal(true).optional(), i: z.literal(true).optional() });
@@ -36,3 +37,45 @@ export type GeneralView = {
 /** The states of a `GeneralView` that pass by themselves, so the page waits on them. */
 export type WorkState = Extract<GeneralView['state'], 'printing' | 'reading'>;
 export const working = (state: GeneralView['state'] | undefined): state is WorkState => state === 'printing' || state === 'reading';
+
+/** A resume for one job (backlog 248). */
+export type JobResumeState = 'none' | 'making' | 'failed' | 'draft' | 'approved';
+
+/** What the review window reads; 247's view fits it, but for `gaps`. */
+export type ReviewView = Pick<WordingView, 'state' | 'updatedAt' | 'doc' | 'contact' | 'hash' | 'ids' | 'jobs' | 'lists'> & { gaps: Gap[]; draft: ReviewDraft | null };
+/** A job's draft as shown: an open question about a new figure says what Yes would do. */
+export type ReviewDraft = Omit<WordingDraft, 'changes'> & { changes: (Omit<WordingChange, 'ask'> & { ask?: { words: string[]; ok: boolean; figure?: FigureAsk } })[] };
+
+/** Why an approved copy no longer matches the record; `serious`: a head, a figure or the contact line. */
+export type Outdated = { serious: boolean; what: string };
+
+export type JobResumeView = {
+  /** `failed` because the stored draft cannot be read: only Delete gets past it. */
+  unreadable?: true;
+  jobId: number;
+  company: string;
+  title: string;
+  /** `draft` wins over `approved`: an approved copy with a newer draft is `draft` with `approved` set. */
+  state: JobResumeState;
+  error: string | null;
+  cannot: { reason: string | null; action: 'career' | null } | null;
+  review: ReviewView | null;
+  /** The waiting draft differs from the approved copy's: Keep has something to drop. */
+  edited: boolean;
+  approved: {
+    at: string;
+    /** `doc`, `draft` and `contact` are null for a stored copy that cannot be read. */
+    doc: ResumeDoc | null;
+    draft: WordingDraft | null;
+    ids: Record<string, string>;
+    contact: WordingView['contact'];
+    gaps: Gap[];
+    outdated: Outdated | null;
+  } | null;
+  /** The latest other job of this company that was applied to, and how many more there are. */
+  same: { jobId: number; title: string; at: string; more: number } | null;
+  /** What Undo must send back. */
+  undo: { was: 'approve' | 'keep'; at: number } | null;
+};
+
+export type JobResumeRow = { jobId: number; company: string; title: string; state: Exclude<JobResumeState, 'none'>; at: string; outdated: Outdated | null };

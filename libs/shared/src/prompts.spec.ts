@@ -717,6 +717,7 @@ describe('outside text is data', () => {
     careerRead: [prompts.careerRead('resume', ['a']), prompts.careerRead('linkedin', ['a', null])],
     careerCompare: [prompts.careerCompare({}, {})],
     resumeWording: [prompts.resumeWording({ lines: [], groups: [], missing: [] })],
+    jobResume: [prompts.jobResume({ post: 'P', items: [], jobs: [], lines: [], terms: [], missing: [] })],
   };
 
   it('covers every prompt', () => {

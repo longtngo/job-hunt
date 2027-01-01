@@ -1,6 +1,6 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import type { GeneralView } from '@jh/shared';
+import type { GeneralView, JobResumeRow, JobResumeView } from '@jh/shared';
 import { shortDate } from '@/lib/format';
 import { COMPACT } from '@/lib/use-compact';
 import { renderWithClient } from '../../test/fixtures';
@@ -14,9 +14,10 @@ const CAREER = { on: true, state: 'done', error: null, reading: [], resume: null
 
 /** `now`: what the next read answers; a test changes it. */
 function serve(first: GeneralView) {
-  const api = { now: first, reads: 0, approved: [] as unknown[], uploads: 0, pdfs: 0 };
+  const api = { jobs: [] as JobResumeRow[], now: first, reads: 0, approved: [] as unknown[], uploads: 0, pdfs: 0 };
   server.use(
     http.get('*/api/career', () => HttpResponse.json(CAREER)),
+    http.get('*/api/resumes/jobs', () => HttpResponse.json(api.jobs)),
     http.get('*/api/resumes/general/wording', () => HttpResponse.json({ state: 'none', draft: null, error: null, removed: 0, needsMatches: false })),
     http.get('*/api/resumes/general', () => { api.reads++; return HttpResponse.json(api.now); }),
     http.get('*/api/resumes/general/view', ({ request }) => HttpResponse.json({ html: `<p>Alex Doe ${new URL(request.url).searchParams.get('hash')}</p>` })),
@@ -220,9 +221,9 @@ describe('Resumes page', () => {
   it('the list: the general resume row, the empty block with Go to Inbox, and a divider to size it', async () => {
     const { onInbox } = open();
     const row = await screen.findByRole('button', { name: /^General resume/ });
-    expect(row.textContent).toBe('General resumeUsed when a job has none.');
+    await waitFor(() => expect(row.textContent).toBe('General resumeApply for me sends your uploaded resume.'));
     expect(row.getAttribute('aria-current')).toBe('true');
-    expect(screen.getByRole('heading', { name: 'No optimized resumes yet' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'No optimized resumes yet' })).toBeTruthy();
     expect(screen.getByText('Open a job and press Create resume.')).toBeTruthy();
     expect(screen.getByRole('separator', { name: 'Resize the resume list' })).toBeTruthy();
     const entries = window.history.length;
@@ -234,7 +235,7 @@ describe('Resumes page', () => {
 
   it('the row says when an approved resume changed', async () => {
     open(view({ approvedAt: ISO }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^General resume/ }).textContent).toBe(`General resumeUsed when a job has none. Changed ${shortDate(ISO)}`));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^General resume/ }).textContent).toBe(`General resumeApply for me sends this one. Changed ${shortDate(ISO)}`));
   });
 
   it('phone: list, then the page with Back; Download is an icon; Approve sits in the status band', async () => {
@@ -289,5 +290,168 @@ describe('Resumes page', () => {
     await screen.findByRole('button', { name: /^General resume/ });
     act(() => window.history.forward());
     await screen.findByRole('button', { name: 'Resumes' });
+  });
+});
+
+const row = (jobId: number, company: string, title: string, state: JobResumeRow['state'], o: Partial<JobResumeRow> = {}): JobResumeRow => ({ jobId, company, title, state, at: ISO, outdated: null, ...o });
+const ROWS = [
+  row(1, 'Acme', 'Staff Engineer', 'draft'),
+  row(2, 'Globex', 'Platform Lead', 'approved', { outdated: { serious: true, what: 'a number changed' } }),
+  row(3, 'Initech', 'Backend Engineer', 'approved'),
+  row(4, 'Umbra', 'Engineer', 'making'),
+];
+const jobView = (jobId: number): JobResumeView => ({ jobId, company: 'Acme', title: 'Staff Engineer', state: 'failed', error: `Read ${jobId}.`, cannot: null, review: null, edited: false, approved: null, same: null, undo: null });
+const withJobs = async (rows = ROWS, o: { onOpenJob?: (id: number) => void } = {}, ready?: string) => {
+  const api = serve(view());
+  api.jobs = rows;
+  server.use(http.get('*/api/resumes/jobs/:id', ({ params }) => HttpResponse.json(jobView(Number(params.id)))));
+  const onInbox = vi.fn();
+  renderWithClient(<ResumesPage onCareer={vi.fn()} onProfile={vi.fn()} onInbox={onInbox} onOpenJob={o.onOpenJob} />);
+  await screen.findByText(ready ?? (rows.length ? rows[0].title : 'No optimized resumes yet'));
+  return { api, onInbox };
+};
+const group = (name: string) => screen.queryByRole('region', { name });
+const rowNames = (name: string) => [...group(name)!.querySelectorAll('[data-resume-row] strong')].map((el) => el.textContent);
+
+describe('Resumes page: the jobs’ resumes', () => {
+  it('a post that names no company: the row and its page go by the job’s title', async () => {
+    await withJobs([row(7, 'Client not named', 'Staff Engineer', 'approved')]);
+    fireEvent.click(await screen.findByRole('button', { name: /Staff Engineer/ }));
+    expect(screen.getByRole('region', { name: 'Resume for Staff Engineer' })).toBeTruthy();
+    expect(screen.queryByText('Client not named')).toBeNull();
+  });
+
+  it('lists To review (a draft, a copy out of date) and Approved, each counted; a run under way is in neither', async () => {
+    await withJobs();
+    expect(rowNames('To review')).toEqual(['Acme', 'Globex']);
+    expect(rowNames('Approved')).toEqual(['Initech']);
+    expect(screen.getByRole('heading', { name: 'To review 2' })).toBeTruthy();
+    expect(group('To review')!.textContent).toContain('Out of date');
+    expect(screen.queryByText('Umbra')).toBeNull();
+    expect(screen.queryByText('No optimized resumes yet')).toBeNull();
+  });
+
+  it('Find a resume narrows by company or title, and says when none matches', async () => {
+    await withJobs();
+    const find = screen.getByRole('searchbox', { name: 'Find a resume' });
+    fireEvent.change(find, { target: { value: 'glob' } });
+    expect(rowNames('To review')).toEqual(['Globex']);
+    expect(group('Approved')).toBeNull();
+    fireEvent.change(find, { target: { value: 'backend' } });
+    expect(rowNames('Approved')).toEqual(['Initech']);
+    fireEvent.change(find, { target: { value: 'zzz' } });
+    expect(screen.getByText('No resume matches.')).toBeTruthy();
+  });
+
+  it('with none: says so, with no search box, and goes to the Inbox', async () => {
+    const { onInbox } = await withJobs([]);
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Inbox' }));
+    expect(onInbox).toHaveBeenCalled();
+  });
+
+  it('wide: a row opens its resume beside the list, with Open job', async () => {
+    const onOpenJob = vi.fn();
+    await withJobs(ROWS, { onOpenJob });
+    fireEvent.click(screen.getByRole('button', { name: /Initech/ }));
+    expect(await screen.findByText('Read 3.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open job' }));
+    expect(onOpenJob).toHaveBeenCalledWith(3);
+  });
+
+  it('a phone: the list, then the resume’s page, and Back to its row', async () => {
+    phone();
+    await withJobs();
+    expect(screen.queryByRole('button', { name: 'Open job' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Initech/ }));
+    expect(await screen.findByText('Read 3.')).toBeTruthy();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resumes' })); await new Promise((r) => setTimeout(r, 50)); });
+    expect(screen.getByRole('searchbox')).toBeTruthy();
+    expect(document.activeElement?.getAttribute('data-resume-row')).toBe('3');
+  });
+
+  it('wide: a step back in history (a job’s window closing) leaves the row open', async () => {
+    await withJobs();
+    fireEvent.click(screen.getByRole('button', { name: /Initech/ }));
+    expect(await screen.findByText('Read 3.')).toBeTruthy();
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')); });
+    expect(screen.getByRole('button', { name: 'Open job' })).toBeTruthy();
+  });
+
+  it('deleted from its page on a phone, the list is back', async () => {
+    phone();
+    const { api } = await withJobs();
+    const approved = { at: ISO, doc: null, draft: null, ids: {}, contact: null, gaps: [], outdated: null };
+    server.use(
+      http.get('*/api/resumes/jobs/3', () => HttpResponse.json({ ...jobView(3), state: 'approved', error: null, approved })),
+      http.delete('*/api/resumes/jobs/3', () => { api.jobs = [ROWS[0]]; return HttpResponse.json({ ...jobView(3), state: 'none', error: null }); }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Initech/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete resume' }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 450)); });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete?' }));
+    expect(await screen.findByRole('searchbox')).toBeTruthy();
+    expect(button(/Initech/)).toBeNull();
+  });
+
+  it('find takes no notice of accents or case', async () => {
+    await withJobs([row(1, 'Glöbex', 'Đata Lead', 'draft'), row(2, 'Initech', 'Engineer', 'draft')]);
+    const find = screen.getByRole('searchbox');
+    for (const typed of ['GLOB', 'data']) {
+      fireEvent.change(find, { target: { value: typed } });
+      expect(rowNames('To review')).toEqual(['Glöbex']);
+    }
+  });
+
+  it.each([['Acme', '2'], ['Globex', '3'], ['Initech', null]] as const)('wide: Delete of %s moves to the next row, or the general one', async (gone, next) => {
+    const { api } = await withJobs();
+    const id = ROWS.find((r) => r.company === gone)!.jobId;
+    const approved = { at: ISO, doc: null, draft: null, ids: {}, contact: null, gaps: [], outdated: null };
+    server.use(
+      http.get(`*/api/resumes/jobs/${id}`, () => HttpResponse.json({ ...jobView(id), state: 'approved', error: null, approved })),
+      http.delete(`*/api/resumes/jobs/${id}`, () => { api.jobs = ROWS.filter((r) => r.jobId !== id); return HttpResponse.json({ ...jobView(id), state: 'none', error: null }); }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(gone) }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete resume' }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 450)); });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete?' }));
+    await waitFor(() => expect(button(new RegExp(`^${gone}`))).toBeNull());
+    await waitFor(() => expect(next === null ? document.activeElement?.textContent : document.activeElement?.getAttribute('data-resume-row')).toEqual(next === null ? expect.stringContaining('General resume') : next));
+  });
+
+  it('wide: the picked row and the Find text come back with the history entry, without adding one', async () => {
+    await withJobs();
+    const entries = window.history.length;
+    fireEvent.click(screen.getByRole('button', { name: /Initech/ }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'ini' } });
+    expect(window.history.length).toBe(entries);
+    cleanup();
+    await withJobs(ROWS, {}, 'Read 3.');
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('ini');
+    expect(screen.getByRole('button', { name: /Initech/ }).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('a phone turned with a row picked wide: Back is to the list, not out of the tab', async () => {
+    window.history.replaceState({ jhResume: 3 }, '');
+    phone();
+    await withJobs(ROWS, {}, 'Read 3.');
+    const back = vi.spyOn(window.history, 'back');
+    fireEvent.click(screen.getByRole('button', { name: 'Resumes' }));
+    expect(await screen.findByRole('searchbox')).toBeTruthy();
+    expect(back).not.toHaveBeenCalled();
+    back.mockRestore();
+  });
+
+  it.each([
+    [{ uploadedName: null }, true, 'General resumeApply for me has no resume file to send.'],
+    [{}, false, 'General resume'],
+  ])('the general row says what goes out: %j, Apply for me %s', async (o, applyOn, said) => {
+    const api = serve(view(o));
+    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: applyOn })));
+    renderWithClient(<ResumesPage onCareer={vi.fn()} onProfile={vi.fn()} onInbox={vi.fn()} />, false);
+    await screen.findByText('Go to Inbox');
+    await waitFor(() => expect(screen.getByRole('button', { name: /^General resume/ }).textContent).toBe(said));
+    expect(api.uploads).toBe(0);
   });
 });

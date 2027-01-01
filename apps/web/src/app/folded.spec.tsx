@@ -75,8 +75,11 @@ const onRoot = () => waitFor(() => expect(inPane().getByRole('heading', { level:
 const note = () => inPane().getByText(/This link is another post of/).closest('p')!.textContent;
 
 it('a deep link: Filtered with the link open, set beside the root, with only its two answers and no stepper, rating or notes; Escape goes to its row', async () => {
+  // With Optimized resumes on, the link still gets no Resume tab (248).
+  server.use(http.get('*/api/career', () => HttpResponse.json({ on: true, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 })));
   open('/?job=101');
   await onCompare();
+  await waitFor(() => expect(screen.getAllByText('Resumes').length).toBeGreaterThan(0)); // the switch is read
   expect(note()).toBe('This link is another post of Backend Engineer (you passed Dec 4). The app was 95% sure, so it was added to that job.');
   expect(inPane().getByRole('columnheader', { name: /^Your job/ })).toBeTruthy();
   expect(inPane().queryByText('The middle copy')).toBeNull();

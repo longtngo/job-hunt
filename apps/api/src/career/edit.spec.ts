@@ -136,3 +136,15 @@ describe('answers', () => {
     expect(edit(news, { op: 'seen' }).news).toBeNull();
   });
 });
+
+describe('off lines (backlog 248)', () => {
+  it('Undo of a removal puts an off line back still off, as the browser sends it', () => {
+    const c = first({ summary: ['Builds tools.'] });
+    c.summary[0].off = true;
+    const removed = applyEdit(c, { op: 'remove', id: c.summary[0].id }, 1);
+    const sent = CareerEdit.parse(JSON.parse(JSON.stringify({ op: 'undo', patches: removed.undo })));
+    const back = applyEdit(removed.career, sent, 2);
+    expect(back.undone).toBe(1);
+    expect(back.career.summary).toEqual(c.summary);
+  });
+});

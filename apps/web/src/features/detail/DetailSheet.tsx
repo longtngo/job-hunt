@@ -136,6 +136,8 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
   const escape = useRef<(e: KeyboardEvent) => void>(() => undefined);
   escape.current = (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || id == null || hidden) return;
+    // Out of reach under a window that covers the app: not the job's key.
+    if (box.current?.closest('[inert]')) return;
     const t = e.target as Node;
     // A folded link's Compare goes back to where it was opened from, beside a list too (backlog 289).
     const out = closable || (data?.id === id && !!data.foldedInto);

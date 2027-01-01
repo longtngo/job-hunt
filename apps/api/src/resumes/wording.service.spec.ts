@@ -113,6 +113,16 @@ describe('wording suggestions', () => {
     expect(JSON.parse(row()!.dismissedJson!)).toEqual(['kafka']);
   });
 
+  it('a save forgets no term a job\'s window kept off after the Find (J11)', async () => {
+    const [item] = MATCH.items;
+    addMatches({ ...MATCH, items: [{ ...item, name: 'Kafka', options: [{ skill: 'Kafka', match: 'yes', evidence: 'queues', listSkill: null, proven: false }] }] });
+    const v = await found();
+    expect(v.draft!.missing).toMatchObject([{ term: 'Kafka', answer: null }]);
+    h.db.update(resumeDrafts).set({ dismissedJson: '["kafka"]' }).run();
+    await svc.put({ updatedAt: v.updatedAt!, changes: [], missing: [] });
+    expect(JSON.parse(row()!.dismissedJson!)).toEqual(['kafka']);
+  });
+
   it('nothing to propose: an empty draft with no term, and no AI call', async () => {
     addMatches({ ...MATCH, items: [] });
     expect(await found()).toMatchObject({ state: 'ready', draft: { terms: [], changes: [], missing: [] } });

@@ -15,6 +15,9 @@ export const allLines = (c: Career): { line: Line; box: string }[] => [
   ...BOXES.flatMap((box) => c[box].map((line) => ({ line, box }))),
 ];
 
+/** The lines that are in the record, by id. */
+export const inLines = (c: Career) => new Map(allLines(c).flatMap(({ line }) => (line.status === 'in' ? [[line.id, line] as const] : [])));
+
 export const allItems = (c: Career) => [...c.jobs, ...allLines(c).map((l) => l.line), ...c.education, ...c.certifications];
 
 /** The read's lines under ids of their own, which do not depend on the record. */
@@ -66,7 +69,9 @@ function exactPairs(c: Career, read: Extract) {
     for (const l of newLines(read)) {
       const box = l.job === null ? undefined : jobs.get(l.job);
       if (lines.has(l.id) || (inJob && !box)) continue;
-      const found = record.find((r) => !used.has(r.line.id) && (!inJob || r.box === box) && norm(r.line.src) === norm(l.text));
+      const free = record.filter((r) => !used.has(r.line.id) && (!inJob || r.box === box));
+      // A line off the general resume is known by the person's words too: they are the ones a new resume takes up.
+      const found = free.find((r) => norm(r.line.src) === norm(l.text)) ?? free.find((r) => r.line.off && norm(r.line.text) === norm(l.text));
       if (found) {
         lines.set(l.id, found.line.id);
         used.add(found.line.id);
@@ -212,7 +217,9 @@ export function merge(record: Career, source: Kind, read: Extract, reply: Career
         // The resume now has it under another job (a title split in two): it goes there.
         const from = c.jobs.find((j) => j.id === found.box);
         if (target && from && from !== target.job) target.job.lines.push(...from.lines.splice(from.lines.indexOf(line), 1));
-        if (line.source !== 'you' && line.text === line.src) line.text = n.text;
+        // A line nobody changed takes the file's words, also one off the general resume, which the file now has: it prints again.
+        if (line.text === line.src && (line.off || line.source !== 'you')) line.text = n.text;
+        delete line.off;
         line.src = n.text;
         hold(line);
       }

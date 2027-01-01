@@ -101,3 +101,11 @@ describe('a thing only on LinkedIn', () => {
     expect(shown(later)).toMatchObject({ added: 1, gone: 1, news: 9 });
   });
 });
+
+describe('off lines (backlog 248)', () => {
+  it('says which lines are not on the general resume', () => {
+    const c = first({ summary: ['Builds tools.', 'Writes docs.'] });
+    c.summary[1].off = true;
+    expect(shown(c).career?.summary.map((l) => l.off)).toEqual([undefined, true]);
+  });
+});

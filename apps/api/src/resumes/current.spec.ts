@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { putCareer } from '../career/state';
 import { openDb, type DbHandle } from '../db/db';
-import { profile, resumes } from '../db/schema';
+import { jobs, profile, resumes } from '../db/schema';
 import { effectiveText, generalName, resumeFor, resumeName } from './current';
 
 describe('the accessor', () => {
@@ -39,6 +39,17 @@ describe('the accessor', () => {
     expect([r.text, r.file?.name, r.file?.mimeType, r.file?.buffer.toString(), r.approvedAt]).toEqual(source === 'general'
       ? ['GENERAL', 'AD-Resume.pdf', 'application/pdf', '%PDF-g', new Date(5).toISOString()]
       : ['UPLOADED', 'cv.pdf', 'application/pdf', '%PDF-up', null]);
+  });
+
+  it('a job\'s approved copy changes nothing of what applications get (J7)', () => {
+    putCareer(h, { enabled: true });
+    const at = new Date(1);
+    h.db.insert(jobs).values({ id: 1, url: 'https://jobs.example/1', urlKey: 'k1', status: 'new', statusChangedAt: at, createdAt: at }).run();
+    const uploaded = resumeFor(h, home, null);
+    h.db.insert(resumes).values({ jobId: 1, approvedJson: '{}', approvedText: 'JOB', approvedPdf: Buffer.from('%PDF-j'), approvedHash: 'j', approvedAt: at, updatedAt: at }).run();
+    expect(resumeFor(h, home, null)).toEqual(uploaded);
+    approve();
+    expect(resumeFor(h, home, null).text).toBe('GENERAL');
   });
 
   it('the text alone does not load the approved PDF; the file does', () => {

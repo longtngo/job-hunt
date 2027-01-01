@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import type { Look } from '@jh/shared';
 import { ActivityService } from '../activity/activity.service';
-import { applyRuns, chatMessages, duplicateAnswers, jobPosts, jobs, profile, ratingEvents, rounds, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobPosts, jobs, profile, ratingEvents, resumeDrafts, rounds, statusEvents } from '../db/schema';
 import { foldsOf } from './duplicates';
 import { foldKit, type Kit } from './folds.kit';
 import { copySkip, matchOutput } from './jobs.service';
@@ -179,6 +179,7 @@ describe('unfold and its Undo (I3)', () => {
     ['wrote a note', (id) => f.svc.patch(id, { notes: 'call them' })],
     ['archived it', (id) => f.svc.patch(id, { archived: true })],
     ['wrote in its chat', (id) => db().insert(chatMessages).values({ jobId: id, role: 'user', text: 'x', createdAt: at(0) }).run()],
+    ['made a resume', (id) => db().insert(resumeDrafts).values({ jobId: id, updatedAt: at(1) }).run()],
     ['added a round', (id) => db().insert(rounds).values({ jobId: id, n: 1, kind: 'phone' }).run()],
     ['rated it', (id) => db().insert(ratingEvents).values({ jobId: id, kind: 'score', by: 'user', criterion: 'pay', value: 3, at: at(0) }).run()],
     ['started an apply run', (id) => db().insert(applyRuns).values({ jobId: id, state: 'cancelled', createdAt: at(0) }).run()],

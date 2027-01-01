@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
-import { applyRuns, chatMessages, duplicateAnswers, jobPosts, jobs, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobPosts, jobs, ratingEvents, resumeDrafts, resumes, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { foldsOf, rootOf } from './duplicates';
 import { foldKit, type JobSet, type Kit } from './folds.kit';
 import { world } from './returned-copy.kit';
@@ -82,6 +82,8 @@ describe('foldsOf', () => {
     ['notes', (id) => patch(id, { notes: 'call them' })],
     ['a chat message', (id) => db().insert(chatMessages).values({ jobId: id, role: 'user', text: 'x', createdAt: at(1) }).run()],
     ['a round', (id) => db().insert(rounds).values({ jobId: id, n: 1, kind: 'phone' }).run()],
+    ['a resume not approved yet', (id) => db().insert(resumeDrafts).values({ jobId: id, updatedAt: at(1) }).run()],
+    ['an approved resume', (id) => db().insert(resumes).values({ jobId: id, approvedJson: '{}', approvedText: '', approvedPdf: Buffer.from('x'), approvedHash: 'h', approvedAt: at(1), updatedAt: at(1) }).run()],
     ['a rating', (id) => db().insert(ratingEvents).values({ jobId: id, kind: 'score', by: 'user', criterion: 'pay', value: 3, at: at(1) }).run()],
     ['a rating note', (id) => db().insert(ratingEvents).values({ jobId: id, kind: 'note', by: 'user', criterion: 'pay', note: 'low', at: at(1) }).run()],
     ['typed by hand', (id) => patch(id, { byHand: true })],
