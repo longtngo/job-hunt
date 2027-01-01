@@ -25,6 +25,10 @@ function dismissedKeys(db: Db, jobId: number): Set<string> {
   return new Set(some.filter((j) => mine.includes(j.id) || dismissedOf(j).includes(jobId)).map((j) => j.urlKey));
 }
 
+/** The links a posts run must not settle on for `jobId`: taken off its list by the person or an answer, or of a job said not to be the same. */
+export const refusedKeys = (db: Db, jobId: number): Set<string> =>
+  new Set([...dismissedKeys(db, jobId), ...db.select({ k: jobPosts.urlKey }).from(jobPosts).where(and(eq(jobPosts.jobId, jobId), isNotNull(jobPosts.removedAt))).all().map((r) => r.k)]);
+
 /** Upserts what a posts run found for `jobId`; the caller supplies the transaction. Never deletes: a live row takes the newest values, a
  * removed one and one the person linked stay as they were. The link of a job in a dismissed pair with `jobId` (either way round) is not stored. */
 export function storePosts(db: Db, jobId: number, posts: StoredPost[], at: Date): void {

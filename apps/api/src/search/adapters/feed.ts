@@ -9,7 +9,7 @@ const MAX_BODY_BYTES = 2_000_000;
 /** GET one feed. The runner exports HTTP_CAP_MS but never enforces it: feed adapters apply the per-request cap
  * themselves via an abort timer, and the body read is capped in BYTES (stream chunks, not string length).
  * Every throw names the status only - never a response body. */
-export async function fetchFeedText(url: string, deps: { fetch: typeof fetch | null }): Promise<string> {
+export async function fetchFeedText(url: string, deps: { fetch: typeof fetch | null }, { maxBytes = MAX_BODY_BYTES, signal }: { maxBytes?: number; signal?: AbortSignal } = {}): Promise<string> {
   // Offline mode (fakeReader) nulls the fetch at the module gate: classify it here, positively, so the adapter
   // records a stable offline error and the network is never touched. `== null` also covers an undefined fetch
   // from a wiring bug - unrecognised shapes fall to the same safe side, never to a caught TypeError.
@@ -17,9 +17,9 @@ export async function fetchFeedText(url: string, deps: { fetch: typeof fetch | n
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), HTTP_CAP_MS);
   try {
-    const res = await deps.fetch(url, { signal: ac.signal });
+    const res = await deps.fetch(url, { signal: signal ? AbortSignal.any([ac.signal, signal]) : ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await readCapped(res, MAX_BODY_BYTES);
+    return await readCapped(res, maxBytes);
   } catch (e) {
     // Positive classification: only an abort-shaped rejection becomes 'request timeout'; every other error (HTTP
     // status, body cap, network) passes through with its own text.

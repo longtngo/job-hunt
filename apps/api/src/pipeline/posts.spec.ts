@@ -2,6 +2,7 @@ import { ParseOutput } from '@jh/shared';
 import { Logger } from '@nestjs/common';
 import { LoadAPIKeyError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
+import { and, eq } from 'drizzle-orm';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,8 +11,9 @@ import { classify } from '../ai/classify';
 import { fakeModels, type Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import { openDb, type DbHandle } from '../db/db';
-import { jobs, runs } from '../db/schema';
+import { jobPosts, jobs, runs } from '../db/schema';
 import { FakeReader } from '../reader/page-reader';
+import type { BoardPost } from './boards';
 import { handlers } from './handlers';
 import { asParse, isEmployerUrl, keepCandidates, MAX_CANDIDATES, postsCompany, registrableDomain } from './posts';
 
@@ -217,7 +219,7 @@ describe('posts handler', () => {
     const lookup = async () => [{ address: '93.184.216.34' }];
     await expect(handlers({ handle, now: () => (t += 1000), reader: new FakeReader(), models: s.models, lookup }).posts(run, { signal: new AbortController().signal })).rejects.toThrow('judge calls failed');
     expect(warn).toHaveBeenCalledWith({ event: 'posts-judge-failed', jobId: run.jobId, url: c(1), error: 'boom' });
-    expect(log).toHaveBeenCalledWith({ event: 'posts', runId: run.id, jobId: run.jobId, candidates: 2, kept: 0, failedJudges: 1, costUsd: 0.75, ms: 1000 });
+    expect(log).toHaveBeenCalledWith({ event: 'posts', runId: run.id, jobId: run.jobId, candidates: 2, kept: 0, failedJudges: 1, costUsd: 0.75, ms: 1000, boards: [], searched: true });
     log.mockRestore();
     warn.mockRestore();
   });
@@ -377,5 +379,119 @@ describe('asParse', () => {
     });
     expect(asParse(cand(c(1), { workMode: 'on-site', title: null, technologies: ['go'], description: 'x' }), 'I')).toMatchObject({ workMode: null, positionTitle: '', technologies: ['go'], description: 'x' });
     expect(ParseOutput.safeParse(asParse(cand(c(1)), 'I')).success).toBe(true);
+  });
+});
+
+describe('the employer\'s own board', () => {
+  const WORK = 'Build mission planning screens in React and TypeScript with telemetry maps, operators, pilots, radio links, flight logs, debrief playback, alerts, sensors, waypoints';
+  const on = (id: string, o: Partial<BoardPost> = {}): BoardPost => ({ id, url: `https://jobs.ashbyhq.com/initech/${id}`, title: 'Staff Eng', req: null, places: ['Austin, TX'], text: WORK, ...o });
+  const rest = [1, 2, 3].map((i) => on(`r${i}`, { title: `Clerk ${i}`, text: 'Payroll, leases, travel policy' }));
+  const PARSED = { parse: { description: WORK } };
+  /** Another job of `company`, whose own link is on the board `slug`. */
+  const sibling = (slug = 'initech', company = 'Initech') => {
+    const url = `https://jobs.ashbyhq.com/${slug}/sib`;
+    const j = db().insert(jobs).values({ url, urlKey: url.slice(8), status: 'initialized', statusChangedAt: new Date(), createdAt: new Date() }).returning().get();
+    addRun(j.id, 'read', { state: 'done', outputJson: JSON.stringify({ ...PARSE, companyName: company, positionTitle: 'Other' }) });
+  };
+  async function run(s: ReturnType<typeof scripted>, lists: Record<string, BoardPost[] | null>, r = setup(PARSED).run) {
+    const read: string[] = [];
+    const boards = async (b: string) => { read.push(b); return lists[b] ?? null; };
+    const res = await handlers({ handle, now: Date.now, reader: new FakeReader(), models: s.models, lookup: PUBLIC, boards }).posts(r, { signal: new AbortController().signal });
+    return { read, model: res.model, output: res.output as Out, searches: s.prompts.posts.length, judged: s.prompts.match.length };
+  }
+
+  it('a sure post there is kept with no AI call at all', async () => {
+    sibling();
+    const r = await run(scripted([cand(c(1))]), { 'ashby/initech': [...rest, on('a')] });
+    expect(r).toMatchObject({ read: ['ashby/initech'], searches: 0, judged: 0, model: undefined });
+    expect(r.output.posts).toEqual([{ url: 'https://jobs.ashbyhq.com/initech/a', urlKey: 'jobs.ashbyhq.com/initech/a', site: 'Ashby', title: null, employer: true, confidence: 99 }]);
+    expect(r.output.candidates).toMatchObject([{ verdict: 'same', confidence: 99 }]);
+  });
+
+  it('a post there that is not sure is the judge\'s, and its yes spares the search', async () => {
+    sibling();
+    const r = await run(scripted([cand(c(1))], [same(80)]), { 'ashby/initech': [...rest, on('a', { places: ['Canada'] })] });
+    expect(r).toMatchObject({ searches: 0, judged: 1, model: 'scripted-match' });
+    expect(r.output.posts).toMatchObject([{ url: 'https://jobs.ashbyhq.com/initech/a', confidence: 80 }]);
+  });
+
+  it('two the judge is as sure of are both left out; the surer of two is kept', async () => {
+    sibling();
+    const lists = { 'ashby/initech': [...rest, on('a'), on('b')] };
+    expect((await run(scripted([], [same(80), same(80)]), lists)).output.posts).toEqual([]);
+    db().update(jobs).set({ url: 'https://x.example.com/1', urlKey: 'x' }).where(eq(jobs.urlKey, 'linkedin:1')).run();
+    expect((await run(scripted([], [same(80), same(90)]), lists)).output.posts).toMatchObject([{ url: 'https://jobs.ashbyhq.com/initech/b' }]);
+  });
+
+  it('no board known, one that cannot be read, or one without the job: the search runs as before', async () => {
+    const s = () => scripted([cand(c(1))], [same()]);
+    expect(await run(s(), {})).toMatchObject({ read: [], searches: 1, output: { posts: [{ url: c(1) }] } });
+  });
+  it.each([['cannot be read', null], ['does not have the job', rest]])('a board that %s: the search runs', async (_n, list) => {
+    sibling();
+    expect(await run(scripted([cand(c(1))], [same()]), { 'ashby/initech': list })).toMatchObject({ read: ['ashby/initech'], searches: 1, output: { posts: [{ url: c(1) }] } });
+  });
+
+  it('a board of another company, or one under a poster\'s name, is never read', async () => {
+    sibling('initechlabs', 'Initech Labs');
+    sibling('jobgether');
+    expect((await run(scripted([]), {})).read).toEqual([]);
+  });
+
+  it('the job\'s own board is not searched for another post of it', async () => {
+    sibling();
+    const { run: r } = setup({ ...PARSED, url: 'https://jobs.ashbyhq.com/initech/me' });
+    expect((await run(scripted([]), { 'ashby/initech': [on('a')] }, r)).read).toEqual([]);
+  });
+
+  it('a job the board itself lists under the company\'s site has no other post there', async () => {
+    sibling();
+    const { run: site } = setup({ ...PARSED, url: 'https://x.example.com/1' });
+    db().update(jobs).set({ url: 'https://initech.com/jobs/1', urlKey: 'initech.com/jobs/1' }).where(eq(jobs.id, site.jobId)).run();
+    expect(await run(scripted([]), { 'ashby/initech': [...rest, on('me', { url: 'https://initech.com/jobs/1' }), on('a')] }, site)).toMatchObject({ judged: 0, output: { posts: [] } });
+  });
+
+  it('at most two boards are read, the newest job\'s first', async () => {
+    for (const b of ['initech', 'initech-us', 'initech-eu']) sibling(b);
+    expect((await run(scripted([]), {})).read).toEqual(['ashby/initech-eu', 'ashby/initech-us']);
+  });
+  it('a board known only from a post taken off is not read', async () => {
+    const { run: r, job } = setup(PARSED);
+    db().insert(jobPosts).values({ jobId: job.id, url: 'https://jobs.ashbyhq.com/initech/a', urlKey: 'k', site: 'Ashby', employer: true, confidence: 99, createdAt: new Date(), removedAt: new Date(), removedBy: 'person' }).run();
+    expect((await run(scripted([]), {}, r)).read).toEqual([]);
+  });
+  it('a board named in the research\'s evidence is read', async () => {
+    const { run: r, job } = setup(PARSED);
+    db().update(runs).set({ outputJson: JSON.stringify({ client: { name: 'Initech', how: 'search', evidence: ['https://jobs.ashbyhq.com/initech/z (its jobs)'] }, companyKey: 'initech', facts: [] }) }).where(and(eq(runs.jobId, job.id), eq(runs.kind, 'research'))).run();
+    expect((await run(scripted([]), {}, r)).read).toEqual(['ashby/initech']);
+  });
+
+  it('a board the search gave a link to is read, and its own words are judged, not the search\'s', async () => {
+    const url = 'https://jobs.ashbyhq.com/initech/a';
+    const s = scripted([cand(url, { description: null }), cand('https://jobs.ashbyhq.com/initech/r1'), cand(c(1))], [same(75)]);
+    const r = await run(s, { 'ashby/initech': [...rest, on('a')] });
+    expect(r).toMatchObject({ read: ['ashby/initech'], searches: 1, judged: 1 });
+    expect(r.output.posts.map((p) => [p.url, p.confidence])).toEqual([[url, 99], [c(1), 75]]);
+    expect(r.output.candidates.find((x) => x.url.endsWith('/r1'))).toMatchObject({ verdict: 'dropped', reason: 'same-board' });
+    const unsure = await run(scripted([cand(url, { description: null })], [same(75)]), { 'ashby/initech': [...rest, on('a', { places: ['Canada'] })] }, setup2().run);
+    expect(unsure).toMatchObject({ judged: 1 });
+  });
+
+  it('a link the board\'s pass judged and left out is not judged again', async () => {
+    const r = await run(scripted([cand('https://jobs.ashbyhq.com/initech/a')], [same(40)]), { 'ashby/initech': [...rest, on('a', { places: ['Canada'] })] });
+    expect(r).toMatchObject({ judged: 1, output: { posts: [] } });
+  });
+
+  it('a post under the company\'s own site that the search gives twice is stored once, as sure as the board made it', async () => {
+    const url = 'https://initech.com/jobs?gh_jid=77';
+    const r = await run(scripted([cand('https://job-boards.greenhouse.io/initech/jobs/77'), cand(url)], [same(75)]), { 'greenhouse/initech': [...rest, on('77', { url })] });
+    expect(r.output.posts.map((p) => [p.url, p.confidence])).toEqual([[url, 99]]);
+  });
+
+  it('a board post the person took off is not kept again, and the search runs', async () => {
+    sibling();
+    const { run: r, job } = setup(PARSED);
+    db().insert(jobPosts).values({ jobId: job.id, url: 'https://jobs.ashbyhq.com/initech/a', urlKey: 'jobs.ashbyhq.com/initech/a', site: 'Ashby', employer: true, confidence: 99, createdAt: new Date(), removedAt: new Date(), removedBy: 'person' }).run();
+    expect(await run(scripted([cand(c(1))], [same()]), { 'ashby/initech': [...rest, on('a')] }, r)).toMatchObject({ searches: 1, output: { posts: [{ url: c(1) }] } });
   });
 });

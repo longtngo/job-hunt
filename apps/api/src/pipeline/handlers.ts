@@ -11,14 +11,15 @@ import { normalizeScore, runTask } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile as profileTable, rounds, runs } from '../db/schema';
 import { matchExamples } from '../jobs/duplicates';
-import { type StoredPost } from '../jobs/job-posts';
-import { bareUrls, clip, companyRecord, isOwnResearch, lookAlikes, matchOutput, newestDone as newestDoneRun, pickClient, push, refreshSearches, researchOf, researchSkip, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
+import { refusedKeys, type StoredPost } from '../jobs/job-posts';
+import { bareUrls, clip, companyRecord, isOwnResearch, lookAlikes, matchOutput, newestDone as newestDoneRun, pickClient, push, refreshSearches, researchOf, researchSkip, roleCompanyKey, shownResearch, sinceRead, type RunRow } from '../jobs/jobs.service';
 import { activePrefs, forgetScoreInputs, learnedBias, noteScoreInputs, out, scorePrefs } from '../learning/state';
 import { profileIsEmpty } from '../profile/empty';
 import { ReaderError, type PageReader, type ReaderKind } from '../reader/page-reader';
 import { savePage } from '../skills/state';
 import type { Lookup } from '../search/liveness';
 import type { Handler, MatchProgress } from './pipeline.service';
+import { BOARD_SURE, employerBoard, JUDGE_TEXT, knownBoards, MAX_BOARDS, onBoard, pickFromBoard, type BoardPost, type BoardReader } from './boards';
 import { asParse, isEmployerUrl, JUDGE_MS, keepCandidates, POST_MIN, postsCompany } from './posts';
 
 type JobRow = typeof jobs.$inferSelect;
@@ -59,8 +60,8 @@ export type MatchPass = { looks: Look[]; checked: number[]; capped?: true };
 /** A judge's confidence is a whole 0-100; anything else is dropped, never clamped. */
 const validConfidence = (raw: number | undefined) => (raw !== undefined && Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : undefined);
 
-export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number; lookup?: Lookup; progress?: MatchProgress }): Record<RunKind, Handler> {
-  const { handle, reader, models, now, lookup, progress } = deps;
+export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'read'>; models: Models; now: () => number; lookup?: Lookup; progress?: MatchProgress; boards?: BoardReader }): Record<RunKind, Handler> {
+  const { handle, reader, models, now, lookup, progress, boards } = deps;
   const log = new Logger('pipeline');
   const db = () => handle.db;
   const jobRuns = (jobId: number) => db().select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all();
@@ -101,47 +102,112 @@ export function handlers(deps: { handle: DbHandle; reader: Pick<PageReader, 'rea
   const pages = new Map<number, Map<string, { text: string } | { unavailable: ReaderKind }>>();
 
   return {
-    // The other posts of this opening: one web search, then the copy judge on each link, one at a time. No whole-run deadline: each call has
-    // its own. A judge failure is counted and the rest are still judged; an abort or a Claude pause is rethrown.
+    // The other posts of this opening. The employer's own job board first, when the app has a link to it: a post found there ends the run, with no
+    // web search. Else one web search, then the copy judge on each link, one at a time; a link it gives to the employer's board has that board
+    // read too, since the search cannot open every board's pages. No whole-run deadline: each call has its own. A judge failure is counted and
+    // the rest are still judged; an abort or a Claude pause is rethrown.
     posts: async (run, { signal }) => {
       const startedAt = now();
       const me = job(run.jobId);
       const post = newestDone(run.jobId, 'read', ParseOutput);
-      const company = postsCompany(researchOf(sinceRead(jobRuns(run.jobId), 'research'))?.client, post);
+      const rs = jobRuns(run.jobId);
+      const company = postsCompany(researchOf(sinceRead(rs, 'research'))?.client, post);
       const candidates: { url: string; verdict: MatchVerdict['verdict'] | 'failed' | 'dropped'; confidence?: number; reason?: string }[] = [];
       const posts: StoredPost[] = [];
       let failedJudges = 0;
       let costUsd: number | null = null;
+      let model: string | undefined;
       const paid = (c: number | null) => { if (c !== null) costUsd = (costUsd ?? 0) + c; };
       if (!company) return { output: { posts, candidates, failedJudges, costUsd } };
-      // A job added by hand has no link, so no host.
-      const host = URL.canParse(me.url) ? new URL(me.url).hostname : null;
-      const found = await runTask(models, 'posts', prompts.posts({ company, title: post.positionTitle, location: post.location, host, description: post.description }), PostsCall, signal);
-      paid(found.costUsd);
-      const { kept, dropped } = await keepCandidates(me, found.output.posts, lookup, signal);
-      signal.throwIfAborted(); // an abort leaves every link unchecked: not a search that found nothing
-      candidates.push(...dropped.map((d) => ({ url: d.url, verdict: 'dropped' as const, reason: d.why })));
       const fold = (t: string) => t.trim().toLowerCase();
-      for (const c of kept) {
+      const keep = (c: { url: string; urlKey: string; title: string | null }, confidence: number, employer = isEmployerUrl(c.url, company)) => {
+        const title = c.title?.trim() ?? '';
+        posts.push({ url: c.url, urlKey: c.urlKey, site: siteName(c.url), title: title && fold(title) !== fold(post.positionTitle) ? title : null, employer, confidence });
+      };
+      /** The judge's confidence that `c` is the same opening, or null when it is not, or not sure enough to keep. */
+      const judge = async (c: PostsCall['posts'][number]): Promise<number | null> => {
         try {
           const res = await runTask(models, 'match', prompts.match(post, asParse(c, company), []), MatchVerdict, signal, JUDGE_MS);
           paid(res.costUsd);
+          model ??= res.model;
           const confidence = validConfidence(res.output.confidence);
           candidates.push({ url: c.url, verdict: res.output.verdict, ...(confidence !== undefined && { confidence }), reason: res.output.reason });
-          if (res.output.verdict !== 'same' || confidence === undefined || confidence < POST_MIN) continue;
-          const title = c.title?.trim() ?? '';
-          posts.push({ url: c.url, urlKey: c.urlKey, site: siteName(c.url), title: title && fold(title) !== fold(post.positionTitle) ? title : null, employer: isEmployerUrl(c.url, company), confidence });
+          return res.output.verdict !== 'same' || confidence === undefined || confidence < POST_MIN ? null : confidence;
         } catch (e) {
           if (signal.aborted || AI_PAUSE.includes(classify(e))) throw e;
           failedJudges++;
           candidates.push({ url: c.url, verdict: 'failed' });
           const { origin, pathname } = new URL(c.url); // a query or fragment can carry a token
           log.warn({ event: 'posts-judge-failed', jobId: run.jobId, url: origin + pathname, error: e instanceof Error ? e.message : String(e) });
+          return null;
+        }
+      };
+
+      const lists = new Map<string, BoardPost[]>();
+      const tried = new Set<string>();
+      const settled = new Set<BoardPost>(); // what a board's pass decided
+      let from: string | null = null; // the board whose post was kept
+      const mine = employerBoard(me.url, company); // the job is on this board itself: every other post there is another opening
+      /** One post at most from the boards: a company does not list one opening twice. `named`: the links the web search gave. */
+      const fromBoards = async (names: string[], named: { url: string; urlKey: string }[] = []) => {
+        for (const board of boards ? names : []) {
+          if (posts.length || tried.size >= MAX_BOARDS) return;
+          if (board === mine || tried.has(board)) continue;
+          tried.add(board);
+          const list = await boards!(board, signal);
+          if (!list || onBoard(list, me.urlKey)) continue;
+          lists.set(board, list);
+          const ids = new Set(named.flatMap((n) => onBoard(list, n.urlKey)?.id.toLowerCase() ?? []));
+          const { sure, ask } = pickFromBoard(post, list, ids);
+          const refused = refusedKeys(db(), me.id);
+          // The board's links are checked as the search's are: data from the web.
+          const { kept } = await keepCandidates(me, (sure ? [sure] : ask).map((p) => ({ url: p.url, site: null, title: p.title, location: p.places.join('; ') || null, workMode: null, salary: null, technologies: null, description: p.text.slice(0, JUDGE_TEXT) })), lookup, signal);
+          signal.throwIfAborted();
+          const open = kept.filter((c) => !refused.has(c.urlKey));
+          for (const c of open) settled.add(onBoard(list, c.urlKey)!);
+          if (sure) {
+            if (!open[0]) continue;
+            candidates.push({ url: open[0].url, verdict: 'same', confidence: BOARD_SURE, reason: "On the employer's own job board, with the same title or number, place and work" });
+            keep(open[0], BOARD_SURE, true);
+            from = board;
+            continue;
+          }
+          const said: { c: (typeof open)[number]; confidence: number }[] = [];
+          for (const c of open) { const confidence = await judge(c); if (confidence !== null) said.push({ c, confidence }); }
+          said.sort((a, b) => b.confidence - a.confidence);
+          // Two that fit equally well: neither is known to be this one.
+          if (!said[0] || said[0].confidence === said[1]?.confidence) continue;
+          keep(said[0].c, said[0].confidence, true);
+          from = board;
+        }
+      };
+
+      const key = roleCompanyKey(post, rs, me.clientOverride);
+      if (boards && key) await fromBoards(knownBoards(db(), key, company, jobRuns));
+      const searched = !posts.length;
+      if (searched) {
+        // A job added by hand has no link, so no host.
+        const host = URL.canParse(me.url) ? new URL(me.url).hostname : null;
+        const found = await runTask(models, 'posts', prompts.posts({ company, title: post.positionTitle, location: post.location, host, description: post.description }), PostsCall, signal);
+        paid(found.costUsd);
+        model = found.model;
+        const { kept, dropped } = await keepCandidates(me, found.output.posts, lookup, signal);
+        signal.throwIfAborted(); // an abort leaves every link unchecked: not a search that found nothing
+        candidates.push(...dropped.map((d) => ({ url: d.url, verdict: 'dropped' as const, reason: d.why })));
+        await fromBoards(kept.flatMap((c) => employerBoard(c.url, company) ?? []), kept);
+        for (const c of kept) {
+          if (posts.some((p) => p.urlKey === c.urlKey)) continue;
+          const board = employerBoard(c.url, company);
+          const listed = board && onBoard(lists.get(board) ?? [], c.urlKey);
+          if (listed && settled.has(listed)) continue;
+          if (board && board === from) { candidates.push({ url: c.url, verdict: 'dropped', reason: 'same-board' }); continue; }
+          const confidence = await judge(c);
+          if (confidence !== null) keep(c, confidence);
         }
       }
-      log.log({ event: 'posts', runId: run.id, jobId: run.jobId, candidates: candidates.length, kept: posts.length, failedJudges, costUsd, ms: now() - startedAt });
+      log.log({ event: 'posts', runId: run.id, jobId: run.jobId, candidates: candidates.length, kept: posts.length, failedJudges, costUsd, ms: now() - startedAt, boards: [...tried], searched });
       if (!posts.length && failedJudges) throw new Error(`No post kept; ${failedJudges} judge calls failed`);
-      return { output: { posts, candidates, failedJudges, costUsd }, model: found.model };
+      return { output: { posts, candidates, failedJudges, costUsd }, model };
     },
     read: async (run, { signal }) => {
       const j = job(run.jobId);

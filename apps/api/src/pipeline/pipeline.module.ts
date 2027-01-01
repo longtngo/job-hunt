@@ -10,6 +10,7 @@ import { CLOCK } from '../jobs/jobs.service';
 import { LinkedinBrowser, type LinkedinBrowserOptions } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import { FakeReader, PlaywrightReader, type PageReader } from '../reader/page-reader';
+import { boardReader } from './boards';
 import { handlers } from './handlers';
 import { PIPELINE_CLASSIFY, PIPELINE_HANDLERS, PIPELINE_LINKEDIN_GATE, MatchProgress, PipelineService } from './pipeline.service';
 
@@ -46,7 +47,10 @@ export const linkedinBrowserFor = (cfg: Pick<Config, 'home' | 'fakeReader'>, lan
     {
       provide: PIPELINE_HANDLERS,
       inject: [DB, PAGE_READER, AI_MODELS, CLOCK, MatchProgress],
-      useFactory: (handle: DbHandle, reader: PageReader, models: Models, now: () => number, progress: MatchProgress) => handlers({ handle, reader, models, now, progress }),
+      useFactory: (handle: DbHandle, reader: PageReader, models: Models, now: () => number, progress: MatchProgress) => {
+        const { home, fakeReader } = readConfig();
+        return handlers({ handle, reader, models, now, progress, boards: boardReader({ home, fetch: fakeReader ? null : fetch, now }) });
+      },
     },
     { provide: PIPELINE_CLASSIFY, useValue: classify },
   ],
