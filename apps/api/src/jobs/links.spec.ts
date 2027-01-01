@@ -348,4 +348,4 @@ it('random links, moves, same jobs and unlinks on several jobs, undone newest fi
     for (const c of done.reverse()) links.undo(c);
     expect(snapshot()).toEqual(before);
   }
-});
+}, 20_000); // about 2 s alone, over 4 s beside the whole suite

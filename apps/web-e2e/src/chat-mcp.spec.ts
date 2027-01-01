@@ -21,7 +21,7 @@ test.beforeAll(async ({ request }) => {
   const added = await request.post('/api/ai-tools/servers', { headers: H, data: { kind: 'reports', name: 'Reports', root: reportsRoot, include: ['atlas', 'job-hunt'] } });
   expect(added.ok()).toBe(true);
   serverId = ((await added.json()) as { id: string }).id;
-  expect((await request.patch(`/api/ai-tools/servers/${serverId}`, { headers: H, data: { features: ['essay', 'chat'] } })).ok()).toBe(true);
+  expect((await request.patch(`/api/ai-tools/servers/${serverId}`, { headers: H, data: { features: ['chat'] } })).ok()).toBe(true);
 });
 // The tracker counts every job left to score, and the server is shared by the other files.
 test.afterAll(async ({ request }) => {

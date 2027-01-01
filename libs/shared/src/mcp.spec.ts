@@ -38,7 +38,8 @@ describe('schemas', () => {
   });
   it('PatchServer rejects unknown keys and features', () => {
     expect(PatchServer.safeParse({ enabled: true, features: ['chat'] }).success).toBe(true);
-    expect(PatchServer.safeParse({ features: ['essay'] }).success).toBe(false);
+    expect(PatchServer.parse({ features: ['essay', 'chat'] })).toEqual({ features: ['chat'] }); // a tab from before Apply for me went
+    expect(PatchServer.safeParse({ features: ['nope'] }).success).toBe(false);
     expect(PatchServer.safeParse({ id: 3 }).success).toBe(false);
     expect(PatchServer.safeParse({ include: ['a'] }).success).toBe(false); // roots carry include now
     expect(PatchServer.safeParse({ roots: [{ root: '/x', include: [] }], include: ['a'] }).success).toBe(false);

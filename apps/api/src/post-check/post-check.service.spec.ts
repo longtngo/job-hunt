@@ -665,7 +665,7 @@ describe('the round', () => {
   const meanwhile: [string, (id: number) => void][] = [
     ['passed', (id) => f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' })],
     ['archived', (id) => f.svc.patch(id, { archived: true })],
-    ['being applied to', (id) => f.handle.db.insert(applyRuns).values({ jobId: id, state: 'running', createdAt: new Date() }).run()],
+    ['maybe applied to', (id) => f.handle.db.insert(applyRuns).values({ jobId: id, state: 'confirm', createdAt: new Date() }).run()],
     ['given another link', (id) => f.handle.db.update(jobs).set({ url: 'https://builtin.com/job/other' }).where(eq(jobs.id, id)).run()],
   ];
   it.each(meanwhile)('a job %s during its read has nothing written and is not moved', async (_n, act) => {
@@ -1108,7 +1108,7 @@ describe('many LinkedIn 404s in one round', () => {
 
   it.each<[string, (id: number) => void]>([
     ['passed', (id) => f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' })],
-    ['being applied to', (id) => f.handle.db.insert(applyRuns).values({ jobId: id, state: 'running', createdAt: new Date() }).run()],
+    ['maybe applied to', (id) => f.handle.db.insert(applyRuns).values({ jobId: id, state: 'confirm', createdAt: new Date() }).run()],
     ['given another link', (id) => f.handle.db.update(jobs).set({ url: 'https://www.linkedin.com/jobs/view/999999' }).where(eq(jobs.id, id)).run()],
   ])('a held job %s before LinkedIn is over is left as it is', async (_n, act) => {
     const a = mk(li()); const b = mk(li()); const other = mk();

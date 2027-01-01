@@ -25,7 +25,7 @@ import { LinkedinBrowser } from '../reader/linkedin-browser';
 import { ReaderError } from '../reader/page-reader';
 import { putList } from '../skills/state';
 import { AiTimeout } from '../ai/tasks';
-import { APPLY_OPEN_STATES, copy } from '@jh/shared';
+import { copy } from '@jh/shared';
 import { vi } from 'vitest';
 
 // ---- fakes ---------------------------------------------------------------------------------------
@@ -3535,7 +3535,7 @@ describe('the match step', () => {
       ['archived', (t: T) => db().update(jobs).set({ archivedAt: new Date() }).where(eq(jobs.id, t.B)).run()],
       ['added by hand', (t: T) => db().update(jobs).set({ byHand: true }).where(eq(jobs.id, t.B)).run()],
       ['Apply anyway on', (t: T) => db().update(jobs).set({ applyAgainAt: new Date() }).where(eq(jobs.id, t.B)).run()],
-      ['an open apply run', (t: T) => void db().insert(applyRuns).values({ jobId: t.B, state: APPLY_OPEN_STATES[0], createdAt: new Date() }).run()],
+      ['an apply run that may have sent', (t: T) => void db().insert(applyRuns).values({ jobId: t.B, state: 'confirm', createdAt: new Date() }).run()],
     ])('I2: %s while the judge ran: stays', async (_l, mid) => {
       // the flag already names the original, so only the arm's own condition can stop the move
       stays(await judged(same(99), { mid: (t) => { db().update(jobs).set({ duplicateOf: t.A }).where(eq(jobs.id, t.B)).run(); mid(t); } }));

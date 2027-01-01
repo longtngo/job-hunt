@@ -58,6 +58,22 @@ describe('ai-tools routes', () => {
     expect((await call('DELETE', `/servers/${add.body.id}`)).status).toBe(404);
     expect((await call('GET', '')).body.servers).toEqual([]);
   });
+  it('a tool saved with the removed essay switch on loads, shows its chat switch and can be edited; a tab from before that still sends it is answered with what holds', async () => {
+    const { id } = (await call('POST', '/servers', { ...reports, root: join(home, 'reports') })).body;
+    const stored = (f?: string[]) => {
+      if (f) handle.sqlite.prepare('update mcp_servers set features_json = ?').run(JSON.stringify(f));
+      return JSON.parse((handle.sqlite.prepare('select features_json f from mcp_servers').get() as { f: string }).f) as string[];
+    };
+    for (const [saved, shown] of [[['essay', 'chat'], ['chat']], [['essay'], []]]) {
+      stored(saved);
+      expect((await call('GET', '')).body.servers[0].features).toEqual(shown);
+      expect(await call('PATCH', `/servers/${id}`, { name: 'Renamed' })).toMatchObject({ status: 200, body: { name: 'Renamed', features: shown } });
+      expect(await call('PATCH', `/servers/${id}`, { features: ['essay', 'chat'] })).toMatchObject({ status: 200, body: { features: ['chat'] } });
+      expect(stored()).toEqual(['chat']);
+    }
+    expect((await call('PATCH', `/servers/${id}`, { features: ['essay'] })).body.features).toEqual([]);
+    expect(await call('PATCH', `/servers/${id}`, { features: ['nope'] })).toMatchObject({ status: 400, body: { message: expect.stringMatching(/^features/) } });
+  });
   it('DELETE with a base: stale is 409 and the row stays, a bad body is 400, the rendered base deletes', async () => {
     const add = await call('POST', '/servers', { ...reports, root: join(home, 'reports') });
     const url = `/servers/${add.body.id}`;

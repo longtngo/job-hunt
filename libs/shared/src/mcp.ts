@@ -4,7 +4,9 @@ export const MCP_FEATURES = [
   { id: 'chat', label: 'Chat', description: 'Answers about a job can draw on the servers switched on here, and on a web search when the post and research do not answer. Each answer lists the calls it made.' },
 ] as const;
 export type McpFeature = (typeof MCP_FEATURES)[number]['id'];
-const FEATURE_IDS = MCP_FEATURES.map((f) => f.id) as [McpFeature, ...McpFeature[]];
+const isFeature = (f: string): f is McpFeature => MCP_FEATURES.some((x) => x.id === f);
+// `essay` was Apply for me's (removed). A tab left open from before still sends it in the list: it is dropped, so its other switch keeps working.
+const FEATURE_IDS = ['essay', ...MCP_FEATURES.map((f) => f.id)] as ['essay', ...McpFeature[]];
 
 /** `refused`: the server was not started because a stored folder fails the folder rules (computed for the view, never stored). */
 export type McpTest = { at: number; ok: boolean; ms: number; tools: string[]; tail: string; refused?: true };
@@ -39,7 +41,7 @@ export type AddServer = z.infer<typeof AddServer>;
 export const PatchServer = z.strictObject({
   name: name.optional(),
   enabled: z.boolean().optional(),
-  features: z.array(z.enum(FEATURE_IDS)).optional(),
+  features: z.array(z.enum(FEATURE_IDS)).transform((l) => l.filter(isFeature)).optional(),
   roots: z.array(reportsRoot).min(1).max(10).optional(),
   base: z.array(reportsRoot).max(10).optional(),
   command: command.optional(),
