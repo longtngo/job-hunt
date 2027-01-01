@@ -313,6 +313,7 @@ describe('an unfolded job does not fold back', () => {
 
   it('is never moved to Done by the app again: a new sure match leaves it waiting, and the Undo still works', async () => {
     const w = await world();
+    w.oldChecks();
     try {
       // 3 reads as a possible copy of 1 and waits; 2 is folded into 1
       w.verdicts.set('3:1', { verdict: 'unsure', confidence: 50 });

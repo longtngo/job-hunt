@@ -108,6 +108,7 @@ describe('the return', () => {
   });
 
   it('a copy that hangs on another copy comes back when both posts close', async () => {
+    w.oldChecks(); // a check stored before backlog 295 names the folded link beside the job
     const a = await w.add('Senior Engineer Remote');
     const c = await w.add('Senior Engineer');
     const b = await w.add('Senior Engineer');
@@ -124,6 +125,7 @@ describe('the return', () => {
   });
 
   it("the user's Same on a copy that is itself folded answers with the job that copy is folded into", async () => {
+    w.oldChecks(); // a check stored before backlog 295 names the folded link beside the job
     for (const k of ['5:1', '5:2', '6:3', '6:4']) w.verdicts.set(k, { verdict: 'same', confidence: 40 });
     for (const k of ['3:1', '3:2', '4:1', '4:2']) w.verdicts.set(k, { verdict: 'different' }); // two chains, not one
     const [a, b, c, d] = [await w.add('Alpha Engineer'), await w.add('Alpha Engineer'), await w.add('Beta Analyst'), await w.add('Beta Analyst')];
@@ -133,6 +135,7 @@ describe('the return', () => {
   });
 
   it('a copy the user put beside another copy stays beside it', async () => {
+    w.oldChecks(); // a check stored before backlog 295 names the folded link beside the job
     w.verdicts.set('4:1', { verdict: 'same', confidence: 40 });
     const [a, b, c, k] = [await w.add(), await w.add(), await w.add(), await w.add()];
     w.svc.sameCopy(k, c);
@@ -170,6 +173,7 @@ describe('the return', () => {
   });
 
   it('C, which the user said is not B, comes back too', async () => {
+    w.oldChecks(); // a check stored before backlog 295 names the folded link beside the job
     const [a, b, c] = [await w.add(), await w.add(), await w.add()];
     w.svc.dupAnswer(c, false, w.move(c).id, [b]); // the user said C is not B
     await w.idle();
@@ -515,6 +519,7 @@ describe('A comes back', () => {
   });
 
   it('a copy of a copy the user said is not A stays when A comes back', async () => {
+    w.oldChecks(); // a check stored before backlog 295 names the folded link beside the job
     const [a, b, c] = [await w.add(), await w.add(), await w.add()];
     w.svc.dupAnswer(c, false, w.move(c).id, [a]); // the user said C is not A
     await w.idle();
@@ -839,6 +844,53 @@ describe('276: the research and the score a copy ran while it was aside', () => 
     w.svc.notDuplicate(b);
     await w.idle();
     expect([w.row(b).status, w.last(b).dismissScore]).toEqual(['done', 1]);
+    expect(w.fk()).toEqual([]);
+  });
+});
+describe('a new check names each job once (backlog 295)', () => {
+  /** The jobs the newest check of `id` named. */
+  const looked = (id: number) => {
+    const o = JSON.parse(w.runs(id, 'match').at(-1)!.outputJson ?? 'null') as { looks?: { id: number }[] } | null;
+    return (o?.looks ?? []).map((l) => l.id);
+  };
+
+  it('a copy of a job that already has a folded link hangs on the job itself, and points at the link that comes back when the job closes', async () => {
+    const a = await w.add('Senior Engineer Remote');
+    const c = await w.add('Senior Engineer'); // a copy of a: folded into it
+    const b = await w.add('Senior Engineer'); // a new check names a, not the link c
+    expect([w.st(c), w.st(b)]).toEqual([`done>${a}`, `done>${a}`]);
+    expect(looked(b)).toEqual([a]);
+    w.closedPage(a);
+    await w.round();
+    await w.round(1.1);
+    expect([w.st(c), returns(c).map((e) => e.backFrom)]).toEqual(['ingested>-', [a]]); // the job's own link comes back
+    expect(w.st(b)).toBe(`done>${c}`); // the copy is not left on the closed job: it points at the link, as it did before
+    expect(w.fk()).toEqual([]);
+  });
+
+  it('Same on that job puts the new copy under it', async () => {
+    const a = await w.add('Senior Engineer Remote');
+    const c = await w.add('Senior Engineer'); // folded into a
+    w.verdicts.set(`${nextId()}:${a}`, { verdict: 'same', confidence: 40 }); // under the app's line: it flags, it does not move
+    const b = await w.add('Senior Engineer');
+    expect(w.st(c)).toBe(`done>${a}`);
+    expect(w.st(b)).toBe(`initialized>${a}`); // flagged against the job itself, not against its link
+    w.svc.sameCopy(b);
+    expect([w.st(b), w.svc.detail(b).duplicateOf?.id]).toEqual([`done>${a}`, a]);
+    expect(w.fk()).toEqual([]);
+  });
+
+  it('Different about that job leaves the new copy a job of its own, and a new check names neither it nor its folded link', async () => {
+    const a = await w.add('Senior Engineer Remote');
+    const c = await w.add('Senior Engineer'); // folded into a
+    const b = await w.add('Senior Engineer');
+    expect(w.st(b)).toBe(`done>${a}`);
+    expect(looked(b)).toEqual([a]);
+    w.svc.notDuplicate(b, [a]);
+    expect(w.st(b)).toBe('initialized>-'); // a job of its own
+    w.svc.run(b, 'match');
+    await w.idle();
+    expect(looked(b)).toEqual([]); // neither a nor the link folded into it
     expect(w.fk()).toEqual([]);
   });
 });

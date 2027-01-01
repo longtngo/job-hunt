@@ -1012,6 +1012,14 @@ describe('match', () => {
     expect([n, res.output]).toEqual([0, { looks: [], checked: [] }]);
   });
 
+  it('a folded link is asked about once, as its root', async () => {
+    const R = seed('Role A');
+    const L = seed('Role A', { status: 'done', outcome: 'Abandoned', duplicateOf: R }); // another post of R, folded into it
+    db().insert(statusEvents).values({ jobId: L, fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', at: new Date() }).run();
+    const { asked, res } = await go({});
+    expect([asked, idsOf(res)]).toEqual([['Role A'], [R]]);
+  });
+
   it('the candidates are keyed from one runs read, not one per same-company job', async () => {
     const reads = async (others: number) => {
       const me = seed('Staff Eng Me');

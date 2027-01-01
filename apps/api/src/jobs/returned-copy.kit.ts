@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asc, eq, inArray } from 'drizzle-orm';
-import type { ClosedReason, ParseOutput, RunKind } from '@jh/shared';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import { roleKey, type ClosedReason, type Look, type ParseOutput, type RunKind } from '@jh/shared';
 import { openDb, type DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, profile, runs, statusEvents } from '../db/schema';
 import { PipelineService, type Handler } from '../pipeline/pipeline.service';
@@ -10,7 +10,9 @@ import { PostCheckService } from '../post-check/post-check.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
 import type { PageReader } from '../reader/page-reader';
 import { Logger } from '@nestjs/common';
-import { JobsService, lookAlikes } from './jobs.service';
+import { appliedOf } from './applied';
+import { copySkip, JobsService, lookAlikes } from './jobs.service';
+import { foldsIn } from './duplicates';
 import { defaultClassify } from './test-helpers';
 
 export type Verdict = { verdict: 'same' | 'different' | 'unsure' | null; confidence?: number };
@@ -43,6 +45,30 @@ export async function world(o: { li?: boolean } = {}) {
   const shut = new Map<number, ClosedReason>();
   /** The error a run ends with, once: `${jobId}:${kind}` */
   const fail = new Map<string, Error>();
+  let old = false;
+  /** Checks stored before backlog 295: today's looks plus every job folded into a root among them, each with the `exact` and the `via`
+   * its own title gives, in the order a check was listed then (the exact ones oldest first, then the others newest first). */
+  const backOf = (me: Parameters<typeof lookAlikes>[1], looks: Look[]): Look[] => {
+    const folds = foldsIn(h.db);
+    const named = new Set(looks.map((l) => l.id));
+    const title = roleKey('x', post(me.id).positionTitle);
+    const skip = copySkip(h.db, me);
+    // each job's newest done read, in the order the reads were made: the order a check was listed then
+    const read = new Map(h.db.select({ jobId: runs.jobId, id: runs.id }).from(runs)
+      .where(and(eq(runs.kind, 'read'), eq(runs.state, 'done'))).orderBy(asc(runs.id)).all().map((r) => [r.jobId, r.id] as const));
+    const back = [...folds].flatMap(([id, f]) => {
+      const j = h.db.select().from(jobs).where(eq(jobs.id, id)).get();
+      if (!j || named.has(id) || !named.has(f.root) || skip(j)) return []; // a link the check never offered is not one it named
+      const exact = roleKey('x', titles.get(id) ?? 'Staff Engineer') === title;
+      return [{ id, exact, via: exact ? ('title' as const) : ('ai' as const), verdict: null }];
+    });
+    const applied = appliedOf(h.db, [...named, ...back.map((b) => b.id)]);
+    const before = (a: { id: number }, b: { id: number }) => Number(applied.has(b.id)) - Number(applied.has(a.id));
+    const rest = [...looks, ...back].filter((l) => l.via !== 'post');
+    return [...looks.filter((l) => l.via === 'post'),
+      ...rest.filter((l) => l.exact).sort((a, b) => before(a, b) || (read.get(a.id) ?? 0) - (read.get(b.id) ?? 0)),
+      ...rest.filter((l) => !l.exact).sort((a, b) => before(a, b) || (read.get(b.id) ?? 0) - (read.get(a.id) ?? 0))];
+  };
   const handler: Handler = async (run) => {
     calls.push(`${run.jobId}:${run.kind}`);
     if (hold.has(`${run.jobId}:${run.kind}`)) await new Promise<void>((r) => gates.push(r));
@@ -51,7 +77,8 @@ export async function world(o: { li?: boolean } = {}) {
     if (run.kind === 'match') {
       const me = h.db.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       const { looks } = lookAlikes(h.db, me, post(me.id), runsOf(me.id), runsOf, log);
-      const judged = looks.map(({ post: _p, ...l }) => (l.via === 'post' ? l : { ...l, ...(verdicts.get(`${me.id}:${l.id}`) ?? dflt) }));
+      const shown: (Look & { post?: ParseOutput })[] = old ? backOf(me, looks) : looks; // checks stored before backlog 295 named folded links too
+      const judged = shown.map(({ post: _p, ...l }) => (l.via === 'post' ? l : { ...l, ...(verdicts.get(`${me.id}:${l.id}`) ?? dflt) }));
       if (hold.has(`${run.jobId}:judged`)) await new Promise<void>((r) => gates.push(r)); // the looks are listed, the answer not yet in
       return { output: { looks: judged, checked: judged.filter((l) => l.verdict !== null).map((l) => l.id) }, model: 'fake' };
     }
@@ -90,6 +117,8 @@ export async function world(o: { li?: boolean } = {}) {
     h, off, shut, fail, titles, verdicts, scores, hold, calls, reads, pages, now,
     get svc() { return live.svc; }, get pipe() { return live.pipe; }, get check() { return check; },
     dflt: (v: Verdict) => { dflt = v; },
+    /** Store checks the way they were before backlog 295: a folded link is named beside the job it belongs to. */
+    oldChecks: (on = true) => { old = on; },
     release: () => { hold.clear(); gates.splice(0).forEach((g) => g()); },
     idle: async () => {
       for (let i = 0; i < 80; i++) {

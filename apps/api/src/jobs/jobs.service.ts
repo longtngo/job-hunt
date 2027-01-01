@@ -310,11 +310,15 @@ export function exactCopyOf(db: DbHandle['db'], me: JobRow, post: ParseOutput, r
 /** Every look-alike of `me`, in the order the user sees them: the known post; the same title (applied first, then oldest); another title at
  * the same company (applied first, then newest); at most LOOK_CAP. Every look but the known post carries its read. `rs`: me's runs.
  * A job with another posting on me's own ATS board is no other-title look. A row that breaks the schema is no look (`duplicate-scan`).
+ * A folded link (backlog 289) is another post of a job, not a job of its own, so a check names each job once: the link is left out when
+ * its root is among the looks, and two links of a root that is not keep the first in this order. The known post of a folded link names
+ * its root. Checks already stored are not rewritten.
  * ponytail: loads each read job's runs to key its company; one user's tracker. Upgrade path: a stored company key column. */
 export function lookAlikes(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger): { looks: (Look & { post?: ParseOutput })[]; capped: boolean } {
   const ck = roleCompanyKey(post, rs, me.clientOverride);
   const title = roleKey('x', post.positionTitle);
   const skip = copySkip(db, me);
+  const folds = foldsIn(db);
   const exact: { id: number; post: ParseOutput }[] = [];
   const other: typeof exact = [];
   for (const { out: o, job } of ck ? newestReads(db) : []) { // no company of mine: nothing keys
@@ -333,11 +337,30 @@ export function lookAlikes(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs
   const first = (a: { id: number }, b: { id: number }) => Number(applied.has(b.id)) - Number(applied.has(a.id));
   exact.sort(first); // stable: oldest first read within each group, as exactCopyOf picks
   other.sort((a, b) => first(a, b) || b.id - a.id);
-  const kp = knownPost(db, me.urlKey, me);
+  // A folded link is another post of a job, not a job of its own (backlog 289), so a check names each job once, as its root: the link is
+  // left out when its root is among the looks, and two links of a root that is not keep the first in this order.
+  const found = new Set([...exact, ...other].map((c) => c.id));
+  const kept = new Set<number>();
+  const roots = new Set<number>();
+  for (const c of [...exact, ...other]) {
+    const root = folds.get(c.id)?.root;
+    if (root === undefined) kept.add(c.id);
+    else if (!found.has(root) && !roots.has(root)) { roots.add(root); kept.add(c.id); }
+  }
+  const kp0 = knownPost(db, me.urlKey, me);
+  // The known post of a folded link is a post of the job it belongs to, so the look names the root - when that root is offered for this
+  // post (not skipped, not closed). No other look is of the same root.
+  let kp = kp0;
+  const root = kp0 ? folds.get(kp0.owner)?.root : undefined;
+  if (kp0 && root !== undefined) {
+    const owner = db.select().from(jobs).where(eq(jobs.id, root)).get();
+    if (owner && !skip(owner) && !closedJobIds(db).has(root)) kp = { ...kp0, owner: root };
+  }
+  const named = (c: { id: number }) => c.id !== kp?.owner && (folds.get(c.id)?.root ?? c.id) !== kp?.owner;
   const looks: (Look & { post?: ParseOutput })[] = [
     ...(kp ? [{ id: kp.owner, exact: false, via: 'post' as const, verdict: 'same' as const, confidence: kp.confidence, reason: `Research found this post on ${localDay(kp.createdAt)}`, foundAt: kp.createdAt.toISOString() }] : []),
-    ...exact.filter((c) => c.id !== kp?.owner).map((c) => ({ ...c, exact: true, via: 'title' as const, verdict: null })),
-    ...other.filter((c) => c.id !== kp?.owner).map((c) => ({ ...c, exact: false, via: 'ai' as const, verdict: null })),
+    ...exact.filter((c) => kept.has(c.id) && named(c)).map((c) => ({ ...c, exact: true, via: 'title' as const, verdict: null })),
+    ...other.filter((c) => kept.has(c.id) && named(c)).map((c) => ({ ...c, exact: false, via: 'ai' as const, verdict: null })),
   ];
   return { looks: looks.slice(0, LOOK_CAP), capped: looks.length > LOOK_CAP };
 }

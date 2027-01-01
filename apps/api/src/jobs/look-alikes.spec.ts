@@ -2,11 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
-import { urlKey, type ParseOutput } from '@jh/shared';
+import { LOOK_CAP, urlKey, type ParseOutput } from '@jh/shared';
 import { asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
-import { jobs, runs, statusEvents } from '../db/schema';
+import { duplicateAnswers, jobs, runs, statusEvents } from '../db/schema';
 import { storePosts } from './job-posts';
 import { lookAlikes, sameRoleJobs, type RunRow } from './jobs.service';
 
@@ -47,6 +47,28 @@ const ids = (me: number, post?: ParseOutput) => looks(me, post).looks.map((l) =>
 /** Research stored `me`'s link as another post of `owner`. */
 const found = (owner: number, me: number, day = 10) =>
   storePosts(db, owner, [{ url: row(me).url, urlKey: row(me).urlKey, site: 'Board', title: null, employer: false, confidence: 91 }], at(day));
+
+/** Job `id` becomes a copy of `of`: Done and Abandoned, flagged, read, and finished by the person before To decide. A folded link
+ * (backlog 289); `of` may be a job or another link. */
+function marked(id: number, of: number, title: string, company = 'Acme'): void {
+  db.update(jobs).set({ status: 'done', outcome: 'Abandoned', duplicateOf: of }).where(eq(jobs.id, id)).run();
+  readRun(id, JSON.stringify(read(title, company)));
+  db.insert(statusEvents).values({ jobId: id, fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', at: at(21) }).run();
+}
+/** A new folded link of `of`. */
+const fold = (of: number, title: string, company = 'Acme') => { const id = seed(null); marked(id, of, title, company); return id; };
+/** A copy of `of` the app moved to Done on a match run the user answered Same about: it folds into `of`'s root. */
+function saidSame(of: number, title: string): number {
+  const id = seed(null);
+  db.update(jobs).set({ status: 'done', outcome: 'Abandoned', duplicateOf: of }).where(eq(jobs.id, id)).run();
+  readRun(id, JSON.stringify(read(title)));
+  const runId = db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', outputJson: JSON.stringify({ copyOf: of, checked: [of], failed: false, confidence: 90 }), createdAt: at(2) }).returning().get().id;
+  db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', outcome: 'Abandoned', at: at(21), dupRun: runId }).run();
+  db.insert(duplicateAnswers).values({ jobId: id, runId, same: true, at: at(22), otherId: of }).run();
+  return id;
+}
+/** The job's post closed: its newest event is a closing that stands, so its read is nobody's newest. */
+const closed = (id: number) => db.insert(statusEvents).values({ jobId: id, fromStatus: 'ingested', toStatus: 'done', closedJson: '{}', at: at(21) }).run();
 
 describe('lookAlikes', () => {
   it('order: known post, same-title applied first then oldest, other-title applied first then newest', () => {
@@ -146,5 +168,81 @@ describe('lookAlikes', () => {
     warn.mockClear();
     sameRoleJobs(db, 'Staff Engineer', 'acme\nstaff engineer', runsOf, log);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('lookAlikes and folded links', () => {
+  it('a folded link is left out when its root is among the looks, on either title', () => {
+    const R = seed('Staff Engineer');
+    const [L1, L2] = [fold(R, 'Staff Engineer'), fold(R, 'Role 1')];
+    const keep = seed('Role 2');
+    const me = seed('Staff Engineer');
+    expect(ids(me)).toEqual([R, keep]);
+  });
+
+  it('two folded links of one root that is not among the looks: only the first stays, in today\'s order', () => {
+    const G = seed('Staff Engineer', { company: 'Globex' }); // another company: its root is not among the looks
+    const [L1, L2] = [fold(G, 'Staff Engineer'), fold(G, 'Staff Engineer')];
+    const keep = seed('Role 1');
+    const me = seed('Staff Engineer');
+    expect(ids(me)).toEqual([L1, keep]);
+  });
+
+  it('a folded link whose root is not among the looks stays as it is: closed, another company, unreadable', () => {
+    const gone = seed('Staff Engineer');
+    closed(gone);
+    const L1 = fold(gone, 'Staff Engineer');
+    const unreadable = seed(null); // no read of its own: the root is never among the looks
+    const L2 = fold(unreadable, 'Role 1');
+    const me = seed('Staff Engineer');
+    expect(ids(me)).toEqual([L1, L2]);
+  });
+
+  it('a link folded through another link is named by its root, not by the link it hangs on', () => {
+    const G = seed('Staff Engineer', { company: 'Globex' }); // the root, not among the looks
+    const outer = seed(null);
+    const inner = seed(null);
+    marked(outer, inner, 'Staff Engineer'); // read before the link it hangs on, so today's order puts it first
+    marked(inner, G, 'Staff Engineer');
+    const me = seed('Staff Engineer');
+    expect(ids(me)).toEqual([outer]);
+  });
+
+  it('the known post names the root of a folded link, and no other look is of that root', () => {
+    const R = seed('Staff Engineer');
+    const L = fold(R, 'Staff Engineer');
+    const twin = fold(R, 'Role 1'); // another title of the same root
+    const keep = seed('Role 2');
+    const me = seed('Staff Engineer');
+    found(L, me);
+    const res = looks(me);
+    expect(res.looks.map((l) => [l.id, l.via])).toEqual([[R, 'post'], [keep, 'ai']]);
+    expect(res.looks[0]).toMatchObject({ id: R, exact: false, via: 'post', verdict: 'same', confidence: 91 });
+  });
+
+  it('the cap and capped count what is left after the rules', () => {
+    const G = seed('Role X', { company: 'Globex' });
+    const plain = Array.from({ length: 12 }, (_, i) => seed(`Role ${i}`));
+    fold(G, 'Role 1');
+    // this group is ordered newest first, so the second link is the first of the root that stays
+    const kept = fold(G, 'Role 1');
+    const res = looks(seed('Staff Engineer'));
+    expect([res.capped, res.looks.length]).toEqual([true, LOOK_CAP]);
+    expect(res.looks.map((l) => l.id)).toEqual([kept, ...[...plain].reverse().slice(0, LOOK_CAP - 1)]);
+  });
+
+  it('a Different on the root covers its folded links: a new check names neither', () => {
+    const R = seed('Staff Engineer');
+    const [L1, L2] = [fold(R, 'Staff Engineer'), fold(R, 'Role 1')];
+    const keep = seed('Role 2');
+    const me = seed('Staff Engineer', { notDuplicates: [R] });
+    expect(ids(me)).toEqual([keep]);
+  });
+
+  it('Same on the root puts the post under it: the link folds into the root and a new check names it once', () => {
+    const R = seed('Role 1');
+    const L = saidSame(R, 'Role 1');
+    const me = seed('Role 1');
+    expect(ids(me)).toEqual([R]);
   });
 });
