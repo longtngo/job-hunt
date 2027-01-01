@@ -8,7 +8,7 @@ import { STATUSES,
   isLinkedinUrl, type ClosedEntry, type ClosedReason, type JobCheck,
 } from '@jh/shared';
 import { z } from 'zod';
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
@@ -1289,6 +1289,12 @@ export class JobsService implements OnModuleInit {
     if (wrote === 'answered') throw new ConflictException('Your Different job answer took this post off. Undo that answer first.');
   }
 
+  /** A resume was made for it (backlog 248). A deleted one left nothing an Undo could lose. */
+  private hasResume(jobId: number): boolean {
+    return !!this.db.select({ id: resumes.id }).from(resumes).where(eq(resumes.jobId, jobId)).get()
+      || !!this.db.select({ id: resumeDrafts.id }).from(resumeDrafts).where(and(eq(resumeDrafts.jobId, jobId), ne(resumeDrafts.state, 'deleted'))).get();
+  }
+
   /** Takes a hand-typed job away again (its Undo), so the same link can be saved once more. Only inside SHORT_UNDO and only while it is
    * as `createManual` left it: anything done to it since is the person's, and it stays. `notes`: what was typed, so an edit is seen. */
   undoManual(jobId: number, notes?: string): void {
@@ -1299,7 +1305,7 @@ export class JobsService implements OnModuleInit {
       const added = [rounds, ratingEvents, chatMessages, applyRuns, duplicateAnswers].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
         || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(eq(duplicateAnswers.otherId, jobId)).get()
         || !!this.db.select({ id: skillMatches.jobId }).from(skillMatches).where(eq(skillMatches.jobId, jobId)).get() // keyed by its job, no id of its own
-        || [resumeDrafts, resumes].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get()); // a resume for it (backlog 248)
+        || this.hasResume(jobId);
       const untouched = j.byHand && j.status === 'ingested' && !j.archivedAt && j.followUpOn === null && j.clientOverride === null && (j.notes ?? '') === (notes ?? '')
         && events.length === 1 && reads.length === 1 && reads[0].kind === 'read' && reads[0].model === null && !added
         && !this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.duplicateOf, jobId)).get()
@@ -1307,6 +1313,7 @@ export class JobsService implements OnModuleInit {
         && !this.db.select({ id: searchHits.id }).from(searchHits).where(or(eq(searchHits.jobId, jobId), eq(searchHits.addedAnywayJobId, jobId))).get();
       if (!untouched) throw new BadRequestException('This job has changed since you saved it, so it stays.');
       if (this.now() - j.createdAt.getTime() > SHORT_UNDO) throw new BadRequestException('Too late to undo that.');
+      this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run(); // the mark of a deleted one
       this.db.delete(runs).where(eq(runs.jobId, jobId)).run();
       this.db.delete(statusEvents).where(eq(statusEvents.jobId, jobId)).run();
       this.db.delete(jobs).where(eq(jobs.id, jobId)).run();
@@ -1504,7 +1511,8 @@ export class JobsService implements OnModuleInit {
     const all = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     const move = all.filter((e) => e.id < back.id).at(-1);
     const since = all.filter((e) => e.id > back.id);
-    const theirs = [applyRuns, rounds, chatMessages].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, id)).get())
+    // A resume made for it since it came back (backlog 251): back in Done with its old date, the clean-up would take it.
+    const theirs = [applyRuns, rounds, chatMessages, resumeDrafts, resumes].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, id)).get())
       || !!this.db.select({ id: ratingEvents.id }).from(ratingEvents).where(and(eq(ratingEvents.jobId, id), eq(ratingEvents.by, 'user'), gte(ratingEvents.at, back.at))).get()
       || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, id), gte(duplicateAnswers.at, back.at))).get();
     // Before To decide it goes aside whatever was written on it: left there, its own research would flag it under `of` again.
@@ -1998,12 +2006,13 @@ export class JobsService implements OnModuleInit {
         || j.archivedAt !== null || j.applyAgainAt !== null || !!j.notes?.trim()
         || j.followUpOn !== u.followUpOn || j.followUpReason !== u.followUpReason || (j.noAdjust && !u.noAdjust) || j.clientOverride !== u.client || j.sourceText !== u.text
         || String(dismissedOf(j)) !== String(u.dismissed)
-        || any(chatMessages) || any(rounds) || [resumeDrafts, resumes].some((t) => this.db.select({ id: t.id }).from(t).where(eq(t.jobId, jobId)).get())
+        || any(chatMessages) || any(rounds) || this.hasResume(jobId)
         || !!this.db.select({ id: ratingEvents.id }).from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS))).get()
         || !!this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), gte(applyRuns.createdAt, first.at))).get()
         || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), gt(duplicateAnswers.id, u.lastAnswer))).get()
         || !!this.db.select({ id: jobPosts.id }).from(jobPosts).where(and(eq(jobPosts.jobId, jobId), inArray(jobPosts.removedBy, ['person', 'both']), gte(jobPosts.removedAt, first.at))).get();
       if (!apps || theirs) throw refused();
+      this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run(); // only a deleted one's: with it the copy would not fold again
       for (const owner of u.posts) clearAnswerRemoved(this.db, owner, j.urlKey);
       if (u.answer !== null) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, u.answer)).run();
       this.db.delete(statusEvents).where(and(eq(statusEvents.jobId, jobId), gte(statusEvents.id, eventId))).run();

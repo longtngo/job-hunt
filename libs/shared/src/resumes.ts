@@ -75,6 +75,8 @@ export type JobResumeView = {
     contact: WordingView['contact'];
     gaps: Gap[];
     outdated: Outdated | null;
+    /** The clean-up deleted its file (backlog 251); a download makes it again. */
+    cleaned?: true;
   } | null;
   /** What went out for this job, as it was then; also a general or uploaded resume, whatever the state. `copy` null: only the file can be had. */
   sent: {
@@ -82,6 +84,7 @@ export type JobResumeView = {
     at: string;
     source: ResumeSource;
     name: string;
+    cleaned?: true;
     copy: { doc: ResumeDoc; contact: NonNullable<WordingView['contact']>; draft: WordingDraft | null; ids: Record<string, string>; gaps: Gap[] } | null;
   } | null;
   /** The latest other job of this company that was applied to, and how many more there are. */
@@ -95,4 +98,11 @@ export type JobResumeView = {
 /** The answer to an "Ask for a change". `show`: the change it is about; `done`: the draft changed. */
 export type JobResumeAsked = { view: JobResumeView; said: string; show: string | null; done: boolean };
 
-export type JobResumeRow = { jobId: number; company: string; title: string; state: Exclude<JobResumeState, 'none'>; at: string; outdated: Outdated | null };
+export type JobResumeRow = { jobId: number; company: string; title: string; state: Exclude<JobResumeState, 'none'>; at: string; outdated: Outdated | null; /** Its job is Done. */ done?: true };
+
+/** Days after a job is Done until its resumes' files are deleted (backlog 251). */
+export const CLEAN_DAYS = z.number().int().min(1).max(3650);
+/** A resume of a Done job, which Purge now would delete. */
+export type PurgeJob = { jobId: number; company: string; title: string; sent: boolean };
+/** `key`: the list as shown; Purge now deletes that one or none. */
+export type ResumeCleanup = { days: number; purge: { key: string; jobs: PurgeJob[] } };

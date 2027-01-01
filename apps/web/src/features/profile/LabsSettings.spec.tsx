@@ -53,6 +53,7 @@ describe('LabsSettings', () => {
     expect(screen.getByText('Turning it off hides Apply for me everywhere. Your saved answers and past runs are kept.')).toBeTruthy();
     expect((await sw()).getAttribute('aria-checked')).toBe('false');
     expect(word('Off')).toBeTruthy();
+    expect(screen.queryByText('Clean up files')).toBeNull(); // Optimized resumes is off
   });
 
   it('says what Optimized resumes does on, and what off means', async () => {
@@ -61,6 +62,7 @@ describe('LabsSettings', () => {
     renderWithClient(<LabsSettings />);
     expect(await screen.findByText('Reads your resume and LinkedIn into one career record and prints your resume from it. Makes a resume for one job, from your facts.')).toBeTruthy();
     expect(screen.getByText('Off hides it everywhere: applications get the file you uploaded. Resumes you made are kept.')).toBeTruthy();
+    expect(await screen.findByText('Nothing to purge.')).toBeTruthy();
   });
 
   it.each([

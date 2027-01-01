@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Check, ChevronLeftIcon, Columns2Icon, Download, PanelRightIcon } from 'lucide-react';
+import { Check, ChevronLeftIcon, Columns2Icon, PanelRightIcon } from 'lucide-react';
 import { WORDING_REFUSED, lineOf, openAsk, plural, type Answer, type ReviewDraft, type ReviewView, type WordingChange, type WordingPut, type WordingView } from '@jh/shared';
 import { ApiError } from '@/api/client';
 import { downloadWording, useApproveWording, usePutWording, useWording } from '@/api/hooks';
@@ -12,6 +12,7 @@ import { justBefore } from '@/lib/too-soon';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { AskBox } from './AskBox';
+import { DownloadMenu } from './DownloadMenu';
 import { DraftDocument, isChecked, quiet } from './DraftDocument';
 import { FigureQuestion, tickedOf, type Figure, type FigureTyped } from './FigureQuestion';
 import { alertLine, message } from './GeneralResume';
@@ -540,9 +541,7 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
             ))}
           </div>
         )}
-        <Button variant="outline" size={compact ? 'icon' : 'default'} className={cn('compact:size-11', HEAD_KEY)} aria-label="Download" title="Download" disabled={!shown || download.isPending} onClick={() => { if (answered() && !unsent()) download.mutate(); }}>
-          <Download aria-hidden />{!compact && 'Download'}
-        </Button>
+        <DownloadMenu icon={compact} className={cn('compact:size-11', HEAD_KEY)} disabled={!shown || download.isPending} may={() => answered() && !unsent()} onPick={download.mutate} />
         {!compact && approveButton()}
       </div>
       {compact && (

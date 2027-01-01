@@ -207,6 +207,7 @@ describe('Resumes page', () => {
     const { api } = open();
     await approvable();
     fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'PDF' }));
     await waitFor(() => expect(api.pdfs).toBe(1));
     const reads = api.reads;
     const file = () => fireEvent.change(screen.getByLabelText('Resume file'), { target: { files: [new File(['x'], 'new.pdf')] } });

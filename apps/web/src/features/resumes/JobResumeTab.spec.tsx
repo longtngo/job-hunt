@@ -246,7 +246,7 @@ describe('what you sent (backlog 249)', () => {
 
   it("the job's own: locked, read as final or with its changes, and the file downloads under its name", async () => {
     const asked: string[] = [];
-    server.use(http.get('*/api/resumes/jobs/1/sent/:id', ({ params }) => { asked.push(params.id as string); return new HttpResponse('PDF'); }));
+    server.use(http.get('*/api/resumes/jobs/1/sent/:id', ({ params, request }) => { asked.push(`${params.id}${new URL(request.url).search}`); return new HttpResponse('PDF'); }));
     await open(viewOf({ state: 'sent', sent: sent() }));
     expect(text()).toContain('What Acme has. It cannot be changed.');
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Final', 'Changes', 'Download']);
@@ -256,9 +256,30 @@ describe('what you sent (backlog 249)', () => {
     const names: string[] = [];
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
-    await press(button('Download')!);
-    await waitFor(() => expect(names).toEqual(['AD-Acme-1.pdf']));
-    expect(asked).toEqual(['5']);
+    for (const as of ['PDF', 'Word (.docx)']) {
+      await press(button('Download')!);
+      await press(screen.getByRole('menuitem', { name: as }));
+    }
+    await waitFor(() => expect(names).toEqual(['AD-Acme-1.pdf', 'AD-Acme-1.docx']));
+    expect(asked).toEqual(['5?as=pdf', '5?as=word']);
+  });
+
+  it('on the Resumes page a sent one can be deleted, and says so to the server; one cleaned up says its file is made again', async () => {
+    const asked: string[] = [];
+    await open(viewOf({ state: 'sent', sent: sent({ cleaned: true }) }), {}, { page: true });
+    server.use(http.delete('*/api/resumes/jobs/1', ({ request }) => { asked.push(new URL(request.url).search); return HttpResponse.json(viewOf()); }));
+    expect(text()).toContain('Files cleaned up. Download makes them again.');
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000 });
+    await press(button('Delete resume')!);
+    vi.setSystemTime(2_000);
+    await press(button('Delete?')!);
+    vi.useRealTimers();
+    await waitFor(() => expect(asked).toEqual(['?sent=true']));
+  });
+
+  it('the general one sent after the job\'s own: on the Resumes page the job\'s can still be deleted', async () => {
+    await open(viewOf({ state: 'sent', sent: sent({ source: 'general', name: 'AD-Resume.pdf' }) }), {}, { page: true });
+    expect(button("Delete this job's resume")).toBeTruthy();
   });
 
   it('the general one: said over the job\'s own, shown on a press, and Back returns', async () => {

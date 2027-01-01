@@ -50,7 +50,7 @@ function Answers() {
 }
 
 /** `tab`: the App's choice, which the address names; without it the page keeps its own. */
-export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, onResume, bySignIn }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void; /** To the resume, on its own page. */ onResume?: () => void; bySignIn?: boolean }) {
+export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, onResume, onResumes, bySignIn }: { tab?: SettingsTab; onTab?: (t: SettingsTab) => void; addSource?: boolean; onAddSourceDone?: () => void; onInbox?: () => void; /** To the resume, on its own page. */ onResume?: () => void; /** To the Resumes tab. */ onResumes?: () => void; bySignIn?: boolean }) {
   const compact = useCompact();
   const [picked, setPicked] = useState<SettingsTab>(tab ?? 'list');
   const at = tab ?? picked;
@@ -145,7 +145,7 @@ export function SettingsPage({ tab, onTab, addSource, onAddSourceDone, onInbox, 
             {page === 'ai-tools' && <AiToolsPage openAdd={addSource} onOpened={onAddSourceDone} />}
             {page === 'app' && <AppSettings />}
             {page === 'extension' && <ExtensionSettings />}
-            {page === 'labs' && <LabsSettings />}
+            {page === 'labs' && <LabsSettings onResumes={onResumes} />}
           </div>
         </div>
       )}

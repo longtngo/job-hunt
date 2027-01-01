@@ -2143,6 +2143,13 @@ describe('createManual', () => {
     expect(status(id)).toBeTruthy();
   });
 
+  it('its Undo takes the mark of a deleted resume with it (backlog 251)', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.insert(resumeDrafts).values({ jobId: id, state: 'deleted', updatedAt: new Date(1) }).run();
+    f.svc.undoManual(id);
+    expect([status(id), f.handle.db.select().from(resumeDrafts).all()]).toEqual([undefined, []]);
+  });
+
   it('its Undo refuses, in words, once the job has an Apply for me run, a removed one too', () => {
     const id = made(f.svc.createManual(base));
     f.handle.db.insert(applyRuns).values({ jobId: id, state: 'closed', createdAt: new Date(f.clock.t) }).run();

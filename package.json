@@ -19,6 +19,7 @@
     "better-sqlite3": "^13.2.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "docx": "9.19.0",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.76.0",
     "mammoth": "^1.13.0",

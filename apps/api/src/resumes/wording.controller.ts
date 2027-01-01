@@ -1,7 +1,8 @@
 import { WordingPut } from '@jh/shared';
-import { Body, Controller, Get, HttpCode, Post, Put, StreamableFile } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Put, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { parse } from '../parse';
+import { AsQuery, download } from './download';
 import { WordingService } from './wording.service';
 
 const Approve = z.strictObject({ updatedAt: z.number(), hash: z.string() });
@@ -34,9 +35,8 @@ export class WordingController {
     return this.wording.undo();
   }
 
-  @Get('pdf') async pdf() {
-    // The name is made of A-Z and fixed words, so it needs no escaping in the header.
-    const { name, bytes } = await this.wording.pdf();
-    return new StreamableFile(bytes, { type: 'application/pdf', disposition: `attachment; filename="${name}"` });
+  @Get('pdf') async pdf(@Query() query: unknown) {
+    const { as } = parse(AsQuery, query);
+    return download(await this.wording.pdf(as), as);
   }
 }

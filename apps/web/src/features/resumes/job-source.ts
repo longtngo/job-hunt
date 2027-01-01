@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { JobResumePut, JobResumeView, ReviewView } from '@jh/shared';
 import { ApiError } from '@/api/client';
-import { approvedNews, downloadJobResume, jobResumeKey, useApproveJobResume, useAskJobResume, useStopAskJobResume, useGeneralResume, useJobResume, useJobResumeAct, usePutJobResume, useUndoJobResume } from '@/api/hooks';
+import { type As, approvedNews, downloadJobResume, jobResumeKey, useApproveJobResume, useAskJobResume, useStopAskJobResume, useGeneralResume, useJobResume, useJobResumeAct, usePutJobResume, useUndoJobResume } from '@/api/hooks';
 import { toast } from '@/lib/messages';
 import { putChanges, type Patch, type ReviewSource } from './review-source';
 import { named } from './status';
@@ -30,7 +30,7 @@ export function useJobSource(jobId: number) {
   const read = useJobResume(jobId);
   const approve = useApproveJobResume(jobId);
   const put = usePutJobResume(jobId);
-  const download = useMutation({ mutationFn: () => downloadJobResume(jobId, 'draft') });
+  const download = useMutation({ mutationFn: (as: As) => downloadJobResume(jobId, 'draft', as) });
   const qc = useQueryClient();
   const ask = useAskJobResume(jobId);
   const stop = useStopAskJobResume(jobId);

@@ -50,11 +50,13 @@ it('the controller maps every route', async () => {
   expect(await send('GET', '/7/pdf?of=approved')).toMatchObject({ status: 200, type: 'application/pdf', disposition: 'attachment; filename="AD-Acme-7.pdf"', text: '%PDF-j' });
   spies.sentFile.mockReturnValue({ mimeType: 'application/msword', bytes: Buffer.from('DOC') } as never);
   expect(await send('GET', '/7/sent/3')).toMatchObject({ status: 200, type: 'application/msword', disposition: 'attachment', text: 'DOC' });
-  expect(spies.sentFile.mock.calls).toEqual([[7, 3]]);
-  expect([spies.put.mock.calls, spies.approve.mock.calls, spies.undo.mock.calls, spies.pdf.mock.calls]).toEqual([[[7, save]], [[7, approve]], [[7, undo]], [[7, 'approved']]]);
+  expect(spies.sentFile.mock.calls).toEqual([[7, 3, 'pdf']]);
+  expect([spies.delete.mock.calls, await send('DELETE', '/7?sent=true').then(() => spies.delete.mock.calls.at(-1))]).toEqual([[[7, false], [7, true]], [7, true]]);
+  expect(await send('GET', '/7/pdf?of=approved&as=word')).toMatchObject({ status: 200, type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  expect([spies.put.mock.calls, spies.approve.mock.calls, spies.undo.mock.calls, spies.pdf.mock.calls]).toEqual([[[7, save]], [[7, approve]], [[7, undo]], [[7, 'approved', 'pdf'], [7, 'approved', 'word']]]);
   // Another shape never reaches the service.
-  const bad = [send('POST', '/7/approve', { ...approve, also: 1 }), send('POST', '/7/undo', { was: 'delete', at: 1 }), send('GET', '/7/pdf?of=x'), send('GET', '/x'), send('POST', '/7/ask', { ...request, text: '  ' }), send('POST', '/7/ask', { ...request, text: 'x'.repeat(501) }),
+  const bad = [send('POST', '/7/approve', { ...approve, also: 1 }), send('POST', '/7/undo', { was: 'delete', at: 1 }), send('GET', '/7/pdf?of=x'), send('GET', '/7/pdf?of=draft&as=rtf'), send('DELETE', '/7?sent=1'), send('GET', '/x'), send('POST', '/7/ask', { ...request, text: '  ' }), send('POST', '/7/ask', { ...request, text: 'x'.repeat(501) }),
     // A change names a change or a line, not both and not neither.
     send('PUT', '/7', { ...save, changes: [{ ...save.changes[0], id: 'w1' }] })];
-  expect((await Promise.all(bad)).map((r) => r.status)).toEqual([400, 400, 400, 400, 400, 400, 400]);
+  expect((await Promise.all(bad)).map((r) => r.status)).toEqual([400, 400, 400, 400, 400, 400, 400, 400, 400]);
 });

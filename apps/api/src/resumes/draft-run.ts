@@ -46,7 +46,7 @@ export function mayLand(h: DbHandle, from: CareerRow): void {
 
 /** Undo of Approve: the earlier approved row back with its PDF, or no row where there was none. */
 export function putBack(h: DbHandle, where: SQL, row: Omit<typeof resumes.$inferSelect, 'approvedPdf'> | null, pdf: Buffer | null): void {
-  if (row) h.db.update(resumes).set({ ...row, approvedPdf: pdf!, approvedAt: new Date(row.approvedAt), updatedAt: new Date(row.updatedAt) }).where(where).run();
+  if (row) h.db.update(resumes).set({ ...row, approvedPdf: pdf ?? Buffer.alloc(0), fileCleanedAt: pdf?.length ? null : new Date(row.updatedAt), approvedAt: new Date(row.approvedAt), updatedAt: new Date(row.updatedAt) }).where(where).run();
   else h.db.delete(resumes).where(where).run();
 }
 

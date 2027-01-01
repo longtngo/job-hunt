@@ -96,7 +96,8 @@ describe('A job’s review window', () => {
     expect(card('m').getByRole('heading').textContent).toBe('Moved');
     expect(card('o').getByRole('heading').textContent).toBe('Left out');
     await press(button('Download')!);
-    await waitFor(() => expect(api.calls).toEqual(['pdf ?of=draft']));
+    await press(screen.getByRole('menuitem', { name: 'Word (.docx)' }));
+    await waitFor(() => expect(api.calls).toEqual(['pdf ?of=draft&as=word']));
     unmount();
     await open(viewOf(), { from: 'Resumes' });
     expect(button('Back to Resumes')).toBeTruthy();

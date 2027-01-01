@@ -56,7 +56,7 @@ export function JobResumeTab({ jobId, page, sent = false }: { jobId: number; pag
   const start = (label: string) => <Button className={ACT} disabled={!!view.cannot || make.isPending} onClick={() => make.mutate()}>{label}</Button>;
   const { draft } = view.review ?? {};
   if (view.sent && (view.state === 'sent' || seeSent)) {
-    return <div data-resume-of={jobId} className="grid gap-3"><SentView jobId={jobId} company={view.company} sent={view.sent} onBack={view.state === 'sent' ? undefined : () => setSeeSent(false)} /></div>;
+    return <div data-resume-of={jobId} className="grid gap-3"><SentView page={page} jobId={jobId} company={view.company} sent={view.sent} onBack={view.state === 'sent' ? undefined : () => setSeeSent(false)} /></div>;
   }
 
   return (

@@ -889,7 +889,7 @@ export function App() {
       </TabsContent>
       <TabsContent value="resumes" {...named('resumes')} className="min-h-0 overflow-auto"><ResumesPage onOpenJob={showJobResume} onCareer={() => goSettings('career')} onProfile={() => goSettings('apply')} onInbox={() => go('inbox')} onPage={setResumePage} home={resumeHome} /></TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
-      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} bySignIn={bySignIn} /></TabsContent>
+      <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResumes={() => go('resumes')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} bySignIn={bySignIn} /></TabsContent>
       </div>
     </>
   );

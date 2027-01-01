@@ -6,6 +6,7 @@ import { useApply, useCareer, useCareerOn, useProfile, useSetApplyEnabled } from
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ResumeCleanup } from './ResumeCleanup';
 import { guarded } from './SettingRow';
 
 /** What to tell the user about the live run after Stop: nothing when it closed, was stopped or was submitted (the job already shows as Applied); a confirm may have sent; any other state is still closing. */
@@ -29,7 +30,7 @@ const LabSwitch = ({ id, labelledBy, checked, busy, onChange }: { id: string; la
 );
 
 /** Optimized resumes: saved on change. Turning it off stops the AI reading, so it has no Undo. */
-function CareerRow() {
+function CareerRow({ onResumes }: { onResumes?: () => void }) {
   const career = useCareer().data;
   const set = useCareerOn();
   if (!career) return null;
@@ -39,6 +40,7 @@ function CareerRow() {
     set.mutate(on, { onSuccess: () => said(`Optimized resumes ${on ? 'on' : 'off'}`, () => set.mutateAsync(!on)) });
   };
   return (
+    <>
     <div className="grid gap-2 border-b py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="labs-career" className="flex items-center gap-2 text-base font-semibold">Optimized resumes <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-muted-foreground">Beta</span></h3>
@@ -53,11 +55,13 @@ function CareerRow() {
       <p className="text-xs text-muted-foreground">Off hides it everywhere: applications get the file you uploaded. Resumes you made are kept.</p>
       {set.isError && <p role="alert" className="text-sm text-destructive">Could not save: {set.error.message.replace(/\.$/, '')}.</p>}
     </div>
+    {career.on && shown && <ResumeCleanup onResumes={onResumes} />}
+    </>
   );
 }
 
 /** Labs: the "Apply for me (Beta)" switch. Saves on change; turning it off with runs open asks first. */
-export function LabsSettings() {
+export function LabsSettings({ onResumes }: { onResumes?: () => void }) {
   const apply = useApply();
   const stopAt = useProfile().data?.applyStop; // not known yet: no stop is promised
   const set = useSetApplyEnabled();
@@ -132,7 +136,7 @@ export function LabsSettings() {
           </p>
         )}
       </div>
-      <CareerRow />
+      <CareerRow onResumes={onResumes} />
       <Dialog open={ask} onOpenChange={(o) => { if (o || set.isPending) return; set.reset(); setAsk(false); }}>
         <DialogContent onOpenAutoFocus={() => edge(true)} onCloseAutoFocus={() => { edge(false); setNotice(due.current); due.current = null; }}>
           <DialogHeader>

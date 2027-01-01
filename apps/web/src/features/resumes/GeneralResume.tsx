@@ -1,5 +1,5 @@
 import { useRef, type Ref } from 'react';
-import { Check, ChevronLeftIcon, Download } from 'lucide-react';
+import { Check, ChevronLeftIcon } from 'lucide-react';
 import { plural, working } from '@jh/shared';
 import { useApproveResume, useCareer, useDownloadResume, useGeneralResume, useLostSave, useResumeView, useUploadResume } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/lib/messages';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
+import { DownloadMenu } from './DownloadMenu';
 import { statusLine, WORK } from './status';
 import { useWordingRow } from './WordingRow';
 
@@ -78,9 +79,7 @@ export function GeneralResume({ titleRef, onCareer, onProfile, onInbox, onReview
         {!compact && approveButton}
         {!compact && wording.button}
         {ready && (
-          <Button variant="outline" size={compact ? 'icon' : 'default'} className={cn(compact && 'size-11')} aria-label="Download" title="Download" disabled={download.isPending} onClick={() => download.mutate()}>
-            <Download />{!compact && 'Download'}
-          </Button>
+          <DownloadMenu icon={compact} className={cn(compact && 'size-11')} disabled={download.isPending} onPick={download.mutate} />
         )}
         <Button variant="outline" className={cn(compact && 'h-11')} disabled={up.isPending || approve.isPending} onClick={() => file.current?.click()}>{up.isPending ? 'Uploading…' : 'Replace'}</Button>
         <input ref={file} type="file" className="sr-only" tabIndex={-1} aria-label="Resume file" accept=".pdf,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ''; }} />

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { copy } from '@jh/shared';
-import { applyRuns, chatMessages, jobs, profile, rounds } from '../db/schema';
+import { applyRuns, chatMessages, jobs, profile, rounds, resumeDrafts } from '../db/schema';
 import { ReaderError } from '../reader/page-reader';
 import { tick, world, type World } from './returned-copy.kit';
 
@@ -52,6 +52,7 @@ const touched: [string, (b: number) => void][] = [
   ['passed', (b) => void w.svc.setStatus(b, 'done', 'user', { outcome: 'Abandoned' })],
   ['pasted text', (b) => void w.h.db.update(jobs).set({ sourceText: 'mine' }).where(eq(jobs.id, b)).run()],
   ['applied for me', (b) => void w.h.db.insert(applyRuns).values({ jobId: b, state: 'closed', createdAt: new Date() }).run()],
+  ['a resume', (b) => void w.h.db.insert(resumeDrafts).values({ jobId: b, updatedAt: new Date() }).run()],
   ['an interview round', (b) => void w.h.db.insert(rounds).values({ jobId: b, n: 1, kind: 'phone' }).run()],
   ['a follow-up', (b) => w.svc.patch(b, { followUpOn: '2030-01-01' })],
   ['a typed company', (b) => void w.h.db.update(jobs).set({ clientOverride: 'Globex' }).where(eq(jobs.id, b)).run()],

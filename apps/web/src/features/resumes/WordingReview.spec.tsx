@@ -75,6 +75,7 @@ describe('Wording review', () => {
     expect(button('Download')).toBeTruthy();
     expect(approve().getAttribute('aria-disabled')).toBeNull();
     await press(button('Download')!);
+    await press(screen.getByRole('menuitem', { name: 'PDF' }));
     await waitFor(() => expect(spoken.getHistory().map((m) => m.title)).toContain('no'));
     await press(button('Back to Resumes')!);
     await waitFor(() => expect(window_()).toBeNull());

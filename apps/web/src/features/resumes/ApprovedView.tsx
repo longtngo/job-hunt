@@ -1,13 +1,14 @@
 import { useContext, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Check, Download } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { kindOf, type Gap, type JobResumeView, type ResumeDoc, type WordingChange, type WordingDraft, type WordingView } from '@jh/shared';
-import { downloadJobResume, useDeleteJobResume, useJobResumeAct } from '@/api/hooks';
+import { type As, downloadJobResume, useDeleteJobResume, useJobResumeAct } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
 import { toast } from '@/lib/messages';
 import { useCompact } from '@/lib/use-compact';
 import { Cannot } from './Cannot';
+import { DownloadMenu } from './DownloadMenu';
 import { DraftDocument } from './DraftDocument';
 import { ACT } from './LineEditor';
 import { OpenJobReview } from './open-review';
@@ -27,12 +28,15 @@ function Was({ change: c }: { change: WordingChange }) {
   );
 }
 
-/** Deletes the job's resume, after a second press. */
-export function DeleteResume({ jobId }: { jobId: number }) {
-  const del = useDeleteJobResume(jobId);
+/** The clean-up took the file; the words are here. */
+export const Cleaned = () => <p className={BOX}>Files cleaned up. Download makes them again.</p>;
+
+/** Deletes the job's resume, after a second press. `sent`: also the copy that went out. */
+export function DeleteResume({ jobId, sent, label = 'Delete resume' }: { jobId: number; sent?: boolean; label?: string }) {
+  const del = useDeleteJobResume(jobId, sent);
   return (
     <>
-      <ConfirmButton label="Delete resume" confirmLabel="Delete?" size="default" className={ACT} disabled={del.isPending} onConfirm={() => { void del.mutateAsync().then(() => toast('Resume deleted.'), () => undefined); }} />
+      <ConfirmButton label={label} confirmLabel="Delete?" size="default" className={ACT} disabled={del.isPending} onConfirm={() => { void del.mutateAsync().then(() => toast('Resume deleted.'), () => undefined); }} />
       {del.error && <p role="alert" className="basis-full text-destructive">{del.error.message}</p>}
     </>
   );
@@ -40,8 +44,8 @@ export function DeleteResume({ jobId }: { jobId: number }) {
 
 /** Downloads the job's stored copy or its draft. */
 export function DownloadResume({ jobId, of }: { jobId: number; of: 'draft' | 'approved' }) {
-  const download = useMutation({ mutationFn: () => downloadJobResume(jobId, of) });
-  return <Button variant="outline" className={ACT} disabled={download.isPending} onClick={() => download.mutate()}><Download aria-hidden />Download</Button>;
+  const download = useMutation({ mutationFn: (as: As) => downloadJobResume(jobId, of, as) });
+  return <DownloadMenu className={ACT} disabled={download.isPending} onPick={download.mutate} />;
 }
 
 export type Show = 'final' | 'changes';
@@ -96,6 +100,7 @@ export function ApprovedView({ view, own, newer }: { view: JobResumeView; own: O
           <Button className={ACT} disabled={reopen.isPending} onClick={edit}>Update resume</Button>
         </div>
       )}
+      {approved.cleaned && <Cleaned />}
       {!newer && view.cannot && <Cannot cannot={view.cannot} className={BOX} />}
       <div className="flex flex-wrap items-center gap-2 compact:flex-col compact:items-start">
         {newer ? null : outdated ? <h3 className="font-semibold">Your approved version</h3> : (

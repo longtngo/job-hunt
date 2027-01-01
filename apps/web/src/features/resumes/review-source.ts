@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { type Answer, type JobResumeAsked, type JobResumePut, type ReviewView, type WordingChange, type WordingPut } from '@jh/shared';
+import type { As } from '@/api/hooks';
 import { ApiError } from '@/api/client';
 
 export type PutChange = WordingPut['changes'][number];
@@ -20,7 +21,7 @@ export type ReviewSource = {
   put: (patch: Patch) => Promise<ReviewView>;
   putting: boolean;
   approve: { mutateAsync: (shown: { updatedAt: number; hash: string }) => Promise<unknown>; isPending: boolean; isSuccess: boolean; error: Error | null; reset: () => void };
-  download: { mutate: () => void; isPending: boolean };
+  download: { mutate: (as: As) => void; isPending: boolean };
   /** In the window's middle, where there is nothing to review. */
   empty: (close: () => void) => ReactNode;
   /** On top of the notes. */

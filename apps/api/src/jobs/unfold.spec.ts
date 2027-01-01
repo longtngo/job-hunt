@@ -210,6 +210,14 @@ describe('unfold and its Undo (I3)', () => {
   });
 });
 
+it('a resume made and deleted since is no reason to refuse the Undo (backlog 251)', () => {
+  const r = job(), a = moved(r);
+  const { eventId } = f.svc.unfold(a);
+  db().insert(resumeDrafts).values({ jobId: a, state: 'deleted', updatedAt: at(1) }).run();
+  f.svc.undoUnfold(a, eventId);
+  expect(folded()).toContain(a);
+});
+
 describe('unfold and its Undo with an edited reason on the copy', () => {
   it('ignores the user\'s older comment and pass rows, as the fold does, and still refuses a score since', () => {
     const r = job(), a = moved(r), b = moved(r);

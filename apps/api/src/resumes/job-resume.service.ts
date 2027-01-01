@@ -1,9 +1,8 @@
 import { JobResumeCall, postText, prompts, ResumeAskCall, ResumeDoc, WORDING_REFUSED, WordingDraft, type Career, type WordingChange, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeState, type JobResumeView, type Outdated, type ReviewView } from '@jh/shared';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { z } from 'zod';
 import type { Models } from '../ai/models';
 import { TIMEOUT_MS } from '../ai/tasks';
 import { readCareer, saveCareer, type CareerRow } from '../career/state';
@@ -29,9 +28,11 @@ import { openFigure } from './job-check';
 import { answerTerm, boxOf, sayYes, shownOf } from './job-put';
 import { jobTerms } from './job-terms';
 import { outdatedOf, stillOut, type Sheet } from './outdated';
-import { personOf, plain, ResumesService, type JobDoc } from './resumes.service';
-import { isLocked, lastSent, lockedJobs, sentFile } from './sent';
+import { headerIn, Kept, plain, rebuilt } from './kept';
+import { personOf, ResumesService, type As, type JobDoc } from './resumes.service';
+import { deleteWords, isLocked, lastSent, lockedJobs, sentFile } from './sent';
 import { buildContext } from './wording-check';
+import { toWord, WORD, wordName } from './word';
 import { applyPut, rebase, recheck } from './wording-draft';
 
 const NO_POST = 'Create resume needs the job post. It is not read yet.';
@@ -59,30 +60,16 @@ const DRAFT = {
   jobId: resumeDrafts.jobId, state: resumeDrafts.state, error: resumeDrafts.error, draftJson: resumeDrafts.draftJson, recordVersion: resumeDrafts.recordVersion,
   undoJson: resumeDrafts.undoJson, findingAt: resumeDrafts.findingAt, updatedAt: resumeDrafts.updatedAt,
 };
-const APPROVED = { jobId: resumes.jobId, approvedJson: resumes.approvedJson, draftJson: resumes.draftJson, approvedAt: resumes.approvedAt, updatedAt: resumes.updatedAt };
-type ApprovedRow = { jobId: number | null; approvedJson: string; draftJson: string | null; approvedAt: Date; updatedAt: Date };
+const APPROVED = { jobId: resumes.jobId, approvedJson: resumes.approvedJson, draftJson: resumes.draftJson, approvedAt: resumes.approvedAt, updatedAt: resumes.updatedAt, fileCleanedAt: resumes.fileCleanedAt };
+type ApprovedRow = { fileCleanedAt: Date | null; jobId: number | null; approvedJson: string; draftJson: string | null; approvedAt: Date; updatedAt: Date };
 type DraftRow = NonNullable<ReturnType<JobResumeService['draftRow']>>;
 
-const Kept = z.object({
-  draft: WordingDraft,
-  ids: z.record(z.string(), z.string()),
-  contact: z.object({ name: z.string(), city: z.string(), reach: z.string() }),
-  gaps: z.array(z.object({ changeId: z.string(), section: z.number(), index: z.number() })),
-});
 const docOf = (row: ApprovedRow) => ResumeDoc.safeParse(storedObject(row.approvedJson)).data ?? null;
 /** Null for a row that cannot be read: nothing is then claimed about it, and the others stand. */
 const sheetOf = (row: ApprovedRow): Approved | null => {
   const doc = docOf(row);
   const kept = Kept.safeParse(storedObject(row.draftJson)).data;
   return doc && kept ? { ...kept, doc } : null;
-};
-/** The header a general copy printed under, which its row has only in its text (`plain`): name, city, reach, above the first section. */
-const headerIn = (text: string | null, doc: ResumeDoc) => {
-  const lines = text?.split('\n') ?? [];
-  const end = lines.indexOf(doc.sections[0]?.title);
-  if (end < 1) return undefined;
-  const [name, ...rest] = lines.slice(0, end);
-  return { name, city: rest.slice(0, -1).join(' • '), reach: rest.at(-1) ?? '' };
 };
 /** What the person can change in a draft's words; a check mark is no edit. */
 const content = ({ changes, missing }: WordingDraft) => ({ changes: changes.map((c) => ({ ...c, checked: null, aiAsk: undefined, before: undefined, yours: undefined })), missing });
@@ -243,7 +230,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     }
     // Whatever else its rows hold, one that went out is the sent copy.
     for (const [jobId, at] of lockedJobs(this.handle)) rows.set(jobId, { jobId, ...label(jobId), state: 'sent', at: at.toISOString(), outdated: null });
-    return [...rows.values()].sort((a, b) => b.at.localeCompare(a.at) || b.jobId - a.jobId);
+    const done = new Set(this.db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.status, 'done'), inArray(jobs.id, [...rows.keys()]))).all().map((j) => j.id));
+    return [...rows.values()].map((r) => (done.has(r.jobId) ? { ...r, done: true as const } : r)).sort((a, b) => b.at.localeCompare(a.at) || b.jobId - a.jobId);
   }
 
   private stateOf(row: DraftRow | undefined, approved: boolean): JobResumeState {
@@ -291,7 +279,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       sent: this.sentView(jobId),
       approved: approved && !locked ? {
         at: approved.approvedAt.toISOString(), doc: sheet?.doc ?? docOf(approved), draft: sheet?.draft ?? null, ids: sheet?.ids ?? {},
-        contact: sheet?.contact ?? null, gaps: sheet?.gaps ?? [], outdated: this.outdatedFor(approved, base, context),
+        contact: sheet?.contact ?? null, gaps: sheet?.gaps ?? [], outdated: this.outdatedFor(approved, base, context), ...(approved.fileCleanedAt && { cleaned: true as const }),
       } : null,
       same: this.jobsService.appliedAtCompany(jobId),
       undo: slot ? { was: slot.was, at: slot.at } : null,
@@ -307,7 +295,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     const own = Kept.safeParse(storedObject(row.draftJson)).data;
     const contact = own?.contact ?? (doc && headerIn(row.text, doc));
     return {
-      id: row.id, at: row.sentAt!.toISOString(), source: row.source, name: row.name,
+      id: row.id, at: row.sentAt!.toISOString(), source: row.source, name: row.name, ...(row.fileCleanedAt && { cleaned: true as const }),
       copy: doc && contact ? { doc, contact, draft: own?.draft ?? null, ids: own?.ids ?? {}, gaps: own?.gaps ?? [] } : null,
     };
   }
@@ -339,7 +327,9 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     startable();
     if (!this.post(jobId)) throw new ConflictException(NO_POST);
     const at = new Date(this.now());
-    this.write(jobId, { findingAt: at, state: 'none', error: null, draftJson: null, undoJson: null, undoPdf: null, updatedAt: at });
+    // A deleted one stays said until there is a draft again: Stop must not lose it (`deleteWords`).
+    const state = this.draftRow(jobId)?.state === 'deleted' ? 'deleted' as const : 'none' as const;
+    this.write(jobId, { findingAt: at, state, error: null, draftJson: null, undoJson: null, undoPdf: null, updatedAt: at });
     const ac = new AbortController();
     this.runs.set(jobId, ac);
     void this.run(jobId, ac.signal).catch(warnNotSaved(this.log, 'job-resume-not-saved'));
@@ -350,7 +340,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     this.known(jobId);
     if (!this.draftRow(jobId)?.findingAt) throw new ConflictException('Nothing is being made.');
     this.halt(jobId);
-    this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
+    if (this.draftRow(jobId)!.state === 'deleted') this.write(jobId, { findingAt: null, updatedAt: new Date(this.now()) });
+    else this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
     return this.get(jobId);
   }
 
@@ -589,7 +580,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       const prior = this.db.select().from(resumes).where(eq(resumes.jobId, jobId)).get();
       const at = new Date(this.now());
       const sheet: Omit<Approved, 'doc'> = { draft: { ...next.draft, removed: 0 }, ids, contact: built.rendered.contact, gaps: built.gaps };
-      const row = { approvedJson: JSON.stringify(built.doc), approvedText: plain(built.rendered), approvedPdf: print.pdf, approvedHash: shown.hash, draftJson: JSON.stringify(sheet), approvedAt: at, updatedAt: at };
+      const row = { approvedJson: JSON.stringify(built.doc), approvedText: plain(built.rendered), approvedPdf: print.pdf, approvedHash: shown.hash, draftJson: JSON.stringify(sheet), approvedAt: at, updatedAt: at, fileCleanedAt: null };
       this.db.insert(resumes).values({ ...row, jobId }).onConflictDoUpdate({ target: resumes.jobId, set: row }).run();
       const { approvedPdf, ...before } = prior ?? {};
       const slot = { was: 'approve', at: at.getTime(), row: prior ? before : null };
@@ -649,44 +640,77 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     return this.get(jobId);
   }
 
-  /** Draft and approved rows go; a run is stopped first. */
-  async delete(jobId: number): Promise<JobResumeView> {
+  /** All of it goes, the text too; a run is stopped first. `sent`: the caller was shown a sent one, and deletes that. */
+  async delete(jobId: number, sent = false): Promise<JobResumeView> {
     this.known(jobId);
-    this.free(jobId);
-    if (!this.draftRow(jobId) && !this.approvedRow(jobId)) throw itChanged();
-    this.halt(jobId);
-    this.db.transaction(() => {
-      this.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
-      this.db.delete(resumes).where(eq(resumes.jobId, jobId)).run();
-    });
-    this.outdated.delete(jobId);
+    if (!sent) this.free(jobId);
+    const draft = this.draftRow(jobId);
+    if (sent ? !isLocked(this.handle, jobId) : (!draft || draft.state === 'deleted') && !this.approvedRow(jobId)) throw itChanged();
+    this.db.transaction(() => deleteWords(this.handle, jobId, new Date(this.now())));
+    this.forget(jobId);
     this.log.log({ event: 'job-resume-deleted' });
     return this.get(jobId);
   }
 
-  async pdf(jobId: number, of: 'draft' | 'approved'): Promise<{ name: string; bytes: Buffer }> {
+  /** What was kept of a job's resume is deleted: nothing of it may land or be shown any more. */
+  forget(jobId: number): void {
+    this.halt(jobId);
+    this.outdated.delete(jobId);
+  }
+
+  /** A kept copy's download: its file, or what its words make where that was cleaned up, or asked for in Word. */
+  private async fileOf(as: As, { name, file, cleaned, docJson, draftJson, text }: { name: string; file: Buffer; cleaned: boolean; docJson: string | null; draftJson: string | null; text: string | null }): Promise<{ name: string; bytes: Buffer }> {
+    if (as === 'pdf' && !cleaned) return { name, bytes: file };
+    const made = rebuilt(docJson, draftJson, text);
+    if (!made) throw new ConflictException('This file cannot be made from the kept words.');
+    if (as === 'word') return { name: wordName(name), bytes: await toWord(made.doc, made.rendered.contact) };
+    return { name, bytes: (await this.resumes.printOf(made.rendered)).pdf };
+  }
+
+  private approvedFile(jobId: number) {
+    return this.db.select({ file: resumes.approvedPdf, fileCleanedAt: resumes.fileCleanedAt, docJson: resumes.approvedJson, draftJson: resumes.draftJson, text: resumes.approvedText, updatedAt: resumes.updatedAt })
+      .from(resumes).where(eq(resumes.jobId, jobId)).get();
+  }
+
+  /** Prints the approved copy's file again when the clean-up deleted it, for a form that takes it now. What fails leaves it without. */
+  async withFile(jobId: number): Promise<void> {
+    const row = this.approvedFile(jobId);
+    if (!row?.fileCleanedAt) return;
+    try {
+      const { bytes } = await this.fileOf('pdf', { ...row, name: '', cleaned: true });
+      // Only into the copy it was printed from.
+      this.db.update(resumes).set({ approvedPdf: bytes, fileCleanedAt: null }).where(and(eq(resumes.jobId, jobId), eq(resumes.updatedAt, row.updatedAt), isNotNull(resumes.fileCleanedAt))).run();
+    } catch (e) {
+      this.log.warn({ event: 'job-resume-not-printed-again', error: e instanceof Error ? e.name : typeof e });
+    }
+  }
+
+  async pdf(jobId: number, of: 'draft' | 'approved', as: As = 'pdf'): Promise<{ name: string; bytes: Buffer }> {
     this.known(jobId);
     const none = () => new ConflictException('There is no PDF to download.');
     if (of === 'approved') {
-      const row = this.db.select({ pdf: resumes.approvedPdf }).from(resumes).where(eq(resumes.jobId, jobId)).get();
+      const row = this.approvedFile(jobId);
       if (!row) throw none();
-      return { name: this.name(jobId), bytes: row.pdf };
+      return this.fileOf(as, { ...row, name: this.name(jobId), cleaned: !!row.fileCleanedAt });
     }
     const base = await this.base();
     const ready = this.readyDraft(jobId);
     if (!ready) throw none();
     const made = this.today(ready.draft, this.context(base));
     answered(made.draft);
-    const { pdf } = await this.resumes.printOf(this.sure(made).rendered, made.record);
+    const { doc, rendered } = this.sure(made);
+    if (as === 'word') return { name: wordName(this.name(jobId)), bytes: await toWord(doc, rendered.contact) };
+    const { pdf } = await this.resumes.printOf(rendered, made.record);
     mustBeOn(this.handle);
     return { name: this.name(jobId), bytes: pdf };
   }
 
-  /** The file that went out, as it went. */
-  sentFile(jobId: number, id: number): { mimeType: string; bytes: Buffer } {
+  /** The file that went out, as it went; cleaned up, or in Word: the same words. */
+  async sentFile(jobId: number, id: number, as: As = 'pdf'): Promise<{ mimeType: string; bytes: Buffer }> {
     this.known(jobId);
     const row = sentFile(this.handle, jobId, id);
     if (!row) throw new NotFoundException('There is no such sent resume.');
-    return { mimeType: row.mimeType, bytes: row.file };
+    const { bytes } = await this.fileOf(as, { ...row, cleaned: !!row.fileCleanedAt });
+    return { mimeType: as === 'word' ? WORD : row.mimeType, bytes };
   }
 }

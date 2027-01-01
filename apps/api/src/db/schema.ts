@@ -570,6 +570,8 @@ export const career = sqliteTable('career', {
   heldKey: text('held_key'),
   /** +1 on each change of `careerJson`. */
   version: integer('version').notNull().default(0),
+  /** Days after a job is Done until the files of its resumes are deleted (backlog 251). */
+  cleanDays: integer('clean_days').notNull().default(90),
 });
 
 /** An approved resume (backlog 246): the general one has no job (at most one), or one per job. */
@@ -584,9 +586,12 @@ export const resumes = sqliteTable('resumes', {
   updatedAt: ts('updated_at').notNull(),
   /** A job's only (backlog 248): `{draft, ids, contact, gaps}` as approved, for Changes and Edit. */
   draftJson: text('draft_json'),
+  /** When the clean-up deleted the file (backlog 251): `approvedPdf` is empty from then on, and is printed again from the words. */
+  fileCleanedAt: ts('file_cleaned_at'),
 }, () => [uniqueIndex('resumes_one_general').on(sql`(1)`).where(sql`job_id is null`)]);
 
-/** What went to an employer (backlog 249), as it was: a later edit, approval or delete of a resume changes nothing here. `sentAt` null: the
+/** What went to an employer (backlog 249), as it was: a later edit or approval changes nothing here. Delete on a sent one and Purge now take
+ * the job's own (backlog 251). `sentAt` null: the
  * extension attached it, and nobody said yet that it was sent (at most one per job). Undo of "I applied" takes its copy with the event. */
 export const sentResumes = sqliteTable('sent_resumes', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -601,13 +606,16 @@ export const sentResumes = sqliteTable('sent_resumes', {
   draftJson: text('draft_json'),
   attachedAt: ts('attached_at').notNull(),
   sentAt: ts('sent_at'),
+  /** As on `resumes`: `file` is empty from then on. */
+  fileCleanedAt: ts('file_cleaned_at'),
 }, (t) => [index('sent_resumes_job').on(t.jobId), index('sent_resumes_event').on(t.statusEventId)]);
 
 /** Wording suggestions for a resume (backlog 247): the general one has no job (at most one), or one per job. */
 export const resumeDrafts = sqliteTable('resume_drafts', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   jobId: integer('job_id').unique(),
-  state: text('state', { enum: ['none', 'ready', 'failed', 'stopped', 'approved'] }).notNull().default('none'),
+  /** `deleted`: a job's resume was deleted with its words; the row says that there was one. */
+  state: text('state', { enum: ['none', 'ready', 'failed', 'stopped', 'approved', 'deleted'] }).notNull().default('none'),
   error: text('error'),
   draftJson: text('draft_json'),
   recordVersion: integer('record_version'),

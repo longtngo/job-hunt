@@ -1,4 +1,4 @@
-import { prompts, ResumeWordingCall, WordingDraft, WORDING_REFUSED, type Career, type WordingPut, type WordingView } from '@jh/shared';
+import { prompts, ResumeWordingCall, WordingDraft, WORDING_REFUSED, type Career, type WordingPut, type WordingState, type WordingView } from '@jh/shared';
 import { ConflictException, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { isNotNull, isNull } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +16,9 @@ import { ProfileService, storedApply } from '../profile/profile.service';
 import { hashOf } from '../skills/state';
 import { storedObject } from '../stored-json';
 import { answered, applied, askAi, draftIn, itChanged, keptOff, mayLand, mustBeOn, mySkills, places, profileOf, putBack, recordOf, skillNames, stillRead, storedMatches, warnNotSaved, whyFailed } from './draft-run';
-import { personOf, plain, ResumesService, type Draft } from './resumes.service';
+import { plain } from './kept';
+import { toWord, wordName } from './word';
+import { personOf, ResumesService, type As, type Draft } from './resumes.service';
 import { buildContext } from './wording-check';
 import { applyPut, dismissed247, draftRecord, fromProposal, rebase } from './wording-draft';
 import { findTerms } from './wording-find';
@@ -110,7 +112,8 @@ export class WordingService implements OnModuleInit, OnModuleDestroy {
     // No await from the row's read to the write: nothing lands between them.
     const row = this.row();
     const career = readCareer(this.handle);
-    const state = row?.findingAt ? 'finding' : row?.state ?? 'none';
+    const stored = (row?.state ?? 'none') as WordingState; // the general one is never `deleted`
+    const state = row?.findingAt ? 'finding' : stored;
     const record = general.doc && recordOf(career);
     const ctx = record && buildContext(general.doc!, record, [], []);
     let draft = draftIn(row?.draftJson);
@@ -126,7 +129,7 @@ export class WordingService implements OnModuleInit, OnModuleDestroy {
     return {
       state,
       error: row?.error ?? null,
-      under: row?.findingAt ? row.state : null,
+      under: row?.findingAt ? stored : null,
       needsMatches: this.needsMatches(),
       updatedAt: row?.updatedAt.getTime() ?? null,
       draft,
@@ -236,13 +239,13 @@ export class WordingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The draft as shown. */
-  async pdf(): Promise<{ name: string; bytes: Buffer }> {
+  async pdf(as: As = 'pdf'): Promise<{ name: string; bytes: Buffer }> {
     const { doc, draft } = await this.get();
     // Only a ready draft has a document.
     if (!doc || !draft) throw new ConflictException('There is no PDF to download.');
     answered(draft);
     const d = await this.print(applied(recordOf(readCareer(this.handle)), draft).career);
-    return { name: d.view.generalName, bytes: d.pdf };
+    return as === 'word' ? { name: wordName(d.view.generalName), bytes: await toWord(d.doc!, d.rendered!.contact) } : { name: d.view.generalName, bytes: d.pdf };
   }
 
   private async run(signal: AbortSignal): Promise<void> {

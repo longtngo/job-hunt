@@ -2,12 +2,14 @@ import { ASK_MAX, JobResumePut } from '@jh/shared';
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Put, Query, StreamableFile } from '@nestjs/common';
 import { z } from 'zod';
 import { parse } from '../parse';
+import { AsQuery, download } from './download';
 import { JobResumeService } from './job-resume.service';
 
 const Approve = z.strictObject({ updatedAt: z.number(), hash: z.string() });
 const Undo = z.strictObject({ was: z.enum(['approve', 'keep']), at: z.number() });
 const Ask = z.strictObject({ updatedAt: z.number(), text: z.string().trim().min(1).max(ASK_MAX) });
-const Pdf = z.object({ of: z.enum(['draft', 'approved']) });
+const Pdf = AsQuery.extend({ of: z.enum(['draft', 'approved']) });
+const Sent = z.object({ sent: z.literal('true').optional() });
 
 /** A resume for one job (backlog 248). */
 @Controller('resumes/jobs')
@@ -58,19 +60,18 @@ export class JobResumeController {
     return this.service.stopAsk(id);
   }
 
-  @Delete(':id') delete(@Param('id', ParseIntPipe) id: number) {
-    return this.service.delete(id);
+  @Delete(':id') delete(@Param('id', ParseIntPipe) id: number, @Query() query: unknown) {
+    return this.service.delete(id, parse(Sent, query).sent === 'true');
   }
 
   @Get(':id/pdf') async pdf(@Param('id', ParseIntPipe) id: number, @Query() query: unknown) {
-    // The name is made of A-Z, a-z, 0-9 and dashes, so it needs no escaping in the header.
-    const { name, bytes } = await this.service.pdf(id, parse(Pdf, query).of);
-    return new StreamableFile(bytes, { type: 'application/pdf', disposition: `attachment; filename="${name}"` });
+    const { of, as } = parse(Pdf, query);
+    return download(await this.service.pdf(id, of, as), as);
   }
 
   /** What the employer has. Unnamed: the name is in the view, and an uploaded file's may hold what a header may not. */
-  @Get(':id/sent/:sent') sent(@Param('id', ParseIntPipe) id: number, @Param('sent', ParseIntPipe) sent: number) {
-    const { mimeType, bytes } = this.service.sentFile(id, sent);
+  @Get(':id/sent/:sent') async sent(@Param('id', ParseIntPipe) id: number, @Param('sent', ParseIntPipe) sent: number, @Query() query: unknown) {
+    const { mimeType, bytes } = await this.service.sentFile(id, sent, parse(AsQuery, query).as);
     return new StreamableFile(bytes, { type: mimeType, disposition: 'attachment' });
   }
 }

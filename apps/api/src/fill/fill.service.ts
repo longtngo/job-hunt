@@ -149,6 +149,7 @@ export class FillService implements OnModuleDestroy {
     // user says which, and until then nothing that reads a resume is filled. `b.resume`: what this form got before, or the user's answer.
     const own = job !== null && b.fields.length > 0 && b.resume !== 'general' && hasOwn(this.handle, job.id);
     const outdated = own ? await this.jobResumes.outOfDate(job.id) : null;
+    if (own) await this.jobResumes.withFile(job.id);
     // No await from here: one read, so the file, the answers, the drafts and the quote check agree.
     const old = outdated?.serious && b.resume === undefined && hasOwn(this.handle, job!.id) ? outdated : null;
     const unsure = !!maybe && b.resume === undefined && hasOwn(this.handle, maybe.id);

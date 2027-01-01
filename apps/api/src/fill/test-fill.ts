@@ -61,6 +61,7 @@ export async function setup() {
     applyEssay: vi.fn(),
     /** How a job's own resume differs from the record. */
     outOfDate: vi.fn(async (): Promise<Outdated | null> => null),
+    withFile: vi.fn(async (_jobId: number): Promise<void> => undefined),
     answers: new SavedAnswers(h),
     jobResumes: null as unknown as JobResumeService,
     links: null as unknown as LinksService,
@@ -86,7 +87,7 @@ export async function setup() {
   s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay } as unknown as Models;
   const enq = { onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, enqueue: () => 0 } as unknown as Enqueuer;
   s.links = new LinksService(h, new JobsService(h, enq, s.now), enq, s.now);
-  s.jobResumes = { outOfDate: s.outOfDate } as unknown as JobResumeService;
+  s.jobResumes = { outOfDate: s.outOfDate, withFile: s.withFile } as unknown as JobResumeService;
   return s;
 }
 export type Setup = Awaited<ReturnType<typeof setup>>;

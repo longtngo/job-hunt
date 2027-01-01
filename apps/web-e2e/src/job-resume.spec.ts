@@ -145,10 +145,15 @@ test('made, reviewed from its message, approved, downloaded, out of date, update
   await expect(tab.locator('mark').first()).toBeVisible();
   await expect(tab.getByRole('button', { name: '1 line left out' })).toBeVisible();
 
-  const download = page.waitForEvent('download');
-  await tab.getByRole('button', { name: 'Download' }).click();
-  // Initials stand first only where an earlier spec left a name.
-  expect((await download).suggestedFilename()).toMatch(new RegExp(`^([A-Z]+-)?Ledgerfiel-${id}\\.pdf$`));
+  for (const [as, ending] of [['PDF', 'pdf'], ['Word (.docx)', 'docx']]) {
+    await tab.getByRole('button', { name: 'Download' }).click();
+    // An entry takes no press just after it was drawn.
+    await page.waitForTimeout(900);
+    const download = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: as }).click();
+    // Initials stand first only where an earlier spec left a name.
+    expect((await download).suggestedFilename()).toMatch(new RegExp(`^([A-Z]+-)?Ledgerfiel-${id}\\.${ending}$`));
+  }
 
   await startDate(page, 'Mar 2021 - Present');
 

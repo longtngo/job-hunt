@@ -16,7 +16,9 @@ import { checkPdf, type Check } from './check';
 import { approved as approvedCopy, generalName, uploadName } from './current';
 import { buildDocument } from './document';
 import { readEmphasis } from './emphasis';
+import { plain } from './kept';
 import { PrintFailed, printPdf, render, type Rendered } from './print';
+import { toWord, wordName } from './word';
 
 export const PRINTER = Symbol('PRINTER');
 export type Printer = (r: Rendered) => Promise<{ pdf: Buffer; check: Check }>;
@@ -41,8 +43,8 @@ export type Shape = (doc: ResumeDoc) => { doc: ResumeDoc; gaps: Gap[] };
 type No = { state: 'not-read' | 'reading' | 'unmatched'; reason: string | null; action: 'career' | null };
 type Built = { doc: ResumeDoc; rendered: Rendered; gaps: Gap[] };
 export type JobDoc = Built | { cannot: Pick<No, 'reason' | 'action'> };
-/** The stored text of a resume, which every AI consumer reads: one printed line per line. `Rendered.text` is the check's. */
-export const plain = (r: Rendered) => r.lines.map((l) => l.text).join('\n');
+/** What a download is: the PDF, or the same words as a Word file (backlog 251). */
+export type As = 'pdf' | 'word';
 
 /** Who the resume is about, for what `sourceText` hides. */
 export const personOf = (p: typeof profile.$inferSelect): Person => {
@@ -125,11 +127,12 @@ export class ResumesService {
   }
 
   /** The approved copy while it is what the page shows, or while there is no other; else the ready draft. */
-  async pdf(): Promise<{ name: string; bytes: Buffer }> {
-    const { view, pdf } = await this.draftOf();
+  async pdf(as: As = 'pdf'): Promise<{ name: string; bytes: Buffer }> {
+    const { view, pdf, doc, rendered } = await this.draftOf();
     const bytes = view.approvedAt && !view.changed && !view.looks ? approvedCopy(this.handle, { pdf: resumes.approvedPdf })!.pdf : pdf;
     if (!bytes) throw new ConflictException('There is no PDF to download.');
-    return { name: view.generalName, bytes };
+    // Where the approved copy's PDF is given, the page's words are its words.
+    return as === 'word' ? { name: wordName(view.generalName), bytes: await toWord(doc!, rendered!.contact) } : { name: view.generalName, bytes };
   }
 
   /** The general resume, or the draft of a given record; without `wait` its print may still be under way. */

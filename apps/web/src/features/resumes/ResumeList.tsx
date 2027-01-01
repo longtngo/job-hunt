@@ -54,7 +54,7 @@ export function ResumeList({ general, rows, failed, onRetry, picked, onPick, fin
                 className={cn('block min-h-11 w-full border-b px-3.5 py-2.5 text-left text-sm', !compact && picked === r.jobId ? 'bg-accent' : 'hover:bg-muted')}>
                 <span className="flex flex-wrap items-center justify-between gap-x-2"><strong className="min-w-0 flex-[1_1_10rem] wrap-anywhere">{named(r.company) || r.title}</strong>{chipOf(r)}</span>
                 {named(r.company) && <span className="block truncate" title={r.title}>{r.title}</span>}
-                <span className="block truncate text-muted-foreground">{r.state === 'draft' ? 'Made' : r.state === 'sent' ? 'Sent' : 'Approved'} {dayOrToday(r.at)}</span>
+                <span className="block truncate text-muted-foreground">{r.state === 'draft' ? 'Made' : r.state === 'sent' ? 'Sent' : 'Approved'} {dayOrToday(r.at)}{r.done && '. Job is Done'}</span>
               </button>
             ))}
           </section>

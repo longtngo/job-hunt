@@ -258,7 +258,7 @@ describe('the general resume', () => {
   it('approve stores exactly what was shown (I3)', async () => {
     const v = await ready();
     const r = await svc.approve(v.hash!);
-    expect(rows()).toEqual([{ id: 1, jobId: null, approvedJson: expect.any(String), approvedText: 'Alex Doe\nSpringfield\n555-0100 • alex@example.com\nSUMMARY\nI build web services.', approvedPdf: Buffer.from('%PDF-draft'), approvedHash: v.hash, approvedAt: new Date(7), updatedAt: new Date(7), draftJson: null }]);
+    expect(rows()).toEqual([{ id: 1, jobId: null, approvedJson: expect.any(String), approvedText: 'Alex Doe\nSpringfield\n555-0100 • alex@example.com\nSUMMARY\nI build web services.', approvedPdf: Buffer.from('%PDF-draft'), approvedHash: v.hash, approvedAt: new Date(7), updatedAt: new Date(7), draftJson: null, fileCleanedAt: null }]);
     expect(JSON.parse(rows()[0].approvedJson).sections[0].title).toBe('SUMMARY');
     expect(r).toMatchObject({ state: 'ready', hash: v.hash, approvedAt: new Date(7).toISOString(), changed: false });
     expect(printer).toHaveBeenCalledTimes(1);
@@ -473,7 +473,7 @@ describe('the general resume', () => {
       release();
       const d = await waits;
       svc.approveRow(d);
-      expect(rows().slice(1)).toEqual([{ id: 2, jobId: null, approvedJson: JSON.stringify(d.doc), approvedText: `Alex Doe\nSpringfield\n555-0100 • alex@example.com\nSUMMARY\n${text}`, approvedPdf: Buffer.from(pdf), approvedHash: d.view.hash, approvedAt: new Date(7), updatedAt: new Date(7), draftJson: null }]);
+      expect(rows().slice(1)).toEqual([{ id: 2, jobId: null, approvedJson: JSON.stringify(d.doc), approvedText: `Alex Doe\nSpringfield\n555-0100 • alex@example.com\nSUMMARY\n${text}`, approvedPdf: Buffer.from(pdf), approvedHash: d.view.hash, approvedAt: new Date(7), updatedAt: new Date(7), draftJson: null, fileCleanedAt: null }]);
       expect(d.view.hash).toBe(printed.at(-1)!.hash);
     }
     expect(rows()[0].approvedText).toBe('FOR JOB 3');

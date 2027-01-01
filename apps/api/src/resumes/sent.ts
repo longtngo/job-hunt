@@ -1,7 +1,7 @@
 import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { readCareer } from '../career/state';
 import type { DbHandle } from '../db/db';
-import { resumes, sentResumes } from '../db/schema';
+import { resumeDrafts, resumes, sentResumes } from '../db/schema';
 import { resumeFor, type Source } from './current';
 
 /** Which resume went to an employer (backlog 249). Imported by services, imports none. Every write is synchronous, in the caller's
@@ -11,10 +11,12 @@ type Copy = Omit<typeof sentResumes.$inferInsert, 'id' | 'statusEventId' | 'sent
 
 /** The resume as it goes out now; null when its file cannot be read. `r`: what `resumeFor` gave for this job. */
 function copyOf(h: DbHandle, job: Job, r: ReturnType<typeof resumeFor>, at: Date): Copy | null {
-  if (!r.file) return null;
   const row = r.source === 'uploaded' ? undefined
-    : h.db.select({ docJson: resumes.approvedJson, draftJson: resumes.draftJson }).from(resumes).where(r.source === 'job' ? eq(resumes.jobId, job.id) : isNull(resumes.jobId)).get();
-  return { jobId: job.id, source: r.source, name: r.file.name, mimeType: r.file.mimeType, file: r.file.buffer, text: r.text, docJson: row?.docJson ?? null, draftJson: row?.draftJson ?? null, attachedAt: at };
+    : h.db.select({ docJson: resumes.approvedJson, draftJson: resumes.draftJson, fileCleanedAt: resumes.fileCleanedAt }).from(resumes).where(r.source === 'job' ? eq(resumes.jobId, job.id) : isNull(resumes.jobId)).get();
+  // One whose file was cleaned up is kept by its words (backlog 251).
+  const file = r.file ?? (row?.fileCleanedAt ? { name: r.name!, mimeType: 'application/pdf', buffer: Buffer.alloc(0) } : null);
+  if (!file) return null;
+  return { jobId: job.id, source: r.source, name: file.name, mimeType: file.mimeType, file: file.buffer, fileCleanedAt: row?.fileCleanedAt ?? null, text: r.text, docJson: row?.docJson ?? null, draftJson: row?.draftJson ?? null, attachedAt: at };
 }
 
 const attachedTo = (jobId: number) => and(eq(sentResumes.jobId, jobId), isNull(sentResumes.sentAt));
@@ -57,9 +59,18 @@ export function dropAttached(h: DbHandle, jobId: number): void {
 const META = { id: sentResumes.id, jobId: sentResumes.jobId, source: sentResumes.source, name: sentResumes.name, sentAt: sentResumes.sentAt };
 type Meta = { id: number; jobId: number; source: Source; name: string; sentAt: Date | null };
 
+/** A job's own resume goes for good: its words, its files and every copy of it that went out (backlog 251). Kept copies of the general or the
+ * uploaded resume stay. The row left says that there was one: without it a finished copy would be listed under another job (`foldsOf`). */
+export function deleteWords(h: DbHandle, jobId: number, at: Date): void {
+  h.db.delete(resumes).where(eq(resumes.jobId, jobId)).run();
+  h.db.delete(sentResumes).where(and(eq(sentResumes.jobId, jobId), eq(sentResumes.source, 'job'))).run();
+  h.db.delete(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).run();
+  h.db.insert(resumeDrafts).values({ jobId, state: 'deleted', updatedAt: at }).run();
+}
+
 /** The newest sent copy, with its words and without its file. */
 export function lastSent(h: DbHandle, jobId: number) {
-  return h.db.select({ ...META, text: sentResumes.text, docJson: sentResumes.docJson, draftJson: sentResumes.draftJson }).from(sentResumes)
+  return h.db.select({ ...META, text: sentResumes.text, docJson: sentResumes.docJson, draftJson: sentResumes.draftJson, fileCleanedAt: sentResumes.fileCleanedAt }).from(sentResumes)
     .where(and(eq(sentResumes.jobId, jobId), isNotNull(sentResumes.sentAt))).orderBy(desc(sentResumes.id)).limit(1).get();
 }
 
@@ -78,6 +89,6 @@ export const sentEvents = (h: DbHandle, jobId: number): (number | null)[] =>
 
 /** The bytes that went out. */
 export const sentFile = (h: DbHandle, jobId: number, id: number) =>
-  h.db.select({ mimeType: sentResumes.mimeType, file: sentResumes.file }).from(sentResumes)
+  h.db.select({ name: sentResumes.name, mimeType: sentResumes.mimeType, file: sentResumes.file, text: sentResumes.text, docJson: sentResumes.docJson, draftJson: sentResumes.draftJson, fileCleanedAt: sentResumes.fileCleanedAt }).from(sentResumes)
     .where(and(eq(sentResumes.id, id), eq(sentResumes.jobId, jobId), isNotNull(sentResumes.sentAt))).get();
 

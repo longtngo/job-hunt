@@ -18,6 +18,7 @@ export const server = setupServer(
   http.get('*/api/career', () => HttpResponse.json({ on: false, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 })),
   // No job has a resume by default.
   http.get('*/api/resumes/jobs', () => HttpResponse.json([])),
+  http.get('*/api/resumes/cleanup', () => HttpResponse.json({ days: 90, purge: { key: 'k0', jobs: [] } })),
   // A job whose match is on asks for its skills: by default there is nothing to show.
   http.get('*/api/jobs/:id/skills', () => HttpResponse.json({ reason: 'off', error: null, result: null, waiting: null })),
 );

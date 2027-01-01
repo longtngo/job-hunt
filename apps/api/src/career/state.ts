@@ -11,7 +11,7 @@ export type CareerRow = typeof career.$inferSelect;
 export function readCareer(h: DbHandle): CareerRow {
   return h.db.select().from(career).where(eq(career.id, 1)).get() ?? {
     id: 1, enabled: false, state: 'none', error: null, careerJson: null, pagesJson: null,
-    resumeHash: null, linkedinHash: null, resumeReadAt: null, linkedinReadAt: null, heldKey: null, version: 0,
+    resumeHash: null, linkedinHash: null, resumeReadAt: null, linkedinReadAt: null, heldKey: null, version: 0, cleanDays: 90,
   };
 }
 

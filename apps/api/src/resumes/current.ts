@@ -76,9 +76,9 @@ export const hasOwn = (h: DbHandle, jobId: number): boolean =>
   readCareer(h).enabled && !!h.db.select({ id: resumes.id }).from(resumes).where(eq(resumes.jobId, jobId)).get();
 
 /** `job`: one the caller is sure of; its own approved resume goes out when it has one. `name` is set whenever the profile has a resume
- * file, also one that cannot be read (`file` null). */
+ * file, also one that cannot be read, or was cleaned up (`file` null; `JobResumeService.withFile` prints it again). */
 export function resumeFor(h: DbHandle, home: string, job: { id: number; company: string } | null): { text: string | null; file: ResumeFile | null; name: string | null; source: Source; approvedAt: string | null } {
-  const columns = { approvedText: resumes.approvedText, approvedAt: resumes.approvedAt, approvedPdf: resumes.approvedPdf };
+  const columns = { approvedText: resumes.approvedText, approvedAt: resumes.approvedAt, approvedPdf: resumes.approvedPdf, fileCleanedAt: resumes.fileCleanedAt };
   const own = job && readCareer(h).enabled ? h.db.select(columns).from(resumes).where(eq(resumes.jobId, job.id)).get() : undefined;
   const row = own ?? approved(h, columns);
   const p = profileRow(h);
@@ -92,6 +92,6 @@ export function resumeFor(h: DbHandle, home: string, job: { id: number; company:
     source: own ? 'job' : 'general',
     approvedAt: row.approvedAt.toISOString(),
     name,
-    file: { name, mimeType: 'application/pdf', buffer: row.approvedPdf },
+    file: row.fileCleanedAt ? null : { name, mimeType: 'application/pdf', buffer: row.approvedPdf },
   };
 }

@@ -53,7 +53,7 @@ const cssString = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").r
 const oneLine = (s: string | null) => sub(s ?? '').replace(/\s+/g, ' ').trim();
 
 /** An address that means the same as a `mailto:` link: no character a URL reads as anything else. */
-const MAIL = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+export const MAIL = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const mail = (email: string) => (MAIL.test(email) ? `<a href="mailto:${esc(email)}">${esc(email)}</a>` : esc(email));
 
 /** Escaped text with `<b>`/`<i>` around each run's first occurrence after the one before. */
@@ -75,7 +75,7 @@ function rich(text: string, runs: Run[]) {
 }
 
 /** The builder makes a pair only of "Label: rest"; anything else prints as a plain line. */
-const isPair = (b: Block | undefined) => b?.kind === 'pair' && b.text.includes(': ');
+export const isPair = (b: Block | undefined) => b?.kind === 'pair' && b.text.includes(': ');
 
 /** A pair's two cells; each takes the runs on its own. */
 export const cells = (text: string) => {

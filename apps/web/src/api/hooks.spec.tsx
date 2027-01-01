@@ -1181,7 +1181,7 @@ describe('the general resume', () => {
     Object.assign(URL, { createObjectURL: made, revokeObjectURL: freed });
     const clicked: string[] = [];
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicked.push(`${this.download} ${this.href} ${freed.mock.calls.length}`); });
-    await downloadGeneral();
+    await downloadGeneral('pdf');
     click.mockRestore();
     expect(clicked).toEqual(['AD-Resume.pdf blob:x 0']);
     // Not in the click's own turn: older Safari has not started on the address yet.

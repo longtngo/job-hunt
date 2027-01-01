@@ -49,6 +49,8 @@ afterEach(() => {
   stop();
 });
 
+/** What is left of a deleted resume: that there was one. */
+const DELETED = expect.objectContaining({ state: 'deleted', draftJson: null, undoJson: null, undoPdf: null, findingAt: null, error: null });
 const draftRow = (jobId: number) => h.db.select().from(resumeDrafts).where(eq(resumeDrafts.jobId, jobId)).get();
 const approvedRow = (jobId: number) => h.db.select().from(resumes).where(eq(resumes.jobId, jobId)).get();
 const settled = (jobId: number) => vi.waitFor(() => expect(draftRow(jobId)?.findingAt ?? null).toBeNull());
@@ -186,7 +188,7 @@ describe('a job resume (backlog 248)', () => {
     expect(ai.of('jobResume')[0].signal.aborted).toBe(true);
     ai.of('jobResume')[0].reply(REPLY);
     await new Promise((done) => setTimeout(done, 30));
-    expect(draftRow(10)).toBeUndefined();
+    expect(draftRow(10)).toEqual(DELETED);
   });
 
   it('a stopped run that fails late does not fail the run after it', async () => {
@@ -235,13 +237,27 @@ describe('a job resume (backlog 248)', () => {
     expect(draftRow(10)).toMatchObject({ state: 'failed', draftJson: null, error: 'Your resume changed.' });
   });
 
+  it('Stop of a resume made again after a Delete still says that there was one (backlog 251)', async () => {
+    await made();
+    await svc.delete(10);
+    ai.plan = () => HOLD;
+    expect((await svc.make(10)).state).toBe('making');
+    expect((await svc.stop(10)).state).toBe('none');
+    expect(draftRow(10)).toEqual(DELETED);
+    ai.plan = () => REPLY;
+    expect((await made()).state).toBe('draft');
+    await svc.make(11);
+    await svc.stop(11);
+    expect(draftRow(11)).toBeUndefined();
+  });
+
   it('a draft that cannot be read is failed with what to do, and Delete removes it alone', async () => {
     await made();
     await made(11);
     h.db.update(resumeDrafts).set({ draftJson: '{', undoJson: '{' }).where(eq(resumeDrafts.jobId, 10)).run();
     expect(await svc.get(10)).toMatchObject({ state: 'failed', error: 'The resume could not be read. Delete it and create it again.', unreadable: true, review: null, undo: null });
     await svc.delete(10);
-    expect([draftRow(10), draftRow(11)!.state]).toEqual([undefined, 'ready']);
+    expect([draftRow(10), draftRow(11)!.state]).toEqual([DELETED, 'ready']);
   });
 
   it('a restart fails every job that was making, and no other row', async () => {
@@ -408,7 +424,8 @@ describe('a job resume (backlog 248)', () => {
     await reopened(11);
     const other = [draftRow(11), approvedRow(11)];
     await svc.delete(10);
-    expect([draftRow(10), approvedRow(10)]).toEqual([undefined, undefined]);
+    expect([draftRow(10), approvedRow(10)]).toEqual([DELETED, undefined]);
+    await expect(svc.delete(10)).rejects.toThrow('It changed');
     expect([draftRow(11), approvedRow(11)]).toEqual(other);
   });
 
@@ -691,6 +708,13 @@ describe('a job resume (backlog 248)', () => {
     expect((await svc.get(11)).same).toBeNull();
   });
 
+  it('approving again over a copy whose file was cleaned up keeps the new file (backlog 251)', async () => {
+    await reopened();
+    h.db.update(resumes).set({ approvedPdf: Buffer.alloc(0), fileCleanedAt: new Date(1) }).where(eq(resumes.jobId, 10)).run();
+    expect((await approve()).approved?.cleaned).toBeUndefined();
+    expect([approvedRow(10)!.approvedPdf.length > 0, approvedRow(10)!.fileCleanedAt]).toEqual([true, null]);
+  });
+
   it('one print serves two asks for the same document, and the next ask prints again', async () => {
     await made();
     const open = holdPrints();
@@ -718,7 +742,7 @@ describe('a resume that was sent (backlog 249)', () => {
     expect([view.state, view.approved, view.review, view.undo]).toEqual(['sent', null, null, null]);
     const { doc, draft, ids, gaps, contact: header } = before.approved!;
     expect(view.sent).toMatchObject({ source: 'job', copy: { doc, draft, ids, gaps, contact: header } });
-    expect(svc.sentFile(10, view.sent!.id)).toEqual({ mimeType: 'application/pdf', bytes: file });
+    expect(await svc.sentFile(10, view.sent!.id)).toEqual({ mimeType: 'application/pdf', bytes: file });
     expect(await svc.list()).toEqual([expect.objectContaining({ jobId: 10, state: 'sent', at: view.sent!.at, outdated: null })]);
     const rows = () => [draftRow(10), approvedRow(10)];
     const was = rows();
@@ -770,7 +794,7 @@ describe('a resume that was sent (backlog 249)', () => {
     const row = { jobId: 11, source: 'uploaded' as const, name: 'cv.docx', mimeType: 'application/msword', file: Buffer.from('x'), attachedAt: new Date(1) };
     const attached = h.db.insert(sentResumes).values(row).returning({ id: sentResumes.id }).get().id;
     expect((await svc.get(11)).sent).toBeNull();
-    expect(() => svc.sentFile(11, attached)).toThrow(NotFoundException);
+    await expect(svc.sentFile(11, attached)).rejects.toThrow(NotFoundException);
     h.db.insert(sentResumes).values({ ...row, sentAt: new Date(2) }).run();
     expect((await svc.get(11)).sent).toMatchObject({ name: 'cv.docx', copy: null });
   });
