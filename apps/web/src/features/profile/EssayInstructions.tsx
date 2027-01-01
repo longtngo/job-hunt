@@ -29,6 +29,10 @@ export function EssayInstructions({ p }: { p: ProfileData }) {
   const cancels = useRef(0); // a save answered after a Cancel closes nothing and clears nothing; one sent after it does
   const [open, setOpen] = useState(left); // a draft found waiting opens again, and takes no focus
   const quiet = useRef(left); // only that first time: Edit pressed later takes it
+  // The page was left: nothing to look for, also when the answer to a save comes after that.
+  const here = useRef(false);
+  const looking = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => { here.current = true; return () => { here.current = false; clearTimeout(looking.current); }; }, []);
 
   /** Closes the box and puts focus on what opened it: Edit when text is saved, Add instructions when none is. */
   const close = (to: string) => {
@@ -39,9 +43,10 @@ export function EssayInstructions({ p }: { p: ProfileData }) {
     // That button is drawn once the saved text lands: look for it, a moment at a time.
     let tries = 20;
     const settle = () => {
+      if (!here.current || !focusLost(null)) return; // somewhere else since: it stays there
       const at = document.querySelector<HTMLElement>(to.trim() ? '#essay-instructions [data-edit]' : '#essay-instructions [data-add]');
       if (at) at.focus({ preventScroll: true });
-      else if (--tries > 0) setTimeout(settle, 25);
+      else if (--tries > 0) looking.current = setTimeout(settle, 25);
     };
     settle();
   };

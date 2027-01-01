@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { ESSAY_INSTRUCTIONS_MAX } from '@jh/shared';
@@ -271,6 +271,52 @@ describe('Essay instructions', () => {
     openBox(); typed('dropped'); cancel();
     openBox(); typed('New'); save();
     await waitFor(() => expect(shown()?.textContent).toBe('New'));
+  });
+
+  /** Counts the looks for the button that opened the box. */
+  const looks = () => {
+    const all = vi.spyOn(document, 'querySelector');
+    return () => all.mock.calls.filter(([q]) => q.startsWith('#essay-instructions')).length;
+  };
+  /** Saved, as the server says, but without the text: the button is never drawn, so it is looked for to the end. */
+  const noText = () => HttpResponse.json(profile());
+
+  it('the page left while the button is looked for: the looking ends', async () => {
+    await open({}, noText);
+    openBox(); typed('Keep it short.');
+    const n = looks();
+    save();
+    await waitFor(() => expect(n()).toBeGreaterThan(1));
+    cleanup();
+    const then = n();
+    await settle(120);
+    expect(n()).toBe(then);
+  });
+
+  it('the page left while the save is out: its answer looks for nothing', async () => {
+    const patches = await open({}, noText, 30);
+    openBox(); typed('Keep it short.');
+    save();
+    await waitFor(() => expect(patches).toHaveLength(1));
+    cleanup();
+    const n = looks();
+    await settle(150);
+    expect(n()).toBe(0);
+  });
+
+  it('focus moved elsewhere while the button is looked for stays there', async () => {
+    await open({}, noText);
+    openBox(); typed('Keep it short.');
+    const n = looks();
+    save();
+    await waitFor(() => expect(n()).toBeGreaterThan(1));
+    const other = document.querySelector<HTMLElement>('#application-details input')!;
+    other.focus();
+    await settle(50);
+    const then = n();
+    await settle(120);
+    expect(n()).toBe(then);
+    expect(document.activeElement).toBe(other);
   });
 
   it('a draft found waiting opens the box without focus; Edit pressed after that focuses it', async () => {
