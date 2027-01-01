@@ -185,6 +185,21 @@ describe('Same job as another... in the menu', () => {
     expect(sent.at(-1)).toEqual(['undo', { change: 5 }]);
   });
 
+  it('while one is out the picked row keeps the cursor and a second press sends nothing', async () => {
+    let land!: (r: LinkResult) => void;
+    answers = [new Promise<LinkResult>((r) => { land = r; })];
+    const d = await pick();
+    const row = (await d.findByText('Backend Engineer')).closest('button')!;
+    row.focus();
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+    fireEvent.click(row);
+    await waitFor(() => expect(row.getAttribute('aria-disabled')).toBe('true'));
+    fireEvent.click(row);
+    expect(document.activeElement).toBe(row);
+    await act(async () => { land(linked()); });
+    expect(sent.filter(([path]) => path === '1/same-as')).toHaveLength(1);
+  });
+
   it('a job that stays says why; Cancel goes back to the list, the other way round names the picked one', async () => {
     const d = await pick();
     answers = [{ state: 'kept', why: 'work', reverse: true, job: ref(1, 'This', 'Acme') }, { state: 'kept', why: 'hand', reverse: false, job: ref(1, 'This', 'Acme') }, { state: 'kept', why: 'work', reverse: true, job: ref(1, 'This', 'Acme') }, linked({ site: 'Ashby' })];

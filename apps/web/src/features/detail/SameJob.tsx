@@ -25,8 +25,8 @@ function JobPicker({ jobId, disabled, onPick }: { jobId: number; disabled: boole
   const row = (j: JobPick) => (
     <li key={j.id}>
       <button
-        type="button" data-pick={j.id} disabled={disabled} onClick={(e) => { if (!soon(e)) onPick(j); }}
-        className="block min-h-11 w-full cursor-pointer rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60"
+        type="button" data-pick={j.id} aria-disabled={disabled || undefined} onClick={(e) => { if (!disabled && !soon(e)) onPick(j); }}
+        className="block min-h-11 w-full cursor-pointer rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 aria-disabled:opacity-60"
       >
         <span className="line-clamp-4 font-medium wrap-anywhere">{j.title}</span>
         <span className="block text-xs text-muted-foreground wrap-anywhere">{[j.company, j.standing, j.site].join(' · ')}</span>
