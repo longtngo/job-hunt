@@ -567,7 +567,7 @@ describe('sanitize 2, batch A', () => {
     expect(names('Legal Name - Last Name')).toMatchObject({ value: 'King Lovelace', source: 'profile' });
     for (const l of ['Legal first name', 'Given name(s)']) expect(names(l)).toMatchObject({ value: 'Ada', source: 'profile' });
     for (const l of ['Family name', 'Surname']) expect(names(l)).toMatchObject({ value: 'King Lovelace', source: 'profile' });
-    expect(one(f('Referrer first name')).plan).toBeUndefined();
+    expect(one(f('Referrer first name')).plan).toEqual({ fieldId: expect.any(String), action: 'skip' }); // another person
   });
 
   it('A8: "currently authorized to work" fills from the profile', () => {

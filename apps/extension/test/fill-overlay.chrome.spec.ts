@@ -1,6 +1,6 @@
 // The tags on the fields (ui-spec "on a field"; I8, I9) in real Chrome: words, strip, Clear, keys.
 import { describe, expect, it } from 'vitest';
-import { QUOTE, SECOND_QUOTE, wait, until, doc, FORM, h, app, page, tabId, load, press, content, drawn, stateOf, kinds, find, button, stripOpen, mouse, click, middle, focused, shot, filled, boxes, setup } from './fill-overlay';
+import { QUOTE, SECOND_QUOTE, wait, until, doc, FORM, h, app, page, tabId, load, press, content, drawn, stateOf, kinds, find, button, stripOpen, mouse, click, middle, focused, shot, filled, boxes, toStripOk, setup } from './fill-overlay';
 
 describe('the tags on the fields (real Chrome)', () => {
   setup();
@@ -27,20 +27,21 @@ describe('the tags on the fields (real Chrome)', () => {
     await shot('filled-first');
   });
 
-  it('the strip gives the source; Looks right goes to the next AI answer with the cursor in its field', async () => {
+  it('the strip gives the source; Looks right goes to the next AI answer with the cursor on ours', async () => {
     await filled();
     await click('Written by AI', 'Years of TypeScript');
     expect((await find((d) => d.cls === 'src')).data).toBe(`Resume: “${QUOTE}”`);
     await click('Looks right', 'Years of TypeScript');
     await until(() => stateOf('Years'), (s) => s === 'checked');
-    expect(await focused()).toBe('heard');
+    // A list is no text box: the cursor waits on its strip.
+    await find((d) => d.cls === 'strip' && d.focused);
     await find((d) => d.cls === 'src' && d.data === `Resume: “${SECOND_QUOTE}”`);
     await click('Looks right', 'Heard from');
     await click('Looks right', 'Why us');
     await until(() => stateOf('Why us'), (s) => s === 'checked');
-    // None left: the cursor stays in the last one, and the strip closes.
+    // None left: the cursor stays on the last one's tag, and the strip closes.
     await until(stripOpen, (v) => !v);
-    expect(await focused()).toBe('why');
+    await find((d) => d.focused && d.k.startsWith('box:'));
     expect((await kinds()).filter((k) => k === 'Checked')).toHaveLength(3);
   });
 
@@ -51,7 +52,8 @@ describe('the tags on the fields (real Chrome)', () => {
     const clear = await button('Clear', 'Years of TypeScript');
     await click('Clear', 'Years of TypeScript');
     await until(() => page.inputValue('[name=years]'), (v) => v === '');
-    await find((d) => d.label === 'Put back: Years of TypeScript' && d.focused);
+    await find((d) => d.label === 'Put back: Years of TypeScript');
+    await find((d) => d.cls === 'strip' && d.focused);
     const back = await button('Put back', 'Years of TypeScript');
     expect(Math.abs(back.x - clear.x) + Math.abs(back.y - clear.y)).toBeLessThan(1);
     await click('Put back', 'Years of TypeScript');
@@ -129,8 +131,7 @@ describe('the tags on the fields (real Chrome)', () => {
     await wait(900);
     await page.keyboard.press('Enter');
     await until(stripOpen, (v) => v);
-    await page.keyboard.press('Tab');
-    expect((await find((d) => d.focused)).label).toBe('Looks right: Years of TypeScript');
+    expect((await toStripOk()).label).toBe('Looks right: Years of TypeScript');
     await page.keyboard.press('Escape');
     await until(stripOpen, (v) => !v);
     expect((await find((d) => d.focused)).label).toBe('Written by AI: Years of TypeScript');
@@ -139,7 +140,11 @@ describe('the tags on the fields (real Chrome)', () => {
     expect(await focused()).toBe('years');
     await page.keyboard.press('Tab');
     expect((await find((d) => d.focused)).label).toBe('Written by AI: Years of TypeScript');
-    // Past our last button, Tab goes on from the field as the page has it.
+    // Past the check and the cross, our last buttons, Tab goes on from the field as the page has it.
+    for (const word of ['Looks right', 'Clear']) {
+      await page.keyboard.press('Tab');
+      expect((await find((d) => d.focused)).label).toBe(`${word}: Years of TypeScript`);
+    }
     await page.keyboard.press('Tab');
     expect(await focused()).toBe('heard');
     await click('Written by AI', 'Years of TypeScript');

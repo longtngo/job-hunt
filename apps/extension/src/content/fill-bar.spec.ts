@@ -114,7 +114,7 @@ it.each([
 });
 
 describe('the bar of a run', () => {
-  type E = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string };
+  type E = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean };
   const e = (id: string, state: string, more: Partial<E> = {}): E => ({ id, label: `Q ${id}`, required: true, state, ...more });
   const counts = (entries: E[]) => ({
     check: entries.filter((x) => x.state === 'ai' || x.unchecked).length,
@@ -261,8 +261,13 @@ describe('the bar of a run', () => {
     });
 
     it('names a saved answer to check by its own word', () => {
-      open([e('1', 'ai', { basis: 'saved' }), e('2', 'ai')]);
-      expect(rows()).toEqual([`Q 1: ${TEXTS.tagSaved}`, `Q 2: ${TEXTS.tagAi}`]);
+      open([e('1', 'ai', { basis: 'saved' }), e('2', 'ai'), e('3', 'ai', { basis: 'guess' })]);
+      expect(rows()).toEqual([`Q 1: ${TEXTS.tagSaved}`, `Q 2: ${TEXTS.tagAi}`, `Q 3: ${TEXTS.tagGuess}`]);
+    });
+
+    it('a row whose Clear is being carried out says so', () => {
+      open([e('1', 'writing', { taking: true }), e('2', 'writing')]);
+      expect(rows()).toEqual([`Q 1: ${TEXTS.takingOut}`, `Q 2: ${TEXTS.starting}`]);
     });
 
     it('draws a label as the page wrote it, never as markup or as text a find could read', () => {
@@ -323,6 +328,20 @@ describe('the bar of a run', () => {
     show('done', [e('1', 'ai'), e('2', 'yours'), e('3', 'left'), e('4', 'ai')]);
     for (let i = 0; i < 4; i++) press1('next');
     expect(sent().map((x) => (x as { id: string }).id)).toEqual(['1', '3', '4', '1']);
+  });
+
+  it.each([
+    [[e('1', 'ai'), e('2', 'left')], TEXTS.nextCheck],
+    [[e('1', 'checked'), e('2', 'left')], TEXTS.nextYou],
+  ])('the main button says what it goes to next', (entries, word) => {
+    show('done', entries);
+    expect(q('next')!.dataset['t'] ?? q('next')!.textContent).toBe(word);
+  });
+
+  it('with only optional ones left there is nothing to go to, and no button for it', () => {
+    const entries = [e('1', 'checked'), e('2', 'left', { required: false })];
+    m.fillBar.show(state('done', entries, { counts: { ...counts(entries), optional: 1 } }));
+    expect(q('next')).toBeNull();
   });
 
   it('minimised stays for the run, and a new run opens again', () => {
@@ -644,6 +663,17 @@ describe('the bar of a run', () => {
     // One place tries at most eight spots; twenty changes in a second are placed about four times, not twenty.
     expect(places).toBeGreaterThan(0);
     expect(places).toBeLessThanOrEqual(5);
+  });
+
+  it('focus let go to an element on no page (our own dropdown left) is forgotten', () => {
+    const field = document.getElementById('a') as HTMLElement;
+    field.focus();
+    field.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.createElement('i') }));
+    field.blur = () => undefined;
+    m.fillBar.show(m.barState({ name: 'no-form' }));
+    buttons()[0].focus();
+    click(TEXTS.close);
+    expect(document.activeElement).not.toBe(field);
   });
 
   it('Close gives the cursor back to the page, and Escape in the card does the same', () => {

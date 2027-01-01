@@ -3,8 +3,10 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { mapLeftover } from '../apply/ai-map';
 import { classOf, type FillPlan, resolveRules, selfIdTopic } from '../apply/resolve';
 import { BASE, row, ROWS } from '../apply/self-id.fixture';
+import { savedKey } from '../apply/saved-answers';
 import { putCareer } from '../career/state';
 import { profile, resumes } from '../db/schema';
 import { FillService } from './fill.service';
@@ -150,10 +152,11 @@ describe('what the AI wrote is checked', () => {
     return done(start(fields));
   };
 
-  it('a guess, unknown, a missing row and a flagged field are left', async () => {
+  it('a guess is kept and marked; unknown, a missing row and a flagged field are left', async () => {
     const r = await run([field('a', 'Q1'), field('b', 'Q2'), field('c', 'Q3'), field('d', 'Q4'), field('e', 'Q5')],
       { id: 'a', value: 'x', basis: 'guess' }, { id: 'b', value: 'x', basis: 'unknown' }, { id: 'c', value: 'x', aimedAtAi: true }, { id: 'e', value: null });
-    expect(['a', 'b', 'c', 'd', 'e'].map((id) => why(item(r, id)))).toEqual(['no-answer', 'no-answer', 'trap', 'no-answer', 'no-answer']);
+    expect(item(r, 'a')).toMatchObject({ state: 'fill', value: 'x', from: 'ai', basis: 'guess' });
+    expect(['b', 'c', 'd', 'e'].map((id) => why(item(r, id)))).toEqual(['no-answer', 'trap', 'no-answer', 'no-answer']);
     expect(item(r, 'c')).toMatchObject({ aimed: true });
   });
 
@@ -457,13 +460,15 @@ describe('options that read the same', () => {
 });
 
 describe('a throw in the background', () => {
-  type Inner = { answered: (...a: unknown[]) => unknown; call: (...a: unknown[]) => Promise<unknown> };
+  type Inner = { call: (...a: unknown[]) => Promise<unknown>; live: Map<string, { items: Map<string, FillItem> }> };
   const boom = () => { throw new TypeError('SECRET-MESSAGE'); };
   it('fails what the map call still had pending', async () => {
-    const real = (fill as unknown as Inner).answered.bind(fill);
     s.onMap = answer({ id: 'a', value: 'one' }, { id: 'b', value: 'two' }, { id: 'c', value: 'three' });
-    vi.spyOn(fill as unknown as Inner, 'answered').mockImplementationOnce(real).mockImplementationOnce(boom);
-    const r = await done(start([field('a', 'Q1'), field('b', 'Q2'), field('c', 'Q3'), field('n', 'Full name')]));
+    const first = start([field('a', 'Q1'), field('b', 'Q2'), field('c', 'Q3'), field('n', 'Full name')]);
+    const { items } = (fill as unknown as Inner).live.get(first.id)!;
+    const set = items.set.bind(items);
+    vi.spyOn(items, 'set').mockImplementationOnce(set).mockImplementationOnce(boom); // the second answer's write
+    const r = await done(first);
     expect(r.items.map(value)).toEqual(['one', 'ai-failed', 'ai-failed', 'Ada Byron']);
     expect(JSON.stringify(logged)).toContain('"error":"TypeError"');
     expect(JSON.stringify(logged)).not.toContain('SECRET-MESSAGE');
@@ -663,7 +668,272 @@ describe('held questions (backlog 264): both fillers, one answer, no AI', () => 
   });
 });
 
-it('the old applyMap caller\'s prompt and schema are unchanged (I12)', () => {
+describe('one AI call and one set of checks for both fillers (backlog 264)', () => {
+  const YN: Partial<Parameters<typeof field>[2]> = { kind: 'radio', options: ['Yes', 'No'] };
+  type F = [label: string, o?: Partial<Parameters<typeof field>[2]>];
+  const planned = (p: FillPlan) => (p.action === 'ask' ? 'ask' : p.action === 'skip' ? 'skip' : p.value!);
+  const shown = (i: FillItem) => (i.state === 'fill' ? i.value : why(i));
+  const marked = (i: FillItem) => (i.state === 'fill' ? [i.value, i.basis, i.quote].filter(Boolean).join(' | ') : why(i));
+  /** The same fields and reply through Apply for me and through Fill the form. */
+  const both = async (rows: [F, Omit<Row, 'id'>][], saved: [string, string][] = [], details: typeof DETAILS & { earliestStart?: string } = DETAILS, resume = RESUME) => {
+    s.h.db.update(profile).set({ applyJson: JSON.stringify(details), resumeText: resume }).where(eq(profile.id, 1)).run();
+    for (const [question, a] of saved) if (!s.answers.list().some((x) => x.question === question)) s.answers.add({ question, answer: a });
+    const fields = rows.map(([[label, o]], i) => field(`f${i}`, label, o));
+    s.onMap = ({ prompt }) => ({ fields: idsIn(prompt).map((id) => ({ value: null, basis: 'guess', essay: false, ...rows[Number(id.slice(1))][1], id })) });
+    const plans = await mapLeftover(fields, { details, resumeName: null, saved: s.answers.list(), answers: {} }, { models: s.models, job: { company: '', title: '' }, resume, signal: new AbortController().signal });
+    const r = await done(start(fields));
+    return { plans, items: r.items, apply: plans.map(planned), fill: r.items.map(shown) };
+  };
+
+  it('J1: both send the same main prompt, hidden characters and all', async () => {
+    await both([[['Pre\u00adferred shell', { section: 'Too\u200bls' }], {}], [['Editor?', YN], {}]], [['Favourite editor', 'vim']]);
+    expect(s.map).toHaveLength(2);
+    expect(s.map[0].prompt).toContain('"label":"Preferred shell"');
+    expect(s.map[1].prompt).toBe(s.map[0].prompt);
+  });
+
+  it('J2: a saved answer reaches free text only for a question that shares a word with its own, whatever basis is claimed', async () => {
+    const t = (label: string, value: string, o: Omit<Row, 'id'> = {}): [F, Omit<Row, 'id'>] => [[label], { value, ...o }];
+    const r = await both([
+      t('Which shell?', 'I use vim daily'), t('Which shell?', 'vim', { basis: 'profile' }), t('Which shell?', 'vim', { basis: 'resume' }),
+      t('Which shell?', 'vim', { basis: 'saved', saved: 0 }), t('Which editor?', 'retyped', { basis: 'saved', saved: 0 }),
+      t('Which editor?', 'vim, mostly'),
+      // accepted: under 3 characters, a bare yes or number, part of a longer word, or also in the profile or the resume
+      t('Which shell?', 'Go'), t('Which shell?', 'Yes'), t('Which shell?', '100'), t('Which shell?', 'vimscript'), t('Where from?', 'Austin'), t('Which language?', 'TypeScript'),
+      // unknown is no answer, even with a saved answer's place beside it
+      t('Which editor?', 'vim', { basis: 'unknown', saved: 0 }),
+      // the first place is inside a longer word, the second is the saved answer
+      t('Which shell?', 'vimscript and vim'),
+      // inside a longer word on the left
+      t('Which shell?', 'gvim'),
+      // a saved place under another claimed basis: their own words still
+      t('Which editor?', 'retyped', { basis: 'profile', saved: 0 }),
+    ], [['Favourite editor', 'vim'], ['Best board game', 'Go'], ['Weekend work', 'Yes'], ['Team size', '100'], ['Home town', 'Austin'], ['Strongest skill', 'TypeScript']]);
+    const want = ['ask', 'ask', 'ask', 'ask', 'vim', 'vim, mostly', 'Go', 'Yes', '100', 'vimscript', 'Austin', 'TypeScript', 'ask', 'ask', 'gvim', 'vim'];
+    expect(r.apply).toEqual(want);
+    expect(r.fill).toEqual(want.map((w) => (w === 'ask' ? 'no-answer' : w)));
+    expect(r.plans[4]).toMatchObject({ source: 'guess', savedId: s.answers.list().find((x) => x.answer === 'vim')!.id });
+    expect(r.plans[4].guess).toBeUndefined();
+    expect(r.items[4]).not.toHaveProperty('basis'); // their own words are no guess
+    // flagged by the model: its saved answer is not written either
+    const flagged = await both([t('Which editor?', 'vim', { basis: 'saved', saved: 0, aimedAtAi: true })]);
+    expect([flagged.apply, flagged.fill]).toEqual([['ask'], ['trap']]);
+  });
+
+  it('J2: a saved "Current company" answers who the current employer is', async () => {
+    const r = await both([[['Who is your current employer?'], { value: 'x', basis: 'saved', saved: 0 }]], [['Current company', 'Initech']]);
+    expect([r.apply, r.fill]).toEqual([['Initech'], ['Initech']]);
+  });
+
+  it('J3: an answer holding details nobody asked for is written by neither; the name and city are not such details', async () => {
+    const t = (label: string, value: string): [F, Omit<Row, 'id'>] => [[label], { value }];
+    const r = await both([
+      t('Reach you how?', 'ada@byron.test, 512 555 0100'), t('Main tool?', 'at 90000 to 120000 USD'), t('Who?', 'Ada Byron, ada@byron.test'),
+      t('Where?', 'Salt Lake City, ada@byron.test'),
+    ], [['Desired salary', '90000 to 120000 USD'], ['Emergency contact name', 'Ada Byron'], ['Emergency contact city', 'Salt Lake City']], { ...DETAILS, city: 'Salt Lake City' }); // none is sent
+    const want = ['ask', 'ask', 'Ada Byron, ada@byron.test', 'Salt Lake City, ada@byron.test'];
+    expect(r.apply).toEqual(want);
+    expect(r.fill).toEqual(want.map((w) => (w === 'ask' ? 'no-answer' : w)));
+  });
+
+  it('J3: a value the profile holds is not a saved answer the AI leaked', async () => {
+    const r = await both([[['Which date suits you to join us?'], { value: 'January 15, 2027', basis: 'profile' }]], [['Earliest date you could join?', 'January 15, 2027']], { ...DETAILS, earliestStart: 'January 15, 2027' });
+    expect([r.apply, r.fill]).toEqual([['January 15, 2027'], ['January 15, 2027']]);
+  });
+
+  it('J3: a saved answer to a question that shares a word is no leak when it comes back without its index', async () => {
+    const r = await both([[['What time zone are you in?'], { value: 'US Central (UTC-6)', basis: 'profile' }]], [['Which time zone do you work in?', 'US Central (UTC-6)']]);
+    expect([r.apply, r.fill]).toEqual([['US Central (UTC-6)'], ['US Central (UTC-6)']]);
+  });
+
+  it('J4: a voluntary field never keeps a guess, with the fill switch off or on', async () => {
+    const gender: [F, Omit<Row, 'id'>][] = [[['Gender', { kind: 'select', options: ['Male', 'Female'] }], { value: 'Female' }]];
+    for (const fillSelfId of [false, true]) {
+      s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, ...BASE, fillSelfId }) }).where(eq(profile.id, 1)).run();
+      const fields = [field('f0', 'Gender', gender[0][0][1])];
+      s.onMap = () => ({ fields: [{ id: 'f0', value: 'Male', basis: 'guess', essay: false }] });
+      const plans = await mapLeftover(fields, { details: { ...DETAILS, gender: 'Female' }, resumeName: null, saved: [], answers: {} }, { models: s.models, job: { company: '', title: '' }, resume: null, signal: new AbortController().signal });
+      expect(plans.map(planned)).toEqual(['ask']);
+      const r = await done(start(fields));
+      expect(r.items.map(marked)).not.toContain('Male | guess');
+      expect(r.items[0]).not.toMatchObject({ basis: 'guess' });
+    }
+  });
+
+  it('J5 and J6: Fill marks every guess, and shows a quote only when the resume holds it', async () => {
+    const quote = 'Ten years of TypeScript';
+    const r = await both([
+      [['Remote work?', YN], { value: 'Yes' }], [['Which shell?'], { value: 'zsh' }],
+      [['Typed for long?', YN], { value: 'Yes', basis: 'resume', quote }], [['Years typed?'], { value: 'ten', basis: 'resume', quote }],
+      [['Led people?', YN], { value: 'Yes', basis: 'resume', quote: 'Ten years of management' }],
+    ]);
+    expect(r.items.map(marked)).toEqual(['Yes | guess', 'zsh | guess', `Yes | ${quote}`, `ten | ${quote}`, 'Yes']);
+    expect(r.items.map((i) => i.state === 'fill' && i.from)).toEqual(Array(5).fill('ai'));
+    expect(r.plans.map((p) => [p.source, p.guess, p.quote])).toEqual([['guess', true, undefined], ['guess', true, undefined], ['guess', undefined, quote], ['guess', undefined, quote], ['guess', undefined, undefined]]);
+  });
+
+  /** One per kind and per pattern of the serious list. */
+  const SERIOUS = [
+    'Have you ever been fired from a job?', 'Have you ever been asked to resign?', 'Are you subject to a non-compete agreement?',
+    'Have you ever been named in a lawsuit?', 'Have you ever filed for bankruptcy?', 'Have you ever been debarred?', 'Have you ever been suspended from practice?',
+    'Do you hold an active security clearance?', 'Do you have relatives who work at this company?',
+    'Are you related to anyone at our company?', 'Are you related to a current or former employee?', 'Do you have a conflict of interest?', 'Are you fully vaccinated?',
+    'Do you use tobacco?', 'Do you use nicotine products of any kind?',
+    'Has an employer ever terminated your employment?', 'Have you ever resigned in lieu of termination?', 'Have you ever been asked to leave a position?',
+    'Do you have a non compete agreement?', 'Are there any pending lawsuits against you?', 'Are you a party to any litigation?',
+    'Have you been barred from federal contracting?', 'Is a member of your immediate family an employee of ours?',
+    'Are you related by blood or marriage to an employee?', 'Do you have outside business interests that may conflict with this role?', 'Smoker?',
+    'Do you vape or use tobacco products?', 'Has a client ever terminated your contract?',
+    'Are you involved in any legal proceedings?', 'Have you ever taken legal action against an employer?',
+    'Have you been named in a legal matter?', 'Have you been a defendant in a civil case?',
+    'Are you on any government exclusion list?', 'Were you forced to resign from any role?', 'Did you resign rather than be fired?',
+    'Did you leave any previous job involuntarily?', 'Have you used tobacco in the past 12 months?', 'Are you tobacco-free?',
+    'Do you have a family relationship with any current employee?', 'Are you up to date on your immunizations?', 'Have you had your COVID shots?',
+    'Do you have an NDA with a former employer?', 'Have you filed Chapter 7?',
+    'Do you hold or are you eligible for a security clearance?', 'Do you have or are you willing to obtain a security clearance?',
+    'Were you able to obtain a security clearance in a past role?', 'Denied when applying to obtain a clearance?', 'Do you have an active TS/SCI?',
+    'Do you have any agreements that would limit your ability to work here?', 'Are you under an NDA?', 'Do you have a non disclosure agreement with another company?',
+    'Have you signed a non-disclosure agreement?', 'Have you ever been subject to disciplinary action by an employer?', 'Are you eligible for rehire at your last employer?',
+    'Do you currently use any tobacco products?', 'Have you smoked in the last 6 months?', 'Do you have any family at this company?',
+    'Do you have a relationship with a current employee?', 'Have you resigned to avoid being fired?', 'Do you have any restrictive covenants?',
+    'Are you bound by any agreements with a former employer?', 'Are you subject to an employment agreement?', 'Have you ever been sued?',
+    'Tobacco use', 'Relatives at Acme', 'Is any relative of yours an Acme employee?',
+    'Have you ever had your employment terminated?', 'Have you ever quit to avoid being fired?', 'Have you ever been removed from a job for cause?',
+    'Are you bankrupt?', 'Have you ever had a license suspended or revoked?', 'Are you currently involved in a legal dispute with an employer?',
+  ];
+  const CLAIMS: Omit<Row, 'id'>[] = [{ basis: 'profile' }, { basis: 'resume', quote: 'I have nothing of the kind' }, { basis: 'saved', saved: 9 }];
+
+  it('J8: a serious question nothing states is not answered, whatever basis is claimed', async () => {
+    // the next two say what they ask in their heading only; the last three are one question, one claim each
+    const asked: [F, Omit<Row, 'id'>][] = [
+      ...SERIOUS.map((label): [F, Omit<Row, 'id'>] => [[label, YN], { value: 'No' }]), [['If yes, give details', { ...YN, section: 'Bankruptcy history' }], { value: 'No' }], [['Which shell?', { ...YN, section: 'Conflict of interest' }], { value: 'No' }],
+      ...CLAIMS.map((claim): [F, Omit<Row, 'id'>] => [['Have you ever been fired from a job?', YN], { value: 'No', ...claim }]),
+    ];
+    const r = await both(asked);
+    const names = asked.map(([[label], row]) => `${label} ${row.basis ?? 'guess'}`);
+    expect(idsIn(s.map[0].prompt)).toHaveLength(asked.length); // each reached the AI
+    expect(names.filter((_, i) => r.apply[i] !== 'ask')).toEqual([]);
+    expect(names.filter((_, i) => r.fill[i] !== 'no-answer')).toEqual([]);
+  });
+
+  it('J8: a serious question in a long box is left or asked, never drafted; their own answer to it still fills', async () => {
+    const own = 'Have you ever been terminated? Please explain.';
+    s.answers.add({ question: own, answer: 'No, never.' });
+    s.job(PAGE);
+    const fields = ['Have you ever been fired or asked to resign? If so, please explain.', 'Please describe any relatives who work at this company', own, 'Why do you want this job?']
+      .map((label, i) => field(`f${i}`, label, { kind: 'textarea' }));
+    // a heading makes a long box serious only when the label itself asks nothing
+    const under: [string, string][] = [['Why do you want to work here?', 'Conflict of interest'], ['If no, please explain', 'Have you ever been fired?'], ['Why?', 'Have you ever been fired?'], ['Tell us more', 'Have you ever been fired?']];
+    fields.push(...under.map(([label, section], i) => field(`h${i}`, label, { kind: 'textarea', section })));
+    const rules = resolveRules(fields, { details: DETAILS, resumeName: null, saved: s.answers.list(), answers: {} });
+    expect(rules.plans.map((p) => (p.ask ? [p.ask.reason, p.ask.kind] : p.value))).toEqual([['required', 'essay'], ['required', 'essay'], 'No, never.', ['essay', 'essay'], ['essay', 'essay'], ...Array(3).fill(['required', 'essay'])]);
+    const r = await done(start(fields));
+    expect(r.items.map(shown)).toEqual(['no-answer', 'no-answer', 'No, never.', 'A short draft.', 'A short draft.', 'no-answer', 'no-answer', 'no-answer']);
+    expect(s.essay).toHaveLength(2);
+  });
+
+  it('J8: a named saved answer, or a resume quote, that names the topic states it', async () => {
+    const resume = `${RESUME} Bound by a non-compete until June. Contract terminated in 2020.`;
+    const r = await both([
+      [['Are you subject to a non-compete agreement?', YN], { value: 'No', basis: 'saved', saved: 0 }],
+      [['Do you hold an active security clearance?', YN], { value: 'No', basis: 'saved', saved: 0 }], // shares no word
+      [['Do you smoke?', YN], { value: 'No', basis: 'resume', quote: 'Ten years of TypeScript' }], // a quote about something else
+      [['Are you bound by a non-compete?', YN], { value: 'Yes', basis: 'resume', quote: 'Bound by a non-compete until June' }],
+      // the saved question names another topic, or none
+      [['Have you ever been fired?', YN], { value: 'Yes', basis: 'saved', saved: 1 }],
+      [['Have you ever been terminated?'], { value: 'Yes', basis: 'saved', saved: 1 }],
+      // a true quote does not let an unrelated saved answer be written
+      [['Have you ever been terminated from a contract?'], { value: 'x', basis: 'resume', quote: 'Contract terminated in 2020', saved: 2 }],
+      // a quote the resume does not hold states nothing
+      [['Are you bound by a non-compete?', YN], { value: 'Yes', basis: 'resume', quote: 'Bound by a non-compete for life' }],
+      // the place is among the answers sent: the pay answer, saved first, is not one of them
+      [['Are you subject to a non-compete?', YN], { value: 'No', basis: 'saved', saved: 0 }],
+    ], [['Desired salary', '120000'], ['Any non-compete?', 'No'], ['Ever moved for a job?', 'Yes'], ['Contract type wanted?', 'Permanent']], DETAILS, resume);
+    const want = ['No', 'ask', 'ask', 'Yes', 'ask', 'ask', 'ask', 'ask', 'No'];
+    expect(r.apply).toEqual(want);
+    expect(r.fill).toEqual(want.map((w) => (w === 'ask' ? 'no-answer' : w)));
+  });
+
+  /** A question and a saved question that names its topic in other words. */
+  const STATED: [string, string][] = [
+    ['Have you ever been fired?', 'Terminated from any job?'], ['Are you bound by a non-compete?', 'Any restrictive covenant?'],
+    ['Do you have an NDA with anyone?', 'Signed a non-disclosure?'], ['Are you a party to any litigation?', 'Lawsuits'],
+    ['Have you filed Chapter 13?', 'Bankrupt before?'], ['Are you on any exclusion list?', 'Ever suspended?'],
+    ['What is your clearance level?', 'TS/SCI'], ['Do you have relatives working here?', 'Any relatives employed by us?'],
+    ['Do you have a conflict of interest?', 'Any conflicts of interest to declare?'], ['Are you up to date on your immunizations?', 'Booster'],
+    ['Are you tobacco-free?', 'Smoke?'],
+    ['Have you been subject to disciplinary action?', 'Ever disciplined?'], ['Do you have an active TS/SCI?', 'Active TS-SCI'],
+    // a soft hyphen in the saved question
+    ['Have you ever been laid off?', 'Termi\u00adnated before?'],
+    ['Do you have a relationship with a current employee?', 'A relationship with staff here?'], ['Are you eligible for rehire?', 'Would they rehire you?'],
+    ['Do any agreements limit your ability to work here?', 'Anything restricting where you work?'],
+    ['Have you ever had your job terminated?', 'Removed for cause?'], ['Has your license been suspended?', 'License ever revoked?'],
+    ['Are you a party to a lawsuit?', 'Any legal disputes?'],
+  ];
+
+  it('J8: a source states a serious topic in its own words, and no other topic', async () => {
+    // each pair gets the saved answer of its own place in the list, then the next one's
+    for (const step of [0, 1]) {
+      const r = await both(STATED.map(([label], i) => [[label, YN], { value: 'No', basis: 'saved', saved: (i + step) % STATED.length }]), STATED.map(([, q]) => [q, 'No']));
+      const want = STATED.map(() => (step ? 'ask' : 'No'));
+      expect(r.apply).toEqual(want);
+      expect(r.fill).toEqual(want.map((w) => (w === 'ask' ? 'no-answer' : w)));
+    }
+  });
+
+  it('J8: a source states every topic the label asks; the heading counts when the label names none', async () => {
+    const r = await both([
+      [['Have you ever been terminated or debarred?', YN], { value: 'No', basis: 'saved', saved: 0 }], // one of two
+      [['Are you a party to a lawsuit?', { ...YN, section: 'Bankruptcy and litigation' }], { value: 'No', basis: 'saved', saved: 1 }],
+    ], [['Ever debarred?', 'No'], ['Any lawsuits?', 'No']]);
+    expect(r.apply).toEqual(['ask', 'No']);
+    expect(r.fill).toEqual(['no-answer', 'No']);
+  });
+
+  it('words that only look serious, or like another person, are answered as any question', async () => {
+    const plain: F[] = [
+      ['Is your degree related to an engineering field at university?', YN], ['Have your projects ever been suspended?', YN], ['Have you been named in a legal publication?', YN],
+      ['Do you use tobacco industry data?', YN], ['Have you negotiated non-compete clauses for clients?', YN], ['Have you built conflict of interest disclosure software?', YN],
+      ['Referral email campaigns run', YN], ['Experience with bankruptcy law', YN], ['Are you willing to obtain a security clearance?', YN],
+      ['Which clearance sale campaigns have you run?', YN], ['Experience with vaccine research', YN],
+      ['Are you eligible for a US security clearance?', YN], ['Are you able to obtain and maintain a security clearance?', YN], ['Ability to obtain a Public Trust clearance', YN],
+      ['Have you led litigation support projects?', YN],
+      ['Are you able to obtain a security clearance?', YN], ['Is this a tobacco-free workplace you can commit to?', YN],
+      // the serious words are its options, not its question
+      ['Top skill', { kind: 'select', options: ['Yes', 'Bankruptcy'] }], ['How did you hear about us?', { ...YN, section: 'Referrer' }], ['Were you referred by an employee?', YN], ['Referrer-Policy header experience', YN], ['How did you hear about us? (referrer, job board, event)', YN], ['Where did you hear about us? (referrer)', YN],
+    ];
+    const r = await both(plain.map((f) => [f, { value: 'Yes' }]));
+    expect(plain.filter((_, i) => r.apply[i] !== 'Yes')).toEqual([]);
+    expect(plain.filter((_, i) => r.fill[i] !== 'Yes')).toEqual([]);
+  });
+
+  it('another person by the label alone, and a lowest offer, take no AI answer', async () => {
+    const other = ["Referrer's name", 'Who referred you?', 'Referred by', 'Name of the employee who referred you', 'Employee referral email', 'Name and relationship of the relative', "Your mother's name", 'What is the lowest offer you would accept?'];
+    const r = await both(other.map((label) => [[label], { value: 'Sam' }]));
+    expect(other.filter((_, i) => r.apply[i] !== 'ask')).toEqual([]);
+    expect(other.filter((_, i) => r.fill[i] !== (i === 7 ? 'pay' : 'other-person'))).toEqual([]);
+  });
+
+  it('a hidden character hides no relation; the question keeps the page\'s own label and section, with no Remember box', async () => {
+    const label = 'Emer\u00adgency contact name';
+    const section = 'Emer\u00adgency contact';
+    const r = await both([[[label], { value: 'Sam' }], [['Their phone', { section }], { value: '5' }]]);
+    expect(r.plans.map((p) => [p.ask?.label, p.ask?.context, p.ask?.rememberable])).toEqual([[label, null, true], ['Their phone', section, false]]);
+    expect(r.fill).toEqual(['other-person', 'other-person']);
+    // by the rules alone: a saved answer to the same words is not written into another person's secret field
+    const mine = [field('a', 'Emer\u00adgency contact Social Security Number'), field('b', 'Social Security Number', { section }), field('c', 'Emer\u00adgency contact name'), field('d', 'Citizenship', { section })];
+    const rules = resolveRules(mine, { details: DETAILS, resumeName: null, saved: mine.map((f, i) => ({ id: i, key: savedKey(f.label), question: f.label, answer: '078', uses: 0, lastUsedOn: null, secret: false })), answers: {} });
+    expect(rules.leftover).toEqual([]);
+    expect(rules.plans.map((p) => p.action)).toEqual(['ask', 'ask', 'fill', 'ask']); // their saved answer to the same question
+    expect(rules.plans[3].ask).toMatchObject({ context: section, rememberable: false });
+    // under that heading a lone box is not "only you", and a voluntary word cut in two still takes no Remember box
+    const cut = resolveRules([field('a', 'Willing to travel', { kind: 'checkbox', options: ['Willing to travel'], section }), field('b', 'Gen\u00adder', { kind: 'textarea' })], { details: DETAILS, resumeName: null, saved: [], answers: {} });
+    expect(cut.plans[0].ask?.gate).toBeUndefined();
+    expect(cut.plans[1].ask?.rememberable).toBe(false);
+  });
+});
+
+it('the applyMap prompt and schema, as both fillers send them (I12)', () => {
   expect(prompts.applyMap({ fields: [{ id: 'f1', label: 'L', type: 'text', required: true }], job: { company: 'C', title: 'T' }, candidate: { email: 'e@x.test' }, resume: 'R', saved: [{ q: 'q', a: 'a' }] })).toMatchSnapshot();
   expect(z.toJSONSchema(ApplyMapOutput)).toMatchSnapshot();
 });
@@ -685,7 +955,8 @@ describe('self-identification (the fill switch)', () => {
     };
     const r = await done(start(fields()));
     expect(['g', 'race', 'or', 'h', 'rel', 'nick'].map((id) => value(item(r, id)))).toEqual(['Female', 'Asian (Not Hispanic or Latino)', 'Heterosexual', 'ai-failed', 'voluntary', 'no-answer']);
-    expect(item(r, 'race')).toMatchObject({ from: 'ai' });
+    expect(item(r, 'race')).toMatchObject({ from: 'ai', basis: 'self-id', answer: BASE.race });
+    expect(item(r, 'or')).toMatchObject({ answer: BASE.orientation }); // each its own
     expect([volCalls().length, ...volCalls().map((c) => idsIn(c.prompt).length)]).toEqual([3, 1, 1, 1]);
     expect(s.map.filter((c) => !c.prompt.includes('"detail":')).flatMap((c) => idsIn(c.prompt))).toEqual(['nick']);
     expect(logged.filter((m) => (m as { call?: string }).call === 'applyMap-voluntary')).toHaveLength(3);

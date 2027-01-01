@@ -10,10 +10,10 @@
 import { ApplyDetails, type ApplyMapOutput, asksAiUse, dialOption, type FieldSource, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
-import { AGE_ELIGIBILITY, gate, isCut, isPay, loneBox } from './held';
+import { AGE_ELIGIBILITY, clean, gate, isCut, isPay, loneBox, seriousTopics } from './held';
 import { longNumber, PHONE, savedKey } from './saved-answers';
 
-export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question; /** Left alone, aimed at an AI: listed with what the page holds. */ aimed?: true };
+export type FillPlan = { fieldId: string; action: 'fill' | 'select' | 'check' | 'upload' | 'keep' | 'skip' | 'ask'; value?: string; source?: FieldSource; /** The saved answer the value came from (word for word, or named by the AI), for its use count. */ savedId?: number; ask?: Question; /** Left alone, aimed at an AI: listed with what the page holds. */ aimed?: true; quote?: string; guess?: true };
 export type ResolveCtx = {
   details: ApplyDetails;
   resumeName: string | null;
@@ -27,7 +27,7 @@ export type ResolveCtx = {
 
 const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox', 'buttons']);
 /** A field answered with one of its options: an option kind, or a combobox whose options the runner listed (a react-select box). */
-const listed = (f: Field): boolean => OPTION_KINDS.has(f.kind) || (f.kind === 'combobox' && f.options.length > 0);
+export const listed = (f: Field): boolean => OPTION_KINDS.has(f.kind) || (f.kind === 'combobox' && f.options.length > 0);
 const name = (d: ApplyDetails) => (d.fullName ?? '').split(/\s+/);
 // Profile rules match the whole label (lowercase, no punctuation; only the "(required)", "(optional)" and "(e.g. ...)"
 // parentheticals dropped, since any other one may name someone else): a rule's value is sent unreviewed, so "Referrer
@@ -164,7 +164,13 @@ export const isEssay = (f: Field): boolean =>
 
 type FieldClass = 'secret' | 'section-other' | `other:${string}` | 'pay' | `voluntary:${Topic}` | 'voluntary' | 'plain';
 /** The first OTHERS word of a label, lowercased, one trailing "s" dropped ("Your managers" is "manager"). */
-const relationOf = (label: string): string | null => label.match(OTHERS)?.[0].toLowerCase().replace(/s$/, '') ?? null;
+const relationOf = (label: string): string | null => label.match(OTHERS)?.[0].toLowerCase().replace(/s$/, '') ?? (OTHER_LABEL.test(label) && !HOW_HEARD.test(label) ? 'referrer' : null);
+/** Wordings a heading must not carry: the label only. */
+const OTHER_LABEL = /\breferrers?\b(?![- ]policy)|\bwho referred you\b|^\W*referred by\b|\b(?:employee )?referral(?:['’]s)? (?:name|e-?mail|phone)\b(?! (?:campaigns?|marketing)\b)|\bnames? and relationships?\b|\b(?:relative|family member)(?:['’]s) name\b|\byour (?:mother|father)(?:['’]s)? (?:\w+ )?name\b/i;
+/** Where you heard of the job: naming a referrer there is one answer among others, not a question about them. */
+const HOW_HEARD = /^\W*(?:how|where) did you hear\b/i;
+/** The one cleaning step: label and section as the rules read them; options stay the page's own. */
+export const entry = <F extends { label: string; section: string }>(f: F): F => ({ ...f, label: clean(f.label), section: clean(f.section) });
 const GENDER = /\b(?:man|woman|male|female|non-?binary)\b/i;
 const RACE = /\b(?:asian|black|african|white|caucasian|hispanic|latin[oax]?|native|american indian|alaska|pacific islander|hawaiian|two or more|multiracial)\b/i;
 /** A closed allow-list: the whole normalized label must be one of these self-identification questions; its topic comes from the pattern. */
@@ -362,24 +368,25 @@ export const sends = (f: Field): string => f.chosen?.filter((c) => c !== '' && c
 export const theirs = (f: Field, flagged?: ReadonlySet<string>): boolean => f.userValue && (f.kind === 'file' || !aimOf(f, flagged));
 
 export const ask = (f: Field, reason: Question['reason'], context: string | null = null, aim?: Aim): FillPlan => {
-  const g = aim ? null : gate(f, weakToo(classOf(f)));
+  const c = entry(f); // what it is read as; the question keeps the page's own label
+  const g = aim ? null : gate(f, weakToo(classOf(c)));
   return {
     fieldId: f.id,
     action: 'ask',
     ask: {
       fieldId: f.id,
       label: f.label,
-      // A textarea aimed at an AI, held or cut gets the multi-line box, with no draft.
-      kind: reason === 'essay' || ((aim || g || isCut(f)) && f.kind === 'textarea') ? 'essay' : listed(f) ? 'choice' : 'text',
+      // A textarea aimed at an AI, held, cut or serious gets the multi-line box, with no draft.
+      kind: reason === 'essay' || ((aim || g || isCut(f) || seriousTopics(f).length) && f.kind === 'textarea') ? 'essay' : listed(f) ? 'choice' : 'text',
       // The select's own placeholder is shown as its empty choice, never offered as an answer.
       options: f.options.filter((_, i) => f.placeholder === null || i !== f.options.indexOf(f.placeholder)),
       required: f.required,
       reason,
-      context: context ?? (OTHERS.test(f.section) ? f.section : null),
+      context: context ?? (OTHERS.test(c.section) ? f.section : null),
       draft: null,
       // Who must answer, for the card. A secret is not one of these.
       ...(g && g !== 'secret' && { gate: g }),
-      rememberable: (g === null || g === 'you') && !unnamed(f) && !isCut(f) && !aim && reason !== 'voluntary' && !isVoluntary(texts(f)) && !OTHERS.test(f.section), // an other person's answer would later read as the user's own
+      rememberable: (g === null || g === 'you') && !unnamed(f) && !isCut(f) && !aim && reason !== 'voluntary' && !isVoluntary(texts(c)) && !OTHERS.test(c.section), // an other person's answer would later read as the user's own
       placeholder: f.placeholder,
       lookups: 0,
       folders: [],
@@ -411,7 +418,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
     return 'skip' in a ? leftAimed(f, aim) : (put(f, a.value, a.source) ?? ask(f, 'required', null, aim));
   }
   if (a) return 'skip' in a ? skip(f) : (put(f, a.value, a.source) ?? reask(f));
-  const cls = classOf(f);
+  const cls = classOf(entry(f));
   const key = unnamed(f) ? '' : savedKey(f.label); // no key: no saved answer by its words
   const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
@@ -425,7 +432,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
     return (own && put(f, own.answer, 'saved', own.id)) || reask(f);
   }
   // Someone else's details by section, or a secret label naming someone else: asked (required) or skipped; never saved answers or the AI.
-  if (cls === 'section-other' || (cls === 'secret' && (OTHERS.test(f.section) || relationOf(f.label)))) {
+  if (cls === 'section-other' || (cls === 'secret' && (OTHERS.test(entry(f).section) || relationOf(entry(f).label)))) {
     if (!f.required) return skip(f);
     return ask(f, 'required', f.section || null);
   }
@@ -475,7 +482,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   if (isPay(f)) return ask(f, 'salary', s ? `Your saved answer: ${s.answer}` : null); // a saved answer that is no option is shown, not lost
   // Before the essays: a secret text area is never drafted either.
   if (isSecret(f) || g === 'secret') return f.required ? ask(f, 'required') : skip(f); // never to the AI, never guessed
-  if (isEssay(f)) return isCut(f) ? reask(f) : ask(f, 'essay');
+  if (isEssay(f)) return isCut(f) || seriousTopics(f).length ? reask(f) : ask(f, 'essay'); // a serious question is never drafted
   return null;
 }
 

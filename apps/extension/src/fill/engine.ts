@@ -3,6 +3,7 @@
 import type { FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
 import type { Field } from '@jh/shared/form-scan';
 import type { AskResult } from './api';
+import { canReturn } from './choice';
 import type { held } from '../content/submit-guard';
 import type { idle, TopIdle } from './dropdown';
 import type { PollReply } from './runs';
@@ -43,11 +44,15 @@ export type Entry = {
   /** What an AI answer rests on; 'saved': the user's saved answer to the question `saved`. */
   basis?: Extract<FillItem, { state: 'fill' }>['basis'];
   saved?: string;
+  /** The self-ID answer an AI answer was matched from. Never in a report. */
+  answer?: string;
   long: boolean;
   /** A `stuck` AI answer the user has not checked. */
   unchecked?: boolean;
   /** A draft written from the resume and the job post. */
   essay?: boolean;
+  /** `writing` for a Clear: it is being taken out. */
+  taking?: boolean;
 };
 
 /** What we wrote into an element, as its run left it, for a later run in the same document. */
@@ -219,7 +224,11 @@ export function createEngine(io: EngineIo) {
   const entries = (): Entry[] =>
     recs
       .filter((r) => !r.gone)
-      .map((r) => (r.taking?.some((wanted) => wanted()) ? { ...r.entry, state: 'writing' as const, unchecked: undefined } : { ...r.entry }));
+      .map((r) =>
+        r.taking?.some((wanted) => wanted())
+          ? { ...r.entry, state: 'writing' as const, unchecked: undefined, taking: true }
+          : { ...r.entry },
+      );
   const moved = () => io.page() !== page;
   const rec = (id: string) => recs.find((r) => !r.gone && r.entry.id === id);
   /** The person's words stand there, and could be put back once taken out. */
@@ -272,7 +281,7 @@ export function createEngine(io: EngineIo) {
       changed: over === 'undone' ? recs.filter(changed).length : 0,
       counts: counts(list),
       more: list.filter((e) => e.why === 'more').length,
-      entries: list.map(({ id, label, required, state, why, long, unchecked, basis }) => ({ id, label, required, state, why, long, unchecked, basis })),
+      entries: list.map(({ id, label, required, state, why, long, unchecked, basis, taking }) => ({ id, label, required, state, why, long, unchecked, basis, taking })),
       ...(job && { job }),
       ...(maybe && { maybe }),
       ...(post && { post }),
@@ -473,7 +482,7 @@ export function createEngine(io: EngineIo) {
       else {
         r.queued = true;
         r.item = item;
-        if (item.state === 'fill') Object.assign(r.entry, { quote: item.quote, basis: item.basis, saved: item.saved });
+        if (item.state === 'fill') Object.assign(r.entry, { quote: item.quote, basis: item.basis, saved: item.saved, answer: 'answer' in item ? item.answer : undefined });
         void write(r, item, gen);
       }
     }
@@ -845,12 +854,12 @@ export function createEngine(io: EngineIo) {
     refresh,
 
     /**
-     * A Clear would take it out: ours, and not in doubt (O4b). Asked for one field at a time: it searches the page, which
+     * A Clear would take it out: ours, not in doubt (O4b), and with something to go back to (`canReturn`). Asked for one field at a time: it searches the page, which
      * a list of all of them, read at every draw, must not.
      */
     clearable(id: string): boolean {
       const r = rec(id);
-      return !!r && ours(r) && !r.doubt && !io.gave(r.t, r.at!);
+      return !!r && ours(r) && !r.doubt && !io.gave(r.t, r.at!) && canReturn(r.t.field.kind, r.was!);
     },
 
     async start(): Promise<void> {

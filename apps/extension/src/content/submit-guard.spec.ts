@@ -54,6 +54,24 @@ it('a second Enter inside the settle time is kept for as long as it is held, and
   expect([send('keydown'), send('keypress'), send('keyup')]).toEqual([false, false, false]);
 });
 
+it.each([
+  '<button></button>', '<select></select>', '<input type="checkbox">', '<input type="radio">', '<input type="button">', '<input type="submit">',
+  '<input type="reset">', '<input type="image">', '<div role="button" tabindex="0"></div>', '<div role="checkbox" tabindex="0"></div>',
+  '<input role="combobox">', '<div role="radio" tabindex="0"></div>', '<div role="switch" tabindex="0"></div>',
+])('keeps Space too where it acts: %s', (html) => {
+  document.body.innerHTML = html;
+  (document.body.firstElementChild as HTMLElement).focus();
+  holdEnter();
+  expect([send('keydown', { key: ' ', repeat: true }), send('keyup', { key: ' ' })]).toEqual([true, true]);
+});
+
+it('leaves Space alone in a text box: typing is kept', () => {
+  document.body.innerHTML = '<input>';
+  document.querySelector('input')!.focus();
+  holdEnter();
+  expect(send('keydown', { key: ' ' })).toBe(false);
+});
+
 it('keeps no other key, and nothing a script made', () => {
   holdEnter();
   expect([send('keydown', { key: 'a' }), send('keydown', { key: 'Tab' }), send('keydown', { isTrusted: false })]).toEqual([false, false, false]);

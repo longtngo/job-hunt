@@ -6,7 +6,7 @@
 import { parseLook, registerSheet, setLook } from '../content/look';
 import { keepFromPage, raise, SETTLE_MS, trusted, unwatch, watch } from '../content/press-guard';
 import { deepActive, holdEnter, inOurs, OUR_HOSTS, typing } from '../content/submit-guard';
-import { TEXTS } from '../texts';
+import { aiWords, TEXTS } from '../texts';
 import type { createEngine, Entry } from './engine';
 import { elementsOf, guarded, onePass, standIn } from './write';
 
@@ -14,6 +14,8 @@ type Engine = Pick<ReturnType<typeof createEngine>, 'entries' | 'clearable' | 'w
 type Act = 'ok' | 'ghost' | 'clear' | 'back';
 /** Where the answer came from: a line, and for a saved answer the question it was saved for. */
 type Source = { source?: string; question?: string };
+/** `draft`: an essay's words, all of them. */
+type Strip = Source & { acts: Act[]; draft?: string };
 type View = {
   /** The outline round the field. */
   mark?: 'quiet' | 'ai' | 'left';
@@ -21,7 +23,9 @@ type View = {
   mini?: true;
   tag?: { word: string; tone: 'ai' | 'checked' | 'left'; icon: keyof typeof PATHS };
   /** With `strip` the tag is a button that opens it. */
-  strip?: Source & { acts: Act[] };
+  strip?: Strip;
+  /** The check and the cross on the tag itself. `read`: the check opens the strip and approves nothing. */
+  quick?: { read: boolean; cross: boolean };
   /** Under the field. */
   why?: string;
 };
@@ -30,7 +34,7 @@ type Size = { w: number; h: number };
 /** `whole`: all of it shows, so it may have an outline and an icon. */
 type Shown = Box & { whole: boolean };
 /** What one draw reads of the page: the window, and where its words and controls are. */
-type Room = { vw: number; vh: number; fields: Box[]; words: Box[] };
+type Room = { vw: number; vh: number; fields: Box[]; words: Box[]; tags: Box[] };
 /** What one field has drawn. The strip and the reason come and go; the rest stays while `sig` holds. */
 type Item = {
   sig: string;
@@ -41,6 +45,8 @@ type Item = {
   kind?: HTMLElement;
   /** The tag's button, when it opens a strip. */
   toggle?: HTMLButtonElement;
+  /** The tag's check and cross. */
+  quick?: HTMLButtonElement[];
   why?: HTMLElement;
   strip?: HTMLElement;
   /** What the open strip was built from. */
@@ -52,6 +58,12 @@ type Item = {
 
 /** A field moved by anything that raises no scroll and no resize is followed this soon. */
 const FOLLOW_MS = 250;
+/** A tag with nowhere to stand is not drawn: it takes no cursor, and it measures nothing. */
+const drawnTag = (item: Item | undefined) => (item?.tag?.classList.contains('off') ? undefined : item?.tag);
+/** A tag that is its icon alone, at most this wide. */
+const TIGHT = 32;
+/** A strip squeezed below this would hide its own buttons. */
+const STRIP_LEAST = 160;
 /** Free room right of a field that lets its tag stand there. */
 const BESIDE = 140;
 
@@ -62,7 +74,9 @@ const PATHS = {
   spark: '<path d="M8 1.5l1.8 4.7 4.7 1.8-4.7 1.8L8 14.5 6.2 9.8 1.5 8l4.7-1.8z"/>',
   pen: '<path d="M11 2.5l2.5 2.5L6 12.5l-3.5 1 1-3.5z"/>',
   disk: '<path d="M3 2.5h8l2.5 2.5v8.5h-10.5z"/><path d="M5.5 2.5v3h4v-3M5.5 13.5v-4h5v4"/>',
+  ask: '<circle cx="8" cy="8" r="6.5"/><path d="M6 6.2a2 2 0 1 1 2.8 1.8c-.6.3-.8.7-.8 1.3M8 11.4h.01"/>',
   down: '<path d="M4 6l4 4 4-4"/>',
+  cross: '<path d="M4 4l8 8M12 4l-8 8"/>',
 };
 
 const CSS = `
@@ -78,6 +92,19 @@ div,span,button{box-sizing:border-box;font:13px/1.35 system-ui,sans-serif;color:
 .box.left{border:2px solid #a86a0f}
 .mini{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;color:#2f6b5e;background:#e4f0ec}
 .tag{width:max-content;max-width:calc(100% - 8px)}
+.tag:has(.act){display:flex}
+/* One pill (v3.html .tagbox): the box has the border and the colour, a thin line stands before the check and the cross.
+   A tag that is its icon alone keeps its own frame: the two are not drawn then. */
+.tag:not(.tight):has(.act){padding:0 2px;border:1px solid currentColor;border-radius:8px;background:#f0eafb;color:#6a45b8}
+.tag:not(.tight):has(.kind.left){background:#fbefd9;color:#845200}
+.tag:not(.tight):has(.act)>.kind{min-height:26px;border:0;border-radius:6px;background:transparent}
+.act{display:grid;place-items:center;width:26px;min-height:26px;padding:0;border:0;border-left:1px solid color-mix(in srgb,currentColor 35%,transparent);border-radius:0;cursor:pointer;background:transparent;color:inherit}
+.act:last-child{border-radius:0 6px 6px 0}
+.tag:not(.tight):has(.act)>button:hover{background:color-mix(in srgb,currentColor 12%,transparent)}
+/* Inside the pill, so that all of the outline shows. */
+.tag:not(.tight):has(.act)>button:focus-visible{outline-color:currentColor;outline-offset:-2px}
+.tag:focus-visible,.strip:focus-visible{outline:2px solid #2f6b5e;outline-offset:2px}
+.tight .act{display:none}
 .kind{display:inline-flex;align-items:center;gap:4px;margin:0;padding:2px 7px;border:1px solid currentColor;border-radius:8px;
   font-size:12px;font-weight:600;line-height:1.2;white-space:nowrap;text-align:left}
 button.kind{min-height:28px;cursor:pointer}
@@ -101,8 +128,10 @@ svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:
 .why::before,.src::before{content:attr(data-t);overflow-wrap:anywhere}
 .why::before{font-size:12px;color:inherit}
 .strip[popover]{display:flex;flex-direction:column;gap:8px;padding:8px 10px;max-height:calc(100% - 16px);overflow:auto;
-  background:#fff;border:1px solid #d8dfdc;border-radius:10px;box-shadow:0 8px 24px rgba(15,25,30,.22)}
+  background:#fff;border:1px solid #9db5ae;border-radius:10px}
 .src{max-height:6em;overflow:auto;flex:none}
+/* The whole draft: it takes what the strip has left and scrolls there, with the buttons still in view. */
+.src.draft{max-height:none;flex:0 1 auto;min-height:3em;white-space:pre-wrap}
 .src::before{font-size:12px;color:#5f6d73}
 .clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .row{display:flex;gap:8px;flex-wrap:wrap}
@@ -120,6 +149,8 @@ button:focus-visible{outline:2px solid #2f6b5e;outline-offset:2px}
   .checked{color:#5fa693}
   .left{color:#eeb765}
   .kind.ai{background:#2d2542}
+  .tag:not(.tight):has(.act){background:#2d2542;color:#bda6f2}
+  .tag:not(.tight):has(.kind.left){background:#3a2d17;color:#eeb765}
   .kind.checked{background:#1f322d}
   .kind.left{background:#3a2d17}
   .why{background:#1a201f}
@@ -146,9 +177,10 @@ function styles(): CSSStyleSheet {
 const toCheck = (e: Entry) => e.state === 'ai' || !!e.unchecked;
 /** engine.ts names a run so only when nothing has ever landed. */
 const UNREACHED = new Set(['offline', 'old-app', 'busy', 'no-address', 'desktop', 'failed']);
-const isSaved = (e: Entry) => e.basis === 'saved';
 function sourceOf(e: Entry): Source {
-  if (isSaved(e)) return { source: TEXTS.savedFor, question: e.saved };
+  if (e.basis === 'saved') return { source: TEXTS.savedFor, question: e.saved };
+  if (e.basis === 'guess') return { source: TEXTS.guessSource };
+  if (e.basis === 'self-id' && e.answer) return { source: TEXTS.selfId(e.answer) };
   return { source: e.quote ? TEXTS.fromResume(e.quote) : e.essay ? TEXTS.essaySource : undefined };
 }
 
@@ -162,12 +194,15 @@ function view(e: Entry, run: string): View | undefined {
   switch (e.state) {
     case 'yours':
       return { mark: 'quiet', mini: true };
-    case 'ai':
+    case 'ai': {
+      const { tag, icon } = aiWords(e.basis);
       return {
         mark: 'ai',
-        tag: isSaved(e) ? { word: TEXTS.tagSaved, tone: 'ai', icon: 'disk' } : { word: TEXTS.tagAi, tone: 'ai', icon: 'spark' },
+        tag: { word: tag, tone: 'ai', icon },
         strip: { ...source, acts: ['ok'] },
+        quick: { read: !!e.essay, cross: true },
       };
+    }
     case 'checked':
       // The ghost holds Looks right's place, so Clear and Put back stand where they stood.
       return { mark: 'quiet', tag: { word: TEXTS.tagChecked, tone: 'checked', icon: 'tick' }, strip: { ...source, acts: ['ghost'] } };
@@ -176,11 +211,11 @@ function view(e: Entry, run: string): View | undefined {
     case 'typed':
       return { mark: 'quiet', tag: { word: TEXTS.tagTyped, tone: 'checked', icon: 'key' } };
     case 'writing':
-      return { mark: 'ai', tag: { word: TEXTS.starting, tone: 'ai', icon: 'spark' } };
+      return { mark: 'ai', tag: { word: e.taking ? TEXTS.takingOut : TEXTS.starting, tone: 'ai', icon: 'spark' } };
     case 'cleared':
       return {
         ...(e.required && { mark: 'left' }),
-        tag: { word: e.required ? TEXTS.tagLeft : TEXTS.tagEmpty, tone: 'left', icon: 'pen' },
+        tag: { word: TEXTS.tagCleared, tone: 'left', icon: 'pen' },
         strip: { ...source, acts: ['ghost', 'back'] },
       };
     case 'left': {
@@ -196,7 +231,7 @@ function view(e: Entry, run: string): View | undefined {
       return {
         mark: 'left',
         tag: { word: TEXTS.tagStuck, tone: 'left', icon: 'pen' },
-        ...(e.unchecked && { strip: { ...source, acts: ['ok'] as Act[] } }),
+        ...(e.unchecked && { strip: { ...source, acts: ['ok'] as Act[] }, quick: { read: !!e.essay, cross: false } }),
       };
   }
 }
@@ -246,8 +281,8 @@ function seenAt(el: HTMLInputElement): { at: Element[]; clips: Element[] } {
 const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high));
 const meets = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 const rect = (left: number, top: number, w: number, h: number): Box => ({ left, top, right: left + w, bottom: top + h });
-const free = (r: Box, { vw, vh, fields, words }: Room) =>
-  r.left >= 0 && r.top >= 0 && r.right <= vw && r.bottom <= vh && !fields.some((o) => meets(r, o)) && !words.some((o) => meets(r, o));
+const free = (r: Box, { vw, vh, fields, words, tags }: Room) =>
+  r.left >= 0 && r.top >= 0 && r.right <= vw && r.bottom <= vh && ![fields, words, tags].some((all) => all.some((o) => meets(r, o)));
 
 const VISIBLE = { visibilityProperty: true, opacityProperty: true };
 /**
@@ -387,36 +422,56 @@ export function createOverlay(engine: Engine) {
     return first?.type === 'radio' ? (els.find((e) => (e as HTMLInputElement).checked) ?? first) : els.at(-1);
   }
 
+  /**
+   * Where the cursor is left for a question the app goes to: a one-line text box left for the person or filled from their
+   * details (they came to type), else the open strip, else our tag; a text area with neither and nothing to check takes it
+   * itself. An answer to check, or just checked, never puts it in the page's text box, where an Enter would send the form.
+   * Never an option or a button that acts: undefined, nowhere.
+   */
+  function landing(id: string): HTMLElement | undefined {
+    const el = chosenOf(id) ?? elementsOf(id)[0];
+    const e = engine.entries().find((x) => x.id === id);
+    // A custom dropdown is an input too, and acts on Enter and Space.
+    if ((e?.state === 'left' || e?.state === 'cleared' || e?.state === 'yours') && el?.matches('input:not([role]), input[role=textbox]') && typing(el)) return el;
+    const item = items.get(id);
+    return item?.strip ?? drawnTag(item) ?? (e && !toCheck(e) && el?.localName === 'textarea' ? el : undefined);
+  }
+
   /** Scrolls to a field and puts the cursor in it. */
   function go(id: string): void {
     const el = chosenOf(id) ?? elementsOf(id)[0];
     if (!el) return;
     // A styled-away file input or radio shows as what is around it.
-    (el.checkVisibility({ visibilityProperty: true }) ? el : (el.parentElement ?? el)).scrollIntoView({ block: 'center' });
+    (el.checkVisibility({ visibilityProperty: true }) ? el : (el.parentElement ?? el)).scrollIntoView({ block: 'center', behavior: 'instant' });
     holdEnter();
     guarded(() => el.focus({ preventScroll: true }));
   }
 
-  /** Goes to a field and opens its strip, when it has one. */
-  function open(id: string): void {
+  /** Goes to a field and opens its strip, when it has one and `strip` asks for it. */
+  function open(id: string, strip = true): void {
     const e = engine.entries().find((x) => x.id === id);
-    openId = e && view(e, run)?.strip ? id : undefined;
+    openId = strip && e && view(e, run)?.strip ? id : undefined;
     wantFocus = undefined;
     go(id);
-    draw();
+    // Drawn now, and the cursor moved on in the same task: no key finds it on an option.
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    render();
+    const to = landing(id);
+    if (to) return void guarded(() => to.focus({ preventScroll: true }));
+    guarded(() => (deepActive() as HTMLElement | null)?.blur());
+    // Not drawn yet: the strip, or the tag, takes the cursor when it is.
+    wantFocus = openId ? `strip:${id}` : `box:${id}`;
   }
 
-  /** On to the next AI answer to check, round the form; the field just checked when there is none. */
+  /** On to the next AI answer to check, round the form; the tag just checked when there is none. */
   function looksRight(id: string, drawn: string | undefined): void {
-    // The page changed the words since the strip was drawn: the strip is drawn again, for these, and they stay to check.
-    if (!engine.check(id, drawn)) return void (items.get(id)!.stripSig = undefined);
+    // The page changed the words since the strip was drawn: it is drawn again, for these, and they stay to check.
+    if (!engine.check(id, drawn)) return;
     const list = engine.entries();
     const from = list.findIndex((e) => e.id === id) + 1;
     const next = [...list.slice(from), ...list.slice(0, from)].find((e) => toCheck(e) && elementsOf(e.id).length);
     if (next) return open(next.id);
-    openId = undefined;
-    go(id);
-    draw();
+    open(id, false);
   }
 
   /** A second press of the same hand lands where the first did, not on the page, while what comes up there settles. */
@@ -441,13 +496,17 @@ export function createOverlay(engine: Engine) {
     });
     // As for any of our controls: seen, still, and not just come up (press-guard).
     b.addEventListener('click', (e) => {
+      let told = false;
       const covered = () => {
+        told = true;
         coveredId = id;
         announce(TEXTS.tagCovered);
         draw();
       };
-      if (!trusted(e, [b, ...question()], covered, window !== window.top)) return;
-      coveredId = undefined;
+      // A check or cross that came too soon after the page moved says so: it is pressed without opening anything.
+      if (!trusted(e, [b, ...question()], covered, window !== window.top)) return void (!told && key.startsWith('tag-') && announce(TEXTS.tagMoved));
+      // A cursor that was still waited for is waited for no longer: they are here now.
+      coveredId = wantFocus = undefined;
       act(e);
       draw();
     });
@@ -469,6 +528,11 @@ export function createOverlay(engine: Engine) {
     }
     if (!v.tag) return item;
     item.tag = add(make('div', 'tag'));
+    // It keeps the cursor after a check or a cross, and takes it for a question that is no text box.
+    item.tag.tabIndex = -1;
+    item.tag.dataset['k'] = `box:${id}`;
+    item.tag.setAttribute('role', 'group');
+    item.tag.setAttribute('aria-label', `${v.tag.word}: ${label}`);
     const words = make('span', '');
     words.textContent = v.tag.word;
     if (!v.strip) {
@@ -490,20 +554,53 @@ export function createOverlay(engine: Engine) {
     item.tag.append(toggle);
     item.toggle = toggle;
     item.buttons.push(toggle);
+    if (v.quick) {
+      const { read, cross } = v.quick;
+      // What the check approves: the words that stood there when the tag was drawn.
+      const drawn = engine.words(id);
+      const quick = (key: string, word: string, glyph: keyof typeof PATHS, act: () => void) => {
+        const b = button(key, id, () => [], (e) => {
+          // By mouse: a second click would land on what comes up there, or on the page.
+          if (e.detail && !(read && key === 'tag-ok')) shield(item.tag!.getBoundingClientRect());
+          act();
+        });
+        b.className = 'act';
+        b.title = word;
+        b.setAttribute('aria-label', `${word}: ${label}`);
+        b.append(icon(glyph));
+        item.tag!.append(b);
+        (item.quick ??= []).push(b);
+      };
+      quick('tag-ok', read ? TEXTS.readIt : TEXTS.looksRight, 'tick', () => {
+        if (read) return void (openId = id);
+        if (engine.check(id, drawn)) return;
+        // The page changed the words: the strip asks again, in sight. A cursor on us waits on it.
+        openId = id;
+        if (root.activeElement) wantFocus = `strip:${id}`;
+      });
+      if (cross)
+        quick('tag-clear', TEXTS.clear, 'cross', () => void engine.clear(id));
+    }
     raise(item.tag);
     watch(toggle);
+    item.quick?.forEach(watch);
     return item;
   }
 
-  function buildStrip(item: Item, { id, label }: Entry, { source, question, acts }: NonNullable<View['strip']>): void {
+  function buildStrip(item: Item, { id, label }: Entry, { source, question, draft, acts }: Strip): void {
     const strip = root.appendChild(make('div', 'strip'));
     strip.dataset['id'] = id;
+    strip.dataset['k'] = `strip:${id}`;
+    strip.tabIndex = -1;
+    strip.setAttribute('role', 'group');
+    strip.setAttribute('aria-label', label);
     item.strip = strip;
     if (source) strip.append(quiet('src', source));
     if (question) {
       const asked = strip.appendChild(quiet('src clamp', `“${question}”`));
       asked.title = question;
     }
+    if (draft) strip.append(quiet('src draft', draft));
     const drawn = engine.words(id);
     const row = strip.appendChild(make('div', 'row'));
     for (const act of acts) {
@@ -514,8 +611,8 @@ export function createOverlay(engine: Engine) {
           if (e.detail) shield(b.getBoundingClientRect());
           return looksRight(id, drawn);
         }
-        // Each gives way to the other, in the same place. A cursor left in a field stays there.
-        if (root.activeElement) wantFocus = `${act === 'clear' ? 'back' : 'clear'}:${id}`;
+        // Each gives way to the other, in the same place: the cursor waits on the strip. One left in a field stays there.
+        if (root.activeElement) wantFocus = `strip:${id}`;
         if (act === 'clear') void engine.clear(id);
         else void engine.putBack(id);
       });
@@ -550,6 +647,7 @@ export function createOverlay(engine: Engine) {
     if (!item) return;
     dropStrip(item);
     if (item.toggle) unwatch(item.toggle);
+    item.quick?.forEach(unwatch);
     for (const n of [item.box, item.mini, item.tag, item.why]) n?.remove();
     items.delete(id);
   }
@@ -586,12 +684,20 @@ export function createOverlay(engine: Engine) {
       const { w, h } = item.tagSize;
       const x = clamp(right - w, 4, vw - w - 4);
       // Right of the field, under it, over it: the first that covers no word, no control and no field.
-      const spots = [vw - right >= BESIDE ? [right + 8, top] : undefined, [x, under], [x, top - h - 4]];
+      // At whole pixels, as they are drawn: a part of one is no reason to lose the check.
+      const spots = [vw - right >= BESIDE ? [right + 8, top] : undefined, [x, under], [x, top - h - 4]].map((s) => s?.map(Math.round));
       const at = spots.find((s) => s && free(rect(s[0], s[1], w, h), room));
-      // None: the icon alone, on the field's own corner. Its name still says it all.
+      // None: the icon alone, on a corner of the field where it lies on no other tag: a click meant for one must not
+      // act for another. No such corner: it is not drawn, and the strip still has both. Its name still says it all.
       item.tag.classList.toggle('tight', !at);
-      if (at) place(item.tag, at[0], at[1]);
-      else place(item.tag, clamp(right - 32, 4, vw - 34), top - h / 2);
+      const [east, west] = [clamp(right - TIGHT, 4, vw - TIGHT - 2), clamp(left, 4, vw - TIGHT - 2)];
+      const corners = [[east, top - h / 2], [east, bottom - h / 2], [west, top - h / 2], [west, bottom - h / 2]];
+      const spot = at ?? corners.find(([cx, cy]) => !room.tags.some((o) => meets(rect(cx, cy, TIGHT, h), o)));
+      item.tag.classList.toggle('off', !spot);
+      if (spot) {
+        place(item.tag, spot[0], spot[1]);
+        room.tags.push(rect(spot[0], spot[1], at ? w : TIGHT, h));
+      }
       // The reason shares the line when both fit; else it goes below the tag.
       if (at === spots[1] && (!item.whySize || item.whySize.w + w + 8 > right - left)) under += h + 4;
     }
@@ -606,21 +712,33 @@ export function createOverlay(engine: Engine) {
       if (!tip) return place(item.why, x, under);
       // Then it stands by the tag that was pointed at, not on the words that left it no room.
       const tag = item.tag!;
-      return place(item.why, clamp(parseFloat(tag.style.left), 4, vw - w - 4), parseFloat(tag.style.top) + item.tagSize!.h + 2);
+      // Under the field too, never on its right edge.
+      return place(item.why, clamp(parseFloat(tag.style.left), 4, vw - w - 4), Math.max(parseFloat(tag.style.top) + item.tagSize!.h, bottom) + 2);
     }
     const width = Math.min(Math.max(right - left, 240), 560, vw - 16);
     place(item.strip, clamp(left, 8, vw - width - 8), 0, width);
-    const src = item.strip.querySelector<HTMLElement>('.src');
-    // A long source scrolls, by keyboard too.
-    if (src && src.scrollHeight > src.clientHeight) {
+    // A long source or draft scrolls, by keyboard too.
+    for (const src of item.strip.querySelectorAll<HTMLElement>('.src')) {
+      if (src.scrollHeight <= src.clientHeight) continue;
       // Scrolls by keyboard, from our own walk of the strip.
       src.tabIndex = -1;
-      src.dataset['k'] = `src:${item.strip.dataset['id']}`;
+      src.dataset['k'] = `${src.classList.contains('draft') ? 'draft' : 'src'}:${item.strip.dataset['id']}`;
     }
-    // Under the field, else over it, so that the answer it asks about shows; all of it in the window, or a press on a
-    // part outside is refused.
-    const h = item.strip.offsetHeight;
-    const y = h <= vh - 8 - under ? under : h <= top - 12 ? top - 4 - h : Math.max(8, vh - 8 - h);
+    // Under the field, else over it, so that the answer it asks about shows, and never over its own tag, where the check
+    // is; all of it in the window, or a press on a part outside is refused.
+    const tag = drawnTag(item)?.getBoundingClientRect();
+    const below = Math.max(under, tag ? tag.bottom + 4 : under);
+    const above = Math.min(top, tag ? tag.top : top) - 4;
+    // All it would take: what shows, and what it and the draft keep back to scroll.
+    const draft = item.strip.querySelector('.draft');
+    const h = item.strip.offsetHeight + item.strip.scrollHeight - item.strip.clientHeight + (draft ? draft.scrollHeight - draft.clientHeight : 0);
+    const [down, up] = [vh - 8 - below, above - 8];
+    const goesUnder = h <= down || (h > up && down >= up);
+    // A tall strip is made to fit its side and scrolls. Where neither side has room for it, it lies over the field.
+    const space = goesUnder ? down : up;
+    const fits = h <= space || space >= STRIP_LEAST;
+    item.strip.style.maxHeight = `${Math.round(fits ? space : vh - 16)}px`;
+    const y = !fits ? Math.max(8, vh - 8 - h) : goesUnder ? below : above - Math.min(h, space);
     item.strip.style.top = `${Math.round(y)}px`;
   }
 
@@ -632,7 +750,7 @@ export function createOverlay(engine: Engine) {
     fieldsOf(entries);
     // The window without its scroll bars: what reaches under one is cut.
     const se = document.scrollingElement ?? document.documentElement;
-    const room: Room = { vw: se.clientWidth, vh: se.clientHeight, fields: [], words: [] };
+    const room: Room = { vw: se.clientWidth, vh: se.clientHeight, fields: [], words: [], tags: [] };
     const fields = entries.map((e) => ({ e, box: boxOf(found.get(e.id)!, room) }));
     room.fields = fields.flatMap((f) => (f.box ? [f.box] : []));
     // A native modal dialog makes all of ours inert, and lies over what is not in the top layer: words only, no buttons.
@@ -647,28 +765,35 @@ export function createOverlay(engine: Engine) {
     for (const id of items.keys()) if (!wanted.has(id)) drop(id);
     if (wanted.size && !host.isConnected) document.documentElement.append(host);
     let raised = false;
-    for (const [id, { e, v }] of wanted) {
-      const sig = JSON.stringify([v.mark, v.mini, v.tag, !!v.strip, e.label, modal]);
-      if (items.get(id)?.sig !== sig) {
-        drop(id);
-        const made = build(e, v, sig);
-        items.set(id, made);
-        raised ||= !!made.tag;
-        if (modal && made.tag) raise(made.tag);
+    // Each field's words are read by its id: one search of the page for all of them.
+    onePass(() => {
+      for (const [id, { e, v }] of wanted) {
+        // No cross where a Clear would do nothing: in doubt, or typed over.
+        if (v.quick?.cross) v.quick.cross = engine.clearable(id);
+        // With a check on the tag, the words it approves are part of what was drawn.
+        const sig = JSON.stringify([v.mark, v.mini, v.tag, !!v.strip, v.quick, v.quick && engine.words(id), e.label, modal]);
+        if (items.get(id)?.sig !== sig) {
+          drop(id);
+          const made = build(e, v, sig);
+          items.set(id, made);
+          raised ||= !!made.tag;
+          if (modal && made.tag) raise(made.tag);
+        }
+        const item = items.get(id)!;
+        const opened = openId === id && !!v.strip;
+        item.toggle?.setAttribute('aria-expanded', String(opened));
+        // Clear is asked about for the open one only (engine.clearable); a `stuck` answer has none.
+        const draft = opened && e.essay ? engine.words(id) : undefined;
+        const strip = opened ? { ...v.strip!, draft, acts: e.state !== 'stuck' && e.state !== 'cleared' && engine.clearable(id) ? [...v.strip!.acts, 'clear' as const] : v.strip!.acts } : undefined;
+        const stripSig = strip && JSON.stringify(strip);
+        if (item.stripSig !== stripSig) {
+          dropStrip(item);
+          if (strip) buildStrip(item, e, strip);
+          item.stripSig = stripSig;
+        }
+        reason(item, v, id, modal);
       }
-      const item = items.get(id)!;
-      const opened = openId === id && !!v.strip;
-      item.toggle?.setAttribute('aria-expanded', String(opened));
-      // Clear is asked about for the open one only (engine.clearable); a `stuck` answer has none.
-      const strip = opened ? { ...v.strip!, acts: e.state !== 'stuck' && e.state !== 'cleared' && engine.clearable(id) ? [...v.strip!.acts, 'clear' as const] : v.strip!.acts } : undefined;
-      const stripSig = strip && JSON.stringify(strip);
-      if (item.stripSig !== stripSig) {
-        dropStrip(item);
-        if (strip) buildStrip(item, e, strip);
-        item.stripSig = stripSig;
-      }
-      reason(item, v, id, modal);
-    }
+    });
     // A node's size does not change while it stands: read once, after all are in the page.
     for (const item of items.values()) {
       if (item.tag) item.tagSize ??= { w: item.tag.offsetWidth, h: item.tag.offsetHeight };
@@ -695,12 +820,20 @@ export function createOverlay(engine: Engine) {
    * ours, else the field, else the next question.
    */
   function keepFocus(held: string | undefined, entries: Entry[]): void {
+    // A cursor waited for is not taken from them where they are now: a frame of the page's, or another document.
+    const on = document.activeElement;
+    if (held === undefined) {
+      // Without the window's focus (find bar, address bar, devtools) nothing is taken, and the wait stays.
+      if (!document.hasFocus()) return;
+      if (on && on !== document.body && on !== host) wantFocus = undefined;
+    }
     const key = wantFocus ?? held;
     if (key === undefined) return;
     const ofKey = (k: string) => [...root.querySelectorAll<HTMLElement>('[data-k]')].find((x) => x.dataset['k'] === k);
     const id = key.slice(key.indexOf(':') + 1);
     const meant = ofKey(key);
-    const el = meant ?? ofKey(`tag:${id}`);
+    // A check or cross whose tag shrank to its icon is not drawn: the cursor goes to the tag itself.
+    const el = (meant?.matches('.tight .act') ? undefined : meant) ?? ofKey(`box:${id}`) ?? ofKey(`tag:${id}`);
     // Still wanted while only its stand-in is there.
     if (meant) wantFocus = undefined;
     if (el) {
@@ -708,11 +841,15 @@ export function createOverlay(engine: Engine) {
       return;
     }
     if (held === undefined) return;
+    // Only out of sight (its field scrolled away): the cursor is on nothing and waits for this tag, as a whole: a Space
+    // meant to scroll must not press a button that acts. Never into the page: an Enter would send the form from a text box.
+    const e = entries.find((x) => x.id === id);
+    if (!items.has(id) && e && view(e, run)?.tag && elementsOf(id).length) return void (wantFocus = `box:${id}`);
     wantFocus = undefined;
     const to = [id, engine.next(id), ...entries.map((e) => e.id)].find((x) => x !== undefined && elementsOf(x).length);
     if (to === undefined) return;
     holdEnter();
-    guarded(() => (chosenOf(to) ?? lastStop(to)!).focus({ preventScroll: true }));
+    guarded(() => landing(to)?.focus({ preventScroll: true }));
   }
 
   /** The field and, for a choice, its labels. */
@@ -746,14 +883,18 @@ export function createOverlay(engine: Engine) {
   function spoken(at: EventTarget | undefined): void {
     const id = at instanceof Element ? at.getAttribute('data-jh-f') : null;
     const e = id === null ? undefined : engine.entries().find((x) => x.id === id);
-    announce(e && toCheck(e) && run !== 'undone' ? (isSaved(e) ? TEXTS.savedNotChecked : TEXTS.notChecked) : '');
+    announce(e && toCheck(e) && run !== 'undone' ? aiWords(e.basis).unchecked : '');
   }
 
   /** What the keyboard can stop at in the tags of one field, in order. */
   function stopsOf(item: Item): HTMLElement[] {
+    const inStrip = [...(item.strip?.querySelectorAll<HTMLElement>('.src[tabindex], button:not(:disabled)') ?? [])];
+    // A tag that is not drawn is no stop.
+    if (item.tag && !drawnTag(item)) return inStrip;
     const tag = item.toggle ?? (item.kind?.hasAttribute('data-stop') ? item.kind : undefined);
-    const inStrip = item.strip?.querySelectorAll<HTMLElement>('.src[tabindex], button:not(:disabled)') ?? [];
-    return tag ? [tag, ...inStrip] : [...inStrip];
+    // With no room for them the check and the cross are in the strip only.
+    const quick = item.tag?.classList.contains('tight') ? [] : (item.quick ?? []);
+    return tag ? [tag, ...quick, ...inStrip] : inStrip;
   }
 
   /*
@@ -804,7 +945,13 @@ export function createOverlay(engine: Engine) {
     const item = items.get(id);
     const stops = item ? stopsOf(item) : [];
     const at = stops.indexOf(on);
-    const within = at < 0 ? undefined : stops[at + (ev.shiftKey ? -1 : 1)];
+    let within = at < 0 ? undefined : stops[at + (ev.shiftKey ? -1 : 1)];
+    // From the tag itself, and from the open strip as a whole, on into what they hold.
+    if (on === item?.tag && !ev.shiftKey) within = stops[0];
+    else if (on === item?.strip) {
+      const first = stops.findIndex((x) => item.strip!.contains(x));
+      within = ev.shiftKey ? stops[(first < 0 ? stops.length : first) - 1] : stops[first];
+    }
     if (within) {
       within.focus({ preventScroll: true });
       if (root.activeElement === within) ev.preventDefault();
@@ -821,11 +968,35 @@ export function createOverlay(engine: Engine) {
     else if (from) moveTo(from);
   }
 
+  /**
+   * A key that scrolls, at that end of a long source or draft: the browser would go on to scroll the page, and take the
+   * field and this strip away.
+   */
+  function pastEnd({ key, shiftKey }: KeyboardEvent): boolean {
+    const at = root.activeElement;
+    if (!at?.matches('.src')) return false;
+    if (['ArrowDown', 'PageDown', 'End'].includes(key) || (key === ' ' && !shiftKey)) return at.scrollTop + at.clientHeight >= at.scrollHeight - 1;
+    return (['ArrowUp', 'PageUp', 'Home'].includes(key) || key === ' ') && at.scrollTop <= 0;
+  }
+
   function onKey(ev: KeyboardEvent): void {
     if (!ev.isTrusted) return;
     // A key in our own tags is part of the detour; a page that takes the cursor back between two such keys is still told.
     if (!root.activeElement) theirs(ev);
-    if (ev.key === 'Tab') return tab(ev);
+    // Their Tab ends any wait for a tag of ours. With the cursor on nothing it has lost its place: back to the question,
+    // unscrolled, and the browser's own Tab goes on from there.
+    if (ev.key === 'Tab') {
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      const from = wantFocus !== undefined && document.activeElement === document.body ? lastStop(wantFocus.slice(wantFocus.indexOf(':') + 1)) : undefined;
+      if (from) {
+        holdEnter();
+        guarded(() => from.focus({ preventScroll: true }));
+      }
+      wantFocus = undefined;
+      return tab(ev);
+    }
+    // Space on a tag or a strip as a whole acts on nothing, and would scroll the page under them.
+    if ((ev.key === ' ' && root.activeElement?.matches('.tag, .strip, span.kind')) || pastEnd(ev)) return ev.preventDefault();
     if (ev.key !== 'Escape' || openId === undefined) return;
     ev.preventDefault();
     ev.stopPropagation();

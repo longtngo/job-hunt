@@ -63,6 +63,14 @@ describe('TEXTS', () => {
     expect(TEXTS.listWhy).toEqual({ you: 'Only you can answer', pay: 'Pay is never guessed' });
   });
 
+  it('holds the guess, self-ID and next strings exactly', () => {
+    expect(TEXTS.tagGuess).toBe('AI guess');
+    expect(TEXTS.guessSource).toBe('Nothing you gave says this.');
+    expect(TEXTS.guessNotChecked).toBe('AI guess, not checked');
+    expect(TEXTS.selfId('No')).toBe('Your self-ID answer: No');
+    expect(TEXTS.nextYou).toBe('Next for you');
+  });
+
   it('holds the switch labels exactly', () => {
     expect(TEXTS.showPlusLabel).toBe('Show a plus beside job links');
     expect(TEXTS.showFillLabel).toBe('Show the "Fill the form" button on pages with a form');

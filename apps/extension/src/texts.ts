@@ -62,6 +62,7 @@ export const TEXTS = {
   list: 'List',
   showBar: (summary: string) => `Job hunt: ${summary}. Show`,
   nextCheck: 'Next to check',
+  nextYou: 'Next for you',
   reset: 'Reset',
   resetLabel: 'Reset: clear what Job hunt filled in',
   resetTip: 'Clear what Job hunt filled in',
@@ -95,7 +96,10 @@ export const TEXTS = {
   notInApp: 'Not in Job hunt yet.',
   tagAi: 'Written by AI',
   tagSaved: 'Your saved answer',
+  tagGuess: 'AI guess',
   tagChecked: 'Checked',
+  tagCleared: 'Cleared',
+  readIt: 'Read it',
   tagEdited: 'Edited by you',
   tagTyped: 'You typed this',
   tagLeft: 'Left for you',
@@ -111,7 +115,11 @@ export const TEXTS = {
   notChecked: 'Written by AI, not checked',
   savedFor: 'You saved this answer for:',
   savedNotChecked: 'Your saved answer, not checked',
+  guessSource: 'Nothing you gave says this.',
+  guessNotChecked: 'AI guess, not checked',
+  selfId: (answer: string) => `Your self-ID answer: ${answer}`,
   tagCovered: 'Something covers this button.',
+  tagMoved: 'The page just moved. Press again.',
   // The List's shorter word where the text under the field would wrap the row.
   listWhy: { you: 'Only you can answer', pay: 'Pay is never guessed' },
   // Why a field is left, under it. `refused` and after are not in the prototype.
@@ -183,3 +191,10 @@ export const TEXTS = {
   showPlusLabel: 'Show a plus beside job links',
   showMenuLabel: 'Show "Send link to Job hunt" when right-clicking a link',
 } as const;
+
+/** How an AI answer to check is named, by what it rests on. A basis not named here reads as written by AI. */
+export function aiWords(basis?: string) {
+  if (basis === 'saved') return { tag: TEXTS.tagSaved, icon: 'disk', unchecked: TEXTS.savedNotChecked } as const;
+  if (basis === 'guess') return { tag: TEXTS.tagGuess, icon: 'ask', unchecked: TEXTS.guessNotChecked } as const;
+  return { tag: TEXTS.tagAi, icon: 'spark', unchecked: TEXTS.notChecked } as const;
+}

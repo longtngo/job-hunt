@@ -7,6 +7,8 @@ export type LeftWhy = 'you' | 'pay' | 'consent' | 'voluntary' | 'secret' | 'othe
 export type FillItem = { id: string; required: boolean } & (
   | ({ state: 'fill'; value: string; option?: number; quote?: string } & (
       | { from: 'details' | 'ai'; basis?: never; saved?: never }
+      | { from: 'ai'; basis: 'guess'; saved?: never }
+      | { from: 'ai'; basis: 'self-id'; answer: string; saved?: never }
       /** The user's saved answer to the question `saved`, to be checked. */
       | { from: 'ai'; basis: 'saved'; saved: string }))
   | { state: 'file'; name: string; base64: string }

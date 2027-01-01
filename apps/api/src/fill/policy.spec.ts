@@ -314,13 +314,12 @@ describe('mayTell', () => {
 describe('leaks', () => {
   const details: ApplyDetails = { fullName: 'Ann Example', email: 'ann@x.test', phone: '+1 (512) 555-0100', city: 'Austin', linkedin: 'https://www.linkedin.com/in/ann/', website: 'https://ann.test' };
   const all = [saved(1, 'Expected pay', '185000 USD'), saved(2, 'Emergency contact name', 'Bob Example'), saved(3, 'Why did you leave?', 'Conflict with my boss'), saved(4, 'Best language', 'Go'), saved(5, 'Clearance', 'No'), saved(6, 'Referral', 'LinkedIn'), saved(7, 'Email', 'ann@x.test'), saved(8, 'Phone', '512-555-0100'), saved(9, 'Again', 'conflict with my boss'), saved(10, 'Profile', 'linkedin.com/in/ann')];
-  const run = (value: string, essay: boolean, named?: number, s = all) => leaks(value, { essay, saved: s, named, details });
+  const run = (value: string, essay: boolean, s = all) => leaks(value, { essay, saved: s, details });
 
-  it.each<[string, boolean, number?]>([
+  it.each<[string, boolean]>([
     ['185000 USD; Bob Example; 5125550100', true],
-    ['185000 USD; Bob Example', true], // two unnamed saved answers of 8+
+    ['185000 USD; Bob Example', true], // two saved answers of 8+
     ['185000 USD', false], // one of 10
-    ['185000 USD', false, 1],
     ['(512) 555-0100 ann@x.test', true],
     ['5125\u200B550100 ANN@X.TEST', true],
     ['512-555-0100', false], // the phone alone, also saved as an answer
@@ -329,24 +328,22 @@ describe('leaks', () => {
     ['linkedin.com/in/ann and ann.test', true], // two links
     ['ann@x.test https://linkedin.com/in/ann', true],
     ['512 555 0100, Bob Example', true],
-    ['Conflict with my boss', true], // 12+, unnamed
-    ['Conflict with my boss', false, 3], // named: its copy under another question does not count either
+    ['Conflict with my boss', true], // 12+
     ['No', false],
     ['2016', false],
     ['Node.js', false],
     ['LinkedIn', false],
     ['x'.repeat(301), true],
     ['x'.repeat(300), false],
-  ])('short %j: %s', (value, want, named) => expect(run(value, false, named)).toBe(want));
+  ])('short %j: %s', (value, want) => expect(run(value, false)).toBe(want));
 
-  it.each<[string, boolean, number?]>([
+  it.each<[string, boolean]>([
     ['I built Go services and more. '.repeat(20), false],
     ['Call me on 512-555-0100.', true],
     ['Write to ann@x.test.', true],
     ['I left after a Conflict with my boss.', true],
-    ['I left after a Conflict with my boss.', false, 3],
     ['See ann.test and linkedin.com/in/ann. I want 185000 USD.', false],
-  ])('essay %j: %s', (value, want, named) => expect(run(value, true, named)).toBe(want));
+  ])('essay %j: %s', (value, want) => expect(run(value, true)).toBe(want));
 
   it.each<[string, boolean]>([
     ['Chicago, 5125550100', false], // 7 characters: too short to count
@@ -357,7 +354,7 @@ describe('leaks', () => {
     ['５１２５５５０１００ ann@x.test', true], // full-width digits
   ])('short %j beside these: %s', (value, want) => {
     const s = [saved(1, 'City', 'Chicago'), saved(2, 'City', 'Portland'), saved(3, 'Company', 'Acme Robotic'), saved(4, 'Team', 'Zeta Widget'), saved(5, 'Contact', 'Bob cell 512-555-0100')];
-    expect(run(value, false, undefined, s)).toBe(want);
+    expect(run(value, false, s)).toBe(want);
   });
 
   it.each<[string, string, string, boolean]>([
@@ -372,15 +369,6 @@ describe('leaks', () => {
     ['+65 8123 4567', '9123 4567', 'another number', false],
   ])('stored %s, written %s (%s): %s', (phone, written, _, want) => expect(leaks(`Call ${written}.`, { essay: true, saved: [], details: { phone } })).toBe(want));
 
-  it.each<[string, SavedAnswer[], ApplyDetails]>([
-    ['Senior Software Engineer', [saved(1, 'Title', 'Senior Software Engineer'), saved(2, 'Role', 'Software Engineer')], {}],
-    ['me@mysite.dev', [saved(1, 'Contact', 'me@mysite.dev')], { email: 'me@mysite.dev', website: 'mysite.dev' }],
-    ['Portfolio at mysite.dev, mail me@mysite.dev', [saved(1, 'Bio', 'Portfolio at mysite.dev, mail me@mysite.dev')], { email: 'me@mysite.dev', website: 'https://mysite.dev' }],
-  ])('the named answer %j, copied, is no leak', (value, s, d) => {
-    for (const essay of [false, true]) expect(leaks(`  ${value.toUpperCase()}\u200B`, { essay, saved: s, named: 1, details: d })).toBe(false);
-    expect(leaks(`${value} and 512`, { essay: true, saved: s, details: d })).toBe(true);
-    expect(leaks(`${value} 5125550100`, { essay: true, saved: s, named: 1, details: { ...d, phone: '5125550100' } })).toBe(true);
-  });
   it('an own email is one thing, the site beside it another', () => {
     const d = { email: 'me@mysite.dev', website: 'mysite.dev' };
     expect(leaks('me@mysite.dev', { essay: false, saved: [], details: d })).toBe(false);

@@ -1,6 +1,6 @@
 // The tags' buttons in a vendor's frame, and a held or second Enter.
 import { describe, expect, it } from 'vitest';
-import { wait, until, Drawn, h, page, tabId, stateOf, mouse, focused, onLooksRight, filledFrame, inFrame, inner3, years, OK, opened, setup } from './fill-overlay';
+import { wait, until, Drawn, h, page, tabId, stateOf, mouse, onLooksRight, filledFrame, inFrame, inner3, years, OK, opened, stop, toStripOk, setup } from './fill-overlay';
 
 describe('the tags on the fields (real Chrome)', () => {
   setup();
@@ -23,8 +23,8 @@ describe('the tags on the fields (real Chrome)', () => {
   it('a press on a button covered inside the frame is refused, and says so', async () => {
     const inner = await filledFrame();
     const at = await opened();
-    // By keyboard: a mouse would not reach the button at all.
-    await page.keyboard.press('Tab');
+    // By keyboard: a mouse would not reach the button at all. From the toggle: check, cross, the strip's Looks right.
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Tab');
     // Over the button only: a cover over the field would take the tags away altogether.
     await inner.locator('body').evaluate((_b, r) => {
       const cover = document.createElement('div');
@@ -65,7 +65,7 @@ describe('the tags on the fields (real Chrome)', () => {
     await page.keyboard.up('Enter');
     await wait(300);
     // afterEach: no submit.
-    expect(await focused()).toBe('notice');
+    expect(await stop()).toBe('ours');
   });
 
   it('once our press is let go and the settle time is over, Enter in the field is the user’s again', async () => {
@@ -84,7 +84,7 @@ describe('the tags on the fields (real Chrome)', () => {
     await onLooksRight();
     await page.keyboard.press('Enter');
     await until(() => stateOf('Years'), (s) => s === 'checked');
-    expect(await focused()).toBe('notice');
+    expect(await stop()).toBe('ours');
     await wait(400);
     await page.keyboard.press('Enter');
     await wait(300);
@@ -99,10 +99,9 @@ describe('the tags on the fields (real Chrome)', () => {
       await page.keyboard.down('Enter');
     }
     await page.keyboard.up('Enter');
-    expect([await focused(), await page.inputValue('[name=why]')]).toEqual(['notice', 'Engines.']);
+    expect([await stop(), await page.inputValue('[name=why]')]).toEqual(['ours', 'Engines.']);
     // Onto a text box: held Enter there adds nothing either.
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Tab');
+    await toStripOk();
     await wait(900);
     await page.keyboard.down('Enter');
     for (let i = 0; i < 6; i++) {
@@ -110,6 +109,7 @@ describe('the tags on the fields (real Chrome)', () => {
       await page.keyboard.down('Enter');
     }
     await page.keyboard.up('Enter');
-    expect([await focused(), await page.inputValue('[name=why]')]).toEqual(['why', 'Engines.']);
+    // On to a text area: the cursor waits on its strip.
+    expect([await stop(), await page.inputValue('[name=why]')]).toEqual(['ours', 'Engines.']);
   });
 });

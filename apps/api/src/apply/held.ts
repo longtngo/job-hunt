@@ -152,6 +152,7 @@ const PAY = words(
   String.raw`\bhow much do you want(?=\s*(?:$|[?*:(.]|(?:per|an?) (?:hour|year|month|week|day)\b))`,
   String.raw`\b(?:current|annual|desired|expected) (?:annual )?package\b(?! (?:managers?|(?:do )?you maintain)\b)|\brate per hour\b|\bannual income\b|[$£€] ?\d[\d,.]*k?\b.{0,40}\brange\b|\brange\b.{0,40}[$£€] ?\d`,
   String.raw`\bremuneration\b|\bctc\b|\bote\b`,
+  String.raw`\blowest (?:offer|amount|figure)\b.{0,30}\b(?:accept|consider|take)\b`,
   String.raw`\bwages?\b(?! (?:and|&) hour\b)`,
   String.raw`\b(?:expected|desired|current|target) (?:base|hourly)(?=\s*(?:$|[*:?(.,]))`,
   String.raw`\b(?:money|base|hourly) expectations?\b`,
@@ -159,6 +160,50 @@ const PAY = words(
   String.raw`^total package(?=\s*(?:$|[*:?(]))|\btotal package expectations?\b`,
 );
 
+/** Serious questions about the person, by topic: answered only when something given states it, never guessed. Each pair is the
+ * question's patterns and what a source must name to state that topic. The lookarounds name the everyday wordings that only
+ * look like one; a wording not named stays serious. */
+const SERIOUS: [asks: RegExp, states: RegExp][] = [
+  // the job ending
+  [words(
+    String.raw`\b(?:been|were you) (?:\w+ )?(?:fired|terminated|dismissed|discharged|let go|laid off|disciplined)\b|\basked to (?:resign|leave)\b|\bforced to resign\b|\bresign(?:ed)?\b.{0,20}\bfired\b|\binvoluntarily\b|\bdisciplinary action\b|\beligible for rehire\b`,
+    String.raw`\bterminat(?:ed|ion of) your (?:employment|contract)\b|\bin lieu of (?:being )?(?:terminat|fired|dismiss)`,
+    String.raw`\b(?:had|have) (?:your|an?y?) (?:\w+ )?(?:employment|job|contract|employer) terminated?\b|\b(?:being fired|for cause)\b`,
+  ), words(String.raw`\b(?:fired|terminat\w*|resign\w*|dismiss\w*|discharg\w*|let go|laid[- ]off|layoffs?|asked to leave|disciplin\w*|rehire|for cause)\b`)],
+  // what binds you to someone else
+  [words(
+    String.raw`(?<!\b(?:negotiat(?:ed?|ing)|draft(?:ed|ing)?|review(?:ed|ing)?|enforc(?:ed?|ing)) )\bnon[- ]?(?:compete|solicit(?:ation)?)\b|\brestrictive covenants?\b|\b(?:bound by|subject to) (?:an? |any )?(?:\w+ )?(?:agreements?|covenants?)\b`,
+    String.raw`\b(?:limit|restrict|prevent)s? (?:your ability to work|you from working)\b`,
+  ), words(String.raw`\bnon[- ]?(?:compete|solicit\w*)\b|\bcovenants?\b|\b(?:restrict|limit|prevent)\w*\b.{0,40}\bwork`)],
+  [words(String.raw`\bnon[- ]?disclosure agreement\b|\bnda with\b|\bunder an nda\b`), words(String.raw`\bnon[- ]?disclosure\b|\bndas?\b`)],
+  [words(
+    String.raw`\blawsuits?\b|\blitigation\b(?! support\b)|\blegal (?:proceedings?|action)\b|\bdefendant\b|\b(?:been|ever) sued\b|\blegal disputes?\b`,
+    String.raw`\b(?:been|are you|were you) (?:\w+ ){0,3}(?:party|plaintiff|named) (?:to|in) (?:an? |any )?legal(?! (?:publications?|journals?|magazines?|director(?:y|ies)|rankings?)\b)`,
+  ), words(String.raw`\b(?:lawsuits?|litigation|sued|defendant|legal (?:proceedings?|action|disputes?))\b`)],
+  [words(String.raw`\bbankrupt(?:cy)?\b(?! law\b)|\bchapter (?:7|11|13)\b`), words(String.raw`\bbankrupt\w*|\bchapter (?:7|11|13)\b`)],
+  [words(
+    String.raw`(?<!\b(?:projects?|accounts?|services?) (?:ever )?)\b(?:been|are you|were you) (?:\w+ ){0,3}(?:barred|suspended|excluded|sanctioned|under investigation)\b`,
+    String.raw`\bdebarred\b|\bexclusion list\b`,
+    String.raw`\blicen[cs]es?\b.{0,20}\b(?:suspended|revoked)\b`,
+  ), words(String.raw`\b(?:debar\w*|barred|excluded|exclusion|sanction\w*|suspen\w*|revok\w*|under investigation)\b`)],
+  // "willing to obtain" and "eligible for" alone ask what you could hold; beside "do you hold" or "have you", what you do
+  [words(
+    String.raw`(?<!\b(?:to (?:obtain|get)(?: and maintain)?|eligible for) (?:an? )?(?:\w+ ){0,2})\bclearance\b(?! sales?\b)`,
+    String.raw`\b(?:do you (?:\w+ ){0,2}(?:have|hold|possess)|have you|were you|denied)\b.{0,80}\bclearance\b`,
+    String.raw`\b(?:active|current|hold|have) (?:an? )?(?:active |current )?ts/sci\b`,
+  ), words(String.raw`\bclearance\b|\bts[/ -]sci\b|\bsecret\b`)],
+  [words(
+    String.raw`\b(?:relatives?|family members?|family|spouse)\b.{0,40}\b(?:work(?:s|ing)?|employed|employees?) (?:at|for|by|here|with|of)\b|\brelated by (?:blood|marriage)\b|\bfamily relationship\b|\bfamily at (?:this|our|the)\b|\brelationship with (?:an?|any) (?:current )?employee\b`,
+    String.raw`(?<!\b(?:degree|experience|background|major|coursework|studies) )\brelated to (?:any(?:one| \w+)|an?|current) ?.{0,30}\b(?:at|of|employees?|company|here)\b|\brelatives? (?:at|in)\b|\brelatives? of yours\b`,
+  ), words(String.raw`\b(?:relatives?|related (?:to|by)|relationship with|family|spouse)\b`)],
+  [words(String.raw`\bconflicts? of interests?\b(?! (?:(?:disclosure|management|reporting|tracking) )?(?:software|systems?|tools?|platforms?)\b)|\binterests?\b.{0,40}\bconflicts? with\b`),
+    words(String.raw`\bconflicts? of interests?\b|\binterests?\b.{0,40}\bconflicts?\b`)],
+  [words(String.raw`\bvaccin(?:es?|ated|ations?)\b(?! research\b)|\bimmuni[sz]ations?\b|\bcovid\b.{0,12}\b(?:shots?|booster)\b`),
+    words(String.raw`\bvaccin\w*|\bimmuni[sz]\w*|\bbooster\b`)],
+  [words(
+    String.raw`\b(?:do|are) you (?:currently )?(?:a )?(?:smoke|vape|use (?:tobacco|nicotine))\b(?! (?:test|industry)\b)|\bsmoker\b|\bused (?:tobacco|nicotine)\b|\bare you (?:\w+ )?tobacco[- ]free\b|\buse any (?:tobacco|nicotine)\b|\bhave you smoked\b|\btobacco use\b`,
+  ), words(String.raw`\b(?:smok\w*|tobacco|nicotine|vap(?:e|es|ing))\b`)],
+];
 type Texts = Pick<Field, 'label' | 'name' | 'attrs' | 'section'> & { options?: string[]; kind?: Field['kind']; placeholder?: string | null };
 /** A text without its required marks, at the end or the front: the patterns start and end where the words do. */
 const bare = (s: string) => clean(s).replace(REQUIRED_MARK, '').replace(/^(?:(?:[*✱]|\(required\)) ?)+/i, '');
@@ -166,7 +211,7 @@ const read = (f: Texts) => {
   const c = { name: f.name && clean(f.name), label: bare(f.label), section: bare(f.section), attrs: clean(f.attrs), options: (f.options ?? []).map(bare) };
   const own = [c.label, c.attrs, idWords(c.attrs), idWords(c.name ?? '')].join('\n');
   const asked = [c.label, c.section, c.attrs, idWords(c.attrs), idWords(c.name ?? '')].join('\n');
-  return { ...c, asked, own: [own, ...c.options].join('\n'), all: [asked, ...c.options].join('\n') };
+  return { ...c, asked, mine: own, own: [own, ...c.options].join('\n'), all: [asked, ...c.options].join('\n') };
 };
 type Why = 'secret' | 'signature' | 'you' | 'consent';
 const CHOICES: ReadonlySet<string> = new Set(['select', 'radio', 'checkbox', 'buttons', 'combobox']);
@@ -191,6 +236,16 @@ export function gate(f: Texts, loose: boolean): Why | null {
   if (loneBox(f)) return 'you';
   return null;
 }
+/** A label that says nothing of its own: what it asks is the heading above it. */
+const ASKS_NOTHING = /^(?:if (?:you (?:answered|selected|checked) )?(?:yes|no|so|not|applicable)\b.*|(?:(?:please|provide|give|add|share|tell|us|explain|elaborate|specify|describe|your|the|this|answer|additional|more|any|further|about|in|below|here|why|when|what|or|not|and|happened|details?|information|comments?|explanation|reasons?|circumstances|notes?)\b\W*)+)$/i;
+/** For each serious topic the field asks, what a source must name; none: it may be guessed. A heading's topics count only
+ * when the field's own texts ask none, and over a long box only when the label itself asks nothing. */
+export const seriousTopics = (f: Texts): RegExp[] => {
+  const { mine, asked, label } = read(f);
+  const of = (text: string) => SERIOUS.filter(([asks]) => asks.test(text)).map(([, states]) => states);
+  const own = of(mine);
+  return own.length || (f.kind === 'textarea' && !ASKS_NOTHING.test(label)) ? own : of(asked);
+};
 /** Pay, by any of the field's texts. */
 export const isPay = (f: Texts): boolean => PAY.test(read(f).all);
 /** A label the reader cut (at 299 and "...") or the server did: what it asks is not all there. */

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { wait, until, doc, input, FORM, app, page, load, press, content, drawn, entries, stateOf, kinds, find, button, stripOpen, click, focused, shot, filled, setup } from './fill-overlay';
+import { wait, until, doc, input, FORM, app, page, load, press, content, drawn, entries, stateOf, kinds, find, button, stripOpen, click, shot, filled, setup } from './fill-overlay';
 
 describe('the tags on the fields (real Chrome)', () => {
   setup();
@@ -34,11 +34,11 @@ describe('the tags on the fields (real Chrome)', () => {
     await shot('edited-typed');
   });
 
-  it('the bar’s "next" goes to the field and opens its strip', async () => {
+  it('the bar’s "next" opens the field’s strip and puts the cursor on it, not in the field', async () => {
     await filled();
     await content('next');
     await until(stripOpen, (v) => v);
-    expect(await focused()).toBe('years');
+    await find((d) => d.cls === 'strip' && d.focused);
   });
 
   it('a press while something covers our button says so and does nothing', async () => {
@@ -55,7 +55,7 @@ describe('the tags on the fields (real Chrome)', () => {
     await click('Looks right', 'Years of TypeScript');
     const said = await find((d) => d.cls === 'why' && d.data === 'Something covers this button.');
     // In the strip, on neither the source nor a button.
-    for (const b of (await drawn()).filter((d) => d.cls === 'src' || (d.tag === 'button' && /^(Looks right|Clear): /.test(d.label)))) {
+    for (const b of (await drawn()).filter((d) => d.cls === 'src' || (d.tag === 'button' && !d.k.startsWith('tag-') && /^(Looks right|Clear): /.test(d.label)))) {
       expect(said.y >= b.y + b.h || said.y + said.h <= b.y, `${said.y}+${said.h} on ${b.label} ${b.y}+${b.h}`).toBe(true);
     }
     expect(await stateOf('Years')).toBe('ai');
@@ -88,6 +88,36 @@ describe('the tags on the fields (real Chrome)', () => {
     await until(() => stateOf('Why us'), (s) => s === 'ai', 30_000);
     await click('Written by AI', 'Why us');
     expect((await find((d) => d.cls === 'src')).data).toBe('Written from your resume and the job post');
+  });
+
+  it('an essay’s strip holds the whole draft, which scrolls in it with Looks right still in view', async () => {
+    const draft = 'Because of the engines, and the people who run them at night. '.repeat(120);
+    app.state.answers['Why us'] = 'essay';
+    await page.setViewportSize({ width: 1024, height: 600 });
+    await load(doc(FORM));
+    await press();
+    await until(kinds, (k) => k.includes('Writing...'));
+    app.state.answers['Why us'] = { ai: draft };
+    await until(() => stateOf('Why us'), (s) => s === 'ai', 30_000);
+    await click('Written by AI', 'Why us');
+    const shown = await find((d) => d.cls === 'src draft');
+    expect(shown.data.trim()).toBe(draft.trim());
+    const [strip, ok] = [await find((d) => d.cls === 'strip'), await button('Looks right', 'Why us')];
+    expect(strip.y + strip.h).toBeLessThanOrEqual(600);
+    for (const d of [shown, ok]) expect(d.y >= strip.y && d.y + d.h <= strip.y + strip.h, `${d.cls} ${d.y}+${d.h} in ${strip.y}+${strip.h}`).toBe(true);
+    await shot('essay-draft');
+  });
+
+  it('a draft keeps its blank lines in the strip', async () => {
+    app.state.answers['Why us'] = 'essay';
+    await load(doc(FORM));
+    await press();
+    await until(kinds, (k) => k.includes('Writing...'));
+    app.state.answers['Why us'] = { ai: 'One.\n\nTwo.\n\nThree.' };
+    await until(() => stateOf('Why us'), (s) => s === 'ai', 30_000);
+    await click('Written by AI', 'Why us');
+    // Five lines of 12px words; run together they would be one, in a box of three at least.
+    expect((await find((d) => d.cls === 'src draft')).h).toBeGreaterThan(65);
   });
 
   it.each([

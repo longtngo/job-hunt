@@ -1,7 +1,7 @@
 // The tags: what the tenth review found.
 import { describe, expect, it } from 'vitest';
 import type { Answer } from './fill-overlay';
-import { answerAs, click, content, doc, input, pair, radios, stripOpen, stop, wait, until, FORM, Drawn, app, page, drawn, stateOf, find, button, mouse, focused, shot, filled, setup } from './fill-overlay';
+import { answerAs, click, content, doc, input, pair, radios, stripOpen, stop, wait, until, FORM, Drawn, app, page, drawn, stateOf, find, button, mouse, focused, shot, filled, toStripOk, setup } from './fill-overlay';
 
 describe('the tags on the fields (real Chrome)', () => {
   setup();
@@ -19,19 +19,17 @@ describe('the tags on the fields (real Chrome)', () => {
     await click('Looks right', 'Why us');
     await until(() => stateOf('Why us'), (s) => s === 'edited');
     await wait(400);
-    expect(await focused()).not.toBe('');
+    expect(await stop()).not.toBe('body');
   });
 
-  it.each([
-    ['scrolls out of the window', () => page.evaluate(() => scrollTo(0, 2000)), 'years'],
-    ['is removed', () => page.evaluate(() => document.querySelector('[name=years]')!.parentElement!.remove()), 'heard'],
-  ])('I1: the cursor on our button goes to a field when its own %s', async (_how, act, to) => {
+  // The next question is a list: its tag, not the list. A field only scrolled away is in fill-overlay-answer.
+  it('I1: the cursor on our button goes on when its own field is removed', async () => {
     await filled(doc(`${FORM}<div style="height:2000px"></div>`));
     await page.focus('[name=years]');
     await page.keyboard.press('Tab');
     await find((d) => d.focused);
-    await act();
-    await until(focused, (name) => name === to, 3_000);
+    await page.evaluate(() => document.querySelector('[name=years]')!.parentElement!.remove());
+    await until(stop, (name) => name === 'ours', 3_000);
   });
 
   it('I2: a font the page names is never asked for by a character of our words', async () => {
@@ -170,16 +168,14 @@ describe('the tags on the fields (real Chrome)', () => {
     await shot('sticky');
   });
 
-  // Backlog 268: the cursor lands on the answer chosen, not on the first option of the question.
+  // Backlog 268, then 264: the next question of options is its tag's and strip's, never an option.
   /** The keyboard on the Looks right of the second question, as `onLooksRight` does, on a form whose third is `inner`. */
   async function looksRightOf(inner: string, x: Record<string, Answer>): Promise<void> {
     answerAs({ 'Full name': 'Ada', 'Years of TypeScript': { ai: '7' }, ...x });
     await filled(doc([input('Full name', 'name'), input('Years of TypeScript', 'years'), inner].join('')));
     await content('next');
     await until(stripOpen, (v) => v);
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Tab');
-    expect((await find((d) => d.focused)).label).toBe('Looks right: Years of TypeScript');
+    expect((await toStripOk()).label).toBe('Looks right: Years of TypeScript');
     await wait(900);
   }
   /** What the page shows for the Yes button of the pair. */
@@ -189,30 +185,30 @@ describe('the tags on the fields (real Chrome)', () => {
   const move = () =>
     page.evaluate(() => ({ on: (document.activeElement as HTMLInputElement | null)?.value ?? '', checked: document.querySelector<HTMLInputElement>('input[name=move]:checked')?.value ?? '' }));
 
-  it('268: Looks right lands on the No of a Yes/No pair, and a second Enter changes nothing', async () => {
+  it('268: Looks right goes on to the strip of a Yes/No pair, and a second Enter changes nothing', async () => {
     await looksRightOf(pair, { 'Need sponsorship': { ai: 'No' } });
     await page.keyboard.press('Enter');
-    expect(await stop()).toBe('No');
-    // Past the 700 ms an Enter stays ours: this one is the page's, and presses the button under the cursor.
+    expect(await stop()).toBe('ours');
+    // Past the 700 ms an Enter stays ours.
     await wait(1_200);
     await page.keyboard.press('Enter');
     expect(await yesPressed()).toBe('false');
     expect(await stateOf('Need sponsorship?')).toBe('ai');
   });
 
-  it('268: Looks right lands on the No of a radio group, and a second Space changes nothing', async () => {
+  it('268: Looks right goes on to the strip of a radio group, and a second Space changes nothing', async () => {
     await looksRightOf(radios, { Relocate: { ai: 'No' } });
     await page.keyboard.press('Enter');
-    expect((await move()).on).toBe('n');
+    expect(await stop()).toBe('ours');
     await wait(1_200);
     await page.keyboard.press('Space');
-    expect(await move()).toEqual({ on: 'n', checked: 'n' });
+    expect(await move()).toEqual({ on: '', checked: 'n' });
     expect(await stateOf('Relocate?')).toBe('ai');
   });
 
-  it('268: Looks right pressed by the mouse lands on the No of a Yes/No pair', async () => {
+  it('268: Looks right pressed by the mouse leaves the cursor on no button of the pair', async () => {
     await looksRightOf(pair, { 'Need sponsorship': { ai: 'No' } });
     await click('Looks right', 'Years of TypeScript');
-    expect(await stop()).toBe('No');
+    expect(await stop()).toBe('ours');
   });
 });

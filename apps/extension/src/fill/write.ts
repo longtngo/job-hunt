@@ -5,6 +5,7 @@ import { quietly, quietScan, scan, scanArgs, SHOWN, type Field } from '@jh/share
 import type { FillItem } from '@jh/shared';
 import { armGuard, deepActive, held, inOurs, ours, OUR_HOSTS } from '../content/submit-guard';
 import { OUR_NODES } from '../content/press-guard';
+import { canReturn } from './choice';
 import { pickOption, clearBox, menuOpen, type TopIdle } from './dropdown';
 
 export type Target = { el: Element; field: Field };
@@ -482,10 +483,10 @@ function put(t: Target, els: HTMLElement[], want: string, at?: number): string |
       const e = els[j] as HTMLInputElement;
       return `${e?.value}\n${(e?.labels?.[0] ?? e)?.textContent}`;
     });
-    // Only a checkbox can be taken back to nothing: for the others, and for a choice not offered, nothing is
-    // clicked and the read back differs.
+    // For what cannot be taken back to nothing (`canReturn`), and for a choice not offered, nothing is clicked and the
+    // read back differs.
     for (const [j, e] of els.entries())
-      if (pressed(e) !== (j === i) && (kind === 'checkbox' || j === i) && !clickPlanned(e, t)) return null;
+      if (pressed(e) !== (j === i) && (canReturn(kind, '') || j === i) && !clickPlanned(e, t)) return null;
     return want;
   }
   return null;

@@ -12,14 +12,17 @@ const g = globalThis as {
 
 /**
  * A button of ours is moving the cursor into a field of the page. The Enter that pressed it stays ours until it is let
- * go, and any Enter for the settle time after: in the field it would send the form, or add lines to a text box.
+ * go, and any Enter for the settle time after: in the field it would send the form, or add lines to a text box. So is
+ * Space on a button, a list or a box to tick, where it acts too.
  */
 export function holdEnter(): void {
   g.jhEnter = { until: performance.now() + SETTLE_MS, held: true };
 }
+const SPACE_ACTS =
+  'button, select, input[type=checkbox], input[type=radio], input[type=button], input[type=submit], input[type=reset], input[type=image], [role=button], [role=checkbox], [role=combobox], [role=radio], [role=switch]';
 export function keepEnter(e: { isTrusted: boolean; type: string; key?: string; repeat?: boolean; preventDefault: () => void; stopImmediatePropagation: () => void }): void {
   const hold = g.jhEnter;
-  if (!hold || !e.isTrusted || e.key !== 'Enter') return;
+  if (!hold || !e.isTrusted || !(e.key === 'Enter' || (e.key === ' ' && deepActive()?.matches(SPACE_ACTS)))) return;
   const now = performance.now();
   // Still the press that moved the cursor, however long it is held: the settle time starts when it is let go.
   if (hold.held && (e.type !== 'keydown' || e.repeat)) {

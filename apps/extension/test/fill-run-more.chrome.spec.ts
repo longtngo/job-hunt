@@ -80,12 +80,13 @@ describe('one fill from start to undo (real Chrome)', () => {
     app.state.answers = { 'Full name': 'Ada', 'Why us': { ai: 'Because.' } };
     const run = await start(form(`${NAME}<div style="height:2000px"></div>${PHONE}${WHY}`));
     const done = await when(run, (s) => s.name === 'done' && entry(s, 'Why us').state === 'ai');
-    const active = () => page.evaluate(() => (document.activeElement as HTMLInputElement).name);
+    const active = () => page.evaluate(() => (document.activeElement?.matches('[data-jh-tags]') ? 'ours' : (document.activeElement as HTMLInputElement).name));
     await tell(run, 'go', entry(done, 'Phone').id);
     await until(active, (n) => n === 'phone');
     expect(await page.evaluate(() => scrollY)).toBeGreaterThan(1_000);
     await tell(run, 'go', entry(done, 'Why us').id);
-    await until(active, (n) => n === 'why');
+    // A text area: the cursor waits on its strip.
+    await until(active, (n) => n === 'ours');
     await tell(run, 'go', entry(done, 'Full name').id);
     await until(active, (n) => n === 'name');
   });

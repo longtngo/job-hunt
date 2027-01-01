@@ -35,18 +35,13 @@ const bare = (link: string) => lower(link).replace(/^https?:\/\//, '').replace(/
 
 /**
  * Whether what the AI wrote for a free-text field holds details it was not asked for (design §3 "Output check"); it is then
- * left. `named` is the id of the saved answer the value was taken from, which never counts. A short value: over 300
- * characters, an unnamed saved answer of 12+, or two of email, phone, link, unnamed saved answer of 8+. An essay: phone,
- * email or an unnamed saved answer of 12+.
+ * left. A short value: over 300 characters, a saved answer of 12+, or two of email, phone, link, saved answer of 8+. An
+ * essay: phone, email or a saved answer of 12+.
  * This limits, it does not prove: a detail reworded or split passes.
  */
-export function leaks(value: string, o: { essay: boolean; saved: SavedAnswer[]; named?: number; details: ApplyDetails }): boolean {
+export function leaks(value: string, o: { essay: boolean; saved: SavedAnswer[]; details: ApplyDetails }): boolean {
   const v = lower(value);
-  const named = o.saved.find((s) => s.id === o.named);
-  // The answer used by its name, word for word, is what was asked for, whatever else it holds.
-  if (named && lower(named.answer) === v) return false;
   const told = new Set(o.saved.map((s) => lower(s.answer)));
-  if (named) told.delete(lower(named.answer));
   // The last eight digits, so a country code, a trunk "0" or any separator does not matter; under seven is no phone number.
   const phone = (o.details.phone ?? '').replace(/(?:ext(?:ension|\.)?|x|#)\s*\d+\s*$/i, '').replace(/\D/g, '').slice(-8);
   const hasPhone = phone.length >= 7 && clean(value).replace(/\D/g, '').includes(phone);
@@ -54,7 +49,7 @@ export function leaks(value: string, o: { essay: boolean; saved: SavedAnswer[]; 
   const hasEmail = !!email && v.includes(email);
   const links = [o.details.linkedin, o.details.website].map((l) => bare(l ?? '')).filter(Boolean);
   // A saved answer that is one of the details, or a piece of one ("LinkedIn" of the profile link), is not a second thing.
-  const isDetail = (a: string) => [email, ...links].some((d) => d.includes(bare(a))) || (phone.length >= 7 && /^[+\d\s().-]+$/.test(a) && a.replace(/\D/g, '').endsWith(phone));
+  const isDetail = (a: string) => [email, ...links, ...[o.details.fullName, o.details.city].map((d) => lower(d ?? ''))].some((d) => d.includes(bare(a))) || (phone.length >= 7 && /^[+\d\s().-]+$/.test(a) && a.replace(/\D/g, '').endsWith(phone));
   const held = [...told].filter((a) => a.length >= 8 && !isDetail(a) && v.includes(a));
   const long = held.some((a) => a.length >= 12);
   if (o.essay) return hasPhone || hasEmail || long;

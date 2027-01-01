@@ -683,20 +683,23 @@ describe('opening a menu moves no scroll position (I2, I6)', () => {
       next();
       const look = () => {
         painted.push(at.top);
-        if (painted.length < 20) requestAnimationFrame(look);
+        if (painted.length < 20) requestAnimationFrame(() => setTimeout(look));
       };
-      queueMicrotask(() => requestAnimationFrame(() => queueMicrotask(look)));
+      queueMicrotask(() => requestAnimationFrame(() => setTimeout(look)));
     });
 
   it('an animated one is held back before each frame, to the end', async () => {
+    // Frames and the hold's clock are one fake time: on a busy machine real frames outlast the hold.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'performance'] });
     BOXES(COUNTRY);
     const at = scroller();
     const painted: number[] = [];
     animate(at, painted);
-    await writeField(target('Country'), fill('Mexico'));
-    await wait(100);
+    const run = writeField(target('Country'), fill('Mexico'));
+    await vi.runAllTimersAsync();
+    await run;
     expect(at.top).toBe(40);
-    expect(painted.length).toBeGreaterThan(5);
+    expect(painted.length).toBe(20);
     expect(new Set(painted.slice(1))).toEqual(new Set([40]));
   });
 

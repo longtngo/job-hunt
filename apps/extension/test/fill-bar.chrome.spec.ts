@@ -22,7 +22,8 @@ describe('the fill bar (real Chrome)', () => {
     expect((await drawn()).map((d) => d.text + d.data + d.label).join('|')).not.toContain('Ada Lovelace');
     await everywhere('list');
     await click(rows[1].k);
-    await until(focused, (n) => n === 'why');
+    // A text area: the cursor waits on its strip, one of ours.
+    await until(() => page.evaluate(() => !!document.activeElement?.matches('[data-jh-tags]')), (v) => v);
     await click('next');
     await until(focused, (n) => n === 'pay');
   });
@@ -33,7 +34,7 @@ describe('the fill bar (real Chrome)', () => {
     const rows = (await drawn()).filter((d) => d.k.startsWith('go:'));
     await wait(900);
     await click(rows[1].k);
-    await until(focused, (n) => n === 'why');
+    await until(() => page.evaluate(() => !!document.activeElement?.matches('[data-jh-tags]')), (v) => v);
     await page.keyboard.press('Enter');
     expect(await page.inputValue('[name=why]')).toBe('Because of the engines.');
   });
@@ -65,9 +66,8 @@ describe('the fill bar (real Chrome)', () => {
       }
       await page.keyboard.up('Enter');
       await wait(300);
-      // afterEach: no submit. And the cursor did get to a field.
-      expect(await focused()).not.toBe('body');
-      expect(['years', 'why', 'pay', 'long']).toContain(await focused());
+      // afterEach: no submit. And the cursor did get to the answer: on ours (the tags' host), not in its text box.
+      expect(await focused()).toBe('span');
     });
 
   it('the first Escape closes what was opened last', async () => {

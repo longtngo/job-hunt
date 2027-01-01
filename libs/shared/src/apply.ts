@@ -118,7 +118,7 @@ export type SavedAnswerInput = z.infer<typeof SavedAnswerInput>;
 export type SavedAnswer = { id: number; key: string; question: string; answer: string; uses: number; lastUsedOn: string | null; secret: boolean };
 /** The model's second opinion that a field's own text addresses an AI. A flag it spells wrong is no flag, never a failed answer. */
 const aimedAtAi = z.boolean().optional().catch(undefined);
-export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean(), saved: z.number().nullable().optional(), aimedAtAi })) });
+export const ApplyMapOutput = z.object({ fields: z.array(z.object({ id: z.string(), value: z.string().nullable(), basis: z.enum(['profile', 'resume', 'saved', 'guess', 'unknown']), essay: z.boolean(), saved: z.number().nullable().optional(), quote: z.string().nullable().optional(), aimedAtAi })) });
 export const ApplyEssayOutput = z.object({ text: z.string(), aimedAtAi });
 
 /** The run's reason says the post has no usable Apply (no-apply, unreachable, needs-file): stopped for it, the run waits on you; closed with it, it stays "Couldn't apply". */

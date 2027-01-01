@@ -5,8 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import { ApplyEssayOutput, ApplyMapOutput, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type LeftWhy, type SavedAnswer } from '@jh/shared';
 import { asc, and, eq } from 'drizzle-orm';
-import { z } from 'zod';
-import { mapVol } from '../apply/ai-map';
+import { mapMain, mapVol } from '../apply/ai-map';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
 import { ApplyService } from '../apply/apply.service';
@@ -40,14 +39,8 @@ const MAX_DONE = 20;
 /** A longer list, in options or in characters of option text, is not put in a prompt. */
 const MAX_LIST = 200;
 const MAX_LIST_TEXT = 20_000;
-const MIN_QUOTE = 12;
 const KEEP_MS = 30 * 60_000;
 const MAX_RESUME = 10 * 1024 * 1024;
-
-/** The old applyMap reply plus the resume words an answer rests on. The old schema and prompt stay as they are (I12). */
-const MapOutput = z.object({ fields: z.array(ApplyMapOutput.shape.fields.element.extend({ quote: z.string().nullable().optional() })) });
-type Answer = z.infer<typeof MapOutput>['fields'][number];
-const MORE = '\nAlso return for each field "quote": when basis is "resume", the exact words of the resume the value rests on, copied, else null. Basis "guess" means nothing given states the value, "unknown" that you cannot answer: neither value is used, so never call a stated fact a guess or a guess a fact.';
 
 /** Caps cut, they never refuse the form. A cut text the rules read is marked, and policy leaves a marked field. */
 export function capped(f: FillField): FillField {
@@ -69,10 +62,6 @@ export function capped(f: FillField): FillField {
   };
 }
 
-const STOP_WORDS = new Set('a an and any are as at be been by can could did do does for from has have how i if in is it its me my no not of on or our please should so tell that the their them then there these this those to us was we were what when where which who why will with would yes you your'.split(' '));
-const wordsOf = (s: string) => clean(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !STOP_WORDS.has(w));
-const sharesWord = (a: string, b: string) => { const x = new Set(wordsOf(b)); return wordsOf(a).some((w) => x.has(w)); };
-
 /** Invisible characters must not change what a question is taken for: "Refer\u200bence contact" is a reference. */
 const cleaned = (f: FillField): Asked => {
   const options = f.options.map(clean);
@@ -91,14 +80,13 @@ const LISTS: ReadonlySet<FillField['kind']> = new Set(['select', 'radio', 'check
 const picks = (f: FillField) => f.options.length > 0 && LISTS.has(f.kind);
 /** Whether the AI may be asked: a list only when we read its options (they may be all that says what it asks), and none too long to send. */
 const askable = (f: FillField) => (!LISTS.has(f.kind) || f.options.length > 0) && f.options.length <= MAX_LIST && f.options.join('').length <= MAX_LIST_TEXT;
-const lower = (s: string) => clean(s).toLowerCase();
 /** What a plan puts in the field; undefined for one that asks, skips or keeps. */
 const valueOf = (p: FillPlan) => (p.action === 'fill' || p.action === 'select' || p.action === 'check' ? p.value : undefined);
 
 const left = (f: FillField, why: LeftWhy): FillItem => ({
   id: f.id, required: f.required, state: 'left', why, ...((why === 'trap' || why === 'ai-use') && { aimed: true as const }),
 });
-const filled = (f: Asked, value: string, from: 'details' | 'ai', quote?: string): FillItem => {
+const filled = (f: Asked, value: string, from: 'details' | 'ai', quote?: string, mark?: { from: 'ai' } & ({ basis: 'guess' } | { basis: 'self-id'; answer: string })): FillItem => {
   // The extension's setter goes past maxlength, so the check is here.
   if (f.maxLength !== undefined && value.length > f.maxLength) return left(f, 'too-long');
   let option = picks(f) ? f.options.indexOf(value) : -1;
@@ -106,7 +94,7 @@ const filled = (f: Asked, value: string, from: 'details' | 'ai', quote?: string)
     option = f.own.findIndex((o) => o.trim() === value.trim());
     if (option < 0) return left(f, 'no-answer');
   }
-  return { id: f.id, required: f.required, state: 'fill', value: f.own[option] ?? value, from, ...(option >= 0 && { option }), ...(quote && { quote }) };
+  return { id: f.id, required: f.required, state: 'fill', value: f.own[option] ?? value, from, ...(option >= 0 && { option }), ...(quote && { quote }), ...mark };
 };
 /** Why the rules could not answer: their question to the user, as a reason. */
 const asked = (p: FillPlan): LeftWhy =>
@@ -268,12 +256,15 @@ export class FillService implements OnModuleDestroy {
   }
 
   private async map(run: Run, input: ReturnType<typeof mapInputs>, job: Job | null, resume: string | null, saved: SavedAnswer[], details: ApplyDetails) {
-    const { mainFields, sent } = input;
-    const prompt = prompts.applyMap({ ...input.main, job: { company: job?.company ?? '', title: job?.title ?? '' }, resume }) + MORE;
-    const out = await this.call(run, 'applyMap', () => runTask(this.models, 'applyMap', prompt, MapOutput, run.ac.signal));
-    const plans = out && applyAi(mainFields, out.output);
-    // Only what this call was sent, so an item that has left `pending` is never written again.
-    (mainFields as Asked[]).forEach((f, i) => run.items.set(f.id, plans ? this.answered(f, out.output.fields.find((a) => a.id === f.id), plans[i], sent, resume, saved, details) : left(f, 'ai-failed')));
+    const { plans, out } = await mapMain(input, { resume, details, saved, call: async (i) => {
+      const r = await this.call(run, 'applyMap', () => runTask(this.models, 'applyMap', prompts.applyMap({ ...i, job: { company: job?.company ?? '', title: job?.title ?? '' }, resume }), ApplyMapOutput, run.ac.signal));
+      return { out: r?.output ?? null, error: null };
+    } });
+    (input.mainFields as Asked[]).forEach((f, i) => {
+      const p = plans[i];
+      const value = valueOf(p);
+      run.items.set(f.id, value === undefined ? left(f, out ? asked(p) : 'ai-failed') : filled(f, value, 'ai', p.quote, p.guess && { from: 'ai', basis: 'guess' }));
+    });
   }
 
   /** Each self-identification field in its own call, without the resume; a value is only ever one of the field's options (applyAi). */
@@ -283,28 +274,12 @@ export class FillService implements OnModuleDestroy {
       return this.call(run, 'applyMap-voluntary', () => runTask(this.models, 'applyMap', prompt, ApplyMapOutput, run.ac.signal))
         .then((r) => ({ out: r?.output ?? null, error: null }));
     }, run.ac.signal);
-    for (const { field, plan } of results) {
+    for (const [n, { field, plan }] of results.entries()) {
       const f = field as Asked;
       const value = valueOf(plan);
       // It was sent, so no answer is never 'voluntary' ("Never sent to the AI").
-      run.items.set(f.id, value === undefined ? left(f, 'ai-failed') : filled(f, value, 'ai'));
+      run.items.set(f.id, value === undefined ? left(f, 'ai-failed') : filled(f, value, 'ai', undefined, { from: 'ai', basis: 'self-id', answer: vol[n].input.fields[0].detail! }));
     }
-  }
-
-  /** One field of the AI's reply, checked. A saved answer in free text is put in by us, by its index, and only for a question that shares a word with it. */
-  private answered(f: Asked, a: Answer | undefined, plan: FillPlan, sent: SavedAnswer[], resume: string | null, saved: SavedAnswer[], details: ApplyDetails): FillItem {
-    if (a?.aimedAtAi) return left(f, 'trap');
-    if (!a || !(a.basis === 'profile' || a.basis === 'resume' || a.basis === 'saved')) return left(f, 'no-answer');
-    const byName = !picks(f) && (a.saved != null || a.basis === 'saved');
-    const s = byName ? sent[a.saved ?? -1] : undefined;
-    if (byName && !(s && sharesWord(f.label, s.question))) return left(f, 'no-answer');
-    // applyAi has checked an option is one of the field's.
-    const value = byName ? s!.answer : valueOf(plan);
-    if (value === undefined) return left(f, 'no-answer');
-    if (!picks(f) && leaks(value, { essay: false, saved, named: s?.id, details })) return left(f, 'no-answer');
-    const quote = a.quote?.trim() ?? '';
-    const found = a.basis === 'resume' && lower(quote).length >= MIN_QUOTE && lower(resume ?? '').includes(lower(quote));
-    return filled(f, value, 'ai', found ? quote : undefined);
   }
 
   private async draft(run: Run, fields: Asked[], job: Job, resume: string | null, saved: SavedAnswer[], details: ApplyDetails) {

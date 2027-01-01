@@ -2,14 +2,14 @@
 // User and page text (labels, the job's title) is in CSS generated content (attr) and aria-label only, so window.find()
 // and the page cannot read it. No answer comes here: the fill's report has ids, states, labels and counts.
 import type { FillDo, Msg } from '../messages';
-import { TEXTS } from '../texts';
+import { aiWords, TEXTS } from '../texts';
 import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
 import { registerSheet } from './look';
 import { holdEnter, OUR_HOSTS } from './submit-guard';
 import { raise, trusted, unwatch, watch } from './press-guard';
 import { submitButtons } from './submits';
 
-type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string };
+type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean };
 type Job = { id: number; title: string; company: string; read?: string };
 /** One report of a run (fill/engine.ts), and the site the worker says it fills. */
 export type FillView = {
@@ -113,9 +113,10 @@ document.addEventListener('focusin', (e) => {
   const el = e.target as Element;
   if (!ours(el)) pageFocus = el;
 }, true);
-// Focus let go of altogether is not somewhere to return to.
+// Focus let go of altogether is not somewhere to return to: to nothing, or to an element that is on no page, which is
+// how our own write leaves a dropdown (dropdown.ts `close`, whose real focusout is kept from us).
 document.addEventListener('focusout', (e) => {
-  if (!e.relatedTarget) pageFocus = undefined;
+  if (!(e.relatedTarget as Node | null)?.isConnected) pageFocus = undefined;
 }, true);
 
 function text(cls: string, value: string, attrs: Record<string, string> = {}): HTMLElement {
@@ -290,8 +291,8 @@ const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : ((TEXTS.listWh
 /** The word of a list row. */
 function word(e: BarEntry): { word: string; tone: string } {
   if (e.state === 'stuck') return { word: TEXTS.tagStuck, tone: 'jh-left' };
-  if (toCheck(e)) return { word: e.basis === 'saved' ? TEXTS.tagSaved : TEXTS.tagAi, tone: 'jh-ai' };
-  if (e.state === 'writing') return { word: TEXTS.starting, tone: 'jh-ai' };
+  if (toCheck(e)) return { word: aiWords(e.basis).tag, tone: 'jh-ai' };
+  if (e.state === 'writing') return { word: e.taking ? TEXTS.takingOut : TEXTS.starting, tone: 'jh-ai' };
   return { word: whyOf(e) ?? (e.required ? TEXTS.tagLeft : TEXTS.tagEmpty), tone: 'jh-left' };
 }
 
@@ -431,7 +432,7 @@ function specs(v: FillView): (Spec | false | undefined)[] {
       'acts',
       name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
       settled && name !== 'working' && v.counts.check + v.counts.left > 0 &&
-        btn('next', TEXTS.nextCheck, () => nextOne(view!), { cls: bad ? '' : 'jh-pri' }),
+        btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
         btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
       name === 'undone' && btn('start', TEXTS.fillMenu, start, { cls: 'jh-pri', guard: [] }),

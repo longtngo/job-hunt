@@ -63,8 +63,36 @@ describe('the fill bar (real Chrome)', () => {
     await click('list');
     const row = await find((d) => d.k.startsWith('go:') && d.label.startsWith('Why us'));
     await click(row.k);
-    await until(() => inner.locator('[name=why]').evaluate((el) => document.activeElement === el && document.hasFocus()), (v) => v);
+    // A text area: the cursor waits on its strip, one of ours, inside the frame.
+    await until(() => inner.locator('[name=why]').evaluate(() => !!document.activeElement?.matches('[data-jh-tags]') && document.hasFocus()), (v) => v);
     await shot(`frame`);
+  });
+
+  it('Enter held on Next, onto a left text box in a vendor’s frame: Submit is not pressed', async () => {
+    app.state.answers = { 'Full name': 'Ada' };
+    await h.context.route('https://job-boards.greenhouse.io/**', (r) =>
+      r.fulfill({ contentType: 'text/html; charset=utf-8', body: doc(input('Full name', 'name') + input('Notes', 'notes', '') + input('City', 'city')) }));
+    await h.worker.evaluate(async () => chrome.storage.local.set({ fillSites: ['https://job-boards.greenhouse.io acme'] }));
+    await load(`<!doctype html><title>Careers</title><style>body{margin:0}</style><iframe src="${GH}" style="display:block;width:100%;height:100vh;border:0"></iframe>`);
+    const inner = page.frameLocator('iframe');
+    await inner.locator('[name=name]').waitFor();
+    await wait(1_500);
+    await press();
+    await until(() => inner.locator('[name=name]').inputValue(), (v) => v === 'Ada');
+    // Every Enter on the form presses its button, whether or not the browser then sends it.
+    await inner.locator('#send').evaluate((b) => b.addEventListener('click', () => b.setAttribute('data-clicked', '')));
+    await wait(2_500);
+    await click('list');
+    for (let i = 0; i < 8 && !(await drawn()).some((d) => d.focused && d.k === 'next'); i++) await page.keyboard.press('Tab');
+    await wait(900);
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.down('Enter');
+      await wait(33);
+    }
+    await page.keyboard.up('Enter');
+    await wait(300);
+    expect(await inner.locator('[name=city]').evaluate((el) => document.activeElement === el)).toBe(true);
+    expect(await inner.locator('#send[data-clicked]').count()).toBe(0);
   });
 
   it('C1: a second press with the app away keeps the counts, the marks and Undo', async () => {

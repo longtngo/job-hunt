@@ -175,6 +175,20 @@ describe('start', () => {
     expect([w.engine.entries()[0].saved, w.engine.entries()[0].quote]).toEqual([undefined, undefined]);
   });
 
+  it('a self-ID answer stays with its entry and out of the reports, until a later answer takes its place', async () => {
+    const w = world({ id: 'a' });
+    w.answer = (_f, n) => reply(`r${n}`, n === 1 ? ({ ...ai('a'), basis: 'self-id', answer: 'Secret Self' } as FillItem) : ai('a'));
+    w.io.writeField.mockImplementation(async () => 'busy');
+    await w.start();
+    expect(w.engine.entries()[0]).toMatchObject({ basis: 'self-id', answer: 'Secret Self' });
+    await w.run(61_000);
+    expect(JSON.stringify(w.reports)).not.toMatch(/Secret/);
+    w.io.writeField.mockImplementation(w.write);
+    void w.engine.retry();
+    await w.run();
+    expect(w.engine.entries()[0].answer).toBeUndefined();
+  });
+
   it('a second press does nothing, and a page with no field says so', async () => {
     const w = world({ id: 'a' }, { id: 'b' });
     await w.start();
@@ -1844,6 +1858,8 @@ describe('the tick, the name and Stop say what is so (review of 9a)', () => {
     w.io.idle.mockImplementation(() => new Promise<undefined>((r) => (quiet = () => r(undefined))));
     const out = w.engine.clear('a');
     expect([w.state('a'), w.reports.at(-1)?.entries[0].state]).toEqual(['writing', 'writing']);
+    // Told apart from a write: it says Clearing.
+    expect([w.engine.entries()[0].taking, (w.reports.at(-1)?.entries[0] as { taking?: boolean }).taking]).toEqual([true, true]);
     quiet();
     await out;
     expect(w.state('a')).toBe('cleared');
@@ -2262,6 +2278,8 @@ describe('whose an answer is', () => {
     w.page_('a', 'other words');
     await w.engine.clear('a');
     expect([w.value('a'), w.state('a')]).toEqual(['other words', 'ai']);
+    // Said so, so that no cross is drawn for it.
+    expect(w.engine.clearable('a')).toBe(false);
   });
 
   it('a checked answer that changes in doubt is to check again, and stays checked once they look', async () => {
@@ -2393,6 +2411,24 @@ describe('what the tags on the fields read', () => {
     void w.engine.clear('a');
     await w.run();
     expect([entry(w, 'a').state, w.engine.clearable('a'), w.engine.clearable('no such')]).toEqual(['cleared', false, false]);
+  });
+
+  it('clearable: not a radio group or a button pair that had no choice before, which no write can empty', async () => {
+    const w = world({ id: 'a', kind: 'radio' }, { id: 'b', kind: 'buttons' }, { id: 'c', kind: 'checkbox' }, { id: 'd', kind: 'select' });
+    w.answer = () => reply('r1', ai('a'), ai('b'), ai('c'), ai('d'));
+    await w.start();
+    await w.run();
+    expect(['a', 'b', 'c', 'd'].map((id) => w.engine.clearable(id))).toEqual([false, false, true, true]);
+  });
+
+  it('clearable: a radio group that had a choice before can go back to it', async () => {
+    const w = world({ id: 'a', kind: 'radio' });
+    // The page picks one while the answer is on its way, and our write goes over it.
+    w.answer = () => (w.page_('a', 'Junior'), reply('r1', ai('a', 'Senior')));
+    w.io.writeField.mockImplementationOnce(async () => (w.page_('a', 'Senior'), 'ok'));
+    await w.start();
+    await w.run();
+    expect([w.value('a'), w.engine.clearable('a')]).toEqual(['Senior', true]);
   });
 
   it('a long answer the app drafts says so, and one from the form does not', async () => {
