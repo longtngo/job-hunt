@@ -159,6 +159,8 @@ export function applyPut(
       // Back on the AI's words, the + terms they lack go on again. A card holds a `missing` term only by a + on its home line.
       // What was typed is the whole line: nothing goes on after it, and nothing after a cleared one.
       c.plus = c.text && !p.typed && c.text === c.ai ? c.terms.filter((t) => draft.missing.some((m) => m.term === t) && !says(c.ai, t)) : [];
+      // Left out by the AI, then by the person: no words tell the two apart (backlog 250).
+      if (job && p.typed && !c.text && !c.ai) c.yours = true;
     }
     // Words typed on a card at its old words are meant to print.
     c.status = cleared ? 'old' : typed && p.status === c.status ? 'new' : p.status;

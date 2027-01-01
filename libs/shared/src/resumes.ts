@@ -42,7 +42,7 @@ export const working = (state: GeneralView['state'] | undefined): state is WorkS
 export type JobResumeState = 'none' | 'making' | 'failed' | 'draft' | 'approved';
 
 /** What the review window reads; 247's view fits it, but for `gaps`. */
-export type ReviewView = Pick<WordingView, 'state' | 'updatedAt' | 'doc' | 'contact' | 'hash' | 'ids' | 'jobs' | 'lists'> & { gaps: Gap[]; draft: ReviewDraft | null };
+export type ReviewView = Pick<WordingView, 'state' | 'updatedAt' | 'doc' | 'contact' | 'hash' | 'ids' | 'jobs' | 'lists'> & { gaps: Gap[]; draft: ReviewDraft | null; /** A job's draft: the general resume, for Side-by-side (backlog 250). */ general?: ResumeDoc };
 /** A job's draft as shown: an open question about a new figure says what Yes would do. */
 export type ReviewDraft = Omit<WordingDraft, 'changes'> & { changes: (Omit<WordingChange, 'ask'> & { ask?: { words: string[]; ok: boolean; figure?: FigureAsk } })[] };
 
@@ -76,6 +76,11 @@ export type JobResumeView = {
   same: { jobId: number; title: string; at: string; more: number } | null;
   /** What Undo must send back. */
   undo: { was: 'approve' | 'keep'; at: number } | null;
+  /** An "Ask for a change" is out (backlog 250). */
+  asking?: true;
 };
+
+/** The answer to an "Ask for a change". `show`: the change it is about; `done`: the draft changed. */
+export type JobResumeAsked = { view: JobResumeView; said: string; show: string | null; done: boolean };
 
 export type JobResumeRow = { jobId: number; company: string; title: string; state: Exclude<JobResumeState, 'none'>; at: string; outdated: Outdated | null };

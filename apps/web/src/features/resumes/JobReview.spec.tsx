@@ -483,7 +483,7 @@ describe('A line edited where it stands', () => {
     expect(editor().value).toBe('Typed.');
     words('Second.');
     await act(async () => { fireEvent.keyDown(editor(), { key: 'Escape' }); });
-    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Your words' })).toBeNull();
     expect(api.put).toEqual([]);
   });
 

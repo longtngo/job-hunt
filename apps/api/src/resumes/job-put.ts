@@ -12,7 +12,7 @@ import { carried, figureQuestion, lostFigures, openFigure } from './job-check';
 import type { JobTerm } from './job-terms';
 import type { CheckContext } from './wording-check';
 import { add, missingOf, takeOut } from './wording-draft';
-import { keyOf } from './wording-find';
+import { keyOf, says } from './wording-find';
 
 /** Backlog 248, the review's save (design 6.3): what +, x and "Yes, add it to my record" write outside the job's draft. The caller's
  * transaction holds every write here and the draft's. */
@@ -113,6 +113,12 @@ function plus(next: WordingDraft, m: WordingMissing, { job, note, skill }: { job
 function unplus(next: WordingDraft, m: WordingMissing, note: string, w: Writes): void {
   takeOut(next, m);
   const { fact, skill } = m.wrote ?? {};
+  // A request made since then may have put it on another line, as a skill of yours (backlog 250): asked there now, also when words were
+  // typed over it, which "Use the new version" takes back.
+  for (const c of next.changes) {
+    const held = c.old || (c.facts ?? []).map((f) => f.text).join(' | ');
+    if (!c.terms.includes(m.term) && says(c.ai, m.term) && !says(held, m.term)) c.aiAsk = [...new Set([...(c.aiAsk ?? c.ask?.words ?? []), m.term])];
+  }
   const record = recordOf(readCareer(w.h));
   if (allLines(record).some(({ line }) => line.id === fact && line.status === 'in' && line.off && line.text === note && line.src === note))
     saveCareer(w.h, applyEdit(record, { op: 'remove', id: fact! }, w.now).career);
@@ -195,6 +201,8 @@ function follow(draft: WordingDraft, typed: WordingChange, id: string, was: stri
     c.ai = ai ?? (c.lineId === id ? now : c.ai);
     if (!theirs) c.text = c.ai;
     else if (c !== typed && c.text) c.text = carried(c.text, was, now) ?? c.text;
+    // The AI's words are theirs from here: no request changes them (backlog 250).
+    if (theirs && c.text === c.ai) c.yours = true;
     if (c.before) c.before.text = carried(c.before.text, was, now) ?? c.before.text;
     // A question about the figure that left is gone with it.
     if (c.aiAsk) c.aiAsk = c.aiAsk.filter((w) => c.ai.includes(w));

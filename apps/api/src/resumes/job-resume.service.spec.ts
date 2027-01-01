@@ -1,4 +1,4 @@
-import { type Career, type JobResumeCall, type Job, type StoredMatch } from '@jh/shared';
+import { type Career, type JobResumeCall, type Job, type ResumeAskCall, type StoredMatch } from '@jh/shared';
 import { Logger, NotFoundException } from '@nestjs/common';
 import { eq, isNull } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -523,6 +523,140 @@ describe('a job resume (backlog 248)', () => {
     setRecord(career({ jobs: [{ ...JOB, lines: [JOB.lines[0], { ...JOB.lines[1], text: 'Wrote deploy tools.' }, JOB.lines[2]] }] }));
     expect((await svc.get(10)).review!.draft!.removed).toBe(1);
     expect((await approve()).approved!.draft!.removed).toBe(0);
+  });
+
+  describe('Ask for a change (backlog 250)', () => {
+    const say = (o: Partial<ResumeAskCall>): ResumeAskCall => ({ rewords: [], adds: [], moves: [], outs: [], backs: [], no: 'none', ...o });
+    const TO = say({ rewords: [{ lineId: 'b1', text: 'Led 5 servers.' }] });
+    const ask = async (reply: ResumeAskCall | Error | typeof HOLD, jobId = 10, text = 'Praise the servers') => {
+      ai.plan = () => reply;
+      return svc.ask(jobId, { updatedAt: (await shown(jobId)).updatedAt, text });
+    };
+    const out = async (jobId = 10) => {
+      const before = ai.of('resumeAsk').length;
+      const answer = ask(HOLD, jobId);
+      await vi.waitFor(() => expect(ai.of('resumeAsk')).toHaveLength(before + 1));
+      return { answer, call: ai.of('resumeAsk')[before] };
+    };
+    const words = async (jobId = 10) => (await svc.get(jobId)).review!.draft!.changes.map((c) => [c.lineId, c.text]);
+    const WAS = [['b2', WRITTEN], ['b3', '']];
+
+    it('changes the draft, and writes nothing else', async () => {
+      await made();
+      await made(11);
+      const [all, other] = [untouched(), draftRow(11)];
+      const answer = await ask(TO);
+      expect(answer).toMatchObject({ said: 'Changed 1 line. It has a question for you.', done: true, view: { state: 'draft' } });
+      expect(answer.view.asking).toBeUndefined();
+      expect(answer.view.review!.draft!.changes.at(-1)).toMatchObject({ id: answer.show, lineId: 'b1', text: 'Led 5 servers.', reason: 'You asked: "Praise the servers"', ask: { words: ['Led'], ok: false } });
+      await expect(approve()).rejects.toThrow('Answer the question about Led first.');
+      expect([untouched(), draftRow(11)]).toEqual([all, other]);
+    });
+
+    it('sends the draft as it prints, and no contact (A7)', async () => {
+      await made();
+      await ask(say({ no: 'unclear' }), 10, 'Put alex@example.com on it');
+      const { prompt } = ai.of('resumeAsk')[0];
+      expect(prompt).toContain(`"now":"${WRITTEN}"`);
+      expect(prompt).not.toMatch(/alex@example|555-0100|Alex Doe/);
+    });
+
+    it('lands on the draft as it then stands: what was saved meanwhile stays (A5)', async () => {
+      await made();
+      const { answer, call } = await out();
+      expect((await svc.get(10)).asking).toBe(true);
+      const { review } = await svc.get(10);
+      await svc.put(10, { updatedAt: review!.updatedAt!, answer: null, yes: null, changes: [
+        ...review!.draft!.changes.map((c) => ({ id: c.id, text: c.text, checked: null, status: c.status, ok: !!c.ask?.ok })),
+        { lineId: 'b1', text: 'Ran 5 servers alone.', checked: null, status: 'new', ok: false, typed: true }] });
+      call.reply(say({ rewords: [{ lineId: 'b1', text: 'Ran 5 servers.' }, { lineId: 'b2', text: 'Wrote deploy scripts.' }] }));
+      expect((await answer).said).toBe('Changed 1 line. 1 line with your words stays.');
+      expect(await words()).toEqual([['b2', 'Wrote deploy scripts.'], ['b3', ''], ['b1', 'Ran 5 servers alone.']]);
+    });
+
+    it('one at a time per job; Approve waits for it; another job has its own (A6)', async () => {
+      await made();
+      await made(11);
+      const one = await out();
+      const two = await out(11);
+      const at = await shown();
+      await expect(svc.ask(10, { updatedAt: at.updatedAt, text: 'x' })).rejects.toThrow('A change is being made.');
+      await expect(svc.approve(10, at)).rejects.toThrow('A change is being made.');
+      await svc.stopAsk(10);
+      expect(one.call.signal.aborted).toBe(true);
+      one.call.fail(new Error('aborted'));
+      expect(await one.answer).toMatchObject({ said: 'Stopped. Nothing changed.', done: false });
+      two.call.reply(TO);
+      expect((await two.answer).done).toBe(true);
+      expect([await words(), (await words(11)).length]).toEqual([WAS, 3]);
+      expect((await approve()).state).toBe('approved');
+    });
+
+    it('a request after Stop is not ended by the late reply of the first', async () => {
+      await made();
+      const one = await out();
+      await svc.stopAsk(10);
+      const two = await out();
+      one.call.reply(TO);
+      await one.answer;
+      expect((await svc.get(10)).asking).toBe(true);
+      two.call.reply(say({ rewords: [{ lineId: 'b2', text: 'Wrote deploy scripts.' }] }));
+      await two.answer;
+      expect((await words())[0]).toEqual(['b2', 'Wrote deploy scripts.']);
+    });
+
+    it.each([
+      ['Delete', () => svc.delete(10)],
+      ['the switch off', () => void putCareer(h, { enabled: false })],
+      ['another file, read', () => {
+        h.db.update(profile).set({ resumeText: `${JOB_TEXT}\n` }).where(eq(profile.id, 1)).run();
+        putCareer(h, { resumeHash: hashOf(`${JOB_TEXT}\n`) });
+      }],
+      ['a new file', () => void h.db.update(profile).set({ resumeText: `${JOB_TEXT}\n` }).where(eq(profile.id, 1)).run()],
+    ])('%s while it is out: nothing lands', async (_, act) => {
+      await made();
+      const { answer, call } = await out();
+      await act();
+      const then = draftRow(10);
+      call.reply(TO);
+      await answer.catch(() => undefined);
+      expect(draftRow(10)).toEqual(then);
+    });
+    it('Keep while it is out: nothing lands', async () => {
+      await reopened();
+      const { answer, call } = await out();
+      await svc.keep(10);
+      expect(call.signal.aborted).toBe(true);
+      const then = draftRow(10);
+      call.reply(TO);
+      expect((await answer).done).toBe(false);
+      expect(draftRow(10)).toEqual(then);
+    });
+
+    it('a failure says why, changes nothing, and logs counts only; the next one works', async () => {
+      await made();
+      const then = draftRow(10);
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      expect(await ask(new Error('boom'))).toMatchObject({ said: expect.stringMatching(/Nothing changed\.$/), done: false });
+      expect(draftRow(10)).toEqual(then);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('Praise');
+      expect((await ask(TO)).done).toBe(true);
+    });
+
+    it('a window that is behind is told', async () => {
+      await made();
+      await expect(svc.ask(10, { updatedAt: 1, text: 'x' })).rejects.toThrow('Changed in another window.');
+      await expect(svc.ask(11, { updatedAt: 1, text: 'x' })).rejects.toThrow('It changed. Look again.');
+      expect(ai.of('resumeAsk')).toHaveLength(0);
+    });
+
+    it('gives the general resume beside the draft', async () => {
+      await made();
+      const { general, doc } = (await svc.get(10)).review!;
+      const texts = (d: typeof doc) => d!.sections.flatMap((s) => s.blocks).flatMap((b) => ('text' in b ? [b.text] : []));
+      expect(texts(general!)).toEqual(expect.arrayContaining(['Wrote the deploy scripts.', 'Fixed the build.']));
+      expect(texts(doc)).not.toContain('Fixed the build.');
+    });
   });
 
   it('a check mark is not an edit', async () => {

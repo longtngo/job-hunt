@@ -33,6 +33,9 @@ export const WordingChange = z.object({
   before: z.object({ text: z.string(), status: z.enum(['new', 'old']) }).optional(),
   /** The questions its AI words were made with, kept while other words are typed over them. */
   aiAsk: z.array(z.string()).optional(),
+  /** Its AI words are the person's, as a "Yes" brought them to what was typed, or the person left out what the AI had: no request changes
+   * them (backlog 250). */
+  yours: z.literal(true).optional(),
 });
 export type WordingChange = z.infer<typeof WordingChange>;
 
@@ -154,6 +157,19 @@ export const JobResumeCall = z.object({
   homes: z.array(z.object({ term: z.string(), lineId: z.string() })),
 });
 export type JobResumeCall = z.infer<typeof JobResumeCall>;
+
+/** The longest "Ask for a change". */
+export const ASK_MAX = 500;
+/** The AI's reply to one (backlog 250). `lineId`: a line's id, or an added line's. `backs`: changes to take back. `no`: why it proposes nothing. */
+export const ResumeAskCall = z.object({
+  rewords: z.array(z.object({ lineId: z.string(), text: z.string() })),
+  adds: z.array(z.object({ under: z.string(), after: z.string().nullable(), facts: z.array(z.string()), text: z.string() })),
+  moves: z.array(z.object({ lineId: z.string(), after: z.string().nullable() })),
+  outs: z.array(z.string()),
+  backs: z.array(z.string()),
+  no: z.enum(['none', 'already', 'unclear', 'claim', 'figure', 'head', 'list', 'place', 'other']),
+});
+export type ResumeAskCall = z.infer<typeof ResumeAskCall>;
 
 export type WordingState =
   | 'none'

@@ -1,4 +1,4 @@
-import { JobResumeCall, postText, prompts, ResumeDoc, WORDING_REFUSED, WordingDraft, type Career, type WordingChange, type JobResumePut, type JobResumeRow, type JobResumeState, type JobResumeView, type Outdated, type ReviewView } from '@jh/shared';
+import { JobResumeCall, postText, prompts, ResumeAskCall, ResumeDoc, WORDING_REFUSED, WordingDraft, type Career, type WordingChange, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeState, type JobResumeView, type Outdated, type ReviewView } from '@jh/shared';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -22,8 +22,9 @@ import { newestRead } from '../skills/state';
 import { storedObject } from '../stored-json';
 import { jobResumeName } from './current';
 import { answered, applied, askAi, draftIn, itChanged, keptOff, matchOf, mayLand, mustBeOn, mySkills, places, profileOf, putBack, recordOf, skillNames, stillRead, storedMatches, warnNotSaved, whyFailed } from './draft-run';
+import { asCall, askedFor, askInput, askSaid } from './job-ask';
 import { arrange } from './job-document';
-import { fromJobReply, jobPromptInput } from './job-proposal';
+import { fromJobReply, jobPromptInput, type SentLine } from './job-proposal';
 import { openFigure } from './job-check';
 import { answerTerm, boxOf, sayYes, shownOf } from './job-put';
 import { jobTerms } from './job-terms';
@@ -37,6 +38,7 @@ const FOLDED = 'This link is another post of a job you have. Make the resume on 
 const BEING_READ = 'Your resume is being read.';
 const MAKING = 'This resume is already being made.';
 const APPROVING = 'This resume is being approved.';
+const ASKING = 'A change is being made.';
 const UNREADABLE = 'The resume could not be read. Delete it and create it again.';
 
 type Built = Extract<JobDoc, { doc: ResumeDoc }>;
@@ -73,7 +75,7 @@ const sheetOf = (row: ApprovedRow): Approved | null => {
   return doc && kept ? { ...kept, doc } : null;
 };
 /** What the person can change in a draft's words; a check mark is no edit. */
-const content = ({ changes, missing }: WordingDraft) => ({ changes: changes.map((c) => ({ ...c, checked: null, aiAsk: undefined, before: undefined })), missing });
+const content = ({ changes, missing }: WordingDraft) => ({ changes: changes.map((c) => ({ ...c, checked: null, aiAsk: undefined, before: undefined, yours: undefined })), missing });
 
 /** One resume for one job (backlog 248): each job's own `resume_drafts` and `resumes` rows. A run lives while its own `AbortController`
  * is in `runs` and not aborted; only it may write the row. Making and Approve write no record and no profile (I3); a save's +, x and
@@ -83,9 +85,12 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('job-resume');
   private readonly runs = new Map<number, AbortController>();
   private readonly approving = new Set<number>();
+  /** The one "Ask for a change" a job may have out (backlog 250). It writes only while its controller is here and not aborted. */
+  private readonly asking = new Map<number, AbortController>();
   /** `outdatedOf` per job, while what it was read from is the same. */
   private readonly outdated = new Map<number, { key: string; value: Outdated | null }>();
   timeoutMs = TIMEOUT_MS.jobResume;
+  askTimeoutMs = TIMEOUT_MS.resumeAsk;
 
   constructor(
     @Inject(DB) private readonly handle: DbHandle,
@@ -106,7 +111,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
-    for (const ac of this.runs.values()) ac.abort();
+    for (const ac of [...this.runs.values(), ...this.asking.values()]) ac.abort();
   }
 
   draftRow(jobId: number) {
@@ -260,7 +265,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       if (removed || career.version !== row!.recordVersion) this.write(jobId, { draftJson: JSON.stringify(next), recordVersion: career.version, updatedAt: (updatedAt = new Date(this.now())) });
       if ('state' in built) cannot = { reason: built.reason, action: built.action };
       else {
-        review = { state: 'ready', updatedAt: updatedAt.getTime(), draft: shownOf(next, record, this.asks(jobId, base), keptOff(this.handle)), doc: built.doc, contact: built.rendered.contact, hash: built.rendered.hash, ids, gaps: built.gaps, ...places(base.doc, ctx) };
+        review = { state: 'ready', updatedAt: updatedAt.getTime(), draft: shownOf(next, record, this.asks(jobId, base), keptOff(this.handle)), doc: built.doc, contact: built.rendered.contact, hash: built.rendered.hash, ids, gaps: built.gaps, general: base.doc, ...places(base.doc, ctx) };
         // A copy that cannot be read has no draft to compare: Keep then asks.
         edited = !!approved && (!sheet || !isDeepStrictEqual(content(next), content(rebase(sheet.draft, ctx).draft)));
       }
@@ -275,6 +280,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       } : null,
       same: this.jobsService.appliedAtCompany(jobId),
       undo: slot ? { was: slot.was, at: slot.at } : null,
+      ...(this.asking.has(jobId) && { asking: true as const }),
     };
   }
 
@@ -313,8 +319,27 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   }
 
   private halt(jobId: number): void {
-    this.runs.get(jobId)?.abort();
-    this.runs.delete(jobId);
+    for (const out of [this.runs, this.asking]) {
+      out.get(jobId)?.abort();
+      out.delete(jobId);
+    }
+  }
+
+  /** What one call is made from, read at once. */
+  private material(jobId: number, base: Built) {
+    const career = readCareer(this.handle);
+    const record = recordOf(career);
+    const p = profileOf(this.handle);
+    const post = this.post(jobId);
+    if (!post) throw new Error(NO_POST);
+    const matches = storedMatches(this.handle);
+    const match = matches.find((m) => m.jobId === jobId)?.match ?? null;
+    const skills = mySkills(this.handle, this.now());
+    const ctx = buildContext(base.doc, record, matches.map((m) => m.match), skillNames(skills));
+    const terms = jobTerms({ text: plain(base.rendered), match, technologies: post.technologies, skills, dismissed: keptOff(this.handle) });
+    const source = sourceText(p.resumeText!, 'resume', personOf(p));
+    const city = storedApply(p.applyJson).city ?? null;
+    return { career, record, ctx, terms, source, city, prompt: jobPromptInput({ post: postText(post), match, career: record, ctx, terms, source, city }) };
   }
 
   private async run(jobId: number, signal: AbortSignal): Promise<void> {
@@ -324,19 +349,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       if ('cannot' in base) throw new Error(base.cannot.reason ?? BEING_READ);
       signal.throwIfAborted();
       // One synchronous read of everything the proposal is made from.
-      const career = readCareer(this.handle);
-      const record = recordOf(career);
-      const p = profileOf(this.handle);
-      const post = this.post(jobId);
-      if (!post) throw new Error(NO_POST);
-      const matches = storedMatches(this.handle);
-      const match = matches.find((m) => m.jobId === jobId)?.match ?? null;
-      const skills = mySkills(this.handle, this.now());
-      const ctx = buildContext(base.doc, record, matches.map((m) => m.match), skillNames(skills));
-      const terms = jobTerms({ text: plain(base.rendered), match, technologies: post.technologies, skills, dismissed: keptOff(this.handle) });
-      const { input, sent, offers } = jobPromptInput({
-        post: postText(post), match, career: record, ctx, terms, source: sourceText(p.resumeText!, 'resume', personOf(p)), city: storedApply(p.applyJson).city ?? null,
-      });
+      const { career, ctx, terms, prompt: { input, sent, offers } } = this.material(jobId, base);
       const { output: reply, costUsd } = await askAi({
         models: this.models, pipeline: this.pipeline, task: 'jobResume', prompt: prompts.jobResume(input), schema: JobResumeCall, signal, ms: this.timeoutMs,
         refused: () => this.log.warn({ event: 'job-resume-reply-refused' }),
@@ -354,6 +367,81 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       this.db.update(resumeDrafts).set({ findingAt: null, state: 'failed', error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`, updatedAt: new Date(this.now()) }).where(eq(resumeDrafts.jobId, jobId)).run();
       this.log.warn({ event: 'job-resume-failed', kind, ms: this.now() - started });
     }
+  }
+
+  /** "Ask for a change" (backlog 250): the AI's answer to one request, on the draft as it stands when the answer comes. It answers when that
+   * is done; the window may go on, or close, meanwhile. */
+  async ask(jobId: number, { updatedAt, text }: { updatedAt: number; text: string }): Promise<JobResumeAsked> {
+    this.known(jobId);
+    const askable = () => {
+      this.free(jobId);
+      if (this.asking.has(jobId)) throw new ConflictException(ASKING);
+      const ready = this.readyDraft(jobId);
+      if (!ready) throw itChanged();
+      if (ready.row.updatedAt.getTime() !== updatedAt) throw new ConflictException(WORDING_REFUSED.otherWindow);
+      return ready.draft;
+    };
+    askable();
+    const base = await this.base();
+    this.known(jobId);
+    const draft = askable();
+    const ac = new AbortController();
+    this.asking.set(jobId, ac);
+    const started = this.now();
+    let answer: Omit<JobResumeAsked, 'view'>;
+    try {
+      const { career, record, source, city, prompt } = this.material(jobId, base);
+      const made = this.build(draft, record);
+      const input = askInput({ request: text, base: prompt, draft, made: { doc: this.sure(made).doc, record: made.record, ids: made.ids }, source, city });
+      const { output: reply, costUsd } = await askAi({
+        models: this.models, pipeline: this.pipeline, task: 'resumeAsk', prompt: prompts.resumeAsk(input), schema: ResumeAskCall, signal: ac.signal, ms: this.askTimeoutMs,
+        refused: () => this.log.warn({ event: 'job-resume-ask-refused' }),
+      });
+      ac.signal.throwIfAborted();
+      const now = await this.base();
+      ac.signal.throwIfAborted();
+      // No await from here to the write.
+      const { dropped, landed, ...said } = this.landAsk(jobId, now, { reply, text, career, sent: prompt.sent });
+      this.log.log({ event: 'job-resume-asked', ...dropped, landed: landed.length, no: reply.no, ms: this.now() - started, costUsd });
+      answer = { ...said, done: landed.length > 0 };
+    } catch (e) {
+      if (ac.signal.aborted) answer = { said: 'Stopped. Nothing changed.', show: null, done: false };
+      else {
+        const { why, kind } = whyFailed(e);
+        this.log.warn({ event: 'job-resume-ask-failed', kind, ms: this.now() - started });
+        answer = { said: `${why.charAt(0).toUpperCase()}${why.slice(1)}. Nothing changed.`, show: null, done: false };
+      }
+    } finally {
+      if (this.asking.get(jobId) === ac) this.asking.delete(jobId);
+    }
+    return { ...answer, view: await this.get(jobId) };
+  }
+
+  /** The reply on the stored draft, which may have been edited since it was sent: read, checked and written at once. */
+  private landAsk(jobId: number, base: Built, { reply, text, career, sent }: { reply: ResumeAskCall; text: string; career: CareerRow; sent: SentLine[] }) {
+    return this.db.transaction(() => {
+      mayLand(this.handle, career);
+      this.free(jobId);
+      const ready = this.readyDraft(jobId);
+      if (!ready) throw itChanged();
+      const now = this.material(jobId, base);
+      const { draft } = rebase(ready.draft, now.ctx);
+      const out = fromJobReply({ reply: asCall(reply), terms: now.terms, ctx: now.ctx, offers: now.prompt.offers, sent, newId: randomUUID, over: { draft, reason: askedFor(text), backs: reply.backs } });
+      // Built before it is kept: a draft that cannot be shown is not written.
+      if (out.landed.length) {
+        this.sure(this.build(out.draft, now.record));
+        this.write(jobId, { draftJson: JSON.stringify(out.draft), recordVersion: now.career.version, updatedAt: new Date(this.now()) });
+      }
+      return { ...askSaid(reply, out), dropped: out.dropped, landed: out.landed };
+    });
+  }
+
+  /** Ends the request that is out; its own answer says so. */
+  async stopAsk(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    this.asking.get(jobId)?.abort();
+    this.asking.delete(jobId);
+    return this.get(jobId);
   }
 
   /** The draft lands unless the switch went off or the upload changed meanwhile. */
@@ -430,6 +518,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   async approve(jobId: number, shown: { updatedAt: number; hash: string }): Promise<JobResumeView> {
     this.known(jobId);
     this.free(jobId);
+    // It would be approved without the change that was asked for.
+    if (this.asking.has(jobId)) throw new ConflictException(ASKING);
     this.approving.add(jobId);
     try {
       const draft = this.shownDraft(jobId, shown.updatedAt);
@@ -515,6 +605,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     this.known(jobId);
     this.free(jobId);
     if (!this.approvedRow(jobId) || this.draftRow(jobId)?.state !== 'ready') throw itChanged();
+    this.halt(jobId);
     const at = this.now();
     // The draft's words stay in its row for Undo; in this state nothing reads them.
     this.write(jobId, { state: 'approved', undoJson: JSON.stringify({ was: 'keep', at }), undoPdf: null, updatedAt: new Date(at) });

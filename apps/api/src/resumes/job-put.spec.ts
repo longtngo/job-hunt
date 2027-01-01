@@ -84,6 +84,43 @@ describe('a job resume\'s save: + and x (design 6.3)', () => {
     expect([edits(), career().jobs[0].lines.at(-1)!.status, stored().changes, stored().missing]).toEqual([{}, 'removed', [], (before[2] as WordingDraft).missing]);
   });
 
+  it('Undo of + asks about a line a request wrote with the skill meanwhile, and keeps that line\'s own question (backlog 250)', async () => {
+    await made();
+    await answer('Kafka', null, used());
+    ai.plan = () => ({ rewords: [{ lineId: 'b2', text: 'Led the Kafka deploy scripts.' }], adds: [], moves: [], outs: [], backs: [], no: 'none' }) as never;
+    await svc.ask(10, { updatedAt: (await svc.get(10)).review!.updatedAt!, text: 'Name Kafka' });
+    const words = async () => (await draftOf()).changes.find((c) => c.lineId === 'b2')!.ask?.words;
+    expect(await words()).toEqual(['Led']);
+    await answer('Kafka', used(), null);
+    expect(await words()).toEqual(['Led', 'Kafka']);
+  });
+  it('Undo of + asks also when other words were typed over that line, and the new version is taken again (backlog 250)', async () => {
+    await made();
+    await answer('Kafka', null, used());
+    ai.plan = () => ({ rewords: [{ lineId: 'b2', text: 'Wrote the Kafka deploy scripts.' }], adds: [], moves: [], outs: [], backs: [], no: 'none' }) as never;
+    await svc.ask(10, { updatedAt: (await svc.get(10)).review!.updatedAt!, text: 'Name Kafka' });
+    const b2 = async () => (await draftOf()).changes.find((c) => c.lineId === 'b2')!;
+    const { id, ai: words } = await b2();
+    await put({ over: { [id]: { text: 'Wrote scripts.', typed: true } } });
+    await answer('Kafka', used(), null);
+    await put({ over: { [id]: { text: words } } });
+    expect((await b2()).ask).toEqual({ words: ['Kafka'], ok: false });
+  });
+  it('words a Yes confirmed are not a request\'s to change, also after a later edit is put back (backlog 250)', async () => {
+    ai.plan = () => ({ ...REPLY, adds: [{ under: 'summary', after: null, facts: ['b1'], text: 'Ran 5 servers well', reason: '' }] });
+    await made();
+    const line = async () => (await draftOf()).changes.find((c) => c.lineId === null)!;
+    const { id } = await line();
+    await put({ over: { [id]: { text: 'Ran 7 servers well', typed: true } } });
+    await put({ yes: { id, also: [] } });
+    await put({ over: { [id]: { text: 'Ran 8 servers well', typed: true } } });
+    const { before } = await line();
+    await put({ over: { [id]: { text: before!.text, status: before!.status } } });
+    expect((await line()).text).toBe('Ran 7 servers well');
+    ai.plan = () => ({ rewords: [{ lineId: id, text: 'Ran 7 servers' }], adds: [], moves: [], outs: [], backs: [], no: 'none' }) as never;
+    expect((await svc.ask(10, { updatedAt: (await svc.get(10)).review!.updatedAt!, text: 'Shorten it' })).said).toBe('That line has your words. Undo them first.');
+  });
+
   it.each([
     ['a waiting draft', false],
     ['a reopened approved copy', true],

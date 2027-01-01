@@ -119,6 +119,22 @@ test('made, reviewed from its message, approved, downloaded, out of date, update
   await add.click();
   await expect(review.getByText('Terraform added', { exact: true })).toBeVisible(WAIT);
 
+  // Side-by-side, and a change asked for there (backlog 250).
+  await review.getByRole('button', { name: 'Side-by-side' }).click();
+  const table = review.getByRole('table', { name: 'Side-by-side' });
+  await expect(table.getByRole('row').filter({ hasText: 'This line stands lower.' })).toContainText('Wrote the nightly reports');
+  await expect(table.getByRole('row').filter({ hasText: '1 line left out' })).toContainText('Reviewed the team code');
+  const wish = review.getByRole('textbox', { name: 'Ask for a change' });
+  await wish.fill('build web => build the web');
+  await wish.press('Enter');
+  await expect(review.getByText('Changed 1 line.')).toBeVisible(WAIT);
+  await expect(table.getByRole('row').filter({ hasText: 'I build the web services.' })).toContainText('You asked: "build web => build the web"');
+  await wish.fill('ledger export => export');
+  await wish.press('Enter');
+  await expect(review.getByText('That line has your words. Undo them first.')).toBeVisible(WAIT);
+  await expect(wish).toHaveValue('ledger export => export');
+  await review.getByRole('button', { name: 'Side note' }).click();
+
   await approve(page);
   // The window opened from a message over another tab: it closes back onto that one.
   await expect(bar).toContainText('Approved.', WAIT);

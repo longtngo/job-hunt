@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Check, ChevronLeftIcon, Download } from 'lucide-react';
+import { Check, ChevronLeftIcon, Columns2Icon, Download, PanelRightIcon } from 'lucide-react';
 import { WORDING_REFUSED, lineOf, openAsk, plural, type Answer, type ReviewDraft, type ReviewView, type WordingChange, type WordingPut, type WordingView } from '@jh/shared';
 import { ApiError } from '@/api/client';
 import { downloadWording, useApproveWording, usePutWording, useWording } from '@/api/hooks';
@@ -11,11 +11,13 @@ import { HANDLE, useSplit } from '@/lib/resize';
 import { justBefore } from '@/lib/too-soon';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
+import { AskBox } from './AskBox';
 import { DraftDocument, isChecked, quiet } from './DraftDocument';
 import { FigureQuestion, tickedOf, type Figure, type FigureTyped } from './FigureQuestion';
 import { alertLine, message } from './GeneralResume';
 import { LineEditor } from './LineEditor';
 import { putChanges, type Patch, type Pressed, type PutChange, type ReviewSource } from './review-source';
+import { SideBySide } from './SideBySide';
 import { BOX_TITLE, NOT_USED, TermBox } from './TermBox';
 import { asked, focusTitle, LineSheet, mineOnly, WordingCard } from './WordingCard';
 import { inText, lineEditor, useWordingDrafts } from './wording-drafts';
@@ -36,6 +38,9 @@ const UNSAVED = 'Save or cancel your edit first.';
 // Large text on a phone: a window under 18 of the person's own ems (a container query's rem is theirs). Paddings and the two header
 // buttons stop growing there, so words get the room. At the usual 16px text no phone is that narrow.
 const HEAD_KEY = '@max-[18rem]:size-[44px]!';
+const PRESSED = 'aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:ring-2 aria-pressed:ring-primary';
+/** What scrolls, with the ask box held at its end. */
+const SCROLL = 'flex min-h-0 flex-col overflow-auto scroll-pb-24';
 const VIEW = 'h-11 flex-1 @max-[18rem]:px-[4px] text-muted-foreground';
 /** One list, so that the drafts see it change only when the server's does. */
 const NONE: WordingChange[] = [];
@@ -79,7 +84,12 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
   const title = useRef<HTMLHeadingElement>(null);
   const doc = useRef<HTMLDivElement>(null);
   const sending = useRef(false);
-  const [seg, setSeg] = useState<'notes' | 'resume'>('notes');
+  const wishing = useRef(false);
+  const [seg, setSeg] = useState<'notes' | 'resume' | 'both'>('notes');
+  /** To the notes or the text, wherever that matters: Side-by-side has both. */
+  const goTo = (to: 'notes' | 'resume') => setSeg((now) => (now === 'both' ? now : to));
+  // What came of the last "Ask for a change".
+  const [told, setTold] = useState<{ said: string; show: string | null }>({ said: '', show: null });
   const [picked, setPicked] = useState<string | null>(null);
   // The line pointed at (`asked`: by a refused press); a new object each time, so each one scrolls.
   const [point, setPoint] = useState<{ id: string; asked?: boolean; focus?: boolean } | null>(null);
@@ -148,12 +158,13 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
     const open = shown!.draft.changes.find(openAsk);
     if (!open) return true;
     setPoint({ id: open.id, asked: true });
-    setSeg('resume');
+    goTo('resume');
     return false;
   };
   // A save that goes through ends what an earlier refusal said at the top.
   const send = (patch: Patch) => source.put(patch).then((v) => {
     setSaid((now) => (now === UNSAVED ? now : null));
+    setTold({ said: '', show: null });
     if (approve.error) approve.reset();
     return v;
   });
@@ -206,12 +217,12 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
   const edit = (id: string) => {
     if (approving || !draft?.changes.some((c) => c.id === id)) return;
     open(id);
-    setSeg('notes');
+    goTo('notes');
   };
   /** The segment an editor is in. */
   const segOf = (id: string) => (inText(id) ? 'resume' : 'notes');
   /** To where a refused save says why: the notes, unless only an editor in the text was refused. */
-  const toRefused = () => setSeg(drafts.editors().some((id) => !inText(id) && drafts.error(LINE(id))) ? 'notes' : 'resume');
+  const toRefused = () => goTo(drafts.editors().some((id) => !inText(id) && drafts.error(LINE(id))) ? 'notes' : 'resume');
   /** A line in the text, once it is drawn again; a focus that has moved on stays where it is. */
   const focusLine = (lineId: string) => setTimeout(() => {
     if (document.activeElement && document.activeElement !== document.body) return;
@@ -324,7 +335,7 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
             const all = latest.current.draft?.changes.filter((c) => c.terms.includes(named)) ?? [];
             const c = all.find((x) => x.lineId !== null) ?? all[0];
             if (!c) return;
-            setSeg('resume');
+            goTo('resume');
             setPoint({ id: c.id, focus: true });
           },
         },
@@ -382,8 +393,8 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
       },
     };
   };
-  const card = (c: ReviewDraft['changes'][number], editable?: boolean) => (
-    <WordingCard change={c} job={source.anyLine} question={question(c)}
+  const card = (c: ReviewDraft['changes'][number], editable?: boolean, under?: { was: boolean }) => (
+    <WordingCard change={c} job={source.anyLine} question={question(c)} under={under}
       editing={editable ? editing(c.id, c.lineId) : undefined}
       onOld={(e) => change(c, e, { status: 'old' })}
       onNew={(e) => newVersion(c, e)}
@@ -414,7 +425,7 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
     const first = words[0];
     if (!first) return false;
     setSaid(UNSAVED);
-    setSeg(first.id !== undefined && first.held ? segOf(first.id) : 'notes');
+    goTo(first.id !== undefined && first.held ? segOf(first.id) : 'notes');
     if (first.term !== undefined) {
       setForm(first.term);
       setFocusAt({ at: '[data-form-note]' });
@@ -431,7 +442,7 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
     </div>
   ));
   const approvePress = () => {
-    if (sending.current || !answered() || unsent()) return;
+    if (sending.current || ask?.out || !answered() || unsent()) return;
     const { updatedAt, hash } = shown!.view;
     if (updatedAt === null || hash === null) return;
     sending.current = true;
@@ -440,7 +451,7 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
     }).finally(() => { sending.current = false; });
   };
   const approveButton = (className?: string) => (
-    <Button className={cn('compact:h-auto compact:min-h-11', className)} disabled={!shown || !!why || approve.isPending || source.putting} aria-describedby={why ? 'wording-why' : undefined} onClick={approvePress}>
+    <Button className={cn('compact:h-auto compact:min-h-11', className)} disabled={!shown || !!why || approve.isPending || source.putting || !!ask?.out} aria-describedby={why ? 'wording-why' : undefined} onClick={approvePress}>
       {approve.isPending ? 'Approving…' : <><Check aria-hidden />Approve</>}
     </Button>
   );
@@ -449,6 +460,69 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
     void send({ id: c.id, set: (now) => ({ checked: isChecked(now) ? null : lineOf(now) }) }).catch(refusedPut);
   };
   const sheet = carded.find((c) => c.id === picked);
+
+  const { sides, ask } = source;
+  const both = seg === 'both' && !!sides;
+  const WISH = `review:${source.key}:ask-box`;
+  const wish = drafts.get(WISH)?.text ?? '';
+  const show = (id: string) => {
+    // On a phone's notes the card is what is in sight. What was taken back or out is no marked line: its card, too.
+    const line = compact && seg === 'notes' ? null : doc.current?.querySelector(`[data-change="${id}"]`);
+    if (line) return setPoint({ id, focus: true });
+    goTo('notes');
+    document.querySelector(`[data-card="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+    focusTitle(`c:${id}`);
+  };
+  const sendWish = () => {
+    const text = wish.trim();
+    if (!ask || ask.out || wishing.current || !text || approving) return;
+    // A line already refused waits for its own Try again: the wish waits for it.
+    if (words.some((w) => w.held && drafts.error(w.key))) return toRefused();
+    wishing.current = true;
+    setTold({ said: '', show: null });
+    // Typed words go first: the change is made on the draft that has them.
+    void saveAll().then(async (ok) => {
+      if (!ok.every(Boolean)) return toRefused();
+      const { said, show: about, done } = await ask.send(text);
+      setTold({ said, show: about });
+      // Nothing done: the wish stays, to be said another way.
+      if (done && drafts.get(WISH)?.text?.trim() === text) drafts.drop(WISH);
+    }).catch((e: Error) => setTold({ said: `Not sent: ${e.message.replace(/\.$/, '')}.`, show: null })).finally(() => { wishing.current = false; });
+  };
+  const askBox = ask && shown && !(compact && drafts.editors().some((id) => drafts.current(id) !== undefined)) && (
+    <AskBox text={wish} out={ask.out} said={told.said} onType={(text) => drafts.type(WISH, { text }, !!text.trim())} onSend={sendWish} onStop={ask.stop}
+      onShow={told.show !== null && carded.some((c) => c.id === told.show) ? () => show(told.show!) : undefined} />
+  );
+  /** What stands over the changes in both views. */
+  const top = shown && (
+    <>
+      {source.boxes}
+      {shown.draft.removed > 0 && <p role="status" className="mb-3 rounded-lg border bg-muted px-3 py-2">{goneText(shown.draft.removed)}</p>}
+      <TermBox words={source.words} missing={shown.draft.missing} changes={shown.draft.changes} jobs={shown.view.jobs}
+        form={form === null ? null : {
+          // Open for a term with no answer, and for as long as something typed is kept.
+          term: form, job: drafts.get(TERM(form))?.job ?? '', note: drafts.get(TERM(form))?.note ?? '', skill: drafts.get(TERM(form))?.skill,
+          kept: !!drafts.get(TERM(form)), out: out.includes(form), error: drafts.error(TERM(form)),
+        }}
+        onPlus={(term, e) => {
+          if (early(`t:${term}`, e)) return;
+          redrawn(`t:${term}`);
+          setForm(form === term ? null : term);
+          if (form !== term) setFocusAt({ at: '[data-form-first]' });
+        }}
+        onClose={() => { drafts.drop(TERM(form!)); setForm(null); focusTitle(`t:${form}`); }}
+        onType={(v) => drafts.type(TERM(form!), v, !!v.note.trim())}
+        onAnswer={answer} />
+    </>
+  );
+  const tally = `${carded.length ? plural(changes.length, 'change') : source.words.none}${n > 0 ? `, ${n} of ${changes.length} checked` : ''}`;
+  /** Typed words whose line is gone. */
+  const lost = () => kept(gone, 'This line is gone. Your text:', () => (list.current ?? title.current)?.focus());
+  const look = (v: typeof seg) => {
+    // A refused save is said where its editor is: back to it.
+    void saveAll().then((ok) => { if (!ok.every(Boolean)) toRefused(); });
+    setSeg(v);
+  };
 
   return (
     <section aria-label={source.title} className="@container flex h-full min-h-0 flex-col bg-card [@media(height<480px)]:overflow-auto">
@@ -459,6 +533,13 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
           {sub ? <p className="text-sm text-muted-foreground @max-[18rem]:hidden">{sub}</p>
             : wording.isPending && <Skeleton className="mt-1 h-4 w-40 @max-[18rem]:hidden" />}
         </div>
+        {!compact && sides && (
+          <div role="group" aria-label="View" inert={approving} className="flex gap-0.5 rounded-lg bg-muted p-0.5">
+            {([['Side note', false, PanelRightIcon], ['Side-by-side', true, Columns2Icon]] as const).map(([label, v, Icon]) => (
+              <Button key={label} variant="ghost" size="icon" aria-pressed={both === v} aria-label={label} title={label} className={cn('text-muted-foreground', PRESSED)} onClick={() => look(v ? 'both' : 'notes')}><Icon aria-hidden /></Button>
+            ))}
+          </div>
+        )}
         <Button variant="outline" size={compact ? 'icon' : 'default'} className={cn('compact:size-11', HEAD_KEY)} aria-label="Download" title="Download" disabled={!shown || download.isPending} onClick={() => { if (answered() && !unsent()) download.mutate(); }}>
           <Download aria-hidden />{!compact && 'Download'}
         </Button>
@@ -466,12 +547,8 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
       </div>
       {compact && (
         <div role="group" aria-label="View" inert={approving} className="mx-3 my-2 flex flex-none flex-wrap gap-0.5 @max-[18rem]:mx-[8px] rounded-lg bg-muted p-0.5">
-          {([['Side note', 'notes'], ['Resume', 'resume']] as const).map(([label, v]) => (
-            <Button key={v} variant="ghost" aria-pressed={seg === v} className={cn(VIEW, 'aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:ring-2 aria-pressed:ring-primary')} onClick={() => {
-              // A refused save is said where its editor is: back to it.
-              void saveAll().then((ok) => { if (!ok.every(Boolean)) toRefused(); });
-              setSeg(v);
-            }}>{label}</Button>
+          {([['Side note', 'notes'], ['Resume', 'resume'], ...(sides ? [['Side-by-side', 'both'] as const] : [])] as const).map(([label, v]) => (
+            <Button key={v} variant="ghost" aria-pressed={seg === v} className={cn(VIEW, PRESSED)} onClick={() => look(v)}>{label}</Button>
           ))}
         </div>
       )}
@@ -485,50 +562,50 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
           {source.empty(onClose)}
           {words.length > 0 && <div className="mx-auto w-full max-w-md px-4 pb-4 text-sm">{kept(words, 'Not saved. Your text:', () => title.current?.focus())}</div>}
         </div>
+      ) : both && shown?.view.general ? (
+        <div ref={doc} inert={approving} className={cn(SCROLL, 'flex-1 bg-muted [@media(height<480px)]:flex-none [@media(height<480px)]:overflow-visible')}>
+          <div className="px-2 pb-2 min-[840px]:px-4 min-[840px]:pb-4">
+            {/* No padding over the columns' heads: a line would show above them as they stick. */}
+            <div className="mx-auto max-w-[1240px] pt-2 text-sm [&>*]:bg-card">{top}{lost()}</div>
+            <SideBySide heads={[sides[0], `${sides[1]}: ${tally}`]} general={shown.view.general} doc={shown.doc} draft={shown.draft} ids={shown.view.ids} gaps={shown.view.gaps}
+              note={(c) => ({ body: card(c, true, { was: compact }), editing: !!editing(c.id, c.lineId) })} editor={job!.editor} onEdit={job!.onEdit} onCheck={check} career={source.career!} />
+          </div>
+          {askBox}
+        </div>
       ) : (
         <div ref={split.row} inert={approving} className="flex min-h-0 flex-1 [@media(height<480px)]:flex-none">
           {(!compact || seg === 'resume') && (
-            <div ref={doc} className="min-w-0 flex-1 overflow-auto bg-muted p-2 min-[840px]:p-4">
+            <div ref={doc} className={cn(SCROLL, 'min-w-0 flex-1 bg-muted')}>
+              <div className="p-2 min-[840px]:p-4">
               {shown ? <DraftDocument contact={shown.view.contact} doc={shown.doc} draft={shown.draft} ids={shown.view.ids} job={job} onPick={(id) => { if (!approving) setPicked(id); }} onCheck={check} card={card} /> : <Skeleton className="h-full min-h-60 w-full" />}
+              </div>
+              {compact && askBox}
             </div>
           )}
           {!compact && <div {...split.handle} className={HANDLE} />}
           {(!compact || seg === 'notes') && (
-            <aside aria-label="Notes" className={cn('min-w-0 overflow-auto p-3 text-sm @max-[18rem]:p-[8px]', compact ? 'flex-1' : 'border-l')} style={compact ? undefined : { width: split.width, flexShrink: 0 }}>
+            <aside aria-label="Notes" className={cn(SCROLL, 'min-w-0', compact ? 'flex-1' : 'border-l')} style={compact ? undefined : { width: split.width, flexShrink: 0 }}>
+              <div className="flex-1 p-3 text-sm @max-[18rem]:p-[8px]">
               {!shown ? <div className="grid gap-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-40 w-full" /></div> : (
                 <>
-                  {source.boxes}
-                  {shown.draft.removed > 0 && <p role="status" className="mb-3 rounded-lg border bg-muted px-3 py-2">{goneText(shown.draft.removed)}</p>}
-                  <TermBox words={source.words} missing={shown.draft.missing} changes={shown.draft.changes} jobs={shown.view.jobs}
-                    form={form === null ? null : {
-                      // Open for a term with no answer, and for as long as something typed is kept.
-                      term: form, job: drafts.get(TERM(form))?.job ?? '', note: drafts.get(TERM(form))?.note ?? '', skill: drafts.get(TERM(form))?.skill,
-                      kept: !!drafts.get(TERM(form)), out: out.includes(form), error: drafts.error(TERM(form)),
-                    }}
-                    onPlus={(term, e) => {
-                      if (early(`t:${term}`, e)) return;
-                      redrawn(`t:${term}`);
-                      setForm(form === term ? null : term);
-                      if (form !== term) setFocusAt({ at: '[data-form-first]' });
-                    }}
-                    onClose={() => { drafts.drop(TERM(form!)); setForm(null); focusTitle(`t:${form}`); }}
-                    onType={(v) => drafts.type(TERM(form!), v, !!v.note.trim())}
-                    onAnswer={answer} />
-                  <h3 ref={list} tabIndex={-1} className="text-base font-semibold outline-none">{carded.length ? plural(changes.length, 'change') : source.words.none}{n > 0 && `, ${n} of ${changes.length} checked`}</h3>
+                  {top}
+                  <h3 ref={list} tabIndex={-1} className="text-base font-semibold outline-none">{tally}</h3>
                   {changes.length > 0 && <p className="mb-2 text-xs text-muted-foreground">Check marks are optional. They help you keep track.</p>}
                   <ul aria-label="Changes" className="grid gap-2.5">
                     {carded.map((c) => <li key={c.id} data-card={c.id} className="rounded-xl border px-3 py-2.5 @max-[18rem]:px-[8px]">{card(c, true)}</li>)}
                   </ul>
-                  {kept(gone, 'This line is gone. Your text:', () => list.current?.focus())}
+                  {lost()}
                 </>
               )}
+              </div>
+              {askBox}
             </aside>
           )}
         </div>
       )}
       {compact && (
         <div className="flex flex-none flex-wrap items-center gap-3 border-t bg-card px-3 py-2 [@media(height<480px)]:sticky [@media(height<480px)]:bottom-0">
-          {shown && <span className="text-xs whitespace-nowrap text-muted-foreground">{n} of {changes.length} checked</span>}
+          {shown && <span className="text-xs whitespace-nowrap text-muted-foreground @max-[18rem]:hidden">{n} of {changes.length} checked</span>}
           {approveButton('flex-1')}
         </div>
       )}

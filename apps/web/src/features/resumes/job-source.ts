@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { JobResumePut, JobResumeView, ReviewView } from '@jh/shared';
 import { ApiError } from '@/api/client';
-import { approvedNews, downloadJobResume, jobResumeKey, useApproveJobResume, useGeneralResume, useJobResume, useJobResumeAct, usePutJobResume, useUndoJobResume } from '@/api/hooks';
+import { approvedNews, downloadJobResume, jobResumeKey, useApproveJobResume, useAskJobResume, useStopAskJobResume, useGeneralResume, useJobResume, useJobResumeAct, usePutJobResume, useUndoJobResume } from '@/api/hooks';
 import { toast } from '@/lib/messages';
 import { putChanges, type Patch, type ReviewSource } from './review-source';
 import { named } from './status';
@@ -31,8 +31,12 @@ export function useJobSource(jobId: number) {
   const approve = useApproveJobResume(jobId);
   const put = usePutJobResume(jobId);
   const download = useMutation({ mutationFn: () => downloadJobResume(jobId, 'draft') });
+  const qc = useQueryClient();
+  const ask = useAskJobResume(jobId);
+  const stop = useStopAskJobResume(jobId);
   // Which resume goes out when a job has none of its own.
-  const mine = useGeneralResume(true).data?.approvedAt ? 'general' : 'uploaded';
+  const general = useGeneralResume(true).data;
+  const mine = general && !general.approvedAt ? 'uploaded' : 'general';
   const view = read.data;
   const source: Omit<ReviewSource, 'back' | 'boxes' | 'empty' | 'career'> = {
     key: jobSourceKey(jobId),
@@ -46,6 +50,13 @@ export function useJobSource(jobId: number) {
     download,
     words: { box: 'Also in the post, not on your resume', legend: '× I have not', counts: false, none: `No changes. Your ${mine} resume already fits this post.` },
     anyLine: true,
+    sides: [`Your ${mine} resume`, view ? `For ${named(view.company) || view.title}` : ''],
+    ask: {
+      // The draft as it is now: a line saved a moment ago is in it.
+      send: (text) => ask.mutateAsync({ text, updatedAt: qc.getQueryData<JobResumeView>(jobResumeKey(jobId))?.review?.updatedAt ?? 0 }),
+      stop: () => stop.mutate(),
+      out: ask.isPending || !!view?.asking,
+    },
     why: () => null,
   };
   return { read, source };

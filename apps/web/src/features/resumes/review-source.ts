@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { type Answer, type JobResumePut, type ReviewView, type WordingChange, type WordingPut } from '@jh/shared';
+import { type Answer, type JobResumeAsked, type JobResumePut, type ReviewView, type WordingChange, type WordingPut } from '@jh/shared';
 import { ApiError } from '@/api/client';
 
 export type PutChange = WordingPut['changes'][number];
@@ -29,6 +29,10 @@ export type ReviewSource = {
   words: { box: string; legend: string; counts: boolean; none: string };
   /** A job's draft (248): a press on an unchanged record line opens its editor, and the buttons are named by kind. */
   anyLine: boolean;
+  /** A job's draft (250). The heads of Side-by-side, the general resume's first. */
+  sides?: [string, string];
+  /** "Ask for a change". `out`: one is being made, here or from an earlier window. */
+  ask?: { send: (text: string) => Promise<JobResumeAsked>; stop: () => void; out: boolean };
   /** Where a head is changed; given where `anyLine` is. */
   career?: () => void;
   /** Why Approve is off. */

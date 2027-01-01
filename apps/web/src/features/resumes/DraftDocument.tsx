@@ -58,7 +58,7 @@ export function Words({ text, runs = [], marked = [], head = 0, as: Mark = 'mark
 type Acts = { onPick: (changeId: string) => void; onCheck: (change: WordingChange) => void; card: (change: WordingChange) => ReactNode };
 
 /** The press of a line that is no button of its own. */
-const pressable = (run: () => void) => ({
+export const pressable = (run: () => void) => ({
   role: 'button', tabIndex: 0, onClick: run,
   onKeyDown: (e: KeyboardEvent) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -85,7 +85,7 @@ function Hover({ children, card, open, onOpen }: { children: ReactNode; card: Re
 
 /** Room for the check after a no-break space: no line breaks between it and the last word, so it never wraps alone,
  * and the button, out of the flow, leaves the line as tall as a plain one. */
-function Tick({ change: c, said, onCheck }: { change: WordingChange; said: string; onCheck: (change: WordingChange) => void }) {
+export function Tick({ change: c, said, onCheck }: { change: WordingChange; said: string; onCheck: (change: WordingChange) => void }) {
   const checked = isChecked(c);
   return (
     <span data-check className="relative pr-6 whitespace-nowrap compact:z-auto!">
@@ -97,6 +97,9 @@ function Tick({ change: c, said, onCheck }: { change: WordingChange; said: strin
     </span>
   );
 }
+
+/** What a marked line is, where its marked words do not say it. */
+export const KindTag = ({ kind }: { kind: string }) => kind !== 'Reworded' && <span className="ml-1.5 rounded border border-hi px-1 font-sans text-[11px] leading-none font-semibold whitespace-nowrap text-hi">{kind}</span>;
 
 /** A line a suggestion changes: its new words marked until it is checked. Hover shows its card; on a phone a press asks for it.
  * `question`: what stands under it, instead of the hover card that would cover it. */
@@ -115,7 +118,7 @@ function ChangedLine({ block, change: c, onPick, onCheck, card, question, locked
       <p data-change={c.id} data-line={block.ids[0]} tabIndex={-1} className={cn('outline-none', blockClass(block))}>
         {compact || question ? words : <Hover card={card(c)} {...(locked && { open, onOpen: setOpen })}>{words}</Hover>}
         {!locked && !openAsk(c) && <Tick change={c} said={text} onCheck={onCheck} />}
-        {!checked && kind !== 'Reworded' && <span className="ml-1.5 rounded border border-hi px-1 font-sans text-[11px] leading-none font-semibold whitespace-nowrap text-hi">{kind}</span>}
+        {!checked && <KindTag kind={kind} />}
       </p>
       {question && <div className="my-1.5 rounded-lg border border-hi p-2.5 font-sans text-sm">{question}</div>}
     </>
@@ -139,13 +142,13 @@ function GapLine({ change: c, line, onPick, onCheck, card, locked }: Acts & { ch
 }
 
 /** A skills row is "Label: rest", and the print sets the label bold (its `th`) over the label's own runs. With no ": " it is 0. */
-const labelEnd = (b: TextBlock, text: string) => (b.kind === 'pair' ? text.indexOf(': ') + 1 : 0);
+export const labelEnd = (b: TextBlock, text: string) => (b.kind === 'pair' ? text.indexOf(': ') + 1 : 0);
 
 const BULLET = "relative ml-9 compact:ml-5 before:absolute before:-left-4 before:content-['•']";
-const blockClass = (b: TextBlock) => cn(b.kind === 'bullet' && BULLET, b.kind === 'label' && 'mt-2 mb-1 ml-5 compact:ml-0', (b.kind === 'pair' || (b.kind === 'plain' && b.ids.length === 0)) && 'ml-5 compact:ml-0');
+export const blockClass = (b: TextBlock) => cn(b.kind === 'bullet' && BULLET, b.kind === 'label' && 'mt-2 mb-1 ml-5 compact:ml-0', (b.kind === 'pair' || (b.kind === 'plain' && b.ids.length === 0)) && 'ml-5 compact:ml-0');
 
 /** `press`: given on a job's draft, where a head says where it is changed. */
-function Head({ block: b, press }: { block: Exclude<Block, TextBlock>; press?: { open: boolean; toggle: () => void; career: () => void } }) {
+export function Head({ block: b, press }: { block: Exclude<Block, TextBlock>; press?: { open: boolean; toggle: () => void; career: () => void } }) {
   const acts = press && pressable(press.toggle);
   return (
     <>

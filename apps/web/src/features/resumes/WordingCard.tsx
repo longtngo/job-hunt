@@ -59,8 +59,9 @@ export function LineSheet({ open, onClose, children }: { open: boolean; onClose:
 }
 
 /** What a change is and what can be done with it. `editing`: its open editor. `job`: a job's draft names its buttons by kind (248).
- * `question`: an open question about a new figure. */
-export function WordingCard({ change: c, editing, job, question, ...on }: CardActs & { change: WordingChange; editing?: Editing; job?: boolean; question?: Figure }) {
+ * `question`: an open question about a new figure. `under`: it stands under its line (250), which has the words and the check; the old words
+ * are beside it, or `was`, here. */
+export function WordingCard({ change: c, editing, job, question, under, ...on }: CardActs & { change: WordingChange; editing?: Editing; job?: boolean; question?: Figure; under?: { was: boolean } }) {
   const diff = wordDiff(c.old, lineOf(c));
   const old = c.status === 'old';
   const ask = openAsk(c);
@@ -70,12 +71,13 @@ export function WordingCard({ change: c, editing, job, question, ...on }: CardAc
   const checked = isChecked(c);
   const out = isOut(c);
   const back = note ? 'Take it out' : job && c.kind === 'moved' ? (lineOf(c) === c.old ? 'Move it back' : 'Undo the move and words') : job && c.kind === 'out' ? 'Put it back' : 'Use the old words';
-  const useOld = <Button variant="outline" className={ACT_FIT} onClick={on.onOld}><Undo2Icon aria-hidden />{back}</Button>;
+  const look = under ? { variant: 'link' as const, className: `${ACT_FIT} min-h-6 px-0 py-0 underline` } : { variant: 'outline' as const, className: ACT_FIT };
+  const useOld = <Button {...look} onClick={on.onOld}>{!under && <Undo2Icon aria-hidden />}{back}</Button>;
   return (
-    <div className="grid gap-2 wrap-anywhere">
+    <div className={cn('grid gap-2 wrap-anywhere', under && 'gap-1 compact:gap-2')}>
       <div className="flex items-start gap-2">
-        <h4 tabIndex={-1} data-title={`c:${c.id}`} className="min-w-0 flex-1 rounded-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50">{old ? (note ? 'Taken out' : 'Old words kept') : kindOf(c)}</h4>
-        {!old && !ask && !editing && (
+        <h4 tabIndex={-1} data-title={`c:${c.id}`} className={cn('min-w-0 flex-1 rounded-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50', under && !old && 'sr-only')}>{old ? (note ? 'Taken out' : 'Old words kept') : kindOf(c)}</h4>
+        {!under && !old && !ask && !editing && (
           <Button variant="ghost" size="icon-sm" aria-pressed={checked} aria-label={`Checked: ${(lineOf(c) || c.old).slice(0, 60)}`} title={checked ? 'Checked' : 'Mark as checked'}
             className={cn('-my-1 compact:size-11', checked ? 'text-hi' : 'text-muted-foreground')} onClick={on.onCheck}>
             <Check aria-hidden strokeWidth={3} />
@@ -86,16 +88,16 @@ export function WordingCard({ change: c, editing, job, question, ...on }: CardAc
         <LineEditor id={c.id} editing={editing} onType={on.onType} onSave={on.onSave} onCancel={on.onCancel} />
       ) : (
         <>
-          {!out && <p className={cn(old && 'text-muted-foreground')}><Words card text={lineOf(c) || c.text} marked={old ? [] : diff.added} /></p>}
-          <OldWords change={c} />
-          {!old && <p className="text-muted-foreground">{c.reason}</p>}
+          {!under && !out && <p className={cn(old && 'text-muted-foreground')}><Words card text={lineOf(c) || c.text} marked={old ? [] : diff.added} /></p>}
+          {(!under || under.was) && <OldWords change={c} />}
+          {!old && <p className="text-muted-foreground">{c.reason || (under && 'You changed this.')}</p>}
           {question ? <FigureQuestion {...question} /> : ask && <p className="font-medium">Check {asked(c, ask)}: is it right here?</p>}
-          <div className="flex flex-wrap gap-2">
+          <div className={cn('flex flex-wrap gap-2', under && 'gap-x-5')}>
             {ask && !question && <Button className={ACT_FIT} onClick={on.onRight}>It's right</Button>}
             {question ? null : ask ? useOld
-              : old || edited ? <Button variant="outline" className={ACT_FIT} onClick={on.onNew}><Undo2Icon aria-hidden />{note && !job ? 'Put it back' : 'Use the new version'}</Button>
+              : old || edited ? <Button {...look} onClick={on.onNew}>{!under && <Undo2Icon aria-hidden />}{note && !job ? 'Put it back' : 'Use the new version'}</Button>
                 : useOld}
-            {!out && <Button variant="outline" className={ACT_FIT} onClick={on.onEdit}><PencilIcon aria-hidden />Edit</Button>}
+            {!out && <Button {...look} onClick={on.onEdit}>{!under && <PencilIcon aria-hidden />}Edit</Button>}
           </div>
         </>
       )}

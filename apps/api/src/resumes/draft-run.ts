@@ -109,7 +109,7 @@ export function places(doc: ResumeDoc | undefined, ctx: CheckContext | undefined
 export async function askAi<S extends z.ZodType>({ models, pipeline, task, prompt, schema, signal, ms, refused }: {
   models: Models;
   pipeline: PipelineService;
-  task: 'resumeWording' | 'jobResume';
+  task: 'resumeWording' | 'jobResume' | 'resumeAsk';
   prompt: string;
   schema: S;
   signal: AbortSignal;

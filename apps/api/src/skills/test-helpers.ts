@@ -15,7 +15,7 @@ export const PARSE: ParseOutput = {
   description: 'summary words', benefits: [], companyClaims: [], postedBy: [], employer: null,
 };
 
-export type Task = 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'resumeWording' | 'jobResume';
+export type Task = 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'resumeWording' | 'jobResume' | 'resumeAsk';
 export interface Call { task: Task; prompt: string; signal: AbortSignal; reply(o: unknown): void; fail(e: unknown): void }
 /** Every call is recorded; `plan` answers it at once (an Error throws), or returns HOLD to leave it for the test. */
 export const HOLD = Symbol('hold');
@@ -46,6 +46,6 @@ export function fakes() {
         };
       },
     });
-  ai.models = { ...fakeModels(), skillList: model('skillList'), skillMatch: model('skillMatch'), reportSkills: model('reportSkills'), careerRead: model('careerRead'), careerCompare: model('careerCompare'), resumeWording: model('resumeWording'), jobResume: model('jobResume') };
+  ai.models = { ...fakeModels(), skillList: model('skillList'), skillMatch: model('skillMatch'), reportSkills: model('reportSkills'), careerRead: model('careerRead'), careerCompare: model('careerCompare'), resumeWording: model('resumeWording'), jobResume: model('jobResume'), resumeAsk: model('resumeAsk') };
   return ai;
 }

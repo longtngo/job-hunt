@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumePut, type JobResumeRow, type JobResumeView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeView } from '@jh/shared';
 import { saveWords, toast, forgetUndo, unsay } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -848,7 +848,7 @@ export const downloadWording = () => saveFile(`${WORDING_PATH}/pdf`);
 /** A resume for one job (backlog 248). The list's key is the views' prefix: invalidate it `exact`. */
 const JOB_RESUMES = ['resumes', 'jobs'];
 export const jobResumeKey = (jobId: number) => [...JOB_RESUMES, jobId];
-export const useJobResume = (jobId: number) => useQuery({ queryKey: jobResumeKey(jobId), queryFn: () => api<JobResumeView>('GET', `resumes/jobs/${jobId}`), refetchInterval: (q) => (q.state.data?.state === 'making' ? 2000 : false) });
+export const useJobResume = (jobId: number) => useQuery({ queryKey: jobResumeKey(jobId), queryFn: () => api<JobResumeView>('GET', `resumes/jobs/${jobId}`), refetchInterval: (q) => (q.state.data?.state === 'making' || q.state.data?.asking ? 2000 : false) });
 export const useJobResumes = (on: boolean) => useQuery({ queryKey: JOB_RESUMES, enabled: on, queryFn: () => api<JobResumeRow[]>('GET', 'resumes/jobs'), refetchInterval: (q) => (q.state.data?.some((r) => r.state === 'making') ? 2000 : false) });
 export const approvedNews = (jobId: number) => `approved-${jobId}`;
 /** One write at a time per job (`isMutating({ mutationKey: ['job-resume', id] })` says one is out); each answers with the job's view.
@@ -885,4 +885,23 @@ export function usePutJobResume(jobId: number) {
 export const useApproveJobResume = (jobId: number) => useJobResumeWrite(jobId, (shown: { updatedAt: number; hash: string }) => api<JobResumeView>('POST', `resumes/jobs/${jobId}/approve`, shown), undefined, true);
 export const useUndoJobResume = (jobId: number) => useJobResumeWrite(jobId, (sent: { was: 'approve' | 'keep'; at: number }) => api<JobResumeView>('POST', `resumes/jobs/${jobId}/undo`, sent));
 export const useDeleteJobResume = (jobId: number) => useJobResumeWrite(jobId, () => api<JobResumeView>('DELETE', `resumes/jobs/${jobId}`), undefined, true);
+/** "Ask for a change" (backlog 250). It is out for as long as the AI takes, so it is no part of the one-at-a-time writes: a line can be saved
+ * meanwhile. Its key is theirs, so what waits for a write to end waits for it too. */
+export function useAskJobResume(jobId: number) {
+  const qc = useQueryClient();
+  const key = jobResumeKey(jobId);
+  return useMutation({
+    mutationKey: ['job-resume', jobId, 'ask'], meta: { silent: true },
+    mutationFn: (ask: { updatedAt: number; text: string }) => api<JobResumeAsked>('POST', `resumes/jobs/${jobId}/ask`, ask),
+    onSuccess: async ({ view }) => {
+      await qc.cancelQueries({ queryKey: key, exact: true });
+      // What was answered meanwhile may be newer: a save, or a Keep that left no draft.
+      const now = qc.getQueryData<JobResumeView>(key)?.review?.updatedAt ?? Infinity;
+      if ((view.review?.updatedAt ?? 0) >= now) qc.setQueryData(key, view);
+      else void qc.invalidateQueries({ queryKey: key, exact: true });
+    },
+    onError: () => { void qc.invalidateQueries({ queryKey: key, exact: true }); },
+  });
+}
+export const useStopAskJobResume = (jobId: number) => useMutation({ meta: { silent: true }, mutationFn: () => api<JobResumeView>('POST', `resumes/jobs/${jobId}/ask/stop`) });
 export const downloadJobResume = (jobId: number, of: 'draft' | 'approved') => saveFile(`resumes/jobs/${jobId}/pdf?of=${of}`);

@@ -99,7 +99,7 @@ describe('an editor in the text whose line gains a change', () => {
     await settle();
     expect(editor().value).toBe('And more.');
     await press(button('Cancel'));
-    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Your words' })).toBeNull();
   });
 
   it('left out in another window: it stands where the gap does', async () => {

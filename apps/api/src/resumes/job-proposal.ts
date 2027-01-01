@@ -1,4 +1,4 @@
-import { lineOf, normNfc, WORDING_MAX_TEXT, type Career, type prompts, type JobResumeCall, type StoredMatch, type WordingChange, type WordingDraft } from '@jh/shared';
+import { isOut, lineOf, normNfc, WORDING_MAX_TEXT, type Career, type prompts, type JobResumeCall, type StoredMatch, type WordingChange, type WordingDraft } from '@jh/shared';
 import { allLines, fieldValue } from '../career/merge';
 import { tokens, type SourceText } from '../career/text';
 import { printedJob } from './document';
@@ -96,47 +96,83 @@ const reasonOf = (s: string) => {
   return reason.normalize('NFKC').replace(/\P{L}/gu, '').toLowerCase().includes('myskills') ? '' : reason;
 };
 
-export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
+/** No request touches these (backlog 250): words the person typed, a "Yes" after them included, and a term they said they used. What reads
+ * as its record line, or stands at its old words, is no one's. */
+export const isLocked = (draft: Pick<WordingDraft, 'missing'>, c: WordingChange) =>
+  c.status === 'new' && (draft.missing.some((m) => m.answer?.used && c.terms.includes(m.term)) || (lineOf(c) !== c.old && (!!c.yours || c.text !== c.ai)));
+
+/** `over`: a request's reply (backlog 250). It lands on that draft, under the same checks: new words are compared with the general resume's
+ * line or an added line's facts, never with the draft's. `landed` and `locked` are the changes it made, and those it may not touch. */
+export function fromJobReply({ reply, terms, ctx, offers, sent, newId, over }: {
   reply: JobResumeCall;
   terms: Terms;
   ctx: CheckContext;
   offers: Offers;
   sent: SentLine[];
   newId: () => string;
-}): { draft: WordingDraft; dropped: Record<string, number> } {
+  over?: { draft: WordingDraft; reason: string; backs: string[] };
+}): { draft: WordingDraft; dropped: Record<string, number>; landed: string[]; locked: string[] } {
   const dropped: Record<string, number> = {};
   const drop = (why: string) => {
     dropped[why] = (dropped[why] ?? 0) + 1;
   };
-  const usable = new Map(sent.map((l) => [l.id, l]));
+  // A request's answer may find the record changed: a line that is gone or has other words is not the one it was sent.
+  const usable = new Map(sent.filter((l) => !over || (ctx.lines.get(l.id)?.text ?? ctx.record.get(l.id)) === l.text).map((l) => [l.id, l]));
   /** A printed line the AI saw; a hidden one takes no change. */
   const lineAt = (id: string) => (usable.has(id) ? ctx.lines.get(id) : undefined);
-  const changes: WordingChange[] = [];
+  const changes: WordingChange[] = over ? structuredClone(over.draft.changes) : [];
   const taken = new Set<string>();
+  const landed = new Set<string>();
+  const locked = new Set<string>();
+  const why = (s: string) => over?.reason ?? reasonOf(s);
+  /** What the draft makes of a line, by the line's id or an added line's own. One at its old words is no change. */
+  const live = (id: string) => changes.find((c) => c.status === 'new' && (c.lineId === null ? c.id : c.lineId) === id);
   const make = (c: Pick<WordingChange, 'lineId' | 'job' | 'kind' | 'old' | 'ai' | 'text' | 'reason'> & Partial<WordingChange>): WordingChange =>
     ({ id: newId(), terms: [], plus: [], checked: null, status: 'new', ...c });
   const land = (c: Parameters<typeof make>[0]): boolean => {
-    if (changes.length >= MAX.changes) {
+    if (landed.size >= MAX.changes) {
       drop('over the cap');
       return false;
     }
-    changes.push(make(c));
+    // One change per line: a line keeps the card it has.
+    const at = over ? changes.findIndex((x) => (c.lineId === null ? x.id === c.id : x.lineId === c.lineId)) : -1;
+    const next = make(at < 0 ? c : { ...c, id: changes[at].id });
+    if (at < 0) changes.push(next);
+    else changes[at] = next;
+    landed.add(next.id);
     if (c.lineId !== null) taken.add(c.lineId);
     return true;
+  };
+  /** The person's: said, not changed. */
+  const theirs = (id: string) => {
+    const c = live(id);
+    if (!over || !c || !isLocked(over.draft, c)) return false;
+    locked.add(c.id);
+    drop('your words');
+    return true;
+  };
+  /** At its old words again. Its question waits for "Use the new version". */
+  const takeBack = (c: WordingChange) => {
+    const words = c.aiAsk ?? c.ask?.words;
+    const { ask, before, yours, ...rest } = c;
+    changes[changes.indexOf(c)] = { ...rest, status: 'old', checked: null, ...(words && { aiAsk: words }) };
+    landed.add(c.id);
   };
   /** The line a change is for, or why it takes none. */
   const free = (id: string) => {
     const line = lineAt(id);
     if (!line) drop('not a line it was sent');
-    else if (taken.has(line.id)) drop('second change to the line');
+    else if (theirs(line.id)) return undefined;
+    // A request's later word on a line replaces its earlier one.
+    else if (!over && taken.has(line.id)) drop('second change to the line');
     else return line;
     return undefined;
   };
 
   /** The words of a printed line, punctuation aside, are not said a second time. */
   const printedAs = (text: string, but?: string) => [...ctx.lines.values()].some((l) => l.id !== but && bare(l.text) === bare(text));
-  /** Nor by two proposals. */
-  const proposed = (text: string) => changes.some((c) => bare(c.ai) === bare(text));
+  /** Nor by two proposals, nor by a line the draft prints already. */
+  const proposed = (text: string, but?: WordingChange) => changes.some((c) => c !== but && c.status === 'new' && bare(lineOf(c)) === bare(text));
 
   const form = (word: string) => one(keyOf(word));
   const yours = [...ctx.record.values(), ...ctx.mine].flatMap(tokens).map(form);
@@ -144,20 +180,54 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
   const unbacked = (text: string) =>
     terms.worded.flatMap((t) => [t.term, ...t.or]).filter((name) => says(text, name) && tokens(name).some((w) => !small(w) && !yours.some((y) => sameWord(y, form(w)))));
 
+  /** What an added line claims beyond its facts, or why it cannot stand. */
+  const checkNew = (under: string, facts: SentLine[], text: string) => {
+    const out = checkAdded(ctx, { under, facts, text });
+    if ('drop' in out) return out;
+    const claims = newClaims(facts.map((f) => ctx.record.get(f.id)!).join(' | '), text, ctx.mine, terms.worded.flatMap((t) => [t.term, ...t.or]));
+    return askOf([...(out.ask ?? []), ...claims, ...unbacked(text)]);
+  };
+
+  for (const id of over?.backs ?? []) {
+    const c = live(id);
+    if (!c) drop('already there');
+    else if (!theirs(id)) takeBack(c);
+  }
+
   /** The terms a change says already: the first one stays. */
   const claimed = new Set<string>();
   for (const r of reply.rewords) {
+    const text = oneLine(r.text);
+    // A line this resume added: its facts are what it is held against.
+    const added = over && live(r.lineId);
+    if (added && added.lineId === null) {
+      if (theirs(r.lineId)) continue;
+      const facts = (added.facts ?? []).flatMap((f) => usable.get(f.id) ?? []);
+      const no = text === oneLine(lineOf(added)) ? 'no new words' : unfit(text) ?? (printedAs(text) || proposed(text, added) ? 'already a line' : null);
+      const out = no ? { drop: no } : checkNew(added.job!, facts, text);
+      if ('drop' in out) drop(out.drop);
+      else land({ id: added.id, lineId: null, job: added.job, kind: 'added', old: '', ai: text, text, reason: why(''), facts: added.facts, ...(added.after !== undefined && { after: added.after }), ...(out.ask && { ask: { words: out.ask, ok: false } }) });
+      continue;
+    }
     const line = free(r.lineId);
     if (!line) continue;
-    const text = oneLine(r.text);
-    const why =
-      text === oneLine(line.text) ? 'no new words'
+    const was = over && live(line.id);
+    const moved = was?.kind === 'moved' ? { kind: 'moved' as const, after: was.after } : null;
+    // Back at the general resume's words: a moved line keeps its place.
+    if (was && text === oneLine(line.text) && text !== oneLine(lineOf(was))) {
+      if (moved) land({ ...moved, lineId: line.id, job: null, old: line.text, ai: line.text, text: line.text, reason: why('') });
+      else takeBack(was);
+      continue;
+    }
+    const now = was ? lineOf(was) : line.text;
+    const no =
+      text === oneLine(now) ? 'no new words'
       : unfit(text) ?? (line.kind === 'list' && line.text.includes(':') && !/^[^:]*:.*[\p{L}\p{N}]/u.test(text) ? 'nothing left after its label'
       : line.kind === 'list' && labelOf(text) !== labelOf(line.text) ? 'a list\'s label changed'
-      : printedAs(text, line.id) || proposed(text) ? 'already a line'
+      : printedAs(text, line.id) || proposed(text, was) ? 'already a line'
       : null);
-    if (why) {
-      drop(why);
+    if (no) {
+      drop(no);
       continue;
     }
     // A skills list says what you have: any term the resume says elsewhere may stand there.
@@ -189,7 +259,7 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
         drop('an "or" entry in a list');
         continue;
       }
-      if (entries(text).length - entries(line.text).length > MAX.entries) {
+      if (entries(text).length - entries(now).length > MAX.entries) {
         drop('too many new entries in a list');
         continue;
       }
@@ -204,8 +274,8 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
       asked = askOf([...asked, ...unknown]).ask ?? [];
     }
     asked = askOf([...asked, ...unbacked(text)]).ask ?? [];
-    const carried = here.filter((t) => !again.includes(t) && r.terms.some((name) => keyOf(name) === t.key) && says(text, t.term)).map((t) => t.term);
-    if (land({ lineId: line.id, job: null, kind: 'reworded', old: line.text, ai: text, text, reason: reasonOf(r.reason), terms: carried, ...(asked.length && { ask: { words: asked, ok: false } }) })) told.forEach((t) => claimed.add(t.key));
+    const carried = here.filter((t) => !again.includes(t) && (over || r.terms.some((name) => keyOf(name) === t.key)) && says(text, t.term)).map((t) => t.term);
+    if (land({ lineId: line.id, job: null, ...(moved ?? { kind: 'reworded' }), old: line.text, ai: text, text, reason: why(r.reason), terms: [...new Set([...(was?.terms.filter((t) => says(text, t)) ?? []), ...carried])], ...(asked.length && { ask: { words: asked, ok: false } }) })) told.forEach((t) => claimed.add(t.key));
   }
 
   /** The line that introduces the summary or a job: nothing goes before it. */
@@ -217,29 +287,30 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
     const text = oneLine(a.text);
     const facts = [...new Set(a.facts)].map((id) => usable.get(id));
     const known = facts.filter((f) => f !== undefined);
-    const why =
+    const no =
       unfit(text) ?? (known.length < facts.length ? 'a fact it was not sent'
       : printedAs(text) || proposed(text) ? 'already a line'
+      // A note of yours, or an earlier line, says that fact under the job already.
+      : a.under !== 'summary' && changes.some((c) => c.lineId === null && c.status === 'new' && c.facts?.some((f) => a.facts.includes(f.id))) ? 'already a line'
       : null);
-    if (why) {
-      drop(why);
+    if (no) {
+      drop(no);
       continue;
     }
-    const out = checkAdded(ctx, { under: a.under, facts: known, text });
+    const out = checkNew(a.under, known, text);
     // Under a job only what was never on the resume: the rest the job says already.
     if ('drop' in out) drop(out.drop);
     else if (a.under !== 'summary' && known.some((f) => !f.off)) drop('a job fact that is on the resume');
     else if (adds >= MAX.adds) drop('second added line');
     else {
-      const claims = newClaims(known.map((f) => ctx.record.get(f.id)!).join(' | '), text, ctx.mine, terms.worded.flatMap((t) => [t.term, ...t.or]));
-      const ask = askOf([...(out.ask ?? []), ...claims, ...unbacked(text)]).ask;
+      const { ask } = out;
       // A place outside the group the new line lands in would do nothing.
       const group = ctx.landing.get(a.under);
       const placed = a.after === null
         ? group?.[0] !== firstOf(a.under === 'summary' ? null : a.under)
         : !!lineAt(a.after) && !!group?.includes(a.after);
       if (land({
-        lineId: null, job: a.under, kind: 'added', old: '', ai: text, text, reason: reasonOf(a.reason),
+        lineId: null, job: a.under, kind: 'added', old: '', ai: text, text, reason: why(a.reason),
         facts: known.map((f) => ({ id: f.id, text: ctx.record.get(f.id)! })),
         ...(placed && { after: a.after }),
         ...(ask && { ask: { words: ask, ok: false } }),
@@ -251,9 +322,18 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
   // Lines each job still prints.
   const left = new Map<string, number>();
   const had = (job: string) => [...ctx.lines.values()].filter((l) => l.job === job).length;
+  for (const c of changes.filter(isOut)) {
+    const job = ctx.lines.get(c.lineId ?? '')?.job;
+    if (job) left.set(job, (left.get(job) ?? had(job)) - 1);
+  }
   for (const o of reply.outs) {
     const line = free(o.lineId);
     if (!line) continue;
+    const was = live(line.id);
+    if (was && isOut(was)) {
+      drop('already there');
+      continue;
+    }
     if (line.kind !== 'summary' && line.kind !== 'job') {
       drop('not a summary or job line');
       continue;
@@ -271,14 +351,21 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
       drop('a job keeps 2 lines');
       continue;
     }
-    if (!land({ lineId: line.id, job: null, kind: 'out', old: line.text, ai: '', text: '', reason: reasonOf(o.reason) })) continue;
+    if (!land({ lineId: line.id, job: null, kind: 'out', old: line.text, ai: '', text: '', reason: why(o.reason) })) continue;
     if (remain === null) summaryOuts++;
     else left.set(line.job!, remain);
   }
 
   // As `arrange` will move them, one after the other, and as it reads with the left-out lines gone.
   const order = ctx.groups.map((g) => [...g]);
-  const gone = new Set(changes.filter((c) => c.kind === 'out').map((c) => c.lineId));
+  const moves = (group: string[]) => changes.filter((c) => c.status === 'new' && c.after !== undefined && c.lineId !== null && group.includes(c.lineId));
+  const put = (group: string[], id: string, after: string | null) => {
+    const next = group.filter((x) => x !== id);
+    next.splice(after === null ? 0 : next.indexOf(after) + 1, 0, id);
+    return next;
+  };
+  if (over) order.forEach((g, i) => { order[i] = moves(g).reduce((o, c) => put(o, c.lineId!, c.after!), g); });
+  const gone = new Set(changes.filter(isOut).map((c) => c.lineId));
   const shown = (group: string[]) => group.filter((id) => !gone.has(id));
   for (const m of reply.moves) {
     const line = free(m.lineId);
@@ -289,19 +376,38 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
       drop('not in its group');
       continue;
     }
-    const next = group.filter((id) => id !== line.id);
-    next.splice(m.after === null ? 0 : next.indexOf(m.after) + 1, 0, line.id);
+    const next = put(group, line.id, m.after);
     const [was, now] = [shown(group), shown(next)];
     if (now.join() === was.join()) {
       drop('already there');
       continue;
     }
-    // A skills list has no opening line.
-    if (line.kind !== 'list' && was[0] === firstOf(line.job, gone) && now[0] !== was[0]) {
+    // A skills list has no opening line. A person who asks for it may put another one first.
+    if (!over && line.kind !== 'list' && was[0] === firstOf(line.job, gone) && now[0] !== was[0]) {
       drop('before the first line');
       continue;
     }
-    if (land({ lineId: line.id, job: null, kind: 'moved', old: line.text, ai: line.text, text: line.text, after: m.after, reason: reasonOf(m.reason) })) order[at] = next;
+    // The words it has stay, with their question.
+    const c = live(line.id);
+    const words = c ? lineOf(c) : line.text;
+    if (land({
+      lineId: line.id, job: null, kind: 'moved', old: line.text, ai: words, text: words, after: m.after, reason: why(m.reason), terms: c?.terms ?? [],
+      ...(c?.ask && { ask: c.ask }), ...(c?.aiAsk && { aiAsk: c.aiAsk }),
+    })) order[at] = next;
+  }
+  if (over) {
+    // Each moved line hangs on the nearest earlier one that did not move, the last of them first: neither a second move nor one taken
+    // back shifts another.
+    for (const group of order) {
+      const all = moves(group);
+      if (!all.some((c) => landed.has(c.id))) continue;
+      const places = all.map((c) => changes.indexOf(c));
+      const stays = (id: string) => !all.some((c) => c.lineId === id);
+      all.sort((a, b) => group.indexOf(b.lineId!) - group.indexOf(a.lineId!)).forEach((c, i) => {
+        changes[places[i]] = { ...c, after: group.slice(0, group.indexOf(c.lineId!)).filter(stays).at(-1) ?? null };
+      });
+    }
+    return { draft: { ...over.draft, changes }, dropped, landed: [...landed], locked: [...locked] };
   }
 
   /** The skills list the AI names for a term. */
@@ -347,5 +453,7 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId }: {
   return {
     draft: { terms: [...[...terms.worded, ...placed].map(entry('worded')), ...box.map(entry('missing'))], changes, missing: box.map(miss), jobs: 1, removed: 0 },
     dropped,
+    landed: [...landed],
+    locked: [],
   };
 }

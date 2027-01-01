@@ -1,4 +1,4 @@
-import { JobResumePut } from '@jh/shared';
+import { ASK_MAX, JobResumePut } from '@jh/shared';
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Put, Query, StreamableFile } from '@nestjs/common';
 import { z } from 'zod';
 import { parse } from '../parse';
@@ -6,6 +6,7 @@ import { JobResumeService } from './job-resume.service';
 
 const Approve = z.strictObject({ updatedAt: z.number(), hash: z.string() });
 const Undo = z.strictObject({ was: z.enum(['approve', 'keep']), at: z.number() });
+const Ask = z.strictObject({ updatedAt: z.number(), text: z.string().trim().min(1).max(ASK_MAX) });
 const Pdf = z.object({ of: z.enum(['draft', 'approved']) });
 
 /** A resume for one job (backlog 248). */
@@ -47,6 +48,14 @@ export class JobResumeController {
 
   @Post(':id/keep') @HttpCode(200) keep(@Param('id', ParseIntPipe) id: number) {
     return this.service.keep(id);
+  }
+
+  @Post(':id/ask') @HttpCode(200) ask(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    return this.service.ask(id, parse(Ask, body));
+  }
+
+  @Post(':id/ask/stop') @HttpCode(200) stopAsk(@Param('id', ParseIntPipe) id: number) {
+    return this.service.stopAsk(id);
   }
 
   @Delete(':id') delete(@Param('id', ParseIntPipe) id: number) {

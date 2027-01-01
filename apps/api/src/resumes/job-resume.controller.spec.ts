@@ -29,10 +29,11 @@ const send = async (method: string, path: string, body?: unknown) => {
   return { status: res.status, type: res.headers.get('content-type'), disposition: res.headers.get('content-disposition'), text: await res.text() };
 };
 const approve = { updatedAt: 1, hash: 'h' };
+const request = { updatedAt: 1, text: 'Shorten it' };
 const undo = { was: 'keep', at: 1 };
 const save = { updatedAt: 1, changes: [{ lineId: 'c1', text: 'x', checked: null, status: 'new', ok: false }], answer: { term: 'AWS', was: null, now: { used: true, job: 'j1', note: '', skill: 'AWS' } }, yes: null };
 const ROUTES = [['put', 'PUT', '/7', save], ['list', 'GET', ''], ['get', 'GET', '/7'], ['make', 'POST', '/7/make'], ['stop', 'POST', '/7/stop'], ['approve', 'POST', '/7/approve', approve],
-  ['undo', 'POST', '/7/undo', undo], ['reopen', 'POST', '/7/reopen'], ['keep', 'POST', '/7/keep'], ['delete', 'DELETE', '/7'], ['pdf', 'GET', '/7/pdf?of=draft']] as const;
+  ['undo', 'POST', '/7/undo', undo], ['reopen', 'POST', '/7/reopen'], ['keep', 'POST', '/7/keep'], ['delete', 'DELETE', '/7'], ['ask', 'POST', '/7/ask', request], ['stopAsk', 'POST', '/7/ask/stop'], ['pdf', 'GET', '/7/pdf?of=draft']] as const;
 
 // The switch is off in a new home.
 it('off: every route is a 404 that says so (J7)', async () => {
@@ -49,8 +50,8 @@ it('the controller maps every route', async () => {
   expect(await send('GET', '/7/pdf?of=approved')).toMatchObject({ status: 200, type: 'application/pdf', disposition: 'attachment; filename="AD-Acme-7.pdf"', text: '%PDF-j' });
   expect([spies.put.mock.calls, spies.approve.mock.calls, spies.undo.mock.calls, spies.pdf.mock.calls]).toEqual([[[7, save]], [[7, approve]], [[7, undo]], [[7, 'approved']]]);
   // Another shape never reaches the service.
-  const bad = [send('POST', '/7/approve', { ...approve, also: 1 }), send('POST', '/7/undo', { was: 'delete', at: 1 }), send('GET', '/7/pdf?of=x'), send('GET', '/x'),
+  const bad = [send('POST', '/7/approve', { ...approve, also: 1 }), send('POST', '/7/undo', { was: 'delete', at: 1 }), send('GET', '/7/pdf?of=x'), send('GET', '/x'), send('POST', '/7/ask', { ...request, text: '  ' }), send('POST', '/7/ask', { ...request, text: 'x'.repeat(501) }),
     // A change names a change or a line, not both and not neither.
     send('PUT', '/7', { ...save, changes: [{ ...save.changes[0], id: 'w1' }] })];
-  expect((await Promise.all(bad)).map((r) => r.status)).toEqual([400, 400, 400, 400, 400]);
+  expect((await Promise.all(bad)).map((r) => r.status)).toEqual([400, 400, 400, 400, 400, 400, 400]);
 });
