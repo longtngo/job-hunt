@@ -1,6 +1,6 @@
 {
   "name": "@jh/source",
-  "version": "2027.1.4",
+  "version": "2027.1.5",
   "license": "MIT",
   "scripts": {
     "dev": "nx run-many -t serve -p api web"
