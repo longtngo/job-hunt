@@ -122,6 +122,15 @@ describe('the return', () => {
     expect(w.fk()).toEqual([]);
   });
 
+  it("the user's Same on a copy that is itself folded answers with the job that copy is folded into", async () => {
+    for (const k of ['5:1', '5:2', '6:3', '6:4']) w.verdicts.set(k, { verdict: 'same', confidence: 40 });
+    for (const k of ['3:1', '3:2', '4:1', '4:2']) w.verdicts.set(k, { verdict: 'different' }); // two chains, not one
+    const [a, b, c, d] = [await w.add('Alpha Engineer'), await w.add('Alpha Engineer'), await w.add('Beta Analyst'), await w.add('Beta Analyst')];
+    const [j, k] = [await w.add('Alpha Engineer'), await w.add('Beta Analyst')];
+    expect([w.st(b), w.st(d), w.st(j), w.st(k)]).toEqual([`done>${a}`, `done>${c}`, expect.stringMatching(/^initialized>/), expect.stringMatching(/^initialized>/)]);
+    expect([w.svc.sameCopy(j, b).into.id, w.svc.sameCopy(k, d).into.id]).toEqual([a, c]);
+  });
+
   it('a copy the user put beside another copy stays beside it', async () => {
     w.verdicts.set('4:1', { verdict: 'same', confidence: 40 });
     const [a, b, c, k] = [await w.add(), await w.add(), await w.add(), await w.add()];

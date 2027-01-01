@@ -530,10 +530,14 @@ export interface CompanyInfo {
 }
 
 /** Another post of the same opening, as the job page lists it; `employer`: the employer's own site. */
-export interface OtherPost { urlKey: string; url: string; site: string; title: string | null; employer: boolean }
+export interface OtherPost { urlKey: string; url: string; site: string; title: string | null; employer: boolean;
+  /** A job of yours that was folded into this one (backlog 289): its id, when it was moved, and the app's confidence. Absent for a post research found. */
+  folded?: { jobId: number; at: string; confidence?: number } }
 export interface OtherPosts { state: 'not-searched' | 'loading' | 'error' | 'done'; searchedAt?: string; items: OtherPost[] }
 
 export interface JobDetail extends JobSummary {
+  /** This link is another post of `job` (backlog 289); absent for a job of its own. `waiting`: the app moved it and you have not answered. */
+  foldedInto?: { job: JobRef; eventId: number; at: string; by: 'app' | 'person'; confidence?: number; waiting: boolean };
   /** Optional: `JobDetail` is fetched with no zod parse; absent reads as not searched. */
   otherPosts?: OtherPosts;
   parse: ParseOutput | null;
@@ -589,7 +593,8 @@ export interface JobDetail extends JobSummary {
 export interface CreateJobsResult {
   created: { url: string; id: number }[];
   new: string[];
-  duplicates: { url: string; id: number; status: Status }[];
+  /** `post`: the link is another post of the job `id` (a folded copy's, or a sure known post), which is named here. */
+  duplicates: { url: string; id: number; status: Status; post?: JobRef }[];
   archived: { url: string; id: number; archivedAt: string }[];
   invalid: string[];
   repeatedInBatch: string[];
@@ -640,8 +645,29 @@ export interface DupAnswer {
 /** What a user's action on a rejected job teaches the scorer. */
 export type SignalKind = 'ok' | 'moved_back' | 'applied' | 'pass';
 
+/** A link folded into a job you have (backlog 289): not a job, so not in `JobsData.jobs`. `jobId`, `title`, `company`, `url` are the
+ * copy's (title and company null while it has no readable read); `into` is the job it is a post of. `waiting`: the app moved it and you
+ * have not answered; `mine`: the app moved it and no search added it. */
+export interface FoldedLink {
+  jobId: number;
+  eventId: number;
+  at: string;
+  by: 'app' | 'person';
+  confidence?: number;
+  waiting: boolean;
+  mine: boolean;
+  title: string | null;
+  company: string | null;
+  url: string;
+  into: JobRef;
+  /** As `JobSummary.ended`: how the user finished it; absent for one the app moved. */
+  ended?: Ended;
+}
+
 export interface JobsData {
   jobs: JobSummary[];
+  /** Every folded link, newest first; absent with none, and from an older API. */
+  folded?: FoldedLink[];
   aiPaused?: { kind: ErrorKind; message: string };
   /** No resume, LinkedIn text or preferences yet, so jobs are not scored. */
   noProfile: boolean;

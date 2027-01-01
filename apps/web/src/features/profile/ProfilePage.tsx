@@ -271,7 +271,7 @@ function Scoring({ p, share, retry: reload, onSignIn }: { p: ProfileData; share:
 
   const line = useChoice<boolean>('ad-on', 'Filter out low scores', (enabled, over) => choicePut.mutateAsync({ autoDismiss: { enabled }, ...(over !== undefined && { expect: { autoDismiss: { enabled: over } } }) }).then((was) => was.autoDismiss!.enabled!), (on) => !on);
   const quiet = useChoice<boolean>('ad-quiet', 'Do not ask me to confirm', (quiet, over) => choicePut.mutateAsync({ autoDismiss: { quiet }, ...(over !== undefined && { expect: { autoDismiss: { quiet: over } } }) }).then((was) => was.autoDismiss!.quiet!), (on) => !on);
-  const copies = useChoice<boolean>('dup-on', 'Filter out copies of jobs I have', (enabled, over) => choicePut.mutateAsync({ dupAuto: { enabled }, ...(over !== undefined && { expect: { dupAuto: { enabled: over } } }) }).then((was) => was.dupAuto!.enabled!), (on) => !on);
+  const copies = useChoice<boolean>('dup-on', 'Add copies to the job I have', (enabled, over) => choicePut.mutateAsync({ dupAuto: { enabled }, ...(over !== undefined && { expect: { dupAuto: { enabled: over } } }) }).then((was) => was.dupAuto!.enabled!), (on) => !on);
   // While a save is in flight show the value being saved; otherwise the profile's saved value, so a failed save reverts by itself.
   const shown = { ...saved, ...(choicePut.isPending && choicePut.variables.autoDismiss) };
   const shownDup = { ...dup, ...(choicePut.isPending && choicePut.variables.dupAuto) };
@@ -342,8 +342,8 @@ function Scoring({ p, share, retry: reload, onSignIn }: { p: ProfileData; share:
         <SettingRow id="ad-quiet" label="Do not ask me to confirm" hint="Jobs filtered out for a low score go straight to Finished instead of waiting under Filtered." error={quiet.error} width="w-auto">
           <Toggle id="ad-quiet" on={shown.quiet} label="Do not ask me to confirm" describedBy={quiet.error ? 'ad-quiet-h ad-quiet-m' : 'ad-quiet-h'} disabled={!shown.enabled || held} onFlip={() => flip(quiet, shown.quiet)} />
         </SettingRow>
-        <SettingRow id="dup-on" label="Filter out copies of jobs I have" hint={shownDup.enabled ? copy.copies.settingsNote : copy.copies.settingsOff} error={copies.error} width="w-auto">
-          <Toggle id="dup-on" on={shownDup.enabled} label="Filter out copies of jobs I have" describedBy={copies.error ? 'dup-on-h dup-on-m' : 'dup-on-h'} disabled={held} onFlip={() => flip(copies, shownDup.enabled)} />
+        <SettingRow id="dup-on" label="Add copies to the job I have" hint={shownDup.enabled ? copy.copies.settingsNote : copy.copies.settingsOff} error={copies.error} width="w-auto">
+          <Toggle id="dup-on" on={shownDup.enabled} label="Add copies to the job I have" describedBy={copies.error ? 'dup-on-h dup-on-m' : 'dup-on-h'} disabled={held} onFlip={() => flip(copies, shownDup.enabled)} />
         </SettingRow>
         <SettingRow id="dup-min" label="How sure the AI must be, in %" hint="Less sure copies wait for your answer." error={badMin ? 'Enter a whole number from 50 to 100.' : undefined} width="w-28">
           <Input id="dup-min" type="number" min={50} max={100} readOnly={flow.busy} disabled={!shownDup.enabled} className={cn('w-full text-right', CONTROL, BOX)} aria-invalid={badMin || undefined} aria-describedby={badMin ? 'dup-min-h dup-min-m' : 'dup-min-h'} value={f.min} onChange={num('min')} />

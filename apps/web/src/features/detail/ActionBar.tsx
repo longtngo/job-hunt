@@ -17,10 +17,12 @@ import { snoozeChoices, type SnoozeKey, type TimedKey } from './snooze';
 
 export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[]; closed?: readonly ClosedEntry[]; /** Your score line. */ line?: number }
 /** Which set of buttons the bar draws. `none`: a job still being read or that could not be read, whose own box holds its ways out; the bar has only the post. */
-export type BarPlace = 'none' | 'copy' | 'decide' | 'applying' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished';
+export type BarPlace = 'none' | 'copy' | 'decide' | 'applying' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished' | 'folded';
 
 export function barPlace(d: JobDetail, lists: Lists, today: string): BarPlace {
   if (d.status === 'initialized' && (d.error || d.progress)) return 'none';
+  // A link folded into a job you have has its own two answers (backlog 289).
+  if (d.foldedInto) return 'folded';
   // A copy that waits for an answer, or one the AI moved: the same two answers.
   if (d.duplicateOf && (d.moved || d.stopped)) return 'copy';
   const p = placeOf(d, { today, ...lists });
@@ -39,7 +41,9 @@ export interface Acts {
   pass: () => void; applied: () => void; applyForMe: () => void; openRun: () => void;
   move: (to: Status) => void; finish: (ended: Ended) => void;
   snooze: (key: SnoozeKey) => void; specify: (from: 'main' | 'chevron' | 'change') => void;
-  keepOut: () => void; same: () => void;
+  keepOut: () => void;
+  /** With the press, as `different`: a folded link's Same job is refused on a page that has only just folded. */
+  same: (e: Press) => void;
   /** With the press: refused on a job that has only just taken the answered one's place. */
   moveIn: (e: Press) => void; different: (e: Press) => void; differentAll: (e: Press) => void;
   followDialog: (focus: 'date' | 'reason') => void;
@@ -233,6 +237,14 @@ export function PlaceButtons(p: BarProps) {
         </>
       );
     }
+    case 'folded':
+      return (
+        <>
+          {d.foldedInto?.waiting && <Button key="same" variant="outline" className={h} disabled={answering} onClick={act.same}>{copy.folded.sameJob}</Button>}
+          <Button key="different" className={cn(h, compact && 'flex-1')} disabled={answering} onClick={act.different}><Undo2Icon />{copy.folded.different}</Button>
+          <Post key="post" d={d} compact={compact} />
+        </>
+      );
     case 'finished':
       return (
         <>

@@ -47,15 +47,25 @@ export function startWrite(jobId: number, urlKey: string, removed: boolean) {
   };
 }
 
+/** Compare was opened from a job's other posts: the way back lands on that row's Compare, or, once the link is taken out, the heading. */
+let came: { job: number; copy: number; on: 'compare' | 'heading' } | null = null;
+export const comparing = (job: number, copy: number) => { if (came?.job !== job || came.copy !== copy) came = { job, copy, on: 'compare' }; };
+export const takenFromCompare = (copy: number) => { if (came?.copy === copy) came.on = 'heading'; };
+export const returning = (job: number) => (came?.job === job ? came : null);
+/** A view of `job` came up: one that is neither end of the Compare ends the way back. */
+export const shownJob = (job: number) => { if (came && came.job !== job && came.copy !== job) came = null; };
+export const returned = () => { came = null; };
+
 /** For tests. */
-export const resetRemoved = () => { store.clear(); writes.clear(); };
+export const resetRemoved = () => { store.clear(); writes.clear(); returned(); };
 
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 export const useRemoved = (jobId: number) => useSyncExternalStore(subscribe, () => removedOf(jobId));
 
 /** The rows to show: the server's posts, with each kept one it no longer sends put back where it was. */
 export function rowsOf(items: OtherPost[], kept: Removed): { item: OtherPost; removed: boolean }[] {
-  const rows = items.map((item) => ({ item, removed: kept.get(item.urlKey)?.removed === true }));
+  // A folded link of yours has no ×: a post taken off before does not hide it.
+  const rows = items.map((item) => ({ item, removed: !item.folded && kept.get(item.urlKey)?.removed === true }));
   const sent = new Set(items.map((i) => i.urlKey));
   // Lowest place first, so each later place still counts the rows put back before it.
   for (const k of [...kept.values()].sort((a, b) => a.index - b.index)) {

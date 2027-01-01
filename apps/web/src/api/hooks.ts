@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView } from '@jh/shared';
+import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobSummary, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView } from '@jh/shared';
 import { saveWords, toast } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -224,10 +224,10 @@ export const useNotDuplicate = () => useApi((v: number | { id: number; others: n
 }, ['runs'], undefined, undefined, queuesOnly, DECIDES);
 /** Its Undo, on a copy that was waiting: `others` are the jobs that answer named. */
 export const useUndoNotDuplicate = () => useApi(({ id, others }: { id: number; others: number[] }) => api('POST', `jobs/${id}/not-duplicate/undo`, { others }), ['runs'], { silent: true }, undefined, undefined, UNDOES);
-/** `other`: the look-alike the post is the same job as; without it, the flagged one. */
+/** `other`: the look-alike the post is the same job as; without it, the flagged one. `into`: the job the link went to (an old API sends none). */
 export const useSameCopy = () => useApi((v: number | { id: number; other: number }) => {
   const { id, other } = typeof v === 'number' ? { id: v, other: undefined } : v;
-  return api<{ eventId: number }>('POST', `jobs/${id}/same`, other === undefined ? undefined : { other });
+  return api<{ eventId: number; into?: JobRef }>('POST', `jobs/${id}/same`, other === undefined ? undefined : { other });
 }, [], undefined, undefined, undefined, DECIDES);
 export const useApplyAgain = () => useApi(({ id, on }: { id: number; on: boolean }) => api('POST', `jobs/${id}/apply-again`, { on }), ['runs'], undefined, undefined, queuesOnly);
 /** What a notes write knows of the stored note. All read as the request goes, so a write queued behind another sees what that one did.
@@ -372,6 +372,9 @@ export const useUndoMoveBack = () => useApi(({ id, eventId }: { id: number; even
 // An answer on a moved copy: Not the same job (same false) or Same job, apply anyway (same true); `eventId` is the move's. Its Undo names the same move.
 export const useDupAnswer = (jobId: number) => useApi((b: { same: boolean; eventId: number; others?: number[] }) => api<Applied>('POST', `jobs/${jobId}/duplicate-answer`, b), [], undefined, undefined, undefined, DECIDES);
 export const useUndoDupAnswer = (jobId: number) => useApi((b: { eventId: number; others?: number[] }) => api('POST', `jobs/${jobId}/duplicate-answer/undo`, b), [], { silent: true }, undefined, undefined, UNDOES);
+// Different job on a folded link (backlog 289): it is a job again. Its Undo names the event the unfold wrote.
+export const useUnfold = () => useApi(({ id }: { id: number }) => api<{ eventId: number }>('POST', `jobs/${id}/unfold`), [], undefined, undefined, undefined, DECIDES);
+export const useUndoUnfold = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api('POST', `jobs/${id}/unfold/undo`, { eventId }), [], { silent: true }, undefined, undefined, UNDOES);
 // Dismissing the "score stale" label (one job, or every stale one). The label goes at once and comes back if the request fails; one error toast
 // (silent: the MutationCache stays out), one Undo toast on success. ponytail: Undo sends back the ids the server changed; a refused one is said by the message itself.
 const setStale = (qc: QueryClient, ids: Set<number>, stale: boolean) => {

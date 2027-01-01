@@ -9,6 +9,7 @@ import { toast } from '@/lib/messages';
 import { refused, tooSoon } from '@/lib/too-soon';
 import { DECIDES, UNDOES, useApplyAgain, useApplyEnabled, useDupAnswer, useDupAuto, useNotDuplicate, useOkRejected, useRun, useSameCopy, useUndoDupAnswer, useUndoMove, useUndoNotDuplicate, useUndoOk } from '@/api/hooks';
 import { isWeb, jobInSentence, shortDate, siteName } from '@/lib/format';
+import { jobAndStanding } from '@/lib/folded';
 import { useCompact, useMedia } from '@/lib/use-compact';
 import { useInTime } from '@/lib/use-in-time';
 import { cn } from '@/lib/utils';
@@ -135,11 +136,12 @@ function useSame(j: JobSummary) {
   const same = useSameCopy();
   const undoMove = useUndoMove();
   const say = useSayAnswered();
-  const run = (other?: number) => same.mutateAsync(other === undefined ? j.id : { id: j.id, other }).then(({ eventId }) => {
+  const run = (other?: number) => same.mutateAsync(other === undefined ? j.id : { id: j.id, other }).then(({ eventId, into }) => {
     const undo = () => undoMove.mutateAsync({ id: j.id, eventId });
     const of = other === undefined ? j.duplicateOf : j.looks?.find((l) => l.job.id === other)?.job;
     if (of) say(j.id, { of, undo });
-    toast(copy.copies.sameToast(jobInSentence(j, true)), { undo: { said: `${jobInSentence(j, true)} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run: undo } });
+    const to = into ?? of;
+    toast(copy.copies.sameToast(to ? jobAndStanding(to) : 'a job you have'), { undo: { said: `${jobInSentence(j, true)} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(j)}.`, run: undo } });
   });
   return { run, isPending: same.isPending };
 }
@@ -431,10 +433,12 @@ type CompareProps = {
   /** Absent where the check gave none or did not finish. */
   confidence?: number;
   moved: boolean;
+  /** A link folded into `orig` (backlog 289): the columns are the link and your job. */
+  link?: boolean;
 };
 
 /** This post beside the earlier job, or beside two or three of its look-alikes, each with its reason and its own answer. */
-export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen = () => undefined, confidence, moved }: CompareProps) {
+export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen = () => undefined, confidence, moved, link }: CompareProps) {
   const compact = useCompact();
   const max = useMaxLooks();
   const root = useRef<HTMLDivElement>(null);
@@ -544,8 +548,8 @@ export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen
           <colgroup><col className={compact ? 'w-19.5' : 'w-21'} />{[0, ...names].map((_, i) => <col key={i} />)}</colgroup>
           <thead><tr className="bg-card">
             <td className={cn('border-b', pin(0))} />
-            {head('This post', saidSame ? copy.looks.finishedCopy : `New, ${moved ? 'filtered out' : 'waiting for you'}`, j.url, 'this post')}
-            {names.map((o) => (many ? head(statusOf(o.history), undefined, o.url, chipName(o), o.id) : head('The job you have', statusOf(o.history), o.url, 'the job you have', o.id)))}
+            {link ? head(copy.folded.thisLink, undefined, j.url, 'this link') : head('This post', saidSame ? copy.looks.finishedCopy : `New, ${moved ? 'filtered out' : 'waiting for you'}`, j.url, 'this post')}
+            {names.map((o) => (many ? head(statusOf(o.history), undefined, o.url, chipName(o), o.id) : link ? head(copy.folded.yourJob, undefined, o.url, 'your job', o.id) : head('The job you have', statusOf(o.history), o.url, 'the job you have', o.id)))}
           </tr></thead>
           <tbody>
             {lines.map(([label, a, read]) => {
@@ -610,7 +614,7 @@ export function ComparePosts({ job: j, orig, others, shown = [], onShown, onOpen
       </div>
       {known && j.knownPostAt && <p className="mt-5 text-base">{copy.copies.knownFound(shortDate(j.knownPostAt))}</p>}
       {!many && !known && j.matchReason && !j.matchFailed && <><h3 className="mt-5 font-semibold">Why the AI thinks so{confidence !== undefined && `, ${confidence}% sure`}</h3><p className="mt-1 max-w-[66ch] text-base wrap-anywhere">{j.matchReason}</p></>}
-      {!many && !moved && <p className="mt-4 text-muted-foreground">Same job moves this post to Finished. Different job has it scored.</p>}
+      {!many && !moved && <p className="mt-4 text-muted-foreground">{copy.copies.sameOrDifferent}</p>}
     </div>
   );
 }

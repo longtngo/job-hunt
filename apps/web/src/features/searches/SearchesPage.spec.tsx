@@ -315,6 +315,15 @@ describe('SearchesPage', () => {
     expect(await screen.findByLabelText('Working')).toBeTruthy();
   });
 
+  it('a job this run added that was folded into one you have says it is in Filtered, and once cleared what it is', async () => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: 2, added: 2, hits: [hit(1), hit(2)] })] };
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 5, folded: [{ jobId: hit(1).jobId, waiting: true }, { jobId: hit(2).jobId, waiting: false }] })));
+    show();
+    expect(await screen.findByRole('button', { name: /Co1 Title 1.*Now: Filtered/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Co2 Title 2.*Now: another post of a job you have/ })).toBeTruthy();
+  });
+
   it('a failed run list shows the error and Retry loads it again; the search itself still shows', async () => {
     data = { searches: [search(1)] };
     runs = { 1: [run(1, { found: 1, added: 1, hits: [hit(1)] })] };

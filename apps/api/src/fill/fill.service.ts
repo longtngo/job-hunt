@@ -120,7 +120,7 @@ export class FillService implements OnModuleDestroy {
 
   start(b: FillBody): FillReply {
     this.sweep();
-    const found = jobForPage(this.handle.db, b);
+    const found = jobForPage(this.handle, b);
     // A job number alone is only a question; `jobId` is the user's yes to it, and no other id is believed.
     const jobId = found && ('job' in found ? found.job : b.jobId === found.maybe ? found.maybe : null);
     const job = jobId === null ? null : this.jobOf(jobId);

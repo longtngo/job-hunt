@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { copy, effectiveSkills, indexSkills, normText, skillKey, skillScore, StoredMatch, type EffectiveSkill, type JobSkills, type SkillsData, type SkillsPatch, type SkillsReason } from '@jh/shared';
-import { count, desc, eq, gte, ne } from 'drizzle-orm';
+import { desc, eq, gte, ne } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
+import { foldsOf } from '../jobs/duplicates';
 import { skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
@@ -72,7 +73,8 @@ export class SkillsView implements OnModuleInit {
     const change = this.change(s, skills);
     const made = s.list !== null && (s.resumeHash !== null || s.linkedinHash !== null);
     const matches = { none: 0, queued: 0, running: 0, done: 0, failed: 0 };
-    for (const r of this.db.select({ state: skillMatches.state, n: count() }).from(skillMatches).groupBy(skillMatches.state).all()) matches[r.state] = r.n;
+    const folds = foldsOf(this.handle); // a folded copy is not a job
+    for (const r of this.db.select({ id: skillMatches.jobId, state: skillMatches.state }).from(skillMatches).all()) if (!folds.has(r.id)) matches[r.state]++;
     // ponytail: the newest queuedAt, which is the failure's time only for a row that failed for good.
     // LIST_FAILED is a code (the list's error says why); `ne` leaves out the rows with no error too.
     const last = this.db.select({ error: skillMatches.error }).from(skillMatches).where(ne(skillMatches.error, LIST_FAILED))

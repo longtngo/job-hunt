@@ -9,7 +9,7 @@ import { PREREQ } from './prereq';
 import { postsCompany, postsOwed } from './posts';
 import { storePosts, type StoredPost } from '../jobs/job-posts';
 import { aiSame, lookOf, mirror, settle, settleRows, unchecked } from '../jobs/duplicates';
-import { carriedCopy, carryIntent, carrySteps, dismissedOf, exactCopyOf, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sameBoardOtherPosting, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
+import { carriedCopy, carryIntent, carrySteps, copySkip, dismissedOf, exactCopyOf, isUnfold, matchOutput, newestDone, refreshCovered, researchSinceRead, researchSkip, sameBoardOtherPosting, sinceRead, stoppedByFlag, type RunRow } from '../jobs/jobs.service';
 import { readOutput } from '../learning/state';
 import type { LinkedinLane } from '../reader/linkedin-lane';
 import { ReaderError } from '../reader/page-reader';
@@ -484,6 +484,10 @@ export class PipelineService implements Enqueuer {
   private settleMatch(me: JobRow, { looks, checked, capped }: MatchPass) {
     const dismissed = dismissedOf(me);
     const rows = settleRows(this.db, me.id);
+    // A look may have folded under a job this one differs from since the run listed it: it is closed to the answer like a dismissed one.
+    const skip = copySkip(this.db, me);
+    const gone = looks.length ? this.db.select().from(jobs).where(inArray(jobs.id, looks.map((l) => l.id))).all().filter(skip).map((o) => o.id) : [];
+    rows.flaggingMe.push(...gone);
     const { flag, asked } = settle(looks, { dismissed, ...rows, held: me.duplicateOf, aiMoved: false });
     const failed = flag ? flag.via !== 'post' && flag.verdict === null : unchecked(looks, [...dismissed, ...rows.flaggingMe]);
     const output: MatchOutput = { ...mirror(flag), checked, failed, looks, ...(capped && { capped }) };
@@ -560,11 +564,13 @@ export class PipelineService implements Enqueuer {
         // A copy the judge is sure of moves to Done in this transaction (I1, I2, I3, I9); every condition is read here, with the move.
         const auto = tx.select({ on: profile.dupAutoOn, min: profile.dupAutoMin }).from(profile).where(eq(profile.id, 1)).get();
         const other = flag && tx.select().from(jobs).where(eq(jobs.id, flag.id)).get();
-        // The AI moves a copy by itself only at `min` confidence, a known post too: one under the line still waits (backlog 85).
+        // The AI moves a copy by itself only at `min` confidence, a known post too: one under the line still waits (backlog 85). A job the
+        // user took out with "Different job" (it has its unfold event) it never moves again (backlog 289).
         if (auto?.on && flag && aiSame(flag) && flag.confidence !== undefined && flag.confidence >= auto.min && after.duplicateOf === flag.id
           && other && !sameBoardOtherPosting(after.url, other.url)
           && after.status === 'initialized' && after.archivedAt === null && !after.byHand && after.applyAgainAt === null
-          && !tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, run.jobId), inArray(applyRuns.state, [...APPLY_OPEN_STATES]))).get()) {
+          && !tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, run.jobId), inArray(applyRuns.state, [...APPLY_OPEN_STATES]))).get()
+          && !tx.select().from(statusEvents).where(eq(statusEvents.jobId, run.jobId)).all().some(isUnfold)) {
           // `next` is already undefined here: the flag stops the copy (no applyAgainAt), so nothing is queued after the cancel.
           for (const fn of this.dupMove) fn(run.jobId, run.id);
         }

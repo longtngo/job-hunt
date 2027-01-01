@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/messages';
 import { localDay, type JobsData } from '@jh/shared';
+import { linkNamed } from '@/lib/folded';
 import { jobInSentence } from '@/lib/format';
 import { PLACE_NAMES, placeOf } from '@/lib/lists';
 
@@ -21,6 +22,9 @@ export function sayWhenRead(qc: QueryClient, id: number, label: string, open: (i
     done = true;
     stop();
     onEnd();
+    // Folded into a job you have (backlog 289): no job any more, but in Filtered. One you added yourself is said by the app (useFoldedToasts).
+    const link = j ? undefined : data.folded?.find((f) => f.jobId === id && f.waiting);
+    if (link) return void (link.mine || toast(`${jobInSentence(linkNamed(link), true)} is in ${PLACE_NAMES.filtered}.`, { id: `read-${id}`, waits: true, action: { label: 'Open', onClick: () => open(id) } }));
     if (!j || j.archived) return; // the person put it away: nothing to say of it
     if (j.status === 'initialized' && j.error?.run === 'read') toast.error(`Could not read ${label}. ${j.error.message}`, { id: `read-${id}`, waits: true });
     else toast(`${jobInSentence(j, true)} is in ${PLACE_NAMES[placeOf(j, { today: localDay(), rejected: data.rejected, duplicates: data.duplicates, closed: data.closed })]}${j.stopped ? ', as a possible copy' : ''}.`, { id: `read-${id}`, waits: true, kind: { name: 'read', n: 1, many: (n) => `${n} jobs were read.` }, action: { label: 'Open', onClick: () => open(id) } });

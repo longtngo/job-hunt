@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, fireEvent, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, cleanup, within } from '@testing-library/react';
 import { spoken } from '../../test/toasts';
 import { http, HttpResponse } from 'msw';
 import { copy, JOBS_BATCH_MAX, type CreateJobsResult } from '@jh/shared';
@@ -415,6 +415,18 @@ describe('AddJobsDialog', () => {
     expect(rows).toHaveLength(3);
     expect(rows[0].textContent).toContain('Already in Applied');
     expect(rows[1].textContent).toContain('New');
+  });
+
+  it('a link that is another post of a job you have says which job, opens it and is not counted', async () => {
+    const post = { id: 7, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.test/7', status: 'done' as const, archived: false, title: 'Cook',
+      history: [{ kind: 'done' as const, outcome: 'Abandoned' as const, ended: 'passed' as const, at: '2026-12-04T12:00:00.000Z' }] };
+    const { onOpen } = setup({ ...empty, duplicates: [{ url: 'https://b.test/2', id: 7, status: 'done', post }], new: ['https://d.test/4'] });
+    type('https://b.test/2\nhttps://d.test/4');
+    await check();
+    expect(row('https://b.test/2').textContent).toContain('Already a post of Cook, Acme (you passed Dec 4)');
+    expect(screen.getByRole('button', { name: 'Add 1 new job' })).toBeTruthy();
+    fireEvent.click(within(row('https://b.test/2')).getByRole('button', { name: 'Open' }));
+    expect(onOpen).toHaveBeenCalledWith(7);
   });
 
   it('a duplicate still in the Inbox says inbox, not its status key', async () => {

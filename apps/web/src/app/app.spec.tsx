@@ -51,6 +51,13 @@ describe('App shell', () => {
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
     http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
   ));
+  it('Filtered lists the folded links the list sends', async () => {
+    serve({ jobs: [job(1)], folded: [{ jobId: 2, eventId: 20, at: '2026-12-01T00:00:00.000Z', by: 'app', waiting: true, mine: true, title: 'Cook', company: 'Folded Co', url: 'https://x.test/2', into: { history: [], status: 'ingested' } }] });
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: 'Filtered' }));
+    expect(await screen.findByRole('button', { name: /^Links added to a job you have/ })).toBeTruthy();
+  });
+
   describe('theme', () => {
     it('a stored dark choice puts the dark class on the page', async () => {
       localStorage.setItem('theme', 'dark');

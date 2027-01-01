@@ -19,6 +19,7 @@ import { EMPTY_DRAFT } from '@/features/add-jobs/HandForm';
 import { SettingsPage, type SettingsTab } from '@/features/profile/SettingsPage';
 import { leave, LeaveDialog, unsaved } from '@/features/profile/leave';
 import { useWakeToasts } from './useWakeToasts';
+import { useFoldedToasts } from './useFoldedToasts';
 import { readTabs, saveTabs } from './tabs-memory';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
 import { ApplyingPage } from '@/features/applying/ApplyingPage';
@@ -56,7 +57,7 @@ import { useCompact, useMedia } from '@/lib/use-compact';
 // `from`: the words for it. `q`: the search that was up when a result was opened. `n`: its place among the entries, to tell Back from Forward.
 // `chat`: pushed for a phone's chat. `add`: stood under the Add jobs box. `co`: on every entry of a company's page, the `n` of the entry it
 // was opened from, and whether that was a search, for the way out.
-type Entry = { jh?: { from: string; back: boolean }; q?: string; n?: number; /** The address under this entry, when a chat or a run opened here. */ beneath?: string; add?: boolean; co?: { at: number; search?: true } } | null;
+type Entry = { jh?: { from: string; back: boolean; /** The folded link opened from a job's other posts (backlog 289). */ post?: number }; q?: string; n?: number; /** The address under this entry, when a chat or a run opened here. */ beneath?: string; add?: boolean; co?: { at: number; search?: true } } | null;
 const entry = () => window.history.state as Entry;
 /** Cancelable, so the layer that takes it can say so and the ones under it leave it alone. */
 const ESCAPE = { key: 'Escape', bubbles: true, cancelable: true };
@@ -124,6 +125,8 @@ export function App() {
   const qc = useQueryClient();
   const { data, dataUpdatedAt, isError, refetch } = useJobs();
   useWakeToasts(data?.jobs, (id) => openJob(id)); // once here: useJobs has other callers
+  const [seeLinks, setSeeLinks] = useState(false);
+  useFoldedToasts(data, (id) => openJob(id), () => leave(() => { goNow('inbox'); setSelectedId(null); setList('filtered'); setSeeLinks(true); }));
   useFollowJobs(data?.jobs); // likewise
   useWakeRefetch(data?.jobs, dataUpdatedAt, data?.now); // likewise
   // Nothing of a hidden place is judged until the read has data: a slow or failed read keeps the link as it is.
@@ -225,7 +228,7 @@ export function App() {
   const closed = useMemo(() => data?.closed?.filter((e) => live.some((j) => j.id === e.jobId)), [data, live]);
   const q = filter.trim();
   const hits = q ? live.filter((j) => matches(j, q.toLowerCase())) : [];
-  const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates, closed: data?.closed };
+  const placeCtx: PlaceContext = { today: localDay(), rejected: data?.rejected ?? [], duplicates: data?.duplicates, closed: data?.closed, links: data?.folded?.filter((f) => f.waiting) };
   const lists = inboxLists(live, placeCtx);
   // The nav's Inbox counts To decide alone: null (a placeholder) while the jobs are out, nothing when their load failed.
   const inboxCount = data ? lists.decide.length : isError ? 0 : null;
@@ -373,7 +376,7 @@ export function App() {
     window.addEventListener('hashchange', take);
     return () => window.removeEventListener('hashchange', take);
   }, []);
-  const from = useRef<{ from: string } | undefined>(undefined);
+  const from = useRef<{ from: string; post?: number } | undefined>(undefined);
   // Where the entry on show stands among those written, to tell Back from Forward.
   const pos = useRef(entry()?.n ?? 0);
   // The entry on show, for the words of the ways back. State, since the entry is written after the render.
@@ -545,7 +548,7 @@ export function App() {
     // A job of the company on show is opened in it, as from its row. (From the results it is a new place: Back goes to them.)
     const inside = rows.includes(id) && company !== null;
     if (inside && !q) { setChatOn(false); return openRow(id); }
-    const found = !inside && live.some((j) => j.id === id) ? locate(live, id, placeCtx, list) : null;
+    const found = !inside && (live.some((j) => j.id === id) || placeCtx.links?.some((l) => l.jobId === id)) ? locate(live, id, placeCtx, list) : null;
     if (!inside) noCompany();
     setChatOn(false);
     if (id !== selectedId) push.current = true;
@@ -555,6 +558,14 @@ export function App() {
       closeSearch();
     }
     if (found) show(found);
+    openRow(id);
+  };
+  // Compare on a job's other posts (backlog 289): the link over this job, on an entry of its own, so Back returns to the job. The list
+  // stays as it is.
+  const openPost = (id: number) => {
+    from.current = { from: copy.folded.backToJob, post: id };
+    push.current = true;
+    setChatOn(false);
     openRow(id);
   };
   const show = (found: NonNullable<ReturnType<typeof locate>>) => { setTab(found.tab); if (found.tab === 'inbox') setList(found.list); else setStage(found.stage); };
@@ -567,9 +578,10 @@ export function App() {
     // A link's job is no longer that company's: the company goes, and the job is shown where it is.
     if (company !== null) { if (rows.includes(selectedId!) || !live.some((j) => j.id === selectedId)) return; swap.current = true; noCompany(); }
     const job = live.find((j) => j.id === selectedId);
-    if ((tab !== 'inbox' && tab !== 'board') || selectedId !== linked.job || !job) return;
-    const on = tab === 'board' && stageOf(job, placeCtx);
-    const found = on ? { tab: 'board' as const, stage: on } : locate(live, job.id, placeCtx, list);
+    const link = placeCtx.links?.some((l) => l.jobId === selectedId);
+    if ((tab !== 'inbox' && tab !== 'board') || selectedId === null || selectedId !== linked.job || (!job && !link)) return;
+    const on = job && tab === 'board' && stageOf(job, placeCtx);
+    const found = on ? { tab: 'board' as const, stage: on } : locate(live, selectedId, placeCtx, list);
     if (!found || (found.tab === tab && (found.tab === 'inbox' ? found.list === list : found.stage === stage))) return;
     swap.current = true;
     show(found);
@@ -584,10 +596,19 @@ export function App() {
   };
   // Where focus goes once the job is gone: the row that was next (after a decision), else the job's own.
   const closedTo = useRef<number | null | undefined>(undefined);
+  const waitingLink = (id: number | null) => !!placeCtx.links?.some((l) => l.jobId === id);
   const closeJob = (next?: unknown) => {
     // A number: the row beside the one decided on. null: it was the only one. Anything else (a button's press): the job's own row.
     closedTo.current = typeof next === 'number' || next === null ? next : undefined;
     setChatOn(false);
+    // A Compare opened from a job goes back to that job at every width.
+    if (shownId !== null && entry()?.jh?.post === shownId) return window.history.back();
+    // A page that folded under the person in another list: its row is in Filtered now, so that is the way back.
+    if (waitingLink(shownId) && !(tab === 'inbox' && list === 'filtered' && company === null)) {
+      if (compact) swap.current = true;
+      noCompany(); setTab('inbox'); setList('filtered'); setShut(true); setSelectedId(null);
+      return;
+    }
     goBack(() => { setShut(true); setSelectedId(null); });
   };
   const openCompany = (key: string) => {
@@ -638,7 +659,9 @@ export function App() {
     if (was !== null && shownId === null) {
       const target = closedTo.current === undefined ? was : closedTo.current;
       closedTo.current = undefined;
-      afterGone(() => true, () => focusFallback(target === null ? null : String(target)), () => false, () => focusLost(null));
+      // A link whose group is folded shut has no row: its group's header takes focus.
+      const groupHead = () => (waitingLink(target) && !panel()?.querySelector(`article[data-job-id="${target}"]`) ? document.getElementById('group-links') : null);
+      afterGone(() => true, () => { const head = groupHead(); if (head) head.focus(); else focusFallback(target === null ? null : String(target)); }, () => false, () => focusLost(null));
     }
   }, [shownId, mode]);
   // The open job's row is in sight; a list scrolled elsewhere moves no more than that takes. Not while the list is hidden (the chat
@@ -811,7 +834,7 @@ export function App() {
       <div hidden={!!q || company !== null} className={q || company !== null ? undefined : 'contents'}>
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen noProfile={data.noProfile} onAdd={() => setAdding(true)} onSearch={() => { setNewSearch(true); go('searches'); }} />) : (
         <>
-          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} closed={closed} linkedinUnchecked={data.linkedinUnchecked} closedEvery={profile?.closedEveryHours} lowOn={profile?.autoDismiss?.enabled} onSignIn={() => goSettings('integrations', () => setBySignIn(true))} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} covered={!!q || company !== null} /></TabsContent>
+          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} closed={closed} folded={data.folded} linkedinUnchecked={data.linkedinUnchecked} closedEvery={profile?.closedEveryHours} lowOn={profile?.autoDismiss?.enabled} onSignIn={() => goSettings('integrations', () => setBySignIn(true))} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} covered={!!q || company !== null} seeLinks={seeLinks ? () => setSeeLinks(false) : undefined} /></TabsContent>
           <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board lists={board} all={data.jobs} stage={stage} onStage={(s) => { if (s !== stage) { setSelectedId(null); setShut(false); } setStage(s); }} selectedId={shownId} onOpen={openRow} onChat={openChat} onDecide={(id) => (id === selectedId ? passedOpen(id) : undefined)} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
@@ -886,7 +909,7 @@ export function App() {
               )}
               <JobBar.Provider value={jobBar}>
               <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={company === null && tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} closedUnder={closedOpen !== null} toDecide={waits} onClose={closeJob} onOpen={stepTo} rows={deciding} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
-                back={company !== null ? (page?.name ?? 'Back') : came?.jh?.from ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} companyLink={companyLink} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || aboutSide || chatCovers || chatGone || (!listPage && shownId === null)}
+                back={company !== null ? (page?.name ?? 'Back') : came?.jh?.from ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} onCompare={openPost} linkBack={came?.jh?.post !== undefined && came.jh.post === shownId ? copy.folded.backToJob : waitingLink(shownId) ? PLACE_NAMES.filtered : company !== null ? (page?.name ?? 'Back') : placeName(placeNow())} companyLink={companyLink} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || aboutSide || chatCovers || chatGone || (!listPage && shownId === null)}
                 empty={mode === 'pane' && rows.length > 0 && (
                   <div className="m-auto max-w-md px-6 text-center">
                     <h2 className="text-xl font-semibold">Pick a job</h2>

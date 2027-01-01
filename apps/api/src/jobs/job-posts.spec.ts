@@ -100,6 +100,15 @@ describe('knownPost', () => {
     db.insert(statusEvents).values({ jobId: A, fromStatus: 'ingested', toStatus: 'done', at: at(6), closedJson: '{}' }).run();
     expect(ask()).toBeNull();
   });
+  it('I4: skips an owner that is a folded copy of a closed job, and only that one', () => {
+    const root = job('https://c.example/1'), copy = job('https://d.example/1');
+    db.update(jobs).set({ status: 'done', outcome: 'Abandoned', duplicateOf: root }).where(eq(jobs.id, copy)).run();
+    db.insert(statusEvents).values({ jobId: copy, fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', at: at(6) }).run();
+    storePosts(db, copy, [p('1', 90)], at(5));
+    expect(ask()?.owner).toBe(copy); // the newer owner
+    db.insert(statusEvents).values({ jobId: root, fromStatus: 'ingested', toStatus: 'done', at: at(7), closedJson: '{}' }).run();
+    expect(ask()?.owner).toBe(A);
+  });
   it('I4: skips an owner whose own link is another posting on the same board', () => {
     const O = job('https://jobs.ashbyhq.com/acme/1');
     db.delete(jobPosts).run();

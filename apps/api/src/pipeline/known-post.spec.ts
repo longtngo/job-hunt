@@ -503,7 +503,8 @@ describe('the match run answers a known post', () => {
     return { f, s, A };
   };
   const add = async (s: ReturnType<typeof system>, url: string) => {
-    const [B] = s.svc.create([url], false).created.map((c) => c.id);
+    // `posts: false`, as search and Add anyway do: a sure known post still becomes a job, for the match to answer.
+    const [B] = s.svc.create([url], false, { posts: false }).created.map((c) => c.id);
     await flush();
     return B;
   };
@@ -620,13 +621,13 @@ describe('the match run answers a known post', () => {
     const B = await add(s, url);
     expect([jobOf(B).duplicateOf, jobOf(B).status, s.svc.detail(B).matchConfidence, s.svc.list().duplicates]).toEqual([A, 'initialized', 82, undefined]);
   });
-  it('I15: confidence 85 with the line at 85 moves it to Finished and lists it; Not the same job brings it back and Undo restores', async () => {
+  it('I15: confidence 85 with the line at 85 adds its link to that job and lists it; Not the same job brings it back and Undo restores', async () => {
     const { s, A } = await system85(false, undefined, 85);
     const url = link();
     post(A, url, { confidence: 85 });
     const B = await add(s, url);
     const move = movedCopy(db(), B)!;
-    expect([jobOf(B).status, s.svc.list().duplicates]).toMatchObject(['done', [{ jobId: B, dupOf: A, confidence: 85 }]]);
+    expect([jobOf(B).status, s.svc.list().folded]).toMatchObject(['done', [{ jobId: B, into: { id: A }, confidence: 85, waiting: true }]]);
     s.svc.dupAnswer(B, false, move.eventId); // no flush: Undo is refused once the carried-on chain reaches the Inbox
     expect([jobOf(B).duplicateOf, jobOf(B).notDuplicates, jobOf(B).status, s.svc.list().duplicates]).toEqual([null, [A], 'initialized', undefined]);
     s.svc.undoDupAnswer(B, move.eventId);
@@ -665,9 +666,9 @@ describe('the match run answers a known post', () => {
     post(A, url);
     const B = await add(s, url);
     const move = movedCopy(db(), B)!;
-    expect([jobOf(B).status, s.svc.list().duplicates]).toMatchObject(['done', [{ jobId: B, dupOf: A, confidence: 82 }]]);
-    // A's company history words this move as a post, not as the AI's.
-    expect(s.svc.detail(A).companyJobs!.find((x) => x.id === B)!.history).toMatchObject([{ kind: 'done', byAi: true, byPost: true }]);
+    expect([jobOf(B).status, s.svc.list().folded]).toMatchObject(['done', [{ jobId: B, into: { id: A }, confidence: 82, waiting: true }]]);
+    // B's history words this move as a post, not as the AI's.
+    expect(s.svc.ref(B)!.history).toMatchObject([{ kind: 'done', byAi: true, byPost: true }]);
     s.svc.dupAnswer(B, false, move.eventId);
     expect([jobOf(B).duplicateOf, jobOf(B).status, postRow(A, url)]).toEqual([null, 'initialized', answered]);
     s.svc.undoDupAnswer(B, move.eventId);

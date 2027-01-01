@@ -8,6 +8,7 @@ import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { AiTimeout, runTask, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
+import { foldsOf } from '../jobs/duplicates';
 import { jobs, runs, skillList, skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
 import { CLOCK, JobsService, stoppedByFlag } from '../jobs/jobs.service';
@@ -199,8 +200,10 @@ export class SkillsService implements OnModuleInit, OnModuleDestroy {
     const owed = this.db.select({ job: jobs }).from(skillMatches).innerJoin(jobs, eq(jobs.id, skillMatches.jobId)).where(and(
       eq(skillMatches.owed, 1), isNull(jobs.archivedAt), notExists(live), waits ? notInArray(skillMatches.state, ['queued', 'running']) : undefined,
     )).all();
+    const folds = foldsOf(this.handle);
     for (const { job } of owed) {
-      if (stoppedByFlag(job)) continue; // its judge or the user decides first
+      // its judge or the user decides first; a folded copy's stays owed until it is a job again
+      if (stoppedByFlag(job) || folds.has(job.id)) continue;
       try {
         const eff = this.db.transaction(() => {
           this.db.update(skillMatches).set({ owed: 0 }).where(eq(skillMatches.jobId, job.id)).run();

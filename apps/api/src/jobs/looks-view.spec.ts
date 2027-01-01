@@ -34,7 +34,8 @@ function copyJob(looks: Look[], of: number, o: { title?: string; technologies?: 
   flag(id, of);
   return { id, run };
 }
-const row = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
+/** The list's summary of a job, also of a copy the list holds folded (backlog 289). */
+const row = (id: number) => f.svc.summariesOf([id])[0];
 const seen = (id: number) => row(id).looks?.map((l) => [l.job.id, l.dismissed]);
 
 describe('the list and detail carry the looks', () => {
@@ -178,7 +179,7 @@ describe('the list and detail carry the looks', () => {
     for (const [other, same] of [[first, true], [first, false], [second, true]] as const) writeDupAnswer(f.handle.db, me.id, me.run, same, new Date(), other);
     expect(said()).toEqual([false, true]);
     f.handle.db.delete(duplicateAnswers).run();
-    const eventId = f.svc.list().duplicates![0].eventId;
+    const eventId = f.svc.list().folded![0].eventId;
     f.svc.okRejected([{ jobId: me.id, eventId, same: true, other: second }]);
     expect(said()).toEqual([false, true]);
     expect(f.svc.detail(me.id).looks?.map((l) => l.same ?? false)).toEqual([false, true]);
@@ -190,7 +191,7 @@ describe('the list and detail carry the looks', () => {
     const first = mk('Staff Eng');
     const me = copyJob([look(first)], first, { title: 'Staff Eng', top: { confidence: 82 } });
     f.svc.setStatus(me.id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: me.run });
-    const eventId = f.svc.list().duplicates![0].eventId;
+    const eventId = f.svc.list().folded![0].eventId;
     f.svc.okRejected([{ jobId: me.id, eventId, ...(same && { same: true as const }) }]);
     const at = f.handle.db.select().from(duplicateAnswers).all()[0].at.getTime();
     for (const j of [row(me.id), f.svc.detail(me.id)]) {
@@ -210,7 +211,7 @@ describe('the list and detail carry the looks', () => {
     expect(() => f.svc.sameCopy(me.id, failed)).toThrow(ConflictException);
     expect(state()).toEqual(before);
     f.svc.setStatus(me.id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: me.run });
-    const eventId = f.svc.list().duplicates![0].eventId;
+    const eventId = f.svc.list().folded![0].eventId;
     before = state();
     expect(() => f.svc.okRejected([{ jobId: me.id, eventId, same: true, other: failed }])).toThrow(ConflictException);
     expect(state()).toEqual(before);
@@ -225,7 +226,7 @@ describe('canSame: the view offers a Same exactly where the server takes it', ()
     const me = copyJob([look(first), look(second)], first, { title: 'Staff Eng', top: { confidence: 82 } });
     if (moved) f.svc.setStatus(me.id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: me.run });
     else f.handle.db.update(jobs).set({ status: 'initialized' }).where(eq(jobs.id, me.id)).run();
-    const eventId = moved ? f.svc.list().duplicates![0].eventId : 0;
+    const eventId = moved ? f.svc.list().folded![0].eventId : 0;
     const same = () => (moved ? f.svc.okRejected([{ jobId: me.id, eventId, same: true, other: second }]) : f.svc.sameCopy(me.id, second));
     return { first, second, me, eventId, same };
   }

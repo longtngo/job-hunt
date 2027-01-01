@@ -1,8 +1,11 @@
-import { companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { APPLY_OPEN_STATES, companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, parseCheck } from './closed';
-import { duplicateAnswers, jobs, runs, statusEvents } from '../db/schema';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, ratingEvents, rounds, runs, statusEvents } from '../db/schema';
+import { APPLIED_RUN_STATES, APPLIED_STATUSES } from './applied';
+// jobs.service imports this module: use this only inside function bodies, so the import cycle stays harmless.
+import { dismissedOf } from './jobs.service';
 
 const parseJson = (raw: string | null) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
 
@@ -67,11 +70,13 @@ export function settle(looks: Look[], s: { dismissed: readonly number[]; flaggin
   return { flag, asked, status: !flag ? 'carried' : s.aiMoved ? 'moved' : 'waiting' };
 }
 
+/** The jobs the user dismissed `jobId` on. */
+export const dismissedOn = (jobId: number) => or(eq(jobs.notDuplicateOf, jobId), sql`exists (select 1 from json_each(${jobs.notDuplicates}) where value = ${jobId})`);
+
 /** `settle`'s inputs that come from other jobs: the closed ones, and `flaggingMe`, the other side of the pair rule (`copySkip`): those
  * flagged against `jobId` (no mutual flags) and those the user dismissed it on (a pair answered on either card is answered for both). */
 export const settleRows = (db: DbHandle['db'], jobId: number): { flaggingMe: number[]; closed: Set<number> } =>
-  ({ flaggingMe: db.select({ id: jobs.id }).from(jobs).where(or(eq(jobs.duplicateOf, jobId), eq(jobs.notDuplicateOf, jobId),
-    sql`exists (select 1 from json_each(${jobs.notDuplicates}) where value = ${jobId})`)).all().map((r) => r.id), closed: closedJobIds(db) });
+  ({ flaggingMe: db.select({ id: jobs.id }).from(jobs).where(or(eq(jobs.duplicateOf, jobId), dismissedOn(jobId))).all().map((r) => r.id), closed: closedJobIds(db) });
 
 /** The flag in the top-level fields of a `match` output: `copyOf` only when the AI said same, else its own `different`/`unsure` answer. */
 export function mirror(flag: Look | null): Pick<MatchOutput, 'copyOf' | 'reason' | 'confidence' | 'verdict' | 'knownPost'> {
@@ -175,4 +180,122 @@ export function waitingCopies(db: DbHandle['db']): { id: number; of: number }[] 
       .where(and(eq(duplicateAnswers.jobId, j.id), eq(duplicateAnswers.runId, m.runId), eq(duplicateAnswers.same, true))).get();
     return same ? [] : [{ id: j.id, of }];
   });
+}
+
+/** The rows as they are now: `data_version` moves on a commit by another connection, `total_changes()` on every row this one wrote (a
+ * rolled-back write moves it too: only more rebuilds). What a cache built from the rows is keyed on; one built inside an open transaction
+ * is never kept, since a rollback would leave rows the key cannot see. */
+export const rowsKey = (sqlite: DbHandle['sqlite']): string =>
+  `${sqlite.pragma('data_version', { simple: true }) as number}:${(sqlite.prepare('select total_changes() as n').get() as { n: number }).n}`;
+
+/** A copy that is another post of the job `root`, not a job of its own (backlog 289). `of`: the job it is flagged against; `said`: the user
+ * said it is the same job; `eventId`, `at`: the move to Done; `confidence`: the app's, only while `of` is the job its run named. */
+export type Fold = { root: number; of: number; by: 'app' | 'person'; said: boolean; eventId: number; at: Date; confidence?: number };
+
+/** The user's own rating rows that are work on a copy; a move's `comment` and `pass` rows are not. */
+export const RATED_KINDS = ['score', 'note'] as const;
+
+/** The user's words on a finished copy that say it is a copy. */
+const SAID_DUPLICATE = /^(duplicate|duplicated|same job)$/i;
+
+const folded = new WeakMap<DbHandle['sqlite'], { key: string; folds: Map<number, Fold> }>();
+
+/** Every folded copy by id, read from the rows alone: nothing is stored, so nothing drifts from the answers, Undos and returns. */
+export function foldsOf(handle: Pick<DbHandle, 'db' | 'sqlite'>): Map<number, Fold> {
+  const key = rowsKey(handle.sqlite);
+  const hit = folded.get(handle.sqlite);
+  if (hit?.key === key) return hit.folds;
+  const folds = readFolds(handle.db);
+  if (!handle.sqlite.inTransaction) folded.set(handle.sqlite, { key, folds });
+  return folds;
+}
+
+/** `foldsOf` for a caller that holds the database and not its handle (drizzle keeps the connection on it; a transaction does not). */
+export const foldsIn = (db: DbHandle['db']): Map<number, Fold> => foldsOf({ db, sqlite: db.$client });
+
+/** Is `id` a copy that folds into the job `into`, directly or through other copies. */
+export const foldsThrough = (folds: Map<number, Fold>, id: number, into: number): boolean => {
+  for (let at = folds.get(id)?.of; at !== undefined; at = folds.get(at)?.of) if (at === into) return true;
+  return false;
+};
+
+/** The job `id` is a post of; `id` itself for a job. */
+export const rootOf = (handle: DbHandle, id: number): number => foldsOf(handle).get(id)?.root ?? id;
+
+function readFolds(db: DbHandle['db']): Map<number, Fold> {
+  // Condition 1 and the job's own columns of condition 2: Done as Abandoned, flagged, nothing typed or chosen on it.
+  const candidate = and(isNotNull(jobs.duplicateOf), eq(jobs.status, 'done'), eq(jobs.outcome, 'Abandoned'), isNull(jobs.archivedAt), eq(jobs.byHand, false), isNull(jobs.applyAgainAt));
+  const rows = db.select().from(jobs).where(candidate).all();
+  if (!rows.length) return new Map();
+  const ids = db.select({ id: jobs.id }).from(jobs).where(candidate);
+  const originals = new Map(db.select().from(jobs).where(inArray(jobs.id, db.select({ id: jobs.duplicateOf }).from(jobs).where(candidate))).all().map((j) => [j.id, j]));
+  const byId = new Map([...originals, ...rows.map((j) => [j.id, j] as const)]);
+  const last = new Map<number, typeof statusEvents.$inferSelect>();
+  const worked = new Set<number>();
+  for (const e of db.select().from(statusEvents).where(inArray(statusEvents.jobId, ids)).orderBy(statusEvents.id).all()) {
+    last.set(e.jobId, e);
+    if (APPLIED_STATUSES.includes(e.toStatus)) worked.add(e.jobId);
+  }
+  for (const r of [
+    ...db.select({ id: chatMessages.jobId }).from(chatMessages).where(inArray(chatMessages.jobId, ids)).all(),
+    ...db.select({ id: rounds.jobId }).from(rounds).where(inArray(rounds.jobId, ids)).all(),
+    ...db.select({ id: ratingEvents.jobId }).from(ratingEvents).where(and(eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS), inArray(ratingEvents.jobId, ids))).all(),
+    ...db.select({ id: applyRuns.jobId }).from(applyRuns).where(and(inArray(applyRuns.state, [...APPLY_OPEN_STATES, ...APPLIED_RUN_STATES]), inArray(applyRuns.jobId, ids))).all(),
+  ]) worked.add(r.id);
+  const answers = db.select().from(duplicateAnswers).where(inArray(duplicateAnswers.jobId, ids)).orderBy(desc(duplicateAnswers.id)).all();
+  const moveRuns = [...last.values()].flatMap((e) => e.dupRun ?? []);
+  const outputs = new Map(db.select({ id: runs.id, output: runs.outputJson }).from(runs).where(inArray(runs.id, moveRuns)).all().map((r) => [r.id, matchOf(r.output)]));
+
+  /** Condition 3: what the job's newest event says about it being a post of `of`; null when it does not. */
+  const sure = (j: (typeof rows)[number], e: typeof statusEvents.$inferSelect, of: number): Omit<Fold, 'root'> | null => {
+    const base = { of, eventId: e.id, at: e.at };
+    const move = moveOf(j, e);
+    if (move) {
+      const out = outputs.get(move.runId);
+      if (!out) return null;
+      const answer = answers.find((a) => a.runId === move.runId && (a.otherId ?? out.copyOf) === of); // a run is one job's
+      // The run named a job the user has not dismissed (`of` itself, or one the app moved the flag on from: 194), or an answer about `of` is no
+      // Different. A flag that is no longer the run's own job, after a Different on this run, may be a look the AI never called the same.
+      const movedOff = out.copyOf !== of && answers.some((a) => a.runId === move.runId && a.same === false);
+      const is = (out.copyOf !== null && !movedOff && !dismissedOf(j).includes(out.copyOf)) || (!!answer && answer.same !== false);
+      return is ? { ...base, by: 'app', said: answer?.same === true, ...(out.copyOf === of && out.confidence !== undefined && { confidence: out.confidence }) } : null;
+    }
+    // The user's own finish before To decide. An event with no Undo record is older than the records, and counts as it is.
+    const theirs = e.fromStatus === 'initialized' && e.toStatus === 'done' && e.outcome === j.outcome && e.closedJson === null && e.dismissScore === null
+      && (e.undoJson === null || SAID_DUPLICATE.test((e.note ?? '').trim()));
+    return theirs ? { ...base, by: 'person', said: true } : null;
+  };
+  const ok = new Map<number, Omit<Fold, 'root'>>();
+  for (const j of rows) {
+    const o = originals.get(j.duplicateOf!);
+    const e = last.get(j.id);
+    if (!o || !e || j.notes?.trim() || worked.has(j.id) || dismissedOf(j).includes(o.id) || dismissedOf(o).includes(j.id)) continue; // the direct pair; the root's below
+    const fold = sure(j, e, o.id);
+    if (fold) ok.set(j.id, fold);
+  }
+
+  // a cycle's lowest id does not fold
+  for (const [id, { of }] of ok) {
+    const path = [id];
+    let at = of;
+    while (ok.has(at) && !path.includes(at)) {
+      path.push(at);
+      at = ok.get(at)!.of;
+    }
+    if (path.includes(at)) ok.delete(Math.min(...path.slice(path.indexOf(at))));
+  }
+  // From the end of each chain down: a copy said to differ from the job there, by either side, does not fold, and that ends the chain for those behind it.
+  const folds = new Map<number, Fold>();
+  const rootFor = (id: number): number => {
+    const fold = ok.get(id);
+    if (!fold) return id;
+    const known = folds.get(id);
+    if (known) return known.root;
+    const root = rootFor(fold.of);
+    if (dismissedOf(byId.get(id)!).includes(root) || dismissedOf(byId.get(root)!).includes(id)) return id;
+    folds.set(id, { ...fold, root });
+    return root;
+  };
+  for (const id of ok.keys()) rootFor(id);
+  return folds;
 }

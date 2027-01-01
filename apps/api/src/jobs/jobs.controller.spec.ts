@@ -257,7 +257,7 @@ describe('routes', () => {
     expect((await call('POST', `/jobs/${c}/not-duplicate/undo`, { other: a })).status).toBe(202);
     expect((await call('POST', `/jobs/${c}/not-duplicate`, { others: [a] })).status).toBe(202);
     expect((await call('POST', `/jobs/${c}/not-duplicate/undo`, { others: [a] })).status).toBe(202);
-    expect((await call('POST', `/jobs/${c}/same`, { other: a })).status).toBe(201);
+    expect(await call('POST', `/jobs/${c}/same`, { other: a })).toMatchObject({ status: 201, body: { into: { id: a } } });
   });
 
   it('POST source: text ok; both/neither/missing pdf are 400', async () => {
@@ -446,11 +446,11 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     f.handle.db.update(jobs).set({ duplicateOf: orig }).where(eq(jobs.id, id)).run(); // the flag a move always leaves
     f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
     const eventId = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!.id;
-    expect((await call('GET', '/jobs')).body.duplicates).toEqual([expect.objectContaining({ jobId: id, eventId, dupOf: orig, confidence: 91 })]);
+    expect((await call('GET', '/jobs')).body.folded).toEqual([expect.objectContaining({ jobId: id, eventId, into: expect.objectContaining({ id: orig }), confidence: 91, waiting: true })]);
     expect(await call('POST', '/jobs/rejected/ok', { items: [{ jobId: id, eventId, same: true }] })).toEqual({ status: 201, body: { cleared: 1 } });
     expect(f.handle.db.select().from(duplicateAnswers).all()).toEqual([expect.objectContaining({ jobId: id, runId: run.id, same: true })]);
     expect(signals()).toEqual([]);
-    expect((await call('GET', '/jobs')).body.duplicates).toBeUndefined();
+    expect((await call('GET', '/jobs')).body.folded).toEqual([expect.objectContaining({ jobId: id, waiting: false })]);
     expect((await call('POST', '/jobs/rejected/ok', { items: [{ jobId: id, eventId }] })).status).toBe(409);
     expect((await call('POST', `/jobs/${id}/move-back`, { eventId })).status).toBe(400);
   });
@@ -490,6 +490,18 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     expect(f.handle.db.select().from(duplicateAnswers).where(eq(duplicateAnswers.jobId, id)).all()).toHaveLength(14);
     expect((await undo(tooMany)).status).toBe(400);
     expect((await undo(others)).status).toBe(202);
+  });
+
+  it('POST unfold and its undo on a folded copy: 200 each, a bad body is 400', async () => {
+    const [orig, id] = f.svc.create(['https://o.com/j/1', 'https://a.com/j/1'], false).created.map((c) => c.id);
+    const run = f.handle.db.insert(runs).values({ jobId: id, kind: 'match', state: 'done', createdAt: new Date(), outputJson: JSON.stringify({ copyOf: orig, checked: [orig], failed: false, confidence: 91 }) }).returning().get();
+    f.handle.db.update(jobs).set({ duplicateOf: orig }).where(eq(jobs.id, id)).run();
+    f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
+    const unfolded = await call('POST', `/jobs/${id}/unfold`);
+    expect(unfolded).toEqual({ status: 200, body: { eventId: expect.any(Number) } });
+    for (const body of [{}, { eventId: 0 }, { ...unfolded.body, x: 1 }]) expect((await call('POST', `/jobs/${id}/unfold/undo`, body)).status).toBe(400);
+    expect(await call('POST', `/jobs/${id}/unfold/undo`, unfolded.body)).toEqual({ status: 200, body: {} });
+    expect((await call('GET', '/jobs')).body.folded).toEqual([expect.objectContaining({ jobId: id })]);
   });
 
   it('POST duplicate-answer and its undo on a moved copy: 202 each, a stale event is 409, bad bodies are 400 and write nothing', async () => {

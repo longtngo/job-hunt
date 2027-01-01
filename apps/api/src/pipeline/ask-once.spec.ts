@@ -932,7 +932,11 @@ describe('answers on a moved copy', () => {
   const state = (w: World) => [w.job().status, w.nm(w.job().duplicateOf), dismissedOf(w.job()).map(w.nm).sort(), rows(w).map((r) => w.nm(r.otherId))];
   const no = (w: Moved, ...n: string[]) => w.svc.dupAnswer(w.J, false, w.ev, n.map(w.of));
   const undo = (w: Moved, ...n: string[]) => w.svc.undoDupAnswer(w.J, w.ev, n.length ? n.map(w.of) : undefined);
-  const listed = (w: Moved) => (w.svc.list().duplicates ?? []).map((d) => [w.nm(d.jobId), w.nm(d.dupOf), d.looks]);
+  // A sure copy waits folded into its original (backlog 289); one the app is not sure of stays in Copies, with its count of looks.
+  const listed = (w: Moved) => {
+    const l = w.svc.list();
+    return [...(l.folded ?? []).filter((d) => d.waiting).map((d) => [w.nm(d.jobId), w.nm(d.into.id), 'folded']), ...(l.duplicates ?? []).map((d) => [w.nm(d.jobId), w.nm(d.dupOf), d.looks])];
+  };
   const refused = (w: World, act: () => unknown, status: number) => {
     const before = [state(w), w.kinds()];
     expect(act).toThrow(expect.objectContaining({ status }));
@@ -941,7 +945,7 @@ describe('answers on a moved copy', () => {
 
   it('I9: a row Different on the flag keeps it moved, listed, flagged to the next asked look; no-body goes the same way', async () => {
     const w = await moved();
-    expect(listed(w)).toEqual([['977', '807', 4]]);
+    expect(listed(w)).toEqual([['977', '807', 'folded']]);
     no(w, '807');
     await w.settled();
     expect([state(w), listed(w)]).toEqual([['done', '949', ['807'], ['807']], [['977', '949', 3]]]); // the dismissed one is not counted
@@ -987,7 +991,7 @@ describe('answers on a moved copy', () => {
     const b = await moved();
     no(b, ...all);
     undo(b, ...all);
-    expect([state(b), listed(b)]).toEqual([['done', '807', [], []], [['977', '807', 4]]]);
+    expect([state(b), listed(b)]).toEqual([['done', '807', [], []], [['977', '807', 'folded']]]);
   });
 
   it('applyAgain(off) on a moved-back copy restores every pair answered since it moved back, not the earlier ones', async () => {
@@ -1100,7 +1104,7 @@ describe('answers on a moved copy', () => {
     same('949');
     expect([state(w), rows(w)[0].same, listed(w)]).toEqual([['done', '949', [], ['949']], true, []]);
     w.svc.undoOk([{ jobId: w.J, eventId: w.ev }]);
-    expect([state(w), listed(w)]).toEqual([['done', '807', [], []], [['977', '807', 4]]]);
+    expect([state(w), listed(w)]).toEqual([['done', '807', [], []], [['977', '807', 'folded']]]);
     same('949');
     no(w, '807');
     w.svc.undoOk([{ jobId: w.J, eventId: w.ev }]);

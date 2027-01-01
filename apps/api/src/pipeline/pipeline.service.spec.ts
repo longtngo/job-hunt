@@ -4355,10 +4355,10 @@ describe('flagExact: every exact copy flag queues a review of that original', ()
     return { f, s, ids, asked, release: () => gate.get(ids[n - 1])?.() };
   }
 
-  it('only flagExact, the judge write, the exact check\'s clear, the answers (Same, Different, their Undos) and a copy\'s return write duplicate_of in production code', () => {
+  it('only flagExact, the judge write, the exact check\'s clear, the answers (Same, Different, their Undos), a folded copy\'s Different job and its Undo, and a copy\'s return write duplicate_of in production code', () => {
     const hits = execFileSync('git', ['grep', '-n', '-E', 'duplicateOf: original|set\\(\\{ duplicateOf', '--', '.', ':!*.spec.ts', ':!*test-helpers.ts'], { encoding: 'utf8', cwd: join(__dirname, '..') })
       .trim().split('\n').map((l) => l.replace(/^[^:]+:\d+:\s*/, ''));
-    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: fid', 'duplicateOf: flag?.id', 'duplicateOf: flag', 'duplicateOf: target', 'duplicateOf: other', 'duplicateOf: asked[0]?.id', 'duplicateOf: to'].find((k) => h.includes(k)))).toEqual(['duplicateOf: other', 'duplicateOf: flag?.id', 'duplicateOf: flag', 'duplicateOf: asked[0]?.id', 'duplicateOf: to', 'duplicateOf: target', 'duplicateOf: flag', 'duplicateOf: flag?.id', 'duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: fid']);
+    expect(hits.map((h) => ['duplicateOf: original', 'duplicateOf: fid', 'duplicateOf: flag?.id', 'duplicateOf: flag', 'duplicateOf: target', 'duplicateOf: other', 'duplicateOf: asked[0]?.id', 'duplicateOf: to', 'duplicateOf: null', 'duplicateOf: u.of'].find((k) => h.includes(k)))).toEqual(['duplicateOf: other', 'duplicateOf: flag?.id', 'duplicateOf: flag', 'duplicateOf: asked[0]?.id', 'duplicateOf: to', 'duplicateOf: target', 'duplicateOf: flag', 'duplicateOf: null', 'duplicateOf: u.of', 'duplicateOf: flag?.id', 'duplicateOf: original', 'duplicateOf: flag', 'duplicateOf: fid']);
   });
 
   it('a read that finds an exact copy flags it and queues one match; no screen is queued', async () => {

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { STATUSES,
   addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, overall, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
-  LOOK_CAP, skillKey, type Look, type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
+  LOOK_CAP, skillKey, type Look, type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type FoldedLink, type OtherPost, siteName, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
   type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
   APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
   endedBy, type Ending,
@@ -14,12 +14,12 @@ import { readFile } from 'node:fs/promises';
 import { extractText } from 'unpdf';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, isListed, parseCheck, parseReason, unansweredClosing } from './closed';
-import { clearAnswerRemoved, knownPost, markAnswerRemoved, otherPostsOf, writePostRemoved } from './job-posts';
-import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, closedGroups, waitingCopies, waitsForAnswer, writeDupAnswer, type Move } from './duplicates';
-import { applyRuns, chatMessages, duplicateAnswers, jobs, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
+import { clearAnswerRemoved, knownPost, markAnswerRemoved, otherPostsOf, sureKnownPost, writePostRemoved } from './job-posts';
+import { aiSame, answeredPairs, copyOfOutput, isSame, listedDup, lookOf, matchOf, movedCopy, moveOf, settle, settleRows, unchecked, closedGroups, waitingCopies, waitsForAnswer, writeDupAnswer, dismissedOn, foldsIn, foldsOf, foldsThrough, rootOf, rowsKey, RATED_KINDS, type Fold, type Move } from './duplicates';
+import { applyRuns, chatMessages, duplicateAnswers, jobs, jobPosts, learnedPrefs, learnRuns, profile, ratingEvents, rounds, runs, searchHits, skillMatches, statusEvents, type RunJson } from '../db/schema';
 import { storedRun } from '../stored-json';
 import { activePrefs, CHUNK, dismissals, learnedOf, lessonCount, out, researchOutput, ratingRows, readOutput, ruleMin, ruleStates, ruleIsOff, scoreOutput, screenOutput, scoreInputsChanged, storedPairs, useLearned, commentJobs } from '../learning/state';
-import { postsOwed } from '../pipeline/posts'; // it imports this module back: function bodies only
+import { isEmployerUrl, postsOwed } from '../pipeline/posts'; // it imports this module back: function bodies only
 import { DB } from '../db/tokens';
 import { toRound } from '../rounds/to-round';
 import { MatchNumbers } from '../skills/match-numbers';
@@ -56,6 +56,15 @@ type Moves = Map<number, Move & { flag: number | null; dismissed: number[]; /** 
 const UNDO_WINDOW = 10 * 60_000;
 /** The same for the agent's confirmed send (the Submitted card's Undo), and for a move-back Undo from a page too old to name its event. */
 const SHORT_UNDO = 60_000;
+/** What `unfold` writes in its event's undo_json: what its Undo puts back, and what it left, so a change of the user's since refuses it. */
+const UnfoldRecord = z.object({ unfold: z.object({
+  outcome: z.string(), at: z.number(), of: z.number(), notDuplicates: z.array(z.number()).nullable(), notDuplicateOf: z.number().nullable(),
+  dismissed: z.array(z.number()), posts: z.array(z.number()), answer: z.number().nullable(), lastAnswer: z.number(), client: z.string().nullable(), text: z.string().nullable(),
+  checkAt: z.number().nullable(), checkJson: z.string().nullable(),
+  followUpOn: z.string().nullable(), followUpReason: z.string().nullable(), noAdjust: z.boolean(),
+}) });
+/** The one done -> initialized event with an undo record: no user move goes to `initialized`, and an answer's own event has none. */
+export const isUnfold = (e: Pick<StatusEventRow, 'fromStatus' | 'toStatus' | 'undoJson'>) => e.fromStatus === 'done' && e.toStatus === 'initialized' && e.undoJson !== null;
 /** The 400 for any hand move of a copy the AI moved to Done back to To decide. */
 const MOVED_COPY_REFUSAL = 'A moved copy is answered with Same job or Different job, not moved back.';
 const NOT_LISTED = 'That job is no longer in Filtered.';
@@ -236,10 +245,16 @@ const newestReads = (db: DbHandle['db']): { out: string | null; job: JobRow }[] 
   const closed = closedJobIds(db); // a closed post is nobody's original
   return [...new Map(reads.map((r) => [r.job.id, r])).values()].filter((r) => !closed.has(r.job.id)); // later rows overwrite: each job's newest done read
 };
-/** The jobs the exact check, the copy judge and known-post matching never offer for `me`: itself, a job flagged a copy of it, and a pair dismissed either way round. */
-export const copySkip = (me: Pick<JobRow, 'id' | 'notDuplicates' | 'notDuplicateOf'>) => {
+/** The jobs the exact check, the copy judge and known-post matching never offer for `me`: itself, a job flagged a copy of it or folding
+ * into it through others, and a pair dismissed either way round, with the job itself or with the one it is a folded post of. */
+export const copySkip = (db: DbHandle['db'], me: Pick<JobRow, 'id' | 'notDuplicates' | 'notDuplicateOf'>) => {
   const mine = dismissedOf(me);
-  return (o: JobRow): boolean => o.id === me.id || o.duplicateOf === me.id || dismissedOf(o).includes(me.id) || mine.includes(o.id);
+  const folds = foldsIn(db);
+  const saidNo = new Set(db.select({ id: jobs.id }).from(jobs).where(dismissedOn(me.id)).all().map((r) => r.id));
+  return (o: JobRow): boolean => {
+    const root = folds.get(o.id)?.root ?? o.id;
+    return o.id === me.id || o.duplicateOf === me.id || foldsThrough(folds, o.id, me.id) || saidNo.has(o.id) || saidNo.has(root) || mine.includes(o.id) || mine.includes(root);
+  };
 };
 /** The jobs whose newest done read names the role `key` (roleKey) for `title`, in the order of each job's first done read. `skip` drops a
  * job before its runs load. A row that breaks the schema is no match and the scan goes on (a `duplicate-scan` warning). */
@@ -285,7 +300,7 @@ export const sameBoardOtherPosting = (a: string, b: string) => {
 export function exactCopyOf(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger, addedAfter?: Date): number | undefined {
   const key = roleKey(roleCompanyKey(post, rs, me.clientOverride), post.positionTitle);
   if (!key) return undefined;
-  const skip = copySkip(me);
+  const skip = copySkip(db, me);
   const matches = sameRoleJobs(db, post.positionTitle, key, runsOf, log, (o) => skip(o) || (!!addedAfter && o.createdAt <= addedAfter));
   const applied = appliedOf(db, matches.map((m) => m.id));
   return (matches.find((m) => applied.has(m.id)) ?? matches[0])?.id;
@@ -297,7 +312,7 @@ export function exactCopyOf(db: DbHandle['db'], me: JobRow, post: ParseOutput, r
 export function lookAlikes(db: DbHandle['db'], me: JobRow, post: ParseOutput, rs: RunRow[], runsOf: (id: number) => RunRow[], log: Logger): { looks: (Look & { post?: ParseOutput })[]; capped: boolean } {
   const ck = roleCompanyKey(post, rs, me.clientOverride);
   const title = roleKey('x', post.positionTitle);
-  const skip = copySkip(me);
+  const skip = copySkip(db, me);
   const exact: { id: number; post: ParseOutput }[] = [];
   const other: typeof exact = [];
   for (const { out: o, job } of ck ? newestReads(db) : []) { // no company of mine: nothing keys
@@ -905,7 +920,7 @@ export class JobsService implements OnModuleInit {
       const move = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), isNotNull(statusEvents.dupRun))).orderBy(desc(statusEvents.id)).get();
       if (!move?.dupRun || move.id !== eventId) throw new BadRequestException(copy.rejected.undoRefused); // a toast of an earlier move (the copy was moved again) is stale
       const since = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), gt(statusEvents.id, move.id))).orderBy(asc(statusEvents.id)).all();
-      const back = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized' && since[0].backFrom === null;
+      const back = since.length === 1 && since[0].fromStatus === 'done' && since[0].toStatus === 'initialized' && since[0].backFrom === null && !isUnfold(since[0]);
       if (j.archivedAt || !(back || (!since.length && movedCopy(this.db, jobId)))) throw new BadRequestException(copy.rejected.undoRefused);
       const rows = this.answersOn(jobId, move.dupRun);
       const dismissed = dismissedOf(j);
@@ -1156,14 +1171,17 @@ export class JobsService implements OnModuleInit {
     return j;
   }
 
-  create(urls: string[], dryRun: boolean): CreateJobsResult {
+  /** `posts: false` (a search, Add anyway): a known post is a new job; a link that is a job still answers. A copy's link answers with its job. */
+  create(urls: string[], dryRun: boolean, { posts = true } = {}): CreateJobsResult {
     const res: CreateJobsResult = { created: [], new: [], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] };
     const seen = new Set<string>();
-    const existing = (url: string, key: string) => {
-      const row = this.db.select().from(jobs).where(eq(jobs.urlKey, key)).get();
-      if (!row) return false;
+    const existing = (url: string, key: string, canonical: string) => {
+      const own = this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.urlKey, key)).get()?.id;
+      const found = own ?? (posts ? sureKnownPost(this.db, key, canonical) : null);
+      if (found === null) return false;
+      const row = this.job(rootOf(this.handle, found)); // a copy is a post of its job
       if (row.archivedAt) res.archived.push({ url, id: row.id, archivedAt: row.archivedAt.toISOString() });
-      else res.duplicates.push({ url, id: row.id, status: row.status as Status });
+      else res.duplicates.push({ url, id: row.id, status: row.status as Status, ...(row.id !== own && { post: this.rootRef(row.id) }) });
       return true;
     };
     for (const raw of urls) {
@@ -1174,7 +1192,7 @@ export class JobsService implements OnModuleInit {
       else if (seen.has(k.key)) res.repeatedInBatch.push(url);
       else {
         seen.add(k.key);
-        if (existing(url, k.key)) continue;
+        if (existing(url, k.key, k.canonicalUrl)) continue;
         if (dryRun) {
           res.new.push(url);
           continue;
@@ -1195,7 +1213,7 @@ export class JobsService implements OnModuleInit {
           }
           return r;
         });
-        if (!row) existing(url, k.key); // lost a race: whoever inserted first owns the key
+        if (!row) existing(url, k.key, k.canonicalUrl); // lost a race: whoever inserted first owns the key
         else res.created.push({ url, id: row.id });
       }
     }
@@ -1221,14 +1239,15 @@ export class JobsService implements OnModuleInit {
     return this.db.transaction((): CreateManualResult => {
       if (k) {
         const row = this.db.select().from(jobs).where(eq(jobs.urlKey, k.key)).get();
-        if (row) return { duplicate: summary(row), sameLink: true };
+        if (row) return { duplicate: summary(this.job(rootOf(this.handle, row.id))), sameLink: true };
       }
       const kp = k && !anyway ? knownPost(this.db, k.key, { url: k.canonicalUrl }) : null;
-      if (kp) return { duplicate: summary(this.job(kp.owner)), sameLink: false };
+      if (kp) return { duplicate: summary(this.job(rootOf(this.handle, kp.owner))), sameLink: false };
       const want = roleKey(roleCompanyKey(typed, [], null), title);
       if (!anyway && want !== null) {
         // ponytail: reads every finished read, then the runs of each job with the same title; fine for one user's tracker. Upgrade path: a stored role key column.
-        const matches = sameRoleJobs(this.db, title, want, (id) => this.pipelineRuns(id), this.log).sort((a, b) => a.id - b.id); // by id, not by first read
+        const matches = sameRoleJobs(this.db, title, want, (id) => this.pipelineRuns(id), this.log).sort((a, b) => a.id - b.id) // by id, not by first read
+          .map((m) => this.job(rootOf(this.handle, m.id)));
         const match = matches.find((m) => m.archivedAt === null) ?? matches[0];
         if (match) return { duplicate: summary(match), sameLink: false };
       }
@@ -1286,13 +1305,16 @@ export class JobsService implements OnModuleInit {
     }
     const index = new Map<string, string>();
     const closed = closedJobIds(this.db);
-    for (const j of this.db.select().from(jobs).orderBy(asc(jobs.id)).all()) {
-      if (closed.has(j.id)) continue;
+    const folds = foldsOf(this.handle);
+    const all = new Map(this.db.select().from(jobs).orderBy(asc(jobs.id)).all().map((j) => [j.id, j]));
+    for (const j of all.values()) {
+      const root = all.get(folds.get(j.id)?.root ?? j.id)!; // a copy's role is a role of its job
+      if (closed.has(root.id)) continue;
       const rs = byJob.get(j.id) ?? [];
       try {
         const p = out<ParseOutput>(newestDone(rs, 'read'));
         const k = p && roleKey(roleCompanyKey(p, rs, j.clientOverride), p.positionTitle);
-        if (k && !index.has(k)) index.set(k, this.label(j, rs));
+        if (k && !index.has(k)) index.set(k, this.label(root, byJob.get(root.id) ?? []));
       } catch (e) {
         this.log.warn({ event: 'duplicate-scan', jobId: j.id, error: String(e) }); // a row that breaks the schema keys nothing
       }
@@ -1309,7 +1331,7 @@ export class JobsService implements OnModuleInit {
   knownPostLabel(url: string): string | null {
     const k = urlKey(url);
     const kp = 'key' in k ? knownPost(this.db, k.key, { url: k.canonicalUrl }) : null;
-    return kp && this.jobLabel(kp.owner);
+    return kp && this.jobLabel(rootOf(this.handle, kp.owner));
   }
 
   private label(j: JobRow, rs: RunRow[]): string {
@@ -1462,8 +1484,8 @@ export class JobsService implements OnModuleInit {
     // Before To decide it goes aside whatever was written on it: left there, its own research would flag it under `of` again.
     const untouched = j.archivedAt === null && j.applyAgainAt === null && (j.status === 'initialized' || (j.status === 'ingested' && j.followUpOn === null && !j.notes && j.sourceText === null && j.clientOverride === null
       && since.every((e) => e.fromStatus === 'initialized' && e.toStatus === 'ingested' && e.undoJson === null) && !theirs));
-    // A copy of a copy the user said is not `of`'s job stays too.
-    if (!untouched || move?.dupRun == null || dismissedOf(j).includes(of) || dismissedOf(this.job(of)).includes(id)) return;
+    // A copy of a copy the user said is not `of`'s job stays too, as does one the user said is a different job (its unfold).
+    if (!untouched || since.some(isUnfold) || move?.dupRun == null || dismissedOf(j).includes(of) || dismissedOf(this.job(of)).includes(id)) return;
     for (const e of [...since, back]) this.db.delete(statusEvents).where(eq(statusEvents.id, e.id)).run();
     this.db.update(jobs).set({ status: 'done', outcome: move.outcome as Outcome | null, statusChangedAt: move.at, duplicateOf: of, checkAt: null, checkJson: null }).where(eq(jobs.id, id)).run();
     this.enqueuer.cancelJob(id);
@@ -1814,8 +1836,8 @@ export class JobsService implements OnModuleInit {
 
   /** "Same" on a copy waiting in Needs your attention, about the flag or another look still asked (else 409): moves it to Done as a duplicate
    * of that job and, when its newest match looked at it, records a counted same=true answer so the AI check learns. All or nothing. Undo
-   * is undoMove with the returned eventId. */
-  sameCopy(jobId: number, other?: number): { eventId: number } {
+   * is undoMove with the returned eventId. `into`: the job the link is now under, the root of the one named. */
+  sameCopy(jobId: number, other?: number): { eventId: number; into: JobRef } {
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     if (!stoppedByFlag(j)) throw new BadRequestException('This job is not a copy waiting for you');
@@ -1829,7 +1851,7 @@ export class JobsService implements OnModuleInit {
         writeDupAnswer(this.db, jobId, said.id, true, this.db.select().from(statusEvents).where(eq(statusEvents.id, eventId)).get()!.at, target);
       }
       this.enqueuer.cancelJob(jobId); // I10: nothing queued or running for the copy goes on, as for the AI's own move
-      return { eventId };
+      return { eventId, into: this.rootRef(rootOf(this.handle, target)) }; // the named job may itself be folded, and so hidden
     });
   }
 
@@ -1892,6 +1914,80 @@ export class JobsService implements OnModuleInit {
     });
   }
 
+  /** "Different job" on a folded copy (backlog 289): it is a job of its own again, its check carried on, with one counted Different about
+   * the job it was flagged against. The flag is cleared here and not through `settle`, which would ask about the next look or keep a
+   * confirmed one; every job it could fold into is dismissed, save the copies flagged against it, which now fold into it. */
+  unfold(jobId: number): { eventId: number } {
+    return this.db.transaction(() => {
+      const was = this.job(jobId);
+      const folds = foldsOf(this.handle);
+      const fold = folds.get(jobId);
+      if (!fold) throw new ConflictException(copy.copies.listChanged);
+      const { looks, runId, live } = this.looksOf(jobId);
+      const dismissed = dismissedOf(was);
+      const rows = settleRows(this.db, jobId);
+      const asked = this.settled(was, looks, dismissed, true, [], rows).asked.map((l) => l.id);
+      const group = [fold.root, ...[...folds].filter(([, f]) => f.root === fold.root).map(([id]) => id)];
+      const ids = [...new Set([fold.of, ...group, ...asked])].filter((id) => id !== jobId && !dismissed.includes(id) && (id === fold.of || (!rows.flaggingMe.includes(id) && !foldsThrough(folds, id, jobId)))); // a copy that folds in through this job stays with it
+      const eventId = this.setStatus(jobId, 'initialized', 'system').eventId!;
+      const { at } = this.db.select({ at: statusEvents.at }).from(statusEvents).where(eq(statusEvents.id, eventId)).get()!;
+      const lastAnswer = () => this.db.select({ id: sql<number>`coalesce(max(${duplicateAnswers.id}), 0)` }).from(duplicateAnswers).get()!.id;
+      const run = runId === null ? undefined : this.db.select().from(runs).where(eq(runs.id, runId)).get();
+      let answer: number | null = null;
+      if (run && lookOf(matchOutput(run), fold.of)) {
+        writeDupAnswer(this.db, jobId, run.id, false, at, fold.of);
+        answer = lastAnswer();
+      }
+      // a known post's owner loses this link; only a live row is taken, so the Undo gives back no other removal
+      const posts = looks.filter((l) => l.via === 'post' && ids.includes(l.id)).map((l) => l.id)
+        .filter((owner) => this.db.select({ id: jobPosts.id }).from(jobPosts).where(and(eq(jobPosts.jobId, owner), eq(jobPosts.urlKey, was.urlKey), isNull(jobPosts.removedAt))).get());
+      for (const owner of posts) markAnswerRemoved(this.db, owner, was.urlKey, at);
+      const notDuplicates = [...dismissed, ...ids];
+      this.db.update(jobs).set({ duplicateOf: null, notDuplicates, notDuplicateOf: null }).where(eq(jobs.id, jobId)).run();
+      const record: z.input<typeof UnfoldRecord> = { unfold: {
+        outcome: was.outcome!, at: was.statusChangedAt.getTime(), of: was.duplicateOf!, notDuplicates: was.notDuplicates, notDuplicateOf: was.notDuplicateOf,
+        dismissed: notDuplicates, posts, answer, lastAnswer: lastAnswer(), client: was.clientOverride, text: was.sourceText,
+        checkAt: was.checkAt?.getTime() ?? null, checkJson: was.checkJson,
+        followUpOn: was.followUpOn, followUpReason: was.followUpReason, noAdjust: was.noAdjust,
+      } };
+      this.db.update(statusEvents).set({ undoJson: JSON.stringify(record) }).where(eq(statusEvents.id, eventId)).run();
+      if (!live) this.carryOn(jobId, this.pipelineRuns(jobId)); // a running match carries it on when it ends
+      return { eventId };
+    });
+  }
+
+  /** Undo of `unfold`: only while every later event is the app's own (the job reached To decide, or was dismissed there for its score)
+   * and the user has done nothing with the job since. The job is a folded copy again, as the record has it. */
+  undoUnfold(jobId: number, eventId: number): void {
+    this.db.transaction(() => {
+      const refused = () => new BadRequestException(copy.rejected.undoRefused);
+      const j = this.job(jobId);
+      const [first, ...later] = this.db.select().from(statusEvents).where(and(eq(statusEvents.jobId, jobId), gte(statusEvents.id, eventId))).orderBy(asc(statusEvents.id)).all();
+      if (first?.id !== eventId || !isUnfold(first)) throw refused();
+      const u = UnfoldRecord.parse(JSON.parse(first.undoJson!)).unfold;
+      if (this.now() - first.at.getTime() > UNDO_WINDOW) throw new BadRequestException('Too late to undo that.');
+      const apps = later.every((e) => (e.fromStatus === 'initialized' && e.toStatus === 'ingested') || (e.fromStatus === 'ingested' && e.toStatus === 'done' && e.dismissScore !== null));
+      const any = (table: typeof chatMessages | typeof rounds) => !!this.db.select({ id: table.id }).from(table).where(eq(table.jobId, jobId)).get();
+      const theirs = j.outcome !== (later.at(-1) ?? first).outcome // an outcome edit on a Done job writes no event
+        || j.archivedAt !== null || j.applyAgainAt !== null || !!j.notes?.trim()
+        || j.followUpOn !== u.followUpOn || j.followUpReason !== u.followUpReason || (j.noAdjust && !u.noAdjust) || j.clientOverride !== u.client || j.sourceText !== u.text
+        || String(dismissedOf(j)) !== String(u.dismissed)
+        || any(chatMessages) || any(rounds)
+        || !!this.db.select({ id: ratingEvents.id }).from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS))).get()
+        || !!this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), gte(applyRuns.createdAt, first.at))).get()
+        || !!this.db.select({ id: duplicateAnswers.id }).from(duplicateAnswers).where(and(eq(duplicateAnswers.jobId, jobId), gt(duplicateAnswers.id, u.lastAnswer))).get()
+        || !!this.db.select({ id: jobPosts.id }).from(jobPosts).where(and(eq(jobPosts.jobId, jobId), inArray(jobPosts.removedBy, ['person', 'both']), gte(jobPosts.removedAt, first.at))).get();
+      if (!apps || theirs) throw refused();
+      for (const owner of u.posts) clearAnswerRemoved(this.db, owner, j.urlKey);
+      if (u.answer !== null) this.db.delete(duplicateAnswers).where(eq(duplicateAnswers.id, u.answer)).run();
+      this.db.delete(statusEvents).where(and(eq(statusEvents.jobId, jobId), gte(statusEvents.id, eventId))).run();
+      this.db.update(jobs).set({ duplicateOf: u.of, status: 'done', outcome: u.outcome, statusChangedAt: new Date(u.at), notDuplicates: u.notDuplicates, notDuplicateOf: u.notDuplicateOf,
+        checkAt: u.checkAt === null ? null : new Date(u.checkAt), checkJson: u.checkJson })
+        .where(eq(jobs.id, jobId)).run();
+      this.enqueuer.cancelJob(jobId);
+    });
+  }
+
   /** For each job of `others`, the newest answer row about it, on any run: the one that counts. */
   private answersAbout(jobId: number, others: number[]) {
     const all = this.db.select({ id: duplicateAnswers.id, at: duplicateAnswers.at, same: duplicateAnswers.same, otherId: duplicateAnswers.otherId, runId: duplicateAnswers.runId, output: runs.outputJson })
@@ -1901,9 +1997,16 @@ export class JobsService implements OnModuleInit {
 
   /** Undo of `notDuplicate`: takes back the dismissal and answer of each of `others` and settles the flag again, in any order. An id that
    * is no dismissed Different is skipped (a look closed mid-answer got none); none left is a 409. A copy stopped by it again leaves the Inbox it reached since the answer and loses its queued steps; a queued match stays; a running one is restarted with its verdicts reused.
-   * A dismissal with no answer row (a job blocked with no flag, or none of its matches since the read) is undone from the dismissed list
+   * One an unfold wrote is that unfold's Undo (`undoUnfold`). A dismissal with no answer row (a job blocked with no flag, or none of its matches since the read) is undone from the dismissed list
    * alone. Only while the job has done no more than reach the Inbox, and no application may have gone out since. */
   undoNotDuplicate(jobId: number, others: number[]): void {
+    // What an unfold wrote is taken back by its own Undo: here the job would be left a flagged copy waiting.
+    const unfold = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(asc(statusEvents.id)).all().filter(isUnfold).at(-1);
+    if (unfold) {
+      const u = UnfoldRecord.parse(JSON.parse(unfold.undoJson!)).unfold;
+      const before = dismissedOf(u);
+      if (others.some((id) => u.dismissed.includes(id) && !before.includes(id))) return this.undoUnfold(jobId, unfold.id);
+    }
     let back = false;
     this.db.transaction(() => {
       const j = this.job(jobId);
@@ -1988,7 +2091,7 @@ export class JobsService implements OnModuleInit {
     if (m && on) return void this.dupAnswer(jobId, true, m.eventId);
     if (!on) { // off on a job whose newest event is an answer's done -> initialized is that answer's Undo, never today's off
       const [last, before] = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(2).all();
-      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && last.backFrom === null && before?.dupRun != null) {
+      if (last?.fromStatus === 'done' && last.toStatus === 'initialized' && last.backFrom === null && !isUnfold(last) && before?.dupRun != null) {
         return this.undoDupAnswer(jobId, before.id, this.differentSince(jobId, before.dupRun, last.at));
       }
     }
@@ -2047,13 +2150,12 @@ export class JobsService implements OnModuleInit {
       history: historyOf(o, events, applied, rs) };
   }
 
-  /** The index is a pure function of the rows, so it is kept while they are unchanged: `data_version` moves on a commit by another
-   * connection, `total_changes()` on every row this one wrote (a rolled-back write moves it too: only more rebuilds). One built inside an
-   * open transaction is never kept, since a rollback would leave rows the key cannot see. */
+  /** The index is a pure function of the rows, so it is kept while they are unchanged (`rowsKey`); one built inside an open transaction
+   * is never kept. */
   private copyCache?: { key: string; idx: CopyIndex };
   private copyIndex(): CopyIndex {
     const { sqlite } = this.handle;
-    const key = `${sqlite.pragma('data_version', { simple: true }) as number}:${(sqlite.prepare('select total_changes() as n').get() as { n: number }).n}`;
+    const key = rowsKey(sqlite);
     if (this.copyCache?.key === key) return this.copyCache.idx;
     const idx = this.buildCopyIndex();
     this.copyCache = sqlite.inTransaction ? undefined : { key, idx };
@@ -2118,7 +2220,8 @@ export class JobsService implements OnModuleInit {
     if (!ck) return null; // no company key (not named, poster only, placeholder): there is no company to list jobs of
     const role = idx.role.get(j.id);
     const blocking = this.appliedCopy(j, idx)?.id;
-    return (idx.byCompany.get(ck) ?? []).filter((o) => o !== j.id).sort((a, b) => b - a).flatMap((o) => {
+    const folds = foldsOf(this.handle);
+    return (idx.byCompany.get(ck) ?? []).filter((o) => o !== j.id && !folds.has(o)).sort((a, b) => b - a).flatMap((o) => {
       const ref = this.jobRef(idx.jobs.get(o)!, idx);
       return ref ? [{ ...ref, same: !idx.notSame.get(j.id)?.has(o) && (o === j.duplicateOf || !!idx.copiesOf.get(j.id)?.includes(o) || o === blocking || (!!role && idx.role.get(o) === role)) }] : [];
     });
@@ -2144,7 +2247,8 @@ export class JobsService implements OnModuleInit {
     const ro = researchOutput(rec);
 
     const row = (id: number) => idx.jobs.get(id)!;
-    const runnable = ids.filter((id) => row(id).archivedAt === null); // run() refuses an archived job
+    const folds = foldsOf(this.handle);
+    const runnable = ids.filter((id) => row(id).archivedAt === null && !folds.has(id)); // run() refuses an archived job; a folded copy is not a job
     // Decided and open, then the Inbox, then finished: the refresh scores its job again, and a new score can file an Inbox job.
     const rank = (id: number) => (row(id).status === 'done' ? 2 : isSystemStatus(row(id).status as Status) ? 1 : 0);
     const inOrder = [...runnable].sort((a, b) => rank(a) - rank(b) || row(b).statusChangedAt.getTime() - row(a).statusChangedAt.getTime() || b - a);
@@ -2194,9 +2298,10 @@ export class JobsService implements OnModuleInit {
       const l = urlKey(landed);
       if (!('invalid' in l) && l.key === k.key) ids.add(r.jobId);
     }
-    ids.delete(self);
-    const applied = appliedOf(this.db, [...ids]);
-    const hits = [...ids].flatMap((id) => { const a = applied.get(id); return a ? [{ other: id, pending: a.pending }] : []; });
+    const roots = new Set([...ids].map((id) => rootOf(this.handle, id))); // a copy's link is its job's
+    roots.delete(self);
+    const applied = appliedOf(this.db, [...roots]);
+    const hits = [...roots].flatMap((id) => { const a = applied.get(id); return a ? [{ other: id, pending: a.pending }] : []; });
     return hits.find((h) => !h.pending) ?? hits[0] ?? null;
   }
 
@@ -2319,13 +2424,15 @@ export class JobsService implements OnModuleInit {
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
       const moves = this.movesOf(all, newest);
-      const summaries = all.map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
-    const duplicates = this.duplicateEntries(moves, newest);
+      const folds = foldsOf(this.handle);
+      const summaries = all.filter((j) => !folds.has(j.id)).map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
+    const duplicates = this.duplicateEntries(moves, newest).filter((d) => !folds.has(d.jobId));
+    const folded = this.foldedLinks(folds, idx, moves);
     const okd = this.okEvents();
     const closed = this.closedEntries(all, newest, okd, p.closedSeenAt);
     // To decide's LinkedIn jobs the check could not read, until the sign-in is good again.
     const linkedinUnchecked = p.linkedinLogin === 'ok' ? 0 : all.filter((j) => inInbox(j) && isLinkedinUrl(j.url) && parseCheck(j.checkJson)?.result === 'signed_out').length;
-    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest, okd)), ...(duplicates.length && { duplicates }), closed, ...(linkedinUnchecked && { linkedinUnchecked }), line: p.autoDismissBelow, now: new Date().toISOString() };
+    return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest, okd)), ...(duplicates.length && { duplicates }), ...(folded.length && { folded }), closed, ...(linkedinUnchecked && { linkedinUnchecked }), line: p.autoDismissBelow, now: new Date().toISOString() };
   }
 
   /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
@@ -2419,6 +2526,44 @@ export class JobsService implements OnModuleInit {
     }).sort((a, b) => b.eventId - a.eventId);
   }
 
+  /** `JobsData.folded`, newest first. */
+  private foldedLinks(folds: Map<number, Fold>, idx: CopyIndex, moves: Moves): FoldedLink[] {
+    if (!folds.size) return [];
+    // links a search added by itself; one the user added with "Add anyway" is theirs
+    const searched = new Set(this.db.select({ added: searchHits.jobId }).from(searchHits).where(isNotNull(searchHits.jobId)).all().map((h) => h.added));
+    return [...folds].sort(([, a], [, b]) => b.at.getTime() - a.at.getTime() || b.eventId - a.eventId).map(([id, f]) => {
+      const copyRow = idx.jobs.get(id)!;
+      const ref = this.jobRef(copyRow, idx);
+      const { ended } = endedOf(copyRow.outcome as Outcome | null, idx.events.get(id)?.at(-1) ?? null);
+      return {
+        jobId: id, eventId: f.eventId, at: f.at.toISOString(), by: f.by, ...(f.confidence !== undefined && { confidence: f.confidence }),
+        waiting: !!moves.get(id)?.listed, mine: f.by === 'app' && !searched.has(id),
+        title: ref?.title ?? null, company: ref?.company ?? null, url: copyRow.url, into: this.rootRef(f.root, idx), ...(ended && { ended }),
+      };
+    });
+  }
+
+  /** The job a folded copy is a post of, as a sentence names it; with no readable read, by its link. */
+  private rootRef(id: number, idx?: CopyIndex): JobRef {
+    const o = idx ? idx.jobs.get(id)! : this.job(id);
+    return this.jobRef(o, idx)
+      ?? { id, company: null, companySource: null, via: [], url: o.url, status: o.status as Status, archived: o.archivedAt !== null, title: o.url, history: [] };
+  }
+
+  /** The folded copies of `id` as its other posts list them; `title` only when it differs from the job's own, as a found post's. */
+  private foldedPosts(id: number, folds: Map<number, Fold>, idx: CopyIndex, company: string | null, title: string | null): OtherPost[] {
+    const fold = (t: string) => t.trim().toLowerCase();
+    return [...folds].filter(([, f]) => f.root === id).map(([copyId, f]) => {
+      const c = idx.jobs.get(copyId)!;
+      const theirs = readOutput(newestDone(idx.runs.get(copyId) ?? [], 'read'))?.positionTitle.trim();
+      return {
+        urlKey: c.urlKey, url: c.url, site: siteName(c.url), title: theirs && fold(theirs) !== fold(title ?? '') ? theirs : null,
+        employer: !!company && isEmployerUrl(c.url, company),
+        folded: { jobId: copyId, at: f.at.toISOString(), ...(f.confidence !== undefined && { confidence: f.confidence }) },
+      };
+    });
+  }
+
   detail(id: number): JobDetail {
     const j = this.job(id);
     const p = this.profileRow();
@@ -2436,13 +2581,19 @@ export class JobsService implements OnModuleInit {
     const check = parseCheck(j.checkJson);
     const shown = check?.result === 'open' || check?.result === 'signed_out' || check?.result === 'blocked' ? check.result : null;
     const before = j.status === 'ingested' ? events.filter((e) => e.closedJson !== null).at(-1) : undefined;
+    const folds = foldsOf(this.handle);
+    const into = folds.get(id);
     return {
       ...summary,
+      ...(into && { foldedInto: {
+        job: this.rootRef(into.root, idx), eventId: into.eventId, at: into.at.toISOString(), by: into.by,
+        ...(into.confidence !== undefined && { confidence: into.confidence }), waiting: !!listedDup(this.db, id),
+      } }),
       ...(j.status === 'ingested' && j.checkAt && shown && { postCheck: { result: shown, at: j.checkAt.toISOString() } }),
       ...(before && { closedBefore: { reason: this.reasonOf(before), at: before.at.toISOString() } }),
       ...(sentRecord && { applyRecord: { runId: sent!.id, at: (sent!.endedAt ?? sent!.createdAt).toISOString(), record: applyRecordOf(sentRecord) } }),
       parse,
-      otherPosts: otherPostsOf(this.db, id),
+      otherPosts: otherPostsOf(this.db, id, this.foldedPosts(id, folds, idx, summary.company, summary.title)),
       postLine: this.postLineOf(id),
       companyResearch: this.companySection(j, pipeline, summary.company),
       companyJobs: this.companyJobs(j, idx),

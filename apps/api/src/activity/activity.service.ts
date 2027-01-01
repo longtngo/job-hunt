@@ -7,12 +7,12 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from
 import type { DbHandle } from '../db/db';
 import { duplicateAnswers, jobs, learnRuns, ratingEvents, rounds, runs, searches, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
-import { CLOCK, labeller, matchOutput, runMessage, runsById } from '../jobs/jobs.service';
+import { CLOCK, isUnfold, labeller, matchOutput, runMessage, runsById } from '../jobs/jobs.service';
 
 const DONE: Record<RunKind, string> = { read: 'Read the post', match: 'Checked for copies', screen: 'Quick check', research: 'Researched the company', score: 'Scored', round: 'Prepared for round', posts: 'Looked for other posts' };
 const FAILED: Record<RunKind, string> = { read: 'Reading the post failed', match: 'Copy check failed', screen: 'Quick check failed', research: 'Research failed', score: 'Scoring failed', round: 'Round prep failed', posts: 'Looking for other posts failed' };
 const MOVED = copy.copies.movedHistory;
-/** "Moved to Finished by the AI as a copy: same job as <Company - Title>, 92% sure" from the move's match output and the original it names. */
+/** "Added by the AI to a job you have: same job as <Company - Title>, 92% sure" from the move's match output and the original it names. */
 const movedText = (o: ReturnType<typeof matchOutput>, label: ReturnType<typeof labeller>): string => {
   const orig = o?.copyOf == null ? undefined : label(o.copyOf);
   if (!o || !orig) return MOVED;
@@ -51,7 +51,7 @@ export class ActivityService {
       if (!found.has(h.jobId)) found.set(h.jobId, h.name);
     }
     const rows = db.select({
-      jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, system: isNull(statusEvents.undoJson), at: statusEvents.at,
+      jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, undoJson: statusEvents.undoJson, at: statusEvents.at,
       id: statusEvents.id, dupRun: statusEvents.dupRun, closed: isNotNull(statusEvents.closedJson), backFrom: statusEvents.backFrom,
       dismissScore: statusEvents.dismissScore, dismissBelow: statusEvents.dismissBelow, refreshScore: statusEvents.refreshScore, byHand: jobs.byHand,
     }).from(statusEvents).innerJoin(jobs, eq(jobs.id, statusEvents.jobId)).orderBy(desc(statusEvents.at), desc(statusEvents.id)).all();
@@ -75,7 +75,8 @@ export class ActivityService {
     for (const r of rows) {
       const base = { at: r.at, jobId: r.jobId, detail: r.note ? `Note: ${r.note}` : null };
       const name = found.get(r.jobId);
-      const same = answerOf(r); // only a done -> initialized event that follows a move has one
+      // An unfold is "Different job" whether or not it had a check to answer; else only a done -> initialized event that follows a move has one.
+      const same = isUnfold({ fromStatus: r.from, toStatus: r.to, undoJson: r.undoJson }) ? false : answerOf(r);
       if (r.from === null) {
         out.push(ev({ ...base, kind: 'added', who: name === undefined ? 'you' : 'app', text: r.byHand ? copy.addedByHand : name === undefined ? copy.linkAdded : `Found by search "${name}"` }));
       } else if (r.from === 'initialized' && r.to === 'ingested') {
@@ -90,7 +91,7 @@ export class ActivityService {
       } else if (r.to === 'done') {
         const passed = r.from === 'ingested' && r.outcome === 'Abandoned';
         out.push(ev({ ...base, kind: passed ? 'dismiss' : 'status', who: 'you', text: passed ? 'Passed' : r.outcome ? `Finished: ${r.outcome}` : `Moved to ${statusLabel('done')}` }));
-      } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.system) {
+      } else if (r.from === 'snoozed' && r.note === SNOOZE_WAKE_NOTE && r.undoJson === null) {
         out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: SNOOZE_WAKE_NOTE })); // the waker stores the sentence as the note: shown once
       } else if (r.backFrom !== null) {
         out.push(ev({ ...base, detail: null, kind: 'status', who: 'app', text: r.note! }));

@@ -51,3 +51,10 @@ it('useRemoved redraws on × and Undo', () => {
   act(() => restorePost(1, 'a'));
   expect(result.current.get('a')?.removed).toBe(false);
 });
+
+it('a post taken off with × does not hide a folded link of the same address', () => {
+  resetRemoved();
+  const plain = { urlKey: 'a', url: 'https://a.example/1', site: 'A', title: null, employer: false };
+  removePost(1, plain, 0);
+  expect(rowsOf([{ ...plain, folded: { jobId: 9, at: '2026-12-20T12:00:00.000Z' } }], removedOf(1)).map((r) => r.removed)).toEqual([false]);
+});

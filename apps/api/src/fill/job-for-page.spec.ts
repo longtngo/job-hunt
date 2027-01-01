@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { urlKey } from '@jh/shared';
+import { eq } from 'drizzle-orm';
 import { openDb, type DbHandle } from '../db/db';
-import { jobPosts, jobs } from '../db/schema';
+import { jobPosts, jobs, runs, statusEvents } from '../db/schema';
 import { jobForPage } from './job-for-page';
 
 const U = '0b6c9a1e-1111-4222-8333-944455556666';
@@ -19,7 +20,7 @@ const add = (url: string) => {
   if ('invalid' in k) throw new Error(url);
   return h.db.insert(jobs).values({ url: k.canonicalUrl, urlKey: k.key, status: 'ingested', statusChangedAt: new Date(), createdAt: new Date() }).returning({ id: jobs.id }).get().id;
 };
-const find = (pageUrl: string, frameUrl?: string) => jobForPage(h.db, { pageUrl, frameUrl });
+const find = (pageUrl: string, frameUrl?: string) => jobForPage(h, { pageUrl, frameUrl });
 /** Another post of `jobId`, as a posts search stores it. */
 const post = (jobId: number, url: string, removed = false) => {
   const k = urlKey(url);
@@ -189,5 +190,22 @@ describe('jobForPage and a job\'s other posts', () => {
     expect(find('https://acme.test/careers/x', frame)).toEqual({ maybe: a });
     expect(find('https://acme.test/careers/x', 'https://evil.test/f')).toEqual({ maybe: b });
     expect(find('https://job-boards.greenhouse.io/acme/jobs/4455?x=1', 'https://evil.test/f')).toBeNull();
+  });
+
+  it('copies of one posting under two jobs: the newest one\'s job, and what was said of the other does not make it sure', () => {
+    const a = add('https://acme.test/a'), b = add('https://acme.test/b');
+    /** A finished copy of `of` under the posting's link `url`; `note`: the user's own words, else the app's move is not said. */
+    const copyOf = (of: number, url: string) => {
+      const id = add(url);
+      h.db.update(jobs).set({ status: 'done', outcome: 'Abandoned', duplicateOf: of }).where(eq(jobs.id, id)).run();
+      h.db.insert(statusEvents).values({ jobId: id, fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', note: 'duplicate', undoJson: '{}', at: new Date() }).run();
+      return id;
+    };
+    copyOf(a, 'https://boards.greenhouse.io/acme/jobs/31');
+    const newest = copyOf(b, 'https://job-boards.greenhouse.io/acme/jobs/31');
+    // the newest is the app's own, unanswered: nothing said about b
+    const run = h.db.insert(runs).values({ jobId: newest, kind: 'match', state: 'done', outputJson: JSON.stringify({ copyOf: b, checked: [b], failed: false, confidence: 90 }), createdAt: new Date() }).returning({ id: runs.id }).get().id;
+    h.db.update(statusEvents).set({ note: null, undoJson: null, dupRun: run }).where(eq(statusEvents.jobId, newest)).run();
+    expect(find('https://job-boards.greenhouse.io/embed/job_app?for=acme&token=31')).toEqual({ maybe: b });
   });
 });

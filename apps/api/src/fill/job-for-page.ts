@@ -3,6 +3,7 @@ import { desc, eq } from 'drizzle-orm';
 import { postingOf, POSTING_ID, urlKey, type Posting } from '@jh/shared';
 import type { DbHandle } from '../db/db';
 import { jobPosts, jobs } from '../db/schema';
+import { foldsOf, rootOf } from '../jobs/duplicates';
 import { knownPost } from '../jobs/job-posts';
 
 const ID_PARAMS = { gh_jid: 'greenhouse', ashby_jid: 'ashby' } as const;
@@ -21,28 +22,32 @@ const idParam = (u: URL, name: keyof typeof ID_PARAMS) => {
 /** `job`: the form's job, by the page's exact key or by a posting's board and id. `maybe`: a link the AI found as another post of a job,
  * or a job number alone (gh_jid / ashby_jid), which any page can carry and many companies' pages share a host, so the user confirms it before
  * anything of it is used. */
-export function jobForPage(db: DbHandle['db'], { pageUrl, frameUrl }: { pageUrl: string; frameUrl?: string }): { job: number } | { maybe: number } | null {
+export function jobForPage(handle: DbHandle, { pageUrl, frameUrl }: { pageUrl: string; frameUrl?: string }): { job: number } | { maybe: number } | null {
   const k = urlKey(pageUrl); // refuses whatever is not an http(s) address
   if ('invalid' in k) return null;
   const page = new URL(pageUrl.trim());
-  const byKey = () => {
-    const row = db.select({ id: jobs.id }).from(jobs).where(eq(jobs.urlKey, k.key)).get();
-    return row ? { job: row.id } : null;
+  const { db } = handle;
+  /** The job that the links of the jobs `ids` belong to (a copy's is its job's), from the first; asked first when only a copy the app found has them. */
+  const stored = (ids: number[]) => {
+    if (!ids.length) return null;
+    const folds = foldsOf(handle);
+    const root = rootOf(handle, ids[0]);
+    return ids.some((id) => id === root || (folds.get(id)?.root === root && folds.get(id)!.said)) ? { job: root } : { maybe: root };
   };
+  const byKey = () => stored(db.select({ id: jobs.id }).from(jobs).where(eq(jobs.urlKey, k.key)).all().map((r) => r.id));
   // ponytail: parses every stored link, once per call (measured: see the b95 task 5a report). Upgrade: a stored posting column.
   let links: { id: number; url: string }[] | undefined;
   const all = () => (links ??= db.select({ id: jobs.id, url: jobs.url }).from(jobs).orderBy(desc(jobs.id)).all());
   const postings = () => all().map((r) => ({ ...r, posting: postingOf(r.url) }));
   const samePosting = (p: Posting | null) => {
     if (!p?.id) return null;
-    const hit = postings().find(({ posting: s }) => s?.vendor === p.vendor && s.board === p.board && s.id === p.id);
-    return hit ? { job: hit.id } : null;
+    return stored(postings().filter(({ posting: s }) => s?.vendor === p.vendor && s.board === p.board && s.id === p.id).map((r) => r.id));
   };
 
   // A page stored as another post of a job. The AI found that link, so it is a question.
   const postAt = (key: string, url: string) => {
     const hit = knownPost(db, key, { url });
-    return hit ? { maybe: hit.owner } : null;
+    return hit ? { maybe: rootOf(handle, hit.owner) } : null;
   };
   const otherPost = (url: string) => {
     const at = urlKey(url), p = postingOf(url);
@@ -67,7 +72,10 @@ export function jobForPage(db: DbHandle['db'], { pageUrl, frameUrl }: { pageUrl:
   const [name] = given;
   const id = idParam(page, name);
   if (!id) return null;
-  const only = (rows: { id: number }[]) => (rows.length === 1 ? { maybe: rows[0].id } : null);
+  const only = (rows: { id: number }[]) => {
+    const roots = [...new Set(rows.map((r) => rootOf(handle, r.id)))]; // a job and its copies are one
+    return roots.length === 1 ? { maybe: roots[0] } : null;
+  };
   // The same site is the same host and port, `www.` aside: other subdomains (careers., jobs.) count as other sites on purpose.
   const onSite = all().filter((r) => {
     const u = parsed(r.url);

@@ -73,6 +73,13 @@ const dates = async (from: string | null, to: string | null) => {
 };
 
 describe('ActivityPage states', () => {
+  it('names a link folded into a job you have, which is no job of the list', async () => {
+    events = [ev({ jobId: 7 })];
+    server.use(http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 5, folded: [{ jobId: 7, company: 'Folded Co', title: 'Cook', url: 'https://x.test/7' }] })));
+    show();
+    expect(await screen.findByText(/Folded Co, Cook/)).toBeTruthy();
+  });
+
   it('loading shows a busy skeleton, then the page', async () => {
     events = many(1);
     const { container } = show();

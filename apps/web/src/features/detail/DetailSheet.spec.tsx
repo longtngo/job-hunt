@@ -108,11 +108,11 @@ describe('DetailSheet', () => {
       openHist();
       expect(screen.getByText(`1 other job: 1 ${word}. It is a different role.`)).toBeTruthy();
     });
-    it('a move the AI made as a copy reads "Moved to Finished by the AI as a copy", not how it ended', async () => {
+    it('a move the AI made as a copy reads "Added by the AI to a job you have", not how it ended', async () => {
       const hist = [{ kind: 'done', outcome: 'Abandoned', byAi: true, at: '2026-12-16T12:00:00Z' }];
       await open(detail(5, { company: 'Rula', companyJobs: [o(1, false, { history: hist })] }));
       const li = within(openHist()).getByRole('listitem');
-      expect(within(li).getByText('Moved to Finished by the AI as a copy Dec 16')).toBeTruthy();
+      expect(within(li).getByText('Added by the AI to a job you have Dec 16')).toBeTruthy();
       expect(within(li).queryByText(/Passed|Filtered/)).toBeNull();
     });
     it('a title-matched same job reads "Same role", not the AI wording', async () => {
@@ -2322,8 +2322,8 @@ describe('DetailSheet', () => {
     const o = (id: number, over: object) => ({ ...valon, id, title: `T${id}`, same: true, history: [{ kind: 'done' as const, outcome: 'Abandoned' as const, byAi: true as const, at: found, ...over }] });
     await open(detail(5, { company: 'Valon', companyJobs: [o(3, { byPost: true }), o(1, {})] }));
     const items = within(openHist('Valon')).getAllByRole('listitem');
-    expect(within(items[0]).getByText('Moved to Finished as another post Dec 20')).toBeTruthy();
-    expect(within(items[1]).getByText('Moved to Finished by the AI as a copy Dec 20')).toBeTruthy();
+    expect(within(items[0]).getByText('Added as another post Dec 20')).toBeTruthy();
+    expect(within(items[1]).getByText('Added by the AI to a job you have Dec 20')).toBeTruthy();
   });
 
   it('an overridden copy keeps Re-score and shows the sheet note with Undo; a similar role shows its sentence', async () => {

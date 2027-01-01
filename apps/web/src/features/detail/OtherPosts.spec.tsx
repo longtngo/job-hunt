@@ -1,13 +1,14 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { type JobDetail, type OtherPost, type OtherPosts as View } from '@jh/shared';
+import { copy, type JobDetail, type OtherPost, type OtherPosts as View } from '@jh/shared';
 import { server } from '../../test/setup';
 import { detail, openTab, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import { resetRemoved } from './other-posts';
+import { toast } from '@/lib/messages';
 
-vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: { error: vi.fn() } }));
+vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
 const post = (urlKey: string, site: string, title: string | null = null, employer = false, url = `https://${urlKey.replace(/\W/g, '')}.example/1`): OtherPost => ({ urlKey, site, title, employer, url });
 // A hostile key and title: the key is only ever a React key and a request field, the title only text.
@@ -257,6 +258,33 @@ it('a press on Undo or × within 350 ms of the one before does nothing, by point
   expect(rowRemoved('freehire.dev')).toBe(true);
   wait();
   fireEvent.click(x('Ashby'), { detail: 0 });
+  expect(rowRemoved('Ashby')).toBe(true);
+  await settle();
+});
+
+it("Different job names the link's own title and company, not the open job's", async () => {
+  const link: OtherPost = { ...post('l', 'LinkedIn', 'Staff Engineer'), folded: { jobId: 9, at: '2026-12-20T12:00:00.000Z' } };
+  server.use(http.post('*/api/jobs/9/unfold', () => HttpResponse.json({ eventId: 1 })));
+  served = job(done([link]));
+  const client = testQueryClient();
+  render(<QueryClientProvider client={client}><DetailSheet id={served.id} onClose={vi.fn()} /></QueryClientProvider>);
+  await openTab(/^(Job p|P)ost$/);
+  client.setQueryData(['jobs'], { jobs: [], folded: [{ jobId: 9, company: 'Agency', title: 'Role 101', url: link.url }] });
+  openRows();
+  fireEvent.click(screen.getByRole('button', { name: 'Different job: LinkedIn' }), { detail: 1 });
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(copy.folded.own('Role 101, Agency'), expect.anything()));
+});
+
+it('when a folded row leaves, the row that moves up takes no press for 350 ms', async () => {
+  const link: OtherPost = { ...post('l', 'LinkedIn'), folded: { jobId: 9, at: '2026-12-20T12:00:00.000Z' } };
+  server.use(http.post('*/api/jobs/9/unfold', () => { served = job(done()); return HttpResponse.json({ eventId: 1 }); }));
+  await open(job(done([link, ...ITEMS])));
+  openRows();
+  fireEvent.click(screen.getByRole('button', { name: 'Different job: LinkedIn' }), { detail: 1 });
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Different job: LinkedIn' })).toBeNull());
+  fireEvent.click(x('Ashby'), { detail: 1 });
+  expect(rowRemoved('Ashby')).toBe(false);
+  press(() => x('Ashby'));
   expect(rowRemoved('Ashby')).toBe(true);
   await settle();
 });

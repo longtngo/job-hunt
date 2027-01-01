@@ -1,5 +1,6 @@
-import { ACTIVITY_KINDS, IsoDate, MIN_DAY, addDays, daysBetween, endedWord, localDay, statusLabel, type ActivityEvent, type ActivityKind, type ActivityWho, type JobSummary } from '@jh/shared';
+import { copy, ACTIVITY_KINDS, IsoDate, MIN_DAY, addDays, daysBetween, endedWord, localDay, statusLabel, type ActivityEvent, type ActivityKind, type ActivityWho, type JobSummary } from '@jh/shared';
 import { jobInSentence } from '@/lib/format';
+import type { NamedJob } from '@/lib/folded';
 
 export type Preset = 'today' | '7' | '30' | 'month' | 'all' | 'custom';
 export type TileKey = 'added' | 'applied' | 'rounds' | 'dismissed' | 'rated' | 'failed';
@@ -59,16 +60,16 @@ export function words(text: string, ended?: JobSummary['ended']): string {
 
 /** The kind a row counts as, by what it reads: the server stores some passes and filtered copies as stage changes. Row, totals, menu and
  * chart all take it from here. */
-const kindOf = (kind: ActivityKind, text: string): ActivityKind => (kind === 'status' && /^(Passed$|Filtered\b)/.test(text) ? 'dismiss' : kind);
+const kindOf = (kind: ActivityKind, text: string): ActivityKind => (kind === 'status' && (/^(Passed$|Filtered\b)/.test(text) || text.startsWith(copy.copies.movedHistory)) ? 'dismiss' : kind);
 
 /** Memo 2 (depends on rows and jobs): the words shown, the job's name and the lowercased search text. Rows arrive newest first. */
-export function withNames(rows: ReturnType<typeof withDays>, jobs: JobSummary[] | undefined): Row[] {
+export function withNames(rows: ReturnType<typeof withDays>, jobs: NamedJob[] | undefined): Row[] {
   const byId = new Map(jobs?.map((j) => [j.id, j]));
   const moved = new Set<number>(); // jobs whose newest move is already past
   return rows.map((r) => {
     const job = r.jobId == null ? undefined : byId.get(r.jobId);
     const name = r.jobId == null ? '' : job ? [jobInSentence(job), job.title].filter(Boolean).join(', ') : `Job #${r.jobId}`;
-    let ended: JobSummary['ended'];
+    let ended: NamedJob['ended'];
     if (r.jobId != null && (r.kind === 'status' || r.kind === 'dismiss') && r.text !== 'Archived' && !moved.has(r.jobId)) { moved.add(r.jobId); ended = job?.ended; }
     const text = words(r.text, ended);
     // In the order a row reads, so a row can be searched as it stands.

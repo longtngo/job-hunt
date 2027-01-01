@@ -1,9 +1,10 @@
-import type { OtherPosts } from '@jh/shared';
+import type { OtherPost, OtherPosts } from '@jh/shared';
 import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
-import { jobPosts, jobs, runs } from '../db/schema';
+import { jobPosts, jobs, profile, runs } from '../db/schema';
 import { appliedOf } from './applied';
 import { closedJobIds } from './closed';
+import { foldsIn } from './duplicates';
 // jobs.service will import this module: use these only inside function bodies, so the import cycle stays harmless.
 import { copySkip, dismissedOf, sameBoardOtherPosting } from './jobs.service';
 
@@ -40,24 +41,34 @@ export function storePosts(db: Db, jobId: number, posts: StoredPost[], at: Date)
   }
 }
 
-/** The job whose live post has `key`, so the link `me.url` is another post of it; null when none. Never an owner that is `me`, closed,
- * flagged a copy of `me`, in a pair dismissed with `me`, or another posting on `me`'s own job board. With `me.createdAt` (a job already
+/** The job whose live post has `key`, so the link `me.url` is another post of it; null when none. Never an owner that is `me`, closed
+ * (itself, or the job it folds into), flagged a copy of `me`, in a pair dismissed with `me`, or another posting on `me`'s own job board. With `me.createdAt` (a job already
  * added), only a post stored before that answers. Applied owners first, then the newest. */
 export function knownPost(
   db: DbHandle['db'],
   key: string,
   me: { id?: number; url: string; createdAt?: Date; notDuplicates?: number[] | null; notDuplicateOf?: number | null },
+  { ownJobs = false } = {}, // leave out owners that are folded copies
 ): { owner: number; confidence: number; createdAt: Date } | null {
   const found = db.select({ post: jobPosts, job: jobs }).from(jobPosts).innerJoin(jobs, eq(jobs.id, jobPosts.jobId))
     .where(and(eq(jobPosts.urlKey, key), isNull(jobPosts.removedAt), me.createdAt && lt(jobPosts.createdAt, me.createdAt))).all();
   if (!found.length) return null; // the usual case: spare the closed and applied reads
   const closed = closedJobIds(db);
   // A link that is not a job yet has no id: -1 names no row.
-  const skip = copySkip({ id: me.id ?? -1, notDuplicates: me.notDuplicates ?? null, notDuplicateOf: me.notDuplicateOf ?? null });
-  const ok = found.filter(({ job: o }) => !skip(o) && !closed.has(o.id) && !sameBoardOtherPosting(o.url, me.url));
+  const skip = copySkip(db, { id: me.id ?? -1, notDuplicates: me.notDuplicates ?? null, notDuplicateOf: me.notDuplicateOf ?? null });
+  const folds = foldsIn(db);
+  const ok = found.filter(({ job: o }) => !skip(o) && !(ownJobs && folds.has(o.id)) && !closed.has(folds.get(o.id)?.root ?? o.id) && !sameBoardOtherPosting(o.url, me.url));
   const applied = appliedOf(db, ok.map((r) => r.job.id));
   const [best] = ok.sort((a, b) => Number(applied.has(b.job.id)) - Number(applied.has(a.job.id)) || b.job.id - a.job.id);
   return best ? { owner: best.job.id, confidence: best.post.confidence, createdAt: best.post.createdAt } : null;
+}
+
+/** The job a link that is no job is sure to be another post of: a known post the app would move by itself (Duplicates on, at or above its line).
+ * A folded copy's post is not one: the job it folds into would list it nowhere. */
+export function sureKnownPost(db: DbHandle['db'], key: string, url: string): number | null {
+  const p = db.select({ on: profile.dupAutoOn, min: profile.dupAutoMin }).from(profile).where(eq(profile.id, 1)).get()!;
+  const kp = p.on ? knownPost(db, key, { url }, { ownJobs: true }) : null;
+  return kp && kp.confidence >= p.min ? kp.owner : null;
 }
 
 /** An answer ("not the same job") takes the owner's post off its list. Over a person's own removal it is `both`: their Undo cannot bring it
@@ -91,12 +102,15 @@ export function writePostRemoved(db: Db, jobId: number, key: string, removed: bo
 }
 
 /** The job page's section: its live posts (employer's site first, then by site name) and where the newest posts run stands. A dismissed pair's
- * link is left out on read, so the answer's Undo brings it back. */
-export function otherPostsOf(db: DbHandle['db'], jobId: number): OtherPosts {
+ * link is left out on read, so the answer's Undo brings it back. `folded`: the job's folded copies, which show whatever was searched and
+ * win over a live post of the same link. */
+export function otherPostsOf(db: DbHandle['db'], jobId: number, folded: OtherPost[] = []): OtherPosts {
   const live = db.select({ urlKey: jobPosts.urlKey, url: jobPosts.url, site: jobPosts.site, title: jobPosts.title, employer: jobPosts.employer })
     .from(jobPosts).where(and(eq(jobPosts.jobId, jobId), isNull(jobPosts.removedAt))).all();
   const skip = live.length ? dismissedKeys(db, jobId) : new Set<string>(); // a detail is polled: no pair read for an empty list
-  const items = live.filter((p) => !skip.has(p.urlKey))
+  const posts = live.filter((p) => !skip.has(p.urlKey));
+  const taken = new Set(folded.map((f) => f.urlKey));
+  const items = [...folded, ...posts.filter((p) => !taken.has(p.urlKey))]
     .sort((a, b) => Number(b.employer) - Number(a.employer) || a.site.localeCompare(b.site));
   const r = db.select({ state: runs.state, errorKind: runs.errorKind, finishedAt: runs.finishedAt, model: runs.model }).from(runs)
     .where(and(eq(runs.jobId, jobId), eq(runs.kind, 'posts'), ne(runs.state, 'superseded'))).orderBy(desc(runs.id)).limit(1).get();
@@ -104,7 +118,7 @@ export function otherPostsOf(db: DbHandle['db'], jobId: number): OtherPosts {
     // 'done' with nothing to show is not a search that found nothing (backlog 212): either a row stands for this job, taken off
     // since with × or by a "Different job" answer, or nothing was searched at all, because the job has no known company and the
     // handler stores no model then. Both are hidden, so they say 'not-searched'.
-    if (!items.length && (r.model === null || db.select({ id: jobPosts.id }).from(jobPosts).where(eq(jobPosts.jobId, jobId)).limit(1).get())) return { state: 'not-searched', items };
+    if (!posts.length && (r.model === null || db.select({ id: jobPosts.id }).from(jobPosts).where(eq(jobPosts.jobId, jobId)).limit(1).get())) return { state: 'not-searched', items };
     return { state: 'done', searchedAt: r.finishedAt?.toISOString(), items };
   }
   if (r?.state === 'queued' || r?.state === 'running') return { state: 'loading', items };

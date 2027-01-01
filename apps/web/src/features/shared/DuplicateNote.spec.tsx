@@ -43,9 +43,9 @@ beforeEach(() => {
 });
 
 describe('DuplicateNote on a copy the AI moved to Done', () => {
-  it('says "Moved to Finished by the AI, 92% sure" with the other job and its state, and the two answers', async () => {
+  it('says "Added to a job you have by the AI, 92% sure" with the other job and its state, and the two answers', async () => {
     show(moved());
-    expect(screen.getByText('Moved to Finished by the AI, 92% sure.')).toBeTruthy();
+    expect(screen.getByText('Added to a job you have by the AI, 92% sure.')).toBeTruthy();
     expect(screen.getByText(/Same job as/).textContent).toContain('Zillow - Senior SDE (you applied Dec 4)');
     expect(screen.queryByText(copy.copies.off)).toBeNull(); // the applied-copy block line is not shown on a moved copy
     expect(screen.queryByRole('button', { name: 'Re-apply' })).toBeNull();
@@ -61,9 +61,9 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
     expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
   });
 
-  it('an archived moved copy keeps "Moved to Finished by the AI, N% sure" but offers no answer', () => {
+  it('an archived moved copy keeps "Added to a job you have by the AI, N% sure" but offers no answer', () => {
     show({ ...moved(), archived: true }, undefined, true);
-    expect(screen.getByText('Moved to Finished by the AI, 92% sure.')).toBeTruthy();
+    expect(screen.getByText('Added to a job you have by the AI, 92% sure.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Different' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Re-apply' })).toBeNull();
     cleanup();
@@ -96,14 +96,14 @@ describe('DuplicateNote on a copy the AI moved to Done', () => {
 
   it('only for a copy whose summary names its move; any other keeps today\'s note', () => {
     show();
-    expect(screen.queryByText(/Moved to Finished by the AI/)).toBeNull();
+    expect(screen.queryByText(/Added to a job you have by the AI/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Different' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Re-apply' })).toBeTruthy();
   });
 
   it('a listed move whose job names no original keeps today\'s note (nothing to name)', () => {
     show({ ...moved(), duplicateOf: null });
-    expect(screen.queryByText(/Moved to Finished by the AI/)).toBeNull();
+    expect(screen.queryByText(/Added to a job you have by the AI/)).toBeNull();
     expect(screen.getByText(/Looks like the same role as/)).toBeTruthy();
   });
 
@@ -215,10 +215,16 @@ describe('DuplicateNote on a copy waiting for the user (Board card and sheet)', 
   it('Same posts jobs/<id>/same and its toast Undo posts status/undo with that event', async () => {
     waiting({}, line);
     fireEvent.click(screen.getByRole('button', { name: 'Same' }));
-    const t = (await screen.findByText(copy.copies.sameToast('Co1'))).closest('[data-message-bar]') as HTMLElement;
+    const t = (await screen.findByText('Link added to Senior SDE, Zillow (in Finished).')).closest('[data-message-bar]') as HTMLElement;
     expect(calls).toEqual([{ url: '/api/jobs/1/same', body: null }]);
     fireEvent.click(within(t).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls[1]).toEqual({ url: '/api/jobs/1/status/undo', body: { eventId: 77 } }));
+  });
+  it('Same names the job the server says the link went to, not the folded copy it was flagged against', async () => {
+    server.use(http.post('*/api/jobs/:id/same', () => HttpResponse.json({ eventId: 77, into: ref({ id: 5, title: 'Staff SDE', company: 'Redfin' }) })));
+    waiting({}, line);
+    fireEvent.click(screen.getByRole('button', { name: 'Same' }));
+    expect(await screen.findByText('Link added to Staff SDE, Redfin (in Finished).')).toBeTruthy();
   });
   it('Different says so, and its Undo names the job it was flagged against', async () => {
     server.use(http.post('*/api/jobs/:id/not-duplicate/undo', async ({ request }) => { calls.push({ url: new URL(request.url).pathname, body: await request.json() }); return new HttpResponse(null, { status: 202 }); }));
@@ -361,15 +367,15 @@ describe('a copy that is another post of a job you have', () => {
 });
 
 describe('history lines', () => {
-  it('a move for a known post reads "Moved to Finished as another post", an AI move keeps its words', () => {
+  it('a move for a known post reads "Added as another post", an AI move keeps its words', () => {
     const at = DEC4;
-    expect(historyLine([{ kind: 'done', outcome: 'Abandoned', byAi: true, byPost: true, at }])).toBe('Moved to Finished as another post on Dec 4');
-    expect(historyLine([{ kind: 'done', outcome: 'Abandoned', byAi: true, at }])).toBe('Moved to Finished by the AI as a copy on Dec 4');
+    expect(historyLine([{ kind: 'done', outcome: 'Abandoned', byAi: true, byPost: true, at }])).toBe('Added as another post on Dec 4');
+    expect(historyLine([{ kind: 'done', outcome: 'Abandoned', byAi: true, at }])).toBe('Added by the AI to a job you have on Dec 4');
   });
 
   const done = (o: Partial<HistoryItem>): HistoryItem => ({ kind: 'done', outcome: 'Abandoned', at: DEC16, ...o });
-  it('a move the AI made reads "Moved to Finished by the AI as a copy", never "You set it aside"', () => {
-    expect(historyLine([done({ byAi: true })])).toBe('Moved to Finished by the AI as a copy on Dec 16');
+  it('a move the AI made reads "Added by the AI to a job you have", never "You set it aside"', () => {
+    expect(historyLine([done({ byAi: true })])).toBe('Added by the AI to a job you have on Dec 16');
     expect(historyLine([done({})])).toBe('You set it aside on Dec 16');
   });
   it('paren(): the other job\'s state, rejection first, then application, then the Inbox; empty for none', () => {
@@ -574,7 +580,7 @@ describe('DuplicateNote with several look-alikes', () => {
   it('waiting card: headline, effect, quiet line, rows in look order', () => {
     draw(post());
     expect(heading()).toBe('4 jobs to answer. AI: 2 look the same.');
-    for (const s of ['Same moves this post to Finished.', '2 other jobs checked: not alike.', '“Different from all 4” records them too.']) expect(text()).toContain(s);
+    for (const s of ['Same adds this link to that job.', '2 other jobs checked: not alike.', '“Different from all 4” records them too.']) expect(text()).toContain(s);
     expect([...document.querySelectorAll('li')].map((l) => l.dataset.id)).toEqual(['807', '949', '983', '131']);
     expect(row(807).getByText('AI: different, 70%')).toBeTruthy();
     expect(row(949).getByText('AI: same, 82%')).toBeTruthy();
@@ -766,7 +772,7 @@ describe('DuplicateNote with several look-alikes', () => {
 
   it('AI-moved copy: the flagged look\'s number, the count after one answer, and each answer names its job', async () => {
     const r = draw(movedPost(PAIR()));
-    for (const s of ['Looks like the same job as:', 'And 1 more.', 'The AI is 88% sure, so filtered out.', 'Same keeps this post filtered out.']) expect(text()).toContain(s);
+    for (const s of ['Looks like the same job as:', 'And 1 more.', 'The AI is 88% sure, so it was added to that job.', 'Same keeps this link on that job.']) expect(text()).toContain(s);
     expect(text()).not.toContain('90%');
     fireEvent.click(btn(949, 'Different'));
     await waitFor(() => expect(posted).toEqual([{ url: 'duplicate-answer', body: { same: false, eventId: 10, others: [949] } }]));
@@ -915,7 +921,7 @@ describe('DuplicateNote with several look-alikes', () => {
     fireEvent.click(btn(131, name));
     r.redraw(post(next));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
-    await screen.findByText(name === 'Same' ? copy.copies.sameToast('Co1') : 'Different from all 4. Now scoring.');
+    await screen.findByText(name === 'Same' ? 'Link added to Role 131, Co1 (in Finished).' : 'Different from all 4. Now scoring.');
   });
 
   it('a known post with no date says it is another post, with no dangling words', () => {
@@ -997,6 +1003,14 @@ describe('ComparePosts, several look-alikes', () => {
     expect(count()).toBe('1 of 2 in table.');
     expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
     expect(document.querySelector('table')!.style.width).toBe(''); // one look-alike: the table fills the box
+  });
+
+  it('a column has Open post only for a web address', () => {
+    const looks = LOOKS();
+    looks[0].job = { ...looks[0].job, url: 'javascript:alert(1)' };
+    const j = post({ looks, duplicateOf: looks[0].job });
+    draw(j);
+    expect(table().getAllByRole('link', { name: /^Open post/ }).map((a) => a.getAttribute('href'))).toEqual([j.url, 'https://x.test/131']);
   });
 
   it('rows Company, Title, Site, Pay, Place mark each differing cell "Different", and no equal cell', () => {
@@ -1106,9 +1120,9 @@ describe('ComparePosts, several look-alikes', () => {
     }
   });
 
-  it('after Same, "This post" reads "Finished as a copy"', () => {
+  it('after Same, "This post" reads "Another post"', () => {
     draw(post({ moved: { eventId: 5, confidence: 82 }, stopped: false, status: 'done', looks: [{ ...LOOKS()[0], same: true }, LOOKS()[1]] }));
-    expect(document.querySelector('thead th')!.textContent).toContain('This postFinished as a copy');
+    expect(document.querySelector('thead th')!.textContent).toContain('This postAnother post');
   });
 
   it('Your answer: a named group with Same and Different, then "You said Different" with Undo; focus stays in the column', async () => {

@@ -83,6 +83,9 @@ export interface DetailSheetProps {
   onInbox?: () => void;
   /** The words of a phone page's Back. */
   back?: string;
+  /** The words of the way back from a folded link's Compare, and its opening from a job's other posts (JobView). */
+  linkBack?: string;
+  onCompare?: (copy: number) => void;
   companyLink?: CompanyLink;
   step?: ReactNode;
   quiet?: boolean;
@@ -104,7 +107,7 @@ export interface DetailSheetProps {
 
 /** The job, in the place `mode` names. It alone holds what the three share: the Escape rules, the note box and its unsaved text, and where
  * focus starts. `onOpen` switches to another job; `onLearned` takes you to what the scorer learned. */
-export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, closedUnder, toDecide, back, companyLink, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
+export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, closedUnder, toDecide, back, linkBack, onCompare, companyLink, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
   const bar = useContext(JobBar);
   const compact = useCompact();
   const chat = useContext(ChatOn);
@@ -134,12 +137,14 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
   escape.current = (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || id == null || hidden) return;
     const t = e.target as Node;
-    if (t !== document.body && !box.current?.contains(t) && !(closable && (t as Element).matches?.('article[data-job-id]'))) return;
+    // A folded link's Compare goes back to where it was opened from, beside a list too (backlog 289).
+    const out = closable || (data?.id === id && !!data.foldedInto);
+    if (t !== document.body && !box.current?.contains(t) && !(out && (t as Element).matches?.('article[data-job-id]'))) return;
     if (ownEscape(t)) return;
     if (dropScores()) e.preventDefault();
     // The chat beside the job goes first, one step at a time.
     else if (chat.on === id) { e.preventDefault(); chat.close(); }
-    else if (mode === 'page' || closable) { e.preventDefault(); onClose(); }
+    else if (mode === 'page' || out) { e.preventDefault(); onClose(); }
   };
   useEffect(() => {
     const on = (e: KeyboardEvent) => escape.current(e);
@@ -168,7 +173,7 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
   const out = mode === 'page' ? (back ?? 'Back') : closable ? undefined : null;
   const head = { onClose: () => onClose(), back: out };
   const body = id == null ? empty
-    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} closedUnder={closedUnder} toDecide={toDecide} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} companyLink={companyLink} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} opened={opened} stays={stays} />
+    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} closedUnder={closedUnder} toDecide={toDecide} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} linkBack={linkBack} onCompare={onCompare} companyLink={companyLink} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} opened={opened} stays={stays} />
     : gone ? <Missing id={id} gone {...head} onInbox={onInbox} />
     : error ? (
       <Notice id={id} title="Couldn't load this job" {...head}>

@@ -10,6 +10,7 @@ import { AiTimeout, TIMEOUT_MS } from '../ai/tasks';
 import { putCareer, readCareer, saveCareer, type CareerRow } from '../career/state';
 import { sourceText } from '../career/text';
 import type { DbHandle } from '../db/db';
+import { foldsOf } from '../jobs/duplicates';
 import { profile, resumeDrafts, resumes, skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
 import { CLOCK } from '../jobs/jobs.service';
@@ -102,9 +103,10 @@ export class WordingService implements OnModuleInit, OnModuleDestroy {
   }
 
   private matches(): { jobId: number; match: StoredMatch }[] {
+    const folds = foldsOf(this.handle); // a folded copy is not a job
     return this.db.select({ jobId: skillMatches.jobId, json: skillMatches.replyJson }).from(skillMatches).where(isNotNull(skillMatches.replyJson)).all()
       .flatMap(({ jobId, json }) => {
-        const match = StoredMatch.safeParse(storedObject(json)).data;
+        const match = folds.has(jobId) ? undefined : StoredMatch.safeParse(storedObject(json)).data;
         return match ? [{ jobId, match }] : [];
       });
   }

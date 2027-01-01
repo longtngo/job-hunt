@@ -12,6 +12,7 @@ import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { DatesDialog, Filters, WHO_LABEL, rangeLabel } from './Filters';
 import { DEFAULT_FILTERS, KINDS, TILES, busiest as busiestOf, chartDays, differs, matcher, withDays, withNames, type ActivityFilters, type Row } from './logic';
+import { namedJobs } from '@/lib/folded';
 
 const PAGE = 60;
 // ponytail: job grouping pages 20 jobs at a time (a job holds many rows); upgrade path: size the page by rows if groups get huge.
@@ -140,7 +141,7 @@ export function ActivityPage({ filters: f, onFilters, onOpen, onAdd }: { filters
   const set = (n: ActivityFilters) => onFilters({ ...n, kept: undefined });
   const events = Array.isArray(data?.events) ? data.events : undefined;
   const dated = useMemo(() => withDays(events ?? []), [events]);
-  const all = useMemo(() => withNames(dated, jobs.data?.jobs), [dated, jobs.data?.jobs]);
+  const all = useMemo(() => withNames(dated, jobs.data && namedJobs(jobs.data)), [dated, jobs.data?.jobs, jobs.data?.folded]);
 
   const byId = useMemo(() => new Map(groupBy(all, (x) => x.jobId)), [all]); // each job's events, newest first, filters ignored
   // The one test of what is shown: the list, the day counts, the chart and the tiles are all counted with it.

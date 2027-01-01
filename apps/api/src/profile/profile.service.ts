@@ -5,7 +5,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
 import { career, duplicateAnswers, jobs, profile, runs } from '../db/schema';
-import { copyOfOutput, lookOf, newestAnswers } from '../jobs/duplicates';
+import { copyOfOutput, foldsOf, lookOf, newestAnswers } from '../jobs/duplicates';
 import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
 import { DB } from '../db/tokens';
@@ -79,7 +79,9 @@ export class ProfileService {
   private staleAndUnscored(p: ReturnType<ProfileService['row']>): { stale: number[]; unscored: number[] } {
     const out: { stale: number[]; unscored: number[] } = { stale: [], unscored: [] };
     if (profileIsEmpty(p)) return out;
+    const folds = foldsOf(this.handle);
     for (const r of this.handle.sqlite.prepare(SCORES).all() as { jobId: number; realId: number | null; version: number | null; staleOk: string | null; cityType: string | null; city: string | null; salary: string | null; anyDone: number }[]) {
+      if (folds.has(r.jobId)) continue; // a folded copy is not a job
       if (r.realId === null) {
         if (r.anyDone) out.unscored.push(r.jobId);
       } else if (scoreStale({ version: r.version, city: r.cityType === null ? undefined : r.city, salary: r.salary, staleOk: r.staleOk }, p)) out.stale.push(r.jobId);

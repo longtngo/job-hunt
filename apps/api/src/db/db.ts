@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'no
 import { join } from 'node:path';
 import * as schema from './schema';
 
-type Db = BetterSQLite3Database<typeof schema>;
+type Db = BetterSQLite3Database<typeof schema> & { $client: Database.Database };
 export interface DbHandle {
   db: Db;
   sqlite: Database.Database;

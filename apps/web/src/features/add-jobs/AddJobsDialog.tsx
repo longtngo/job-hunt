@@ -14,6 +14,7 @@ import { useCreateJobs, useCreateManual, usePatchJob } from '@/api/hooks';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { BOX, CONTROL, undoOf } from '@/features/profile/SettingRow';
 import { hold, useDrafts } from '@/lib/drafts';
+import { jobAndStanding } from '@/lib/folded';
 import { plural, shortDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { EMPTY_DRAFT, HandForm, type HandDraft } from './HandForm';
@@ -24,7 +25,7 @@ import { placeName } from './where';
  * this dialog, not the caller (the whole list behind it). */
 export interface AddJobsDialogProps { onClose: () => void; onOpen: (id: number) => void; onAdded: (id?: number) => void; draft: HandDraft; onDraft: (d: HandDraft) => void; homeCity?: string | null }
 
-type Row = { line: string; badge: string; ok?: boolean; note?: string; action?: { name: string; run: () => void } };
+type Row = { line: string; badge: string; ok?: boolean; /** The badge is a sentence: it goes under the link, on its own line. */ long?: boolean; note?: string; action?: { name: string; run: () => void } };
 type Tab = 'links' | 'hand';
 const LINKS = 'add-links';
 const HAND = 'add-hand';
@@ -138,7 +139,7 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
       const made = r.created.find((c) => c.url === line);
       if (made) return { line, badge: 'Added', ok: true, action: openIt(made.id) };
       const dup = r.duplicates.find((d) => d.url === line);
-      if (dup) return { line, badge: `Already in ${placeName(jobs, dup)}`, action: openIt(dup.id) };
+      if (dup) return { line, badge: dup.post ? copy.folded.already(jobAndStanding(dup.post)) : `Already in ${placeName(jobs, dup)}`, long: !!dup.post, action: openIt(dup.id) };
       const arc = r.archived.find((a) => a.url === line);
       if (arc) {
         if (restored.includes(arc.id)) return { line, badge: 'Restored', ok: true, action: openIt(arc.id) };
@@ -216,18 +217,23 @@ export function AddJobsDialog({ onClose, onOpen, onAdded, draft: start, onDraft:
             {result && (
               <ul aria-label="What each link is" className="grid max-h-60 grid-cols-[minmax(0,1fr)] gap-1.5 overflow-auto">
                 {/* minmax(0,1fr): a grid track is otherwise as wide as the longest link, pushing each badge out of the dialog. */}
-                {rows(result).map((r, i) => (
-                  <li key={i} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    {r.ok ? <CheckIcon aria-hidden className="size-4 shrink-0 text-hi" /> : <MinusIcon aria-hidden className="size-4 shrink-0 text-mid" />}
-                    {/* A phone-wide row wraps rather than squeeze the link under 10rem: the link keeps the first line and the rest moves below together. */}
-                    <span className="min-w-0 grow basis-[min(10rem,60%)] truncate sm:basis-0" title={r.line}>{r.line}</span>
-                    <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
-                      <span className="text-muted-foreground">{r.badge}</span>
-                      {r.note && <span className="text-xs text-muted-foreground">{r.note}</span>}
-                      {r.action && <Button variant="outline" className={CONTROL} disabled={patch.isPending} onClick={r.action.run}>{r.action.name}</Button>}
-                    </span>
-                  </li>
-                ))}
+                {rows(result).map((r, i) => {
+                  const act = r.action && <Button variant="outline" className={CONTROL} disabled={patch.isPending} onClick={r.action.run}>{r.action.name}</Button>;
+                  return (
+                    <li key={i} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      {r.ok ? <CheckIcon aria-hidden className="size-4 shrink-0 text-hi" /> : <MinusIcon aria-hidden className="size-4 shrink-0 text-mid" />}
+                      {/* A phone-wide row wraps rather than squeeze the link under 10rem: the link keeps the first line and the rest moves below together. */}
+                      <span className={cn('min-w-0 grow truncate', r.long ? 'basis-0' : 'basis-[min(10rem,60%)] sm:basis-0')} title={r.line}>{r.line}</span>
+                      {r.long ? <>{act}<span className="basis-full wrap-anywhere text-muted-foreground">{r.badge}</span></> : (
+                        <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
+                          <span className="min-w-0 wrap-anywhere text-muted-foreground">{r.badge}</span>
+                          {r.note && <span className="text-xs text-muted-foreground">{r.note}</span>}
+                          {act}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
             <div className="flex flex-wrap justify-end gap-2 pt-1">

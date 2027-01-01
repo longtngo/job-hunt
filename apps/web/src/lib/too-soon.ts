@@ -21,14 +21,14 @@ export const justBefore = (e: Press, since: number, ms?: number, keys?: boolean)
  * a row has none and a removal always drops the count, by index). Ask it with the press: true says a row went just before (from when it
  * left the screen, not when the request was sent), and shows the outline.
  */
-export function useRowGone(rows: readonly unknown[]) {
+export function useRowGone(rows: readonly unknown[], { ms, keys }: { ms?: number; keys?: boolean } = {}) {
   const had = useRef(rows), at = useRef(-Infinity);
   useLayoutEffect(() => {
     const now = new Set(rows);
     if (had.current.some((r) => !now.has(r))) at.current = Date.now();
     had.current = rows;
   });
-  return (e: Press) => justBefore(e, at.current);
+  return (e: Press) => justBefore(e, at.current, ms, keys);
 }
 
 /** For a button that may have just appeared or moved under the pointer, with what `key` says of it: ask with the press, true says it

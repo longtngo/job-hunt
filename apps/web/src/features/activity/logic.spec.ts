@@ -137,6 +137,9 @@ describe('activity logic', () => {
     expect(words('Finished: Accepted')).toBe('Finished: Accepted');
     expect(words('Moved to Finished')).toBe('Moved to Finished');
     expect(words('Moved to Finished by the AI as a copy: same job as A - B, 92% sure')).toBe('Filtered as a copy: same job as A - B, 92% sure');
+    // The server's words since links are added to jobs (backlog 289): shown as they are, and still counted with the dismissed.
+    const [added] = withNames(withDays([{ at: '2026-12-01T10:00:00.000Z', kind: 'status', who: 'app', jobId: 1, text: 'Added by the AI to a job you have: same job as A - B', failed: false, applied: false, detail: null }]), []);
+    expect([added.text, added.kind]).toEqual(['Added by the AI to a job you have: same job as A - B', 'dismiss']);
     expect(words('Auto-dismissed: fit score 4.0 is below your line of 6.')).toBe('Filtered: fit score 4.0 is below your line of 6.');
     expect(words('Passed')).toBe('Passed');
     for (const typed of ['Search "Moved to Done fans" ran', 'Found by search "Auto-dismissed: no"', 'Found by search "Finished: all"']) expect(words(typed)).toBe(typed);

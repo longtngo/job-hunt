@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { toast } from '@/lib/messages';
-import { addDays, copy, DAY, daysSince, localDay, type ClosedEntry, type ClosedReason, type JobsData, type LookView, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { addDays, copy, DAY, daysSince, localDay, type ClosedEntry, type ClosedReason, type FoldedLink, type JobsData, type LookView, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { useJobs, usePatchJob } from '@/api/hooks';
 import { CompanyHistory } from '@/features/detail/CompanyHistory';
@@ -89,7 +89,7 @@ function Live({ start = 'decide', ...p }: P & { start?: ListId }) {
   const [list, setList] = useState<ListId>(start);
   if (!q.data) return null;
   const jobs = q.data.jobs.filter((j) => !j.archived);
-  return <Inbox jobs={jobs} all={q.data.jobs} list={list} onList={setList} rejected={q.data.rejected} duplicates={q.data.duplicates} closed={q.data.closed} linkedinUnchecked={q.data.linkedinUnchecked} line={q.data.line} noProfile={q.data.noProfile} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />;
+  return <Inbox jobs={jobs} all={q.data.jobs} list={list} onList={setList} rejected={q.data.rejected} duplicates={q.data.duplicates} closed={q.data.closed} folded={q.data.folded} linkedinUnchecked={q.data.linkedinUnchecked} line={q.data.line} noProfile={q.data.noProfile} selectedId={null} onOpen={noop} onAdd={noop} onBoard={noop} {...p} />;
 }
 const live = async (p: P & { start?: ListId } = {}, qc = testQueryClient()) => {
   const r = render(<QueryClientProvider client={qc}><div role="tabpanel" data-state="active"><Live {...p} /></div><MessageBar /></QueryClientProvider>);
@@ -105,6 +105,199 @@ const row = (id: number) => document.querySelector<HTMLElement>(`article[data-jo
 const line = (id: number) => row(id).querySelector('[data-line]')!.textContent!.replace(/\u2002\u00a0/g, ' | ');
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const press = (name: string | RegExp) => fireEvent.click(button(name));
+
+// First in the file: an earlier test's Undo goes on looking for its row for a while, and would take the focus these assert.
+describe('folded links in Filtered', () => {
+  const into = { id: 1, company: 'Co1', companySource: 'post' as const, via: [], url: 'https://x.test/1', status: 'done' as const, archived: false, title: 'Engineer', history: [{ kind: 'done' as const, outcome: 'Abandoned' as const, ended: 'passed' as const, at: '2026-12-04T12:00:00.000Z' }] };
+  const link = (id: number, o: Partial<FoldedLink> = {}): FoldedLink => ({ jobId: id, eventId: id * 10, at: ago(1), by: 'app', confidence: 95, waiting: true, mine: true, title: `Role ${id}`, company: `Co${id}`, url: `https://www.linkedin.com/jobs/view/${id}`, into, ...o });
+  const head = () => screen.getByRole('button', { name: /^Links added to/ });
+  const heads = () => [...document.querySelectorAll('[data-group-head] h3 button')].map((b) => `${b.textContent}${b.getAttribute('aria-expanded') === 'true' ? '' : ' (shut)'}`);
+  const arrow = (id: number) => row(id).querySelector<HTMLElement>('button')!;
+  const bin = (n: number) => button(n === 1 ? 'Clear it: it stays on its job' : `Clear all ${n}: they stay on their jobs`);
+  const posts = () => calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body]);
+  /** An unfold takes the link from the list, as the server does, and its Undo puts it back. */
+  const gone = new Map<number, FoldedLink>();
+  const without = (ids: number[]) => { for (const l of data.folded!) if (ids.includes(l.jobId)) gone.set(l.jobId, l); data = { ...data, folded: data.folded!.filter((l) => !ids.includes(l.jobId)) }; };
+  const back = (ids: number[]) => { data = { ...data, folded: [...data.folded!, ...ids.map((id) => gone.get(id)!)].sort((a, b) => a.jobId - b.jobId) }; };
+  /** The bin's answer leaves the link in the list, no longer waiting, as the server does. */
+  const wait = (ids: number[], waiting: boolean) => { data = { ...data, folded: data.folded!.map((l) => (ids.includes(l.jobId) ? { ...l, waiting } : l)) }; };
+  beforeEach(() => {
+    document.dispatchEvent(new Event('input')); // an earlier test's Undo follows its row for a second: a move of the person's ends it
+    data = { noProfile: false, line: 5, jobs: [filtered(11)], rejected: [entry(11)], folded: [link(101), link(102), link(103), link(104, { waiting: false })] };
+    server.use(
+      write('post', 'jobs/:id/unfold', (id) => { without([id]); return { eventId: id * 100 }; }),
+      write('post', 'jobs/:id/unfold/undo', (id) => back([id])),
+      http.post('*/api/jobs/rejected/ok', async ({ request }) => { const body = (await request.json()) as { items: { jobId: number }[] }; calls.push({ method: 'POST', path: '/api/jobs/rejected/ok', body }); wait(body.items.map((i) => i.jobId), false); return HttpResponse.json({}); }),
+      http.post('*/api/jobs/rejected/ok/undo', async ({ request }) => { const body = (await request.json()) as { items: { jobId: number }[] }; calls.push({ method: 'POST', path: '/api/jobs/rejected/ok/undo', body }); wait(body.items.map((i) => i.jobId), true); return HttpResponse.json({}); }),
+    );
+  });
+
+  // First: the Undo's focus is asserted, and no earlier test's Undo may still be after it.
+  it('the bin clears the waiting ones; focus goes to its Undo, which opens the group again', async () => {
+    await live({ start: 'filtered' });
+    bin(3).focus();
+    fireEvent.click(bin(3));
+    expect(await screen.findByText('Cleared. The 3 links stay on their jobs.', { selector: ':not([data-announcer] *)' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement?.hasAttribute('data-undo')).toBe(true));
+    const items = [101, 102, 103].map((id) => ({ jobId: id, eventId: id * 10 }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Links added to/ })).toBeNull());
+    fireEvent.click(document.activeElement!);
+    await waitFor(() => expect(document.activeElement).toBe(row(101)));
+    expect(posts()).toEqual([['/api/jobs/rejected/ok', { items }], ['/api/jobs/rejected/ok/undo', { items }]]);
+  });
+
+  it('are the first group, shut, in no count; a row says whose it is and opens; only waiting ones are listed', async () => {
+    const onOpen = vi.fn();
+    await live({ start: 'filtered', onOpen });
+    // One kind of job under them has its header too.
+    expect(heads()).toEqual(['Links added to jobs you have 3 (shut)', 'Below 5 1']);
+    expect(ids()).toEqual([11]);
+    expect(button(/^Filtered/).textContent).toBe('Filtered 1');
+    fireEvent.click(head());
+    expect(ids()).toEqual([101, 102, 103, 11]);
+    expect(row(101).textContent).toBe('Co101Role 101LinkedIn link, 95% sure. Job you passed Dec 4');
+    expect(within(row(101)).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Different job: Co101, Role 101']);
+    fireEvent.click(row(101));
+    expect(onOpen).toHaveBeenCalledWith(101);
+  });
+
+  it('alone they keep their header, with no words of an empty list; with none waiting there is no group', () => {
+    const { unmount } = view([], { list: 'filtered', folded: [link(101)] });
+    expect(heads()).toEqual(['Links added to a job you have 1 (shut)']);
+    expect(screen.queryByText('Nothing filtered out')).toBeNull();
+    unmount();
+    view([], { list: 'filtered', folded: [link(104, { waiting: false })] });
+    expect(heads()).toEqual([]);
+    expect(screen.getByText('Nothing filtered out')).toBeTruthy();
+  });
+
+  it('the open link\'s group is open', () => {
+    view([], { list: 'filtered', folded: [link(101)], selectedId: 101 });
+    expect(row(101).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('Different job, several in a row: focus to the next arrow, then the header, then the Undo; each Undo takes back the newest', async () => {
+    await live({ start: 'filtered' });
+    fireEvent.click(head());
+    const different = async (id: number) => { arrow(id).focus(); fireEvent.click(arrow(id)); await waitFor(() => expect(row(id)).toBeNull()); };
+    await different(101);
+    await waitFor(() => expect(document.activeElement).toBe(arrow(102)));
+    expect(await screen.findByText('Role 101, Co101 is its own job now. It goes to To decide once scored.', { selector: ':not([data-announcer] *)' })).toBeTruthy();
+    await different(103);
+    await waitFor(() => expect(document.activeElement).toBe(head()));
+    await different(102);
+    await waitFor(() => expect(document.activeElement?.hasAttribute('data-undo')).toBe(true));
+    fireEvent.click(document.activeElement!);
+    await waitFor(() => expect(row(102)).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).toBe(row(102)));
+    fireEvent.click(await screen.findByRole('button', { name: /^Undo/ }));
+    await waitFor(() => expect(row(103)).toBeTruthy());
+    expect(posts()).toEqual([['/api/jobs/101/unfold', null], ['/api/jobs/103/unfold', null], ['/api/jobs/102/unfold', null],
+      ['/api/jobs/102/unfold/undo', { eventId: 10200 }], ['/api/jobs/103/unfold/undo', { eventId: 10300 }]]);
+  });
+
+  it('the bin, refused because one link was answered elsewhere, sends the links left', async () => {
+    server.use(http.post('*/api/jobs/rejected/ok', () => { wait([101], false); return HttpResponse.json({ message: 'That job is no longer in Filtered.' }, { status: 409 }); }, { once: true }));
+    await live({ start: 'filtered' });
+    fireEvent.click(bin(3));
+    await screen.findByText('Cleared. The 2 links stay on their jobs.', { selector: ':not([data-announcer] *)' });
+    expect(posts()).toEqual([['/api/jobs/rejected/ok', { items: [{ jobId: 102, eventId: 1020 }, { jobId: 103, eventId: 1030 }] }]]);
+  });
+
+  it('while an arrow is out the bin takes no press, and while the bin is out no arrow does', async () => {
+    let release = () => undefined as void;
+    const held = (path: string) => http.post(path, async ({ request }) => { calls.push({ method: 'POST', path: new URL(request.url).pathname, body: null }); await new Promise<void>((r) => { release = r; }); return HttpResponse.json({ eventId: 1 }); }, { once: true });
+    server.use(held('*/api/jobs/:id/unfold'), held('*/api/jobs/rejected/ok'));
+    await live({ start: 'filtered' });
+    fireEvent.click(head());
+    await gap();
+    fireEvent.click(arrow(101));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(bin(3).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(bin(3));
+    act(() => release());
+    await waitFor(() => expect(bin(3).getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(bin(3));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    fireEvent.click(arrow(102));
+    await gap();
+    expect(calls.map((c) => c.path)).toEqual(['/api/jobs/101/unfold', '/api/jobs/rejected/ok']);
+    act(() => release());
+    await screen.findByText(/^Cleared\./, { selector: ':not([data-announcer] *)' }); // said here, not into the next test
+  });
+
+  it('two arrows before the first answer: focus goes to the link that followed them, not to a place in the list', async () => {
+    const release = new Map<number, () => void>();
+    server.use(http.post('*/api/jobs/:id/unfold', async ({ params }) => { const id = Number(params.id); await new Promise<void>((r) => release.set(id, r)); without([id]); return HttpResponse.json({ eventId: 1 }); }));
+    data = { ...data, folded: [101, 102, 103, 105].map((id) => link(id)) };
+    await live({ start: 'filtered' });
+    fireEvent.click(head());
+    for (const id of [101, 102]) { arrow(id).focus(); fireEvent.click(arrow(id)); }
+    await waitFor(() => expect(release.size).toBe(2));
+    for (const id of [101, 102]) { act(() => release.get(id)!()); await waitFor(() => expect(row(id)).toBeNull()); }
+    await waitFor(() => expect(document.activeElement).toBe(arrow(103)));
+  });
+
+  it('the last drawn link taken out: focus to the arrow of the one drawn in its place', async () => {
+    data = { ...data, folded: Array.from({ length: 21 }, (_, i) => link(201 + i)) };
+    await live({ start: 'filtered' });
+    fireEvent.click(head());
+    arrow(220).focus();
+    fireEvent.click(arrow(220));
+    await waitFor(() => expect(row(220)).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(arrow(221)));
+  });
+
+  it.each([
+    ['the bin', () => bin(1)],
+    ['the last arrow', () => arrow(102)],
+  ])('over a failed Undo still showing, %s leaves focus on the list\'s heading, not on that Undo', async (_n, control) => {
+    data = { ...data, folded: [link(101), link(102)] };
+    server.use(http.post('*/api/jobs/:id/unfold/undo', () => HttpResponse.json({ message: 'down' }, { status: 503 })));
+    await live({ start: 'filtered' });
+    fireEvent.click(head());
+    fireEvent.click(arrow(101));
+    fireEvent.click(await screen.findByRole('button', { name: /^Undo/ }));
+    await waitFor(() => expect(document.querySelector('[data-message-bar="error"]')).toBeTruthy());
+    await gap();
+    control().focus();
+    fireEvent.click(control());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Links added to/ })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('inbox-list')));
+  });
+
+  it('after a link has gone, a finger\'s press on the next arrow or the bin is not taken at once', async () => {
+    await live({ start: 'filtered' });
+    fireEvent.click(head());
+    await gap();
+    fireEvent.click(arrow(101), { detail: 1 });
+    await waitFor(() => expect(row(101)).toBeNull());
+    fireEvent.click(arrow(102), { detail: 1 });
+    fireEvent.click(bin(2), { detail: 1 });
+    await gap();
+    expect(posts()).toEqual([['/api/jobs/101/unfold', null]]);
+    await act(() => new Promise<void>((r) => setTimeout(r, 500))); // a row gone holds presses for 800 ms
+    fireEvent.click(arrow(102), { detail: 1 });
+    await waitFor(() => expect(row(102)).toBeNull());
+  });
+
+  it('a link read again and folded is said to be in Filtered; one you added yourself is left to the app\'s own message', async () => {
+    const qc = testQueryClient();
+    qc.setQueryData(['jobs'], { ...data, folded: [link(102, { mine: true }), link(101, { mine: false }), link(104, { mine: false, waiting: false })] });
+    render(<MessageBar />);
+    act(() => sayWhenRead(qc, 102, 'x.test/102', noop));
+    act(() => sayWhenRead(qc, 104, 'x.test/104', noop)); // cleared: not in Filtered
+    expect(screen.queryByText(/is in Filtered/)).toBeNull();
+    act(() => sayWhenRead(qc, 101, 'x.test/101', noop));
+    expect(await screen.findByText('Co101 is in Filtered.', { selector: ':not([data-announcer] *)' })).toBeTruthy();
+  });
+
+  it('over jobs of two kinds and no closed post, the list is stepped through in its groups\' order', () => {
+    const jobs = [filtered(1), filtered(2)];
+    const ctx = { today, rejected: [entry(1, { at: ago(1) })], duplicates: [{ jobId: 2, eventId: 20, at: ago(5) }] };
+    expect(inboxLists(jobs, { ...ctx, links: [{ jobId: 9 }] }).filtered.map((j) => j.id)).toEqual([2, 1]);
+  });
+});
 
 describe('the four lists', () => {
   it('each holds exactly its jobs, in its order, with the count on its button', async () => {

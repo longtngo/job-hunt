@@ -117,6 +117,9 @@ function drop(gone: (m: Message) => boolean) {
   next();
 }
 
+/** Whether the message said under `id` is still showing or waiting its turn. */
+export const isSaid = (id: string) => shown?.id === id || queue.some((m) => m.id === id);
+
 /** Takes away the message said under `id`: what it says is out of date. Z keeps its Undo, as for one that timed out. */
 export const unsay = (id: string) => drop((m) => m.id === id);
 

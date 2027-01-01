@@ -240,7 +240,7 @@ export class ApplyService implements OnModuleInit, OnModuleDestroy {
   enqueue(ids: number[]): { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: SkipWhy }[] } {
     if (!this.prof().applyEnabled) throw new ConflictException(OFF);
     if (storedApply(this.prof().applyJson).basicsConfirmed !== true) throw new ConflictException(NO_BASICS);
-    const byId = new Map(this.jobs.list().jobs.map((j) => [j.id, j]));
+    const byId = new Map(this.jobs.summariesOf(ids).map((j) => [j.id, j])); // not list(): it holds no folded copy, which is still refused for what it is
     const skipped: { id: number; why: SkipWhy }[] = [];
     const take: JobSummary[] = [];
     for (const id of new Set(ids)) {

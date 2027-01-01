@@ -4,6 +4,7 @@ import { asc, desc, eq, isNull } from 'drizzle-orm';
 import { AI_TOOLS_OPTS, reportsLink, type AiToolsOpts } from '../ai-tools/ai-tools.service';
 import { folderKey } from '../ai-tools/reports-config';
 import type { DbHandle } from '../db/db';
+import { foldsOf } from '../jobs/duplicates';
 import { jobs, reportFiles, reportScan, runs, skillMatches } from '../db/schema';
 import { DB } from '../db/tokens';
 import { cardCompany, CLOCK } from '../jobs/jobs.service';
@@ -148,7 +149,9 @@ export class ReportsView {
     const index = indexSkills(this.mySkills().filter((s) => !without.has(skillKey(s.name))));
     const rows = this.db.select({ id: jobs.id, byHand: jobs.byHand, reply: skillMatches.replyJson }).from(skillMatches)
       .innerJoin(jobs, eq(jobs.id, skillMatches.jobId)).where(isNull(jobs.archivedAt)).orderBy(desc(jobs.id)).all();
+    const folds = foldsOf(this.handle);
     for (const { id, byHand, reply } of rows) {
+      if (folds.has(id)) continue; // a folded copy is not a job
       const match = StoredMatch.safeParse(storedObject(reply)).data;
       if (!match) continue;
       const unmet = skillScore(match, index).items.filter((i) => i.result !== 'match');

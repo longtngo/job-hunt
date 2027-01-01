@@ -191,7 +191,7 @@ describe('other posts copy', () => {
     expect([o.openOn('Ashby', true), o.openOn('LinkedIn', false)]).toEqual(["Open post on Ashby (employer's site)", 'Open post on LinkedIn']);
     expect([o.none('Dec 20'), o.notThisName('Ashby'), o.removed('Ashby'), o.undoName('Ashby')]).toEqual(['Searched Dec 20: no other posts found', 'Not this job: Ashby', 'Ashby removed.', 'Undo removing Ashby']);
     const c = copy.copies;
-    expect([c.known, c.knownFound('Dec 20'), c.knownLead, c.movedKnown, c.knownHistory, c.movedPostHistory]).toEqual(['Another post of a job you have', 'Research found this post on Dec 20.', 'Another post of', 'Moved to Finished as another post of a job you have', 'Another post', 'Moved to Finished as another post']);
+    expect([c.known, c.knownFound('Dec 20'), c.knownLead, c.movedKnown, c.knownHistory, c.movedPostHistory]).toEqual(['Another post of a job you have', 'Research found this post on Dec 20.', 'Another post of', 'Added as another post of a job you have', 'Another post', 'Added as another post']);
   });
 });
 

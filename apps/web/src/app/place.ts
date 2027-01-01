@@ -82,6 +82,8 @@ export const replaces = (a: Place, b: Place): boolean => {
  * that is in neither (archived, or with the agent). */
 export function locate(jobs: readonly JobSummary[], id: number, ctx: PlaceContext, list: ListId): { tab: 'inbox'; list: ListId } | { tab: 'board'; stage: Stage } | null {
   const lists = inboxLists(jobs, ctx);
+  // A link folded into a job (backlog 289) is in no list of jobs: its row is in Filtered.
+  if (ctx.links?.some((l) => l.jobId === id)) return { tab: 'inbox', list: 'filtered' };
   const found = ([list, 'decide', 'follow', 'snoozed', 'filtered', 'unread'] as const).find((k) => lists[k].some((j) => j.id === id));
   if (found) return { tab: 'inbox', list: found };
   const job = jobs.find((j) => j.id === id);

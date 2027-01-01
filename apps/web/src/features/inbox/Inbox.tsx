@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { toast } from '@/lib/messages';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDownIcon, ChevronRightIcon, Trash2Icon, XIcon } from 'lucide-react';
-import { copy, localDay, type ClosedEntry, type DuplicateEntry, type DupAuto, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
+import { copy, localDay, type ClosedEntry, type DuplicateEntry, type DupAuto, type FoldedLink, type JobsData, type JobSummary, type ProfileData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/api/client';
 import { type Enqueued, useApplyEnabled, useClosedSeen, useEnqueue, useMarkViewed, useOkRejected, useOnce, useSetStatus, useUndoMove, useUndoOk } from '@/api/hooks';
@@ -17,8 +17,9 @@ import { companyNotes } from '@/lib/company';
 import { jobInSentence, linkLabel } from '@/lib/format';
 import type { AfterActs } from '@/features/detail/afterMove';
 import { beingRead, FILTERED_KINDS, filteredKinds, INBOX_LISTS, inboxLists, type FilteredKind, type ListId } from '@/lib/lists';
-import { focusAfterUndo } from '@/lib/return-focus';
+import { focusAfterUndo, watchMoved } from '@/lib/return-focus';
 import { useJustChanged, useOwnRedraw, useRowGone } from '@/lib/too-soon';
+import { FoldedRow } from './FoldedRow';
 import { ICON, JobRow, type RowActs } from './JobRow';
 import { UnreadLinks } from './UnreadLinks';
 import { useKeptFocus } from './use-kept-focus';
@@ -47,6 +48,10 @@ export interface InboxProps {
   duplicates?: DuplicateEntry[];
   /** Posts that closed, only those whose job is in `jobs`; missing on an older API, and while there are none. */
   closed?: ClosedEntry[];
+  /** Links folded into jobs you have (backlog 289); those waiting for an answer are listed. Missing with none, and on an older API. */
+  folded?: FoldedLink[];
+  /** "See them" was pressed: the links' group opens and its header takes focus, then this says it has. */
+  seeLinks?: () => void;
   /** LinkedIn jobs the check could not read while signed out. */
   linkedinUnchecked?: number;
   /** Hours between post checks, null for Off; missing on an older API. */
@@ -64,12 +69,16 @@ export interface InboxProps {
 const NAMES: Record<ListId, string> = { decide: 'To decide', follow: 'Follow up', snoozed: 'Snoozed', filtered: 'Filtered', unread: 'Links that could not be read' };
 const TONES = { decide: 'action', follow: 'due', snoozed: 'quiet', filtered: 'quiet' } as const;
 const PAGE = 20;
+/** Filtered's groups: the folded links, then the jobs by why they are there. */
+type Group = FilteredKind | 'links';
 /** A section button past the edge of the phone's sideways row comes into view. */
 const reveal = (e: Element | null | undefined) => e?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 // 44 px in the phone layout (`useCompact`'s query, so a phone on its side too).
 const H = 'h-9 max-[840px]:h-11 [@media(height<480px)]:h-11';
 // At least 44 wide under a finger: "Select" alone is narrower in some fonts.
 const LINK = `px-0 underline underline-offset-4 pointer-coarse:min-w-11 max-[840px]:min-w-11 [@media(height<480px)]:min-w-11 ${H}`;
+/** A group's long name wraps rather than being cut. */
+const WRAP = 'h-auto min-h-9 py-1 text-left whitespace-normal max-[840px]:min-h-11 [@media(height<480px)]:min-h-11';
 /** A link inside the notice's sentence: a line high, so a wrapped notice stays one row of the bar; the press area reaches past it. */
 const IN_LINE = `${LINK} relative h-auto max-[840px]:h-auto [@media(height<480px)]:h-auto after:absolute after:inset-x-0 after:-top-4 after:-bottom-2`;
 /** Two presses this close are one: the second lands on what took the first one's place. */
@@ -81,11 +90,12 @@ export function FollowDialog({ job, focus, onClose }: { job: JobSummary; focus: 
   return <FollowUpDialog d={job} focus={focus} onSave={follow.save} onClose={onClose} />;
 }
 
-export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], closed, linkedinUnchecked = 0, closedEvery, lowOn = true, onSignIn = () => undefined, dup, line, onPassedOpen, unreadAside = false, covered = false }: InboxProps) {
+export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAdd, onBoard, noProfile = false, onOpenRun = () => undefined, onChat = () => undefined, rejected, duplicates = [], closed, folded, linkedinUnchecked = 0, closedEvery, lowOn = true, onSignIn = () => undefined, dup, line, onPassedOpen, unreadAside = false, covered = false, seeLinks }: InboxProps) {
   const today = localDay();
   const applyOn = useApplyEnabled(); // off: no Select, bulk start or basics card
   const qc = useQueryClient();
-  const lists = useMemo(() => inboxLists(jobs, { today, rejected, duplicates, closed }), [jobs, today, rejected, duplicates, closed]);
+  const waiting = useMemo(() => (folded ?? []).filter((f) => f.waiting), [folded]);
+  const lists = useMemo(() => inboxLists(jobs, { today, rejected, duplicates, closed, links: waiting }), [jobs, today, rejected, duplicates, closed, waiting]);
   const been = useMemo(() => companyNotes(all), [all]);
   const entries = useMemo(() => new Map(rejected.map((e) => [e.jobId, e])), [rejected]);
   const copies = useMemo(() => new Map(duplicates.map((d) => [d.jobId, d])), [duplicates]);
@@ -97,19 +107,21 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const reading = here === 'decide' ? lists.decide.filter(beingRead) : [];
   const [open, setOpen] = useState(false);
   // How many rows are drawn: of the list, or of each group by itself.
-  const [shown, setShown] = useState<Partial<Record<FilteredKind | 'all', number>>>({});
+  const [shown, setShown] = useState<Partial<Record<Group | 'all', number>>>({});
   const items = lists[here];
   // Filtered in groups: two reasons or more, and a server that knows of closed posts (an older one gets the list as it was).
   const present = here === 'filtered' ? FILTERED_KINDS.filter((k) => items.some((j) => kinds.get(j.id) === k)) : [];
-  const grouped = closed !== undefined && present.length > 1;
-  const [folded, setFolded] = useState<ReadonlySet<FilteredKind>>(new Set());
+  const links = here === 'filtered' ? waiting : [];
+  // Under the folded links even one kind of job has its header: without it the jobs would read as links.
+  const grouped = links.length ? present.length > 0 : closed !== undefined && present.length > 1;
+  const [shut, setShut] = useState<ReadonlySet<Group>>(new Set<Group>(['links']));
   // As many pages as the open job needs: next can step past the rows asked for.
-  const drawn = (of: JobSummary[], k: FilteredKind | 'all') => Math.max(shown[k] ?? PAGE, Math.ceil((of.findIndex((j) => j.id === selectedId) + 1) / PAGE) * PAGE);
+  const drawn = (of: number[], k: Group | 'all') => Math.max(shown[k] ?? PAGE, Math.ceil((of.indexOf(selectedId!) + 1) / PAGE) * PAGE);
   const rows = here === 'decide' ? items.filter((j) => !reading.includes(j)) : items;
   // The open job's group shows when it becomes the open one. Folding it after that is the person's choice, and stands.
-  const openKind = here === 'filtered' && selectedId !== null ? kinds.get(selectedId) : undefined;
+  const openKind: Group | undefined = here === 'filtered' && selectedId !== null ? (kinds.get(selectedId) ?? (links.some((l) => l.jobId === selectedId) ? 'links' : undefined)) : undefined;
   useLayoutEffect(() => {
-    if (openKind) setFolded((f) => new Set([...f].filter((k) => k !== openKind)));
+    if (openKind) setShut((f) => new Set([...f].filter((k) => k !== openKind)));
   }, [selectedId, openKind]);
 
   // Closings: unseen until Filtered is opened or the line is dismissed. `seenUpTo` hides them before the server's answer is in. `marked`
@@ -136,7 +148,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
     if (!ids.length) return;
     setMarked((m) => new Set([...m, ...ids]));
     // A closing that arrives while the list is open leaves the folds as they are.
-    if (entering) setFolded((f) => new Set([...f].filter((k) => k !== 'closed')));
+    if (entering) setShut((f) => new Set([...f].filter((k) => k !== 'closed')));
     markSeen(ids);
   }, [here, covered, unseen.map((c) => c.eventId).join()]);
 
@@ -185,11 +197,13 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const rowsOut = useRef(0);
   const [out, setOut] = useState(0);
   // The Filtered list's own count, whichever list is shown: going to a shorter list takes no row, so holds no press.
-  const rowGone = useRowGone(lists.filtered.map((j) => j.id));
-  const keepAll = async (all: JobSummary[]) => {
+  const filteredIds = [...waiting.map((l) => l.jobId), ...lists.filtered.map((j) => j.id)];
+  const rowGone = useRowGone(filteredIds);
+  /** Keeps these out, in one request; `said` words the message and its Undo, `reveal` brings the rows back in sight. */
+  const keepOut = async (first: { jobId: number; eventId: number }[], said: (n: number) => { done: string; back: string; failed: string }, reveal: () => void, after: () => void = () => undefined) => {
     if (allOut.current || rowsOut.current) return;
     allOut.current = true;
-    let sent = all.flatMap((j) => { const e = closedBy.get(j.id) ?? entries.get(j.id) ?? copies.get(j.id); return e ? [{ jobId: j.id, eventId: e.eventId }] : []; }); // no `same`: not counted
+    let sent = first; // no `same`: not counted
     try {
       try {
         await ok.mutateAsync({ items: sent });
@@ -198,24 +212,46 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
         // All or nothing: one job answered elsewhere refuses them all. Read the list again and send what is left, once.
         await qc.refetchQueries({ queryKey: ['jobs'] });
         const now = qc.getQueryData<JobsData>(['jobs']);
-        const left = new Set([...(now?.rejected ?? []), ...(now?.duplicates ?? []), ...(now?.closed ?? [])].map((x) => `${x.jobId}:${x.eventId}`));
+        const left = new Set([...(now?.rejected ?? []), ...(now?.duplicates ?? []), ...(now?.closed ?? []), ...(now?.folded ?? []).filter((f) => f.waiting)].map((x) => `${x.jobId}:${x.eventId}`));
         sent = sent.filter((x) => left.has(`${x.jobId}:${x.eventId}`));
         if (!sent.length) throw e;
         await ok.mutateAsync({ items: sent });
       }
       const items = sent;
-      const of = new Set(all.map((j) => kinds.get(j.id)));
-      toast(copy.rejected.okAllToast(items.length), { undo: { said: copy.rejected.undoBackAll(items.length), failed: `Couldn't undo Keep ${all.length === 1 ? 'it' : 'all'} out.`, run: () => {
+      const say = said(items.length);
+      // Drawn before `after`, which may focus its Undo.
+      flushSync(() => toast(say.done, { undo: { said: say.back, failed: say.failed, run: () => {
         const back = undoOk.mutateAsync({ items });
-        setFolded((f) => new Set([...f].filter((k) => !of.has(k)))); // the rows come back in sight, and take focus
+        reveal(); // the rows come back in sight, and take focus
         focusAfterUndo(`article[data-job-id="${items[0].jobId}"]`, back);
         return back;
-      } } });
+      } } }));
+      after();
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
       allOut.current = false;
     }
+  };
+  const unshut = (of: ReadonlySet<Group | undefined>) => setShut((f) => new Set([...f].filter((k) => !of.has(k))));
+  const showLinks = () => unshut(new Set<Group>(['links']));
+  useLayoutEffect(() => {
+    if (!seeLinks || here !== 'filtered') return;
+    showLinks();
+    document.getElementById('group-links')?.focus();
+    seeLinks();
+  });
+  const keepAll = (all: JobSummary[]) => {
+    const of = new Set(all.map((j) => kinds.get(j.id)));
+    return keepOut(all.flatMap((j) => { const e = closedBy.get(j.id) ?? entries.get(j.id) ?? copies.get(j.id); return e ? [{ jobId: j.id, eventId: e.eventId }] : []; }),
+      (n) => ({ done: copy.rejected.okAllToast(n), back: copy.rejected.undoBackAll(n), failed: `Couldn't undo Keep ${all.length === 1 ? 'it' : 'all'} out.` }), () => unshut(of));
+  };
+  // The group goes with the press: focus goes to the message's Undo, unless the person has moved on.
+  const clearLinks = () => {
+    const moved = watchMoved();
+    return keepOut(links.map(({ jobId, eventId }) => ({ jobId, eventId })), (n) => ({ done: copy.folded.cleared(n), back: copy.folded.clearedBack(n), failed: copy.folded.clearFailed(n) }),
+      // An error still showing holds this message back, and its Undo is an older one: focus stays on the heading.
+      showLinks, () => { if (!moved()) document.querySelector<HTMLElement>('[data-message-bar=""] [data-undo]')?.focus(); });
   };
 
   const mark = useMarkViewed();
@@ -285,7 +321,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const unchecked = closedEvery === null ? 0 : linkedinUnchecked;
   lineShown.current ||= !!(lists.unread.length || newIds.length || startable || unseen.length || unchecked);
   // A group's header and Keep all take no press just after the list changed.
-  const listMoved = useJustChanged(`${here} ${lists.filtered.map((j) => j.id).join()}`);
+  const listMoved = useJustChanged(`${here} ${filteredIds.join()}`);
   // No row, and no button of the bar, takes a press just after the person's own press in the bar or on "Show more" redrew it: the bar's
   // buttons take each other's places, and the rows move.
   const [barRedrawn, justRedrawn] = useOwnRedraw();
@@ -329,7 +365,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   const researched = lists.decide.filter((j) => j.status === 'ingested' && !j.researchSkipped && (!j.byHand || j.why != null)).length;
   const foot = here === 'decide' ? `${researched} researched, best fit first.`
     : here === 'snoozed' ? `Snoozed jobs come back on their own at the time shown, or stay until you bring them back. Until then ${applyOn ? 'Apply for me, ' : ''}the re-score sweep and auto-dismiss skip them.`
-      : here === 'filtered' && items.some((j) => kinds.get(j.id) !== 'closed') ? 'Your answers here teach the AI.' : '';
+      : here === 'filtered' && (links.length > 0 || items.some((j) => kinds.get(j.id) !== 'closed')) ? 'Your answers here teach the AI.' : '';
 
   const row = (j: JobSummary) => (
     <JobRow key={j.id} job={j} list={here} acts={acts} today={today} been={been.get(j.id)} line={line} noProfile={noProfile} applyOn={applyOn}
@@ -346,33 +382,44 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
   };
   const groupNames: Record<FilteredKind, string> = { closed: copy.closedPost.group, copy: copy.closedPost.copies, score: copy.closedPost.belowShort(line) };
   // A list's rows as far as they are drawn, then the way to more of them.
-  const paged = (of: JobSummary[], k: FilteredKind | 'all', about?: string): ReactNode[] => {
-    if (here !== 'filtered') return of.map(row);
-    const n = drawn(of, k);
-    return [...of.slice(0, n).map(row), of.length > n && (
+  const paged = <T,>(of: T[], idOf: (x: T) => number, draw: (x: T) => ReactNode, k: Group | 'all', about?: string): ReactNode[] => {
+    if (here !== 'filtered') return of.map(draw);
+    const n = drawn(of.map(idOf), k);
+    return [...of.slice(0, n).map(draw), of.length > n && (
       <div key={`more-${k}`} className="border-b p-3 text-center"><Button variant="outline" className={H} aria-describedby={about} onClick={() => {
         // The first of the new rows, not the button's next place.
         flushSync(() => setShown((s) => ({ ...s, [k]: n + PAGE })));
         barRedrawn();
-        kept.ref.current?.querySelector<HTMLElement>(`article[data-job-id="${of[n].id}"]`)?.focus();
+        kept.ref.current?.querySelector<HTMLElement>(`article[data-job-id="${idOf(of[n])}"]`)?.focus();
       }}>{copy.rejected.more(Math.min(PAGE, of.length - n))}</Button></div>
     )];
   };
+  const jobRows = (of: JobSummary[], k: Group | 'all', about?: string) => paged(of, (j) => j.id, row, k, about);
+  // `wrap`: a long name takes a second line rather than being cut.
+  const head = (k: Group, name: string, title: string, n: number, bin: ReactNode, wrap?: boolean) => (
+    <div key={k} data-group-head className="flex min-h-11 flex-wrap items-center gap-x-3 border-b bg-background px-2">
+      <h3 className="min-w-0 flex-1">
+        <Button id={`group-${k}`} variant="ghost" className={`w-full justify-start px-2 font-semibold aria-expanded:not-hover:bg-transparent ${wrap ? WRAP : H}`} aria-expanded={!shut.has(k)}
+          title={title}
+          onClick={(e) => { if (!listMoved(e)) setShut((f) => { const next = new Set(f); if (!next.delete(k)) next.add(k); return next; }); }}>
+          {shut.has(k) ? <ChevronRightIcon /> : <ChevronDownIcon />}<span className={wrap ? 'min-w-0' : 'min-w-0 truncate'}>{name}</span>{' '}<span className="font-medium text-muted-foreground tabular-nums">{n}</span>
+        </Button>
+      </h3>
+      <span className="pr-2">{bin}</span>
+    </div>
+  );
+  const linksName = copy.folded.group(links.length);
+  const linkGroup: ReactNode[] = links.length === 0 ? [] : [
+    head('links', linksName, linksName, links.length,
+      <Button variant="ghost" className={`${ICON} shrink-0`} aria-label={copy.folded.clear(links.length)} title={copy.folded.clear(links.length)} aria-describedby="group-links" disabled={ok.isPending || out > 0} onClick={(e) => { if (!listMoved(e)) void clearLinks(); }}><Trash2Icon /></Button>, true),
+    ...(shut.has('links') ? [] : paged(links, (l) => l.jobId, (l) => <FoldedRow key={l.jobId} link={l} selected={selectedId === l.jobId} acts={acts} reveal={showLinks} />, 'links', 'group-links')),
+  ];
   // Headers and rows side by side, so a group that goes does not draw the other rows anew.
-  const body: ReactNode[] = !grouped ? paged(rows, 'all') : present.flatMap((k) => {
+  const body: ReactNode[] = !grouped ? jobRows(rows, 'all') : present.flatMap((k) => {
     const of = items.filter((j) => kinds.get(j.id) === k);
     return [
-      <div key={k} data-group-head className="flex min-h-11 flex-wrap items-center gap-x-3 border-b bg-background px-2">
-        <h3 className="min-w-0 flex-1">
-          <Button id={`group-${k}`} variant="ghost" className={`w-full justify-start px-2 font-semibold aria-expanded:not-hover:bg-transparent ${H}`} aria-expanded={!folded.has(k)}
-            title={k === 'score' ? copy.closedPost.below(line) : groupNames[k]}
-            onClick={(e) => { if (!listMoved(e)) setFolded((f) => { const next = new Set(f); if (!next.delete(k)) next.add(k); return next; }); }}>
-            {folded.has(k) ? <ChevronRightIcon /> : <ChevronDownIcon />}<span className="min-w-0 truncate">{groupNames[k]}</span>{' '}<span className="font-medium text-muted-foreground tabular-nums">{of.length}</span>
-          </Button>
-        </h3>
-        <span className="pr-2">{keepButton(of, `group-${k}`)}</span>
-      </div>,
-      ...(folded.has(k) ? [] : paged(of, k, `group-${k}`)),
+      head(k, groupNames[k], k === 'score' ? copy.closedPost.below(line) : groupNames[k], of.length, keepButton(of, `group-${k}`)),
+      ...(shut.has(k) ? [] : jobRows(of, k, `group-${k}`)),
     ];
   });
   // The line above To decide, and its parts. Select's bar takes the notice's place.
@@ -412,7 +459,7 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
             ))}
           </div>
           <section aria-labelledby="inbox-list" data-focus-group onClickCapture={hold('article[data-job-id]')}>
-            <h2 id="inbox-list" data-focus-home={items.length > 0 || undefined} tabIndex={-1} className="sr-only">{NAMES[here]}</h2>
+            <h2 id="inbox-list" data-focus-home={items.length + links.length > 0 || undefined} tabIndex={-1} className="sr-only">{NAMES[here]}</h2>
             {here === 'decide' && lineShown.current && (
               <div onClickCapture={hold('button')} className="flex min-h-11 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
                 {notice ? (
@@ -468,8 +515,9 @@ export function Inbox({ jobs, all = jobs, list, onList, selectedId, onOpen, onAd
                 {keepButton(items)}
               </div>
             )}
+            {linkGroup}
             {body}
-            {items.length === 0 ? (
+            {items.length + links.length === 0 ? (
               <div className="mx-auto max-w-md px-6 py-12 text-center">
                 <h3 data-focus-home tabIndex={-1} className="text-xl font-semibold outline-none">{empty[here][0]}</h3>
                 <p className="mt-2 text-muted-foreground">{empty[here][1]}</p>

@@ -1302,7 +1302,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
       }),
     );
   };
-  const sw = () => screen.getByRole('switch', { name: 'Filter out copies of jobs I have' });
+  const sw = () => screen.getByRole('switch', { name: 'Add copies to the job I have' });
   const min = () => screen.getByLabelText('How sure the AI must be, in %') as HTMLInputElement;
   const toggle = () => screen.getByRole('button', { name: /How your answers compare/ });
   beforeEach(() => { puts.length = 0; });
@@ -1310,7 +1310,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
   it('on at 85 with the note when the profile has no setting (an older API); an old API has no answers either', async () => {
     serve();
     renderWithClient(<ScoringPage />);
-    expect((await screen.findByRole('switch', { name: 'Filter out copies of jobs I have' })).getAttribute('aria-checked')).toBe('true');
+    expect((await screen.findByRole('switch', { name: 'Add copies to the job I have' })).getAttribute('aria-checked')).toBe('true');
     expect(min().value).toBe('85');
     expect(screen.getByText('Less sure, or a review that fails, waits in To decide.')).toBeTruthy();
     expect(screen.getByText('Not enough answers yet: 0 of 10 answered')).toBeTruthy();
@@ -1319,7 +1319,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
   it('the switch acts at once; the number waits for Save; off disables the number and says so', async () => {
     stateful({ dupAuto: { enabled: true, min: 85 } });
     renderWithClient(<ScoringPage />);
-    await screen.findByRole('switch', { name: 'Filter out copies of jobs I have' });
+    await screen.findByRole('switch', { name: 'Add copies to the job I have' });
     expect(screen.getByRole('spinbutton', { name: 'How sure the AI must be, in %' })).toBe(min());
     fireEvent.change(min(), { target: { value: '70' } });
     fireEvent.blur(min());
@@ -1332,13 +1332,13 @@ describe('Auto-dismiss card: copies and the track record', () => {
     fireEvent.click(sw());
     await waitFor(() => expect(puts[1]).toEqual({ dupAuto: { enabled: false } }));
     await waitFor(() => expect(min().disabled).toBe(true));
-    expect(screen.getByText('Off. Every copy waits in To decide, as before.')).toBeTruthy();
+    expect(screen.getByText('Off. Every possible copy waits in To decide.')).toBeTruthy();
   });
 
   it.each(['49', '101', '85.5', ''])('%j is refused with a message and Save sends nothing', async (v) => {
     stateful({ dupAuto: { enabled: true, min: 85 } });
     renderWithClient(<ScoringPage />);
-    await screen.findByRole('switch', { name: 'Filter out copies of jobs I have' });
+    await screen.findByRole('switch', { name: 'Add copies to the job I have' });
     fireEvent.change(min(), { target: { value: v } });
     expect(screen.getByText('Enter a whole number from 50 to 100.')).toBeTruthy();
     expect(min().getAttribute('aria-invalid')).toBe('true');
@@ -1350,7 +1350,7 @@ describe('Auto-dismiss card: copies and the track record', () => {
   it('a failed switch undoes the change and says so', async () => {
     server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, dupAuto: { enabled: true, min: 85 } })), http.patch('*/api/profile', () => HttpResponse.json({ message: 'no' }, { status: 500 })));
     renderWithClient(<ScoringPage />);
-    await screen.findByRole('switch', { name: 'Filter out copies of jobs I have' });
+    await screen.findByRole('switch', { name: 'Add copies to the job I have' });
     fireEvent.click(sw());
     expect(await screen.findByText("Couldn't save. Your choice was undone.")).toBeTruthy();
     expect(sw().getAttribute('aria-checked')).toBe('true');
@@ -1486,7 +1486,7 @@ describe('a page whose values are old', () => {
     ['the filter line', () => { set('Lowest score to keep, out of 10', '7'); save(); }, { autoDismiss: { below: 7 } }],
     ['the filter switch', () => fireEvent.click(sw('Filter out low scores')), { autoDismiss: { enabled: false } }],
     ['do not ask', () => fireEvent.click(sw('Do not ask me to confirm')), { autoDismiss: { quiet: true } }],
-    ['the copies switch', () => fireEvent.click(sw('Filter out copies of jobs I have')), { dupAuto: { enabled: false } }],
+    ['the copies switch', () => fireEvent.click(sw('Add copies to the job I have')), { dupAuto: { enabled: false } }],
     ['how sure', () => { set('How sure the AI must be, in %', '90'); save(); }, { dupAuto: { min: 90 } }],
     ['one weight', () => { set('Pay', '3'); save(); }, { scoreWeights: { pay: 3 } }],
   ])('%s sends only itself', async (_name, act_, body) => {

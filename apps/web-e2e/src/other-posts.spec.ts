@@ -167,7 +167,7 @@ const add = async (request: APIRequestContext, url: string) => {
     const j = (await jobsNow(request)).find((o) => o.url === url);
     if (j && !id) made.push((id = j.id)); // at once: a failed wait below still archives it
     return j?.status;
-  }, { timeout: 60_000 }).toMatch(/^(ingested|done)$/); // a confident copy can be moved to Finished at once
+  }, { timeout: 60_000 }).toMatch(/^(ingested|done)$/); // a confident copy can be added to its job at once
   return id;
 };
 // Archived jobs leave every list, so other specs do not count these.
@@ -175,7 +175,7 @@ test.afterEach(async ({ request }) => {
   for (const id of made.splice(0)) await request.patch(`/api/jobs/${id}`, { headers: H, data: { archived: true } });
 });
 
-test('a job lists its other posts, the employer first, and adding one of them says it is a job you have', async ({ page, request }) => {
+test('a job lists its other posts, the employer first, and adding one of them says whose post it is', async ({ page, request }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   const n = `${Date.now().toString(36)}-${test.info().repeatEachIndex}`;
@@ -194,10 +194,12 @@ test('a job lists its other posts, the employer first, and adding one of them sa
   await expect(rows.first().getByRole('link')).toHaveAttribute('href', employer);
   await expect(rows.nth(1).getByRole('link')).toHaveAttribute('href', board);
 
-  const copy = await add(request, board);
-  await expect.poll(async () => (await jobsNow(request)).find((j) => j.id === copy)?.duplicateOf?.id, { timeout: 60_000 }).toBe(id);
-  // Sure enough (90%), so the app files it under Filtered.
+  // Sure enough (90%) that the link is this job's: adding it makes no second job, and says whose post it is.
   await page.goto('/');
-  await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: /^Filtered/ }).click();
-  await expect(page.locator(`article[data-job-id="${copy}"]`)).toContainText('Another post of a job you have');
+  await page.getByRole('button', { name: 'Add jobs' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Add jobs' });
+  await dialog.getByRole('textbox', { name: 'Job links, one on each line' }).fill(board);
+  await dialog.getByRole('button', { name: 'Check 1 link' }).click();
+  await expect(dialog.getByRole('listitem')).toContainText(`Already a post of Engineer, Acme ${n} (`);
+  expect((await jobsNow(request)).some((j) => j.url === board)).toBe(false);
 });

@@ -270,6 +270,13 @@ describe('the answers on a job the app put aside', () => {
     expect(await click(low.d, low.lists, 'Move to Inbox')).toEqual({ method: 'POST', url: 'jobs/1/move-back', body: { eventId: 5 } });
   });
 
+  it('a waiting copy\'s Same job names the job the server says the link went to', async () => {
+    server.use(http.post('*/api/jobs/:id/same', () => HttpResponse.json({ eventId: 41, into: { ...other, id: 5, title: 'Baker' } })));
+    await mount(waiting.d);
+    fireEvent.click(screen.getByRole('button', { name: 'Same job' }));
+    await waitFor(() => expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toMatch(/^Link added to Baker, Acme \(/));
+  });
+
   it('a waiting copy: Same job and Different job', async () => {
     expect(await click(waiting.d, undefined, 'Same job')).toEqual({ method: 'POST', url: 'jobs/1/same', body: undefined });
     calls.length = 0; cleanup();
@@ -806,7 +813,7 @@ describe('several look-alikes: one answer for all of them', () => {
 
   it.each([
     ['Different from all 4', 'jobs/:id/not-duplicate', { status: 'initialized' as const, duplicateOf: null, stopped: false, looks: undefined }, 'Different from all 4 jobs. Now being scored.', 'jobs/1/not-duplicate/undo', { others: [9, 10, 11, 12] }],
-    ['a look\'s row\'s Same', 'jobs/:id/same', { status: 'done' as const, outcome: 'Abandoned' as const, sameCopy: true as const, stopped: false }, 'Finished as a copy of Engineer', 'jobs/1/status/undo', { eventId: 41 }],
+    ['a look\'s row\'s Same', 'jobs/:id/same', { status: 'done' as const, outcome: 'Abandoned' as const, sameCopy: true as const, stopped: false }, 'Another post of Engineer', 'jobs/1/status/undo', { eventId: 41 }],
   ])('after %s the job says so until it is left, with its Undo', async (name, path, after, said, undone, body) => {
     const d = post(FOUR().map((l) => ({ ...l, canSame: true as const })));
     const qc = await mount(d);
@@ -834,9 +841,9 @@ describe('several look-alikes: one answer for all of them', () => {
   const scored = { status: 'initialized' as const, stopped: false, outcome: null, duplicateOf: null, moved: undefined, looks: undefined };
 
   it.each<[string, JobDetail, () => HTMLElement, string, Partial<JobDetail>, string, Lists?]>([
-    ['the bar\'s Same on a waiting copy', post([look(9)]), barBtn('Same job'), 'jobs/:id/same', done, 'Finished as a copy of Engineer'],
-    ['the bar\'s Same on a moved copy', oneLook(), barBtn('Same job'), 'jobs/rejected/ok', { looks: [look(9, { same: true })] }, 'Finished as a copy of Engineer', listedCopy],
-    ['a row\'s Same on a moved copy', movedPost(WAITING()), rowBtn('Same job as'), 'jobs/rejected/ok', { looks: [look(9, { same: true }), look(10)] }, 'Finished as a copy of Engineer'],
+    ['the bar\'s Same on a waiting copy', post([look(9)]), barBtn('Same job'), 'jobs/:id/same', done, 'Another post of Engineer'],
+    ['the bar\'s Same on a moved copy', oneLook(), barBtn('Same job'), 'jobs/rejected/ok', { looks: [look(9, { same: true })] }, 'Another post of Engineer', listedCopy],
+    ['a row\'s Same on a moved copy', movedPost(WAITING()), rowBtn('Same job as'), 'jobs/rejected/ok', { looks: [look(9, { same: true }), look(10)] }, 'Another post of Engineer'],
     ['the last row\'s Different', post(ONE_LEFT()), rowBtn('Different job from'), 'jobs/:id/not-duplicate', scored, 'Different from all 2 jobs. Now being scored.'],
     ['the bar\'s answer for all of a moved copy', movedPost(FOUR()), barBtn('Different from all 4'), 'jobs/:id/duplicate-answer', scored, 'Different from all 4 jobs. Back in To decide.'],
   ])('%s is said in the status line, and goes when the answer is taken back elsewhere', async (_name, d, button, path, after, said, lists) => {

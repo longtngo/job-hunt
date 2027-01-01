@@ -3384,7 +3384,9 @@ describe('OK, move back and their Undos', () => {
       f.svc.setStatus(id, 'done', 'system', { outcome: 'Abandoned', note: 'duplicate', dupRun: run.id });
       return { id, run: run.id, ev: newest(id).id };
     };
-    const dups = () => f.svc.list().duplicates?.map((d) => [d.jobId, d.eventId, d.dupOf, d.confidence]);
+    /** The moved copies waiting for an answer: all sure here, so folded into their originals (backlog 289). */
+    const awaiting = () => f.svc.list().folded?.filter((d) => d.waiting);
+    const dups = () => awaiting()?.map((d) => [d.jobId, d.eventId, d.into.id, d.confidence]);
 
     /** A copy waiting in Needs your attention: flagged, stopped, its read done and its match run saying `of` at `confidence`. */
     const waiting = (url: string, of: number, out: object = { copyOf: of, checked: [of], failed: false, confidence: 70 }) => {
@@ -3399,7 +3401,7 @@ describe('OK, move back and their Undos', () => {
       const orig = mk('https://o.com/j/1');
       const [a, b] = [moved('https://a.com/j/1', orig, 88), moved('https://b.com/j/1', orig, 95)];
       const s = dismissed('https://s.com/j/1');
-      const mv = (id: number) => f.svc.list().jobs.find((j) => j.id === id)?.moved;
+      const mv = (id: number) => f.svc.summariesOf([id])[0].moved;
       expect([mv(a.id), mv(b.id), mv(s)]).toEqual([{ eventId: a.ev, confidence: 88 }, { eventId: b.ev, confidence: 95 }, undefined]);
       f.svc.okRejected([{ jobId: a.id, eventId: a.ev }]);
       expect(mv(a.id)).toEqual({ eventId: a.ev, confidence: 88 });
@@ -3412,7 +3414,7 @@ describe('OK, move back and their Undos', () => {
       const [kept, changed, archived] = [moved('https://a.com/j/1', orig), moved('https://b.com/j/1', orig), moved('https://c.com/j/1', orig)];
       f.handle.db.update(jobs).set({ outcome: 'Rejected' }).where(eq(jobs.id, changed.id)).run();
       f.svc.patch(archived.id, { archived: true });
-      const mv = (id: number) => f.svc.list().jobs.find((j) => j.id === id)?.moved;
+      const mv = (id: number) => f.svc.summariesOf([id])[0].moved;
       expect([mv(kept.id), mv(changed.id), mv(archived.id)]).toEqual([{ eventId: kept.ev, confidence: 90 }, undefined, { eventId: archived.ev, confidence: 90 }]);
       expect(dups()).toEqual([[kept.id, kept.ev, orig, 90]]);
     });
@@ -3621,7 +3623,7 @@ describe('OK, move back and their Undos', () => {
       const s = dismissed('https://s.com/j/1');
       expect(dups()).toEqual([[b.id, b.ev, orig, 95], [a.id, a.ev, orig, 88]]);
       expect(listed()).toEqual([[s, newest(s).id]]);
-      expect(f.svc.list().duplicates?.[0].at).toBe(new Date(f.clock.t).toISOString());
+      expect(awaiting()?.[0].at).toBe(new Date(f.clock.t).toISOString());
     });
 
     it('a note of "duplicate" without dup_run is not listed; no moved copy leaves the field out', () => {
@@ -3746,7 +3748,7 @@ describe('OK, move back and their Undos', () => {
       it('an answer about another look leaves a moved copy listed; the flagged one, or a legacy null row, answers it', () => {
         const [orig, x] = two();
         const [m, legacy] = [moved('https://a.com/j/1', orig), moved('https://b.com/j/1', orig)];
-        const listed = () => (f.svc.list().duplicates ?? []).map((d) => d.jobId).sort();
+        const listed = () => (awaiting() ?? []).map((d) => d.jobId).sort();
         elsewhere(m.id, m.run, x, false);
         expect(listed()).toEqual([m.id, legacy.id].sort());
         f.svc.okRejected([{ jobId: m.id, eventId: m.ev }]);
@@ -3831,7 +3833,7 @@ describe('OK, move back and their Undos', () => {
         expect(state(id)).toEqual(before);
         expect(status(id).duplicateOf).toBe(orig); // a restore with the wrong original goes red
         expect([answers(id), allEvents(id).at(-1)?.id]).toEqual([[], ev]);
-        expect(f.svc.list().duplicates?.map((d) => d.jobId).sort()).toEqual([id, other.id].sort());
+        expect(awaiting()?.map((d) => d.jobId).sort()).toEqual([id, other.id].sort());
         expect(f.cancelled).toContain(id);
         expect([answers(other.id), state(other.id)[0]]).toEqual([[], 'done']);
       });
@@ -3867,10 +3869,10 @@ describe('OK, move back and their Undos', () => {
         f.svc.dupAnswer(id, false, ev); // allowed after an OK
         f.clock.t += 1000;
         f.svc.undoDupAnswer(id, ev);
-        expect([sames(id), status(id).status, f.svc.list().duplicates]).toEqual([[null], 'done', undefined]);
+        expect([sames(id), status(id).status, awaiting()]).toEqual([[null], 'done', []]);
         expect(answers(id)[0].runId).toBe(run);
         f.svc.undoOk([{ jobId: id, eventId: ev }]);
-        expect([answers(id), f.svc.list().duplicates?.map((d) => d.jobId)]).toEqual([[], [id]]);
+        expect([answers(id), awaiting()?.map((d) => d.jobId)]).toEqual([[], [id]]);
       });
 
       it('an archived copy cannot be answered or undone; the neighbour is untouched', () => {

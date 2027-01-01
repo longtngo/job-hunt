@@ -145,8 +145,8 @@ export class JobsController {
   }
 
   @Post(':id/same') same(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
-    const { eventId } = this.jobs.sameCopy(id, parse(z.strictObject({ other: z.int().positive().optional() }), body ?? {}).other);
-    return { ...this.jobs.detail(id), eventId };
+    const same = this.jobs.sameCopy(id, parse(z.strictObject({ other: z.int().positive().optional() }), body ?? {}).other);
+    return { ...this.jobs.detail(id), ...same };
   }
 
   @Put(':id/scores') scores(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
@@ -188,6 +188,15 @@ export class JobsController {
   @Post(':id/not-duplicate/undo') @HttpCode(202) undoNotDuplicate(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const b = parse(z.union([z.strictObject({ others: Others }), z.strictObject({ other: z.int().positive() })]), body); // `other`: a tab from before the list
     this.jobs.undoNotDuplicate(id, 'others' in b ? b.others : [b.other]);
+  }
+
+  @Post(':id/unfold') @HttpCode(200) unfold(@Param('id', ParseIntPipe) id: number) {
+    return this.jobs.unfold(id);
+  }
+
+  @Post(':id/unfold/undo') @HttpCode(200) undoUnfold(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.jobs.undoUnfold(id, parse(z.strictObject({ eventId: z.int().positive() }), body).eventId);
+    return {};
   }
 
   @Post(':id/apply-again') @HttpCode(202) applyAgain(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

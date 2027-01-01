@@ -7,7 +7,7 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { asc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
-import { jobPosts, jobs, profile, runs, searches, searchAdapterState, searchHits, searchRuns } from '../db/schema';
+import { jobPosts, jobs, profile, runs, searches, searchAdapterState, searchHits, searchRuns, statusEvents } from '../db/schema';
 import { makeFixture, seedRun, type Fixture } from '../jobs/test-helpers';
 import { chromium } from 'playwright';
 import { handlers } from '../pipeline/handlers';
@@ -297,6 +297,25 @@ describe('filter', () => {
       post(a, 'https://boards.greenhouse.io/acme/jobs/2');
       const runId = await run([hit(1, { url: 'https://board.example/removed' }), hit(2, { url: 'https://boards.greenhouse.io/acme/jobs/2' })]);
       expect(hitRows(runId).map((r) => [r.verdict, r.reason])).toEqual([['added', null], ['added', null]]);
+    });
+
+    it('a folded copy\'s link is in the app as the job it is a post of: its label, its id, on the run and on Add anyway', async () => {
+      const root = job('https://jobs.lever.co/a/1'), copy = job('https://board.example/copy', 'Acme', 'Lead');
+      db().update(jobs).set({ status: 'done', outcome: 'Abandoned', duplicateOf: root }).where(eq(jobs.id, copy)).run();
+      db().insert(statusEvents).values({ jobId: copy, fromStatus: 'initialized', toStatus: 'done', outcome: 'Abandoned', note: 'duplicate', at: new Date(f.clock.t) }).run();
+      const runId = await run([hit(1, { url: 'https://board.example/copy' })]);
+      expect(hitRows(runId).map((r) => [r.reason, r.detail])).toEqual([['in_app', 'Acme - Engineer (Inbox)']]);
+      const [h] = svc.runHits(searchRow(1).id, runId);
+      expect(h.jobId).toBe(root);
+    });
+
+    it('a link a post search finds during the run\'s own checks is still added, as before', async () => {
+      const a = job('https://jobs.lever.co/a/1');
+      svc.onModuleDestroy();
+      svc = make(async (url, init) => (post(a, url), fetcher(url, init)));
+      svc.onModuleInit();
+      const runId = await run([hit(1)]);
+      expect(hitRows(runId).map((r) => r.verdict)).toEqual(['added']);
     });
 
     it('a link that is no link has no owner', () => {

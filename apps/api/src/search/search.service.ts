@@ -10,6 +10,7 @@ import { AiTimeout, runTask, TIMEOUT_MS } from '../ai/tasks';
 import type { DbHandle } from '../db/db';
 import { jobs, profile, searches, searchHits, searchRuns } from '../db/schema';
 import { DB } from '../db/tokens';
+import { rootOf } from '../jobs/duplicates';
 import { CLOCK, JobsService } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
@@ -188,7 +189,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     const rows = this.db.select({ hit: searchHits, jobId: jobs.id })
       .from(searchHits).leftJoin(jobs, eq(jobs.urlKey, searchHits.urlKey))
       .where(eq(searchHits.runId, runId)).orderBy(asc(searchHits.id)).all();
-    return rows.map(({ hit, jobId }) => hitView(hit, hit.reason === 'in_app' ? jobId : null));
+    return rows.map(({ hit, jobId }) => hitView(hit, hit.reason === 'in_app' && jobId !== null ? rootOf(this.handle, jobId) : null));
   }
 
   /** The checks, the running row and the advanced schedule commit together (I1, I8); the AI call runs after this returns. */
@@ -274,7 +275,8 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       // The call was paid: its cost and count are written now, so a failure after this keeps them.
       this.phase(st.runId, 'filtering', { costUsd, found: hits.length });
       const inApp = new Map<string, string>();
-      const dry = this.jobs.create(hits.map((h) => h.url), true);
+      // posts: false, so a known post stays in `new` and is dropped as one below
+      const dry = this.jobs.create(hits.map((h) => h.url), true, { posts: false });
       for (const d of [...dry.duplicates, ...dry.archived]) {
         const k = urlKey(d.url);
         if ('key' in k) inApp.set(k.key, this.jobs.jobLabel(d.id));
@@ -318,7 +320,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
         if (!this.db.select().from(searchRuns).where(and(eq(searchRuns.id, st.runId), eq(searchRuns.state, 'running'))).get()) return null;
         // I2: only the first `cap` survivors reach create; I9: only through JobsService.create.
         const send = hits.filter((_, i) => !drops[i]).slice(0, s.cap).map((h) => h.url);
-        const res = this.jobs.create(send, false);
+        const res = this.jobs.create(send, false, { posts: false });
         const made = new Map(res.created.flatMap((c) => { const k = urlKey(c.url); return 'key' in k ? [[k.key, c.id] as const] : []; }));
         const raced = new Map([...res.duplicates, ...res.archived].flatMap((c) => { const k = urlKey(c.url); return 'key' in k ? [[k.key, c.id] as const] : []; }));
         // I3: one row per hit, in search order.
@@ -389,7 +391,7 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     }
     return this.db.transaction(() => {
       const h = hit();
-      const res = this.jobs.create([h.url], false);
+      const res = this.jobs.create([h.url], false, { posts: false }); // "anyway": a known post becomes its own job
       const made = res.created[0];
       if (made) {
         this.db.update(searchHits).set({ addedAnywayJobId: made.id }).where(eq(searchHits.id, hitId)).run();

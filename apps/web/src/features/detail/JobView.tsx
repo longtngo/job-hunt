@@ -7,6 +7,9 @@ import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { jobQuery, useApplyEnabled, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { standingOf, jobAndStanding } from '@/lib/folded';
+import { useTakeOut } from '@/features/shared/use-take-out';
+import { comparing, returning, shownJob, takenFromCompare } from './other-posts';
 import { api } from '@/api/client';
 import { MissingBasics, SKIP, skippedText } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
@@ -14,7 +17,7 @@ import { YoursBadge } from '@/features/shared/RatedBadge';
 import { Quoted, useQuoteIds } from '@/features/shared/Quoted';
 import { Progress } from '@/features/shared/Progress';
 import { ScoreTile } from '@/features/shared/ScoreTile';
-import { ComparePosts, CopyMark, DuplicateNote, copyMark, lookState, oneOthers, severalLooks, showColumn, useAnsweredLine, useDifferent, useLooksInTable, useSayAnswered } from '@/features/shared/DuplicateNote';
+import { ComparePosts, CopyMark, DuplicateNote, OtherLink, copyMark, lookState, oneOthers, severalLooks, showColumn, useAnswering, useAnsweredLine, useDifferent, useLooksInTable, useSayAnswered } from '@/features/shared/DuplicateNote';
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { clock, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
@@ -76,6 +79,10 @@ export interface JobViewProps {
   onLink?: (id: number) => void;
   /** The words of the control that closes the job; none where nothing closes it (the pane beside the list). Unset: an X. */
   back?: string | null;
+  /** The words of the way back from a folded link's Compare (backlog 289), drawn at every width. */
+  linkBack?: string;
+  /** Opens a folded link from this job's other posts. */
+  onCompare?: (copy: number) => void;
   /** To its company's page, where the company has one. */
   companyLink?: CompanyLink;
   /** Previous and next in the list the job is in. */
@@ -188,7 +195,7 @@ function PostLineBlock({ line }: { line: NonNullable<JobDetail['postLine']> }) {
   );
 }
 
-export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
+export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, linkBack = 'Back', onCompare = onLink, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
   const closed = lists.closed?.find((e) => e.jobId === read.id);
   const under = !!closedUnder && !!closed;
   // Read before the list was, after a closing or a move made elsewhere: it says done, and no list yet says why. It is drawn as it
@@ -272,6 +279,12 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     if (opened.current === d.id) arrived.current = Date.now();
     opened.current = null;
   }, []);
+  // The page that folds under the person is a new one under their pointer: its answers take no press that was aimed at the old buttons.
+  const wasFolded = useRef(!!read.foldedInto);
+  useLayoutEffect(() => {
+    if (!wasFolded.current && read.foldedInto) arrived.current = Date.now();
+    wasFolded.current = !!read.foldedInto;
+  }, [!!read.foldedInto]);
 
   // Where the host goes after a move, decided before it starts (the moved row leaves its list as the move applies): go() on success, reopen() when Undo is clicked (none under Stay).
   // Archive closes under Stay too.
@@ -406,10 +419,43 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     }, 'Filtered', at);
     return move.catch(() => undefined);
   };
+  // A link folded into a job you have (backlog 289): the page closes on either answer, and the row beside it takes focus.
+  const folded = d.foldedInto;
+  const takeOut = useTakeOut();
+  const answering = useAnswering();
+  const closeLink = () => {
+    const links = (qc.getQueryData<JobsData>(['jobs'])?.folded ?? []).filter((f) => f.waiting);
+    const i = links.findIndex((f) => f.jobId === d.id);
+    const here = still();
+    // Read at the press: once answered, the link is not among them.
+    return () => { if (here()) onClose(i < 0 ? undefined : ((links[i + 1] ?? links[i - 1])?.jobId ?? null)); };
+  };
+  // Back in Filtered, or, answered from the job, on that job's heading.
+  const linkUndone = (back: Promise<unknown>) => focusAfterUndo(() => document.querySelector<HTMLElement>(`[data-job-view="${folded!.job.id}"] [data-other-posts] h3`) ?? document.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`), back);
+  const linkSame = () => {
+    if (!folded?.waiting || answering) return;
+    const items = [{ jobId: d.id, eventId: folded.eventId }];
+    const close = closeLink();
+    void ok.mutateAsync({ items: [{ ...items[0]!, same: true as const }] }).then(() => {
+      toast(copy.folded.stays([folded.job.title, jobInSentence(folded.job)].filter(Boolean).join(', ')), { undo: { said: copy.folded.clearedBack(1), failed: copy.folded.clearFailed(1), run: () => {
+        const back = undoOk.mutateAsync({ items });
+        linkUndone(back);
+        return back;
+      } } });
+      close();
+    }, () => undefined);
+  };
+  const linkDifferent = () => {
+    if (answering) return;
+    const close = closeLink();
+    void takeOut(d, folded!.waiting ? copy.rejected.undoBack(sentence) : copy.folded.linkBack, linkUndone)
+      .then((taken) => { if (taken) { takenFromCompare(d.id); close(); } });
+  };
   const sameJob = () => {
+    if (folded) return linkSame();
     if (d.stopped) {
       const { go, reopen } = after();
-      return void same.mutateAsync(d.id).then(({ eventId }) => { if (d.duplicateOf) sayAnswered(d.id, { of: d.duplicateOf, undo: () => undoMove.mutateAsync({ id: d.id, eventId }) }); toast(copy.copies.sameToast(sentence), { undo: { said: `${sentence} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => undo(eventId, reopen) } }); go(); }, () => undefined);
+      return void same.mutateAsync(d.id).then(({ eventId, into }) => { const to = into ?? d.duplicateOf; if (d.duplicateOf) sayAnswered(d.id, { of: d.duplicateOf, undo: () => undoMove.mutateAsync({ id: d.id, eventId }) }); toast(copy.copies.sameToast(to ? jobAndStanding(to) : 'a job you have'), { undo: { said: `${sentence} is as it was.`, failed: `Couldn't undo the answer on ${jobInSentence(d)}.`, run: () => undo(eventId, reopen) } }); go(); }, () => undefined);
     }
     if (!listed) return;
     const items = [{ jobId: d.id, eventId: listed.eventId }];
@@ -417,6 +463,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     answered(() => ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }).then((r) => { if (d.duplicateOf) sayAnswered(d.id, { of: d.duplicateOf, moved: true, undo: takeBack }); return r; }), copy.rejected.okToast(sentence), takeBack);
   };
   const different = () => {
+    if (folded) return linkDifferent();
     if (d.stopped) return differentWaiting(d);
     const others = oneOthers(d);
     if (!d.moved) return notDuplicate.mutate(others ? { id: d.id, others } : d.id);
@@ -508,7 +555,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     finish: decide((ended: Ended) => move('done', ended)),
     snooze: decide(snoozeFor),
     specify: (from) => setSpecify({ from }),
-    keepOut: decide(keepOut), moveIn: notJustArrived(decide(moveIn)), same: decide(sameJob), different: notJustArrived(decide(different)), differentAll: notJustArrived(decide(differentAll)),
+    keepOut: decide(keepOut), moveIn: notJustArrived(decide(moveIn)), same: folded ? notJustArrived(decide(sameJob)) : decide(sameJob), different: notJustArrived(decide(different)), differentAll: notJustArrived(decide(differentAll)),
     followDialog: setFollowAt,
     ask: () => onChat(d.id),
     archive: () => void archive(),
@@ -527,11 +574,18 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
 
   // A copy waiting on you (also when its check did not finish), or moved by the AI, opens on the two posts side by side.
   const several = severalLooks(d);
-  const compared = several || ((d.moved || (d.stopped && (d.matchFailed || d.matchConfidence !== undefined))) && !!d.duplicateOf);
+  const compared = !!folded || several || ((d.moved || (d.stopped && (d.matchFailed || d.matchConfidence !== undefined))) && !!d.duplicateOf);
   const table = useLooksInTable(d);
-  const [tab, setTab] = useState<TabKey>('why');
+  useEffect(() => shownJob(read.id), []);
+  // A Compare opened from a job says so on its history entry: the way back is noted again whenever it is on screen (Back then Forward, a reload).
+  const postOf = read.foldedInto?.job.id;
+  useEffect(() => {
+    if (postOf !== undefined && (window.history.state as { jh?: { post?: number } } | null)?.jh?.post === read.id) comparing(postOf, read.id);
+  });
+  // Back from a Compare opened in the Job post tab, that tab.
+  const [tab, setTab] = useState<TabKey>(() => (returning(read.id) ? 'post' : 'why'));
   // A tab is drawn on its first visit and then kept: what was typed in it survives a look at another.
-  const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>(['why']));
+  const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>([tab]));
   const pick = (k: string) => { setTab(k as TabKey); setSeen((s) => new Set(s).add(k as TabKey)); };
   // A look-alike picked on the card: into the table and on to Compare, or out of it, where the card stays in hand.
   const pickLook = (id: number) => {
@@ -559,14 +613,15 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const counts = !compact && !d.matching ? d.skillCounts : null;
   const hasWhy = d.score != null || d.matching || d.unscored || d.noProfile || (d.byHand && !d.error);
   const count = (n: number) => <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground">{n}</span>;
-  const tabs: { k: TabKey; label: ReactNode; title?: string; body: ReactNode }[] = [
+  const allTabs: { k: TabKey; label: ReactNode; title?: string; body: ReactNode }[] = [
     {
       k: 'why', label: compared ? 'Compare' : d.score != null ? `Why ${d.score.toFixed(1)}` : 'Why',
       body: (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-          {compared && <ComparePosts job={d} orig={d.duplicateOf} others={(id) => qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === id)} shown={table.shown} onShown={table.setShown} onOpen={onLink} confidence={d.matchConfidence} moved={!!d.moved} />}
+          {/* A folded link is set beside the job it is on, never the copy between them, and takes no answer per look. */}
+          {compared && <ComparePosts job={folded ? { ...d, looks: d.looks?.filter((l) => l.job.id === folded.job.id) } : d} orig={folded ? folded.job : d.duplicateOf} link={!!folded} others={(id) => qc.getQueryData<JobsData>(['jobs'])?.jobs.find((j) => j.id === id)} shown={table.shown} onShown={table.setShown} onOpen={onLink} confidence={folded ? folded.confidence : d.matchConfidence} moved={!!folded || !!d.moved} />}
           {/* A hand job keeps its Why while its Score it runs: focus on Score it then stays in the tab. */}
-          {hasWhy ? <Why d={d} onLearned={onLearned} onSkills={hasSkills ? () => { pick('skills'); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="skills"]')?.focus()); } : undefined} onSkillsSettings={settings?.('#my-skills h2')} filtered={place === 'filtered' && rejected && !closed && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
+          {folded ? null : hasWhy ? <Why d={d} onLearned={onLearned} onSkills={hasSkills ? () => { pick('skills'); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="skills"]')?.focus()); } : undefined} onSkillsSettings={settings?.('#my-skills h2')} filtered={place === 'filtered' && rejected && !closed && lists.line !== undefined ? { line: lists.line, onRules: onRule && (() => onRule(ruleTarget(rejected))), onMove: () => moveScored() } : undefined} /> : !compared && <p>No score yet.</p>}
         </div>
       ),
     },
@@ -577,7 +632,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       // Drawn only while on show, so each visit orders the badges afresh.
       body: tab === 'skills' && <Skills d={d} onResume={settings?.('#resume h2')} onSettings={settings?.('#my-skills h2')} />,
     }] : []),
-    { k: 'post', label: compact && hasSkills ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} /></> },
+    { k: 'post', label: compact && hasSkills ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} onCompare={onCompare} /></> },
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
       label: <>Company{researchFailed && <><span aria-hidden className="size-2 rounded-full bg-mid" /><span className="sr-only">, research failed</span></>}</>,
@@ -588,19 +643,22 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       label: <>Progress{!!rounds && <> {count(rounds)}</>}</>,
       body: (
         <>
-          <ApplicationSent d={d} onOpenRun={onOpenRun} />
-          <Rounds d={d} />
+          {/* On a folded link the timeline alone, to read: a note or a round would make it a job of your own again. */}
+          {!folded && <><ApplicationSent d={d} onOpenRun={onOpenRun} /><Rounds d={d} /></>}
           <Block title="Timeline"><Timeline d={d} /></Block>
-          <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>
+          {!folded && <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>}
         </>
       ),
     },
     ...(history ? [{ k: 'history' as const, title: `${history} other job${history === 1 ? '' : 's'} here`, label: <>History {count(history)}</>, body: <CompanyHistory d={d} onOpen={onLink} /> }] : []),
   ];
+  // Not on a folded link: ratings would make it a job of your own again.
+  const tabs = folded ? allTabs.filter((t) => t.k !== 'skills') : allTabs;
   const shown = tabs.some((t) => t.k === tab) ? tab : 'why';
 
   // Words: the phone's page says where Back goes. Unset: an X. Null: nothing closes it (the pane beside a list).
-  const close = backLabel === null ? null
+  const close = folded ? <Button variant={compact ? 'ghost' : 'outline'} className={compact ? 'h-11 min-w-0 max-w-max grow-[99] basis-24' : 'min-h-9'} onClick={() => onClose()}><ChevronLeft /><span className="truncate">{linkBack}</span></Button>
+    : backLabel === null ? null
     : backLabel !== undefined && compact ? <Button variant="ghost" className="h-11 min-w-0 max-w-max grow-[99] basis-24" onClick={() => onClose()}><ChevronLeft /><span className="truncate">{backLabel}</span></Button>
     : compact ? <Button variant="ghost" className="h-11" aria-label="Close" onClick={() => onClose()}><ChevronLeft />Back</Button>
     : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={() => onClose()}><XIcon /></Button>;
@@ -618,15 +676,15 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   return (
     <div ref={root} data-job-view={d.id} className="@container flex h-full min-h-0 flex-col text-sm" onFocusCapture={focusIn} onBlurCapture={focusOut} onKeyDownCapture={noRepeat}>
       {compact ? (
-        <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{step}{!working && <JobTools {...bar} />}</div>
+        <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1">{close}<span className="flex-1" />{!folded && <>{step}{!working && <JobTools {...bar} />}</>}</div>
       ) : (
         // The bar's row lives in the job's text column, so both ends stand on its edges, whatever this job's buttons are: Next stays under
         // the pointer from one job to the next. Under 35rem (large text) the buttons and the right end flow as one run that wraps within
         // that same column: at 200% text in a 1440px pane, three rows with a second job's buttons, two with one job.
         <Toolbar on={!working} label={toolbar} className="border-b py-2 px-6">
           <div className="mx-auto flex w-full max-w-[760px] items-start @max-[35rem]:flex-wrap @max-[35rem]:items-center @max-[35rem]:gap-2">
-            <div data-bar-row className="flex min-w-0 flex-auto flex-wrap items-center gap-2 @max-[700px]:gap-1 @max-[35rem]:contents"><PlaceButtons {...bar} /></div>
-            <div data-bar-end className="ml-2 flex shrink-0 @max-[35rem]:ml-auto items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>
+            <div data-bar-row className="flex min-w-0 flex-auto flex-wrap items-center gap-2 @max-[700px]:gap-1 @max-[35rem]:contents">{folded && close}<PlaceButtons {...bar} /></div>
+            {!folded && <div data-bar-end className="ml-2 flex shrink-0 @max-[35rem]:ml-auto items-center gap-2 @max-[700px]:gap-1">{step}{!working && <JobTools {...bar} />}{close}</div>}
           </div>
         </Toolbar>
       )}
@@ -651,13 +709,13 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
             </div>
           )}
         </div>
-        {answeredLine}
+        {!folded && answeredLine}
         {!working && (
           <>
             <p data-facts className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="font-semibold">{d.salaryShort == null || d.salaryShort === copy.notListed ? 'Pay not listed' : d.salaryShort}</span>
               <span>{[...new Set([d.workMode, d.location === copy.notListed ? null : d.location].filter(Boolean))].join(', ') || copy.locationNotListed}</span>
-              {!answeredLine && <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>}
+              {!folded && !answeredLine && <span className={place === 'follow' ? 'text-mid' : 'text-muted-foreground'}>{where(d, place, lists, today)}</span>}
               {check && <span data-post-check className={check.warn ? 'text-mid' : 'text-muted-foreground'}>{check.text}</span>}
               {nextRound && <span className="font-semibold">{nextRound.kind}{nextRound.scheduledAt && `: ${shortDate(nextRound.scheduledAt)}`}</span>}
               {d.dealbreakerHit && <Badge className="bg-lo-soft text-lo">Dealbreaker</Badge>}
@@ -668,8 +726,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
                 </button>
               )}
             </p>
-            {line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>}
-            <MoveNoteLine d={d} onNote={onNote} />
+            {!folded && line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>}
+            {!folded && <MoveNoteLine d={d} onNote={onNote} />}
           </>
         )}
         {d.backFrom !== undefined && !closed && (
@@ -704,10 +762,19 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
                     {onRule && <>{' '}<Button variant="link" className="h-auto p-0 align-baseline underline compact:relative compact:after:absolute compact:after:inset-x-0 compact:after:-inset-y-3" onClick={() => onRule(ruleTarget(rejected))}>{rejected.rule || rejected.dealbreaker ? 'See the rule' : 'See the limit'}</Button></>}
                 </InfoBox>
               )}
-              <DuplicateNote job={d} onOpen={onLink} detail barred shown={table.shown} onPick={several ? pickLook : undefined} />
-              <SimilarNote job={d} onOpen={onLink} info />
+              {folded ? (
+                <InfoBox>
+                  {copy.folded.noteLead} <OtherLink o={folded.job} onOpen={onLink} text={folded.job.title ?? jobInSentence(folded.job)} /> ({standingOf(folded.job)}).
+                  {folded.by === 'person' ? ` ${copy.folded.noteSaid}` : folded.confidence !== undefined && ` ${copy.folded.noteSure(folded.confidence)}`}
+                </InfoBox>
+              ) : (
+                <>
+                  <DuplicateNote job={d} onOpen={onLink} detail barred shown={table.shown} onPick={several ? pickLook : undefined} />
+                  <SimilarNote job={d} onOpen={onLink} info />
+                </>
+              )}
               {d.researchSkipped && <p className="mt-3 rounded-md bg-background px-3 py-2 text-muted-foreground">{copy.researchSkipped(d.researchSkipped.reason)}</p>}
-              {d.stale && (
+              {d.stale && !folded && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-mid-soft px-3 py-2 text-mid">
                   <span className="min-w-0 flex-1">{copy.staleProfile}</span>
                   <Button variant="outline" className="h-9 max-sm:h-11" disabled={run.isPending} onClick={rescore}>Score again</Button>

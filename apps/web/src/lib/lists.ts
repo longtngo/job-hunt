@@ -10,7 +10,7 @@ export type JobPlace = keyof typeof PLACE_NAMES;
 export const PLACES = Object.keys(PLACE_NAMES) as JobPlace[];
 
 /** `today` is the browser's calendar day; the three lists are GET /api/jobs's own. */
-export interface PlaceContext { today: string; rejected: readonly Pick<RejectedEntry, 'jobId'>[]; duplicates?: readonly Pick<DuplicateEntry, 'jobId'>[]; closed?: readonly Pick<ClosedEntry, 'jobId'>[] }
+export interface PlaceContext { today: string; rejected: readonly Pick<RejectedEntry, 'jobId'>[]; duplicates?: readonly Pick<DuplicateEntry, 'jobId'>[]; closed?: readonly Pick<ClosedEntry, 'jobId'>[]; /** Folded links listed above Filtered's jobs (backlog 289): they are no jobs, but the jobs under them are grouped. */ links?: readonly { jobId: number }[] }
 
 /** Why the app put a job in Filtered, in the order its groups are listed. */
 export const FILTERED_KINDS = ['closed', 'copy', 'score'] as const;
@@ -71,7 +71,7 @@ export function inboxLists(jobs: readonly JobSummary[], ctx: PlaceContext) {
   lists.decide.sort((a, b) => Number(b.stopped) - Number(a.stopped) || byFit(a, b));
   lists.snoozed.sort((a, b) => wake(a) - wake(b));
   const kinds = filteredKinds(ctx);
-  const rank = (j: JobSummary) => (ctx.closed ? FILTERED_KINDS.indexOf(kinds.get(j.id)!) : 0);
+  const rank = (j: JobSummary) => (ctx.closed || ctx.links?.length ? FILTERED_KINDS.indexOf(kinds.get(j.id)!) : 0);
   lists.filtered.sort((a, b) => rank(a) - rank(b) || at.get(b.id)!.localeCompare(at.get(a.id)!));
   return lists;
 }

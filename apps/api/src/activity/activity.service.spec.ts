@@ -128,7 +128,7 @@ describe('status events', () => {
     expect(forJob(own)[0]).toMatchObject({ text: 'Auto-dismissed: fit score 3.0 is below your line of 5.', detail: 'Note: my own words' });
   });
 
-  it('a copy the AI moved reads "Moved to Finished by the AI as a copy: same job as <Company - Title>, N% sure", hostile names kept verbatim; a user Done keeps its wording', () => {
+  it('a copy the AI moved reads "Added by the AI to a job you have: same job as <Company - Title>, N% sure", hostile names kept verbatim; a user Done keeps its wording', () => {
     const orig = mk(1);
     const own = mk(2);
     const odd = 'Ac me\nco $HOME | [x] *y* -z';
@@ -145,9 +145,9 @@ describe('status events', () => {
     const e = mk(5);
     copyJob(e, { copyOf: 9999, checked: [], failed: false, confidence: 92 }); // an original that is gone
     f.svc.setStatus(own, 'done', 'user', { outcome: 'Abandoned' });
-    expect(forJob(c)[0]).toMatchObject({ kind: 'status', who: 'app', text: `Moved to Finished by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*, 92% sure` });
-    expect(forJob(d)[0].text).toBe(`Moved to Finished by the AI as a copy: same job as ${odd} - -Staff $(id) | Eng\n[2]*`);
-    expect(forJob(e)[0].text).toBe('Moved to Finished by the AI as a copy');
+    expect(forJob(c)[0]).toMatchObject({ kind: 'status', who: 'app', text: `Added by the AI to a job you have: same job as ${odd} - -Staff $(id) | Eng\n[2]*, 92% sure` });
+    expect(forJob(d)[0].text).toBe(`Added by the AI to a job you have: same job as ${odd} - -Staff $(id) | Eng\n[2]*`);
+    expect(forJob(e)[0].text).toBe('Added by the AI to a job you have');
     expect(forJob(own)[0].text).toBe('Passed');
   });
 
@@ -163,8 +163,8 @@ describe('status events', () => {
     };
     const known = move(2, orig);
     const gone = move(3, 9999);
-    expect(forJob(known)[0].text).toBe('Moved to Finished as another post of a job you have: Acme - Engineer');
-    expect(forJob(gone)[0].text).toBe('Moved to Finished by the AI as a copy');
+    expect(forJob(known)[0].text).toBe('Added as another post of a job you have: Acme - Engineer');
+    expect(forJob(gone)[0].text).toBe('Added by the AI to a job you have');
   });
 
   it('the moved copies of one original cost the same reads of runs as one: the match runs are read once and the original labelled once', () => {
@@ -180,7 +180,7 @@ describe('status events', () => {
       const seen: string[] = [];
       const prepare = f.handle.sqlite.prepare.bind(f.handle.sqlite) as (q: string) => unknown;
       const spy = vi.spyOn(f.handle.sqlite, 'prepare').mockImplementation(((q: string) => (seen.push(q), prepare(q))) as never);
-      const texts = all().filter((e) => e.text.startsWith('Moved to Finished by the AI')).map((e) => e.text);
+      const texts = all().filter((e) => e.text.startsWith('Added by the AI')).map((e) => e.text);
       spy.mockRestore();
       return { reads: seen.filter((q) => q.includes('from "runs"')).length, texts };
     };
@@ -189,7 +189,7 @@ describe('status events', () => {
     move(3); move(4); move(5);
     const four = runReads();
     expect(one.texts).toHaveLength(1);
-    expect(four.texts).toEqual(Array(4).fill('Moved to Finished by the AI as a copy: same job as Acme - Eng, 90% sure'));
+    expect(four.texts).toEqual(Array(4).fill('Added by the AI to a job you have: same job as Acme - Eng, 90% sure'));
     expect(four.reads).toBe(one.reads);
   });
 
@@ -219,7 +219,13 @@ describe('status events', () => {
     f.svc.setStatus(own, 'done', 'user', { outcome: 'Abandoned' });
     tick();
     f.svc.setStatus(own, 'initialized', 'system');
+    const finished = mk(8); // a link you finished yourself, then said is a different job: no run, no answer
+    f.handle.db.update(jobs).set({ duplicateOf: orig, status: 'initialized' }).where(eq(jobs.id, finished)).run();
+    f.svc.setStatus(finished, 'done', 'user', { outcome: 'Abandoned', note: 'duplicate' });
+    tick();
+    f.svc.unfold(finished);
     const back = (id: number) => forJob(id).filter((e) => /Back in the Inbox|Moved to Being read/.test(e.text)).map((e) => e.text);
+    expect(back(finished)).toEqual(['Back in the Inbox: you said it is not the same job']);
     expect(back(not)).toEqual(['Back in the Inbox: you said it is not the same job']);
     expect(back(yes)).toEqual(['Back in the Inbox to re-apply']);
     expect(back(ok)).toEqual([]);

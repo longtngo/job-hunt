@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { copy, endedWord, type AdapterEntry, type JobSummary, type SearchHitView, type SearchRunView } from '@jh/shared';
+import { copy, endedWord, type AdapterEntry, type FoldedLink, type JobSummary, type SearchHitView, type SearchRunView } from '@jh/shared';
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAddHit, useJobs, useOnce, useRunHits } from '@/api/hooks';
@@ -7,6 +7,7 @@ import { columnLabel } from '@/features/shared/MetaLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dateTime, linkLabel, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { PLACE_NAMES } from '@/lib/lists';
 
 const PAGE = 12;
 /** "a, b and c". */
@@ -154,7 +155,8 @@ const inAppName = (x: SearchHitView) => {
 
 function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunView; searchId: number; compact: boolean; onOpen: (id: number) => void; skippedRef: React.Ref<HTMLHeadingElement> }) {
   const { data, isError, refetch } = useRunHits(searchId, run.id, true);
-  const jobs = useJobs().data?.jobs;
+  const list = useJobs().data;
+  const jobs = list?.jobs;
   const add = useAddHit();
   const { once, pending } = useOnce(); // each row is busy until its own answer
   const [open, setOpen] = useState<string[]>([]);
@@ -182,7 +184,7 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
       {addedHits.length > 0 && (
         <section className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-1">
           <h3 className={sub}>Added by this run</h3>
-          <Paged items={addedHits} compact={compact} row={(x) => <Added hit={x} job={jobs?.find((j) => j.id === x.jobId)} onOpen={onOpen} />} />
+          <Paged items={addedHits} compact={compact} row={(x) => <Added hit={x} job={jobs?.find((j) => j.id === x.jobId)} folded={list?.folded?.find((f) => f.jobId === x.jobId)} onOpen={onOpen} />} />
         </section>
       )}
       {groups.length > 0 && (
@@ -243,8 +245,8 @@ function Paged({ items, compact, row }: { items: SearchHitView[]; compact: boole
 }
 
 /** A job this run added, with what the app knows about it now. */
-function Added({ hit, job: j, onOpen }: { hit: SearchHitView; job?: JobSummary; onOpen: (id: number) => void }) {
-  const now = !j ? '' : j.status === 'done' ? endedWord(j.ended) : columnLabel(j.status);
+function Added({ hit, job: j, folded, onOpen }: { hit: SearchHitView; job?: JobSummary; /** Folded into a job you have (backlog 289): in Filtered while it waits. */ folded?: FoldedLink; onOpen: (id: number) => void }) {
+  const now = !j ? (folded ? (folded.waiting ? PLACE_NAMES.filtered : copy.folded.anotherPost) : '') : j.status === 'done' ? endedWord(j.ended) : columnLabel(j.status);
   // The API sends copy.notListed for a read post that gives none; an unread job has null.
   const missing = (v: string | null) => v == null || v === copy.notListed;
   const facts = j ? [missing(j.salaryShort) ? 'Pay not listed' : j.salaryShort, missing(j.location) ? (j.workMode ?? copy.locationNotListed) : j.location].join(', ') : linkLabel(hit.url);

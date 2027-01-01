@@ -52,6 +52,7 @@ export async function world(o: { li?: boolean } = {}) {
       const me = h.db.select().from(jobs).where(eq(jobs.id, run.jobId)).get()!;
       const { looks } = lookAlikes(h.db, me, post(me.id), runsOf(me.id), runsOf, log);
       const judged = looks.map(({ post: _p, ...l }) => (l.via === 'post' ? l : { ...l, ...(verdicts.get(`${me.id}:${l.id}`) ?? dflt) }));
+      if (hold.has(`${run.jobId}:judged`)) await new Promise<void>((r) => gates.push(r)); // the looks are listed, the answer not yet in
       return { output: { looks: judged, checked: judged.filter((l) => l.verdict !== null).map((l) => l.id) }, model: 'fake' };
     }
     const closed = run.kind === 'read' ? shut.get(run.jobId) : undefined;
@@ -116,7 +117,11 @@ export async function world(o: { li?: boolean } = {}) {
     answers: (id: number) => h.db.select().from(duplicateAnswers).where(eq(duplicateAnswers.jobId, id)).orderBy(asc(duplicateAnswers.id)).all().map(({ id: _i, ...a }) => a),
     runs: (id: number, kind?: string) => runsOf(id).filter((r) => !kind || r.kind === kind),
     st: (id: number) => { const j = w.row(id); return `${j.status}>${j.duplicateOf ?? '-'}`; },
-    listed: () => (w.svc.list().duplicates ?? []).map((d) => `${d.jobId}>${d.dupOf}`),
+    /** The moved copies waiting for an answer: the folded ones (backlog 289), and `(copy)` for one still listed as a job. */
+    listed: () => {
+      const l = w.svc.list();
+      return [...(l.folded ?? []).filter((d) => d.waiting).map((d) => `${d.jobId}>${d.into.id}`), ...(l.duplicates ?? []).map((d) => `${d.jobId}>${d.dupOf} (copy)`)];
+    },
     fk: () => h.sqlite.pragma('foreign_key_check') as unknown[],
     end: async () => { for (const c of checks) void c.onModuleDestroy(); w.release(); live.pipe.stop(); await tick(5); h.close(); rmSync(home, { recursive: true, force: true }); },
   };
