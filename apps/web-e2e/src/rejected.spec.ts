@@ -26,8 +26,6 @@ async function serve(page: Page, listed = ids, opts: { failOk?: boolean; extra?:
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
-    // The Applying tab's summary: nothing applying (the top bar reads its queue).
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && req.method() === 'GET') {
       // Enough To decide jobs that the page scrolls well past the Rejected heading.
       const jobs = Array.from({ length: 24 }, (_, i) => job(i + 1, { score: 9 - i / 10 })).concat(listed.map(rejectedJob), opts.extra ?? []).map(withStatus);
@@ -320,7 +318,6 @@ test('at 360px the banners\' buttons are 44 px touch targets', async ({ page }) 
   await page.setViewportSize({ width: 360, height: 800 });
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } }); // the top bar reads its queue
     return path === '/api/jobs'
       ? route.fulfill({ json: { jobs: [job(1)], noProfile: true, aiPaused: { kind: 'ai_auth', message: 'x' }, rejected: [], line: 5 } })
       : route.fulfill({ json: {} });
@@ -379,7 +376,6 @@ test.describe('on a phone', () => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
       if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-      if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
       if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
       const status = path.match(/^\/api\/jobs\/(\d+)\/status$/);
       if (status) {
@@ -533,7 +529,7 @@ test.describe('on a phone on its side', () => {
     await serve(page, ids, { extra: [link, job(62, { isNew: true })] });
     await page.goto('/');
     const heights = async (names: (string | RegExp)[]) => Promise.all(names.map(async (name) => (await page.getByRole('button', { name }).first().boundingBox())!.height));
-    for (const h of await heights([/^To decide/, /^Filtered/, '1 link could not be read', 'Select', /new as seen$/])) expect(h).toBeGreaterThanOrEqual(44);
+    for (const h of await heights([/^To decide/, /^Filtered/, '1 link could not be read', /new as seen$/])) expect(h).toBeGreaterThanOrEqual(44);
     await page.getByRole('button', { name: /^Filtered/ }).tap();
     for (const h of await heights(['Keep all 3 out'])) expect(h).toBeGreaterThanOrEqual(44);
   });

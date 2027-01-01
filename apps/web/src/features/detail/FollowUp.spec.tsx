@@ -19,7 +19,7 @@ const undoWith = async (page: string) => {
     http.patch('*/api/jobs/1', async ({ request }) => { now = { ...now, ...(await request.json() as object) }; return HttpResponse.json(now); }),
   );
   document.body.innerHTML = page;
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   const { result } = renderHook(() => useFollowUp(d), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
   await act(async () => { await result.current.save(null); });
   document.querySelector<HTMLElement>('#here')!.focus();
@@ -45,7 +45,7 @@ const boxed = async (o: Parameters<typeof detail>[1]) => {
     http.get('*/api/jobs/1', () => HttpResponse.json(now)),
     http.patch('*/api/jobs/1', async ({ request }) => { const b = await request.json() as object; sent.push(b); now = { ...now, ...b }; return HttpResponse.json(now); }),
   );
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   const { result } = renderHook(() => useFollowUp(now), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
   await act(async () => { result.current.inDays(7); });
   await waitFor(() => expect(toast).toHaveBeenCalled());
@@ -105,7 +105,7 @@ it('another day picked while the words are still being saved: the new box has th
       return HttpResponse.json(now);
     }),
   );
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   const { result } = renderHook(() => useFollowUp(now), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
   await act(async () => { result.current.inDays(7); });
   await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
@@ -144,7 +144,7 @@ const sending = async (holdDay = false, before = 'Ask Sam') => {
       return HttpResponse.json(now);
     }),
   );
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children);
   const { result } = renderHook(() => useFollowUp(now), { wrapper });
   await act(async () => { result.current.inDays(7); });
@@ -211,7 +211,7 @@ it('a day answered after the words were refused starts its box with what is stor
 it('a date box already open follows words sent after it', async () => {
   dismissMessage();
   const { opts, now } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   render(createElement(FollowUpDialog, { d: now(), focus: 'reason', onSave: () => Promise.resolve(), onClose: () => undefined }), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
   let sent!: Promise<unknown>;
   act(() => { sent = opts.box!.send('Call Priya'); });
@@ -222,7 +222,7 @@ it('a date box already open follows words sent after it', async () => {
 it('Save on a date box left as it shows the words being saved sends nothing of its own', async () => {
   const t = await sending();
   const onSave = vi.fn(() => Promise.resolve());
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   render(createElement(FollowUpDialog, { d: t.now(), focus: 'reason', onSave, onClose: () => undefined }), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
   expect(onSave).not.toHaveBeenCalled();
@@ -232,7 +232,7 @@ it('Save on a date box left as it shows the words being saved sends nothing of i
 it('a day saved with the words untouched, and its Undo, send no words: a refused save keeps them to send again', async () => {
   dismissMessage();
   const { sent, now } = await boxed({ status: 'applied', followUpOn: '2099-01-02', followUpReason: 'Ask Sam' });
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   const { result } = renderHook(() => useFollowUp(now()), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children) });
   sent.length = 0;
   vi.mocked(toast).mockClear();

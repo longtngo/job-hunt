@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { jobs, statusEvents } from '../db/schema';
 import { SnoozeWaker } from './snooze-waker';
 import { makeFixture, type Fixture } from './test-helpers';
+import { agentSend } from './agent-send.kit';
 
 let f: Fixture;
 beforeEach(async () => { f = await makeFixture(); });
@@ -122,14 +123,14 @@ describe('no wake date', () => {
 
   it('leaving snoozed by any path clears the flag', () => {
     const id = inbox(); forever(id);
-    f.svc.agentApplied(id, new Date(f.clock.t));
+    agentSend(f, id);
     expect([row(id).status, row(id).snoozeForever]).toEqual(['applied', false]);
   });
 
   it("undoing the agent's send on a no wake date snooze restores it and the waker still skips it", () => {
     const id = inbox(); forever(id);
     f.clock.t += 1000;
-    f.svc.agentApplied(id, new Date(f.clock.t));
+    agentSend(f, id);
     expect(state(id)).toMatchObject({ status: 'applied', until: null, forever: false });
     f.svc.setStatus(id, 'ingested', 'user'); // the "I applied" undo
     expect(state(id)).toMatchObject({ status: 'snoozed', until: null, forever: true });

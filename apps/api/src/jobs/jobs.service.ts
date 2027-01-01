@@ -2,8 +2,8 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import { STATUSES,
   addDays, BREAKDOWN_KEYS, chipHits, MatchOutput, PIPELINE_STEPS, roleKey, scoreStale, staleOkKey, statusLabel, autoDismissAfterRefreshNote, bareName, leadingUrl, autoDismissNote, companyKey, isOldResearch, isSystemStatus, localDay, rejectName, researchExpiresAt, belowLine, copy, shortSalary, postedBand, errorMessage, clearsLine, canMove, urlKey, overall, hasRatings, foldRatings, foldNotes, agreement, learnedLine, scoreWeightsFromProfile, postLine, StoredPostLine, type PostLine,
   LOOK_CAP, skillKey, type Look, type Client, type CompanyInfo, type CompanyView, type HistoryItem, type RejectedEntry, type DuplicateEntry, type SignalKind, type CreateJobsResult, type FoldedLink, type OtherPost, siteName, type CreateManualResult, type ManualJobInput, type ErrorKind, type JobDetail, type JobRef, type LearnedLine, type JobSummary, type JobsData, type Outcome, ParseOutput,
-  type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type ScreenOutput, type Status, type ScoreKey, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
-  APPLY_OPEN_STATES, protectedApplying, SNOOZE_WAKE_NOTE, type ApplyRecord, type ApplyState,
+  type PipelineKind, ResearchOutput, type RunKind, type RunRow as RunDto, type ScoreOutput, type Status, type RatingRow, type YourScores, type YourScoresPatch, type BreakdownKey,
+  SNOOZE_WAKE_NOTE, type ApplyRecord,
   endedBy, type Ending,
   isLinkedinUrl, type ClosedEntry, type ClosedReason, type JobCheck,
 } from '@jh/shared';
@@ -394,7 +394,7 @@ export function historyOf(o: JobRow, events: StatusEventRow[], applied: Applied 
   ];
   return items.sort((a, b) => a.at.localeCompare(b.at));
 }
-/** The move to Applied that the agent's confirmed send made on a snoozed job: agentApplied's setStatus marks its undo record `agent`. A user's Wake now writes the same move without it. */
+/** The move to Applied that an Apply for me send made on a snoozed job (it is gone; its undo record says `agent`). A user's Wake now writes the same move without it. */
 export function sentWhileSnoozed(e: Pick<StatusEventRow, 'fromStatus' | 'toStatus' | 'undoJson'>): boolean {
   if (e.fromStatus !== 'snoozed' || e.toStatus !== 'applied') return false;
   try { return JSON.parse(e.undoJson ?? 'null')?.agent === true; } catch { return false; }
@@ -482,7 +482,6 @@ function weightFallback(raw: string): { cause: 'unparseable' | 'non-object' | 'k
 export const applyRecordOf = (j: RunJson): ApplyRecord => ({
   host: j.host ?? '', pages: j.pages, fields: j.fields, answered: j.answered, tookControl: j.tookControl, confirmation: j.confirmation, sent: j.sent,
 });
-type Applying = NonNullable<JobSummary['applying']>;
 type Rules = ReturnType<MatchNumbers['rules']>;
 
 @Injectable()
@@ -526,14 +525,6 @@ export class JobsService implements OnModuleInit {
         }
       }
     });
-  }
-
-  /** Every job's open apply run, by job id (one query). */
-  private openRuns(jobId?: number): Map<number, Applying> {
-    const open = inArray(applyRuns.state, [...APPLY_OPEN_STATES]);
-    const rows = this.db.select({ jobId: applyRuns.jobId, runId: applyRuns.id, state: applyRuns.state }).from(applyRuns)
-      .where(jobId === undefined ? open : and(open, eq(applyRuns.jobId, jobId))).all();
-    return new Map(rows.map((r) => [r.jobId, { runId: r.runId, state: r.state as ApplyState }]));
   }
 
   /** Jobs with at least one chat message (one job when `jobId` is given). */
@@ -633,7 +624,7 @@ export class JobsService implements OnModuleInit {
     // progress: undefined: a later read or research supersedes a running score (SUPERSEDES), so a score that completes is the newest step.
     const job = { status: j.status as Status, archived: j.archivedAt !== null, progress: undefined, score: after, movedBack: isMovedBack(j, this.newestEvent(jobId)) };
     if (after === null || !belowLine(job, { enabled: p.autoDismissOn, below: p.autoDismissBelow })) return;
-    if (protectedApplying({ applying: this.openRuns(jobId).get(jobId) })) return; // any open run, stopped included (its form may be in use): never dismissed under it
+    if (this.db.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), eq(applyRuns.state, 'confirm'))).get()) return; // maybe applied: yours to settle
     // The first score after a refresh (the research since the read is one) says so, and the Inbox lists it (I17). The hook runs after
     // this score run is done, so it is the only done score after the refresh; a later rescore (a profile edit) gets the plain note.
     const r = sinceRead(rs, 'research');
@@ -655,6 +646,11 @@ export class JobsService implements OnModuleInit {
     this.setStatus(jobId, 'done', 'system', { outcome: 'Abandoned', note, dismiss: { score, below, refresh, quiet } });
   }
 
+  /** The jobs with a run of Apply for me (removed) that may have sent: only the user can tell. */
+  private maybeApplied() {
+    return this.db.select({ id: applyRuns.jobId }).from(applyRuns).where(eq(applyRuns.state, 'confirm'));
+  }
+
   /** Dismisses every job `belowLine` picks from its list summary, all or nothing. `below` is the line the user saw. */
   dismissBelowLine(below: number): { moved: number } {
     const p = this.profileRow();
@@ -665,13 +661,13 @@ export class JobsService implements OnModuleInit {
     return this.db.transaction(() => {
       const newest = this.newestEvents();
       const mineOf = this.allRatings();
-      const applying = this.openRuns();
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
       const idx = this.copyIndex();
+      const maybe = new Set(this.maybeApplied().all().map((r) => r.id)); // yours to settle
       const hits = [...idx.jobs.values()]
-        .map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx).summary)
-        .filter((j) => !protectedApplying(j) && belowLine(j, { enabled: p.autoDismissOn, below }));
+        .map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), sent, chatted, idx).summary)
+        .filter((j) => !maybe.has(j.id) && belowLine(j, { enabled: p.autoDismissOn, below }));
       for (const j of hits) this.dismiss(j.id, j.score!, below, p.autoDismissQuiet); // belowLine passed only scored jobs
       return { moved: hits.length };
     });
@@ -1103,14 +1099,6 @@ export class JobsService implements OnModuleInit {
     return newestOf;
   }
 
-  /** Ms the Submitted card's Undo has left, from now: 0 unless the job is in Applied, not archived, and the agent's send is its newest event (or the user's move from the Inbox), and the move is inside SHORT_UNDO. Never above 0 where the server would refuse. */
-  sendUndoMs(jobId: number): number {
-    const j = this.job(jobId);
-    const last = this.newestEvent(jobId);
-    if (!(j.status === 'applied' && !j.archivedAt && !!last && (last.fromStatus === 'ingested' || sentWhileSnoozed(last)))) return 0;
-    return Math.max(0, SHORT_UNDO - (this.now() - last.at.getTime()));
-  }
-
   /** A job's newest status event (by id); null with none. */
   private newestEvent(jobId: number): StatusEventRow | null {
     return this.db.select().from(statusEvents).where(eq(statusEvents.jobId, jobId)).orderBy(desc(statusEvents.id)).limit(1).get() ?? null;
@@ -1399,7 +1387,7 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `today` is the user's calendar day (the browser's), for the follow-up a move to Applied sets or a later stage clears; else the server's local day. `from`: the status the user saw; a different current one is a 409 with nothing written. */
-  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; agentSignal?: boolean; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason; backFrom?: number; /** A submitted form made the move: whether the resume in it is what we attached for this job. */ form?: 'ours' | 'other' } = {}): { eventId: number | null; followUpCleared?: true } {
+  setStatus(jobId: number, to: Status, by: 'user' | 'system', opts: { outcome?: Outcome; note?: string; today?: string; from?: Status; dismiss?: { score: number; below: number; refresh: boolean; quiet?: boolean }; snoozeUntil?: string; snoozeForever?: true; dupRun?: number; ending?: Ending | null; keepFollowUp?: true; closed?: ClosedReason; backFrom?: number; /** A submitted form made the move: whether the resume in it is what we attached for this job. */ form?: 'ours' | 'other' } = {}): { eventId: number | null; followUpCleared?: true } {
     if (to === 'done' && !opts.outcome) throw new BadRequestException('Done needs an outcome');
     if (to !== 'done' && opts.outcome) throw new BadRequestException('An outcome only goes with Done');
     if (opts.ending !== undefined && opts.outcome !== 'Abandoned') throw new BadRequestException('No reply and Withdrew only go with an Abandoned job');
@@ -1481,7 +1469,7 @@ export class JobsService implements OnModuleInit {
         .values({
           jobId, fromStatus: j.status, toStatus: to, outcome: opts.outcome ?? null, note: opts.closed ? copy.closedPost.note(opts.closed) : opts.note?.trim() || null, closedJson: opts.closed ? JSON.stringify(opts.closed) : null, ending: opts.ending ?? null, at, followUpSet,
           // What Undo puts back: the row as it was before a user's move.
-          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, agent: opts.agentSignal !== undefined || undefined, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined, cleared: cleared || undefined }) : null,
+          undoJson: by === 'user' ? JSON.stringify({ outcome: j.outcome, followUpOn: j.followUpOn, followUpReason: j.followUpReason, statusChangedAt: j.statusChangedAt.getTime(), snoozeUntil: j.snoozeUntil?.getTime() ?? null, snoozeForever: j.snoozeForever, flagged: stoppedByFlag(j) || undefined, setOn: followUpSet ? followUp.followUpOn : undefined, cleared: cleared || undefined }) : null,
           refreshScore: opts.dismiss?.refresh ? opts.dismiss.score : null, refreshBelow: opts.dismiss?.refresh ? opts.dismiss.below : null, dismissScore: opts.dismiss?.score ?? null, dismissBelow: opts.dismiss?.below ?? null, dismissQuiet: opts.dismiss?.quiet || null, dupRun: opts.dupRun ?? null, backFrom: opts.backFrom ?? null,
         })
         .returning({ id: statusEvents.id }).get();
@@ -1492,18 +1480,17 @@ export class JobsService implements OnModuleInit {
       const byApp = () => tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, [...APPLIED_RUN_STATES]))).get();
       const before = () => tx.select({ id: statusEvents.id }).from(statusEvents).where(and(eq(statusEvents.jobId, jobId), inArray(statusEvents.toStatus, [...APPLIED_STATUSES]), lt(statusEvents.id, ev.id))).get();
       if (opts.form === 'ours') recordSent(this.handle, { id: jobId, company: '' }, { statusEventId: ev.id, at, inForm: true });
-      else if (opts.form === undefined && by === 'user' && opts.agentSignal === undefined && !opts.keepFollowUp && APPLIED_STATUSES.includes(to) && !APPLIED_STATUSES.includes(origin ?? '') && !(origin === 'done' && before()) && !byApp()) {
+      else if (opts.form === undefined && by === 'user' && !opts.keepFollowUp && APPLIED_STATUSES.includes(to) && !APPLIED_STATUSES.includes(origin ?? '') && !(origin === 'done' && before()) && !byApp()) {
         recordSent(this.handle, { id: jobId, company: originalLabel(this.db, jobId)?.company ?? '' }, { statusEventId: ev.id, at });
       }
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
       let kind: SignalKind | null = null;
-      // The agent's confirmed send decides its own applied signal (agentApplied: exactly one per job).
-      // A hand move after an Undo of the agent's send adds no second one (it is kept: exactly one per job).
+      // A hand move after an Undo of an Apply for me send adds no second one (that one is kept: exactly one per job).
       const hasAgent = () => !!tx.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'), eq(ratingEvents.by, 'agent'))).get();
-      if (by === 'user' && to === 'applied' && (opts.agentSignal ?? (origin === 'ingested' && !hasAgent()))) kind = 'applied';
+      if (by === 'user' && to === 'applied' && origin === 'ingested' && !hasAgent()) kind = 'applied';
       if (by === 'user' && origin === 'ingested' && to === 'done' && opts.outcome === 'Abandoned') kind = 'pass';
       // Resolved here, not at the top: a move that writes no signal (a system one, an outcome edit) resolves nothing.
-      if (kind) this.signal(jobId, kind, ev.id, opts.agentSignal ? 'agent' : 'user', this.rules());
+      if (kind) this.signal(jobId, kind, ev.id, 'user', this.rules());
       if (wasListed) this.movedBack(jobId, ev.id, newestBefore!.at, this.rules(), wasClosed);
       return kind !== null || wasListed || (by === 'user' && to === 'done' && opts.outcome === 'Abandoned' && !!opts.note?.trim());
     });
@@ -1559,14 +1546,14 @@ export class JobsService implements OnModuleInit {
     this.log.log({ event: 'copy-taken-back', jobId: id, of });
   }
 
-  /** The still-open check's jobs (`id`: that one): in To decide, or a copy that waits to return, unarchived, with an http(s) link, no pasted text, no open apply run and no
-   * closing ever (one moved back is never checked again). */
+  /** The still-open check's jobs (`id`: that one): in To decide, or a copy that waits to return, unarchived, with an http(s) link, no pasted text, no run that
+   * may have sent and no closing ever (one moved back is never checked again). */
   private eligible(id?: number, copies = waitingCopies(this.db), from: Status = 'ingested') {
     return and(
       id === undefined ? undefined : eq(jobs.id, id), or(eq(jobs.status, from), inArray(jobs.id, copies.map((c) => c.id))), isNull(jobs.archivedAt), isNull(jobs.sourceText),
       or(like(jobs.url, 'http://%'), like(jobs.url, 'https://%')),
       notInArray(jobs.id, this.db.select({ id: statusEvents.jobId }).from(statusEvents).where(isNotNull(statusEvents.closedJson))),
-      notInArray(jobs.id, this.db.select({ id: applyRuns.jobId }).from(applyRuns).where(inArray(applyRuns.state, [...APPLY_OPEN_STATES]))),
+      notInArray(jobs.id, this.maybeApplied()),
     );
   }
 
@@ -1761,25 +1748,6 @@ export class JobsService implements OnModuleInit {
     }, { behavior: 'immediate' });
     if (moved) this.log.log({ event: 'snooze-wake', id: jobId, from: 'snoozed', to: moved });
     return moved !== null;
-  }
-
-  /**
-   * The agent's send the user confirmed (its run created at `since`): the user's answer says it went, so a pass recorded
-   * since then is dropped; the job gets an applied signal only when it has none (exactly one); from the Inbox or Done it
-   * moves to Applied, a job in Applied or past it keeps its status.
-   */
-  agentApplied(jobId: number, since: Date): void {
-    this.db.transaction(() => {
-      this.db.delete(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'pass'), gte(ratingEvents.at, since))).run();
-      const none = !this.db.select().from(ratingEvents).where(and(eq(ratingEvents.jobId, jobId), eq(ratingEvents.kind, 'applied'))).get();
-      const j = this.job(jobId);
-      // Snoozed from the Inbox, the send still went out: Applied, which also clears the wake time that would return it to To decide.
-      // Snoozed from Applied or later keeps its snooze (and its place).
-      if (j.status === 'ingested' || j.status === 'done' || (j.status === 'snoozed' && this.newestEvent(jobId)?.fromStatus === 'ingested')) this.setStatus(jobId, 'applied', 'user', { agentSignal: none });
-      // The other branch moves the job through setStatus, which resolves its own weights for its signal: one resolve per call.
-      else if (none) this.signal(jobId, 'applied', this.newestEvent(jobId)?.id ?? null, 'agent', this.rules());
-    });
-    this.lessonsChanged();
   }
 
   /** The only path to `ingested`. Synchronous, so the check and the move cannot interleave with a user move. */
@@ -2152,7 +2120,7 @@ export class JobsService implements OnModuleInit {
 
   /** Apply anyway (on) and its Undo (off): on carries a stopped copy on once, never through the judge; off
    * blocks again and cancels the carry-on step while it is queued (the queued pipeline runs of a job the flag stops, which is a flagged
-   * job not yet in the Inbox; any other job keeps its queue). On needs something to override: a flag, an applied copy or a recorded applied-before stop. */
+   * job not yet in the Inbox; any other job keeps its queue). On needs something to override: a flag or an applied copy. */
   applyAgain(jobId: number, on: boolean): void {
     const m = movedCopy(this.db, jobId);
     if (m && on) return void this.dupAnswer(jobId, true, m.eventId);
@@ -2165,7 +2133,7 @@ export class JobsService implements OnModuleInit {
     const j = this.job(jobId);
     if (j.archivedAt) throw new BadRequestException('Restore the job first');
     if (on === (j.applyAgainAt !== null)) return;
-    if (on && j.duplicateOf === null && !this.appliedCopy(j, this.copyIndex()) && !this.stoppedAppliedBefore(jobId)) throw new BadRequestException('Nothing to re-apply: this job has no possible duplicate');
+    if (on && j.duplicateOf === null && !this.appliedCopy(j, this.copyIndex())) throw new BadRequestException('Nothing to re-apply: this job has no possible duplicate');
     this.db.transaction(() => {
       this.db.update(jobs).set({ applyAgainAt: on ? new Date(this.now()) : null }).where(eq(jobs.id, jobId)).run();
       if (on && j.duplicateOf !== null) this.carryOn(jobId, this.pipelineRuns(jobId)); // a stopped copy, or an Inbox job whose re-read the judge flagged
@@ -2173,17 +2141,6 @@ export class JobsService implements OnModuleInit {
         this.supersedeQueued(jobId, ['match', 'screen', 'research', 'score', 'posts']);
       }
     });
-  }
-
-  /** The job's newest apply run recorded `appliedBefore`: the runner's stop (a landed page another applied job already used) names a
-   * job the flag and the key never did, so Apply anyway has something to override. An unreadable record counts as none. */
-  private stoppedAppliedBefore(jobId: number): boolean {
-    const r = this.db.select({ json: applyRuns.fieldsJson }).from(applyRuns).where(eq(applyRuns.jobId, jobId)).orderBy(desc(applyRuns.id)).limit(1).get();
-    try {
-      return typeof (JSON.parse(r?.json ?? 'null') as RunJson | null)?.appliedBefore === 'number';
-    } catch {
-      return false;
-    }
   }
 
   /** The resume step, or the Inbox when every step already ran (a score that finished under the side-path guard). Nothing while a
@@ -2355,40 +2312,6 @@ export class JobsService implements OnModuleInit {
     };
   }
 
-  /** The applied job that blocks Apply for me on `jobId` unless Apply anyway; `pending` while its only signal is a confirm run. */
-  applyBlock(jobId: number): { other: number; pending: boolean } | null {
-    const idx = this.copyIndex();
-    const j = idx.jobs.get(jobId);
-    const c = j && j.applyAgainAt === null ? this.appliedCopy(j, idx) : null;
-    return c ? { other: c.id, pending: c.pending } : null;
-  }
-
-  /** Another job whose link, or whose run (sent, sending or at "Did it go through?") landed on the employer page, has `url`'s key and that was
-   * applied to, one with a definite signal first; `pending` when its only signal is a "Did it go through?". Null for none. */
-  appliedPosting(url: string, self: number): { other: number; pending: boolean } | null {
-    const k = urlKey(url);
-    if ('invalid' in k) return null;
-    const ids = new Set(this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.urlKey, k.key)).all().map((r) => r.id));
-    const landed = this.db.select({ jobId: applyRuns.jobId, json: applyRuns.fieldsJson }).from(applyRuns)
-      .where(and(inArray(applyRuns.state, [...APPLIED_RUN_STATES]), sql`case when json_valid(${applyRuns.fieldsJson}) then json_extract(${applyRuns.fieldsJson}, '$.landedUrl') end is not null`)).all();
-    for (const r of landed) {
-      const landed = (JSON.parse(r.json!) as RunJson).landedUrl;
-      if (typeof landed !== 'string') continue; // a stored value is data: only a string is a URL
-      const l = urlKey(landed);
-      if (!('invalid' in l) && l.key === k.key) ids.add(r.jobId);
-    }
-    const roots = new Set([...ids].map((id) => rootOf(this.handle, id))); // a copy's link is its job's
-    roots.delete(self);
-    const applied = appliedOf(this.db, [...roots]);
-    const hits = [...roots].flatMap((id) => { const a = applied.get(id); return a ? [{ other: id, pending: a.pending }] : []; });
-    return hits.find((h) => !h.pending) ?? hits[0] ?? null;
-  }
-
-  /** Another job as a sentence names it (the run panel's applied-before line). */
-  ref(id: number): JobRef | null {
-    return this.jobRef(this.job(id));
-  }
-
   private pipelineRuns(jobId: number): RunRow[] {
     return this.db.select().from(runs).where(eq(runs.jobId, jobId)).orderBy(asc(runs.id)).all().filter((r) => isPipelineKind(r.kind));
   }
@@ -2499,12 +2422,11 @@ export class JobsService implements OnModuleInit {
     const { aiPaused } = this.enqueuer.state();
     const newest = this.newestEvents();
       const mineOf = this.allRatings();
-      const applying = this.openRuns();
       const sent = this.sentJobs();
       const chatted = this.chattedJobs();
       const moves = this.movesOf(all, newest);
       const folds = foldsOf(this.handle);
-      const summaries = all.filter((j) => !folds.has(j.id)).map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), applying, sent, chatted, idx, moves.get(j.id)).summary);
+      const summaries = all.filter((j) => !folds.has(j.id)).map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, newest.get(j.id) ?? null, mineOf(j.id), sent, chatted, idx, moves.get(j.id)).summary);
     const duplicates = this.duplicateEntries(moves, newest).filter((d) => !folds.has(d.jobId));
     const folded = this.foldedLinks(folds, idx, moves);
     const okd = this.okEvents();
@@ -2514,19 +2436,18 @@ export class JobsService implements OnModuleInit {
     return { jobs: summaries, ...(aiPaused && { aiPaused }), noProfile, rejected: this.withCause(this.rejectedEntries(all, newest, okd)), ...(duplicates.length && { duplicates }), ...(folded.length && { folded }), closed, ...(linkedinUnchecked && { linkedinUnchecked }), line: p.autoDismissBelow, now: new Date().toISOString() };
   }
 
-  /** The list summaries of `ids` only (the apply queue's rows), with the open runs and sent jobs read once. */
+  /** The list summaries of `ids` only (the stale label's Dismiss), with the sent jobs read once. */
   summariesOf(ids: number[], p = this.profileRow()): JobSummary[] { // `p`: a caller that already read the profile passes it, so the batch judges under that same row
     if (!ids.length) return [];
     const noProfile = profileIsEmpty(p);
     const rules = this.rules(p); // once for the batch, not once per id
-    const applying = this.openRuns();
     const sent = this.sentJobs();
     const chatted = this.chattedJobs();
     const idx = this.copyIndex();
     const rows: JobRow[] = [];
     const unique = [...new Set(ids)]; // an id repeated across chunks must not return its row twice
     for (let i = 0; i < unique.length; i += CHUNK) rows.push(...this.db.select().from(jobs).where(inArray(jobs.id, unique.slice(i, i + CHUNK))).all());
-    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, applying, sent, chatted, idx).summary);
+    return rows.map((j) => this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, sent, chatted, idx).summary);
   }
 
   /** The moved copies among `rows` (`moveOf` on the job and newest event the list already holds), each with its match run's output and
@@ -2661,7 +2582,7 @@ export class JobsService implements OnModuleInit {
     // score was computed with (invariant 9's resolve-once, carried across the HTTP boundary instead of re-resolved there).
     const rules = this.rules(p);
     const idx = this.copyIndex();
-    const { summary, pipeline, parse, score, scoreRun, mine, match, eff } = this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, undefined, undefined, undefined, idx);
+    const { summary, pipeline, parse, score, scoreRun, mine, match, eff } = this.view(j, p.version, noProfile, p.homeCity, rules, undefined, undefined, undefined, undefined, idx);
     const roundRows = this.db.select().from(rounds).where(eq(rounds.jobId, id)).orderBy(asc(rounds.n)).all();
     const events = this.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).orderBy(asc(statusEvents.id)).all();
     const applyRecords = this.db.select().from(applyRuns).where(and(eq(applyRuns.jobId, id), eq(applyRuns.state, 'submitted'))).orderBy(asc(applyRuns.id)).all().flatMap((r) => {
@@ -2818,8 +2739,8 @@ export class JobsService implements OnModuleInit {
   }
 
   /** `rules`: the caller's resolved set, once per operation (invariant 9) — all five callers resolve before the call.
-   * `idx`: the copy index, cached while the database is unchanged (keyed on data_version and total_changes). `newest`: the job's newest status event, `mine`: the user's ratings, `applying`/`sent`/`chatted`: open apply runs, submitted jobs and jobs with a chat (list() passes each from one read). */
-  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, rules: Rules, newest = this.newestEvent(j.id), mine?: YourScores, applying = this.openRuns(j.id), sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex(), move = newest ? this.movesOf([j], new Map([[j.id, newest]])).get(j.id) : undefined) {
+   * `idx`: the copy index, cached while the database is unchanged (keyed on data_version and total_changes). `newest`: the job's newest status event, `mine`: the user's ratings, `sent`/`chatted`: submitted jobs and jobs with a chat (list() passes each from one read). */
+  private view(j: JobRow, profileVersion: number, noProfile: boolean, homeCity: string | null, rules: Rules, newest = this.newestEvent(j.id), mine?: YourScores, sent = this.sentJobs(j.id), chatted = this.chattedJobs(j.id), idx: CopyIndex = this.copyIndex(), move = newest ? this.movesOf([j], new Map([[j.id, newest]])).get(j.id) : undefined) {
     const pipeline = idx.runs.get(j.id) ?? [];
     const parse = barePosters(readOutput(newestDone(pipeline, 'read')));
     const { scoreRun, ai: score, mine: ratings, match, eff } = this.scoreState(j.id, pipeline, mine, rules);
@@ -2900,9 +2821,6 @@ export class JobsService implements OnModuleInit {
     const appliedOn = idx.events.get(j.id)?.find((e) => e.toStatus === 'applied')?.at ?? sent.get(j.id);
     if (appliedOn) summary.appliedOn = appliedOn.toISOString();
     if (next) summary.nextRound = { n: next.n, kind: next.kind, scheduledAt: next.scheduledAt?.toISOString() ?? null };
-    const run = applying.get(j.id);
-    if (run) summary.applying = run;
-    if (sent.has(j.id)) summary.agentApplied = true;
     if (active) {
       const kind = active.kind as PipelineKind;
       const [step, plain] = STEP[kind];

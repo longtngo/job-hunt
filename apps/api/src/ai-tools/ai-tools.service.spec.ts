@@ -59,14 +59,14 @@ describe('list', () => {
 });
 
 describe('Reports', () => {
-  it('adds after a passing probe, with the essay feature and a derived argv', async () => {
+  it('adds after a passing probe, on for the chat, with a derived argv', async () => {
     const v = await addReports();
-    expect(v).toMatchObject({ kind: 'reports', features: ['essay', 'chat'], enabled: true, test: { ok: true, tools: ['search', 'read', 'list'] } });
+    expect(v).toMatchObject({ kind: 'reports', features: ['chat'], enabled: true, test: { ok: true, tools: ['search', 'read', 'list'] } });
     expect(JSON.parse(rows()[0].config_json).bin).toBe(join(bin, 'reports-mcp'));
     expect(Object.keys(JSON.parse(rows()[0].config_json)).sort()).toEqual(['bin', 'roots']);
     expect(v.roots).toEqual([{ name: 'reports', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
     expect(v.argv).toEqual([join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8']); // the row shows the command it runs
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([
       { key: 'reports', name: 'Reports', include: ['reports/atlas'], calls: 8, argv: [join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
     ]);
     expect(enabledFor(handle, opts.cfg, 'chat', home).map((s) => s.name)).toEqual(['Reports']); // a new tool is on for the chat
@@ -199,7 +199,7 @@ describe('Reports', () => {
   it('PATCH name, enabled and features do not re-probe', async () => {
     const { id } = await addReports();
     install('exit1');
-    const v = await svc.patch(id, { name: 'R2', enabled: false, features: ['chat', 'chat'] });
+    const v = await svc.patch(id, { name: 'R2', enabled: false, features: ['chat'] });
     expect(v).toMatchObject({ name: 'R2', enabled: false, features: ['chat'], test: { ok: true } });
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]); // disabled
   });
@@ -212,13 +212,13 @@ describe('Reports', () => {
   });
   it('a server whose last test failed is not offered to a feature (the Not starting chip), and returns when a test passes', async () => {
     const { id } = await addReports();
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
     install('exit1');
     await svc.test(id);
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([]);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
     install('ok');
     await svc.test(id);
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
   });
   it('dryRun probes without storing, returning folders', async () => {
     const r = await svc.dryRun({ kind: 'reports', root: join(home, 'reports') });
@@ -256,13 +256,13 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
   it('patch and test, then enabledFor and list', async () => {
     opts.cfg.allowCustomMcp = true;
     const { id } = await svc.add({ ...c, command: custom() });
-    await svc.patch(id, { features: ['essay'] });
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([{ key: `s${id}`, name: expect.any(String), include: [], calls: 8, argv: [process.execPath, stub, 'ok'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] }]);
+    await svc.patch(id, { features: ['chat'] });
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: `s${id}`, name: expect.any(String), include: [], calls: 8, argv: [process.execPath, stub, 'ok'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] }]);
     opts.cfg.allowCustomMcp = false;
     await rejects(svc.patch(id, { name: 'x' }), ForbiddenException, OFF);
     await rejects(svc.patch(id, { command: custom() }), ForbiddenException, OFF);
     await rejects(svc.test(id), ForbiddenException, OFF);
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([]);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
     expect(svc.list()).toMatchObject({ customAllowed: false });
     expect(svc.list()).not.toHaveProperty('features');
     expect(svc.list().servers).toHaveLength(1); // still listed, so the page can show and remove it
@@ -308,11 +308,11 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
     await rejects(svc.add({ ...c, command: custom('exit1') }), BadRequestException, 'The server did not start.');
     const a = await svc.add({ ...c, command: custom() });
     const b = await svc.add({ ...c, name: 'D', command: custom('pages') });
-    await svc.patch(a.id, { features: ['essay'] });
-    await svc.patch(b.id, { features: ['essay'] });
-    expect(enabledFor(handle, opts.cfg, 'essay', home).map((s) => s.key)).toEqual([`s${a.id}`, `s${b.id}`]);
+    await svc.patch(a.id, { features: ['chat'] });
+    await svc.patch(b.id, { features: ['chat'] });
+    expect(enabledFor(handle, opts.cfg, 'chat', home).map((s) => s.key)).toEqual([`s${a.id}`, `s${b.id}`]);
     handle.sqlite.prepare("update mcp_servers set test_json = ? where id = ?").run(JSON.stringify({ at: 1, ok: true, ms: 1, tools: ['a b', 'x,y', 'ok'], tail: '' }), a.id);
-    expect(enabledFor(handle, opts.cfg, 'essay', home)[0].tools).toEqual(['ok']); // unsafe names dropped
+    expect(enabledFor(handle, opts.cfg, 'chat', home)[0].tools).toEqual(['ok']); // unsafe names dropped
   });
 });
 
@@ -327,13 +327,13 @@ describe('Reports row with a foreign root after the flag goes off', () => {
   };
   it('enabledFor omits it; ~/reports and flag-on still work', async () => {
     await foreign();
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1); // on
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1); // on
     opts.cfg.allowCustomMcp = false;
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([]);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(setRoot(join(home, 'reports')));
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1); // ~/reports, off
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1); // ~/reports, off
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(setRoot(join(home, 'gone')));
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([]); // unreadable root is refused
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]); // unreadable root is refused
   });
   it('tickedFor: a Reports row whose root is refused says refused, not that a test failed or custom servers are off', async () => {
     await foreign();
@@ -361,7 +361,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     opts.cfg.allowCustomMcp = true;
     expect(svc.list().servers[0].test).toMatchObject({ ok: true }); // flag back on: the last real test, the row is in use
     expect(svc.list().servers[0].test?.refused).toBeUndefined();
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
     opts.cfg.allowCustomMcp = false;
     install('ok');
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(setRoot(join(home, 'reports')));
@@ -382,13 +382,13 @@ describe('Reports row with a foreign root after the flag goes off', () => {
   it('F1: a stored root that was moved and replaced by a symlink is refused: view, tickedFor, enabledFor, test (no probe)', async () => {
     opts.cfg.allowCustomMcp = true;
     const id = await foreign();
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
     renameSync(join(home, 'other'), join(home, 'other-moved'));
     symlinkSync(join(home, 'other-moved'), join(home, 'other'));
     const tail = `${join(home, 'other')}: That folder has moved. Remove it and add it again.`;
     expect(svc.list().servers[0].test).toMatchObject({ ok: false, refused: true, tail });
-    expect(tickedFor(handle, opts.cfg, 'essay', home)[0].why).toBe('refused');
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toEqual([]);
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBe('refused');
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
     install('exit1'); // a probe would say so: the refusal comes first
     expect((await svc.test(id)).test).toMatchObject({ ok: false, refused: true, tail });
   });
@@ -438,7 +438,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
 });
 
 describe('old-shape rows and several roots', () => {
-  const insert = (cfg: object) => handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\"]', 1)").run(JSON.stringify(cfg));
+  const insert = (cfg: object) => handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\",\"chat\"]', 1)").run(JSON.stringify(cfg));
   it('I6: patching roots on an old-shape row writes exactly { bin, roots } with bare include', async () => {
     insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'reports'), include: ['atlas'], folders: [] });
     const id = (handle.sqlite.prepare('select id from mcp_servers').get() as { id: number }).id;
@@ -446,17 +446,17 @@ describe('old-shape rows and several roots', () => {
     const c = JSON.parse(rows()[0].config_json);
     expect(Object.keys(c).sort()).toEqual(['bin', 'roots']);
     expect(c.roots).toEqual([{ root: join(home, 'reports'), include: ['job-hunt'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
-    expect(tickedFor(handle, opts.cfg, 'essay', home)[0].scope).toEqual(['reports/job-hunt']);
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[0].scope).toEqual(['reports/job-hunt']);
   });
   it('F5: tickedFor hands the web every root name, ticked or not, in stored order; a custom row has none', async () => {
     mkdirSync(join(home, 'cents'));
     insert({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'cents'), include: [] }] });
     opts.cfg.allowCustomMcp = true;
-    const [r] = tickedFor(handle, opts.cfg, 'essay', home);
+    const [r] = tickedFor(handle, opts.cfg, 'chat', home);
     expect([r.scope, r.roots]).toEqual([['reports/atlas'], ['reports', 'cents']]);
     await svc.add({ kind: 'custom', name: 'C', command: custom() });
-    handle.sqlite.prepare("update mcp_servers set features_json = '[\"essay\"]' where kind = 'custom'").run();
-    expect(tickedFor(handle, opts.cfg, 'essay', home)[1].roots).toBeUndefined();
+    handle.sqlite.prepare("update mcp_servers set features_json = '[\"essay\",\"chat\"]' where kind = 'custom'").run();
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[1].roots).toBeUndefined();
   });
   it('L-B12: svc.list() shows an old-shape row as one root, with its argv', () => {
     insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }] });
@@ -477,9 +477,9 @@ describe('old-shape rows and several roots', () => {
   it('the launch rule applies to every root: with custom off, a second root that is not ~/reports takes the row out of use', () => {
     mkdirSync(join(home, 'cents'));
     insert({ bin: '/b', roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'cents'), include: [] }] });
-    expect(tickedFor(handle, opts.cfg, 'essay', home)[0].why).toBe('refused');
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBe('refused');
     opts.cfg.allowCustomMcp = true;
-    expect(tickedFor(handle, opts.cfg, 'essay', home)[0].why).toBeUndefined();
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBeUndefined();
   });
 });
 
@@ -500,8 +500,8 @@ describe('child environment', () => {
       expect(r).not.toContain('RIPGREP_CONFIG_PATH');
       expect(r).not.toContain('NODE_OPTIONS');
       expect(c).toContain('JH_TEST_SECRET'); // last in process.env, so inside the 2 KB tail
-      handle.sqlite.prepare("update mcp_servers set features_json = '[\"essay\"]'").run();
-      const e = enabledFor(handle, opts.cfg, 'essay', home); // the models factory reads env here
+      handle.sqlite.prepare("update mcp_servers set features_json = '[\"essay\",\"chat\"]'").run();
+      const e = enabledFor(handle, opts.cfg, 'chat', home); // the models factory reads env here
       expect(e.find((x) => x.key === 'reports')?.env).not.toHaveProperty('JH_TEST_SECRET');
       expect(e.find((x) => x.key === 'reports')?.env).not.toHaveProperty('RIPGREP_CONFIG_PATH');
       expect(e.find((x) => x.key === 'reports')?.env).not.toHaveProperty('NODE_OPTIONS');
@@ -540,9 +540,10 @@ describe('logging (B9)', () => {
 describe('tickedFor', () => {
   it('tickedFor lists ticked servers why', async () => {
     const r = (await addReports()).id;
-    await svc.patch(r, { features: ['chat'] });
     expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], roots: ['reports'] }]);
-    expect(tickedFor(handle, opts.cfg, 'essay', home)).toEqual([]); // unticked row absent
+    await svc.patch(r, { features: [] });
+    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([]); // unticked row absent
+    await svc.patch(r, { features: ['chat'] });
     await svc.patch(r, { enabled: false });
     expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], roots: ['reports'], why: 'off' }]);
     await svc.patch(r, { enabled: true });
@@ -564,8 +565,8 @@ describe('tickedFor', () => {
 });
 
 describe('K2: a stored root that fails the add-time rules is not launched', () => {
-  const insert = (cfg: object) => handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\"]', 1)").run(JSON.stringify(cfg));
-  const why = () => tickedFor(handle, opts.cfg, 'essay', home).map((x) => x.why);
+  const insert = (cfg: object) => handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\",\"chat\"]', 1)").run(JSON.stringify(cfg));
+  const why = () => tickedFor(handle, opts.cfg, 'chat', home).map((x) => x.why);
   it('an old-shape row rooted at $HOME, or under a dot or node_modules folder, is refused with the flag on, and not launched', () => {
     opts.cfg.allowCustomMcp = true;
     mkdirSync(join(home, '.cfg/r'), { recursive: true });
@@ -576,12 +577,12 @@ describe('K2: a stored root that fails the add-time rules is not launched', () =
       handle.sqlite.prepare('delete from mcp_servers').run();
       insert({ bin: join(bin, 'reports-mcp'), root, include: ['atlas'], folders: [] });
       expect(why(), root).toEqual(['refused']);
-      expect(enabledFor(handle, opts.cfg, 'essay', home), root).toEqual([]);
+      expect(enabledFor(handle, opts.cfg, 'chat', home), root).toEqual([]);
     }
     handle.sqlite.prepare('delete from mcp_servers').run();
     insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'cents'), include: ['atlas'], folders: [] }); // a normal root is unaffected
     expect(why()).toEqual([undefined]);
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toHaveLength(1);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
   });
   it('a home that is itself under a dot folder: every root there, ~/reports included, is refused (any segment of the real path)', () => {
     const base = mkdtempSync(join(tmpdir(), 'jh-dothome-'));
@@ -589,7 +590,7 @@ describe('K2: a stored root that fails the add-time rules is not launched', () =
     try {
       mkdirSync(join(h, 'reports'), { recursive: true });
       mkdirSync(join(h, 'cents'));
-      const whyAt = () => tickedFor(handle, opts.cfg, 'essay', h).map((x) => x.why);
+      const whyAt = () => tickedFor(handle, opts.cfg, 'chat', h).map((x) => x.why);
       opts.cfg.allowCustomMcp = true;
       insert({ bin: join(bin, 'reports-mcp'), root: join(h, 'cents'), include: ['atlas'], folders: [] });
       expect(whyAt()).toEqual(['refused']);
@@ -672,7 +673,7 @@ describe('PATCH roots', () => {
     expect(v.roots!.map((r) => [r.name, r.include])).toEqual([['reports', ['atlas', 'job-hunt']], ['cents', []]]);
     expect(JSON.parse(stored()).roots[1]).toEqual(deadStored);
     expect(v.test).toMatchObject({ ok: false, refused: true, tail: `${join(home, 'cents')}: That folder does not exist.` });
-    expect(tickedFor(handle, opts.cfg, 'essay', home)[0].why).toBe('refused');
+    expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBe('refused');
     expect(v.roots!.map((r) => r.refused)).toEqual([undefined, `${join(home, 'cents')}: That folder does not exist.`]); // R2-2: the view says which root
   });
   it('F2: with custom servers off, a stored foreign root does not block a tick under ~/reports', async () => {
@@ -1037,8 +1038,8 @@ describe('tool call limit', () => {
     await addReports();
     setCalls(n);
     const want = `--max-calls=${n}`;
-    expect(enabledFor(handle, opts.cfg, 'essay', home)).toMatchObject([{ calls: n }]);
-    expect(enabledFor(handle, opts.cfg, 'essay', home)[0].argv.at(-1)).toBe(want);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)).toMatchObject([{ calls: n }]);
+    expect(enabledFor(handle, opts.cfg, 'chat', home)[0].argv.at(-1)).toBe(want);
     expect(svc.list().servers[0]).toMatchObject({ argv: expect.arrayContaining([want]) });
     expect((svc.list().servers[0] as { argv: string[] }).argv.at(-1)).toBe(want);
   });

@@ -222,7 +222,7 @@ describe('Resumes page', () => {
   it('the list: the general resume row, the empty block with Go to Inbox, and a divider to size it', async () => {
     const { onInbox } = open();
     const row = await screen.findByRole('button', { name: /^General resume/ });
-    await waitFor(() => expect(row.textContent).toBe('General resumeApply for me sends your uploaded resume.'));
+    await waitFor(() => expect(row.textContent).toBe('General resume'));
     expect(row.getAttribute('aria-current')).toBe('true');
     expect(await screen.findByRole('heading', { name: 'No optimized resumes yet' })).toBeTruthy();
     expect(screen.getByText('Open a job and press Create resume.')).toBeTruthy();
@@ -236,7 +236,7 @@ describe('Resumes page', () => {
 
   it('the row says when an approved resume changed', async () => {
     open(view({ approvedAt: ISO }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^General resume/ }).textContent).toBe(`General resumeApply for me sends this one. Changed ${shortDate(ISO)}`));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^General resume/ }).textContent).toBe(`General resumeChanged ${shortDate(ISO)}`));
   });
 
   it('phone: list, then the page with Back; Download is an icon; Approve sits in the status band', async () => {
@@ -442,17 +442,5 @@ describe('Resumes page: the jobs’ resumes', () => {
     expect(await screen.findByRole('searchbox')).toBeTruthy();
     expect(back).not.toHaveBeenCalled();
     back.mockRestore();
-  });
-
-  it.each([
-    [{ uploadedName: null }, true, 'General resumeApply for me has no resume file to send.'],
-    [{}, false, 'General resume'],
-  ])('the general row says what goes out: %j, Apply for me %s', async (o, applyOn, said) => {
-    const api = serve(view(o));
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: applyOn })));
-    renderWithClient(<ResumesPage onCareer={vi.fn()} onProfile={vi.fn()} onInbox={vi.fn()} />, false);
-    await screen.findByText('Go to Inbox');
-    await waitFor(() => expect(screen.getByRole('button', { name: /^General resume/ }).textContent).toBe(said));
-    expect(api.uploads).toBe(0);
   });
 });

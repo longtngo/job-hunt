@@ -20,7 +20,7 @@ const base = [move(null, 'initialized', 29), move('initialized', 'ingested', 29)
 const run = { runId: 42, at: at(12), record: { host: 'h', pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [] } };
 const draw = (d: JobDetail, show: SentTo | null = null) => {
   const shown = vi.fn();
-  renderWithClient(<SentNav.Provider value={{ show, shown }}><Timeline d={d} onOpenRun={vi.fn()} /></SentNav.Provider>);
+  renderWithClient(<SentNav.Provider value={{ show, shown }}><Timeline d={d} /></SentNav.Provider>);
   return shown;
 };
 const lines = () => screen.getAllByRole('listitem').map((l) => l.textContent?.replace(/Dec \d+/, '').replace(/(Show|Hide) what.*/, '').trim());
@@ -49,7 +49,7 @@ describe('what was sent, in the timeline (backlog 287)', () => {
   it('the resume that went with it is one link, in the record; a run of the app names it on its line', () => {
     const onSent = vi.fn();
     const d = detail(1, { status: 'applied', applyRecords: [run], sentForms: [form()], timeline: [...base, move('ingested', 'applied', 12, { run: 42, resumeSent: true }), move('done', 'applied', 31, { form: 5, resumeSent: true })] });
-    renderWithClient(<Timeline d={d} onOpenRun={vi.fn()} onSent={onSent} />);
+    renderWithClient(<Timeline d={d} onSent={onSent} />);
     expect(screen.queryByRole('button', { name: 'See what you sent' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'See the resume' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show what was sent, Dec 31' }));

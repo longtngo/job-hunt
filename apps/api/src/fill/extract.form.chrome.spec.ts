@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { atSignInWall, pressesSend, readPage } from './extract';
 import { ATS_PAGES } from './test/ats-pages';
-import { cold, form, NE, on, withGated } from './test/forms';
+import { cold, form, NE, on, withForms } from './test/forms';
 
 const T = 30_000;
 const unknown = { formKnown: false, written: {}, nextId: 1 };
@@ -68,7 +68,7 @@ describe('three fields and a button are not enough', () => {
 
 describe('formSeen of every ATS-shaped page, read cold', () => {
   it('matches the table', () =>
-    withGated(
+    withForms(
       Object.fromEntries(Object.entries(ATS_PAGES).map(([p, html]) => [p, { html }])),
       {},
       async (f, { page }) => {

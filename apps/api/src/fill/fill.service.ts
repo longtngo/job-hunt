@@ -352,14 +352,12 @@ export class FillService implements OnModuleDestroy {
   }
 
   private async draft(run: Run, fields: Asked[], job: Job, resume: string | null, saved: SavedAnswer[], details: ApplyDetails) {
-    // No MCP server: the draft goes into an employer's page, and report text must not (P13).
-    const models: Models = { ...this.models, applyEssay: () => this.models.applyEssay({ mcp: false }) };
     const todo = [...fields];
     const worker = async () => {
       for (let f = todo.shift(); f && !run.ac.signal.aborted; f = todo.shift()) {
         await this.guarded(run, [f], async () => {
           const prompt = prompts.applyEssay({ question: f.label, job: { company: job.company, title: job.title, description: job.description }, resume, max: f.maxLength });
-          const out = await this.call(run, 'applyEssay', () => runTask(models, 'applyEssay', prompt, ApplyEssayOutput, run.ac.signal));
+          const out = await this.call(run, 'applyEssay', () => runTask(this.models, 'applyEssay', prompt, ApplyEssayOutput, run.ac.signal));
           const text = out?.output.text.trim();
           run.items.set(f.id, !out || out.mcpAttached ? left(f, 'ai-failed')
             : out.output.aimedAtAi ? left(f, 'trap')

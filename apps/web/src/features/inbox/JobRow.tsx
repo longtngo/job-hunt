@@ -29,7 +29,6 @@ export interface RowActs {
   /** A decision made on a row: what it does to the job beside the list. Nothing when that is another job. */
   decide: (id: number) => AfterActs | undefined;
   pass: (j: JobSummary) => void;
-  tick: (id: number, on: boolean) => void;
   followDialog: (id: number, focus: 'date' | 'reason') => void;
   /** Asks to send a Filtered row's answer with its press (false while Keep all out is out, or just after a row went); `end` once it settles. */
   begin: (e: { detail: number; currentTarget: Element }) => boolean;
@@ -59,9 +58,6 @@ export interface JobRowProps {
   /** An edit of its scores was not saved. */
   notSaved: boolean;
   noProfile: boolean;
-  applyOn: boolean;
-  /** Select is on and this job can be started: its tick. */
-  ticked?: boolean;
 }
 
 /** Why the app put the job aside, short for its row and whole for the hover. */
@@ -104,7 +100,7 @@ function copyLine(j: JobSummary): string {
 
 /** The third line: the one thing to know about the job now, else its pay and place. `aside`: shown at its end. */
 function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNode } {
-  const { job: j, list, today, entry, duplicate, closed, notSaved, noProfile, applyOn } = p;
+  const { job: j, list, today, entry, duplicate, closed, notSaved, noProfile } = p;
   const plain = (full: string, tone?: string) => ({ body: <span className={tone}>{full}</span>, full });
   if (notSaved) return plain('Scores not saved', 'text-mid');
   // How it ended and when. A job with no ending of yours is one the app put aside.
@@ -143,7 +139,6 @@ function third(p: JobRowProps): { body: ReactNode; full: string; aside?: ReactNo
     return { body: why.short, full: why.full, aside: aged((closed ?? entry ?? duplicate)?.at ?? j.statusChangedAt, 'filtered') };
   }
   if (j.stopped) return { ...plain(copyLine(j)), aside: aged(j.statusChangedAt, 'added') };
-  if (j.applying && applyOn && j.applying.state === 'stopped') return plain('Apply for me stopped', 'text-mid');
   // Why a copy is back, until it is first opened: then its pay and place again.
   if (list === 'decide' && j.backFrom !== undefined && j.isNew) return { body: copy.closedPost.backRow, full: copy.closedPost.back };
   const next = j.nextRound && (j.nextRound.scheduledAt ? `Interview ${shortDate(j.nextRound.scheduledAt)}` : `Next: ${j.nextRound.kind}`);
@@ -235,7 +230,7 @@ function FilteredAction({ job: j, entry: e, duplicate: d, acts }: { job: JobSumm
 
 /** One job in an Inbox list: score, company, title, one line and one mark, and its two icons in the same places on every row. */
 export const JobRow = memo(function JobRow(p: JobRowProps) {
-  const { job: j, list, acts, been, selected, ticked } = p;
+  const { job: j, list, acts, been, selected } = p;
   const name = companyLabel(j);
   const title = j.title ?? (j.company ? '' : linkLabel(j.url));
   const line3 = third(p);
@@ -249,12 +244,6 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); acts.open(j.id); } }}
       className={cn('relative flex cursor-pointer gap-3 border-b px-4 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset', ((list === 'decide' && j.isNew) || p.fresh) && 'bg-new-soft shadow-[inset_3px_0_0_var(--new)]', selected && 'bg-accent hover:bg-accent')}
     >
-      {ticked !== undefined && (
-        // The label is the hit area; a press on it does not open the job.
-        <label className="-my-3 -ml-3 flex w-9 shrink-0 cursor-pointer items-center justify-center max-[840px]:w-11" onClick={(e) => e.stopPropagation()}>
-          <input type="checkbox" aria-label={`Select ${jobInSentence(j)}`} className="size-4 accent-primary" checked={ticked} onChange={(e) => acts.tick(j.id, e.target.checked)} />
-        </label>
-      )}
       <Chip {...p} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">

@@ -82,43 +82,6 @@ db.close();
 
 const browser = await chromium.launch({ channel: 'chrome' });
 
-// The application form the paused run shows as its live page. It is drawn here: the page does not exist.
-const formShot = await (async () => {
-  const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
-  const input = (label, value, wide) => `<label class="${wide ? 'wide' : ''}">${label}<span>${value}</span></label>`;
-  await page.setContent(`<!doctype html><style>
-    body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#f4f6f8;color:#17202a}
-    header{background:#123c4a;color:#fff;padding:18px 40px;font-size:22px;font-weight:700}
-    main{max-width:860px;margin:24px auto;background:#fff;border:1px solid #dde3e8;border-radius:12px;padding:28px 36px}
-    h1{margin:0;font-size:24px}p{margin:4px 0 20px;color:#5b6873}
-    .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 20px}label{display:grid;gap:5px;font-size:14px;font-weight:600}
-    label span{border:1px solid #c8d1d9;border-radius:8px;padding:9px 12px;font-weight:400;font-size:15px;background:#fff}
-    .wide{grid-column:1/-1}button{margin-top:22px;background:#123c4a;color:#fff;border:0;border-radius:8px;padding:12px 26px;font:600 15px system-ui}
-  </style><header>Tamberlane</header><main><h1>Senior Software Engineer, API</h1><p>Remote (US) · Engineering</p><div class="grid">
-    ${input('Full name', 'Maya Torres')}${input('Email', 'maya.torres@example.com')}${input('Phone', '(512) 555-0142')}${input('Location', 'Austin, TX')}
-    ${input('Resume', '📄 maya-torres-resume.pdf', true)}${input('Authorized to work in the US?', 'Yes')}${input('Need visa sponsorship?', 'No')}
-    ${input('Salary expectation', '$195,000', true)}${input('Why do you want to work on our API?', data.reviewFields.at(-1).value, true)}
-  </div><button>Submit application</button></main>`);
-  const jpeg = (await page.screenshot({ type: 'jpeg', quality: 92 })).toString('base64');
-  await page.close();
-  return jpeg;
-})();
-
-async function mockRun(context) {
-  // A paused run lives in the agent's memory, which a seeded row does not have: the question card and the live page are supplied here.
-  await context.route((u) => u.pathname === `/api/apply/runs/${data.reviewId}`, async (route) => {
-    const res = await route.fetch();
-    const run = await res.json();
-    await route.fulfill({ response: res, json: { ...run, control: 'agent', host: 'tamberlane.example.com', page: 1,
-      review: { key: 'p1', page: 1, final: true, reason: 'answered', answered: 2, guessed: 0, unread: [], fields: data.reviewFields, sentBefore: [] } } });
-  });
-  await context.route((u) => u.pathname === '/api/apply/live', async (route) => {
-    if (new URL(route.request().url()).searchParams.get('after') === '0') return route.fulfill({ json: { seq: 1, runId: data.reviewId, jpeg: formShot, path: '/careers/apply', host: 'tamberlane.example.com' } });
-    await new Promise((r) => setTimeout(r, 10_000));
-    await route.fulfill({ status: 204 }).catch(() => undefined);
-  });
-}
-
 const q = data.ids.calmthistle;
 const scrollJob = (page, to) => page.locator('[data-job-scroll]').first().evaluate((el, sel) => {
   const target = el.querySelector(sel);
@@ -133,6 +96,13 @@ const scrollTo = (loc, gap = 14) => loc.evaluate((el, gap) => {
   if (box) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - gap;
 }, gap);
 
+/** What was sent with a form, opened from its line on the job's Progress tab. */
+const openSent = async (page) => {
+  await tab(page, /^Progress/);
+  await page.getByRole('button', { name: /^Show what was sent/ }).click();
+  await scrollTo(page.getByRole('region', { name: 'Application sent by you' }), 26);
+};
+
 // [name, path, what to do first, crop, a text the picture must show]. The text comes from the seeded data, so a change in
 // how the app reads that data fails the run instead of taking a wrong picture. A desktop crop is [left, top, right, bottom] in screenshot pixels (2 per CSS pixel).
 // A phone crop is [top, bottom] in CSS pixels, full width. Every crop ends between two rows: check them after the app changes.
@@ -142,7 +112,7 @@ const desktop = [
   ['skills', `/?job=${q}`, async (page) => { await tab(page, /^Skills/); await scrollJob(page, '[role="tablist"]'); }, [1050, 565, 2620, 1200], /Nice to have/],
   ['company', `/?job=${q}`, async (page) => { await tab(page, /^Company/); await scrollJob(page, '[role="tablist"]'); }, [1050, 515, 2620, 1512], /^Employee reports/],
   ['chat', `/?job=${q}&chat=${q}`, null, [2172, 113, 2880, 840], /Be plain about Kafka/],
-  ['form', '/?tab=applying', null, [1050, 420, 2555, 1712], /^I have spent the last three years/],
+  ['form', `/?tab=board&job=${data.ids.oakenshore}`, openSent, [1680, 560, 2864, 1500], /^I have spent the last three years/],
   ['board', '/?tab=board', null, [30, 244, 2050, 1121], /^Interview [A-Z][a-z]{2} \d/],
 ];
 const phone = [
@@ -151,7 +121,7 @@ const phone = [
   ['skills', `/?job=${q}`, async (page) => { await tab(page, /^Skills/); await scrollTo(page.locator('[data-slot="job-subtitle"]:visible'), 8); }, [200, 782], /Nice to have/],
   ['company', `/?job=${q}`, async (page) => { await tab(page, /^Company/); await scrollTo(page.getByText(/^People describe/)); }, [56, 744], /^People describe/],
   ['chat', `/?job=${q}&chat=${q}`, null, [0, 648], /Searched the web for/],
-  ['form', `/?tab=applying&run=${data.reviewId}`, async (page) => scrollTo(page.getByText(/^Check this page before/), 26), [248, 782], /What will be sent \(9 fields\)/],
+  ['form', `/?tab=board&job=${data.ids.oakenshore}`, openSent, [200, 632], /^I have spent the last three years/],
   ['board', '/?tab=board', null, [0, 518], /Ask about the timeline/],
 ];
 
@@ -206,7 +176,6 @@ for (const [shots, suffix, scale, device] of [
       const name = `${screen}${suffix}-${theme}`;
       const context = await browser.newContext({ ...device, colorScheme: theme, locale: 'en-US', timezoneId: TZ, reducedMotion: 'reduce' });
       await context.addInitScript((t) => localStorage.setItem('theme', t), theme);
-      await mockRun(context);
       const page = await context.newPage();
       page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
       page.on('response', (r) => { if (r.status() >= 400) problems.push(`${name}: ${r.status()} ${new URL(r.url()).pathname}`); });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/messages';
-import { endedWord, AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, protectedApplying, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, shares, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
+import { endedWord, AutoDismiss, belowLine, DupAuto, DUP_AUTO_DEFAULT, type DupAnswer, BREAKDOWN_KEYS, copy, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, HOME_CITY_NAMES, isPayText, PAY_TEXT_HELP, SCORE_LABEL, scoreWeights, shares, type BreakdownKey, type Preferences, type ProfileData, type JobsData, type RejectedEntry } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -278,7 +278,7 @@ function Scoring({ p, share, retry: reload, onSignIn }: { p: ProfileData; share:
   const held = choicePut.isPending || busy;
   const flip = (c: typeof line, was: boolean) => { sweep.reset(); c.change(!was); };
 
-  const under = (data?.jobs ?? []).filter((j) => !protectedApplying(j) && belowLine(j, saved)); // the SAVED line, never the field; the server skips any job with an open run
+  const under = (data?.jobs ?? []).filter((j) => belowLine(j, saved)); // the SAVED line, never the field
   const n = under.length;
   // On any failure refetch the profile: a 409 means the saved line moved, and the count must follow it.
   // How many went back: one answered meanwhile is refused, and the rest still go.

@@ -8,13 +8,9 @@ const WAIT = { timeout: 60_000 };
 const SW = 'Fill these questions for me';
 const stored = async (request: APIRequestContext) => ((await (await request.get('/api/profile')).json()) as { apply: { fillSelfId?: boolean } }).apply.fillSelfId;
 
-test.beforeEach(async ({ page, request }) => {
-  await patientMenus(page);
-  expect((await request.post('/api/apply/enabled', { headers: H, data: { enabled: true } })).ok()).toBe(true);
-});
+test.beforeEach(({ page }) => patientMenus(page));
 test.afterEach(async ({ request }) => {
   expect((await request.patch('/api/profile', { headers: H, data: { apply: { fillSelfId: null, transgender: null } } })).ok()).toBe(true);
-  expect((await request.post('/api/apply/enabled', { headers: H, data: { enabled: false } })).ok()).toBe(true);
 });
 
 test('a focused last row is never under the Save bar, and the switch saves', async ({ page, request }) => {
@@ -60,7 +56,7 @@ test('below 480 px each list takes the line under its name, and the switch stays
   const off = (await box(row)).height;
   await sw.click();
   await expect(sw).toBeChecked();
-  await expect(page.getByText('Fills them in Apply for me and the extension.')).toBeVisible();
+  await expect(page.getByText('Fills them in Fill the form.')).toBeVisible();
   expect((await box(row)).height).toBe(off);
 });
 

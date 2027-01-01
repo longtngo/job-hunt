@@ -18,12 +18,6 @@ export const fileCount = (n: number) => `${count(n)} ${n === 1 ? 'file' : 'files
 /** A time of day from an ISO time: `3:05 PM`. */
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
-/** Milliseconds as a countdown: `1:05`. */
-export const mmss = (ms: number) => {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-};
-
 export const isWeb = (u: string) => /^https?:\/\//i.test(u);
 
 export const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });

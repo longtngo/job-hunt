@@ -15,7 +15,6 @@ async function serve(page: Page, on: (path: string, route: Route) => Promise<unk
     if (await on(path, route) !== undefined) return;
     if (path === '/api/jobs' && route.request().method() === 'GET') return route.fulfill({ json: { jobs: [], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/health') return route.fulfill({ json: { ok: true, version: 't', commit: 't' } });
     return route.fulfill({ json: {} });
   });

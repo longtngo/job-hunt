@@ -17,7 +17,6 @@ const calls: { method: string; url: string; body: unknown }[] = [];
 const press = (el: HTMLElement) => { fireEvent.pointerDown(el, { button: 0, ctrlKey: false }); if (el.getAttribute('aria-haspopup') === 'menu') fireEvent.click(el); };
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const phone = (on: boolean) => vi.stubGlobal('matchMedia', (q: string) => ({ matches: on, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
-const applyRead = (enabled: boolean) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
 
 beforeEach(() => {
   calls.length = 0; localStorage.clear(); vi.mocked(toast).mockClear();
@@ -40,13 +39,11 @@ const other = { id: 9, company: 'Acme', companySource: 'post' as const, via: [],
 const LOW = { jobId: 1, eventId: 5, score: 2, below: 6, refresh: false, at: '2026-12-01T00:00:00Z' };
 const COPY = { jobId: 1, eventId: 6, dupOf: 9, confidence: 94, at: '2026-12-01T00:00:00Z', looks: 1 };
 
-const mount = async (d: JobDetail, { lists, apply = false }: { lists?: Lists; apply?: boolean } = {}) => {
-  applyRead(apply);
+const mount = async (d: JobDetail, { lists }: { lists?: Lists } = {}) => {
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   render(<QueryClientProvider client={qc}><DetailSheet id={d.id} lists={lists} onClose={vi.fn()} /></QueryClientProvider>);
   await screen.findByRole('toolbar', { name: `Actions for ${d.company}` });
-  await waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
   return qc;
 };
 const bar = () => screen.getByRole('toolbar', { name: /^Actions for/ });
@@ -90,15 +87,12 @@ interface Row {
   name: string; d: JobDetail; lists?: Lists;
   wide: string[]; narrow: string[]; main: string | null;
   menu: string[]; narrowMenu?: string[];
-  /** With Apply for me on, where it differs. */
-  on?: { wide: string[]; narrow: string[]; main: string; narrowMenu: string[] };
 }
 const ROWS: Row[] = [
   {
     name: 'to decide', d: detail(1),
     wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied'], narrow: ['Pass', 'Snooze', 'Open post', 'I applied'], main: 'I applied',
     menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
-    on: { wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied', 'Apply for me'], narrow: ['Pass', 'Snooze', 'I applied', 'Apply for me'], main: 'Apply for me', narrowMenu: ['Open post', 'Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'] },
   },
   {
     name: 'follow-up due', d: detail(1, { status: 'applied', followUpOn: '2000-01-02' }),
@@ -139,18 +133,15 @@ const ROWS: Row[] = [
 ];
 
 describe.each(ROWS)('the bar: $name', (row) => {
-  it.each([['wide', false], ['wide', true], ['narrow', false], ['narrow', true]] as const)('%s, Apply for me %s: its buttons, one filled at most, and the rest in "..."', async (size, apply) => {
+  it.each(['wide', 'narrow'] as const)('%s: its buttons, one filled at most, and the rest in "..."', async (size) => {
     phone(size === 'narrow');
-    await mount(row.d, { lists: row.lists, apply });
-    const on = apply ? row.on : undefined;
-    const want = on?.[size] ?? row[size];
-    await waitFor(() => expect(placeButtons().map(nameOf)).toEqual(want));
-    const filled = on?.main ?? row.main;
-    expect(main()).toEqual(filled ? [filled] : []);
+    await mount(row.d, { lists: row.lists });
+    await waitFor(() => expect(placeButtons().map(nameOf)).toEqual(row[size]));
+    expect(main()).toEqual(row.main ? [row.main] : []);
     // The chat button and "..." are in the bar when wide, in the job's top line in the phone layout.
     expect(screen.getByRole('button', { name: 'Ask about Co1' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
-    expect(Object.keys(await menuTree())).toEqual(size === 'wide' ? row.menu : (on?.narrowMenu ?? row.narrowMenu ?? row.menu));
+    expect(Object.keys(await menuTree())).toEqual(size === 'wide' ? row.menu : (row.narrowMenu ?? row.menu));
   });
 });
 
@@ -324,8 +315,7 @@ const serve = async (start: JobDetail, props: { lists?: Lists; onClose?: () => v
       return HttpResponse.json({ eventId: cur.status === 'snoozed' && b.status === 'snoozed' ? null : 41 });
     }),
   );
-  applyRead(false);
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   render(<QueryClientProvider client={qc}><DetailSheet id={start.id} lists={props.lists} onClose={props.onClose ?? vi.fn()} /></QueryClientProvider>);
   await screen.findByRole('toolbar', { name: `Actions for ${start.company}` });
   return { qc, set: (o: Partial<JobDetail>) => { cur = { ...cur, ...o }; } };
@@ -553,11 +543,6 @@ describe('what the bar offers', () => {
   it('an archived copy takes neither answer', async () => {
     await mount(detail(1, { status: 'initialized', duplicateOf: other, stopped: true, archived: true, score: null, scoreDetail: null }));
     expect(placeButtons().map(nameOf)).toEqual(['Open post']);
-  });
-
-  it('Apply for me is not offered where a copy blocks it', async () => {
-    await mount(detail(1, { copyBlock: true }), { apply: true });
-    expect(placeButtons().map(nameOf)).not.toContain('Apply for me');
   });
 
   it('a snoozed job never applied for can be passed; one applied for cannot', async () => {

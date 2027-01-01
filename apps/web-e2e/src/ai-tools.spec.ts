@@ -22,9 +22,7 @@ const ratio = (control: Locator) => control.evaluate((el) => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 });
 
-test('AI tools: add Reports, tick it for essays, turn it off, remove it', async ({ page }) => {
-  // Essay drafts show only while Apply for me is on; the fresh e2e home has it off and the switch is shared, so only this page's read is on.
-  await page.route((u) => u.pathname === '/api/apply', (route) => route.request().method() === 'GET' ? route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } }) : route.fallback());
+test('AI tools: add Reports, it is on for the chat, turn it off, remove it', async ({ page }) => {
   await page.goto('/');
   await openSettings(page);
   await settingsPage(page, 'Chat and AI tools').click();
@@ -40,9 +38,8 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
   await page.getByRole('button', { name: 'Test and add' }).click();
 
   await expect(page.getByRole('status').filter({ hasText: 'Connected · 3 tools' })).toBeVisible();
-  const essay = page.getByLabel('Essay drafts may use Reports');
-  await expect(essay).toBeChecked();
-  await expect(page.getByRole('switch', { name: 'Chat may use Reports' })).toBeChecked(); // a new tool is on for the chat
+  const chat = page.getByRole('switch', { name: 'Chat may use Reports' });
+  await expect(chat).toBeChecked(); // a new tool is on for the chat
 
   // 390 px: nothing scrolls sideways. Measured in the browser, the document and the active panel.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -64,7 +61,7 @@ test('AI tools: add Reports, tick it for essays, turn it off, remove it', async 
 
   await page.getByRole('switch', { name: 'Use Reports', exact: true }).click();
   await expect(page.getByText('Off: not offered to any feature, nothing is started.')).toBeVisible();
-  await expect(essay).toHaveAttribute('aria-disabled', 'true');
+  await expect(chat).toHaveAttribute('aria-disabled', 'true');
 
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await page.waitForTimeout(850); // a double tap is not an answer

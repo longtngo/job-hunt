@@ -1,16 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { copy, localDay, needsYouOf } from '@jh/shared';
+import { copy, localDay,} from '@jh/shared';
 import { ThemeProvider } from 'next-themes';
 import { toast } from '@/lib/messages';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Announcer, JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { Shortcuts } from '@/features/shell/Shortcuts';
 import { cn } from '@/lib/utils';
-import { notFound } from '@/api/client';
+import { api, notFound } from '@/api/client';
 import type { JobsData } from '@jh/shared';
-import { jobResumeKey, useAiAuth, useApply, useApplyEnabled, useApplyRun, useRunShown, useBrowser, useCareer, useFinishSetup, useFollowJobs, useHealth, useJob, useJobResumes, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
+import { jobResumeKey, useAiAuth, useBrowser, useCareer, useFinishSetup, useFollowJobs, useHealth, useJob, useJobResumes, useJobs, useWakeRefetch, useProfile, useSearches, useSetup } from '@/api/hooks';
 import { AiPausedBanner, BrowserBanner, NoProfileBanner, SetupDoneBanner, SignedOutBanner } from '@/features/shell/Banners';
 import { FirstRun } from '@/features/firstrun/FirstRun';
 import { EmptyScreen, ErrorScreen, LoadingScreen } from '@/features/shell/StateScreens';
@@ -22,7 +22,6 @@ import { useWakeToasts } from './useWakeToasts';
 import { useFoldedToasts } from './useFoldedToasts';
 import { readTabs, saveTabs } from './tabs-memory';
 import { anchorList, formatPlace, locate, parsePlace, replaces, type Place, type Tab } from './place';
-import { ApplyingPage } from '@/features/applying/ApplyingPage';
 import { ResumesPage } from '@/features/resumes/ResumesPage';
 import { JobReview } from '@/features/resumes/JobReview';
 import { SentNav, type SentTo } from '@/features/detail/sent-nav';
@@ -30,12 +29,10 @@ import { OpenJobReview, ResumeNav } from '@/features/resumes/open-review';
 import { toReview } from '@/features/resumes/ResumeList';
 import { useResumeNews } from '@/features/resumes/useResumeNews';
 import { matches } from '@/lib/match';
-import { afterGone, focusFallback, focusLost, focusRest, focusShown, panel, undoOwnsFocus } from '@/lib/return-focus';
-import { ApplyPanel, type PanelMode } from '@/features/applying/ApplyPanel';
-import { addToChat, ChatOn, touchChat } from '@/features/chat/live';
+import { afterGone, focusFallback, focusLost, focusShown, panel, undoOwnsFocus } from '@/lib/return-focus';
+import { ChatOn, touchChat } from '@/features/chat/live';
 import { SideChat } from '@/features/chat/SideChat';
 import { resumeChats } from '@/features/chat/live';
-import { useRunToasts } from './useRunToasts';
 import { Board } from '@/features/board/Board';
 import { DetailSheet } from '@/features/detail/DetailSheet';
 import { Inbox } from '@/features/inbox/Inbox';
@@ -139,15 +136,6 @@ export function App() {
   useFollowJobs(data?.jobs); // likewise
   useWakeRefetch(data?.jobs, dataUpdatedAt, data?.now); // likewise
   // Nothing of a hidden place is judged until the read has data: a slow or failed read keeps the link as it is.
-  const apply = useApply().data;
-  const applyOn = useApplyEnabled();
-  const runShown = useRunShown();
-  // While off, a run at "Did it go through?" keeps the Applying tab until answered.
-  const confirms = apply?.finished.filter((r) => r.state === 'confirm').length ?? 0;
-  // Unknown (loading, or the first read failed) is not off for a link to the tab: it keeps its button and address until the read says off.
-  const showApplying = applyOn || confirms > 0 || (!apply && tab === 'applying');
-  // Off, the page lists only the runs at "Did it go through?": the badge counts those, and answering the last one leaves the tab.
-  useEffect(() => { if (apply && !showApplying && tab === 'applying') setTab('inbox'); }, [apply, showApplying, tab]);
   // Optimized resumes: off hides the Resumes tab, and a link to it lands on the Inbox. Not known yet is not off.
   const career = useCareer().data;
   const resumesOff = career?.on === false;
@@ -165,17 +153,10 @@ export function App() {
     if (wasReading.current && !reading) void qc.invalidateQueries({ queryKey: ['resumes'] });
     wasReading.current = reading;
   }, [reading]);
-  // While off, the Applying tab (unless a run is at "Did it go through?") and a run that is not shown fall back in the URL (by replace);
-  // judged once the read has data. The Apply section is cleaned in state, just below.
-  const fallback = (was: Place): Place => {
-    const p: Place = resumesOff ? { ...was, review: undefined, ...(was.tab === 'resumes' && { tab: 'inbox' }) } : was;
-    return !apply ? p : { ...p, tab: p.tab === 'applying' && !showApplying ? 'inbox' : p.tab, run: p.run !== null && runShown(p.run) ? p.run : null };
-  };
+  const fallback = (was: Place): Place => (resumesOff ? { ...was, review: undefined, ...(was.tab === 'resumes' && { tab: 'inbox' }) } : was);
   // The chat beside the open job: on or off. Which job it is about follows the screen.
   const [chatOn, setChatOn] = useState(linked.chat !== null);
-  // The apply run open on the Applying page. `link`: it came from the address, which may name a run that is gone.
-  const [run, setRun] = useState<{ id: number; mode: PanelMode; link?: boolean } | null>(() => (linked.run === null ? null : { id: linked.run, mode: 'side', link: true }));
-  // What opened the chat or the run, for when it closes.
+  // What opened the chat, for when it closes.
   const opener = useRef<HTMLElement | null>(null);
   const wantChat = useRef(false);
   const profile = useProfile().data;
@@ -273,16 +254,14 @@ export function App() {
   // The list keeps the width it has: dragging the chat wider takes from the job.
   const listWidth = useRef(LIST_MIN);
   const chatSplit = useSplit('chat', {
-    // On Applying it leaves the list and the run (540 px).
-    keeps: tab === 'applying' ? BOARD_KEEPS + 540 : mid ? (listPage ? JOB_KEEPS : SIDE_MIN) : listPage ? listWidth.current + JOB_KEEPS : BOARD_KEEPS + SIDE_MIN,
+    keeps: mid ? (listPage ? JOB_KEEPS : SIDE_MIN) : listPage ? listWidth.current + JOB_KEEPS : BOARD_KEEPS + SIDE_MIN,
     // Widening the chat beside a Board job takes from the job, not the Board.
     onSet: (by) => { if (!listPage && !mid && selectedId !== null && by) split.set(split.width - by); },
   });
   // The chat has a column of its own from 1024 up; below that it stands where the job or the page was.
-  const column3 = chatOn && !compact && !nar && tab !== 'applying';
+  const column3 = chatOn && !compact && !nar;
   const split = useSplit(listPage ? 'list' : 'job', { taken: column3 ? chatSplit.width : 0, ...(listPage && column3 && under1440 && { normal: 320 }) });
   if (listPage) listWidth.current = split.width;
-  const applyingSplit = useSplit('applying');
   const [splitRow, chatRow] = [split.row, chatSplit.row];
   const row = useCallback((el: HTMLDivElement | null) => { splitRow(el); chatRow(el); }, [splitRow, chatRow]);
   const board = boardLists(live, placeCtx);
@@ -345,51 +324,30 @@ export function App() {
   const nav = useRef({ key: '', n: 0 });
   const here = `${tab} ${list} ${stage} ${company} ${about} ${shownId} ${q}`;
   if (nav.current.key !== here) nav.current = { key: here, n: nav.current.n + 1 };
-  const runQ = useApplyRun(run?.id ?? null);
-  const runJobId = run ? (runQ.data?.jobId ?? (apply ? [apply.now, ...apply.queue, ...apply.finished].find((r) => r?.id === run.id)?.jobId : undefined) ?? null) : null;
-  const chatJob = !chatOn ? null : tab === 'applying' ? runJobId : shownId;
+  const chatJob = chatOn ? shownId : null;
   const chatShown = chatJob !== null && !q && !unreadSide;
   // A link to the chat of a deleted job: the chat says so, in the job's place too, and its Close leaves both.
   const chatGone = notFound(useJob(chatShown ? chatJob : null).error);
-  // The chat stands where the job or the run was: a phone's page, a narrow window.
+  // The chat stands where the job was: a phone's page, a narrow window.
   const chatCovers = chatShown && (compact || nar);
-  const expanded = tab === 'applying' && run?.mode === 'expanded';
-  // The list and the run side by side, as everywhere; a phone, and a chat in a small window, leave room for one.
-  const narrowChat = useMedia('(max-width: 1365px)');
-  const oneColumn = compact || (chatShown && narrowChat);
-  // A run is on screen on Applying: its panel, or its row in the list.
-  useRunToasts(apply, (id) => tab === 'applying' && !q && !chatCovers && (!run || run.id === id || !(expanded || oneColumn)), (id) => openRun(id));
-  // Off, a run that is not shown closes; one from a link that is gone says so.
-  // By replace: a run that could not be shown is no place to go Back to.
-  // Armed only where the run is in the address: left armed, the next step elsewhere would replace its entry.
-  useEffect(() => { if (run && apply && !runShown(run.id)) { if (tab === 'applying') swap.current = true; setRun(null); } });
-  useEffect(() => {
-    if (!run?.link || !runQ.isError || runQ.data) return;
-    // Elsewhere the address says nothing of the run: the next place is pushed as any other.
-    swap.current = tab === 'applying';
-    setRun(null);
-    toast.error(notFound(runQ.error) ? "The apply run in this link isn't here any more" : "Couldn't load the apply run");
-  }, [run, runQ.isError]);
-  // The chat or the run going takes the focus inside it: back to what opened it, else what is on screen.
-  const was = useRef({ chat: chatShown, run: run?.id });
+  // The chat going takes the focus inside it: back to what opened it, else what is on screen.
+  const was = useRef({ chat: chatShown });
   useEffect(() => {
     const before = was.current;
-    was.current = { chat: chatShown, run: run?.id };
-    if ((before.chat && !chatShown) || (before.run !== undefined && run === null)) afterGone(() => true, () => {
+    was.current = { chat: chatShown };
+    if (before.chat && !chatShown) afterGone(() => true, () => {
       (document.activeElement as HTMLElement | null)?.blur();
       // After a chat, never onto another button: C pressed with focus on Pass would leave the next Enter to pass the job.
-      if (opener.current?.isConnected && (!before.chat || opener.current.matches(':not(button), [data-key="c"]'))) opener.current.focus();
+      if (opener.current?.isConnected && opener.current.matches(':not(button), [data-key="c"]')) opener.current.focus();
       if (focusLost(null)) focusShown();
     }, () => false);
-  }, [chatShown, run?.id]);
+  }, [chatShown]);
   // Written after the above: the address names what is on screen.
   // Where the user is, as the URL names it.
   const placeNow = (): Place => fallback({
     tab, section: settingsTab, ...(tab === 'inbox' && list !== 'decide' && { list }), ...(tab === 'board' && stage !== 'applied' && { stage }), job: selectedId, ...(company !== null && { company, ...(about && { about }) }),
     ...(tab === 'searches' && found.search !== null && { search: found.search }), ...(tab === 'searches' && found.run !== null && { srun: found.run }),
-    // A run still being read has not said its job yet: the address keeps the chat it names.
-    chat: !chatOn ? null : tab !== 'applying' ? shownId : run ? (runJobId ?? parsePlace(window.location.search).chat) : null,
-    run: tab === 'applying' ? (run?.id ?? null) : null,
+    chat: chatOn ? shownId : null,
     ...(review !== null && { review }),
   });
   const search = formatPlace(placeNow());
@@ -426,8 +384,8 @@ export function App() {
     let under = entry();
     // Copied along while the company stays, also onto a chat's entry.
     const co = !next.company ? undefined : next.company === now.company ? under?.co : { at: under?.n ?? 0, ...(under?.q && { search: true as const }) };
-    // A chat or a run closed by its button: its entry goes, so it is not in the way of Back.
-    const gone = (now.chat !== null && next.chat === null) || (now.run !== null && next.run === null) || (now.review !== undefined && next.review === undefined);
+    // A chat closed by its button: its entry goes, so it is not in the way of Back.
+    const gone = (now.chat !== null && next.chat === null) || (now.review !== undefined && next.review === undefined);
     if (gone && under?.beneath !== undefined && under.beneath === formatPlace(next)) { window.history.back(); return; }
     // A phone's chat on another job than the address names is two steps: the job, then the chat on it, so Back leaves them one at a time.
     if (compact && !link && now.chat === null && next.chat !== null && next.job !== null && now.job !== next.job) {
@@ -435,10 +393,10 @@ export function App() {
       under = { jh: { from: PAGE_NAMES[next.tab], back: true }, n: (under?.n ?? 0) + 1, ...(co && { co }) };
       try { window.history.pushState(under, '', formatPlace(now)); } catch { /* as below */ }
     }
-    const opened = (now.chat === null && next.chat !== null) || (now.run === null && next.run !== null) || (now.review === undefined && next.review !== undefined);
+    const opened = (now.chat === null && next.chat !== null) || (now.review === undefined && next.review !== undefined);
     const added = !!under?.add; // the Add jobs box's own entry is taken over
     // Closed where it was, with nothing under it that shows the same: the entry is rewritten, so closing adds none and Back does not reopen it.
-    const closed = gone && formatPlace({ ...now, chat: null, run: null, review: undefined }) === formatPlace({ ...next, chat: null, run: null, review: undefined });
+    const closed = gone && formatPlace({ ...now, chat: null, review: undefined }) === formatPlace({ ...next, chat: null, review: undefined });
     const write = over || added || closed || formatPlace(fallback(now)) !== formatPlace(now) ? 'replaceState' : link || !replaces(now, next) ? 'pushState' : 'replaceState';
     // A job or the unread page appearing sits on the place it was opened from; a followed link says where that was.
     const appears = link || (now.job === null && next.job !== null && now.company === next.company) || (now.list !== 'unread' && next.list === 'unread' && next.job === null) || (!!next.about && !now.about && now.job === null && now.company === next.company);
@@ -451,19 +409,6 @@ export function App() {
     try { window.history[write](state, '', `${search || window.location.origin + window.location.pathname}${window.location.hash}`); } catch { /* Safari's push limit: the screen is right, the next change retries */ }
     setCame(entry());
   }, [search, popped]);
-  // Arriving on Applying with room for both, the run that waits for the person, else the one that is Now, shows beside the list. Once a visit, so a run that starts later
-  // never takes the screen from under the person. After the address's writer: this is no place to go Back to.
-  const arrived = useRef(false);
-  useEffect(() => {
-    if (tab !== 'applying') { arrived.current = false; return; }
-    if (!apply || arrived.current) return;
-    arrived.current = true;
-    const first = (apply.now && needsYouOf(apply.now) ? apply.now : apply.finished.find((r) => r.state === 'confirm')) ?? apply.now;
-    // A link to a job shows the job, not a run as well.
-    if (run || oneColumn || chatOn || selectedId !== null || !first) return;
-    swap.current = true;
-    setRun({ id: first.id, mode: 'side' });
-  }, [tab, apply]);
   // URL -> state, for Back/Forward. It sets what the URL names, so the effect above finds nothing to write.
   // Every panel branch sets linkRun, so a link left over from an earlier place cannot come back.
   const applyPlace = (p: Place) => {
@@ -480,9 +425,7 @@ export function App() {
     setTab(p.tab); setSettingsTab(p.section ?? 'profile'); if (p.tab === 'inbox') setList(p.list ?? 'decide'); if (p.tab === 'board') setStage(p.stage ?? 'applied'); setSelectedId(p.job); setPopped((n) => n + 1);
     setChatOn(p.chat !== null);
     if (p.tab === 'searches') setFound({ search: p.search ?? null, run: p.srun ?? null });
-    // Off, a run that is not shown is no place to go.
-    // The run stays open on Applying while the person is on another page.
-    if (p.tab === 'applying') setRun(p.run === null || (apply && !runShown(p.run)) ? null : run?.id === p.run ? run : { id: p.run, mode: 'side', link: true });
+    if (p.pastRun !== undefined) setPastRun({ run: p.pastRun });
   };
   const restoring = useRef(false);
   const leaving = useRef(0); // the timer of a way out the browser has not answered yet
@@ -495,6 +438,16 @@ export function App() {
       window.history.pushState({ ...entry(), add: true, n: pos.current }, '');
     } else if (entry()?.add) window.history.back();
   }, [adding]);
+  // An old link to a run of Apply for me (removed) opens its job, at what the run sent, unless the person moved meanwhile. The job a wide
+  // window shows by itself is not a move, so this does not ask `still`.
+  const [pastRun, setPastRun] = useState(linked.pastRun === undefined ? null : { run: linked.pastRun });
+  const picked = useRef('');
+  picked.current = `${search} ${q}`;
+  useEffect(() => {
+    if (pastRun === null) return;
+    const { run } = pastRun, at = picked.current;
+    api<{ jobId: number }>('GET', `apply/runs/${run}`).then((r) => { if (picked.current === at) showJobSent(r.jobId, run); }, (e: unknown) => toast.error(notFound(e) ? "The application in this link isn't here any more" : "Couldn't open the application in this link"));
+  }, [pastRun]);
   // Re-added every render, so it always calls the latest applyPlace.
   useEffect(() => {
     const onPop = () => {
@@ -565,7 +518,7 @@ export function App() {
     };
     timer = setTimeout(look, 150);
     return () => clearTimeout(timer);
-  }, [compact, popped, adding, chatShown, shownId, tab, stage, company, about, !!q, escaped, run?.id, run?.mode]);
+  }, [compact, popped, adding, chatShown, shownId, tab, stage, company, about, !!q, escaped]);
   // A search typed wide keeps its box when the screen turns to a phone, so clearing it does not take the box from under the fingers.
   useEffect(() => { if (compact && filter && !finding) setFinding(true); }, [compact]);
   /** The user opening a job from its row, or from where the list has it. */
@@ -652,7 +605,7 @@ export function App() {
     // Wide, the job stays beside its company's list; a phone shows the list.
     const keep = !compact && !q && live.some((j) => j.id === shownId && atCompany(j, key));
     closeSearch();
-    if (tab === 'applying' || tab === 'profile') setTab('inbox'); // neither holds a company (from the results over it)
+    if (tab === 'profile') setTab('inbox'); // it holds no company (from the results over it)
     setCompany(key); setAbout(false); setShut(false);
     setSelectedId(keep ? shownId : null);
     if (!keep) setChatOn(false);
@@ -749,12 +702,12 @@ export function App() {
     if (chatShown && chatJob === id) return document.querySelector<HTMLElement>('[data-chat] textarea')?.focus();
     wantChat.current = true;
     touchChat(id);
-    if (tab !== 'applying' || id !== runJobId) {
+    {
       const job = live.find((j) => j.id === id);
       // In a company a list under it holds nothing: `openJobNow` knows whose the job is.
       const here = !q && (id === shownId || (company === null && ((tab === 'inbox' && lists[list].some((j) => j.id === id)) || (tab === 'board' && !!job && !!stageOf(job, placeCtx)))));
       if (here) { setShut(false); setAbout(false); setSelectedId(id); }
-      else { if (tab === 'applying') setTab('inbox'); openJobNow(id); }
+      else openJobNow(id);
       focusJob.current = null;
     }
     setChatOn(true);
@@ -769,12 +722,6 @@ export function App() {
     opener.current = pressed();
     showChat(id);
   };
-  // A draft card's Add to chat: never a toggle, and hiding the chat goes back to the run's Ask chat.
-  const onAddToChat = (id: number, block: string) => {
-    addToChat(qc, id, block);
-    opener.current = document.querySelector<HTMLElement>('[data-run-chat]');
-    showChat(id);
-  };
   // A message's Show: the job, on its Resume tab.
   const showJobSent = (job: number, run: number) => leave(() => { setReview(null); setShowSent({ job, run }); openJobNow(job); });
   const showJobResume = (id: number) => leave(() => { setReview(null); setShowResume(id); openJobNow(id); });
@@ -783,16 +730,6 @@ export function App() {
   useResumeNews(resumeRows, review, reviewNews, showJobResume);
   const sentNav = { show: showSent, shown: () => setShowSent(null) };
   const resumeNav = { show: showResume, shown: () => setShowResume(null), career: () => goSettings('career') };
-  // A run has its page.
-  const openRun = (runId: number) => {
-    const by = pressed();
-    leave(() => openRunNow(runId, by));
-  };
-  const openRunNow = (runId: number, by: HTMLElement | null) => {
-    opener.current = by;
-    if (tab !== 'applying') go('applying');
-    setRun({ id: runId, mode: 'side' });
-  };
   // Previous, "<i> of <n>", next. A job that has left the list (kept open after a decision) offers the next one instead.
   const stepTo = (id: number) => { focusJob.current = id; setSelectedId(id); };
   const icon = compact ? 'size-11' : 'size-9';
@@ -816,25 +753,13 @@ export function App() {
   };
   const toProfile = () => goSettings('profile');
   const openAiTools = (then?: () => void) => goSettings('ai-tools', then);
-  // A new run from Start over takes the panel; the button that made it is gone, so the new heading takes focus.
-  const runTitle = useRef(false);
-  const followRun = (id: number) => { runTitle.current = true; setRun((now) => ({ id, mode: now?.mode ?? 'side' })); };
-  // A phone's run page draws the message itself, above its own buttons.
-  const runPage = review === null && compact && !q && tab === 'applying' && !!run && !chatShown;
-  const applyProps = { onRun: followRun, focus: runTitle, messages: runPage, listShown: !oneColumn, onOpenJob: (id: number) => openJob(id), onSeeSent: showJobSent, onSettings: () => goSettings('apply'), onProfile: () => goSettings('profile'), onApplying: () => setRun(null), onChat: openChat, onAddToChat };
-  const needsYou = applyOn ? apply?.needsYou ?? 0 : confirms;
-  // The badge, the same on the desktop's tab and the phone's: what needs the person, else what is queued or going, else none.
-  const applyingCount = !apply ? null : needsYou || (applyOn ? (apply.now ? 1 : 0) + apply.queue.length : 0) || null;
   // Until a read lands the tabs show what they showed last: a tab that arrives late pushes the others from under a press.
   const [last] = useState(readTabs);
   const tabs = {
-    applying: apply ? applyOn || confirms > 0 : last.applying,
-    ...(apply ? { count: applyingCount, needsYou } : { count: last.count, needsYou: last.needsYou }),
     searching: searches ? searching : last.searching,
     resumes: career ? career.on === true : last.resumes,
     toReview: resumeRows ? resumeRows.filter(toReview).length : career?.on === false ? 0 : last.toReview,
   };
-  const drawApplying = showApplying || (!apply && tabs.applying);
   useEffect(() => saveTabs(tabs), [JSON.stringify(tabs)]);
   // The phone layout draws no tabs, so a panel is named by its page, not by its tab.
   const named = (t: Tab) => (compact ? { 'aria-labelledby': undefined, 'aria-label': PAGE_NAMES[t] } : {});
@@ -852,7 +777,7 @@ export function App() {
   const backTo = came?.co?.search ? 'Search' : compact ? 'Back' : placeName(placeNow());
   const shownKey = data?.jobs.find((j) => j.id === shownId)?.companyKey;
   const mates = shownKey ? live.filter((j) => atCompany(j, shownKey)).length : 0;
-  const companyLink = shownKey && mates > 1 && tab !== 'applying' && tab !== 'profile' && (compact || company === null) ? { n: mates, open: () => openCompany(shownKey) } : undefined;
+  const companyLink = shownKey && mates > 1 && tab !== 'profile' && (compact || company === null) ? { n: mates, open: () => openCompany(shownKey) } : undefined;
   let body: React.ReactNode;
   // The list takes its own width beside the job (and keeps it, laid out, while the job takes its place); anything else takes the row.
   const beside = mode === 'pane' && !!data && !q && (listPage || selectedId !== null);
@@ -875,22 +800,11 @@ export function App() {
       <div hidden={!!q || company !== null} className={q || company !== null ? undefined : 'contents'}>
       {!live.length ? ((tab === 'inbox' || tab === 'board') && <EmptyScreen noProfile={data.noProfile} onAdd={() => setAdding(true)} onSearch={() => { setNewSearch(true); go('searches'); }} />) : (
         <>
-          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} closed={closed} folded={data.folded} linkedinUnchecked={data.linkedinUnchecked} closedEvery={profile?.closedEveryHours} lowOn={profile?.autoDismiss?.enabled} onSignIn={() => goSettings('integrations', () => setBySignIn(true))} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onOpenRun={openRun} onChat={openChat} covered={!!q || company !== null} seeLinks={seeLinks ? () => setSeeLinks(false) : undefined} /></TabsContent>
+          <TabsContent value="inbox" {...named('inbox')} className="min-h-0 overflow-auto"><Inbox jobs={live} all={data.jobs} list={list} onList={(l) => { if (l !== list) { setSelectedId(null); setShut(false); } setList(l); }} rejected={rejected} duplicates={duplicates} closed={closed} folded={data.folded} linkedinUnchecked={data.linkedinUnchecked} closedEvery={profile?.closedEveryHours} lowOn={profile?.autoDismiss?.enabled} onSignIn={() => goSettings('integrations', () => setBySignIn(true))} dup={profile?.dupAuto} line={data.line} selectedId={shownId} onOpen={openRow} onPassedOpen={passedOpen} unreadAside onAdd={() => setAdding(true)} onBoard={() => go('board')} noProfile={data.noProfile} onChat={openChat} covered={!!q || company !== null} seeLinks={seeLinks ? () => setSeeLinks(false) : undefined} /></TabsContent>
           <TabsContent value="board" {...named('board')} className="min-h-0 overflow-auto"><Board lists={board} all={data.jobs} stage={stage} onStage={(s) => { if (s !== stage) { setSelectedId(null); setShut(false); } setStage(s); }} selectedId={shownId} onOpen={openRow} onChat={openChat} onDecide={(id) => (id === selectedId ? passedOpen(id) : undefined)} noProfile={data.noProfile} /></TabsContent>
         </>
       )}
       <TabsContent value="searches" {...named('searches')} className="min-h-0 overflow-auto"><SearchesPage onOpen={openJob} at={found} onAt={setFound} onPage={setSearchPage} startNew={newSearch} onStarted={() => setNewSearch(false)} /></TabsContent>
-      {/* The list of runs (kept with no live jobs left, as Profile is), and the open run beside it or, where there is no room, in its place. */}
-      <TabsContent ref={applyingSplit.row} value="applying" {...named('applying')} className={cn('flex min-h-0 overflow-hidden', oneColumn && '[&>aside]:w-auto [&>aside]:flex-1 [&>aside]:border-l-0')}>
-        {!(run && (expanded || oneColumn)) && (
-          <>
-            <div className={cn('min-h-0 min-w-0 overflow-auto', oneColumn ? 'flex-1' : 'shrink-0 border-r')} style={oneColumn ? undefined : { width: applyingSplit.width }}><ApplyingPage openId={run?.id} onOpenRun={openRun} onOpenJob={(id) => jobOpener.current(id)} onInbox={() => setTab('inbox')} /></div>
-            {!oneColumn && <div {...applyingSplit.handle} className={HANDLE} />}
-          </>
-        )}
-        {!run && !oneColumn && <p className="flex-1 self-center text-center text-sm text-muted-foreground">Select a run to see what the agent did</p>}
-        {run && <ApplyPanel key={run.id} {...applyProps} runId={run.id} mode={run.mode} onMode={(m) => setRun({ ...run, link: false, mode: m })} onClose={() => setRun(null)} />}
-      </TabsContent>
       <TabsContent value="resumes" {...named('resumes')} className="min-h-0 overflow-auto"><ResumesPage onOpenJob={showJobResume} onCareer={() => goSettings('career')} onProfile={() => goSettings('apply')} onInbox={() => go('inbox')} onPage={setResumePage} home={resumeHome} /></TabsContent>
       <TabsContent value="activity" {...named('activity')} className="min-h-0 overflow-auto"><ActivityPage filters={activity} onFilters={setActivity} onOpen={openJob} onAdd={() => setAdding(true)} /></TabsContent>
       <TabsContent value="profile" {...named('profile')} className="min-h-0 overflow-auto"><SettingsPage tab={settingsTab} onTab={goSettings} onInbox={() => go('inbox')} onResumes={() => go('resumes')} onResume={() => goSettings('profile', () => setToLearning('#resume h2'))} addSource={addSource} onAddSourceDone={() => setAddSource(false)} bySignIn={bySignIn} /></TabsContent>
@@ -900,12 +814,12 @@ export function App() {
 
   // Where the message's own row is: under the job where the job covers or stands apart from the list (a phone's page, the job in the list's
   // place, the job beside the Board or another page), else under the list, the Board or the page.
-  // Out of sight behind the chat's page or a run's own screen, the app draws none: those have their own.
+  // Out of sight behind the chat's page the app draws none: it has its own.
   // Under the job's review window nothing of the app's own draws a message: the window has the bar.
   const reviewing = review !== null;
-  const chatPage = !reviewing && chatShown && (compact || (nar && tab === 'applying'));
+  const chatPage = !reviewing && chatShown && compact;
   // The Add jobs box draws the bar itself, above what it covers.
-  const away = expanded || chatPage || adding || runPage || reviewing;
+  const away = chatPage || adding || reviewing;
   const unreadBar = (unreadSide || aboutSide) && pageUp && !away;
   const jobBar = !away && !unreadSide && !aboutSide && !q && !chatCovers && (pageUp || aside || (mode === 'pane' && !listPage && shownId !== null));
 
@@ -914,7 +828,7 @@ export function App() {
   // The Resumes tab's full window (the wording review) takes the app's bars at every size.
   const fullWindow = !q && tab === 'resumes' && resumePage === 'window';
   // A phone's Settings page and search page have the screen to themselves: the app's bars and notices step aside, as for a job's.
-  const subPage = compact && !q && company === null && ((tab === 'profile' && settingsTab !== 'list') || (tab === 'searches' && searchPage) || (tab === 'applying' && !!run));
+  const subPage = compact && !q && company === null && ((tab === 'profile' && settingsTab !== 'list') || (tab === 'searches' && searchPage));
 
   // scriptProps type=application/json: React 19 warns about a script element it will not run, and next-themes' never runs on the client.
   return (
@@ -928,9 +842,9 @@ export function App() {
       <Tabs value={tab} onValueChange={(v) => go(v as Tab)} className="h-dvh gap-0">
         {/* The job's review window covers all of this, and takes it out of reach. */}
         <div inert={reviewing} className="contents">
-        {/* The bar spans the window. The run's own screen replaces it. */}
-        <div inert={under} className={expanded || subPage || fullWindow || (compact && !q && ((company !== null) || (tab === 'resumes' && resumePage))) ? 'hidden' : 'contents'}>
-          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} applying={tabs.count} needsYou={tabs.needsYou} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={() => (company === null ? closeSearch() : goNow(tab))} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} applyingShown={drawApplying} resumesShown={tabs.resumes} toReview={tabs.toReview} />
+        {/* The bar spans the window. */}
+        <div inert={under} className={subPage || fullWindow || (compact && !q && ((company !== null) || (tab === 'resumes' && resumePage))) ? 'hidden' : 'contents'}>
+          <TopBar inboxCount={inboxCount} inboxNew={inboxNew} filter={filter} onFilter={setFilter} finding={finding} onFinding={setFinding} title={PAGE_NAMES[tab]} onNav={() => (company === null ? closeSearch() : goNow(tab))} onProfile={() => goSettings('list')} onIntegrations={() => goSettings('integrations')} name={profileName} profileOpen={tab === 'profile'} onAdd={() => setAdding(true)} searching={tabs.searching} resumesShown={tabs.resumes} toReview={tabs.toReview} />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -938,9 +852,9 @@ export function App() {
             <p role="status" className="sr-only">{counting ? `${matchCount(hits.length)} found` : closing !== null && closing !== spoken.current.over ? copy.closedPost.announce : ''}</p>
             {/* A phone's page covers what is here, which stays laid out (the list keeps its scroll) and out of reach. */}
             {/* The notices give way (and scroll) before the message bar lies over the tabs: the row keeps 40dvh, the bar's height at most. */}
-            <div inert={pageUp} className={expanded || subPage || fullWindow ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
+            <div inert={pageUp} className={subPage || fullWindow ? 'hidden' : 'min-h-0 overflow-y-auto'}>{banners}</div>
             <main ref={row} className="flex min-h-[40dvh] flex-1">
-              <div inert={pageUp || (compact && chatShown)} className={cn('flex min-h-0 min-w-0 flex-col', nar && tab === 'applying' && chatShown && 'hidden', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
+              <div inert={pageUp || (compact && chatShown)} className={cn('flex min-h-0 min-w-0 flex-col', beside && listPage ? 'shrink-0 border-r' : 'flex-1', beside && !listPage && 'border-r', aside && 'invisible absolute max-w-full')} style={beside && listPage ? { width: split.width } : undefined}>{body}{!jobBar && !unreadBar && !away && <MessageBar />}</div>
               {beside && !aside && !!live.length && <div {...split.handle} className={HANDLE} />}
               {unreadSide && !q ? (
                 <section aria-label="Links that could not be read" className={cn('flex min-h-0 flex-col bg-card [&>:first-child]:flex-1', mode === 'page' ? 'fixed inset-0 z-30' : 'min-w-0 flex-1')}>
@@ -956,7 +870,7 @@ export function App() {
                 </section>
               )}
               <JobBar.Provider value={jobBar}>
-              <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={company === null && tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} closedUnder={closedOpen !== null} toDecide={waits} onClose={closeJob} onOpen={stepTo} rows={deciding} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onOpenRun={openRun} onChat={openChat}
+              <DetailSheet mode={mode} closable={!listPage} width={beside && !listPage && !aside ? split.width : undefined} stays={company === null && tab === 'board' && !finished ? isBoardStage : undefined} id={shownId} lists={data} closedUnder={closedOpen !== null} toDecide={waits} onClose={closeJob} onOpen={stepTo} rows={deciding} still={still} onReturn={undoneFromBar} onHold={hold} onLink={openJob} onChat={openChat}
                 back={company !== null ? (page?.name ?? 'Back') : came?.jh?.from ?? (tab === 'inbox' ? 'Inbox' : PAGE_NAMES[tab])} step={step} onCompare={openPost} linkBack={came?.jh?.post !== undefined && came.jh.post === shownId ? copy.folded.backToJob : waitingLink(shownId) ? PLACE_NAMES.filtered : company !== null ? (page?.name ?? 'Back') : placeName(placeNow())} companyLink={companyLink} quiet={auto !== null} onAct={adopt} focus={focusJob} hidden={!!q || unreadSide || aboutSide || chatCovers || chatGone || (!listPage && shownId === null)}
                 empty={mode === 'pane' && rows.length > 0 && (
                   <div className="m-auto max-w-md px-6 text-center">
@@ -968,14 +882,14 @@ export function App() {
               </JobBar.Provider>
               {chatShown && !compact && !nar && !chatGone && <div {...chatSplit.handle} className={HANDLE} />}
               {chatShown && (
-                <div className={cn('flex min-h-0 flex-col', compact ? 'fixed inset-0 z-30' : !nar && !chatGone ? 'shrink-0 border-l' : chatGone || listPage || tab === 'applying' ? 'min-w-0 flex-1' : 'shrink-0')}
-                  style={compact || chatGone || (nar && (listPage || tab === 'applying')) ? undefined : { width: nar ? split.width : chatSplit.width }}>
-                  <SideChat key={chatJob} jobId={chatJob} page={compact || nar} back={tab === 'applying' ? 'Application' : 'Job'} bar={chatPage} focus={wantChat} onClose={chatGone ? closeJob : closeChat} onOpenChat={openChatAt}
+                <div className={cn('flex min-h-0 flex-col', compact ? 'fixed inset-0 z-30' : !nar && !chatGone ? 'shrink-0 border-l' : chatGone || listPage ? 'min-w-0 flex-1' : 'shrink-0')}
+                  style={compact || chatGone || (nar && listPage) ? undefined : { width: nar ? split.width : chatSplit.width }}>
+                  <SideChat key={chatJob} jobId={chatJob} page={compact || nar} bar={chatPage} focus={wantChat} onClose={chatGone ? closeJob : closeChat} onOpenChat={openChatAt}
                     onAddSource={() => openAiTools(() => setAddSource(true))} onManageSources={() => openAiTools()} />
                 </div>
               )}
             </main>
-            {compact && !expanded && !subPage && !fullWindow && <div inert={under} className="contents"><BottomNav tab={tab} onTab={(t) => { if (t === 'resumes') setResumeHome((n) => n + 1); go(t); }} applyingShown={drawApplying} resumesShown={tabs.resumes} toReview={tabs.toReview} inboxCount={inboxCount} inboxNew={inboxNew} needsYou={tabs.needsYou} applying={tabs.count} searching={tabs.searching} /></div>}
+            {compact && !subPage && !fullWindow && <div inert={under} className="contents"><BottomNav tab={tab} onTab={(t) => { if (t === 'resumes') setResumeHome((n) => n + 1); go(t); }} resumesShown={tabs.resumes} toReview={tabs.toReview} inboxCount={inboxCount} inboxNew={inboxNew} searching={tabs.searching} /></div>}
           </div>
         </div>
         </div>

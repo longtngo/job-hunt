@@ -701,23 +701,6 @@ describe('Rejected automatically: OK, move back and their Undos', () => {
     expect(f.handle.db.select().from(jobs).where(eq(jobs.id, item.jobId)).get()!.status).toBe('ingested');
   });
 
-  // the run's stop (a landed-URL hit) names a job the flag and key never did, so the job has no copy flag, only the run's appliedBefore.
-  it('POST apply-again {on} after a run stopped applied-before is taken (202); a newer run without it, or an unreadable one, is not', async () => {
-    const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
-    const other = (await call('POST', '/jobs', { urls: ['https://b.com/j/2'] })).body.created[0].id;
-    const addRun = (fieldsJson: string) => f.handle.db.insert(applyRuns).values({ jobId: id, state: 'closed', reason: 'applied-before', fieldsJson, createdAt: new Date(f.clock.t) }).run();
-    const at = () => f.handle.db.select().from(jobs).where(eq(jobs.id, id)).get()?.applyAgainAt;
-    addRun(JSON.stringify({ appliedBefore: other }));
-    addRun('{not json'); // the newest run is unreadable: nothing recorded, so nothing to override
-    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(400);
-    addRun(JSON.stringify({ landedUrl: 'https://emp.example/x' })); // the newest run was a later try that was not stopped
-    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(400);
-    expect(at()).toBeNull();
-    addRun(JSON.stringify({ appliedBefore: other }));
-    expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(202);
-    expect(at()).not.toBeNull();
-  });
-
   it('POST apply-again: {on} is taken (202); a bad body is 400; an unknown job 404', async () => {
     const id = (await call('POST', '/jobs', { urls: ['https://a.com/j/1'] })).body.created[0].id;
     expect((await call('POST', `/jobs/${id}/apply-again`, { on: true })).status).toBe(400); // nothing to override

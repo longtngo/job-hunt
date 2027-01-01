@@ -2,14 +2,11 @@ import { afterAll, afterEach, beforeAll } from 'vitest';
 import { configure } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { TIMES } from '../features/applying/press';
 
 // Off the desktop shell by default (no `shell` key); a test of shell mode overrides it. resetHandlers() returns to this.
-// Apply for me (Beta) is on by default, so a spec of a surface it gates sees the surface; an off arm overrides the read with `enabled: false`.
 export const server = setupServer(
   http.get('*/api/health', () => HttpResponse.json({ ok: true, version: 'test', commit: 'test' })),
-  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
-  // No jobs by default: an Apply for me run's tile asks the list whether its job's skills are being matched.
+  // No jobs by default.
   http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 7 })),
   // My skills asks about the reports: by default no Reports tool is linked.
   http.get('*/api/report-skills', () => HttpResponse.json(null)),
@@ -49,7 +46,3 @@ globalThis.ResizeObserver ??= class { observe = noop; unobserve = noop; disconne
 
 // jsdom has no checkVisibility (the Inbox's focus hand-on reads it); every element counts as shown here, so visibility is guarded by the real-Chrome e2e.
 Element.prototype.checkVisibility ??= () => true;
-
-// A button that acts takes no press until it has stood a moment (features/applying/press.ts). Behaviour tests run without the wait; the
-// rule's own tests (press.spec.tsx) set it.
-Object.assign(TIMES, { stood: 0, quiet: 0, scrolled: 0, stop: 0, late: 0 });

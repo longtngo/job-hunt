@@ -4,7 +4,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { useJob } from '@/api/hooks';
 import { ChevronLeft } from 'lucide-react';
-import { focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { notFound } from '@/api/client';
@@ -75,8 +74,6 @@ export interface DetailSheetProps {
   onLearned?: () => void;
   /** Opens the setting that filtered the job (a selector in Settings). */
   onRule?: (target: string) => void;
-  /** Opens an apply run in the run panel (Open run, the step-log link). */
-  onOpenRun?: (runId: number, jobId: number) => void;
   /** Opens the job's side chat; the job stays. */
   onChat?: (jobId: number) => void;
   /** "Back to Inbox" in the notice for a job that is not there: shows the Inbox and closes the job (one step for the caller). */
@@ -107,7 +104,7 @@ export interface DetailSheetProps {
 
 /** The job, in the place `mode` names. It alone holds what the three share: the Escape rules, the note box and its unsaved text, and where
  * focus starts. `onOpen` switches to another job; `onLearned` takes you to what the scorer learned. */
-export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onOpenRun = () => undefined, onChat = () => undefined, onInbox, onRule, lists, closedUnder, toDecide, back, linkBack, onCompare, companyLink, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
+export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, onClose, onOpen = () => undefined, onLink, onLearned = () => undefined, onChat = () => undefined, onInbox, onRule, lists, closedUnder, toDecide, back, linkBack, onCompare, companyLink, step, quiet, onAct, focus, hidden, empty, rows, still, onReturn, onHold }: DetailSheetProps) {
   const bar = useContext(JobBar);
   const compact = useCompact();
   const chat = useContext(ChatOn);
@@ -175,7 +172,7 @@ export function DetailSheet({ mode = 'pane', closable = true, width, stays, id, 
   const out = mode === 'page' ? (back ?? 'Back') : closable ? undefined : null;
   const head = { onClose: () => onClose(), back: out };
   const body = id == null ? empty
-    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} closedUnder={closedUnder} toDecide={toDecide} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} linkBack={linkBack} onCompare={onCompare} companyLink={companyLink} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onOpenRun={onOpenRun} onChat={onChat} onNote={setNote} lastPress={lastPress} opened={opened} stays={stays} />
+    : loaded ? <JobView key={data.id} d={data} rows={rows} still={still} onReturn={onReturn} lists={lists} closedUnder={closedUnder} toDecide={toDecide} onClose={onClose} onOpen={onOpen} onLink={onLink} back={out} linkBack={linkBack} onCompare={onCompare} companyLink={companyLink} step={step} quiet={quiet} onLearned={onLearned} onRule={onRule} onChat={onChat} onNote={setNote} lastPress={lastPress} opened={opened} stays={stays} />
     : gone ? <Missing id={id} gone {...head} onInbox={onInbox} />
     : error ? (
       <Notice id={id} title="Couldn't load this job" {...head}>

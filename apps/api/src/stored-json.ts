@@ -1,5 +1,5 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import type { ApplyRecord, RunStep, SentField } from '@jh/shared';
+import type { ApplyRecord, SentField } from '@jh/shared';
 import type { RunJson } from './db/schema';
 
 /** A stored JSON column read back: anything malformed or of another shape reads as absent, never as a throw. */
@@ -17,13 +17,7 @@ export const storedArray = <T>(s: string | null | undefined): T[] | undefined =>
 };
 /** `json_extract(col, path)` that reads NULL (no value) on a malformed row instead of throwing; AND does not short-circuit, CASE does. */
 export const safeExtract = (col: SQLWrapper, path: string): SQL => sql`CASE WHEN json_valid(${col}) THEN json_extract(${col}, ${path}) END`;
-/** `json_array_length(col, path)`, NULL unless the row is valid JSON and the value at `path` is an array. */
-export const safeArrayLength = (col: SQLWrapper, path: string): SQL =>
-  sql`CASE WHEN json_valid(${col}) THEN CASE WHEN json_type(${col}, ${path}) = 'array' THEN json_array_length(${col}, ${path}) END END`;
-
 export const EMPTY: RunJson = { host: null, pages: 1, fields: [], answered: 0, tookControl: 0, confirmation: null, sent: [], filled: false, screenshot: null };
-/** Every RunStep kind: a kind added to the union fails typecheck here until it is listed. */
-const STEP_KINDS = { ok: true, now: true, you: true, youstep: true, bad: true, ask: true, sent: true } satisfies Record<RunStep['kind'], true>;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === 'string';
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -64,7 +58,3 @@ export const storedRun = (s: string | null | undefined): RunJson | undefined => 
   }
   return r as RunJson;
 };
-
-/** Stored steps: only well-formed ones (a known kind, string text and time) are kept, each as stored. */
-export const storedSteps = (s: string | null | undefined): RunStep[] =>
-  (storedArray<unknown>(s) ?? []).filter((x): x is RunStep => isObj(x) && str(x.kind) && Object.prototype.hasOwnProperty.call(STEP_KINDS, x.kind) && str(x.text) && str(x.at) && (x.sub === undefined || str(x.sub)));

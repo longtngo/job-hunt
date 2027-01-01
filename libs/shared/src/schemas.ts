@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AutoDismiss } from './auto-dismiss';
 import { DAY, MAX_DAY, MIN_DAY, addDays } from './dates';
 import type { SentForm } from './fill';
-import type { ApplyDetails, ApplyRecord, ApplyReviewAt, ApplyState, ApplyStop } from './apply';
+import type { ApplyDetails, ApplyRecord } from './apply';
 import type { Agreement, LearnedLine } from './learning';
 import type { YourScores } from './your-scores';
 import type { SEARCH_EVERY } from './search';
@@ -366,10 +366,6 @@ export interface JobSummary {
   salary: string | null;
   /** The card's salary: `shortSalary` of the posted salary, read with the profile's Home city. */
   salaryShort: string | null;
-  /** The job's open apply run, when it has one. */
-  applying?: { runId: number; state: ApplyState };
-  /** The agent already submitted an application for this job (it is back in the Inbox after an Undo). */
-  agentApplied?: boolean;
   techs: string[];
   /** The effective score: the weighted average of the criteria that have a value (yours or the AI's breakdown), capped at 2 on a dealbreaker hit (effectiveScore). */
   score: number | null;
@@ -413,7 +409,7 @@ export interface JobSummary {
   /** The job this one is a copy of that you applied to (or were rejected from), by flag, by the reverse flag, or by the same exact role,
    * whatever Apply anyway says (appliedCopy); null for none or while it has no readable read. */
   blockedBy: JobRef | null;
-  /** Apply for me refuses this job: it has an applied copy and the user did not choose Apply anyway. */
+  /** It has an applied copy and the user did not choose Apply anyway. */
   copyBlock: boolean;
   /** The user chose Apply anyway (jobs.apply_again_at). */
   applyAgain: boolean;
@@ -724,14 +720,6 @@ export const LinkedinIntegration = z.object({
 });
 export type LinkedinIntegration = z.infer<typeof LinkedinIntegration>;
 
-/** The Greenhouse sign-in on the apply browser. `task` is Check now: its error is the row's message. */
-export const GreenhouseIntegration = z.object({
-  added: z.boolean(),
-  login: z.object({ state: z.enum(['ok', 'expired', 'none']), at: z.number().nullable() }),
-  task: z.object({ running: z.boolean(), error: z.string().optional() }).nullable(),
-  view: z.enum(['none', 'starting', 'open']),
-});
-export type GreenhouseIntegration = z.infer<typeof GreenhouseIntegration>;
 
 /**
  * One input to the live LinkedIn view (I5). Strict: no button or modifier fields (the server always sends a left button
@@ -799,11 +787,8 @@ export interface ProfileData {
   useLearned: boolean;
   /** The name LinkedIn showed at the last live login; null when unknown, logged out or removed. */
   name: string | null;
-  /** "Apply for me": your application details, when the agent stops, and how long a stopped form stays open (minutes). */
+  /** Your application details, which Fill the form uses. */
   apply: ApplyDetails;
-  applyStop: ApplyStop;
-  applyReviewAt: ApplyReviewAt;
-  applyKeepOpenMin: number;
   /** Most tool calls the AI may make per answer (Settings, 1-TOOL_CALLS_MAX). */
   toolCalls: number;
   /** How often To decide's posts are checked for having closed, in hours (SEARCH_EVERY); null = off. */

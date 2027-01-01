@@ -1,13 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { localDay, overall, shares, type ApplyRunDetail, type ApplyRunView, type JobDetail, type JobsData, type ScoreOutput, type YourScores } from '@jh/shared';
+import { localDay, overall, shares, type JobDetail, type JobsData, type ScoreOutput, type YourScores } from '@jh/shared';
 import { useFollowJobs, useJob, useJobs } from '@/api/hooks';
 import { server } from '../../test/setup';
 import { detail, job, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { inboxLists } from '../../lib/lists';
-import { ApplyingPage } from '../applying/ApplyingPage';
-import { ApplyPanel, RunScore } from '../applying/ApplyPanel';
 import { JobCard } from '../board/JobCard';
 import { JobRow, type RowActs } from '../inbox/JobRow';
 import { SearchResults } from '../shell/SearchResults';
@@ -207,55 +205,12 @@ describe('a job whose skills are being matched', () => {
 
   it('is a spinner with no "Not scored" in its Inbox row, and spins on its Board card', () => {
     const j = job(1, { score: null, matching: true });
-    renderWithClient(<ul><JobRow job={j} list="decide" today={localDay()} line={7} acts={{} as RowActs} selected={false} notSaved={false} noProfile={false} applyOn={false} /></ul>);
+    renderWithClient(<ul><JobRow job={j} list="decide" today={localDay()} line={7} acts={{} as RowActs} selected={false} notSaved={false} noProfile={false} /></ul>);
     expect(within(tile()).getByLabelText('Working')).toBeTruthy();
     expect(screen.queryByText(/Not scored/)).toBeNull();
     cleanup();
     renderWithClient(<JobCard job={j} today={localDay()} onOpen={vi.fn()} draggable={false} />);
     expect(within(tile()).getByLabelText('Working')).toBeTruthy();
-  });
-
-  it('spins on an apply run, which says nothing of a match itself; a finished one takes the list score', async () => {
-    const r = { id: 9, jobId: 1, score: null } as ApplyRunView;
-    server.use(http.get('*/api/jobs', () => HttpResponse.json(list({ score: null, matching: true }))));
-    renderWithClient(<RunScore r={r} className="" />);
-    await waitFor(() => expect(within(tile()).getByLabelText('Working')).toBeTruthy());
-    cleanup();
-    server.use(http.get('*/api/jobs', () => HttpResponse.json(list({ score: 8.2 }))));
-    renderWithClient(<RunScore r={{ ...r, score: 6 }} className="" />);
-    await waitFor(() => expect(tile().textContent).toBe('8.2'));
-  });
-
-  it('spins on an apply run with an old score of its own, while the list has none', async () => {
-    server.use(http.get('*/api/jobs', () => HttpResponse.json(list({ score: null, matching: true }))));
-    renderWithClient(<RunScore r={{ id: 9, jobId: 1, score: 6 } as ApplyRunView} className="" />);
-    await waitFor(() => expect(within(tile()).getByLabelText('Working')).toBeTruthy());
-    expect(tile().textContent).not.toContain('6');
-    cleanup();
-    // Not being matched either: the list's "no number" still beats the run's old one.
-    server.use(http.get('*/api/jobs', () => HttpResponse.json(list({ score: null }))));
-    renderWithClient(<RunScore r={{ id: 9, jobId: 1, score: 6 } as ApplyRunView} className="" />);
-    await waitFor(() => expect(tile().textContent).not.toContain('6'));
-  });
-
-  const run = { id: 9, jobId: 1, company: 'Co', title: 'Engineer', score: 6, state: 'queued', reason: null, turn: null, pos: 1, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false } as ApplyRunView;
-  const detailRun: ApplyRunDetail = {
-    ...run, state: 'running', pos: null, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10,
-    record: null, host: 'x.com', stepOf: null, page: 1, appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null,
-  };
-  it.each([
-    ['the Applying list', () => <ApplyingPage onOpenRun={vi.fn()} onOpenJob={vi.fn()} onInbox={vi.fn()} />],
-    ['the run panel', () => <ApplyPanel runId={9} mode="side" onMode={vi.fn()} onClose={vi.fn()} onOpenJob={vi.fn()} onSettings={vi.fn()} />],
-  ])('spins on %s, not the run\'s old score', async (_, ui) => {
-    server.use(
-      http.get('*/api/jobs', () => HttpResponse.json(list({ score: null, matching: true }))),
-      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [run], finished: [], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/apply/runs/:id', () => HttpResponse.json(detailRun)),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-    );
-    renderWithClient(ui(), false);
-    await waitFor(() => expect(within(tile()).getByLabelText('Working')).toBeTruthy());
-    expect(tile().textContent).not.toContain('6');
   });
 
   it('spins in the search results', () => {

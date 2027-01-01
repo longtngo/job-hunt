@@ -25,11 +25,9 @@ test('Accounts: add LinkedIn without a login, paste a profile, remove it', async
   await settingsPage(page, 'Accounts').click();
   await expect(page.getByText(/^No accounts yet/)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Add account' }).click();
+  await page.getByRole('button', { name: 'Log in to LinkedIn' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('LinkedIn', { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: /^LinkedIn/ }).click();
-  await expect(dialog.getByText('Step 2 of 2')).toBeVisible();
+  await expect(dialog.getByText('Log in to LinkedIn')).toBeVisible();
   await expect.poll(() => views).toEqual(['POST']); // the guard guards: no Chrome was started
   await dialog.getByRole('button', { name: /^Skip/ }).click();
   await expect(dialog).toBeHidden();
@@ -71,9 +69,8 @@ test.describe('phone', () => {
     await page.goto('/');
     await page.getByRole('button', { name: /^Profile menu/ }).tap();
     await page.getByRole('menuitem', { name: 'Accounts' }).tap();
-    await page.getByRole('button', { name: 'Add account' }).tap();
+    await page.getByRole('button', { name: 'Log in to LinkedIn' }).tap();
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('button', { name: /^LinkedIn/ }).tap();
     await expect(dialog.getByText('Log in to LinkedIn')).toBeVisible();
     await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(390);
     await page.keyboard.press('Escape');
@@ -86,8 +83,7 @@ test.describe('phone', () => {
     await dialog.getByRole('button', { name: 'Cancel' }).tap();
     await expect(dialog).toBeHidden();
     expect(await onBody()).toBe(false);
-    await page.getByRole('button', { name: 'Add account' }).tap();
-    await dialog.getByRole('button', { name: /^LinkedIn/ }).tap();
+    await page.getByRole('button', { name: 'Log in to LinkedIn' }).tap();
     await dialog.getByRole('button', { name: /^Skip/ }).tap();
     await expect(page.getByText('Not logged in.')).toBeVisible();
     await expect.poll(onBody).toBe(false);

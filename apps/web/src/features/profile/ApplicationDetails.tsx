@@ -7,7 +7,6 @@ import { inputRefused } from '@/api/client';
 import { useLostSave, usePatchProfile, type ProfilePatch } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { cn } from '@/lib/utils';
-import { ApplySettings } from './ApplySettings';
 import { useUnsaved } from './leave';
 import { useChoice } from './ProfilePage';
 import { BOX, CONTROL, enterSaves, SaveBar, Section, SELECT, SettingRow, Toggle, toTitle } from './SettingRow';
@@ -27,15 +26,15 @@ const DECLINE = new Set(['Decline to self-identify', 'I do not wish to answer', 
 /** A voluntary answer is long: below 480 px its list takes the line under its name. */
 const STACK = { text: 'max-[480px]:basis-full', width: 'w-70 max-[840px]:w-44 max-[480px]:w-full' };
 const SWITCH = 'Fill these questions for me';
-const SWITCH_HINT = { on: 'Fills them in Apply for me and the extension.', off: 'Off: only gender, race, veteran and disability fill.' };
+const SWITCH_HINT = { on: 'Fills them in Fill the form.', off: 'Off: only gender, race, veteran and disability fill.' };
 /** The server's refusal of a field, in plain words. */
 const plain = (label: string, message: string) => {
   const most = message.match(/<=(\d+) characters/)?.[1];
   return most ? `${label}: at most ${most} characters.` : `${label}: that value was not accepted.`;
 };
 
-/** Application answers while Apply for me is on: what the agent puts in application forms, then `children` (the saved answers), then
- * how it applies. One Save for every typed field of the page; only what was changed is sent. */
+/** Application answers: what Fill the form puts in application forms, then `children` (the saved answers). One Save for every typed
+ * field of the page; only what was changed is sent. */
 export function ApplicationDetails({ p, children }: { p: ProfileData; children?: React.ReactNode }) {
   const put = usePatchProfile();
   const track = useLostSave();
@@ -45,7 +44,7 @@ export function ApplicationDetails({ p, children }: { p: ProfileData; children?:
   const fill = useChoice<boolean>('apply-fillSelfId', SWITCH, (fillSelfId, over) => swPut.mutateAsync({ apply: { fillSelfId }, ...(over !== undefined && { expect: { apply: { fillSelfId: over } } }) }).then((was) => was.apply?.fillSelfId ?? false),
     (next) => next === false, "Couldn't save the switch. Try again.");
   const on = swPut.isPending ? swPut.variables.apply!.fillSelfId! : p.apply.fillSelfId === true;
-  const saved = { ...(Object.fromEntries(KEYS.map((k) => [k, p.apply[k] ?? ''])) as Record<Text | Sel, string>), keep: String(p.applyKeepOpenMin) };
+  const saved = Object.fromEntries(KEYS.map((k) => [k, p.apply[k] ?? ''])) as Record<Text | Sel, string>;
   const { value: f, set, clear, dirty } = useDraft(KEY, saved);
   const last = useRef<Element>(null); // the field last typed in: focus stays in its part once the Save bar goes
   const flow = useSave(KEY, () => { clear(); toTitle(last.current); });
@@ -54,16 +53,14 @@ export function ApplicationDetails({ p, children }: { p: ProfileData; children?:
     fill.clear();
     const mine = Object.keys(drafts.get(KEY) ?? {});
     const apply: Record<string, unknown> = Object.fromEntries(KEYS.filter((k) => mine.includes(k)).map((k) => [k, f[k].trim() || null]));
-    const body: ProfilePatch = { ...(Object.keys(apply).length && { apply: apply as ProfilePatch['apply'] }), ...(mine.includes('keep') && { applyKeepOpenMin: Number(f.keep) }) };
     const s = track('apply-save', "Couldn't save your application answers. Nothing was changed.");
-    flow.save(() => put.mutateAsync(body), () => { flushSync(clear); toTitle(last.current); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
+    flow.save(() => put.mutateAsync({ apply: apply as ProfilePatch['apply'] }), () => { flushSync(clear); toTitle(last.current); toast('Saved'); done(true); }, () => { s.failed(); done(false); });
   });
   const discard = () => { flow.drop(); put.reset(); flushSync(clear); toTitle(last.current); };
   useUnsaved(dirty, { name: 'Application answers', busy: flow.busy, save, discard });
   const refused = inputRefused(put.error) ? put.error.message : '';
   const named = KEYS.find((k) => refused.startsWith(`apply.${k}: `)); // the field a 400 names; any other error, or a name this form lacks, marks none
-  const keepBad = refused.startsWith('applyKeepOpenMin: ') ? refused.replace('applyKeepOpenMin: ', '') : undefined;
-  const edit = (k: keyof typeof saved) => (e: { target: Element & { value: string } }) => { if (flow.busy) return; last.current = e.target; if (k === named || (k === 'keep' && keepBad)) put.reset(); set(k, e.target.value); };
+  const edit = (k: keyof typeof saved) => (e: { target: Element & { value: string } }) => { if (flow.busy) return; last.current = e.target; if (k === named) put.reset(); set(k, e.target.value); };
   const onKeyDown = enterSaves(dirty, save);
   const row = ([k, label, placeholder]: Field) => {
     const bad = named === k ? plain(label, refused) : undefined;
@@ -84,11 +81,11 @@ export function ApplicationDetails({ p, children }: { p: ProfileData; children?:
   return (
     <>
       <div onKeyDown={onKeyDown}>
-        <Section id="application-details" title="Application details" hint="What the agent puts in application forms. Blanks are asked when a form needs them.">
+        <Section id="application-details" title="Application details" hint="What Fill the form puts in application forms. Blanks are left for you.">
           {DETAILS.map(row)}
-          <p className="pt-2.5 text-sm text-muted-foreground">When a form asks for a resume, the agent attaches {p.applyResumeSource === 'general'
+          <p className="pt-2.5 text-sm text-muted-foreground">When a form asks for a resume, Fill the form attaches {p.applyResumeSource === 'general'
             ? <><b className="wrap-anywhere">{p.applyResume}</b>, your approved general resume</>
-            : <>your uploaded {p.resumeFile ? <b className="wrap-anywhere">{p.resumeFile}</b> : 'resume (none yet: upload one under Resume and preferences)'}</>}. Cover letters, &quot;why us&quot; and other paragraph questions are drafted from your resume and the post, and the run waits for you to confirm or edit each one.</p>
+            : <>your uploaded {p.resumeFile ? <b className="wrap-anywhere">{p.resumeFile}</b> : 'resume (none yet: upload one under Resume and preferences)'}</>}, or the job&apos;s own resume when it has one. Cover letters, &quot;why us&quot; and other paragraph questions are drafted from your resume and the post, for you to check on the form.</p>
           <p className="text-sm text-muted-foreground">Answers to other questions: <a href="#saved-answers" className="inline-block min-h-6 underline">Saved answers</a></p>
         </Section>
         <Section title="Voluntary questions" hint="US forms ask these. You may decline.">
@@ -101,14 +98,13 @@ export function ApplicationDetails({ p, children }: { p: ProfileData; children?:
             </SettingRow>
             {VOLUNTARY.map(row)}
           </div>
-          <p className="pt-2.5 text-sm text-muted-foreground">“Not set” questions are asked.</p>
+          <p className="pt-2.5 text-sm text-muted-foreground">“Not set” questions are left for you.</p>
           <p className="text-sm text-muted-foreground">Form without “Decline to answer”?</p>
-          <p className="text-sm text-muted-foreground">Optional stays blank. Required is asked.</p>
+          <p className="text-sm text-muted-foreground">Optional stays blank. Required is left for you.</p>
         </Section>
       </div>
       {children}
-      <ApplySettings p={p} keep={f.keep} keepError={keepBad} busy={flow.busy} onKeep={edit('keep')} onKeyDown={onKeyDown} />
-      {(dirty || flow.busy) && <SaveBar name="Application answers" busy={flow.busy} error={put.isError && !named && !keepBad && put.error.message} onSave={() => void save()} onDiscard={discard} />}
+      {(dirty || flow.busy) && <SaveBar name="Application answers" busy={flow.busy} error={put.isError && !named && put.error.message} onSave={() => void save()} onDiscard={discard} />}
     </>
   );
 }

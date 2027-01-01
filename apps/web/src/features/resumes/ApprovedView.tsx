@@ -12,7 +12,6 @@ import { DownloadMenu } from './DownloadMenu';
 import { DraftDocument } from './DraftDocument';
 import { ACT } from './LineEditor';
 import { OpenJobReview } from './open-review';
-import { applySays, type Own } from './status';
 import { LineSheet, OldWords } from './WordingCard';
 
 export const BOX = 'grid justify-items-start gap-2 rounded-xl border px-3.5 py-3 wrap-anywhere';
@@ -80,7 +79,7 @@ export function StoredCopy({ copy: { doc, contact, draft, ids, gaps }, changes }
 }
 
 /** The approved copy of a job's resume (backlog 248): as it reads, or with its changes. `newer`: a draft waits over it. */
-export function ApprovedView({ view, own, newer }: { view: JobResumeView; own: Own; newer: boolean }) {
+export function ApprovedView({ view, newer }: { view: JobResumeView; newer: boolean }) {
   const approved = view.approved!;
   const { jobId } = view;
   const { outdated } = approved;
@@ -106,7 +105,7 @@ export function ApprovedView({ view, own, newer }: { view: JobResumeView; own: O
         {newer ? null : outdated ? <h3 className="font-semibold">Your approved version</h3> : (
           <>
             <span className="inline-flex items-center gap-1 rounded-full bg-hi-soft px-2.5 py-0.5 text-xs font-semibold text-hi"><Check aria-hidden className="size-3.5" />Approved</span>
-            <span className="text-muted-foreground">{['Fill the form attaches it.', applySays(own, 'Apply for me still sends')].filter(Boolean).join(' ')}</span>
+            <span className="text-muted-foreground">Fill the form attaches it.</span>
           </>
         )}
         <span className="flex-1 compact:hidden" />

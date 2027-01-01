@@ -4,12 +4,13 @@ import { CompaniesController } from './companies.controller';
 import { JobLinkRulesController } from './job-link-rules.controller';
 import { JobsController } from './jobs.controller';
 import { JobsService } from './jobs.service';
+import { PastRunsController } from './past-runs.controller';
 import { LinksService } from './links.service';
 import { SnoozeWaker } from './snooze-waker';
 
 @Module({
   imports: [PipelineModule],
-  controllers: [JobsController, CompaniesController, JobLinkRulesController],
+  controllers: [JobsController, CompaniesController, JobLinkRulesController, PastRunsController],
   providers: [JobsService, LinksService, SnoozeWaker], // CLOCK comes from PipelineModule
   exports: [JobsService, LinksService],
 })

@@ -56,7 +56,6 @@ beforeEach(() => {
     http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: 'r.pdf', version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {} })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
-    http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   );
 });

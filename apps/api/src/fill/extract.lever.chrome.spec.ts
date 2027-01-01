@@ -3,7 +3,6 @@
 import { describe, expect, it } from 'vitest';
 import { type Field, readPage } from './extract';
 import { cold, form, NE, OK_PAGE, on } from './test/forms';
-import { answering, withRunner } from '../apply/test/host';
 import { resolveRules, type ResolveCtx } from './resolve';
 import { ASHBY_CSS, ASHBY_LIVE as A } from './test/ashby-live';
 import { LEVER_CSS, LEVER_LIVE as L } from './test/lever-live';
@@ -144,17 +143,4 @@ describe('Lever radios', () => {
     const q = '<li class="application-question"><div class="application-label">Title</div><label><input type=radio name=a value=1>One</label><label><input type=radio name=b value=1>Two</label></li>';
     expect((await rows(page(q))).map((x) => [x[0], x[2], x[4]])).toEqual([['radio', 'a', 1], ['radio', 'b', 1]]);
   }, T);
-});
-
-describe('the runner on a Lever consent card', () => {
-  it('ticks the consent box and review shows it with the question text', withRunner({
-    '/p': { html: `${LEVER_CSS}<form id=application-form method=post action=/done>${NE}<ul>${L.consentBox}</ul><button type=submit>Submit</button></form>` },
-    '/done': { html: OK_PAGE },
-  }, { stop: 'always' }, async ({ f, h, runner }) => {
-    void runner.run(f.url('/p'));
-    const asked = await answering(h, runner, 'review');
-    expect(asked).toEqual([CONSENT]);
-    expect(await runner.page?.evaluate(() => document.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked)).toBe(true);
-    expect(runner.snapshot().review?.fields).toContainEqual({ page: 1, label: CONSENT.replace(/ ✱$/, ''), value: 'Submit Application', source: 'asked' });
-  }), 90_000);
 });

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { AiToolsPage } from '@/features/ai-tools/AiToolsPage';
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage';
 import { ClaudeAccount } from '@/features/firstrun/FirstRun';
-import { useAiAuth, useApplyEnabled, useCareer, useExtensionPairing, useHealth } from '@/api/hooks';
+import { useAiAuth, useCareer, useExtensionPairing, useHealth } from '@/api/hooks';
 import { useCompact } from '@/lib/use-compact';
 import { byPress, justOpened, useOwnRedraw } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
@@ -33,7 +33,7 @@ const PAGES: [PageId, string, string][] = [
   ['scoring', 'Scoring', 'Weights and the filter line'],
   ['learned', 'What it learned', 'Rules from your choices'],
   ['apply', 'Application answers', 'What forms ask you for'],
-  ['integrations', 'Accounts', 'LinkedIn, Greenhouse'],
+  ['integrations', 'Accounts', 'LinkedIn'],
   ['ai-tools', 'Chat and AI tools', 'What the chat may use'],
   ['app', 'App', 'Theme, shortcuts, next job'],
   ['extension', 'Browser extension', 'Send links from any page'],
@@ -43,10 +43,11 @@ const PAGES: [PageId, string, string][] = [
 const WRAP = 'grid grid-cols-[minmax(0,1fr)] wrap-anywhere [&_.flex]:flex-wrap [&_.grid]:grid-cols-[minmax(0,1fr)] [&_[data-slot=button]]:h-auto [&_[data-slot=button]]:min-h-9 [&_[data-slot=button]]:max-w-full [&_[data-slot=button]]:shrink [&_[data-slot=button]]:whitespace-normal';
 
 function Answers() {
-  const applyOn = useApplyEnabled(); // off: the details are hidden, the data is kept
-  const saved = <Section id="saved-answers" title="Saved answers" hint={applyOn ? 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.' : 'Answers you saved earlier. Essays are never saved.'}><SavedAnswers /></Section>;
-  const on = useProfilePage((p) => <ApplicationDetails p={p}>{saved}</ApplicationDetails>);
-  return applyOn ? on : saved;
+  return useProfilePage((p) => (
+    <ApplicationDetails p={p}>
+      <Section id="saved-answers" title="Saved answers" hint="Answers you saved earlier. Essays are never saved."><SavedAnswers /></Section>
+    </ApplicationDetails>
+  ));
 }
 
 /** `tab`: the App's choice, which the address names; without it the page keeps its own. */

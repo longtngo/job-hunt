@@ -1,4 +1,4 @@
-import { APPLY_OPEN_STATES, companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
+import { companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, parseCheck } from './closed';
@@ -211,7 +211,7 @@ export function workedOn(db: DbHandle['db'], ids: number[] | SQLWrapper): Set<nu
     ...db.select({ id: sentForms.jobId }).from(sentForms).where(inArray(sentForms.jobId, ids)).all(),
     ...db.select({ id: rounds.jobId }).from(rounds).where(inArray(rounds.jobId, ids)).all(),
     ...db.select({ id: ratingEvents.jobId }).from(ratingEvents).where(and(eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS), inArray(ratingEvents.jobId, ids))).all(),
-    ...db.select({ id: applyRuns.jobId }).from(applyRuns).where(and(inArray(applyRuns.state, [...APPLY_OPEN_STATES, ...APPLIED_RUN_STATES]), inArray(applyRuns.jobId, ids))).all(),
+    ...db.select({ id: applyRuns.jobId }).from(applyRuns).where(and(inArray(applyRuns.state, [...APPLIED_RUN_STATES]), inArray(applyRuns.jobId, ids))).all(),
   ]) worked.add(r.id);
   return worked;
 }

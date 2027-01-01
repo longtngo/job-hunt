@@ -241,7 +241,7 @@ export function Board({ lists, all, stage, onStage, selectedId, onOpen, onChat, 
   const notSaved = (id: number) => selectedId !== id && scoresNotSaved(qc, id);
   // ponytail: Finished draws every row; page it, as Filtered does, if it grows into the thousands.
   const rows = (of: Stage) => lists[of].map((j) => (
-    <JobRow key={j.id} job={j} list={of === 'finished' ? 'finished' : 'stage'} acts={acts} today={today} been={been.get(j.id)} line={0} noProfile={!!noProfile} applyOn={false} selected={!compact && selectedId === j.id} notSaved={notSaved(j.id)} />
+    <JobRow key={j.id} job={j} list={of === 'finished' ? 'finished' : 'stage'} acts={acts} today={today} been={been.get(j.id)} line={0} noProfile={!!noProfile} selected={!compact && selectedId === j.id} notSaved={notSaved(j.id)} />
   ));
   const blank = (title: string, words: string) => (
     <div className="mx-auto max-w-md px-6 py-12 text-center">

@@ -3,16 +3,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError, api } from '@/api/client';
-import { pollFrames, useApplyEnabled } from '@/api/hooks';
+import { pollFrames } from '@/api/hooks';
 import { LiveFrame } from '@/features/live/LiveFrame';
 import { CONTROL } from '@/features/profile/SettingRow';
 
 const LAUNCH = 'Chrome is not installed there, or the profile is in use by another window.';
-/** Per site: the view's path, the address bar's host and the copy that names it. */
-const SITES = {
-  linkedin: { name: 'LinkedIn', host: 'linkedin.com', waiting: 'Waiting for a LinkedIn read to finish…', idle: 'Waiting for a LinkedIn read to finish…' },
-  greenhouse: { name: 'Greenhouse', host: 'my.greenhouse.io', waiting: 'Waiting for Apply for me to finish…', idle: 'Waiting for the app\'s browser to be free…' },
-} as const;
+const SITE = 'LinkedIn', WAITING = 'Waiting for a LinkedIn read to finish…';
+const V = 'integrations/linkedin/view';
 
 type Ui = { s: 'starting'; waiting?: boolean } | { s: 'open'; jpeg: string; path: string } | { s: 'lost' } | { s: 'closed' } | { s: 'error'; message: string };
 type Attempt = { n: number; mode: 'start' | 'reconnect' };
@@ -25,11 +22,7 @@ const startView = (V: string) => api('POST', V).then(() => undefined, (e: Error)
  * request at a time so typed text keeps its order. A transparent textarea over the frame takes the input, so on a phone
  * a tap opens the keyboard.
  */
-export function LiveLogin({ onLoggedIn, site = 'linkedin' }: { onLoggedIn: (name?: string) => void; site?: keyof typeof SITES }) {
-  const applyOn = useApplyEnabled();
-  const { name: SITE, host, ...text } = SITES[site];
-  const waiting = applyOn ? text.waiting : text.idle; // off: the wait is not named Apply for me
-  const V = `integrations/${site}/view`;
+export function LiveLogin({ onLoggedIn }: { onLoggedIn: (name?: string) => void }) {
   const qc = useQueryClient();
   const [ui, setUi] = useState<Ui>({ s: 'starting' });
   const [attempt, setAttempt] = useState<Attempt>({ n: 0, mode: 'start' });
@@ -101,7 +94,7 @@ export function LiveLogin({ onLoggedIn, site = 'linkedin' }: { onLoggedIn: (name
       }
     })();
     return () => ac.abort();
-  }, [attempt, qc, V]);
+  }, [attempt, qc]);
 
   // Close the view on unmount (Cancel, Back, Skip). Deferred a tick so StrictMode's dev remount cancels it.
   useEffect(() => {
@@ -122,11 +115,11 @@ export function LiveLogin({ onLoggedIn, site = 'linkedin' }: { onLoggedIn: (name
   return (
     <LiveFrame
       jpeg={ui.s === 'open' ? ui.jpeg : null} path={ui.s === 'open' ? ui.path : ''} enabled={ui.s === 'open'}
-      host={host} imgAlt={`${SITE} page in the app's browser`} inputLabel={`${SITE} page: click and type here`}
+      host="linkedin.com" imgAlt={`${SITE} page in the app's browser`} inputLabel={`${SITE} page: click and type here`}
       inputPath={`${V}/input`} toolbar={{ backLabel: `Previous ${SITE} page`, reloadLabel: `Reload ${SITE} page` }}
       placeholder={
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
-        {ui.s === 'starting' && <><Skeleton className="h-3 w-3/5" />{ui.waiting ? waiting : `Starting the app's ${SITE} browser…`}</>}
+        {ui.s === 'starting' && <><Skeleton className="h-3 w-3/5" />{ui.waiting ? WAITING : `Starting the app's ${SITE} browser…`}</>}
         {ui.s === 'lost' && (
           <>
             <b className="text-foreground">Connection to the browser was lost.</b>

@@ -427,7 +427,7 @@ describe("the post's line aimed at applicants or AI", () => {
   const chip = (name: string) => screen.queryByRole('button', { name });
 
   it.each([
-    ['word', 'Post asks for a word', "Mention it yourself. The agent won't add it.", 'bg-muted'],
+    ['word', 'Post asks for a word', "Mention it yourself. Fill the form won't add it.", 'bg-muted'],
     ['ai', 'Post has a line for AI', 'Only AI is asked. Leave it out.', 'bg-mid-soft'],
   ] as const)('%s: the chip opens the Job post tab and focuses the block, in the same colour', async (kind, name, words, tone) => {
     await open(detail(5, { postLine: { kind, quote: LINE } }));

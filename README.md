@@ -1,6 +1,6 @@
 # Job hunt tracker
 
-A local, single-user tracker for job applications. Paste job links and it reads each post, researches the company, scores the fit against your profile, and keeps the jobs on an Inbox and a Kanban board. Your jobs are saved on your own computer. What each step needs goes to Claude, and the app also contacts job sites, the web and, if you use Apply for me, employers' application sites.
+A local, single-user tracker for job applications. Paste job links and it reads each post, researches the company, scores the fit against your profile, and keeps the jobs on an Inbox and a Kanban board. Your jobs are saved on your own computer. What each step needs goes to Claude, and the app also contacts job sites and the web.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/public/img/inbox-dark.webp">
@@ -120,15 +120,15 @@ Open the profile menu (top right), then Profile & settings, upload your resume, 
 
 Upgrading: an existing home starts with LinkedIn at "No login", even if it already has your LinkedIn text. Open the profile menu (top right), then Integrations, and click Log in once.
 
-## Apply for me
+## Fill the form
 
-Apply for me is a Beta, off on a new install; turn it on in Settings, Labs.
+On an employer's application page, Fill the form in the browser extension puts in your application details and the job's resume, and drafts the long answers. You check them and press Submit yourself; the app keeps what you sent, on the job's Progress tab. Your details and saved answers are under Settings, Application answers. Some sites, such as those hosted by Ashby, save what is filled in as a draft before you press Submit.
 
-In the Inbox, press Apply for me on a job (or select several): an agent fills and submits the application in its own Chrome, one job at a time, and the Applying tab shows each run live. It runs in a second Chrome profile, `apply-profile` under `JOB_HUNT_HOME`, kept apart from the LinkedIn login; it never touches that one. You can take control, answer its questions, and review a page before it is sent. On Ashby-hosted forms the answers and the resume are saved to Ashby as a draft as they are filled, before the agent or you press the final submit; the application itself is sent only by that submit. Settings, Apply for me sets when it stops and how long a stopped page stays open.
+Apply for me, an agent that filled and sent applications in its own browser, was removed in 2027. What it sent is still on each job's Progress tab. Its browser profile, `apply-profile` under `JOB_HUNT_HOME`, is no longer used and can be deleted.
 
 ## AI tools (MCP)
 
-Settings, AI tools lets essay drafts and the Side chat draw on your own reports. Each server is ticked per feature there; the Side chat can also search the web. My skills reads the linked reports for skills when you press it, whatever the ticks say. Install `reports-mcp` (a separate server by the same author, not published yet) 0.2.1 or later on the service's PATH, then add it in Settings, AI tools.
+Settings, AI tools lets the Side chat draw on your own reports. Each server is switched on for it there; the Side chat can also search the web. My skills reads the linked reports for skills when you press it, whatever the ticks say. Install `reports-mcp` (a separate server by the same author, not published yet) 0.2.1 or later on the service's PATH, then add it in Settings, AI tools.
 
 ## Environment
 
@@ -139,7 +139,7 @@ Settings, AI tools lets essay drafts and the Side chat draw on your own reports.
 | `API_PORT` | Web dev server only: the API port its `/api` proxy targets. Default 3333. Set it to match `PORT`. |
 | `JOB_HUNT_ALLOW_CUSTOM_MCP` | Unset is off. Set it to `1` to allow custom MCP servers in Settings, AI tools, and report folders other than `~/reports`. |
 | `JOB_HUNT_AI=fake` | Canned AI output. Needs `JOB_HUNT_HOME`. Any other value is refused at start. |
-| `JOB_HUNT_READER=fake` | Canned page reader. Needs `JOB_HUNT_HOME`. LinkedIn's browser and the Apply for me browser still start but cannot reach the network (they resolve no host), except that the Apply for me browser still reaches loopback (`127.0.0.1`) for a local test page. Any other value is refused at start. |
+| `JOB_HUNT_READER=fake` | Canned page reader. Needs `JOB_HUNT_HOME`. LinkedIn's browser still starts but cannot reach the network (it resolves no host). Any other value is refused at start. |
 
 Scripts that call the API directly: the Host must be `127.0.0.1:<PORT>` or `localhost:<PORT>`, and every write (POST, PUT, PATCH, DELETE) needs the header `x-job-hunt: 1`, for example `curl -X POST -H 'x-job-hunt: 1' http://127.0.0.1:3333/api/...`.
 

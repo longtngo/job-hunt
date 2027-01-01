@@ -14,7 +14,7 @@ const job = (id: number): JobSummary => ({
   statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, snoozedFrom: null, snoozeUntil: null, wokeAt: null, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, similarApplied: null, matchFailed: false, matchedBy: null, applyAgain: false, copyBlock: false, blockedBy: null, followUpOn: null, followUpReason: null, hasChat: false, stopped: false,
 });
 const JOBS = { noProfile: false, rejected: [], line: 5, jobs: [job(1), job(2)] };
-const PROFILE = { preferences: {}, resumeFile: 'r.pdf', resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
+const PROFILE = { preferences: {}, resumeFile: 'r.pdf', resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8 };
 // Job 2 is a possible duplicate of job 1.
 const OTHER = { id: 1, company: 'Co1', companySource: 'post' as const, via: [], url: 'https://x.test/1', status: 'ingested' as const, archived: false, title: 'Engineer', history: [] };
 
@@ -25,36 +25,12 @@ beforeEach(() => server.use(
   http.get('*/api/skills', () => HttpResponse.json(skillsData())),
   http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
   http.get('*/api/apply/answers', () => HttpResponse.json([])),
   http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
   http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })),
 ));
 afterEach(() => vi.restoreAllMocks());
-
-// Apply runs: 7 is Co1's, every other id Co2's. `hold` parks a run's answer until the returned release is called; 404 and 503 answer so.
-const AT = '2026-11-28T10:47:00.000Z';
-const runBody = (id: number) => ({ id, jobId: id === 7 ? 1 : 2, company: id === 7 ? 'Co1' : 'Co2', title: 'Engineer', score: 7, state: 'stopped', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: AT, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null });
-const gates = new Map<string, { wait: Promise<void>; status: number }>();
-const released: (() => void)[] = [];
-const hold = (id: number | string, status = 200) => {
-  let go!: () => void;
-  gates.set(String(id), { wait: new Promise<void>((r) => { go = r; }), status });
-  released.push(go);
-  return go;
-};
-beforeEach(() => {
-  gates.clear();
-  server.use(http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })), http.get('*/api/apply/runs/:id', async ({ params }) => {
-    const id = String(params.id);
-    const g = gates.get(id);
-    await g?.wait;
-    const status = g?.status ?? (id === '404' ? 404 : id === '503' ? 503 : 200);
-    return status === 200 ? HttpResponse.json(runBody(Number(id))) : HttpResponse.json({ message: 'no' }, { status });
-  }));
-});
-afterEach(() => { released.splice(0).forEach((go) => go()); });
 
 const at = (url: string) => window.history.replaceState(null, '', url);
 // The app is served at any path, so `//evil.test/x` is a real path here; a bare-path URL built from it would read as another host.
@@ -77,8 +53,6 @@ const popTo = (url: string) => act(() => { window.history.replaceState(null, '',
 const popQuiet = (url: string) => act(() => { History.prototype.replaceState.call(window.history, null, '', url); dispatchEvent(new PopStateEvent('popstate')); });
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
 /** The run open on the Applying page, by its company; the chat beside the job, by its heading. */
-const applyRun = (co: string) => screen.queryByText(co, { selector: '[data-run-company]' });
-const findRun = (co: string) => screen.findByText(co, { selector: '[data-run-company]' });
 const chatOf = (co: string) => screen.queryByRole('heading', { name: new RegExp(`^Ask about ${co}`), hidden: true });
 const findChat = (co: string) => screen.findByRole('heading', { name: new RegExp(`^Ask about ${co}`), hidden: true });
 
@@ -395,511 +369,69 @@ describe('deep links: tab, section, job and chat in the URL', () => {
   });
 });
 
-describe('deep links: apply-run links', () => {
-  const ARUN = { id: 9, jobId: 2, company: 'Co2', title: 'Engineer', score: 7, state: 'waiting', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: null, jobBack: false };
-  const err = () => vi.spyOn(toast, 'error');
-  const NOT_HERE = "The apply run in this link isn't here any more";
-  const COULDNT = "Couldn't load the apply run";
-
-  it('run link opens the Applying page on the run with no history entry', async () => {
-    const go = hold(7);
-    at('/?tab=applying&run=7');
-    const len = window.history.length;
-    const s = spies();
-    renderApp();
-    await selected(/^Applying/);
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(applyRun('Co1')).toBeNull(); // still loading
-    go();
-    expect(await findRun('Co1')).toBeTruthy();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(calls(s)).toEqual([0, 0]);
-    expect(window.history.length).toBe(len);
-  });
-
-  it('a run address written without its tab is completed by one replace', async () => {
-    at('/?run=7');
-    const s = spies();
-    renderApp();
-    await findRun('Co1');
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(calls(s)).toEqual([0, 1]);
-  });
-
-  it('a run link to a missing run is dropped by one replace, with a toast', async () => {
-    const t = err();
-    at('/?tab=applying&run=404');
-    const len = window.history.length;
-    const s = spies();
-    renderApp();
-    await waitFor(() => expect(t).toHaveBeenCalledWith(NOT_HERE));
-    await settle();
-    expect(window.location.search).toBe('?tab=applying');
-    expect(calls(s)).toEqual([0, 1]);
-    expect(window.history.length).toBe(len);
-    expect(t).toHaveBeenCalledTimes(1);
-  });
-
-  it('a path that starts with //: dropping a missing run link still replaces the address, on this origin', async () => {
-    err();
-    weird('?tab=applying&run=404');
-    const s = spies();
-    renderApp();
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-    await settle();
-    for (const url of [...s.rep.mock.calls, ...s.push.mock.calls].map((c) => c[2] as string)) expect(new URL(url, window.location.href).origin).toBe(window.location.origin); // what the app wrote, wherever it resolves
-    expect(calls(s)).toEqual([0, 1]);
-    expect(window.location.pathname).toBe('//evil.test/x');
-    expect(window.location.origin).toBe('http://localhost:3000');
-  });
-
-  it('a failed run link keeps the #hash of the address', async () => {
-    at('/?tab=applying&run=404#frag');
-    renderApp();
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-    expect(window.location.hash).toBe('#frag');
-  });
-
-  it('opening a run from Applying pushes ?tab=applying&run=<id>', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [{ ...ARUN, state: 'closed', reason: 'crash' }], paused: false, enabled: true, needsYou: 0 })));
-    renderApp();
-    await pick(/^Applying/);
-    const show = await screen.findByRole('button', { name: /Co\d\s*Engineer/ });
-    const s = spies();
-    fireEvent.click(show);
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
-    expect(calls(s)).toEqual([1, 0]);
-    expect(await findRun('Co2')).toBeTruthy();
-  });
-
-  // With room for both, arriving shows the run that is Now; it is no place to go Back to, and closing it keeps it closed.
-  it('arriving on Applying shows the Now run by one replace after the tab\'s push; closed, it stays closed', async () => {
-    let paused = false;
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused, enabled: true, needsYou: 0 })),
-      http.post('*/api/apply/pause', () => { paused = true; return new HttpResponse(null, { status: 204 }); }),
-    );
-    renderApp();
-    await selected(/^Inbox/);
-    const s = spies();
-    await pick(/^Applying/);
-    expect(await findRun('Co2')).toBeTruthy();
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
-    expect(calls(s)).toEqual([1, 1]);
-    fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-    // The list reads again, changed: the run the person closed does not come back.
-    fireEvent.click(screen.getByRole('button', { name: 'Pause queue' }));
-    expect(await screen.findByRole('button', { name: 'Resume queue' })).toBeTruthy();
-    await settle();
-    expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
-  });
-  it('a phone opens no run by itself: the list, with what needs you first', async () => {
-    const real = window.matchMedia;
-    window.matchMedia = ((m: string) => ({ ...real(m), matches: m.includes('840px') })) as typeof real;
-    try {
-      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })));
-      window.history.replaceState(null, '', '/?tab=applying');
-      renderApp(testQueryClient(false)); // no seeded read: the first one is the server's
-      expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
-      await settle();
-      expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
-      expect(window.location.search).toBe('?tab=applying');
-    } finally { window.matchMedia = real; }
-  });
-
-  // The link names a job: that is what to show, not a run beside it.
-  it('a link to a job on Applying opens no run beside it', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })));
-    window.history.replaceState(null, '', '/?tab=applying&job=1');
-    renderApp(testQueryClient(false)); // no seeded read: the first one is the server's
-    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
-    await settle();
-    expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
-  });
-
-  it('Back to ?run=8 (fetched after) writes nothing', async () => {
-    renderApp();
-    await selected(/^Inbox/);
-    const go = hold(8);
-    const s = spies();
-    popQuiet('/?tab=applying&run=8');
-    await settle();
-    expect(calls(s)).toEqual([0, 0]);
-    expect(window.location.search).toBe('?tab=applying&run=8');
-    go();
-    expect(await findRun('Co2')).toBeTruthy();
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=8');
-    expect(calls(s)).toEqual([0, 0]);
-  });
-
-  it('a run link that fails after the person has left does not turn their next place into a replace', async () => {
-    const go = hold(404, 404);
-    at('/?tab=applying&run=404');
-    renderApp();
-    await pick(/^Inbox/);
-    await waitFor(() => expect(window.location.search).toBe(''));
-    go();
-    await screen.findByText(NOT_HERE);
-    const s = spies();
-    await pick('Board');
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    expect(calls(s)).toEqual([1, 0]);
-  });
-
-  it('Back to ?run=404 writes exactly one replace, to the page without it', async () => {
-    const t = err();
-    renderApp();
-    await selected(/^Inbox/);
-    const s = spies();
-    popQuiet('/?tab=applying&run=404');
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-    await settle();
-    expect(calls(s)).toEqual([0, 1]);
-    expect(t).toHaveBeenCalledWith(NOT_HERE);
-    expect(applyRun('Co2')).toBeNull();
-  });
-
-
-  it('I10a: Back to / while ?run=7 loads, release: nothing opens', async () => {
-    const go = hold(7);
-    at('/?tab=applying&run=7');
-    const s = spies();
-    renderApp();
-    await selected(/^Applying/);
-    popQuiet('/');
-    go();
-    await settle();
-    expect(applyRun('Co1')).toBeNull();
-    expect(window.location.search).toBe('');
-    expect(calls(s)).toEqual([0, 0]);
-  });
-
-
-  it('I10c: Board while ?run=7 loads leaves the run behind, in one push', async () => {
-    const go = hold(7);
-    at('/?tab=applying&run=7');
-    renderApp();
-    await selected(/^Applying/);
-    const s = spies();
-    await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    go();
-    await settle();
-    expect(applyRun('Co1')).toBeNull();
-    expect(window.location.search).toBe('?tab=board');
-    expect(calls(s)).toEqual([1, 0]);
-  });
-
-
-  it('opening a run by hand while a link loads cancels the link', async () => {
-    const go = hold(7);
-    at('/?tab=applying&run=7');
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: ARUN, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
-    renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying&run=9'));
-    go();
-    await settle();
-    expect(await findRun('Co2')).toBeTruthy();
-    expect(applyRun('Co1')).toBeNull();
-    expect(window.location.search).toBe('?tab=applying&run=9');
-  });
-
-
-  it('closing the run while its link loads cancels the link', async () => {
-    const go = hold(7);
-    at('/?tab=applying&run=7');
-    renderApp();
-    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-    go();
-    await settle();
-    expect(applyRun('Co1')).toBeNull();
-    expect(window.location.search).toBe('?tab=applying');
-  });
-
-  describe('I13: the URL and the screen name the same run', () => {
-    it.each([['503', 503, COULDNT], ['404', 404, NOT_HERE]])('%s: the list stays, one replace, and it says why', async (_, status, text) => {
-      const t = err();
-      renderApp();
-      await selected(/^Inbox/);
-      const go = hold(8, status);
-      const s = spies();
-      popQuiet('/?tab=applying&run=8');
-      await settle();
-      expect(window.location.search).toBe('?tab=applying&run=8');
-      go();
-      await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-      await settle();
-      expect(calls(s)).toEqual([0, 1]);
-      expect(t).toHaveBeenCalledWith(text);
-      expect(t).toHaveBeenCalledTimes(1);
-    });
-
-    it('a failed link retried by Back/Forward opens once the run answers', async () => {
-      const t = err();
-      renderApp();
-      await selected(/^Inbox/);
-      const go = hold(8, 503);
-      popQuiet('/?tab=applying&run=8');
-      go();
-      await waitFor(() => expect(t).toHaveBeenCalledWith(COULDNT));
-      await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-      gates.clear();
-      popQuiet('/?tab=applying&run=8');
-      expect(await findRun('Co2')).toBeTruthy();
-      expect(t).toHaveBeenCalledTimes(1);
-      expect(window.location.search).toBe('?tab=applying&run=8');
-    });
-  });
-
-  it('leaving a loading run link for / then Board writes no run', async () => {
-    hold(7);
-    at('/?tab=applying&run=7');
-    renderApp();
-    await selected(/^Applying/);
-    await settle();
-    popQuiet('/');
-    await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    await settle();
-    expect(window.location.search).toBe('?tab=board');
-  });
-
-});
-
-// Labs: while Apply for me is off, the Applying tab, the Apply section and a run link fall back by replace; a run waiting at
-// "Did it go through?" keeps its tab and link. Decided only once the apply read has answered.
-describe('deep links while Apply for me is off', () => {
-  const sum = (enabled: boolean, confirm: number[] = []) => ({ now: null, queue: [], finished: confirm.map((id) => ({ ...runBody(id), state: 'confirm', jobBack: false })), paused: false, enabled, needsYou: confirm.length });
-  // Not seeded as on: the first render is the read still loading.
-  const renderOff = () => renderApp(testQueryClient(false));
-  const applyIs = (enabled: boolean, confirm: number[] = []) => server.use(http.get('*/api/apply', () => HttpResponse.json(sum(enabled, confirm))));
-
-  it('off: ?tab=applying&run=7 lands on the Inbox and the address is replaced, not pushed', async () => {
-    applyIs(false);
-    at('/?tab=applying&run=7');
-    const s = spies();
-    renderOff();
-    await selected(/^Inbox/);
-    await waitFor(() => expect(window.location.search).toBe(''));
-    await settle();
-    expect(calls(s)).toEqual([0, 1]);
-    expect(applyRun('Co1')).toBeNull();
-  });
-  it('off: section=apply stays, for the saved answers', async () => {
-    applyIs(false);
-    at('/?tab=settings&section=apply');
-    const s = spies();
-    renderOff();
-    expect(await screen.findByRole('heading', { name: 'Saved answers' })).toBeTruthy();
-    await settle();
-    expect(window.location.search).toBe('?tab=settings&section=apply');
-    expect(screen.queryByRole('heading', { name: 'Apply for me' })).toBeNull();
-    expect(calls(s)).toEqual([0, 0]);
-  });
-  it('off: a run link alone is dropped by replace and no tab piles up for when the switch comes on', async () => {
-    applyIs(false);
-    at('/?tab=applying&run=7');
-    const s = spies();
-    const qc = testQueryClient(false);
-    renderApp(qc);
-    await waitFor(() => expect(window.location.search).toBe(''));
-    await settle();
-    expect(calls(s)).toEqual([0, 1]);
-    applyIs(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    expect(applyRun('Co1')).toBeNull();
-  });
-  it('on: the same links are left as they are', async () => {
-    at('/?tab=applying&run=7');
-    const s = spies();
-    renderApp();
-    expect(await findRun('Co1')).toBeTruthy();
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(calls(s)).toEqual([0, 0]);
-    expect(await selected(/^Applying/)).toBeTruthy();
-  });
-  it('on: section=apply stays', async () => {
-    at('/?tab=settings&section=apply');
-    const s = spies();
-    renderApp();
-    await settle();
-    expect(window.location.search).toBe('?tab=settings&section=apply');
-    expect(calls(s)).toEqual([0, 0]);
-  });
-  it('off with a run at "Did it go through?": the Applying tab and that run stay', async () => {
-    applyIs(false, [7]);
-    at('/?tab=applying&run=7');
-    const s = spies();
-    renderOff();
-    expect(await findRun('Co1')).toBeTruthy();
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(calls(s)).toEqual([0, 0]);
-    expect(await selected(/^Applying/)).toBeTruthy();
-  });
-  it('off with a confirm run 7: a link to run 8 is dropped, the tab stays', async () => {
-    applyIs(false, [7]);
-    at('/?tab=applying&run=8');
-    renderOff();
-    const s = spies();
-    await waitFor(() => expect(window.location.search).toBe('?tab=applying'));
-    expect(await selected(/^Applying/)).toBeTruthy();
-    expect(applyRun('Co2')).toBeNull();
-    expect(calls(s)).toEqual([0, 1]);
-  });
-  it('while the apply read loads the address is untouched, then judged when it lands', async () => {
-    let go!: () => void;
-    const gate = new Promise<void>((r) => { go = r; });
-    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(false)); }));
-    at('/?tab=applying&run=7');
-    const s = spies();
-    renderOff();
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(calls(s)).toEqual([0, 0]);
-    go();
-    await waitFor(() => expect(window.location.search).toBe(''));
-    expect(calls(s)).toEqual([0, 1]);
-  });
-  it('loading with the switch on keeps the link and opens the run', async () => {
-    let go!: () => void;
-    const gate = new Promise<void>((r) => { go = r; });
-    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(true)); }));
-    at('/?tab=applying&run=7');
-    renderOff();
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    go();
-    expect(await findRun('Co1')).toBeTruthy();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-  });
-  it('turning the switch off on such a place cleans the address by replace', async () => {
-    at('/?tab=applying&run=7');
-    const qc = testQueryClient();
-    renderApp(qc);
-    expect(await findRun('Co1')).toBeTruthy();
-    const s = spies();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe(''));
-    await settle();
-    expect(calls(s)).toEqual([0, 1]);
-  });
-  it('turning the switch off on section=apply keeps the page', async () => {
-    at('/?tab=settings&section=apply');
-    const qc = testQueryClient();
-    renderApp(qc);
-    await settle();
-    const s = spies();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=apply'));
-    await settle();
-    expect(calls(s)).toEqual([0, 0]);
-  });
-
-  // A failed read is not "off": the links are kept, and a later good read judges them.
-  it('a failed apply read leaves ?tab=applying&run=7 alone, and a later "on" read opens the run', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ message: 'down' }, { status: 503 })));
-    at('/?tab=applying&run=7');
-    const s = spies();
-    const qc = testQueryClient(false);
-    renderApp(qc);
-    await settle();
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    expect(calls(s)).toEqual([0, 0]);
-    applyIs(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    expect(await findRun('Co1')).toBeTruthy();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-  });
-  it('a failed apply read leaves section=apply alone', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ message: 'down' }, { status: 503 })));
-    at('/?tab=settings&section=apply');
-    renderApp(testQueryClient(false));
-    await settle();
-    await settle();
-    expect(window.location.search).toBe('?tab=settings&section=apply');
-  });
-  it('off: Back/Forward onto ?tab=applying or ?run=8 is cleaned by replace, and section=apply stays', async () => {
-    const qc = testQueryClient();
-    renderApp(qc);
-    await selected(/^Inbox/);
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    const s = spies();
-    act(() => { History.prototype.pushState.call(window.history, null, '', '/?tab=applying'); dispatchEvent(new PopStateEvent('popstate')); });
-    await waitFor(() => expect(window.location.search).toBe(''));
-    expect(calls(s)).toEqual([0, 1]);
-    act(() => { History.prototype.pushState.call(window.history, null, '', '/?run=8'); dispatchEvent(new PopStateEvent('popstate')); });
-    await waitFor(() => expect(window.location.search).toBe(''));
-    expect(calls(s)).toEqual([0, 2]);
-    act(() => { History.prototype.pushState.call(window.history, null, '', '/?tab=settings&section=apply'); dispatchEvent(new PopStateEvent('popstate')); });
-    await settle();
-    expect(window.location.search).toBe('?tab=settings&section=apply');
-    expect(calls(s)).toEqual([0, 2]);
-  });
-  it('the last confirm run answered while on ?tab=applying&run=7: replaced away, then navigation pushes', async () => {
-    applyIs(false, [7]);
-    at('/?tab=applying&run=7');
-    const qc = testQueryClient(false);
-    renderApp(qc);
-    expect(await findRun('Co1')).toBeTruthy();
-    const s = spies();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe(''));
-    expect(calls(s)).toEqual([0, 1]);
-    await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    expect(calls(s)).toEqual([1, 1]);
-  });
-
-
-  it('a run open when the switch goes off closes, does not come back with it, and the next navigations push one entry each', async () => {
-    at('/?tab=applying&run=7');
-    const qc = testQueryClient();
-    renderApp(qc);
-    expect(await findRun('Co1')).toBeTruthy();
-    applyIs(false);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(window.location.search).toBe(''));
-    await settle();
-    const s = spies();
-    await pick(/^Board/);
-    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
-    expect(calls(s)).toEqual([1, 0]);
-    applyIs(true);
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await settle();
-    expect(applyRun('Co1')).toBeNull();
-    expect(calls(s)).toEqual([1, 0]);
-  });
-  it('a Back onto a run link while the apply read loads (on) still opens the run', async () => {
-    let go!: () => void;
-    const gate = new Promise<void>((r) => { go = r; });
-    server.use(http.get('*/api/apply', async () => { await gate; return HttpResponse.json(sum(true)); }));
-    renderApp(testQueryClient(false));
-    await selected(/^Inbox/);
-    popQuiet('/?tab=applying&run=7');
-    await settle();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-    go();
-    expect(await findRun('Co1')).toBeTruthy();
-    expect(window.location.search).toBe('?tab=applying&run=7');
-  });
-});
-
 // Text typed in Settings and not saved: every way out asks first.
+describe('old links to Apply for me, which is gone', () => {
+  const runs = (status: number) => server.use(http.get('*/api/apply/runs/7', () => (status === 200 ? HttpResponse.json({ jobId: 2 }) : HttpResponse.json({ message: 'no' }, { status }))));
+  it('its page is the Inbox, by one replace, and nothing is said', async () => {
+    at('?tab=applying');
+    const s = spies(), err = vi.spyOn(toast, 'error');
+    renderApp();
+    await selected(/^Inbox/);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(calls(s)).toEqual([0, 1]);
+    expect(err).not.toHaveBeenCalled();
+  });
+  it.each(['?tab=applying&run=7', '?run=7'])('%s opens the job the run was for', async (q) => {
+    runs(200);
+    at(q);
+    renderApp();
+    await within(await dialog()).findAllByText('Co2');
+    await waitFor(() => expect(window.location.search).toBe('?job=2'));
+  });
+  it.each([[404, "The application in this link isn't here any more"], [500, "Couldn't open the application in this link"]])('a run that answers %i leaves the Inbox, and says so', async (status, words) => {
+    runs(status);
+    at('?tab=applying&run=7');
+    const err = vi.spyOn(toast, 'error');
+    renderApp();
+    await waitFor(() => expect(err).toHaveBeenCalledWith(words));
+    expect(window.location.search).toBe('');
+    await selected(/^Inbox/);
+  });
+  /** The answer for the run comes when the test says so. */
+  const held = () => {
+    let answer!: () => void;
+    const gate = new Promise<void>((r) => (answer = r));
+    server.use(http.get('*/api/apply/runs/7', async () => { await gate; return HttpResponse.json({ jobId: 2 }); }));
+    return answer;
+  };
+  it('opens its job also when the list has shown its first one meanwhile', async () => {
+    const answer = held();
+    at('?tab=applying&run=7');
+    renderApp();
+    await within(await dialog()).findAllByText('Co1');
+    answer();
+    await waitFor(() => expect(window.location.search).toBe('?job=2'));
+  });
+  it('leaves someone who moved on where they are', async () => {
+    const answer = held();
+    at('?tab=applying&run=7');
+    renderApp();
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    answer();
+    await settle();
+    expect(window.location.search).toBe('?tab=board');
+  });
+  it('Back onto one from another page opens its job too', async () => {
+    runs(200);
+    renderApp();
+    await pick(/^Board/);
+    await waitFor(() => expect(window.location.search).toBe('?tab=board'));
+    await popTo('?tab=applying&run=7');
+    await waitFor(() => expect(window.location.search).toBe('?job=2'));
+  });
+});
+
 describe('unsaved text in Settings', () => {
   const dialogAsk = () => screen.queryByRole('dialog', { name: 'Save your changes?' });
   const places = () => screen.getByLabelText('Places') as HTMLInputElement;

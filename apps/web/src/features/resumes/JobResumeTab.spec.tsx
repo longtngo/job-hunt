@@ -53,9 +53,9 @@ const real = window.matchMedia;
 afterEach(() => { window.matchMedia = real; });
 
 describe('A job’s Resume tab', () => {
-  it('none: says which resume goes out and makes one; then the steps, and Stop', async () => {
+  it('none: makes one; then the steps, and Stop', async () => {
     const { api } = await open(viewOf(), { make: { state: 'making' }, stop: { state: 'none' } });
-    expect(text()).toContain('No optimized resume for this jobApply for me sends your uploaded resume.');
+    expect(text()).toContain('No optimized resume for this job');
     expect(text()).toContain('It takes about a minute. You check it first.');
     await press(button('Create resume')!);
     expect(await screen.findByRole('status')).toHaveProperty('textContent', 'Making your resume');
@@ -68,15 +68,15 @@ describe('A job’s Resume tab', () => {
 
   it('cannot: the reason, Create off, and the one button that helps', async () => {
     const { nav } = await open(viewOf({ cannot: { reason: 'Your resume has no name.', action: 'career' } }), {}, { general: '2026-12-01' });
-    expect(text()).toContain('your general resume.Your resume has no name.');
+    expect(text()).toContain('Your resume has no name.');
     expect(button('Create resume')!.getAttribute('aria-disabled')).toBe('true');
     await press(button('Open My career')!);
     expect(nav.career).toHaveBeenCalled();
   });
 
-  it('failed: the reason, what goes out, and Try again', async () => {
+  it('failed: the reason, and Try again', async () => {
     const { api } = await open(viewOf({ state: 'failed', error: 'Stopped by a restart.' }), { make: { state: 'making' } });
-    expect(text()).toContain('The resume was not madeStopped by a restart.Apply for me uses your uploaded resume.');
+    expect(text()).toContain('The resume was not madeStopped by a restart.');
     expect(button('Delete resume')).toBeTruthy();
     await press(button('Try again')!);
     await waitFor(() => expect(api.calls).toEqual(['make']));
@@ -117,7 +117,7 @@ describe('A job’s Resume tab', () => {
 
   it('approved: the words for what goes out, the copy final or with its changes, and Edit reopens into the window', async () => {
     const { api, opened } = await open(viewOf({ state: 'approved', approved: APPROVED }), { reopen: { state: 'draft', review: reviewOf([DB]) } }, { general: '2026-12-01' });
-    expect(text()).toContain('ApprovedFill the form attaches it. Apply for me still sends your general resume.');
+    expect(text()).toContain('ApprovedFill the form attaches it.');
     expect(document.querySelector('mark')).toBeNull();
     expect(screen.queryByText('1 line left out')).toBeNull();
     await press(button('Changes')!);
@@ -223,20 +223,6 @@ describe('A job’s Resume tab', () => {
     await new Promise((r) => setTimeout(r, 450));
     await press(button('Delete?')!);
     await waitFor(() => expect(button('Create resume')).toBeTruthy());
-  });
-
-  it.each([
-    ['none to send', { uploadedName: null }, true, 'Apply for me has no resume file to send.'],
-    ['Apply for me off', {}, false, null],
-  ])('what goes out: %s', async (_, general, applyOn, said) => {
-    const api = serve(viewOf({ state: 'approved', approved: APPROVED }));
-    server.use(http.get('*/api/resumes/general', () => HttpResponse.json({ state: 'ready', approvedAt: null, uploadedName: 'cv.pdf', ...general })), http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: applyOn })));
-    renderWithClient(<JobResumeTab jobId={1} />, false);
-    await waitFor(() => expect(text()).toContain('Fill the form attaches it.'));
-    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-    expect(text()!.includes('Apply for me')).toBe(said !== null);
-    if (said) expect(text()).toContain(said);
-    expect(api.calls).toEqual([]);
   });
 });
 

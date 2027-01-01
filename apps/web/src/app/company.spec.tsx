@@ -166,7 +166,7 @@ describe('I3: out of it, to the exact place', () => {
     await screen.findByRole('heading', { name: 'About NVIDIA' });
   });
 
-  it.each(['?tab=applying', '?tab=settings&section=integrations'])('from the results over %s, which holds no company: the Inbox under it, and out to those results', async (q) => {
+  it.each(['?tab=settings&section=integrations'])('from the results over %s, which holds no company: the Inbox under it, and out to those results', async (q) => {
     start(q);
     fireEvent.change(await screen.findByRole('searchbox'), { target: { value: 'nvid' } });
     const hit = await found('[data-company-hit="nvidia"]');
@@ -561,36 +561,6 @@ describe('the way out when the browser does not answer', () => {
 });
 
 describe('the way out never reloads the page', () => {
-  it('a run closed for Apply for me going off owes the next step no history entry: a company is one, and out goes back to it', async () => {
-    let enabled = true;
-    const run = { id: 900, jobId: 1, company: 'Acme', title: 'Engineer', score: 7, state: 'submitted', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: '2026-11-28T10:47:00.000Z', endedAt: '2026-11-28T10:47:00.000Z', jobBack: false };
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [run], paused: false, enabled, needsYou: 0 })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-      http.get('*/api/apply/runs/900', () => HttpResponse.json({ ...run, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
-    );
-    const qc = testQueryClient();
-    at('?tab=applying&run=900');
-    render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
-    await screen.findByRole('complementary', { name: 'Apply for me' });
-    press(screen.getByRole('tab', { name: /^Inbox/ }));
-    await url('');
-    press(await waitFor(() => inList(12)));
-    await url('?job=12');
-    enabled = false;
-    await act(() => qc.invalidateQueries({ queryKey: ['apply'] }));
-    await waitFor(() => expect(screen.queryByRole('tab', { name: /^Applying/ })).toBeNull());
-    const n = window.history.length;
-    press(await nameLink());
-    await url('?company=nvidia&job=12');
-    expect(window.history.length).toBe(n + 1);
-    expect(window.history.state.co.at).toBe(window.history.state.n - 1);
-    const go = vi.spyOn(window.history, 'go');
-    await out('To decide');
-    await gone();
-    await url('?job=12');
-    expect(go.mock.calls).toEqual([[-1]]);
-  });
   it.each([
     ['its own', { n: 2, co: { at: 2 } }],
     ['one above', { n: 2, co: { at: 3 } }],
@@ -752,15 +722,11 @@ describe('I7: when the name is a way in', () => {
     expect(!!within(pane()).queryByTitle(/^All 7 jobs at NVIDIA$/)).toBe(yes);
     expect(!!document.querySelector('[data-company-name]')).toBe(yes);
   });
-  it('plain words over Applying and Settings, whose address holds no company', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 })));
-    for (const tab of ['applying', 'settings&section=profile']) {
-      start(`?tab=${tab}&job=12`);
-      await shows(12);
-      await within(pane()).findAllByText('NVIDIA');
-      expect([window.location.search, !!document.querySelector('[data-company-name]')]).toEqual([`?tab=${tab}&job=12`, false]);
-      cleanup();
-    }
+  it('plain words over Settings, whose address holds no company', async () => {
+    start('?tab=settings&section=profile&job=12');
+    await shows(12);
+    await within(pane()).findAllByText('NVIDIA');
+    expect([window.location.search, !!document.querySelector('[data-company-name]')]).toEqual(['?tab=settings&section=profile&job=12', false]);
   });
 });
 

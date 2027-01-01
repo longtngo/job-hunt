@@ -27,8 +27,8 @@ describe('parseCommand', () => {
 });
 
 describe('schemas', () => {
-  it('lists essay and chat', () => {
-    expect(MCP_FEATURES.map((f) => f.id)).toEqual(['essay', 'chat']);
+  it('lists the chat', () => {
+    expect(MCP_FEATURES.map((f) => f.id)).toEqual(['chat']);
   });
   it('AddServer is strict and discriminated', () => {
     expect(AddServer.safeParse({ kind: 'custom', name: 'n', command: 'a' }).success).toBe(true);
@@ -37,8 +37,8 @@ describe('schemas', () => {
     expect(AddServer.safeParse({ kind: 'reports', name: 'n', root: '/x', include: [] }).success).toBe(true);
   });
   it('PatchServer rejects unknown keys and features', () => {
-    expect(PatchServer.safeParse({ enabled: true, features: ['essay'] }).success).toBe(true);
-    expect(PatchServer.safeParse({ features: ['nope'] }).success).toBe(false);
+    expect(PatchServer.safeParse({ enabled: true, features: ['chat'] }).success).toBe(true);
+    expect(PatchServer.safeParse({ features: ['essay'] }).success).toBe(false);
     expect(PatchServer.safeParse({ id: 3 }).success).toBe(false);
     expect(PatchServer.safeParse({ include: ['a'] }).success).toBe(false); // roots carry include now
     expect(PatchServer.safeParse({ roots: [{ root: '/x', include: [] }], include: ['a'] }).success).toBe(false);

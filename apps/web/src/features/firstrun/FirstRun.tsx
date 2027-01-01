@@ -5,11 +5,12 @@ import { Input } from '@/components/ui/input';
 import { cn } from 'cn';
 import { TriangleAlert } from 'lucide-react';
 import { api } from '@/api/client';
-import { useAiAuth, useApplyEnabled, useBrowser, useHealth, useInstallBrowser, useProfile, useUploadResume, type BrowserState } from '@/api/hooks';
-import { Spin } from '@/features/applying/StepList';
+import { useAiAuth, useBrowser, useHealth, useInstallBrowser, useProfile, useUploadResume, type BrowserState } from '@/api/hooks';
 import { LoadingScreen } from '@/features/shell/StateScreens';
 import { BOX, CONTROL, useKeepFocus, WARN } from '@/features/profile/SettingRow';
 import { focusLost, focusShown } from '@/lib/return-focus';
+
+const Spin = () => <span aria-hidden="true" className="inline-block size-[13px] flex-none animate-spin rounded-full border-2 border-current border-t-transparent align-[-2px]" />;
 
 /** After this long without the browser coming back, the paste-code box shows. */
 export const PASTE_AFTER_MS = 60_000;
@@ -141,7 +142,7 @@ export const Bar = ({ percent }: { percent: number | null }) => (
   </div>
 );
 
-function BrowserBody({ b, retry, applyOn, main }: { b: BrowserState; retry: () => void; applyOn: boolean; main: boolean }) {
+function BrowserBody({ b, retry, main }: { b: BrowserState; retry: () => void; main: boolean }) {
   if (b.installed) return <p className="text-muted-foreground">Browser ready</p>;
   const again = <Button className={BTN} variant={main ? 'default' : 'outline'} onClick={retry}>Try again</Button>;
   if (b.error === 'disk') return (
@@ -160,7 +161,7 @@ function BrowserBody({ b, retry, applyOn, main }: { b: BrowserState; retry: () =
   if (b.error) return <Note><b>job-hunt cannot set up its browser.</b><br />Quit job-hunt and open it again.</Note>;
   return (
     <>
-      <p className="text-muted-foreground">job-hunt uses its own private browser to {applyOn ? 'fill in applications' : 'read job posts'}. It is downloaded once.</p>
+      <p className="text-muted-foreground">job-hunt uses its own private browser to read job posts. It is downloaded once.</p>
       <Bar percent={b.percent} />
       <p className="text-muted-foreground">{b.percent == null ? 'Starting the download' : <><b>{b.percent}</b>%</>} - about 200 MB, one time</p>
     </>
@@ -207,10 +208,10 @@ function useSignOut() {
   return { asking, error, ask: () => setAsking(true), stay, signOut };
 }
 
-function SignOutAsk({ s, applyOn }: { s: ReturnType<typeof useSignOut>; applyOn: boolean }) {
+function SignOutAsk({ s }: { s: ReturnType<typeof useSignOut> }) {
   return (
     <div className="mt-3 justify-self-stretch rounded-lg bg-mid-soft p-3.5">
-      <p><b>Sign out of Claude?</b>{applyOn && ' Apply for me will pause until you sign in again.'} Your jobs and resume stay.</p>
+      <p><b>Sign out of Claude?</b> Your jobs and resume stay.</p>
       {s.error && <p className="mt-2 text-sm text-destructive" role="alert">{s.error}</p>}
       <div className="mt-2.5 flex flex-wrap gap-2"><Button className={BTN} variant="outline" onClick={s.signOut}>Sign out</Button><Button className={BTN} variant="outline" onClick={s.stay}>Stay signed in</Button></div>
     </div>
@@ -219,7 +220,6 @@ function SignOutAsk({ s, applyOn }: { s: ReturnType<typeof useSignOut>; applyOn:
 
 /** The setup page: three steps in any order, then Go to Inbox. */
 export function FirstRun({ onDone }: { onDone: () => void }) {
-  const applyOn = useApplyEnabled(); // off (also while loading): the setup copy does not mention applications
   const signin = useSignIn();
   const auth = useAiAuth(true);
   const browser = useBrowser(true);
@@ -259,13 +259,13 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
         <ol className="my-5">
           <Step n={1} title="Sign in with Claude" done={signedIn} action={signedIn && !out.asking && <Button variant="ghost" className={BTN} onClick={out.ask}>Sign out</Button>}>
             {signedIn
-              ? <><p className="text-muted-foreground">{auth.data?.email ? `Signed in as ${auth.data.email}` : 'Signed in'}</p>{out.asking && <SignOutAsk s={out} applyOn={applyOn} />}</>
-              : <SignInBody s={signin} size="default" className={BTN} intro={<p className="text-muted-foreground">job-hunt uses your Claude account to {applyOn ? 'read job posts and write your applications' : 'read and score job posts'}. You sign in on Claude's own page, never here.</p>} />}
+              ? <><p className="text-muted-foreground">{auth.data?.email ? `Signed in as ${auth.data.email}` : 'Signed in'}</p>{out.asking && <SignOutAsk s={out} />}</>
+              : <SignInBody s={signin} size="default" className={BTN} intro={<p className="text-muted-foreground">job-hunt uses your Claude account to read and score job posts. You sign in on Claude's own page, never here.</p>} />}
           </Step>
           <Step n={2} title="Get the browser ready" done={browserOk}>
             {!b && browser.errorUpdateCount > 0
               ? <Failed what="Couldn't check the browser." retry={() => void browser.refetch()} />
-              : <BrowserBody applyOn={applyOn} main={main === 'browser'} b={b ?? { installed: false, installing: false, percent: null, error: null }} retry={() => void install()} />}
+              : <BrowserBody main={main === 'browser'} b={b ?? { installed: false, installing: false, percent: null, error: null }} retry={() => void install()} />}
           </Step>
           <Step n={3} title="Add your resume" done={haveFile} action={haveFile && <Button variant="ghost" className={BTN} onClick={() => pick.current?.click()}>Replace</Button>}>
             {!profile.data && profile.errorUpdateCount > 0
@@ -289,25 +289,24 @@ const OPENING = 'Opening the folder...';
 export function ClaudeAccount() {
   const shell = !!useHealth().data?.shell;
   const auth = useAiAuth(shell).data;
-  const applyOn = useApplyEnabled(); // off: the sign-out notes do not mention Apply for me
   const signin = useSignIn(shell);
   const out = useSignOut();
   if (!shell || !auth) return null;
   return (
     <section className="mb-4 rounded-xl border bg-card p-4">
         <h2 className="text-base font-semibold">Claude account</h2>
-        <p className="mb-3 text-sm text-muted-foreground">job-hunt uses this to {applyOn ? 'read jobs and write applications' : 'read and score job posts'}.</p>
+        <p className="mb-3 text-sm text-muted-foreground">job-hunt uses this to read and score job posts.</p>
         {auth.loggedIn ? (
           <>
             <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-48 flex-1"><span className="rounded-full bg-hi-soft px-2 py-px text-xs font-semibold text-hi">Signed in</span>{auth.email && <span className="ml-1.5 text-muted-foreground">{auth.email}</span>}</div>
               <Button variant="destructive" onClick={out.ask} disabled={out.asking}>Sign out of Claude</Button>
             </div>
-            {out.asking && <SignOutAsk s={out} applyOn={applyOn} />}
+            {out.asking && <SignOutAsk s={out} />}
           </>
         ) : (
           <div className="flex flex-wrap items-center gap-3">
-            <div className="min-w-48 flex-1"><span className="rounded-full bg-mid-soft px-2 py-px text-xs font-semibold text-mid">Signed out</span>{applyOn && <span className="ml-1.5 text-muted-foreground">Apply for me is paused.</span>}</div>
+            <div className="min-w-48 flex-1"><span className="rounded-full bg-mid-soft px-2 py-px text-xs font-semibold text-mid">Signed out</span></div>
             <SignInBody s={signin} size="default" />
           </div>
         )}

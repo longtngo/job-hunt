@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import type { McpFeature, McpServerView } from '@jh/shared';
 import { MCP_FEATURES } from '@jh/shared';
-import { useApplyEnabled, usePatchMcpServer, usePatchMcpServerInline, type AiToolsData } from '@/api/hooks';
+import { usePatchMcpServer, usePatchMcpServerInline, type AiToolsData } from '@/api/hooks';
 import { Section, SettingRow, Toggle, undoable } from '@/features/profile/SettingRow';
 
 const withFeature = (list: McpFeature[], f: McpFeature, on: boolean) => (on ? [...list.filter((x) => x !== f), f] : list.filter((x) => x !== f));
@@ -25,8 +25,7 @@ export function useFeatureSwitch() {
 /** Which parts of the app may use which tool: a switch per pair. */
 export function FeatureGrid({ servers, customAllowed }: { servers: McpServerView[]; customAllowed: boolean }) {
   const { flip, pending } = useFeatureSwitch();
-  const applyOn = useApplyEnabled(); // Essay drafts exist only for Apply for me
-  const features = MCP_FEATURES.filter((f) => f.id !== 'essay' || applyOn);
+  const features = MCP_FEATURES;
   const toggle = (s: McpServerView, f: (typeof MCP_FEATURES)[number]) => {
     const label = `${f.label} may use ${s.name}`;
     const off = !s.enabled || (s.kind === 'custom' && !customAllowed) || pending;

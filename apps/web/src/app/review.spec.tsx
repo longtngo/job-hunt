@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useContext } from 'react';
 import type { JobResumeView, JobSummary } from '@jh/shared';
@@ -35,7 +35,7 @@ beforeEach(() => {
     http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, jobs: [job(1), job(2)] })),
     http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id)))),
     http.get('*/api/skills', () => HttpResponse.json(skillsData())),
-    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
@@ -130,20 +130,15 @@ describe('the job’s review window over the app', () => {
     expect(bars[0].closest('[inert]')).toBeNull();
   });
 
-  it('on a phone the chat or the run page under it draws no second message bar', async () => {
+  it('on a phone the chat under it draws no second message bar', async () => {
     const real = window.matchMedia;
     window.matchMedia = ((q: string) => ({ ...real(q), matches: q === COMPACT, media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-    server.use(http.get('*/api/apply/runs/:id', () => HttpResponse.json({ id: 5, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: '2026-11-28T10:00:00.000Z', endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null, pageUrl: null, reopenOf: null, opening: false, startBlock: null })), http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })), http.get('*/api/jobs/:id/chat', () => new Promise<never>(() => undefined)));
     try {
-      for (const url of ['/?job=1&chat=1&review=1', '/?tab=applying&run=5&review=1']) {
-        renderAt(url);
-        await screen.findByText('Staff Engineer');
-        await act(async () => { toast('Said once.'); });
-        await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-        expect([url, document.querySelectorAll('[data-message-bar]').length]).toEqual([url, 1]);
-        cleanup();
-        toast.dismiss();
-      }
+      renderAt('/?job=1&chat=1&review=1');
+      await screen.findByText('Staff Engineer');
+      await act(async () => { toast('Said once.'); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(document.querySelectorAll('[data-message-bar]')).toHaveLength(1);
     } finally { window.matchMedia = real; }
   });
 

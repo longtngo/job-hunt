@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useIsMutating, onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { APPLY_OPEN_STATES, copy, localDay, type AnswerInput, type ApplyData, type ApplyDetails, endedBy, type Ending, type EnabledResult, type ExtensionPairing, type ApplyReviewAt, type ApplyRunDetail, type ApplyStop, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobPicks, type JobSummary, type LinkResult, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type GreenhouseIntegration, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, hasRatings, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeView, type ResumeCleanup } from '@jh/shared';
+import { onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { copy, localDay, type ApplyDetails, endedBy, type Ending, type ExtensionPairing, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobPicks, type JobSummary, type LinkResult, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeView, type ResumeCleanup } from '@jh/shared';
 import { saveWords, toast, forgetUndo, unsay } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -86,7 +86,7 @@ export const useRuns = (id: number, kind: RunKind) =>
   });
 
 export const useIntegrations = () =>
-  useQuery({ queryKey: ['integrations'], queryFn: () => api<{ linkedin: LinkedinIntegration; greenhouse?: GreenhouseIntegration }>('GET', 'integrations'), refetchInterval: (q) => (q.state.data?.linkedin.task?.running || q.state.data?.greenhouse?.task?.running ? 2000 : false) }); // an older API has no greenhouse
+  useQuery({ queryKey: ['integrations'], queryFn: () => api<{ linkedin: LinkedinIntegration }>('GET', 'integrations'), refetchInterval: (q) => (q.state.data?.linkedin.task?.running ? 2000 : false) });
 
 export const useProfile = () => useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileData>('GET', 'profile') });
 
@@ -281,12 +281,12 @@ export const useAddRound = () => useApi(({ id, input }: { id: number; input: Rou
 export const usePatchRound = () => useApi(({ id, ...b }: { id: number } & RoundPatch) => api('PATCH', `rounds/${id}`, b), [], { silent: true }); // RoundForm and RoundCard show the error inline
 export const useDeleteRound = () => useApi((id: number) => api('DELETE', `rounds/${id}`), ['runs'], { silent: true }); // RoundCard shows the error inline
 export const useResearchRound = () => useApi((roundId: number) => api('POST', `rounds/${roundId}/research`), ['runs'], undefined, undefined, queuesOnly);
-export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools', 'resumes'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
+export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools', 'resumes'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 /** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
 export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; closedEveryHours?: ProfileData['closedEveryHours'];
-  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; skillShare?: number;
+  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; toolCalls?: number; skillShare?: number;
   /** An Undo's: the values it expects to replace. Another one stored is a 409 and nothing changes. */
-  expect?: Pick<ProfilePatch, 'applyStop' | 'applyReviewAt' | 'autoDismiss' | 'dupAuto' | 'closedEveryHours'> & { apply?: { fillSelfId?: boolean } } };
+  expect?: Pick<ProfilePatch, 'autoDismiss' | 'dupAuto' | 'closedEveryHours'> & { apply?: { fillSelfId?: boolean } } };
 
 /** The answer replaces the cached profile. It resolves to the stored values this write replaced, for the fields it sent: what an Undo
  * sends back, whatever this page was showing. */
@@ -448,11 +448,6 @@ export const useAutoDismissNow = () => useApi((below: number) => api<{ moved: nu
 export const useAddLinkedin = () => useApi(() => api('POST', 'integrations/linkedin'), ['integrations'], { silent: true });
 export const useRemoveLinkedin = () => useApi(() => api('DELETE', 'integrations/linkedin'), ['integrations', 'profile', 'resumes'], { silent: true });
 export const useLinkedinTask = (kind: 'check' | 'profile') => useApi(() => api('POST', kind === 'check' ? 'integrations/linkedin/check' : 'integrations/linkedin/profile/read'), ['integrations'], { silent: true });
-// The Greenhouse row shows these errors inline.
-export const useAddGreenhouse = () => useApi(() => api('POST', 'integrations/greenhouse'), ['integrations'], { silent: true });
-export const useRemoveGreenhouse = () => useApi(() => api('DELETE', 'integrations/greenhouse'), ['integrations'], { silent: true });
-export const useGreenhouseCheck = () => useApi(() => api('POST', 'integrations/greenhouse/check'), ['integrations'], { silent: true });
-export const useGreenhouseLogout = () => useApi(() => api('POST', 'integrations/greenhouse/logout'), ['integrations'], { silent: true });
 export const useLinkedinLogout = () => useApi(() => api('POST', 'integrations/linkedin/logout'), ['integrations', 'profile'], { silent: true });
 
 /** One answer from the live LinkedIn view; undefined when nothing changed within 15 s (204). */
@@ -497,10 +492,9 @@ export const useRunSearch = () => useApi((id: number) => api('POST', `searches/$
 export const useAddHit = () => useApi((hitId: number) => api<{ jobId: number }>('POST', `searches/hits/${hitId}/add`), ['searches']);
 
 /**
- * One write at a time per button (every Apply for me write button): a click while that button's write is in flight does
+ * One write at a time per button (no second press counts while it is out): a click while that button's write is in flight does
  * nothing. `isPending` disables a button only after the next render, so two clicks in one tick would both send (the second
- * refused, as a toast); the ref is set at once. Each button has its own key, so no button waits on another: Stop is never
- * blocked by Take control. `pending(key)` is that button's own in-flight state, for its `disabled`.
+ * refused, as a toast); the ref is set at once. Each button has its own key, so no button waits on another. `pending(key)` is that button's own in-flight state, for its `disabled`.
  */
 export function useOnce(): { once: (key: string, write: () => Promise<unknown>) => void; pending: (key: string) => boolean } {
   const busy = useRef(new Set<string>());
@@ -517,113 +511,8 @@ export function useOnce(): { once: (key: string, write: () => Promise<unknown>) 
   };
 }
 
-// Apply for me. Every write refreshes the Applying tab, the run, its basics and saved answers (prefix ['apply']), and the jobs.
-const OPEN: readonly string[] = APPLY_OPEN_STATES;
-/** Each run's id and state, in the summary's order: what the Inbox and Board show of a run (applying, Applied, back in the Inbox). */
-const runStates = (d?: ApplyData) => d && [d.now, ...d.queue, ...d.finished].map((r) => r && `${r.id}:${r.state}`).join();
-// A run moving (stopped, closed, submitted) or the live run changing moves its job between the Inbox, the Applying tab and the Board:
-// the jobs refresh with the poll that saw it, not on their own 30 s idle poll.
-export const useApply = () => {
-  const qc = useQueryClient();
-  return useQuery({ queryKey: ['apply'], queryFn: async () => {
-    const before = runStates(qc.getQueryData<ApplyData>(['apply']));
-    const d = await api<ApplyData>('GET', 'apply');
-    if (before !== undefined && before !== runStates(d)) void Promise.all(['jobs', 'job'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
-    return d;
-  }, refetchInterval: (q) => (q.state.data?.now || q.state.data?.queue.length ? 2000 : 30_000), refetchOnWindowFocus: true });
-};
-/** Labs: Apply for me (Beta) is on. False while loading or when the read failed: every surface that gates on it stays hidden until it is known. */
-export const useApplyEnabled = (): boolean => useApply().data?.enabled === true;
-/** Whether a run may be drawn (its panel tab): Labs is on, or the run is at "Did it go through?", which stays until you answer it. */
-export const useRunShown = () => {
-  const d = useApply().data;
-  return (runId: number) => d?.enabled === true || !!d?.finished.some((r) => r.id === runId && r.state === 'confirm');
-};
-/** Turn it on or off. Off with runs answers 409 until their ids are in `stopRuns`; the Labs card shows its own error. */
-export const useSetApplyEnabled = () => useApi((b: { enabled: boolean; stopRuns?: number[] }) => api<EnabledResult>('POST', 'apply/enabled', b), ['apply', 'health'], { silent: true });
-export const useApplyRun = (id: number | null) =>
-  useQuery({ queryKey: ['apply', 'runs', id], enabled: id != null, queryFn: () => api<ApplyRunDetail>('GET', `apply/runs/${id}`), refetchInterval: (q) => (q.state.data && OPEN.includes(q.state.data.state) ? 1000 : false) });
-export const useApplyBasics = () =>
-  useQuery({ queryKey: ['apply', 'basics'], queryFn: () => api<{ fullName: string | null; email: string | null; phone: string | null; city: string | null }>('GET', 'apply/basics') });
 export const useSavedAnswers = () => useQuery({ queryKey: ['apply', 'answers'], queryFn: () => api<SavedAnswer[]>('GET', 'apply/answers') });
 
-type Skip = 'copy-applied' | 'not-in-inbox' | 'already-submitted' | 'no-url' | 'url-refused' | 'open';
-/** POST /apply's answer: the jobs it queued, with their runs, and the ones it refused, with why. */
-export type Enqueued = { queued: { jobId: number; runId: number }[]; skipped: { id: number; why: Skip }[] };
-export const useEnqueue = (meta?: { silent: true }) => useApi((ids: number[]) => api<Enqueued>('POST', 'apply', { ids }), ['apply'], meta);
-export const useApplyAction = () => useApi(({ id, action }: { id: number; action: 'remove' | 'close' }) => api('DELETE', `apply/runs/${id}?action=${action}`), ['apply']);
-const STOP = ['apply', 'stop'];
-/** How long a Stop waits for its answer before the buttons are free again. */
-export const STOP_GIVES_UP = 10_000;
-/** When each run's Stop was last answered. */
-const answered = new WeakMap<QueryClient, Map<number, number>>();
-/**
- * The one Stop of a run, whatever button it is on: a second stop is read by the server as "close the form". `stopping` holds every such
- * button: while a stop is out, and after one was taken until what the button is drawn from (`readFrom`) has been read again.
- * `stop` asks again inside the click, so two presses in one tick send one. Refused because the run ended while the press was on its
- * way: its card says how, so no error. No answer in 10 s: an error, the buttons free, and the run read again.
- */
-export function useStop(runId: number, readFrom: unknown[]) {
-  const qc = useQueryClient();
-  const out = { mutationKey: STOP, predicate: (m: { state: { variables?: unknown } }) => m.state.variables === runId };
-  const run = useApi(async (id: number) => {
-    const late = new AbortController();
-    const t = setTimeout(() => late.abort(new ApiError(503, DOWN)), STOP_GIVES_UP);
-    try {
-      try { await api('DELETE', `apply/runs/${id}?action=stop`, undefined, late.signal); }
-      catch (e) {
-        if (!(e instanceof ApiError && e.status === 409)) throw e;
-        const { state } = await api<ApplyRunDetail>('GET', `apply/runs/${id}`, undefined, late.signal);
-        if (state !== 'submitted' && state !== 'confirm' && state !== 'closed') throw e;
-      }
-    } catch (e) {
-      void qc.invalidateQueries({ queryKey: ['apply'] });
-      throw e;
-    } finally { clearTimeout(t); }
-    if (!answered.has(qc)) answered.set(qc, new Map());
-    answered.get(qc)!.set(id, Date.now());
-  }, ['apply'], undefined, undefined, undefined, STOP);
-  const taken = () => (answered.get(qc)?.get(runId) ?? -1) >= (qc.getQueryState(readFrom)?.dataUpdatedAt ?? 0);
-  const busy = useIsMutating(out) > 0;
-  return {
-    stopping: busy || taken(),
-    stop: () => (qc.isMutating(out) || taken() ? Promise.resolve() : run.mutateAsync(runId)),
-  };
-}
-export const useRunNext = () => useApi((id: number) => api('POST', `apply/runs/${id}/next`), ['apply']);
-export const usePauseQueue = () => useApi((paused: boolean) => api('POST', 'apply/pause', { paused }), ['apply']);
-export const useStartOver = () => useApi((id: number) => api<{ id: number }>('POST', `apply/runs/${id}/start-over`), ['apply']);
-/** Open a closed run's last page again, under your control: a new run. A 409 says why not, in the message bar. */
-const reopenKey = (runId: number) => ['apply', 'reopen', String(runId)];
-export const useReopen = (runId: number) => useApi(() => api<{ id: number }>('POST', `apply/runs/${runId}/reopen`), ['apply'], undefined, undefined, undefined, reopenKey(runId));
-/** Whether this run's reopen is still out, read wherever it is drawn. */
-export const useReopening = (runId: number) => useIsMutating({ mutationKey: reopenKey(runId) }) > 0;
-// A refusal (4xx) says its own reason; anything else, that the answer did not go. The box keeps it either way.
-export const useAnswer = (runId: number) => useApi((b: AnswerInput) => api('POST', `apply/runs/${runId}/answer`, b).catch((e: unknown) => {
-  throw e instanceof ApiError && e.status < 500 ? e : new ApiError(503, "Couldn't send your answer. Try again.");
-}), ['apply']);
-/** `mine`: your edited box, rewritten instead of a fresh draft. `drafted: false`: no new draft, the earlier one is kept. */
-export const useDraftAgain = (runId: number) => useApi((b: { fieldId: string; mine?: string }) => api<{ drafted: boolean }>('POST', `apply/runs/${runId}/draft`, b), ['apply']);
-/** Reload the run's page: the input route's `reload`, which answers once it has loaded, or refuses (409) with why. */
-export const useReload = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/input`, { type: 'reload' }), ['apply']);
-export const useControl = (runId: number) => useApi((take: boolean) => api('POST', `apply/runs/${runId}/control`, { take }), ['apply']);
-/** `page`: the server's name for the page that was checked (`review.key`); it refuses if another one waits now. */
-export const useApprove = (runId: number) => useApi((page?: string) => api('POST', `apply/runs/${runId}/submit`, page ? { page } : undefined), ['apply']);
-export const useConfirmSent = (runId: number) => useApi((sent: boolean) => api('POST', `apply/runs/${runId}/confirm`, { sent }), ['apply']);
-export type AttachResult = { result: 'taken' } | { result: 'refused'; reason: string };
-const attachScope = (runId: number) => `attach-${runId}`;
-/** Attach a file you chose, or your saved resume (`'saved'`), to the open form. Errors show in the card, not as a toast. */
-export const useAttachFile = (runId: number) =>
-  useApi((file: File | 'saved') => {
-    if (file === 'saved') return api<AttachResult>('POST', `apply/runs/${runId}/file`, { saved: true });
-    const body = new FormData();
-    body.append('file', file);
-    return api<AttachResult>('POST', `apply/runs/${runId}/file`, body);
-  }, ['apply'], { silent: true }, { id: attachScope(runId) });
-/** True while an attach is in flight: Take control, Hand back and Try again answer 409 meanwhile. */
-export const useAttaching = (runId: number) =>
-  useMutationState({ filters: { status: 'pending', predicate: (m) => m.options.scope?.id === attachScope(runId) } }).length > 0;
-export const useKeepOpen = (runId: number) => useApi(() => api('POST', `apply/runs/${runId}/keep-open`), ['apply']);
 // The Saved answers form shows the error inline.
 export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswer>('POST', 'apply/answers', b), ['apply'], { silent: true });
 export const usePatchAnswer = () => useApi(({ id, ...b }: { id: number } & SavedAnswerInput) => api<SavedAnswer>('PATCH', `apply/answers/${id}`, b), ['apply'], { silent: true });

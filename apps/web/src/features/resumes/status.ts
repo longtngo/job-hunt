@@ -16,8 +16,3 @@ export function statusLine(v: GeneralView): string | null {
     ? `Changed since you approved it on ${shortDate(v.approvedAt)}. Applications get the approved copy until you approve again.`
     : `Approved ${shortDate(v.approvedAt)}. Applications get ${v.generalName}.`;
 }
-
-/** Which resume Apply for me sends for a job with none of its own. Null: nothing is to be said, it is off or the general resume is not read. */
-export const applyOwn = (v: GeneralView | undefined, applyOn: boolean) => (!applyOn || !v ? null : v.approvedAt ? 'general' : v.uploadedName ? 'uploaded' : 'none');
-export type Own = ReturnType<typeof applyOwn>;
-export const applySays = (own: Own, verb: string) => (own === null ? null : own === 'none' ? 'Apply for me has no resume file to send.' : `${verb} your ${own} resume.`);

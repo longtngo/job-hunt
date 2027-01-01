@@ -8,7 +8,7 @@ const at = (id: number, o: Parameters<typeof job>[1] = {}) => job(id, { company:
 const mixed = [
   at(1, { score: 5 }), at(2, { score: 9, status: 'applied' }), at(3, { status: 'applied', score: 2, followUpOn: '2026-12-20' }), at(4, { status: 'applied', score: 1, followUpOn: '2026-12-10' }),
   at(5, { status: 'snoozed', score: 5 }), at(6, { status: 'done', ended: 'rejected', statusChangedAt: '2026-12-02T12:00:00' }), at(7, { status: 'done', ended: 'passed', statusChangedAt: '2026-12-09T12:00:00', company: 'Acme Corp' }),
-  at(8, { status: 'done', appMoved: true }), at(9, { status: 'initialized', score: null, applying: { runId: 1, state: 'running' } }), at(10, { status: 'done', appMoved: true }),
+  at(8, { status: 'done', appMoved: true }), at(9, { status: 'initialized', score: null }), at(10, { status: 'done', appMoved: true }),
   job(11, { company: 'Acme', companyKey: 'acme two' }), job(12),
 ];
 
@@ -37,7 +37,6 @@ it('a row says where the job stands', () => {
   expect(s({ status: 'screening', appliedOn: on })).toBe('Screening Dec 1, applied Nov 20');
   expect(s({})).toBe('To decide, added Dec 1');
   expect(s({ status: 'snoozed' })).toBe('Snoozed, no wake date');
-  expect(s({ status: 'ingested', applying: { runId: 1, state: 'running' } })).toBe('Applying');
   expect(s({ status: 'done', ended: 'rejected', appliedOn: on })).toBe('Rejected Dec 1, applied Nov 20');
   expect(s({ status: 'done', ended: 'rejected' })).toBe('Rejected Dec 1');
   expect(s({ status: 'done', ended: 'passed', sameCopy: true })).toBe('Same job as another Dec 1');
@@ -47,7 +46,6 @@ it('a row says where the job stands', () => {
   expect(s({ status: 'snoozed', followUpOn: '2026-12-28' })).toBe('Snoozed, no wake date, follow up Dec 28');
   expect(s({ status: 'snoozed', followUpOn: '2026-12-20' })).toBe('Snoozed, no wake date');
   expect(s({ status: 'snoozed', followUpOn: '2026-12-26' })).toBe('Snoozed, no wake date');
-  expect(s({ status: 'ingested', applying: { runId: 1, state: 'running' }, followUpOn: '2026-12-28', appliedOn: on })).toBe('Applying, applied Nov 20, follow up Dec 28');
   expect(s({ status: 'applied', followUpOn: '2026-12-26' })).toBe('Follow-up due, applied');
   expect(s({ status: 'screening', followUpOn: '2026-12-20', appliedOn: on })).toBe('Follow-up due, applied Nov 20');
   expect(s({ followUpOn: '2026-12-20' })).toBe('Follow-up due, to decide');

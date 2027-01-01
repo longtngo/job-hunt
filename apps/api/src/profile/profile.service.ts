@@ -1,10 +1,10 @@
 import { BadRequestException, Inject, Injectable, Logger, ConflictException } from '@nestjs/common';
-import { ApplyDetails, ApplyReviewAt, AutoDismiss, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, DUP_AUTO_DEFAULT, DupAuto, LINKEDIN_MAX, listedHomeCity, Preferences, salaryKey, scoreStale, scoreWeights, scoreWeightsFromProfile, staleOkKey, type ApplyStop, type BreakdownKey, type DupAnswer, type GreenhouseIntegration, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
+import { ApplyDetails, AutoDismiss, DEFAULT_WEIGHTS, DEFAULT_WORK_MODE, DUP_AUTO_DEFAULT, DupAuto, LINKEDIN_MAX, listedHomeCity, Preferences, salaryKey, scoreStale, scoreWeights, scoreWeightsFromProfile, staleOkKey, type BreakdownKey, type DupAnswer, type LinkedinIntegration, type LinkedinLoginState, type LinkedinSource, type ProfileData } from '@jh/shared';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DbHandle } from '../db/db';
-import { career, duplicateAnswers, jobs, profile, runs } from '../db/schema';
+import { career, duplicateAnswers, jobs, profile,} from '../db/schema';
 import { copyOfOutput, foldsOf, lookOf, newestAnswers } from '../jobs/duplicates';
 import { CHUNK } from '../learning/state';
 import { labeller, matchOutput, runsById } from '../jobs/jobs.service';
@@ -31,7 +31,7 @@ export type ProfileChange = Omit<Parameters<ProfileService['update']>[0], 'prefe
   preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } };
   autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>;
   /** What the writer believes is stored: where another value is, the write is refused (409). An Undo sends it. */
-  expect?: { applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; closedEveryHours?: ProfileData['closedEveryHours']; apply?: { fillSelfId?: boolean } };
+  expect?: { autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; closedEveryHours?: ProfileData['closedEveryHours']; apply?: { fillSelfId?: boolean } };
 };
 const json = (text: string): unknown => { try { return JSON.parse(text); } catch { return {}; } };
 /** A stored object read field by field: one that does not parse takes its default. */
@@ -130,9 +130,6 @@ export class ProfileService {
       useLearned: p.useLearned,
       name: p.linkedinName ?? null,
       apply: storedApply(p.applyJson),
-      applyStop: p.applyStop as ApplyStop,
-      applyReviewAt: ApplyReviewAt.catch('page').parse(p.applyReviewAt),
-      applyKeepOpenMin: p.applyKeepOpenMin,
       toolCalls: p.toolCalls,
       closedEveryHours: p.closedEveryHours as ProfileData['closedEveryHours'],
     };
@@ -211,28 +208,6 @@ export class ProfileService {
     this.store({ linkedinLogin: null, linkedinLoginAt: null, linkedinReadOkAt: null, linkedinSource: null, linkedinText: null, linkedinImportedAt: null, linkedinName: null });
   }
 
-  /** The Greenhouse sign-in columns (NULL = not added, login none). They never bump the version. */
-  greenhouse(): Omit<GreenhouseIntegration, 'task' | 'view'> {
-    const p = this.row();
-    return { added: p.greenhouseAdded === true, login: { state: (p.greenhouseLogin as GreenhouseIntegration['login']['state'] | null) ?? 'none', at: p.greenhouseLoginAt?.getTime() ?? null } };
-  }
-
-  addGreenhouse(): void {
-    this.store({ greenhouseAdded: true, greenhouseLogin: this.row().greenhouseLogin ?? 'none' });
-  }
-
-  /** A state write on a Greenhouse that was never added (or was removed meanwhile) changes nothing. */
-  setGreenhouse(state: GreenhouseIntegration['login']['state'], cause = 'other'): void {
-    const from = this.greenhouse();
-    if (!from.added) return;
-    this.store({ greenhouseLogin: state, greenhouseLoginAt: new Date() });
-    if (from.login.state !== state) this.log.log({ event: 'greenhouse-state', from: from.login.state, to: state, cause });
-  }
-
-  removeGreenhouse(): void {
-    this.store({ greenhouseAdded: null, greenhouseLogin: null, greenhouseLoginAt: null });
-  }
-
   private readonly textListeners: (() => void)[] = [];
   private readonly effectiveListeners: (() => void)[] = [];
 
@@ -303,26 +278,14 @@ export class ProfileService {
     if (texts) this.notify(this.textListeners, 'text-listener-failed');
   }
 
-  applyPaused(): boolean {
-    return this.row().applyPaused;
-  }
-
-  setApplyPaused(p: boolean): void {
-    this.store({ applyPaused: p });
-  }
-
-  setApplyEnabled(on: boolean): void {
-    this.store({ applyEnabled: on });
-  }
-
   // ponytail: scoreWeights is stored as the controller's strict schema parsed it, not re-parsed here (apply is). Ceiling: a
   // caller that bypasses the controller could store an out-of-range weight. Upgrade: scoreWeights.parse(b.scoreWeights) -
   // the reader already resets a refused key to the default on read, so no score breaks either way.
-  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; applyStop?: ApplyStop; applyReviewAt?: ApplyReviewAt; applyKeepOpenMin?: number; toolCalls?: number; dupAuto?: DupAuto; closedEveryHours?: ProfileData['closedEveryHours'] }) {
+  update(b: { preferences?: Preferences; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; toolCalls?: number; dupAuto?: DupAuto; closedEveryHours?: ProfileData['closedEveryHours'] }) {
     // Pasted LinkedIn text; blank or null removes it.
     const li = b.linkedinText === undefined ? undefined : b.linkedinText?.trim() || null;
     // Typed text replaces the uploaded file as the resume source, so the file name must not linger.
-    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below, autoDismissQuiet: b.autoDismiss.quiet }), ...(b.dupAuto && { dupAutoOn: b.dupAuto.enabled, dupAutoMin: b.dupAuto.min }), ...(b.scoreWeights && { scoreWeights: JSON.stringify(b.scoreWeights) }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }), ...(b.learnRuleMin !== undefined && { learnRuleMin: b.learnRuleMin }), ...(b.apply && { applyJson: JSON.stringify(ApplyDetails.parse(b.apply)) }), ...(b.applyStop && { applyStop: b.applyStop }), ...(b.applyReviewAt && { applyReviewAt: b.applyReviewAt }), ...(b.applyKeepOpenMin !== undefined && { applyKeepOpenMin: b.applyKeepOpenMin }), ...(b.toolCalls !== undefined && { toolCalls: b.toolCalls }), ...(b.closedEveryHours !== undefined && { closedEveryHours: b.closedEveryHours }) }); // autoDismiss, dupAuto, homeCity, useLearned, learnRuleMin, toolCalls, closedEveryHours, the apply settings and the score weights stay out of store()'s `changed`: none bumps the profile version (a city marks score stale only through its own recorded city and band: bandMoved). A weight is not an AI input, so re-scoring cannot change the displayed average, and a bump would mark every scored job stale so one Re-score click queues an AI call each.
+    this.store({ ...(b.preferences && { prefsJson: canon(b.preferences) }), ...(b.resumeText !== undefined && { resumeText: b.resumeText, resumeFile: null }), ...(li !== undefined && { linkedinText: li, linkedinImportedAt: li ? new Date() : null, linkedinSource: li ? 'paste' : null, ...(li && { linkedinLogin: this.row().linkedinLogin ?? 'none' }) }), ...(b.autoDismiss && { autoDismissOn: b.autoDismiss.enabled, autoDismissBelow: b.autoDismiss.below, autoDismissQuiet: b.autoDismiss.quiet }), ...(b.dupAuto && { dupAutoOn: b.dupAuto.enabled, dupAutoMin: b.dupAuto.min }), ...(b.scoreWeights && { scoreWeights: JSON.stringify(b.scoreWeights) }), ...(b.homeCity !== undefined && { homeCity: b.homeCity }), ...(b.useLearned !== undefined && { useLearned: b.useLearned }), ...(b.learnRuleMin !== undefined && { learnRuleMin: b.learnRuleMin }), ...(b.apply && { applyJson: JSON.stringify(ApplyDetails.parse(b.apply)) }), ...(b.toolCalls !== undefined && { toolCalls: b.toolCalls }), ...(b.closedEveryHours !== undefined && { closedEveryHours: b.closedEveryHours }) }); // autoDismiss, dupAuto, homeCity, useLearned, learnRuleMin, toolCalls, closedEveryHours, the apply settings and the score weights stay out of store()'s `changed`: none bumps the profile version (a city marks score stale only through its own recorded city and band: bandMoved). A weight is not an AI input, so re-scoring cannot change the displayed average, and a bump would mark every scored job stale so one Re-score click queues an AI call each.
     return this.get();
   }
 

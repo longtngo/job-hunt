@@ -9,7 +9,6 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[], o: { rejected?:
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true } } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && route.request().method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: o.rejected ?? [], line: 5 } });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
     const one = /^\/api\/jobs\/(\d+)$/.exec(path);
@@ -103,7 +102,7 @@ for (const width of [390, 1280]) {
   test(`at ${width}px: icon buttons have a tooltip, and each page has one main landmark`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await serve(page, [job(1, 'Acme')]);
-    for (const tab of ['inbox', 'board', 'searches', 'applying', 'activity', 'profile']) {
+    for (const tab of ['inbox', 'board', 'searches', 'activity', 'profile']) {
       await page.goto(`/?tab=${tab}`);
       await expect(page.getByRole('button', { name: /^Profile menu/ })).toBeVisible();
       await expect(page.getByRole('main'), tab).toHaveCount(1);

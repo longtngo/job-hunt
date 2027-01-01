@@ -39,7 +39,8 @@ function close(id: number, reason: ClosedReason = GONE): number {
   return newest(id).id;
 }
 const entry = (id: number) => f.svc.list().closed?.find((c) => c.jobId === id);
-const openRun = (jobId: number, state = 'running') => db().insert(applyRuns).values({ jobId, state, createdAt: new Date(f.clock.t) }).run();
+/** A run of Apply for me (removed) that may have sent. */
+const maybeApplied = (jobId: number) => db().insert(applyRuns).values({ jobId, state: 'confirm', createdAt: new Date(f.clock.t) }).run();
 
 describe('closing', () => {
   it('moves To decide to Done with the reason, by the system, and keeps the follow-up', () => {
@@ -120,7 +121,7 @@ describe('closing', () => {
     expect(d.timeline.map((t) => t.closed)).toEqual([undefined, undefined, true]);
     expect(d.doneMove).toBeUndefined();
     expect(() => f.svc.setMoveNote(a, newest(a).id, 'x')).toThrow('This job has moved since you opened it.');
-    const ref = f.svc.ref(a)!;
+    const ref = f.svc['jobRef'](f.svc['job'](a))!;
     const done = ref.history.find((h) => h.kind === 'done')!;
     expect(done.closed).toBe(true);
     expect(done.ended).toBeUndefined();
@@ -420,7 +421,7 @@ describe('checkable and saveCheck', () => {
     const starting = f.svc.create(['https://a.com/e/init'], false).created[0].id;
     const hand = mk(); db().update(jobs).set({ url: '' }).where(eq(jobs.id, hand)).run();
     const ftp = mk(); db().update(jobs).set({ url: 'ftp://x.com/1' }).where(eq(jobs.id, ftp)).run();
-    const applying = mk(); openRun(applying);
+    const maybe = mk(); maybeApplied(maybe);
     const archived = mk(); f.svc.patch(archived, { archived: true });
     const moved = mk(); f.svc.moveBack(moved, close(moved));
     db().update(jobs).set({ checkAt: new Date(f.clock.t + 10_000), checkJson: '{"result":"open"}' }).where(eq(jobs.id, a)).run();
@@ -429,7 +430,7 @@ describe('checkable and saveCheck', () => {
       { id: b, url: 'https://a.com/e/2', title: 'Two', base: expect.any(Number), check: null, readAt: expect.any(Number) },
       { id: a, url: 'https://a.com/e/1', title: 'One', base: f.clock.t + 10_000, check: { result: 'open' }, readAt: expect.any(Number) },
     ]);
-    expect(new Set([starting, hand, ftp, applying, archived, moved, pasted]).size).toBe(7);
+    expect(new Set([starting, hand, ftp, maybe, archived, moved, pasted]).size).toBe(7);
   });
 
   it('takes the newest done read as the base, then the creation time', () => {
@@ -461,7 +462,7 @@ describe('checkable and saveCheck', () => {
     ['snoozed', (id) => f.svc.setStatus(id, 'snoozed', 'user')],
     ['passed', (id) => f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' })],
     ['archived', (id) => f.svc.patch(id, { archived: true })],
-    ['applying', (id) => openRun(id)],
+    ['maybe applied', (id) => maybeApplied(id)],
     ['url changed', (id) => db().update(jobs).set({ url: 'https://else.com/1' }).where(eq(jobs.id, id)).run()],
     ['off', () => db().update(profile).set({ closedEveryHours: null }).run()],
     ['closed earlier', (id) => f.svc.moveBack(id, close(id))],

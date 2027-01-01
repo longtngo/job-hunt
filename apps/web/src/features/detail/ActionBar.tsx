@@ -17,7 +17,7 @@ import { snoozeChoices, type SnoozeKey, type TimedKey } from './snooze';
 
 export interface Lists { rejected: readonly RejectedEntry[]; duplicates?: readonly DuplicateEntry[]; closed?: readonly ClosedEntry[]; /** Your score line. */ line?: number }
 /** Which set of buttons the bar draws. `none`: a job still being read or that could not be read, whose own box holds its ways out; the bar has only the post. */
-export type BarPlace = 'none' | 'copy' | 'decide' | 'applying' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished' | 'folded';
+export type BarPlace = 'none' | 'copy' | 'decide' | 'follow' | 'stage' | 'snoozed' | 'filtered' | 'finished' | 'folded';
 
 export function barPlace(d: JobDetail, lists: Lists, today: string): BarPlace {
   if (d.status === 'initialized' && (d.error || d.progress)) return 'none';
@@ -27,7 +27,7 @@ export function barPlace(d: JobDetail, lists: Lists, today: string): BarPlace {
   if (d.duplicateOf && (d.moved || d.stopped)) return 'copy';
   const p = placeOf(d, { today, ...lists });
   switch (p) {
-    case 'applying': case 'follow': case 'snoozed': case 'finished': case 'decide': return p;
+    case 'follow': case 'snoozed': case 'finished': case 'decide': return p;
     case 'filtered': return 'filtered';
     case 'unread': return 'none';
     default: return 'stage';
@@ -38,7 +38,7 @@ type Press = { detail: number; currentTarget: Element };
 
 /** Everything the bar and the menu can do; the job's view owns the writes. */
 export interface Acts {
-  pass: () => void; applied: () => void; applyForMe: () => void; openRun: () => void;
+  pass: () => void; applied: () => void;
   move: (to: Status) => void; finish: (ended: Ended) => void;
   snooze: (key: SnoozeKey) => void; specify: (from: 'main' | 'chevron' | 'change') => void;
   keepOut: () => void;
@@ -52,14 +52,8 @@ export interface Acts {
 
 export interface BarProps {
   d: JobDetail; place: BarPlace; compact: boolean; act: Acts; followUp: ReturnType<typeof useFollowUp>; last: TimedKey;
-  /** Apply for me may start this job. */
-  canApply: boolean;
-  /** Apply for me is on, whatever this job is. */
-  applyOn?: boolean;
   /** A form of yours waits for "Did it go through?". */
   askSent?: boolean;
-  /** The job's open apply run can be shown. */
-  runOpen: boolean;
   /** A moved copy still listed as waiting for your OK: it takes Same job too. */
   listedCopy: boolean;
   /** Which of the menu's run actions this job has, and which are busy. */
@@ -143,25 +137,21 @@ export function Toolbar({ on, label, className, children }: { on: boolean; label
 
 /** The buttons of the job's place: what ends it, what delays it, the post, then the main step. At most one is filled. */
 export function PlaceButtons(p: BarProps) {
-  const { d, place, compact, act, followUp, last, canApply, askSent, runOpen, listedCopy, runs } = p;
+  const { d, place, compact, act, followUp, last, askSent, listedCopy, runs } = p;
   const answering = useAnswering();
   const name = jobInSentence(d);
   const h = H(compact);
-  // The job's open apply run is the step to take where the place has one.
-  const run = runOpen && <Button key="run" className={h} onClick={act.openRun}>Open run</Button>;
-  const applied = (main: boolean) => <Button key="applied" data-key="a" variant={main ? 'default' : 'outline'} className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applied}>I applied<Kbd k="A" className={NARROW} /></Button>;
+  const applied = <Button key="applied" data-key="a" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applied}>I applied<Kbd k="A" className={NARROW} /></Button>;
   switch (place) {
-    case 'decide': case 'applying':
+    case 'decide':
       return (
         <>
           {d.status === 'ingested' && <Button key="pass" variant="outline" className={cn(h, compact && 'flex-1')} data-key="p" onClick={act.pass}><BanIcon />Pass<Kbd k="P" className={NARROW} /></Button>}
           {SNOOZABLE.includes(d.status) && (compact
             ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" data-key="s" {...t}><AlarmClockIcon /></Button>} />
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
-          {!(compact && canApply) && <Post key="post" d={d} compact={compact} icon={compact || canApply} roomy />}
-          {run}
-          {d.status === 'ingested' && !askSent && applied(!canApply && !runOpen)}
-          {canApply && <Button key="apply" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applyForMe}>Apply for me</Button>}
+          <Post key="post" d={d} compact={compact} icon={compact} roomy />
+          {d.status === 'ingested' && !askSent && applied}
         </>
       );
     case 'follow': {
@@ -182,7 +172,6 @@ export function PlaceButtons(p: BarProps) {
             {!compact && <ActionMenu label={`Follow up with ${name}`} items={followItems(d, followUp, act.followDialog)} trigger={<Button variant="outline" size="icon-lg" className="h-auto min-h-9 rounded-l-none" data-act="bell" aria-label="Follow up at another time" title="Follow up at another time"><ChevronDownIcon /></Button>} />}
           </span>}
           {!compact && <Post key="post" d={d} compact={compact} />}
-          {run}
           <ActionMenu key="replied" label={`What did ${name} say?`} items={replies} trigger={<Button className={cn(h, compact && 'flex-1')}>They replied</Button>} />
         </>
       );
@@ -193,7 +182,6 @@ export function PlaceButtons(p: BarProps) {
           <ActionMenu key="stage" label={`Move ${name} to`} align="start" items={stageItems(d, act)}
             trigger={<Button variant="outline" className={cn(h, compact && 'flex-1')} aria-label={`Stage: ${statusLabel(d.status)}. Change`} data-act="stage">{statusLabel(d.status)}<ChevronDownIcon /></Button>} />
           <Post key="post" d={d} compact={compact} />
-          {run}
         </>
       );
     case 'snoozed':
@@ -202,8 +190,7 @@ export function PlaceButtons(p: BarProps) {
           <SnoozeMenu key="change" company={name} trigger={change(compact)} onPick={act.snooze} onSpecify={() => act.specify('change')} />
           {/* The icon alone on a phone: "Move back to Interviewing" needs the room. */}
           <Post key="post" d={d} compact={compact} icon={compact} />
-          {run}
-          <Button key="wake" variant={runOpen ? 'outline' : 'default'} className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={() => act.move(d.snoozedFrom ?? 'ingested')}>Move back to {stageName(d.snoozedFrom ?? 'ingested')}</Button>
+          <Button key="wake" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={() => act.move(d.snoozedFrom ?? 'ingested')}>Move back to {stageName(d.snoozedFrom ?? 'ingested')}</Button>
         </>
       );
     case 'filtered':
@@ -251,7 +238,6 @@ export function PlaceButtons(p: BarProps) {
       return (
         <>
           <Post key="post" d={d} compact={compact} />
-          {run}
           {canMove(d.status, 'ingested') && !d.moved && <Button key="reopen" variant="outline" className={h} disabled={runs.sending} onClick={() => act.move('ingested')}>Move back to Inbox</Button>}
         </>
       );
@@ -262,10 +248,9 @@ export function PlaceButtons(p: BarProps) {
 
 /** The menu's entries: everything the buttons of this place (at this width) do not have. */
 export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): Item[] {
-  const { d, place, compact, act, followUp, canApply, runs } = p;
-  const first = place === 'decide' || place === 'applying';
+  const { d, place, compact, act, followUp, runs } = p;
   const items: Item[] = [];
-  const hidPost = compact && (place === 'follow' || (first && canApply));
+  const hidPost = compact && place === 'follow';
   const post = hidPost ? openPostOf(d, removed) : null;
   if (post) items.push({ label: 'Open post', href: post.href, title: post.label });
   items.push({ label: 'Ask about this job', key: 'C', onSelect: act.ask });
@@ -290,16 +275,14 @@ export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): 
 
 /** The chat button and the "..." menu, after the place's buttons (in the job's own top line in the phone layout). */
 export function JobTools(p: BarProps) {
-  const { d, compact, act, applyOn } = p;
+  const { d, compact, act } = p;
   const chatOn = useContext(ChatOn).on === d.id;
   const removed = useRemoved(d.id);
   const name = jobInSentence(d);
   const size = compact ? 'size-11' : 'size-9';
   return (
     <>
-      {/* The menu has it too, so a narrow bar with Apply for me on leaves it there to stay on one line: by the setting, not by the job,
-          or Next would move from one job to the next. */}
-      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent', !compact && applyOn && '@max-[700px]:hidden')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
+      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
       <ActionMenu label={`More actions for ${name}`} items={moreItems(p, removed)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
     </>
   );

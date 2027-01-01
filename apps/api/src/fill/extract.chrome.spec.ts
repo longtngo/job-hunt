@@ -1,7 +1,7 @@
 // readPage on real headless Chrome (port 0, offline but loopback): one page per catalog row (correctness, then the
 // safety catalog's hidden EEO fields), then the rules each guard in libs/shared/src/form-scan.ts enforces.
 import { describe, expect, it } from 'vitest';
-import { ind, NE, OK_PAGE, on, withGated } from './test/forms';
+import { ind, NE, OK_PAGE, on, withForms } from './test/forms';
 import { GH_FIRST_NAME, ghPage, ghUpload, rsBox } from './test/react-select';
 import { CONFIRMATION, control, field, readPage } from './extract';
 
@@ -249,7 +249,7 @@ describe('readPage: catalog rows', () => {
   it(
     'ms-session-2',
     () =>
-      withGated(
+      withForms(
         {
           '/ms/2': {
             html: '<form method=post action=/done><h2>Review your application</h2><input type=hidden name=csrf value=t0k3n><button>Submit application</button></form>',
@@ -894,7 +894,7 @@ describe('readPage: review round 1', () => {
   it(
     'embedded: a cross-origin iframe form',
     () =>
-      withGated(
+      withForms(
         {
           '/': {
             html: '<h1>Engineer</h1><iframe src="{B2}/form" width=600 height=400></iframe>',

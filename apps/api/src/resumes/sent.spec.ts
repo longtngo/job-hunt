@@ -92,7 +92,6 @@ describe('what went to an employer (backlog 249)', () => {
   it.each([
     ['a job with no resume of its own and nothing attached', () => undefined, {}],
     ['the switch off', () => { approve(1, 'OWN', 5); attach(10); putCareer(h, { enabled: false }); }, {}],
-    ["Apply for me's own send", () => approve(1, 'OWN', 5), { agentSignal: true }],
     ['a round added', () => approve(1, 'OWN', 5), { keepFollowUp: true as const }],
     ['a job Apply for me may have sent', () => { approve(1, 'OWN', 5); h.db.insert(applyRuns).values({ jobId: 1, state: 'confirm', createdAt: new Date(1) } as never).run(); }, {}],
   ])('%s: nothing is recorded', (_, before, opts) => {

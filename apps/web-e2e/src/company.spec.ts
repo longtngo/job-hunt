@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { barReady, detail, frames, job, jobBox, openSettings, patientMenus, settingsPage, stay } from './support';
+import { barReady, detail, frames, job, jobBox, patientMenus, stay } from './support';
 
 test.beforeEach(({ page }) => patientMenus(page));
 
@@ -27,8 +27,6 @@ async function serve(page: Page, jobs = make(), status = 200) {
     if (path === '/api/integrations') return route.fulfill({ json: { linkedin: { added: true, login: { state: 'in', at: null }, profile: null, task: null, view: 'none' } } });
     if (path === '/api/activity') return route.fulfill({ json: { events: [] } });
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true }, preferences: {} } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
-    if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'x' } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
     if (path.endsWith('/runs')) return route.fulfill({ json: [] });
     if (path.endsWith('/chat')) return route.fulfill({ json: { messages: [], busy: false } });
@@ -105,39 +103,6 @@ test('a double press of the way out leaves once', async ({ page }) => {
   await list(page).getByTitle('Back to Follow up').evaluate((e: HTMLElement) => { e.click(); e.click(); });
   await page.waitForTimeout(500);
   await expect(page).toHaveURL('/?list=follow&job=101');
-});
-
-test('a run closed for Apply for me going off, then a company: the way out goes back to where it was opened from, loading no page', async ({ page }) => {
-  await wide(page);
-  await serve(page);
-  let enabled = true;
-  const run = { id: 900, jobId: 1, company: 'Co01', title: 'Engineer', score: 7, state: 'submitted', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: '2026-11-28T10:47:00.000Z', endedAt: '2026-11-28T10:47:00.000Z', jobBack: false };
-  await page.route((u) => u.pathname.startsWith('/api/apply'), (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/apply/enabled') { enabled = false; return route.fulfill({ json: { removed: 0, liveEnd: null } }); }
-    if (path === '/api/apply/live') return route.fulfill({ status: 204 });
-    if (path === '/api/apply/runs/900') return route.fulfill({ json: { ...run, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null } });
-    return route.fulfill({ json: { enabled, now: null, queue: [], finished: [run], paused: false, needsYou: 0 } });
-  });
-  await page.goto('/?tab=applying&run=900');
-  await expect(page.getByRole('complementary', { name: 'Apply for me' })).toBeVisible();
-  let loads = 0;
-  page.on('load', () => loads++);
-  await openSettings(page);
-  await settingsPage(page, 'Labs').click();
-  await page.getByRole('switch', { name: /Apply for me/ }).click();
-  await expect(page.getByRole('tab', { name: /^Applying/ })).toHaveCount(0);
-  // Straight from Settings, by its search: nothing is navigated in between.
-  await page.getByRole('searchbox').fill('nvidia');
-  const n = await len(page);
-  await page.locator('[data-company-hit]').click();
-  await expect(page).toHaveURL('/?company=nvidia');
-  expect(await len(page)).toBe(n + 1);
-  await list(page).getByTitle('Back to Search').click();
-  await expect(list(page)).toHaveCount(0);
-  await expect(page).toHaveURL('/?tab=settings&section=labs');
-  await page.waitForTimeout(500); // a reload would have begun
-  expect(loads).toBe(0);
 });
 
 // More entries than the browser keeps (50): the first of them, the company's way out, may be gone.
@@ -371,14 +336,12 @@ for (const [width, height] of [[1440, 900], [1024, 768], [840, 900], [390, 844],
     await fits('chat');
   });
 }
-test('the address: another page of the bar, a run, settings; a job of it that is archived', async ({ page }) => {
+test('the address: settings; a job of it that is archived', async ({ page }) => {
   await wide(page);
   await serve(page, [...make(), nv(120, { archived: true })]);
   await page.goto('/?tab=settings&section=profile&company=nvidia');
   await expect(page).toHaveURL('/?tab=settings&section=profile');
-  await page.goto('/?run=9&company=nvidia');
   await expect(list(page)).toHaveCount(0);
-  expect(page.url()).not.toContain('company');
   await page.goto('/?job=120');
   await nameLink(page).click();
   await expect(list(page)).toBeVisible();

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import type { GreenhouseIntegration, LinkedinIntegration } from '@jh/shared';
+import type { LinkedinIntegration } from '@jh/shared';
 import { server } from '../../test/setup';
 import { renderWithClient, skillsData, testQueryClient } from '../../test/fixtures';
 import { IntegrationsPage } from './IntegrationsPage';
@@ -70,24 +70,14 @@ describe('IntegrationsPage', () => {
     expect(auto()).toBeNull();
   });
 
-  it('empty: text and a primary Add account that opens the wizard at step 1', async () => {
+  it('empty: text and a primary Log in to LinkedIn that opens the login', async () => {
     serve({ added: false });
     renderWithClient(<IntegrationsPage />);
     expect(await screen.findByText('No accounts yet. Log in to LinkedIn, so the app can read job links there as you.')).toBeTruthy();
-    expect(btn('Add account').className).toMatch(/bg-primary/);
+    expect(btn('Log in to LinkedIn').className).toMatch(/bg-primary/);
     expect(screen.queryByText('LinkedIn')).toBeNull();
-    fireEvent.click(btn('Add account'));
-    expect(within(screen.getByRole('dialog')).getByText('Step 1 of 2. Which one?')).toBeTruthy();
-  });
-
-  it('with LinkedIn added, Add account is an outline button', async () => {
-    serve();
-    renderWithClient(<IntegrationsPage />);
-    await screen.findByText('LinkedIn');
-    expect(btn('Add account').className).not.toMatch(/bg-primary/);
-    expect(screen.queryByText(/^No accounts yet/)).toBeNull();
-    fireEvent.click(btn('Add account'));
-    expect(within(screen.getByRole('dialog')).getByText('Already added.')).toBeTruthy();
+    fireEvent.click(btn('Log in to LinkedIn'));
+    expect(within(screen.getByRole('dialog')).getByText(/^This is the app's own browser, live\./)).toBeTruthy();
   });
 
   it('logged in: chip, checked time, last read ago; Log in again / Check now / Log out', async () => {
@@ -287,18 +277,18 @@ describe('IntegrationsPage', () => {
     serve();
     let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
     server.use(http.put('*/api/profile', async () => { await gate; return HttpResponse.json({}); }));
-    renderWithClient(<IntegrationsPage />);
+    renderWithClient(<><button>Elsewhere</button><IntegrationsPage /></>);
     await other('Paste text');
     fireEvent.change(screen.getByLabelText('LinkedIn profile text'), { target: { value: 'x' } });
     fireEvent.click(btn('Save text'));
     await waitFor(() => expect(btn('Remove').getAttribute('aria-disabled')).toBe('true')); // waits while the save is out
     fireEvent.click(btn('Remove'));
     expect(screen.queryByRole('dialog')).toBeNull();
-    btn('Add account').focus();
+    btn('Elsewhere').focus();
     release();
     await waitFor(() => expect(screen.queryByLabelText('LinkedIn profile text')).toBeNull());
     await new Promise((r) => setTimeout(r, 20));
-    expect(document.activeElement).toBe(btn('Add account'));
+    expect(document.activeElement).toBe(btn('Elsewhere'));
     expect(btn('Remove').getAttribute('aria-disabled')).toBeNull();
   });
 
@@ -529,50 +519,5 @@ describe('a LinkedIn write that fails after leaving the page', () => {
     h.release();
     expect((await screen.findByRole('alert')).textContent).toBe('Internal server error');
     expect(toast.error).not.toHaveBeenCalled();
-  });
-
-  describe('Greenhouse', () => {
-    const gh = (o: Partial<GreenhouseIntegration> = {}): GreenhouseIntegration => ({ added: true, login: { state: 'ok', at: NOW }, task: null, view: 'none', ...o });
-    const serveBoth = (g?: GreenhouseIntegration, l: Partial<LinkedinIntegration> = {}) => server.use(http.get('*/api/integrations', () => HttpResponse.json(g ? { linkedin: li(l), greenhouse: g } : { linkedin: li(l) })));
-
-    it('an older API without greenhouse, or one not added, shows no Greenhouse row', async () => {
-      serveBoth();
-      const { unmount } = renderWithClient(<IntegrationsPage />);
-      await screen.findByText('LinkedIn');
-      expect(screen.queryByText('Greenhouse')).toBeNull();
-      unmount();
-      serveBoth(gh({ added: false, login: { state: 'none', at: null } }));
-      renderWithClient(<IntegrationsPage />);
-      await screen.findByText('LinkedIn');
-      expect(screen.queryByText('Greenhouse')).toBeNull();
-    });
-
-    it('Greenhouse alone: its row shows, the empty state does not, Add account is an outline button', async () => {
-      serveBoth(gh(), { added: false });
-      renderWithClient(<IntegrationsPage />);
-      expect(await screen.findByText('Greenhouse')).toBeTruthy();
-      expect(screen.queryByText(/^No accounts yet/)).toBeNull();
-      expect(screen.queryByText('LinkedIn')).toBeNull();
-      expect(btn('Add account').className).not.toMatch(/bg-primary/);
-    });
-
-    it('Log in opens step 2 for Greenhouse and starts its view, not LinkedIn\'s', async () => {
-      serveBoth(gh({ login: { state: 'none', at: null } }));
-      const started = spy('post', '*/api/integrations/greenhouse/view', 409, { message: 'Add Greenhouse first.' });
-      const linkedin = view409();
-      renderWithClient(<IntegrationsPage />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Log in' }));
-      expect(within(screen.getByRole('dialog')).getByText('Log in to Greenhouse')).toBeTruthy();
-      await waitFor(() => expect(started).toHaveLength(1));
-      expect(linkedin).toHaveLength(0);
-    });
-
-    it('a running Greenhouse check is polled every 2 s', async () => {
-      let n = 0;
-      server.use(http.get('*/api/integrations', () => { n++; return HttpResponse.json({ linkedin: li(), greenhouse: gh({ task: { running: true } }) }); }));
-      renderWithClient(<IntegrationsPage />);
-      await screen.findByText('Greenhouse');
-      await waitFor(() => expect(n).toBeGreaterThanOrEqual(2), { timeout: 4000 });
-    });
   });
 });

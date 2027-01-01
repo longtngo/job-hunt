@@ -486,7 +486,6 @@ describe('openDb', () => {
     expect(h.sqlite.prepare('select greenhouse_added, greenhouse_login, greenhouse_login_at, linkedin_login, resume_text, version from profile').all()).toEqual([
       { greenhouse_added: null, greenhouse_login: null, greenhouse_login_at: null, linkedin_login: 'ok', resume_text: 'resume', version: 4 },
     ]);
-    expect(new ProfileService(h, {} as PipelineService, home).greenhouse()).toEqual({ added: false, login: { state: 'none', at: null } });
     h.close();
   });
 

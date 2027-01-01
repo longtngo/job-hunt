@@ -3,7 +3,7 @@ import { fullWake } from '@/features/detail/snooze';
 import { jobCounts } from './company';
 import { dayLabel } from './follow-up';
 import { plural, shortDate } from './format';
-import { dueKey, inFollowUp, placeOf, type PlaceContext } from './lists';
+import { dueKey, inFollowUp, type PlaceContext } from './lists';
 
 /** Is the job one of this company's? (`companyHits` and the heading's link go by the job's own key.) */
 export const atCompany = (j: JobSummary, key: string) => j.companyKey === key;
@@ -34,13 +34,12 @@ export function standing(j: JobSummary, ctx: PlaceContext): { due?: true; text: 
   if (inFollowUp(j, ctx.today)) return { due: true, text: applied ? `, ${applied}` : `, ${j.status === 'ingested' || j.status === 'initialized' ? 'to decide' : statusLabel(j.status).toLowerCase()}` };
   if (j.status === 'done') return { text: and(`${j.sameCopy ? 'Same job as another' : endedWord(j.ended)} ${since}`) };
   const open = openStanding(j, ctx, since, and);
-  // A day that has come and is not in Follow up (the job is put off, or with the agent) is not a day to announce.
+  // A day that has come and is not in Follow up (the job is put off) is not a day to announce.
   return { text: j.followUpOn && j.followUpOn > ctx.today ? `${open}, follow up ${dayLabel(j.followUpOn, false)}` : open };
 }
 
 function openStanding(j: JobSummary, ctx: PlaceContext, since: string, and: (s: string) => string): string {
   if (j.status === 'snoozed') return and(j.snoozeUntil ? `Snoozed until ${fullWake(new Date(j.snoozeUntil))}` : 'Snoozed, no wake date');
-  if (placeOf(j, ctx) === 'applying') return and('Applying');
   if (j.status === 'ingested' || j.status === 'initialized') return and(`To decide, added ${since}`);
   return j.status === 'applied' ? `Applied ${shortDate(j.appliedOn ?? j.statusChangedAt)}` : and(`${statusLabel(j.status)} ${since}`);
 }

@@ -88,7 +88,6 @@ describe('foldsOf', () => {
     ['a rating note', (id) => db().insert(ratingEvents).values({ jobId: id, kind: 'note', by: 'user', criterion: 'pay', note: 'low', at: at(1) }).run()],
     ['typed by hand', (id) => patch(id, { byHand: true })],
     ['Apply anyway', (id) => patch(id, { applyAgainAt: at(1) })],
-    ['an open apply run', (id) => db().insert(applyRuns).values({ jobId: id, state: 'queued', createdAt: at(1) }).run()],
     ['a sent application', (id) => db().insert(applyRuns).values({ jobId: id, state: 'submitted', createdAt: at(1) }).run()],
     ['once applied', (id) => db().insert(statusEvents).values({ id: -id, jobId: id, toStatus: 'applied', at: at(0) }).run()], // older than the move
     ['archived', (id) => patch(id, { archivedAt: at(1) })],

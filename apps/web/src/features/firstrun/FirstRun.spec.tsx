@@ -37,7 +37,7 @@ beforeEach(() => {
     http.post('*/api/setup/done', () => { setup = { done: true }; posts.push({ path: 'setup/done' }); return new HttpResponse(null, { status: 204 }); }),
     http.get('*/api/ai/auth', () => HttpResponse.json(auth)),
     http.get('*/api/browser', () => HttpResponse.json(browser)),
-    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8 })),
     post('ai/auth/login', 200, { url: OPENED, manualUrl: MANUAL }),
     post('ai/auth/login/code', 204), post('ai/auth/login/cancel', 204), post('ai/auth/logout', 204),
     post('browser/install', 202, { installed: false, installing: true, percent: null, error: null }),
@@ -73,25 +73,15 @@ describe('FirstRun: the setup page', () => {
     const s = await card('Sign in with Claude');
     expect(await done('Sign in with Claude')).toBe(false);
     expect(filled()).toEqual(['Sign in with Claude']);
-    expect(within(s).getByText("job-hunt uses your Claude account to read job posts and write your applications. You sign in on Claude's own page, never here.")).toBeTruthy();
+    expect(within(s).getByText("job-hunt uses your Claude account to read and score job posts. You sign in on Claude's own page, never here.")).toBeTruthy();
     const b = await card('Get the browser ready');
     expect(within(b).getByRole('progressbar')).toBeTruthy();
-    expect(within(b).getByText('job-hunt uses its own private browser to fill in applications. It is downloaded once.')).toBeTruthy();
+    expect(within(b).getByText('job-hunt uses its own private browser to read job posts. It is downloaded once.')).toBeTruthy();
     const r = await card('Add your resume');
     expect(within(r).getByText('or drop it here')).toBeTruthy();
     expect(within(r).getByText('PDF or Word (.docx). job-hunt reads it to work out how well each job fits you.')).toBeTruthy();
     expect(off(screen.getByRole('button', { name: 'Go to Inbox' }))).toBe(true);
     expect(screen.getByText('Still to do: sign in, the browser download, your resume.')).toBeTruthy();
-  });
-
-  it('while Apply for me is off: the sign-in and browser copy do not mention applications', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
-    page();
-    const b = await card('Get the browser ready');
-    expect(await within(b).findByText('job-hunt uses its own private browser to read job posts. It is downloaded once.')).toBeTruthy();
-    const s = await card('Sign in with Claude');
-    expect(within(s).getByText("job-hunt uses your Claude account to read and score job posts. You sign in on Claude's own page, never here.")).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/applications/);
   });
 
   describe('sign in', () => {
@@ -511,7 +501,6 @@ const renderApp = () => { qcApp = testQueryClient(); return render(<QueryClientP
 beforeEach(() => server.use(
   http.get('*/api/jobs', () => HttpResponse.json({ ...jobsBody, ...(aiPaused && { aiPaused }) })),
   http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-  http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
   http.get('*/api/apply/answers', () => HttpResponse.json([])),
   http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
   http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
@@ -704,11 +693,10 @@ describe('Settings: Claude account', () => {
     expect(asked).toEqual([]);
   });
 
-  it.each([[true, 'job-hunt uses this to read jobs and write applications.'], [false, 'job-hunt uses this to read and score job posts.']])('Apply for me enabled=%s: the account card says "%s"', async (enabled, text) => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled })));
+  it('the account card says what the account is for', async () => {
     auth = { loggedIn: true, method: 'claude.ai' };
     tab();
-    expect(await screen.findByText(text)).toBeTruthy();
+    expect(await screen.findByText('job-hunt uses this to read and score job posts.')).toBeTruthy();
   });
 
   it('Open data folder: shown only when the desktop preload exists, and it calls the bridge', async () => {
@@ -746,7 +734,7 @@ describe('Settings: Claude account', () => {
     cleanup();
     tab();
     fireEvent.click(await screen.findByRole('button', { name: 'Sign out of Claude' }));
-    expect(screen.getByText(/Apply for me will pause until you sign in again\. Your jobs and resume stay\./)).toBeTruthy();
+    expect(screen.getByText(/^Sign out of Claude\?/).closest('p')?.textContent).toBe('Sign out of Claude? Your jobs and resume stay.');
     expect(count('ai/auth/logout')).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
     expect(screen.queryByText('Sign out of Claude?')).toBeNull();
@@ -762,26 +750,7 @@ describe('Settings: Claude account', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByText('Signed out')).toBeTruthy();
     expect(count('ai/auth/logout')).toBe(1);
-    expect(screen.getByText('Apply for me is paused.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign in with Claude' })).toBeTruthy();
-  });
-
-  describe('Apply for me off', () => {
-    const off = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
-    it('the sign-out question does not mention Apply for me', async () => {
-      off();
-      auth = { loggedIn: true, method: 'claude.ai' };
-      tab();
-      fireEvent.click(await screen.findByRole('button', { name: 'Sign out of Claude' }));
-      await waitFor(() => expect(screen.getByText(/^Sign out of Claude\?/).closest('p')?.textContent).toBe('Sign out of Claude? Your jobs and resume stay.'));
-    });
-    it('the signed-out row does not say Apply for me is paused', async () => {
-      off();
-      auth = { loggedIn: false, method: null };
-      tab();
-      expect(await screen.findByText('Signed out')).toBeTruthy();
-      await waitFor(() => expect(screen.queryByText('Apply for me is paused.')).toBeNull());
-    });
   });
 
   it('a refused sign-out shows the reason and keeps the question open', async () => {

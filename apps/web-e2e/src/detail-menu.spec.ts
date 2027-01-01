@@ -12,7 +12,6 @@ async function serve(page: Page) {
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && route.request().method() === 'GET') return route.fulfill({ json: { jobs: [j], noProfile: false, rejected: [], line: 5 } });
     if (/^\/api\/jobs\/\d+$/.test(path)) return route.fulfill({ json: detail(j) });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
@@ -37,14 +36,14 @@ for (const width of [360, 390]) test.describe(`at ${width}px by touch`, () => {
   });
 });
 
-// The bar's row lives in the job's text column: with "Apply for me" the buttons fit there, so the bar stays on one row. One job, so the
+// The bar's row lives in the job's text column: the buttons of a job to decide fit there, so the bar stays on one row. One job, so the
 // right end holds no previous and next; a second job widens it and the row then wraps, as the column allows.
-test('at 1440px beside the list the job bar with "Apply for me" is one row', async ({ page }) => {
+test('at 1440px beside the list the bar of a job to decide is one row', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await serve(page);
   await page.goto('/?job=1');
   const bar = page.getByRole('toolbar');
-  await expect(bar.getByRole('button', { name: 'Apply for me' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: /^I applied/ })).toBeVisible();
   const tops = await bar.locator('button:visible, a:visible').evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().top)));
   expect(new Set(tops).size).toBe(1);
 });
@@ -69,17 +68,15 @@ test('at 1440px beside the list the job bar stands on the job text column\'s edg
 });
 
 // Next is pressed again and again where it stands: nothing at the bar's right end may move with the job's own buttons.
-for (const apply of [true, false]) test(`Next stays under the pointer from job to job, Apply for me ${apply ? 'on' : 'off'}`, async ({ page }) => {
-  // A follow-up date on every other job; a stopped application (its bar has "Open run", no "Apply for me") on two; a job with no link on one.
+test('Next stays under the pointer from job to job', async ({ page }) => {
+  // A follow-up date on every other job; a job with no link on one.
   const jobs = [1, 2, 3, 4, 5, 6, 7].map((i) => job(i, `Co${i}`, {
     ...(i % 2 === 0 && { followUpOn: '2027-01-28', followUpReason: 'Ask the recruiter about the panel' }),
-    ...((i === 3 || i === 6) && { applying: { runId: i, state: 'stopped' } }),
     ...(i === 5 && { url: '' }),
   }));
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: apply, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
     const id = /^\/api\/jobs\/(\d+)$/.exec(path)?.[1];
     return route.fulfill({ json: id ? detail(jobs[Number(id) - 1]) : [] });
@@ -106,14 +103,13 @@ for (const apply of [true, false]) test(`Next stays under the pointer from job t
 });
 
 // The widest labels at the narrowest phone, measured by the layout engine: nothing in the bottom bar or the tab row is cut off.
-test('at 360px the bar with "Move back to Interviewing" and five tabs fit', async ({ page }) => {
+test('at 360px the bar with "Move back to Interviewing" and the tabs fit', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const j = job(1, 'Acme', { status: 'snoozed', snoozedFrom: 'interviewing', snoozeUntil: '2030-01-01T09:00:00.000Z' });
   const other = { id: 2, company: 'Acme', companySource: 'post', via: [], title: 'Engineer II', url: 'https://example.com/2', status: 'ingested', archived: false, same: false, history: [{ kind: 'inbox', at: '2026-11-01T10:00:00.000Z' }] };
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs: [j], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/jobs/1') return route.fulfill({ json: { ...detail(j), companyJobs: [other] } });
     return route.fulfill({ json: [] });
@@ -127,7 +123,7 @@ test('at 360px the bar with "Move back to Interviewing" and five tabs fit', asyn
 });
 
 // One job at /?job=1 with the API answered here; `cur` is what the server says now, and every write is kept.
-async function one(page: Page, o: object, { apply = false, detailed = {} }: { apply?: boolean; detailed?: object } = {}) {
+async function one(page: Page, o: object, { detailed = {} }: { detailed?: object } = {}) {
   await stay(page); // these are about the job's own buttons
   const state = { cur: { ...job(1, 'Acme', o) } as Record<string, unknown>, writes: [] as { method: string; path: string }[] };
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
@@ -138,7 +134,6 @@ async function one(page: Page, o: object, { apply = false, detailed = {} }: { ap
       return route.fulfill({ json: { eventId: 7 } });
     }
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: apply, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs: [state.cur], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/jobs/1') return route.fulfill({ json: { ...detail(job(1, 'Acme')), ...state.cur, ...detailed } });
     return route.fulfill({ json: [] });
@@ -209,17 +204,17 @@ const fits = async (page: Page) => page.evaluate(() => {
   const wide = [...sheet.querySelectorAll<HTMLElement>('*')].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).slice(0, 3).map((e) => e.tagName + ' ' + e.className.toString().slice(0, 60) + ' ' + (e.textContent ?? '').slice(0, 30));
   return { over: Math.max(...over), cut, ...(Math.max(...over) > 0 && { wide }) };
 });
-const LONG: [string, object, boolean][] = [
-  ['follow-up due', { status: 'screening', followUpOn: '2000-01-01' }, false],
-  ['snoozed from Interviewing', { status: 'snoozed', snoozedFrom: 'interviewing', snoozeUntil: '2030-01-01T09:00:00.000Z' }, false],
-  ['to decide with Apply for me', {}, true],
-  ['in a stage', { status: 'negotiation', followUpOn: '2030-01-01' }, false],
+const LONG: [string, object][] = [
+  ['follow-up due', { status: 'screening', followUpOn: '2000-01-01' }],
+  ['snoozed from Interviewing', { status: 'snoozed', snoozedFrom: 'interviewing', snoozeUntil: '2030-01-01T09:00:00.000Z' }],
+  ['to decide', {}],
+  ['in a stage', { status: 'negotiation', followUpOn: '2030-01-01' }],
 ];
 for (const [width, height, zoom] of [[320, 700, 100], [320, 700, 200], [390, 844, 200], [1440, 900, 200]] as const) {
-  for (const [name, o, apply] of LONG) {
+  for (const [name, o] of LONG) {
     test(`at ${width}px and ${zoom}% text, ${name}: nothing is cut and nothing scrolls sideways`, async ({ page }) => {
       await page.setViewportSize({ width, height });
-      await one(page, o, { apply });
+      await one(page, o);
       if (zoom !== 100) await page.addStyleTag({ content: `html { font-size: ${zoom}% }` });
       expect(await fits(page)).toEqual({ over: 0, cut: [] });
     });
@@ -387,7 +382,6 @@ test.describe('by touch', () => {
       if (path === '/api/jobs') return route.fulfill({ json: { jobs: [j], noProfile: false, line: 5, rejected: [{ jobId: 1, eventId: 5, score: 2, below: 5, refresh: false, at: '2026-11-01T10:00:00.000Z' }] } });
       if (path === '/api/jobs/1') return route.fulfill({ json: detail(j) });
       if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-      if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
       return route.fulfill({ json: [] });
     });
     await page.goto('/?job=1');

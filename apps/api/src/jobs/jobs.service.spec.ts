@@ -13,6 +13,7 @@ import { matchExamples } from './duplicates';
 import { chatJobOf } from '../chat/chat.service';
 import { makeFixture, rejectedBy, scoreOut, seedRule, seedRun, type Fixture, historyOverall } from './test-helpers';
 import { forgetScoreInputs, noteScoreInputs, ratingRows, scorePrefs, storedPairs } from '../learning/state';
+import { agentSend } from './agent-send.kit';
 
 let f: Fixture;
 beforeEach(async () => {
@@ -518,14 +519,12 @@ describe('sweep: dismissBelowLine', () => {
     expect(ids.map((id) => status(id).status)).toEqual(['done', 'done', 'initialized']);
   });
 
-  it('reads the open apply runs and the sent jobs once for the whole sweep, not once per job (B5)', () => {
+  it('reads the sent jobs once for the whole sweep, not once per job (B5)', () => {
     line(true, 5);
     const ids = [scored('https://a.com/j/1', 1), scored('https://b.com/j/1', 2), scored('https://c.com/j/1', 9)];
-    const priv = f.svc as unknown as { openRuns: (id?: number) => unknown; sentJobs: (id?: number) => unknown };
-    const open = vi.spyOn(priv, 'openRuns');
+    const priv = f.svc as unknown as { sentJobs: (id?: number) => unknown };
     const sent = vi.spyOn(priv, 'sentJobs');
     expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 2 });
-    expect(open.mock.calls.filter(([id]) => id !== undefined)).toEqual([]);
     expect(sent.mock.calls.filter(([id]) => id !== undefined)).toEqual([]);
     expect(ids.map((id) => status(id).status)).toEqual(['done', 'done', 'initialized']);
   });
@@ -4794,18 +4793,6 @@ describe('apply runs on the job (I9, I18)', () => {
     f.handle.db.insert(applyRuns).values({ jobId, state, fieldsJson, createdAt: new Date(f.clock.t), endedAt: state === 'submitted' ? new Date(f.clock.t) : null }).returning({ id: applyRuns.id }).get().id;
   const flush = () => new Promise((r) => setImmediate(r));
 
-  it('applying is present for a queued run (list and detail), absent once it closed', () => {
-    const [a, b] = [inbox(), inbox()];
-    const runId = addRun(a, 'queued');
-    addRun(b, 'closed');
-    const listed = f.svc.list().jobs;
-    expect(listed.find((j) => j.id === a)?.applying).toEqual({ runId, state: 'queued' });
-    expect(listed.find((j) => j.id === b)?.applying).toBeUndefined();
-    expect(f.svc.detail(a).applying).toEqual({ runId, state: 'queued' });
-    f.handle.db.update(applyRuns).set({ state: 'closed' }).where(eq(applyRuns.id, runId)).run();
-    expect(f.svc.list().jobs.find((j) => j.id === a)?.applying).toBeUndefined();
-  });
-
   it.each(['{bad json', '[1,', '[1]', '"text"', 'null'])('applyRecords is absent for a submitted run whose fields_json is %s; the job still answers', (bad) => {
     const a = inbox();
     addRun(a, 'submitted', bad);
@@ -4827,7 +4814,7 @@ describe('apply runs on the job (I9, I18)', () => {
     const a = inbox();
     const rec = (host: string) => JSON.stringify({ host, pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [], filled: true, screenshot: null });
     const older = addRun(a, 'submitted', rec('old.example'));
-    f.svc.agentApplied(a, new Date(f.clock.t));
+    agentSend(f, a);
     const newer = addRun(a, 'submitted', rec('new.example'));
     addRun(a, 'closed', rec('closed.example'));
     const at = new Date(f.clock.t).toISOString(), more = { pages: 2, fields: [], answered: 1, tookControl: 0, confirmation: 'Thanks', sent: [] };
@@ -4851,49 +4838,7 @@ describe('apply runs on the job (I9, I18)', () => {
   });
 });
 
-describe('auto-dismiss skips a job with an open apply run (fix round 1, item 3)', () => {
-  const scored = (url: string, score: number) => {
-    const id = mk(url);
-    f.svc.markIngested(id);
-    seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(score) });
-    return id;
-  };
-  const openRun = (jobId: number, state: string) => f.handle.db.insert(applyRuns).values({ jobId, state, createdAt: new Date(f.clock.t) }).run();
-  const on = () => f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
-
-  it('a fresh low score leaves a queued and a submitting job in the Inbox, their runs open; a job without one is dismissed', () => {
-    on();
-    const [a, b, c] = [scored('https://a.com/j/1', 3), scored('https://b.com/j/1', 3), scored('https://c.com/j/1', 3)];
-    openRun(a, 'queued');
-    openRun(b, 'submitting');
-    for (const id of [a, b, c]) f.scoreDone(id, 2);
-    expect([status(a).status, status(b).status, status(c).status]).toEqual(['ingested', 'ingested', 'done']);
-    expect(f.handle.db.select().from(applyRuns).all().map((r) => r.state)).toEqual(['queued', 'submitting']);
-  });
-
-  it('the sweep skips jobs with an open run, confirm included', () => {
-    on();
-    const [a, b, c] = [scored('https://a.com/j/1', 2), scored('https://b.com/j/1', 2), scored('https://c.com/j/1', 2)];
-    openRun(a, 'confirm');
-    openRun(b, 'running');
-    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
-    expect([status(a).status, status(b).status, status(c).status]).toEqual(['ingested', 'ingested', 'done']);
-  });
-
-  // Task 21 fix round 2: a stopped run's job is back in the Inbox but stays protected: the user may be finishing its form by hand.
-  it('a stopped run keeps its job: the sweep and a fresh low score skip it and its run stays open; a job without a run is dismissed', () => {
-    on();
-    const [a, b] = [scored('https://a.com/j/1', 2), scored('https://b.com/j/1', 2)];
-    openRun(a, 'stopped');
-    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
-    expect([status(a).status, status(b).status]).toEqual(['ingested', 'done']);
-    f.scoreDone(a, 1);
-    expect(status(a).status).toBe('ingested');
-    expect(f.handle.db.select().from(applyRuns).all().map((r) => r.state)).toEqual(['stopped']);
-  });
-});
-
-describe('agentApplied: exactly one applied signal and no pass from the run (fix round 2, item 1)', () => {
+describe('an Apply for me send: exactly one applied signal (fix round 2, item 1)', () => {
   const sig = (id: number) => f.handle.db.select().from(ratingEvents).where(eq(ratingEvents.jobId, id)).all().map((r) => r.kind).sort();
   const inbox = (url: string) => {
     const id = mk(url);
@@ -4901,26 +4846,9 @@ describe('agentApplied: exactly one applied signal and no pass from the run (fix
     return id;
   };
 
-  it('Inbox, then Done (Abandoned) by hand, then Yes: Applied with only the applied signal', () => {
-    const a = inbox('https://a.com/j/9');
-    const since = new Date(f.clock.t);
-    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });
-    f.svc.agentApplied(a, since);
-    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
-  });
-
-  it('I applied, then Done, then Yes: Applied, still one applied signal', () => {
-    const a = inbox('https://a.com/j/8');
-    const since = new Date(f.clock.t);
-    f.svc.setStatus(a, 'applied', 'user');
-    f.svc.setStatus(a, 'done', 'user', { outcome: 'Rejected' });
-    f.svc.agentApplied(a, since);
-    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
-  });
-
   it("Undo of the agent's move to Applied keeps the applied signal; a hand-made one drops it; a hand re-mark adds no second", () => {
     const a = inbox('https://a.com/j/5');
-    f.svc.agentApplied(a, new Date(f.clock.t));
+    agentSend(f, a);
     expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied'] });
     f.svc.setStatus(a, 'ingested', 'user');
     expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'ingested', sig: ['applied'] });
@@ -4930,20 +4858,6 @@ describe('agentApplied: exactly one applied signal and no pass from the run (fix
     f.svc.setStatus(b, 'applied', 'user');
     f.svc.setStatus(b, 'ingested', 'user');
     expect({ st: status(b).status, sig: sig(b) }).toEqual({ st: 'ingested', sig: [] });
-  });
-
-  it('from the Inbox: one applied signal; a pass from before the run stays; past Applied the status stays', () => {
-    const a = inbox('https://a.com/j/7');
-    f.svc.setStatus(a, 'done', 'user', { outcome: 'Abandoned' });
-    f.handle.db.update(jobs).set({ status: 'ingested' }).where(eq(jobs.id, a)).run(); // back in the Inbox (as a move back leaves it)
-    f.clock.t += 1000;
-    f.svc.agentApplied(a, new Date(f.clock.t));
-    expect({ st: status(a).status, sig: sig(a) }).toEqual({ st: 'applied', sig: ['applied', 'pass'] });
-    const b = inbox('https://a.com/j/6');
-    f.svc.setStatus(b, 'interviewing', 'user');
-    f.svc.agentApplied(b, new Date(f.clock.t));
-    f.svc.agentApplied(b, new Date(f.clock.t));
-    expect({ st: status(b).status, sig: sig(b) }).toEqual({ st: 'interviewing', sig: ['applied'] });
   });
 });
 
@@ -5047,14 +4961,12 @@ describe('score weights (invariant 9)', () => {
     expect(signalOf(id, 'moved_back')).toMatchObject({ score: 1 });
   });
 
-  it('a Pass from the Inbox, and the agent\'s applied signal, both store the weighted score', () => {
+  it('a Pass from the Inbox stores the weighted score', () => {
     const pass = scored(five, 'https://a.com/p/1');
-    const agent = scored(five, 'https://a.com/a/1');
     stored(JSON.stringify(PAY_ONLY));
     f.svc.markIngested(pass);
     f.svc.setStatus(pass, 'done', 'user', { outcome: 'Abandoned' });
-    f.svc.agentApplied(agent, new Date(0)); // still initialized: the signal branch, not the move
-    expect([signalOf(pass, 'pass'), signalOf(agent, 'applied')].map((r) => r?.score)).toEqual([1, 1]);
+    expect(signalOf(pass, 'pass')?.score).toBe(1);
   });
 
   it('the line sweep dismisses under the user\'s weights, over the whole board', () => {
@@ -5195,6 +5107,9 @@ describe('historyOf (JobRef.history)', () => {
 
 describe('copies of applied jobs (similarApplied, companyJobs)', () => {
   const sum = (id: number) => f.svc.list().jobs.find((j) => j.id === id)!;
+  /** The job an applied copy of this one blocks on, or null. */
+  const blockOf = (id: number) => (sum(id).copyBlock ? sum(id).blockedBy!.id : null);
+  const refOf = (id: number) => f.svc['jobRef'](f.svc['job'](id));
   const add = (company: string, title: string) => {
     const id = f.svc.create([`https://x.com/${Math.random().toString(36).slice(2)}`], false).created[0].id;
     seedRun(f, { jobId: id, kind: 'read', state: 'done', output: { companyName: company, positionTitle: title, location: null, workMode: null, salary: null, technologies: [], description: 'd', benefits: [], companyClaims: [], postedBy: [], employer: null } });
@@ -5231,10 +5146,10 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
   it('a job applied with only a run at confirm blocks too (pending); Apply anyway clears copyBlock but keeps blockedBy', () => {
     const [A, B] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng')];
     f.handle.db.insert(applyRuns).values({ jobId: A, state: 'confirm', createdAt: new Date() }).run();
-    expect(f.svc.applyBlock(B)).toEqual({ other: A, pending: true });
+    expect(blockOf(B)).toBe(A);
     f.handle.db.update(jobs).set({ applyAgainAt: new Date() }).where(eq(jobs.id, B)).run();
     expect(sum(B)).toMatchObject({ copyBlock: false, applyAgain: true, blockedBy: { id: A } });
-    expect(f.svc.applyBlock(B)).toBeNull();
+    expect(blockOf(B)).toBeNull();
   });
 
   it('apply-again on clears copyBlock and carries the stopped copy on once; off blocks again and cancels the queued step', () => {
@@ -5347,7 +5262,7 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     const [pending, definite, me] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng')];
     f.handle.db.insert(applyRuns).values({ jobId: pending, state: 'confirm', createdAt: new Date() }).run(); // first in id order
     apply(definite);
-    expect(f.svc.applyBlock(me)).toEqual({ other: definite, pending: false });
+    expect(blockOf(me)).toBe(definite);
     expect(sum(me).blockedBy?.id).toBe(definite);
   });
 
@@ -5385,7 +5300,7 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     const A = add('Acme', 'Staff Eng');
     apply(A);
     expect(sum(A)).toMatchObject({ copyBlock: false, blockedBy: null });
-    expect(f.svc.applyBlock(A)).toBeNull();
+    expect(blockOf(A)).toBeNull();
   });
 
   it('similarApplied skips the reverse-flag blocker, the flagged copy when another job blocks, and a dismissed same-role job', () => {
@@ -5509,54 +5424,11 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
     }
     expect([sum(blank).matchedBy, sum(dots).matchedBy]).toEqual(['ai', 'ai']);
   });
-
-  it('appliedPosting: an applied job at the same link key, or whose submitted run landed on it; never itself or an unapplied job', () => {
-    const [a, b, c] = [mk('https://x.com/p1'), mk('https://x.com/p2'), mk('https://x.com/p3')];
-    expect(f.svc.appliedPosting('https://x.com/p1?utm_source=n', c)?.other ?? null).toBeNull(); // known link, not applied
-    apply(a);
-    expect(f.svc.appliedPosting('https://x.com/p1?utm_source=n', c)?.other ?? null).toBe(a);
-    expect(f.svc.appliedPosting('https://x.com/p1', a)?.other ?? null).toBeNull(); // itself
-    expect(f.svc.appliedPosting('nope', c)?.other ?? null).toBeNull();
-    f.handle.db.insert(applyRuns).values({ jobId: b, state: 'submitted', fieldsJson: JSON.stringify({ landedUrl: 'https://emp.example/jobs/9?ref=x' }), createdAt: new Date(f.clock.t) }).run();
-    expect(f.svc.appliedPosting('https://emp.example/jobs/9', c)?.other ?? null).toBe(b);
-    expect(f.svc.appliedPosting('https://emp.example/jobs/8', c)?.other ?? null).toBeNull();
-  });
-
-  it.each(['submitting', 'confirm'])('appliedPosting: a run at %s whose page landed on it blocks too (pending counts); a closed run does not', (state) => {
-    const [b, c] = [mk('https://x.com/n1'), mk('https://x.com/n2')];
-    const land = (jobId: number, st: string, landedUrl: string) => f.handle.db.insert(applyRuns).values({ jobId, state: st, fieldsJson: JSON.stringify({ landedUrl }), createdAt: new Date(f.clock.t) }).run();
-    land(b, 'closed', 'https://emp.example/jobs/31'); // never sent: no signal
-    land(b, state, 'https://emp.example/jobs/32');
-    expect(f.svc.appliedPosting('https://emp.example/jobs/32', c)).toEqual({ other: b, pending: state === 'confirm' });
-    expect(f.svc.appliedPosting('https://emp.example/jobs/31', c)?.other ?? null).toBeNull();
-  });
-  it('appliedPosting ignores a landedUrl that is not a URL string (never throws)', () => {
-    const [a, b, c] = [mk('https://x.com/q1'), mk('https://x.com/q2'), mk('https://x.com/q3')];
-    apply(a);
-    apply(b);
-    for (const landedUrl of [5, null, { x: 1 }, 'not a url', '']) {
-      f.handle.db.insert(applyRuns).values({ jobId: a, state: 'submitted', fieldsJson: JSON.stringify({ landedUrl }), createdAt: new Date(f.clock.t) }).run();
-    }
-    f.handle.db.insert(applyRuns).values({ jobId: b, state: 'submitted', fieldsJson: JSON.stringify({ landedUrl: 'https://emp.example/jobs/5' }), createdAt: new Date(f.clock.t) }).run();
-    expect(() => f.svc.appliedPosting('https://x.com/q9', c)).not.toThrow();
-    expect(f.svc.appliedPosting('https://emp.example/jobs/5', c)?.other ?? null).toBe(b); // a bad row does not hide a good one
-  });
-  it('appliedPosting skips a row with malformed fields_json: one bad row never throws or hides a good one', () => {
-    const [a, b, c] = [mk('https://x.com/m1'), mk('https://x.com/m2'), mk('https://x.com/m3')];
-    apply(a);
-    apply(b);
-    for (const fieldsJson of ['{not json', '', '{"landedUrl": ']) {
-      f.handle.db.insert(applyRuns).values({ jobId: a, state: 'submitted', fieldsJson, createdAt: new Date(f.clock.t) }).run();
-    }
-    f.handle.db.insert(applyRuns).values({ jobId: b, state: 'submitted', fieldsJson: JSON.stringify({ landedUrl: 'https://emp.example/jobs/6' }), createdAt: new Date(f.clock.t) }).run();
-    expect(() => f.svc.appliedPosting('https://x.com/m9', c)).not.toThrow();
-    expect(f.svc.appliedPosting('https://emp.example/jobs/6', c)?.other ?? null).toBe(b);
-  });
   it('ref names another job as a JobRef, null without a readable read, 404 for a missing job', () => {
     const [a, bare] = [add('Acme', 'Staff Eng'), mk('https://x.com/bare')];
-    expect(f.svc.ref(a)).toMatchObject({ id: a, company: 'Acme', title: 'Staff Eng' });
-    expect(f.svc.ref(bare)).toBeNull();
-    expect(() => f.svc.ref(9999)).toThrow(NotFoundException);
+    expect(refOf(a)).toMatchObject({ id: a, company: 'Acme', title: 'Staff Eng' });
+    expect(refOf(bare)).toBeNull();
+    expect(() => refOf(9999)).toThrow(NotFoundException);
   });
 
   it('stopped is stoppedByFlag even while the flagged job has no readable read (duplicateOf null in the summary)', () => {
@@ -5579,37 +5451,37 @@ describe('copies of applied jobs (similarApplied, companyJobs)', () => {
       spy.mockRestore();
       return n;
     };
-    it('an unchanged database reuses the index: the second list(), detail() and applyBlock read no runs', () => {
+    it('an unchanged database reuses the index: the second list() and summariesOf() read no runs', () => {
       const [a, b] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng')];
       expect(runReads(() => f.svc.list())).toBeGreaterThan(0);
-      expect(runReads(() => { f.svc.list(); f.svc.applyBlock(b); f.svc.summariesOf([a]); })).toBe(0);
+      expect(runReads(() => { f.svc.list(); f.svc.summariesOf([a, b]); })).toBe(0);
     });
     it('a write through this connection invalidates: the block appears right after the apply event', () => {
       const [a, b] = [add('Acme', 'Staff Eng'), add('Acme', 'Staff Eng')];
-      expect(f.svc.applyBlock(b)).toBeNull();
+      expect(blockOf(b)).toBeNull();
       apply(a);
-      expect(f.svc.applyBlock(b)).toEqual({ other: a, pending: false });
+      expect(blockOf(b)).toBe(a);
       f.svc.applyAgain(b, true);
-      expect(f.svc.applyBlock(b)).toBeNull(); // the job's own column
+      expect(blockOf(b)).toBeNull(); // the job's own column
     });
     it('a commit by another connection invalidates', () => {
       const [a, b] = [add('Acme', 'Staff Eng'), add('Acme', 'Platform Eng')];
       apply(a);
-      expect(f.svc.applyBlock(b)).toBeNull();
+      expect(blockOf(b)).toBeNull();
       const other = new Database(join(f.home, 'jobs.sqlite'));
       try { other.prepare('update jobs set duplicate_of = ? where id = ?').run(a, b); } finally { other.close(); }
-      expect(f.svc.applyBlock(b)).toEqual({ other: a, pending: false });
+      expect(blockOf(b)).toBe(a);
     });
     it('an index built inside a transaction that rolls back is not served afterwards', () => {
       const [a, b] = [add('Acme', 'Staff Eng'), add('Acme', 'Platform Eng')];
-      expect(f.svc.applyBlock(b)).toBeNull();
+      expect(blockOf(b)).toBeNull();
       expect(() => f.handle.db.transaction(() => {
         f.handle.db.update(jobs).set({ duplicateOf: a }).where(eq(jobs.id, b)).run();
         apply(a);
-        expect(f.svc.applyBlock(b)).toEqual({ other: a, pending: false });
+        expect(blockOf(b)).toBe(a);
         throw new Error('rollback');
       })).toThrow('rollback');
-      expect(f.svc.applyBlock(b)).toBeNull();
+      expect(blockOf(b)).toBeNull();
     });
   });
 
@@ -5794,6 +5666,28 @@ describe('rejected entries name their cause', () => {
   });
 });
 
+describe('auto-dismiss skips a job whose run may have sent', () => {
+  it('a fresh low score and the sweep leave it in the Inbox; a job with a closed run is dismissed', () => {
+    const scored = (url: string) => {
+      const id = mk(url);
+      f.svc.markIngested(id);
+      seedRun(f, { jobId: id, kind: 'score', state: 'done', output: scoreOut(2) });
+      return id;
+    };
+    const run = (jobId: number, state: string) => f.handle.db.insert(applyRuns).values({ jobId, state, createdAt: new Date(f.clock.t) }).run();
+    f.handle.db.update(profile).set({ autoDismissOn: true, autoDismissBelow: 5 }).run();
+    const [a, b, c] = [scored('https://a.com/j/1'), scored('https://b.com/j/1'), scored('https://c.com/j/1')];
+    run(a, 'confirm');
+    run(b, 'closed');
+    run(c, 'closed');
+    f.scoreDone(a, 2);
+    f.scoreDone(b, 2);
+    expect([status(a).status, status(b).status]).toEqual(['ingested', 'done']);
+    expect(f.svc.dismissBelowLine(5)).toEqual({ moved: 1 });
+    expect([status(a).status, status(c).status]).toEqual(['ingested', 'done']);
+  });
+});
+
 describe('auto-dismiss: Skip confirmation (quiet)', () => {
   const quiet = (on: boolean) => f.handle.db.update(profile).set({ autoDismissQuiet: on }).run();
   const scored = (url: string, score: number) => {
@@ -5882,9 +5776,9 @@ describe('Undo within ten minutes', () => {
     refused(() => f.svc.setStatus(b, 'ingested', 'user'), 'Too late to undo that move');
   });
 
-  it("the agent's own send keeps one minute", () => {
+  it("an Apply for me send keeps one minute", () => {
     const id = inbox();
-    f.svc.setStatus(id, 'applied', 'user', { agentSignal: true });
+    agentSend(f, id);
     f.clock.t += MIN + 1;
     refused(() => f.svc.undoMove(id, newest(id).id), 'Too late to undo that move');
     refused(() => f.svc.setStatus(id, 'ingested', 'user'), 'Too late to undo that move');

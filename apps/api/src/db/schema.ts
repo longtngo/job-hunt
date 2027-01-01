@@ -33,7 +33,7 @@ export const jobs = sqliteTable('jobs', {
   followUpReason: text('follow_up_reason'),
   /** The employer the user typed ("I know the client"); it wins over the post and the search. Null for none. */
   clientOverride: text('client_override'),
-  /** "Apply anyway": the user chose to apply to this copy of an applied job; null blocks Apply for me. Undo clears it. */
+  /** "Apply anyway": the user chose to apply to this copy of an applied job; null shows that you applied to another copy. Undo clears it. */
   applyAgainAt: ts('apply_again_at'),
   /** The staleOkKey a dismissed Score stale label was made under; null: not dismissed. */
   staleOk: text('stale_ok'),
@@ -192,7 +192,7 @@ export const profile = sqliteTable('profile', {
   /** Most tool calls the AI may make per answer (chat, essay draft); 1-50. */
   toolCalls: integer('tool_calls').notNull().default(TOOL_CALLS_DEFAULT),
   applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
-  /** Labs switch "Apply for me (Beta)": off for a new install; migration 0032 turns it on for an install that already has a profile row. */
+  /** Not read any more: the switch of Apply for me, removed (backlog 292). So are the other apply settings and the Greenhouse login of this table. */
   applyEnabled: integer('apply_enabled', { mode: 'boolean' }).notNull().default(false),
   /** The user's score weights as JSON; null = none saved, so the score weighs every criterion equally. */
   scoreWeights: text('score_weights'),

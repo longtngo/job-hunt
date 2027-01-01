@@ -18,10 +18,9 @@ vi.setSystemTime(NOW);
 const calls: { method: string; url: string; body: unknown }[] = [];
 /** A path that is refused, and how. */
 let refuse: Record<string, { status: number; body: object }> = {};
-let queued: { queued: { jobId: number; runId: number }[]; skipped: { jobId: number; why: string }[] };
 beforeEach(() => {
   vi.setSystemTime(NOW);
-  calls.length = 0; refuse = {}; queued = { queued: [{ jobId: 1, runId: 7 }], skipped: [] };
+  calls.length = 0; refuse = {};
   localStorage.clear(); vi.mocked(toast).mockClear(); vi.mocked(toast.error).mockClear();
   const rec = (answer: () => object) => async ({ request }: { request: Request }) => {
     const text = await request.text();
@@ -33,9 +32,8 @@ beforeEach(() => {
   const ok = rec(() => ({ eventId: 41 }));
   server.use(
     http.patch('*/api/jobs/:id/status', ok), http.post('*/api/jobs/:id/status/undo', ok), http.post('*/api/jobs/rejected/ok', ok), http.post('*/api/jobs/rejected/ok/undo', ok),
-    http.post('*/api/jobs/:id/move-back', ok), http.post('*/api/jobs/:id/move-back/undo', ok), http.post('*/api/apply', rec(() => queued)),
+    http.post('*/api/jobs/:id/move-back', ok), http.post('*/api/jobs/:id/move-back/undo', ok),
     http.get('*/api/jobs/:id/runs', () => HttpResponse.json([])),
-    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: true })),
   );
 });
 afterEach(cleanup);
@@ -48,15 +46,12 @@ const waiting = (o: Partial<JobDetail> = {}) => detail(1, { url: URL1, ...o });
 const closedDetail = (o: Partial<JobDetail> = {}) => waiting({ status: 'done', outcome: 'Abandoned', appMoved: true, ...o });
 const lists = (c = closing(), o: Partial<Lists> = {}): Lists => ({ rejected: [], closed: [c], ...o });
 
-const onOpenRun = vi.fn();
-const mount = async (d: JobDetail, props: { lists?: Lists; closedUnder?: boolean; toDecide?: boolean; basics?: boolean; closedEveryHours?: null; onOpen?: (id: number) => void } = {}) => {
+const mount = async (d: JobDetail, props: { lists?: Lists; closedUnder?: boolean; toDecide?: boolean; closedEveryHours?: null; onOpen?: (id: number) => void } = {}) => {
   server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
-  const qc = testQueryClient(false);
-  qc.setQueryData(['profile'], { apply: { basicsConfirmed: props.basics ?? true }, ...(props.closedEveryHours === null && { closedEveryHours: null }) });
-  onOpenRun.mockClear();
-  render(<QueryClientProvider client={qc}><DetailSheet id={1} lists={props.lists} closedUnder={props.closedUnder} toDecide={props.toDecide} onClose={vi.fn()} onOpenRun={onOpenRun} onOpen={props.onOpen} /></QueryClientProvider>);
+  const qc = testQueryClient();
+  qc.setQueryData(['profile'], props.closedEveryHours === null ? { closedEveryHours: null } : {});
+  render(<QueryClientProvider client={qc}><DetailSheet id={1} lists={props.lists} closedUnder={props.closedUnder} toDecide={props.toDecide} onClose={vi.fn()} onOpen={props.onOpen} /></QueryClientProvider>);
   await screen.findByRole('toolbar', { name: 'Actions for Co1' });
-  await waitFor(() => expect(qc.getQueryData(['apply'])).toBeTruthy());
   return qc;
 };
 const under = (o: Parameters<typeof mount>[1] = {}, d = waiting()) => mount(d, { lists: lists(), closedUnder: true, ...o });
@@ -67,7 +62,6 @@ const note = () => document.querySelector<HTMLElement>('[data-closed-note]');
 const lines = () => [...note()!.querySelectorAll('p > *')].map((e) => e.textContent);
 const facts = () => document.querySelector<HTMLElement>('[data-facts]')!;
 const said = () => vi.mocked(toast).mock.calls.map((c) => c[0]);
-const errors = () => vi.mocked(toast.error).mock.calls.map((c) => c[0]);
 const undoOf = () => (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { undo: { said: string; run: () => Promise<unknown> } }).undo;
 const run = () => act(async () => { await undoOf().run(); });
 const sent = () => calls.map((c) => `${c.method} ${c.url}`);
@@ -146,7 +140,7 @@ describe('a job read as done while the list still has it to decide', () => {
 describe('a post that closed while the job was open', () => {
   it.each([['before', waiting()], ['after', closedDetail({ statusChangedAt: new Date().toISOString() })]])('keeps To decide\'s buttons and facts, %s the job is read again', async (_n, d) => {
     await under({}, d);
-    expect(names()).toEqual(['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied', 'Apply for me']);
+    expect(names()).toEqual(['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied']);
     expect(lines()[0]).toBe('Post closed.');
     expect(facts().textContent).toContain('Added ');
     expect(facts().textContent).not.toMatch(/Filtered|Set aside|Post open/);
@@ -156,7 +150,7 @@ describe('a post that closed while the job was open', () => {
   it('once read again, the facts line keeps the day it had while it waited', async () => {
     let now = waiting({ statusChangedAt: new Date(Date.now() - 5 * DAY).toISOString() });
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(now)));
-    const qc = testQueryClient(false);
+    const qc = testQueryClient();
     const view = (p: { closedUnder?: boolean; lists?: Lists }) => <QueryClientProvider client={qc}><DetailSheet id={1} onClose={vi.fn()} {...p} /></QueryClientProvider>;
     const { rerender } = render(view({}));
     await screen.findByText('Added 5 days ago');
@@ -177,7 +171,7 @@ describe('a post that closed while the job was open', () => {
   ])('once read again, the facts line of a job %s stays as it was', async (_n, was, line) => {
     let now = waiting(was);
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(now)));
-    const qc = testQueryClient(false);
+    const qc = testQueryClient();
     const view = (p: { closedUnder?: boolean; lists?: Lists }) => <QueryClientProvider client={qc}><DetailSheet id={1} onClose={vi.fn()} {...p} /></QueryClientProvider>;
     const { rerender } = render(view({}));
     await screen.findByText(line);
@@ -267,49 +261,6 @@ describe('a post that closed while the job was open', () => {
     press(name);
     await waitFor(() => expect(said()).toEqual([expect.stringMatching(/^(Moved Co1 to Applied|Snoozed Co1 until .*)\.$/)]));
   });
-
-  it('Apply for me moves it back first, then starts', async () => {
-    await under();
-    press('Apply for me');
-    await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith(7, 1));
-    expect(calls).toEqual([{ method: 'POST', url: 'jobs/1/move-back', body: { eventId: 55 } }, { method: 'POST', url: 'apply', body: { ids: [1] } }]);
-    expect(said()).toEqual([]);
-    expect(errors()).toEqual([]);
-  });
-
-  it('a move back that is refused starts nothing', async () => {
-    refuse['jobs/1/move-back'] = { status: 409, body: { message: 'Not listed any more.' } };
-    await under();
-    press('Apply for me');
-    await waitFor(() => expect(errors()).toEqual(['Not listed any more.']));
-    expect(sent()).toEqual(['POST jobs/1/move-back']);
-  });
-
-  it('a start that fails after the move back says both', async () => {
-    refuse.apply = { status: 500, body: { message: 'The agent is off.' } };
-    await under();
-    press('Apply for me');
-    await waitFor(() => expect(errors()).toEqual(['Co1 is back in To decide, but did not start. The agent is off.']));
-    expect(sent()).toEqual(['POST jobs/1/move-back', 'POST apply']);
-    expect(onOpenRun).not.toHaveBeenCalled();
-  });
-
-  it('a start that skips the job after the move back says why', async () => {
-    queued = { queued: [], skipped: [{ jobId: 1, why: 'url-refused' }] };
-    await under();
-    press('Apply for me');
-    await waitFor(() => expect(errors()).toEqual(["Co1 is back in To decide, but did not start: the agent doesn't open this job's link."]));
-    expect(onOpenRun).not.toHaveBeenCalled();
-  });
-
-  it('with the basics unconfirmed, it moves back, says so, and asks for them', async () => {
-    server.use(http.get('*/api/apply/basics', () => HttpResponse.json({ fullName: '', email: '', phone: '', city: '' })), http.get('*/api/profile', () => HttpResponse.json({ apply: {} })));
-    await under({ basics: false });
-    press('Apply for me');
-    await waitFor(() => expect(said()).toEqual(['Co1 moved back to To decide.']));
-    expect(document.querySelector('[data-basics]')).toBeTruthy();
-    expect(sent()).toEqual(['POST jobs/1/move-back']);
-  });
 });
 
 describe('what the last check of a waiting job said', () => {
@@ -382,9 +333,9 @@ describe('a copy that is back because the post it copied closed', () => {
   it('the note is there while a step of the job has failed', async () => {
     const d = waiting({ backFrom: 9, status: 'initialized', error: { run: 'score', kind: 'unknown', message: 'x' } });
     server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
-    const qc = testQueryClient(false);
-    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
-    render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} /></QueryClientProvider>);
+    const qc = testQueryClient();
+    qc.setQueryData(['profile'], {});
+    render(<QueryClientProvider client={qc}><DetailSheet id={1} onClose={vi.fn()} /></QueryClientProvider>);
     // Such a job may have no toolbar to wait for: wait for the box in its place.
     await waitFor(() => expect(box()).toBeTruthy());
     expect(box()!.textContent).toContain('Back because the post it copied has closed.');

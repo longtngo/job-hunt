@@ -13,14 +13,12 @@ const realMatchMedia = window.matchMedia;
 afterEach(() => { window.matchMedia = realMatchMedia; });
 const phone = () => { window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }); };
 
-const applyData = (enabled: boolean) => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled, needsYou: 0 });
-const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: { fullName: 'Alex Rivera' }, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
+const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: { fullName: 'Alex Rivera' }, toolCalls: 8 };
 
 beforeEach(() => {
   localStorage.clear();
   vi.mocked(toast).mockClear();
   server.use(
-    http.get('*/api/apply', () => applyData(true)),
     http.get('*/api/skills', () => HttpResponse.json(skillsData())),
     http.get('*/api/profile', () => HttpResponse.json(PROFILE)),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
@@ -80,7 +78,7 @@ describe('SettingsPage', () => {
     expect(screen.queryByText('LinkedIn profile')).toBeNull();
   });
 
-  it.each([[false, 'LinkedIn, Greenhouse'], [true, 'LinkedIn, Greenhouse, Claude']])('the Accounts row names what its page shows: desktop app %s', async (shell, hint) => {
+  it.each([[false, 'LinkedIn'], [true, 'LinkedIn, Claude']])('the Accounts row names what its page shows: desktop app %s', async (shell, hint) => {
     let asked = false;
     server.use(
       http.get('*/api/health', () => HttpResponse.json({ ok: true, shell })),
@@ -162,19 +160,16 @@ describe('SettingsPage', () => {
     const onTab = vi.fn();
     renderWithClient(<SettingsPage tab="apply" onTab={onTab} />);
     expect(current()).toEqual(['Application answers']);
-    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Application details' })).toBeTruthy();
     fireEvent.click(rowFor('Labs'));
     expect(onTab).toHaveBeenCalledWith('labs');
   });
 
-  it.each([[false, 0, 'Answers you saved earlier. Essays are never saved.'], [true, 1, 'Answers you gave the agent. It uses them on the next application that asks the same thing, and tells you when it does. Essays are never saved.']])('Application answers with Apply for me enabled=%s: %s details section, and the saved answers always', async (enabled, n, hint) => {
-    server.use(http.get('*/api/apply', () => applyData(enabled)));
+  it('Application answers has the details and the saved answers, and the details link to them', async () => {
     renderWithClient(<SettingsPage tab="apply" />);
-    expect(await screen.findByText(hint)).toBeTruthy();
-    await waitFor(() => expect(screen.queryAllByRole('heading', { name: 'Application details' })).toHaveLength(n));
-    expect(screen.queryAllByRole('heading', { name: 'Apply for me' })).toHaveLength(n);
+    expect(await screen.findByRole('heading', { name: 'Application details' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Saved answers' }).closest('section')?.id).toBe('saved-answers');
-    if (enabled) expect((await screen.findByRole('link', { name: 'Saved answers' })).getAttribute('href')).toBe('#saved-answers');
+    expect((await screen.findByRole('link', { name: 'Saved answers' })).getAttribute('href')).toBe('#saved-answers');
   });
 
   it('a phone shows the list first; a page replaces it with its title focused, and Back returns to its row', async () => {

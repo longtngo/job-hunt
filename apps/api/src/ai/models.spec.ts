@@ -30,29 +30,7 @@ describe('settingsFor turn cap follows the tool call limit', () => {
   });
 });
 
-describe('aiModels', () => {
-  const settings = (m: unknown) => (m as { settings: Record<string, unknown> }).settings;
-  it('asks for servers only for the essay task (not parse), on every model built', () => {
-    const home = mkdtempSync(join(tmpdir(), 'jh-models-'));
-    try {
-      let include = 'a';
-      const asked: string[] = [];
-      const models = aiModels(home, (f) => { asked.push(f); return [{ ...server, argv: ['reports-mcp', `--include=${include}`] }]; });
-      expect(settings(models.applyEssay()).mcpServers).toMatchObject({ reports: { args: ['--include=a'] } });
-      include = 'b';
-      expect(settings(models.applyEssay()).mcpServers).toMatchObject({ reports: { args: ['--include=b'] } });
-      expect(settings(models.parse())).not.toHaveProperty('mcpServers');
-      // The side chat never asks: its servers come only through opts.
-      expect(settings(models.chat())).not.toHaveProperty('mcpServers');
-      expect(settings(models.chat())).toMatchObject({ tools: ['WebSearch'], permissionMode: 'bypassPermissions', maxTurns: 12 });
-      expect(asked).toEqual(['essay', 'essay']);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('the chat and essay MCP arms', () => {
+describe('the chat MCP arm', () => {
   const home = mkdtempSync(join(tmpdir(), 'jh-models-'));
   afterAll(() => rmSync(home, { recursive: true, force: true }));
   const settings = (m: unknown) => (m as { settings: Record<string, any> }).settings;
@@ -73,16 +51,11 @@ describe('the chat and essay MCP arms', () => {
     expect(s.env).toEqual({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' });
     expect(s.hooks.PreToolUse[0].matcher).toBe('^mcp__');
   });
-  it('the essay MCP arm has the same env and hooks', () => {
-    const s = settingsFor('applyEssay', [server], '/c') as Record<string, any>;
-    expect(s.env).toEqual({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' });
-    expect(s.hooks.PreToolUse[0].matcher).toBe('^mcp__');
-  });
-  it('aiModels asks for chat servers only through opts', () => {
-    const asked: string[] = [];
-    const models = aiModels(home, (f) => { asked.push(f); return []; });
-    expect(settings(models.chat({ servers: [server] })).mcpServers).toHaveProperty('reports');
-    expect(asked).not.toContain('chat');
+  it('gives no task a server: only the chat has them, through opts', () => {
+    const { chat, ...tasks } = aiModels(home);
+    for (const [name, make] of Object.entries(tasks)) expect(mcpAttached((make as () => unknown)()), name).toBe(false);
+    expect(mcpAttached(chat())).toBe(false);
+    expect(mcpAttached(chat({ servers: [server] }))).toBe(true);
   });
   it('onMcpStatusChange forwards servers', () => {
     const onMcpStatus = vi.fn();
@@ -114,34 +87,6 @@ describe('mcpAttached', () => {
     expect(mcpAttached('haiku')).toBe(false);
     expect(mcpAttached(null)).toBe(false);
   });
-  it('is what aiModels builds: attached for the essay with a server, not otherwise', () => {
-    const home = mkdtempSync(join(tmpdir(), 'jh-models-'));
-    try {
-      const on = aiModels(home, () => [{ ...server, argv: ['x'], env: {}, tools: ['t'] }]);
-      expect([mcpAttached(on.applyEssay()), mcpAttached(on.parse())]).toEqual([true, false]);
-      expect(mcpAttached(aiModels(home).applyEssay())).toBe(false);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-  it('an essay draft asked with no MCP server has none, and never asks for the list', () => {
-    const home = mkdtempSync(join(tmpdir(), 'jh-models-'));
-    try {
-      const mcpFor = vi.fn(() => [{ ...server, argv: ['x'], env: {}, tools: ['t'] }]);
-      const models = aiModels(home, mcpFor);
-      const none = models.applyEssay({ mcp: false });
-      expect(mcpAttached(none)).toBe(false);
-      // A value the type does not allow gets no server either.
-      expect(mcpAttached(models.applyEssay({ mcp: null as never }))).toBe(false);
-      expect(mcpFor).not.toHaveBeenCalled();
-      expect((none as unknown as { settings: unknown }).settings).toStrictEqual(settingsFor('applyEssay', [], join(home, 'ai-cwd')));
-      // Nothing sticks: the next callers, with no option or an empty one, get the ticked server as before.
-      expect([mcpAttached(models.applyEssay()), mcpAttached(models.applyEssay({}))]).toEqual([true, true]);
-      expect(mcpFor.mock.calls).toEqual([['essay'], ['essay']]);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
 });
 
 
@@ -172,12 +117,6 @@ describe('every CLI call has file attachments off', () => {
       expect((aiModels(home)[task]() as unknown as { modelId: string }).modelId).toBe('claude-sonnet-5-6');
       expect(TOOLS[task]).toEqual([]);
     }
-  });
-  it('the MCP arm keeps it: an essay model with a server attached', () => {
-    expect(settingsFor('applyEssay', [server], '/c').env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
-    const model = aiModels(home, () => [server])['applyEssay']() as unknown as { settings: { env?: Record<string, string>; mcpServers?: object } };
-    expect(model.settings.mcpServers).toBeDefined();
-    expect(model.settings.env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' });
   });
 });
 

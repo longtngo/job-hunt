@@ -21,7 +21,7 @@ beforeEach(() => {
     http.get('*/api/jobs', () => HttpResponse.json({ noProfile: false, rejected: [], line: 5, jobs: [1, 2].map((id) => job(id) as JobSummary) })),
     http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id)))),
     http.get('*/api/skills', () => HttpResponse.json(skillsData())),
-    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),

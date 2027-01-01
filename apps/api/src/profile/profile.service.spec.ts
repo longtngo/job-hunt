@@ -150,7 +150,7 @@ describe('the version follows the resume applications get (backlog 246)', () => 
   it('a write with no text in it does not look the resume up', () => {
     const prepare = vi.spyOn(handle.sqlite, 'prepare');
     const sql = () => prepare.mock.calls.map(([q]) => q).join();
-    svc.setApplyPaused(true);
+    svc.addLinkedin();
     expect(sql()).not.toContain('from "career"');
     svc.update({ resumeText: 'cv' });
     expect(sql()).toContain('from "career"');
@@ -578,24 +578,11 @@ describe('I11 profile version', () => {
     expect(row().version).toBe(1);
   });
 
-  it('apply details, stop and keep-open save without bumping the version; paused persists', () => {
+  it('apply details save without bumping the version', () => {
     const v = svc.get().version;
-    const out = svc.update({ apply: { fullName: 'Ada L', veteran: 'Decline to self-identify' }, applyStop: 'never', applyKeepOpenMin: 30 });
-    expect(out).toMatchObject({ apply: { fullName: 'Ada L', veteran: 'Decline to self-identify' }, applyStop: 'never', applyKeepOpenMin: 30, version: v });
-    expect(svc.update({ useLearned: false }).applyStop).toBe('never'); // left out: kept
-    expect(svc.update({ applyReviewAt: 'end' })).toMatchObject({ applyReviewAt: 'end', applyStop: 'never', version: v });
-    expect(svc.update({ useLearned: true }).applyReviewAt).toBe('end'); // left out: kept
-    handle.db.update(profile).set({ applyReviewAt: 'final' }).where(eq(profile.id, 1)).run();
-    expect(svc.get().applyReviewAt).toBe('page'); // an unknown stored value is page, the safe side
+    const out = svc.update({ apply: { fullName: 'Ada L', veteran: 'Decline to self-identify' } });
+    expect(out).toMatchObject({ apply: { fullName: 'Ada L', veteran: 'Decline to self-identify' }, version: v });
     expect(() => svc.update({ apply: { authorizedUs: 'Maybe' } as never })).toThrow(); // the service parses too
-    expect(svc.applyPaused()).toBe(false);
-    svc.setApplyPaused(true);
-    expect(svc.applyPaused()).toBe(true);
-    expect(row().applyEnabled).toBe(false);
-    svc.setApplyEnabled(true);
-    expect(row().applyEnabled).toBe(true);
-    svc.setApplyEnabled(false);
-    expect(row().applyEnabled).toBe(false);
     expect(svc.get().version).toBe(v);
   });
 
@@ -678,7 +665,7 @@ describe('GET', () => {
   it('shape: defaults, then filled', async () => {
     // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
     // change to the default breaks this pin instead of passing through it.
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, applyResume: null, applyResumeSource: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, closedEveryHours: 24, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, applyResume: null, applyResumeSource: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, toolCalls: 8, closedEveryHours: 24, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

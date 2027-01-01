@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
 import { renderWithClient } from '../../test/fixtures';
-import { AddIntegrationDialog } from './AddIntegrationDialog';
+import { LinkedinLoginDialog } from './LinkedinLoginDialog';
 import { toast } from '@/lib/messages';
 
 vi.mock('@/lib/messages', async (orig) => ({ ...await orig<typeof import('@/lib/messages')>(), toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -13,7 +13,6 @@ const V = '*/api/integrations/linkedin/view';
 afterEach(async () => { cleanup(); await new Promise((r) => setTimeout(r, 50)); });
 const btn = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const has = (name: string) => screen.queryByRole('button', { name }) != null;
-const service = (name: 'LinkedIn' | 'Greenhouse') => screen.getByRole('button', { name: new RegExp(`^${name}`) });
 /** A click on the scrim: Radix takes a primary-button pointerdown outside as dismissal once the click follows. */
 const clickOutside = () => {
   const scrim = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement;
@@ -38,58 +37,28 @@ function serve(frame: object = { seq: 1, viewId: 'v1', state: 'open', jpeg: 'AAA
   );
   return log;
 }
-const render = (start: 1 | 2, linkedinAdded = false, more: { site?: 'linkedin' | 'greenhouse'; greenhouseAdded?: boolean } = {}) => {
+const render = (added = false) => {
   const onClose = vi.fn();
-  return { onClose, ...renderWithClient(<AddIntegrationDialog start={start} linkedinAdded={linkedinAdded} onClose={onClose} {...more} />) };
+  return { onClose, ...renderWithClient(<LinkedinLoginDialog added={added} onClose={onClose} />) };
 };
 
-describe('AddIntegrationDialog', () => {
-  it('step 1 lists the services; pressing LinkedIn goes to step 2 and starts the view', async () => {
+describe('LinkedinLoginDialog', () => {
+  it('starts the view at once, and offers Skip only while LinkedIn is not added', async () => {
     const log = serve();
-    render(1);
-    expect(screen.getByText('Step 1 of 2. Which one?')).toBeTruthy();
-    expect(screen.getByText('Reads LinkedIn job links, interviewer pages and your own profile as you.')).toBeTruthy();
-    expect(log.starts).toBe(0);
-    fireEvent.click(service('LinkedIn'));
-    expect(screen.getByText(/^Step 2 of 2\. This is the app's own browser, live\./)).toBeTruthy();
+    render();
+    expect(screen.getByText(/^This is the app's own browser, live\./)).toBeTruthy();
     expect(screen.getByText('When LinkedIn shows your feed, this closes by itself.')).toBeTruthy();
+    expect(has('Skip, and add my profile as a PDF or text')).toBe(true);
     await waitFor(() => expect(log.starts).toBe(1));
-  });
-
-  it('step 1 with both added: neither can be pressed', () => {
-    const log = serve();
-    render(1, true, { greenhouseAdded: true });
-    expect(screen.getAllByText('Already added.')).toHaveLength(2);
-    for (const x of [service('LinkedIn'), service('Greenhouse')]) {
-      expect(x.getAttribute('aria-disabled')).toBe('true');
-      fireEvent.click(x);
-    }
-    expect(screen.getByText('Step 1 of 2. Which one?')).toBeTruthy();
-    expect(log.starts).toBe(0);
-  });
-
-  it('opens on the service that can still be added, not the refused one, and gives focus back to the opener on close', async () => {
-    const opener = document.body.appendChild(document.createElement('button'));
-    opener.focus();
-    const { unmount } = render(1, true);
-    await waitFor(() => expect(document.activeElement).toBe(service('Greenhouse')));
-    unmount();
-    await waitFor(() => expect(document.activeElement).toBe(opener));
-    opener.remove();
-  });
-
-  it('step 1 with LinkedIn added: it says "Already added." and pressing it does nothing', () => {
-    render(1, true);
-    fireEvent.click(service('LinkedIn'));
-    expect(screen.getByText('Step 1 of 2. Which one?')).toBeTruthy();
-    expect(screen.getByText('Already added.')).toBeTruthy();
-    expect(service('Greenhouse').getAttribute('aria-disabled')).toBeNull();
+    cleanup();
+    render(true);
+    expect([has('Skip, and add my profile as a PDF or text'), has('Cancel')]).toEqual([false, true]);
   });
 
   it('left another way than by its own buttons (the page is gone), the login says it was closed; Cancel says nothing', async () => {
     serve();
     vi.mocked(toast).mockClear();
-    const a = render(2);
+    const a = render();
     await screen.findByRole('img');
     fireEvent.click(btn('Cancel'));
     a.unmount();
@@ -97,23 +66,15 @@ describe('AddIntegrationDialog', () => {
     expect(toast).not.toHaveBeenCalled();
     cleanup();
     serve();
-    const b = render(2);
+    const b = render();
     await screen.findByRole('img');
     b.unmount();
     await waitFor(() => expect(toast).toHaveBeenCalledWith('The LinkedIn login was closed, because you left the page.', { id: 'login-left' }));
   });
 
-  it('step 1 Cancel closes without starting anything', async () => {
-    const log = serve();
-    const { onClose } = render(1);
-    fireEvent.click(btn('Cancel'));
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(log.starts).toBe(0);
-  });
-
   it('Skip: POSTs /integrations/linkedin and closes', async () => {
     const log = serve();
-    const { onClose } = render(2);
+    const { onClose } = render();
     await screen.findByRole('img');
     fireEvent.click(btn('Skip, and add my profile as a PDF or text'));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -123,7 +84,7 @@ describe('AddIntegrationDialog', () => {
   it('Skip that fails shows the error and stays open', async () => {
     serve();
     server.use(http.post('*/api/integrations/linkedin', () => HttpResponse.json({ message: 'Could not add.' }, { status: 500 })));
-    const { onClose } = render(2);
+    const { onClose } = render();
     fireEvent.click(btn('Skip, and add my profile as a PDF or text'));
     expect((await screen.findByRole('alert')).textContent).toBe('Could not add.');
     expect(onClose).not.toHaveBeenCalled();
@@ -131,7 +92,7 @@ describe('AddIntegrationDialog', () => {
 
   it('Cancel sends DELETE view', async () => {
     const log = serve();
-    const { onClose, unmount } = render(2);
+    const { onClose, unmount } = render();
     await screen.findByRole('img');
     fireEvent.click(btn('Cancel'));
     expect(onClose).toHaveBeenCalledOnce();
@@ -139,11 +100,11 @@ describe('AddIntegrationDialog', () => {
     await waitFor(() => expect(log.deletes).toBe(1));
   });
 
-  it('step 2 stays open on Escape and on a click outside; Escape in the view goes to the page', async () => {
+  it('stays open on Escape and on a click outside; Escape in the view goes to the page', async () => {
     const log = serve();
     const inputs: unknown[] = [];
     server.use(http.post(`${V}/input`, async ({ request }) => { inputs.push(await request.json()); return new HttpResponse(null, { status: 204 }); }));
-    const { onClose, unmount } = render(2);
+    const { onClose, unmount } = render();
     await screen.findByRole('img');
     await new Promise((r) => setTimeout(r, 10)); // Radix registers its outside-click listener a tick after open
     const view = screen.getByLabelText('LinkedIn page: click and type here');
@@ -159,35 +120,9 @@ describe('AddIntegrationDialog', () => {
     await waitFor(() => expect(log.deletes).toBe(1));
   });
 
-  it.each([
-    ['Escape', () => fireEvent.keyDown(document.body, { key: 'Escape' })],
-    ['a click outside', clickOutside],
-  ])('step 1 still closes on %s (the same events the step 2 test sends)', async (_, dismiss) => {
-    const { onClose } = render(1);
-    await new Promise((r) => setTimeout(r, 10));
-    dismiss();
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
-  it('Back returns to step 1 and closes the view; no Back when LinkedIn is already added', async () => {
-    const log = serve();
-    render(2);
-    await screen.findByRole('img');
-    fireEvent.click(btn('Back'));
-    expect(screen.getByText('Step 1 of 2. Which one?')).toBeTruthy();
-    await waitFor(() => expect(log.deletes).toBe(1));
-  });
-
-  it('no Back when opened for an added LinkedIn', () => {
-    serve();
-    render(2, true);
-    expect(has('Back')).toBe(false);
-    expect(has('Cancel')).toBe(true);
-  });
-
   it('logged-in shows LinkedIn connected with the name, and Read my profile / Not now', async () => {
     const log = serve({ seq: 1, viewId: 'v1', state: 'logged-in', name: '-Ann $x|[y]*' });
-    const { onClose } = render(2);
+    const { onClose } = render();
     expect(await screen.findByText('LinkedIn is connected')).toBeTruthy();
     expect(screen.getByText('Logged in as -Ann $x|[y]*.')).toBeTruthy();
     expect(screen.getByText(/Read your profile now, so that scoring knows more than your resume says\?/)).toBeTruthy();
@@ -200,7 +135,7 @@ describe('AddIntegrationDialog', () => {
   it('Read my profile that fails shows the error and stays open', async () => {
     serve({ seq: 1, viewId: 'v1', state: 'logged-in', name: 'Ann' });
     server.use(http.post('*/api/integrations/linkedin/profile/read', () => HttpResponse.json({ message: 'Close the LinkedIn login first.' }, { status: 409 })));
-    const { onClose } = render(2);
+    const { onClose } = render();
     fireEvent.click(await screen.findByRole('button', { name: 'Read my profile' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Close the LinkedIn login first.');
     expect(onClose).not.toHaveBeenCalled();
@@ -208,7 +143,7 @@ describe('AddIntegrationDialog', () => {
 
   it('logged-in without a name has no "Logged in as"; Not now closes without reading', async () => {
     const log = serve({ seq: 1, viewId: 'v1', state: 'logged-in' });
-    const { onClose } = render(2);
+    const { onClose } = render();
     await screen.findByText('LinkedIn is connected');
     expect(screen.queryByText(/Logged in as/)).toBeNull();
     fireEvent.click(btn('Not now'));
@@ -228,7 +163,7 @@ describe('a wizard write that fails after the page is gone', () => {
     const gate = new Promise<void>((r) => (release = r));
     let hits = 0;
     server.use(http.post(path, async () => { hits++; await gate; return HttpResponse.json({ message: 'boom' }, { status: 500 }); }));
-    const { unmount } = render(2);
+    const { unmount } = render();
     fireEvent.click(await screen.findByRole('button', { name }));
     await waitFor(() => expect(hits).toBe(1));
     unmount();
@@ -249,76 +184,12 @@ describe('a wizard write that succeeds after the dialog is gone', () => {
     const gate = new Promise<void>((r) => (release = r));
     let hits = 0;
     server.use(http.post(path, async () => { hits++; await gate; return HttpResponse.json({}, { status: 202 }); }));
-    const { onClose, unmount } = render(2);
+    const { onClose, unmount } = render();
     fireEvent.click(await screen.findByRole('button', { name }));
     await waitFor(() => expect(hits).toBe(1));
     unmount();
     release();
     await new Promise((r) => setTimeout(r, 100));
     expect(onClose).not.toHaveBeenCalled();
-  });
-
-  describe('Greenhouse', () => {
-    const G = '*/api/integrations/greenhouse';
-    /** Greenhouse's view that opens and waits; records the add, starts and deletes. */
-    const serveG = (add: { status: number; message?: string } = { status: 200 }) => {
-      const log = { adds: 0, starts: 0, deletes: 0, order: [] as string[] };
-      let first = true;
-      server.use(
-        http.post(G, () => { log.adds++; log.order.push('add'); return add.status === 200 ? HttpResponse.json({}) : HttpResponse.json({ message: add.message }, { status: add.status }); }),
-        http.post(`${G}/view`, () => { log.starts++; log.order.push('start'); return HttpResponse.json({}); }),
-        http.delete(`${G}/view`, () => { log.deletes++; return HttpResponse.json({}); }),
-        http.get(`${G}/view/frame`, () => { if (!first) return new HttpResponse(null, { status: 204 }); first = false; return HttpResponse.json({ seq: 1, viewId: 'g1', state: 'open', jpeg: 'AAAA', path: '/users/sign_in' }); }),
-      );
-      return log;
-    };
-
-    it('step 1 with Apply for me off: the Greenhouse blurb does not say it fills forms', async () => {
-      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
-      serveG();
-      render(1);
-      expect(await screen.findByText("Log in to Greenhouse in the app's own browser.")).toBeTruthy();
-      expect(document.body.textContent).not.toMatch(/fills/);
-    });
-
-    it('step 1 offers Greenhouse; pressing it adds it, then logs in through its own view', async () => {
-      const log = serveG();
-      render(1);
-      expect(screen.getByText('Log in to Greenhouse so it fills in your details and resume on its forms.')).toBeTruthy();
-      fireEvent.click(service('Greenhouse'));
-      expect(await screen.findByText('Log in to Greenhouse', { selector: '[data-slot="dialog-title"]' })).toBeTruthy();
-      expect(screen.getByText('When you are logged in to Greenhouse, this closes by itself.')).toBeTruthy();
-      expect(await screen.findByRole('img', { name: "Greenhouse page in the app's browser" })).toBeTruthy();
-      expect(log.order).toEqual(['add', 'start']); // the API refuses a view before the add
-      expect(has('Skip, and add my profile as a PDF or text')).toBe(false);
-    });
-
-    it('a refused add stays on step 1 with the message and no view', async () => {
-      const log = serveG({ status: 500, message: "Couldn't add Greenhouse." });
-      render(1);
-      fireEvent.click(service('Greenhouse'));
-      expect((await screen.findByRole('alert')).textContent).toBe("Couldn't add Greenhouse.");
-      expect(screen.getByText('Step 1 of 2. Which one?')).toBeTruthy();
-      expect(log.starts).toBe(0);
-    });
-
-    it('opened from an added Greenhouse (Log in): step 2 at once, no Back, no Skip', async () => {
-      const log = serveG();
-      render(2, false, { site: 'greenhouse', greenhouseAdded: true });
-      await screen.findByRole('img');
-      expect(log.adds).toBe(0);
-      expect(has('Back') || has('Skip, and add my profile as a PDF or text')).toBe(false);
-      expect(has('Cancel')).toBe(true);
-    });
-
-    it('logged in closes the dialog: no LinkedIn profile step', async () => {
-      server.use(
-        http.post(`${G}/view`, () => HttpResponse.json({})),
-        http.get(`${G}/view/frame`, () => HttpResponse.json({ seq: 1, viewId: 'g1', state: 'logged-in' })),
-      );
-      const { onClose } = render(2, false, { site: 'greenhouse', greenhouseAdded: true });
-      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-      expect(screen.queryByText('LinkedIn is connected')).toBeNull();
-    });
   });
 });

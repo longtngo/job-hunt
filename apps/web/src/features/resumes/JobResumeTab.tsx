@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { plural, type ReviewDraft } from '@jh/shared';
-import { useApplyEnabled, useGeneralResume, useJobResume, useJobResumeAct } from '@/api/hooks';
+import { useGeneralResume, useJobResume, useJobResumeAct } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { unsay } from '@/lib/messages';
@@ -12,7 +12,6 @@ import { useKeepApproved } from './job-source';
 import { ACT } from './LineEditor';
 import { OpenJobReview } from './open-review';
 import { SentOther, SentView } from './SentView';
-import { applyOwn, applySays } from './status';
 import { newsId } from './useResumeNews';
 
 /** "4 changes, 1 by you, 2 of 5 checked": the draft as the window's list counts it, the person's own apart. */
@@ -42,15 +41,11 @@ export function JobResumeTab({ jobId, page, sent = false }: { jobId: number; pag
   useEffect(() => { unsay(newsId(jobId)); }, [jobId, read.data?.state]);
 
   const view = read.data;
-  const applyOn = useApplyEnabled();
   // A refused press is about the view it was made on.
   const stamp = [view?.state, view?.error, view?.review?.updatedAt, view?.approved?.at].join('|');
   useEffect(() => { make.reset(); stop.reset(); keep.reset(); }, [stamp]);
   if (!view && read.isError) return <div className="grid justify-items-start gap-2"><p role="alert">Could not load this resume.</p><Button variant="outline" className={ACT} onClick={() => { void read.refetch(); }}>Try again</Button></div>;
   if (!view || general.isPending) return <Skeleton className="h-32 w-full" />;
-  // Which resume goes out while this job has none of its own.
-  const own = applyOwn(general.data, applyOn);
-  const goes = (verb: string) => own && <p>{applySays(own, verb)}</p>;
   const failed = [make, stop, keep].map((m) => m.error && <p key={m.error.message} role="alert" className="text-destructive">{m.error.message}</p>);
   const cannot = view.cannot && <Cannot cannot={view.cannot} />;
   const start = (label: string) => <Button className={ACT} disabled={!!view.cannot || make.isPending} onClick={() => make.mutate()}>{label}</Button>;
@@ -66,7 +61,6 @@ export function JobResumeTab({ jobId, page, sent = false }: { jobId: number; pag
         <>
           <div className={BOX}>
             <h3 className="font-semibold">No optimized resume for this job</h3>
-            {goes('Apply for me sends')}
             {cannot}
             {start('Create resume')}
           </div>
@@ -92,7 +86,6 @@ export function JobResumeTab({ jobId, page, sent = false }: { jobId: number; pag
         <div className={BOX}>
           <h3 className="font-semibold">The resume was not made</h3>
           <p>{view.error}</p>
-          {goes('Apply for me uses')}
           {cannot}
           {/* A draft that cannot be read is only got past by deleting it: Try again is refused. */}
           {!view.unreadable && start('Try again')}
@@ -124,7 +117,7 @@ export function JobResumeTab({ jobId, page, sent = false }: { jobId: number; pag
         </div>
       ))}
       {failed}
-      {view.approved && (view.state === 'approved' || view.state === 'draft') && <ApprovedView view={view} own={own} newer={view.state === 'draft'} />}
+      {view.approved && (view.state === 'approved' || view.state === 'draft') && <ApprovedView view={view} newer={view.state === 'draft'} />}
     </div>
   );
 }

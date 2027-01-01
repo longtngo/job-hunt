@@ -1,8 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { APPLY_OPEN_STATES, type ClosedReason, copy, ErrorKind, errorMessage, type Look, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
+import { type ClosedReason, copy, ErrorKind, errorMessage, type Look, type MatchOutput, type ParseOutput, type ResearchOutput, type RunKind, type ScoreOutput, type ScreenOutput } from '@jh/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
-import { applyRuns, jobs, profile, rounds, runs, statusEvents } from '../db/schema';
+import { jobs, profile, rounds, runs, statusEvents } from '../db/schema';
 import { DB } from '../db/tokens';
 import type { Enqueuer } from '../jobs/enqueuer';
 import { PREREQ } from './prereq';
@@ -569,7 +569,6 @@ export class PipelineService implements Enqueuer {
         if (auto?.on && flag && aiSame(flag) && flag.confidence !== undefined && flag.confidence >= auto.min && after.duplicateOf === flag.id
           && other && !sameBoardOtherPosting(after.url, other.url)
           && after.status === 'initialized' && after.archivedAt === null && !after.byHand && after.applyAgainAt === null
-          && !tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, run.jobId), inArray(applyRuns.state, [...APPLY_OPEN_STATES]))).get()
           && !tx.select().from(statusEvents).where(eq(statusEvents.jobId, run.jobId)).all().some(isUnfold)) {
           // `next` is already undefined here: the flag stops the copy (no applyAgainAt), so nothing is queued after the cancel.
           for (const fn of this.dupMove) fn(run.jobId, run.id);

@@ -45,7 +45,7 @@ const EVERY = (): JobsData => ({
     filtered(11), filtered(12),
     failed(13), failed(14),
     reading(15), reading(16),
-    job(17, { status: 'done', outcome: 'Rejected' }), job(18, { applying: { runId: 1, state: 'running' } }),
+    job(17, { status: 'done', outcome: 'Rejected' }),
   ],
   rejected: [entry(11, { at: ago(5) }), entry(12, { at: ago(1) })],
 });
@@ -395,7 +395,6 @@ describe('the four lists', () => {
     ['a failed score run', { error: { run: 'score', kind: 'unknown', message: 'boom' } }, 'Scoring failed'],
     ['a failed re-read', { error: { run: 'read', kind: 'unknown', message: 'boom' } }, "Couldn't read the post"],
     ['research that failed on a new job', { status: 'initialized', score: null, error: { run: 'research', kind: 'unknown', message: 'boom' } }, 'Research failed'],
-    ['a stopped apply run', { applying: { runId: 1, state: 'stopped' } }, 'Apply for me stopped'],
     ['an unscored hand job', { byHand: true, score: null }, 'Not scored | $100k | Remote, Berlin'],
     ['an interview ahead', { nextRound: { n: 1, kind: 'Technical', scheduledAt: '2026-12-24T12:00:00.000Z' } }, 'Interview Dec 24 | $100k | Remote, Berlin'],
   ] as const)('third line: %s', (_n, o, text) => {
@@ -867,35 +866,9 @@ describe('guards', () => {
     expect(calls.map((c) => c.path)).toEqual(['/api/jobs/11/move-back']);
   });
 
-  it('a bulk start that queues nothing keeps Select on, with the ticks', async () => {
-    const qc = testQueryClient();
-    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
-    server.use(http.post('*/api/apply', () => HttpResponse.json({ queued: [], skipped: [{ id: 2, why: 'open' }] })));
-    await live({}, qc);
-    press('Select');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co2' }));
-    press('Start 1');
-    await screen.findByText(/couldn't start Co2/i);
-    expect((screen.getByRole('checkbox', { name: 'Select Co2' }) as HTMLInputElement).checked).toBe(true);
-  });
-
-  it('a picked job that can no longer start is dropped from the start', async () => {
-    const qc = testQueryClient();
-    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
-    await live({}, qc);
-    press('Select');
-    for (const n of [1, 2]) fireEvent.click(screen.getByRole('checkbox', { name: `Select Co${n}` }));
-    change(2, { agentApplied: true });
-    await act(async () => { await qc.refetchQueries({ queryKey: ['jobs'] }); });
-    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select Co2' })).toBeNull());
-    press('Start 1');
-    await waitFor(() => expect(calls.at(-1)!.body).toEqual({ ids: [1] }));
-  });
-
   it('the line keeps its place once shown: two passes that empty it do not move the rows up', async () => {
     data = { noProfile: false, line: 5, rejected: [], jobs: [job(1, { isNew: true, score: 9 }), job(2, { isNew: true, score: 8 }), job(3, { score: 7 })] };
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
-    await live({}, testQueryClient(false));
+    await live({}, testQueryClient());
     const bar = () => screen.getByRole('button', { name: /new as seen/ }).parentElement!;
     const line = bar();
     press('Pass on Co1');
@@ -1085,39 +1058,6 @@ describe('the line above To decide', () => {
     expect(within(row(15)).getByText('x.test/15')).toBeTruthy();
     fireEvent.click(row(15));
     expect(onOpen).toHaveBeenCalledWith(15);
-  });
-
-  it('with Apply for me on: Select, then Start in the list\'s order; a refusal is named beside the count', async () => {
-    const qc = testQueryClient();
-    qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
-    await live({}, qc);
-    press('Select');
-    for (const n of [1, 2, 6]) fireEvent.click(screen.getByRole('checkbox', { name: `Select Co${n}` }));
-    expect(screen.queryByRole('checkbox', { name: 'Select Co3' })).toBeNull();
-    press('Start 3');
-    expect(await screen.findByText("Queued 1; couldn't start Co6: the agent is already applying for this job.", { exact: false })).toBeTruthy();
-    expect(calls.at(-1)!.body).toEqual({ ids: [2, 6, 1] });
-    await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
-  });
-
-  it('Cancel ends Select and sends nothing; basics never confirmed are asked for first', async () => {
-    await live();
-    press('Select');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' }));
-    press('Start 1');
-    expect(document.querySelector('[data-basics]')).toBeTruthy();
-    press('Cancel');
-    expect(screen.queryByRole('checkbox')).toBeNull();
-    expect(document.querySelector('[data-basics]')).toBeNull();
-    expect(calls.filter((c) => c.path === '/api/apply')).toEqual([]);
-  });
-
-  it('off: no Select, and the stopped run is not named', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
-    data = { ...data, jobs: [job(1, { applying: { runId: 1, state: 'stopped' } }), job(2)] };
-    await live({}, testQueryClient(false));
-    expect(screen.queryByRole('button', { name: 'Select' })).toBeNull();
-    expect(line(1)).toContain('Berlin');
   });
 });
 
@@ -1654,17 +1594,12 @@ describe('the closed line above To decide', () => {
     expect(screen.queryByText(/not checked/)).toBeNull();
   });
 
-  it('the closed line comes before the unread links, which keep their place; Select gives it way', async () => {
+  it('the closed line comes before the unread links, which keep their place', async () => {
     data = { ...data, jobs: [...data.jobs, failed(13)] };
     await live();
     const bar = button('1 link could not be read').parentElement!.parentElement!;
     expect(bar.textContent!.indexOf('2 posts closed.')).toBeGreaterThanOrEqual(0);
     expect(bar.textContent!.indexOf('2 posts closed.')).toBeLessThan(bar.textContent!.indexOf('1 link could not be read'));
-    press('Select');
-    expect(screen.queryByText('2 posts closed.')).toBeNull();
-    expect(button('1 link could not be read')).toBeTruthy();
-    press('Cancel');
-    expect(screen.getByText('2 posts closed.')).toBeTruthy();
   });
 
   it('the line alone, with no other reason for it, still shows', async () => {
@@ -1679,43 +1614,34 @@ describe('the closed line above To decide', () => {
     return { later: () => { now += 801; }, done: () => spy.mockRestore() };
   };
   const passes = () => calls.filter((c) => c.method === 'PATCH');
-  it('the bar: the notice, then X and Select at the end of the first row; the unread link and the mark-as-seen on a second', async () => {
+  it('the bar: the notice, then X at the end of the first row; the unread link and the mark-as-seen on a second', async () => {
     data = { ...data, jobs: [...data.jobs, failed(13), job(3, { isNew: true })] };
     await live();
     const bar = button('Dismiss notice').parentElement!;
-    const x = button('Dismiss notice'), select = button('Select');
-    expect(x.nextElementSibling).toBe(select);
+    const x = button('Dismiss notice');
     expect(x.previousElementSibling!.textContent).toContain('2 posts closed.');
-    const second = select.nextElementSibling!;
+    const second = x.nextElementSibling!;
     expect(second.className).toContain('basis-full');
     expect([...second.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['1 link could not be read', 'Mark 1 new as seen']);
-    expect(bar.children).toHaveLength(4);
+    expect(bar.children).toHaveLength(3);
   });
 
-  it('with nothing for a second row there is none', async () => {
-    await live();
-    expect(button('Select').nextElementSibling).toBeNull();
-  });
-
-  it('a row takes no pointer press just after Select or Cancel; a later one is taken', async () => {
+  it('a row\'s buttons take no pointer press just after the X; a key press and a later one are taken', async () => {
     const clock = clockAt();
     try {
       const opened = vi.fn();
       await live({ onOpen: opened });
-      fireEvent.click(button('Select'), { detail: 1 });
+      fireEvent.click(button('Dismiss notice'), { detail: 1 });
       fireEvent.click(button('Pass on Co2'), { detail: 1 }); // the second of a double press
       fireEvent.click(row(2), { detail: 1 });
       await gap(); // the send is not at once
       expect(passes()).toHaveLength(0);
       expect(opened).not.toHaveBeenCalled();
-      clock.later();
-      press('Cancel');
-      fireEvent.click(button('Pass on Co2'), { detail: 1 });
-      await gap();
-      expect(passes()).toHaveLength(0);
-      clock.later();
-      fireEvent.click(button('Pass on Co2'), { detail: 1 });
+      press('Pass on Co2');
       await waitFor(() => expect(passes()).toHaveLength(1));
+      clock.later();
+      fireEvent.click(row(1), { detail: 1 });
+      expect(opened).toHaveBeenCalledWith(1);
     } finally { clock.done(); }
   });
 
@@ -1742,7 +1668,6 @@ describe('the closed line above To decide', () => {
   it.each([
     ['"Mark as seen" has gone', () => { change(2, { isNew: false }); press(/new as seen/); }, () => !screen.queryByRole('button', { name: /new as seen/ })],
     ['the X', () => press('Dismiss notice'), () => !screen.queryByText('2 posts closed.')],
-    ['Cancel', () => { press('Select'); press('Cancel'); }, () => !!screen.queryByRole('button', { name: 'Select' })],
   ])('just after the person\'s own %s no row takes a pointer press; a later one does', async (_n, act2, done) => {
     change(2, { isNew: true });
     const clock = clockAt(), opened = vi.fn();
@@ -1756,50 +1681,6 @@ describe('the closed line above To decide', () => {
       clock.later();
       fireEvent.click(row(2), { detail: 1 });
       expect(opened).toHaveBeenCalledTimes(1);
-    } finally { clock.done(); }
-  });
-
-  it.each([
-    ['Select', true, () => undefined, () => press('Select'), () => screen.queryAllByRole('checkbox').length > 0],
-    ['Start', true, () => { press('Select'); fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' })); }, () => press('Start 1'), () => !screen.queryByRole('checkbox')],
-    ['Start that asks for the basics', false, () => { press('Select'); fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' })); }, () => press('Start 1'), () => !!document.querySelector('[data-basics]')],
-    ['the basics card\'s Cancel', false, () => { press('Select'); fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' })); press('Start 1'); }, () => fireEvent.click(within(document.querySelector<HTMLElement>('[data-basics]')!).getByRole('button', { name: 'Cancel' })), () => !document.querySelector('[data-basics]')],
-  ])('just after %s no row takes a pointer press', async (_n, confirmed, first, act2, done) => {
-    const clock = clockAt(), opened = vi.fn(), qc = testQueryClient();
-    if (confirmed) qc.setQueryData(['profile'], { apply: { basicsConfirmed: true } });
-    try {
-      await live({ onOpen: opened }, qc);
-      first();
-      if (document.querySelector('[data-basics]')) await waitFor(() => expect(within(document.querySelector<HTMLElement>('[data-basics]')!).getByRole('button', { name: 'Cancel' })).toBeTruthy());
-      clock.later();
-      act2();
-      await waitFor(() => expect(done()).toBe(true));
-      await gap();
-      fireEvent.click(row(2), { detail: 1 });
-      expect(opened).not.toHaveBeenCalled();
-      clock.later();
-      fireEvent.click(row(2), { detail: 1 });
-      expect(opened).toHaveBeenCalledWith(2);
-    } finally { clock.done(); }
-  });
-
-  it('just after the basics card has started the jobs no row takes a pointer press', async () => {
-    server.use(http.get('*/api/profile', () => HttpResponse.json({ apply: {} })), http.patch('*/api/profile', () => HttpResponse.json({ apply: { basicsConfirmed: true }, replaced: {} })));
-    const clock = clockAt(), opened = vi.fn();
-    try {
-      await live({ onOpen: opened });
-      press('Select');
-      fireEvent.click(screen.getByRole('checkbox', { name: 'Select Co1' }));
-      press('Start 1');
-      const save = await screen.findByRole('button', { name: 'Save and start' });
-      clock.later();
-      fireEvent.click(save);
-      await waitFor(() => expect(document.querySelector('[data-basics]')).toBeNull());
-      fireEvent.click(row(2), { detail: 1 });
-      expect(opened).not.toHaveBeenCalled();
-      clock.later();
-      fireEvent.click(row(2), { detail: 1 });
-      expect(opened).toHaveBeenCalledWith(2);
     } finally { clock.done(); }
   });
 
@@ -1817,9 +1698,8 @@ describe('the closed line above To decide', () => {
   });
 
   it.each([
-    ['"Mark as seen" goes', 'Select', () => change(2, { isNew: true }), () => change(2, { isNew: false }), () => !screen.queryByRole('button', { name: /new as seen/ })],
+    ['"Mark as seen" goes', 'Dismiss notice', () => change(2, { isNew: true }), () => change(2, { isNew: false }), () => !screen.queryByRole('button', { name: /new as seen/ })],
     ['the unread link comes', 'Mark 1 new as seen', () => { change(2, { isNew: true }); data = { ...data, jobs: data.jobs.filter((j) => j.id !== 13 && j.id !== 14) }; }, () => { data = { ...data, jobs: [...data.jobs, failed(13)] }; }, () => !!screen.queryByRole('button', { name: /could not be read/ })],
-    ['Select comes', 'Mark 1 new as seen', () => { data = { ...data, jobs: [job(2, { isNew: true, url: undefined })] }; }, () => change(2, { url: 'https://x.test/2' }), () => !!screen.queryByRole('button', { name: 'Select' })],
   ])('when %s by itself, the bar\'s buttons take a press at once', async (_n, name, at, then, drawn) => {
     at();
     const clock = clockAt();
@@ -1830,30 +1710,24 @@ describe('the closed line above To decide', () => {
       await act(() => qc.refetchQueries({ queryKey: ['jobs'] }));
       await waitFor(() => expect(drawn()).toBe(true));
       fireEvent.click(button(name), { detail: 1 });
-      await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' }) ?? calls.find((c) => c.path.endsWith('jobs/viewed'))).toBeTruthy());
+      await waitFor(() => expect(!screen.queryByRole('button', { name: 'Dismiss notice' }) || calls.some((c) => c.path.endsWith('jobs/viewed'))).toBe(true));
     } finally { clock.done(); }
   });
 
-  it.each([
-    ['Cancel', ['Select', 'Cancel'], ['Select', 'Mark 1 new as seen', '1 link could not be read', 'See them', 'Dismiss notice']],
-    ['the X', ['Dismiss notice'], ['Select', 'Mark 1 new as seen', '1 link could not be read']],
-  ])('just after %s the bar\'s buttons take no pointer press, then they do', async (_n, first, then) => {
+  it('just after the X the bar\'s buttons take no pointer press, then they do', async () => {
     data = { ...data, jobs: [...data.jobs, failed(13), job(3, { isNew: true })] };
     const clock = clockAt(), onList = vi.fn();
     try {
       await live({ onList });
-      for (const name of first) { clock.later(); fireEvent.click(button(name), { detail: 1 }); }
-      for (const name of then) fireEvent.click(button(name), { detail: 1 });
+      clock.later();
+      fireEvent.click(button('Dismiss notice'), { detail: 1 });
+      for (const name of ['Mark 1 new as seen', '1 link could not be read']) fireEvent.click(button(name), { detail: 1 });
       await gap();
-      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
       expect(onList).not.toHaveBeenCalled();
       expect(calls.filter((c) => c.path.endsWith('jobs/viewed'))).toHaveLength(0);
-      expect(button('Select')).toBeTruthy();
       clock.later();
       fireEvent.click(button('1 link could not be read'), { detail: 1 });
       expect(onList).toHaveBeenCalledWith('unread');
-      fireEvent.click(button('Select'), { detail: 1 });
-      expect(button('Cancel')).toBeTruthy();
     } finally { clock.done(); }
   });
 
@@ -1863,26 +1737,6 @@ describe('the closed line above To decide', () => {
       await live();
       fireEvent.click(button('Pass on Co2'), { detail: 1 });
       await waitFor(() => expect(passes()).toHaveLength(1));
-    } finally { clock.done(); }
-  });
-
-  it('a key press on a row is taken right after Select', async () => {
-    await live();
-    press('Select');
-    press('Pass on Co2');
-    await waitFor(() => expect(passes()).toHaveLength(1));
-  });
-
-  it('the second press of a double press on Select does not press Cancel', async () => {
-    const clock = clockAt();
-    try {
-      await live();
-      fireEvent.click(button('Select'), { detail: 1 });
-      fireEvent.click(button('Cancel'), { detail: 2 });
-      expect(button('Cancel')).toBeTruthy();
-      clock.later();
-      fireEvent.click(button('Cancel'), { detail: 1 });
-      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
     } finally { clock.done(); }
   });
 

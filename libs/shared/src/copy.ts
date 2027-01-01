@@ -1,5 +1,5 @@
 import type { SearchReason } from './search';
-import { JOBS_BATCH_MAX, LEARN_MIN, LOOK_CAP, MANUAL_MAX, SCORE_LABEL, type BreakdownKey, type Ended, type Ending, type ErrorKind, type Outcome, type PipelineKind } from './schemas';
+import { JOBS_BATCH_MAX, LEARN_MIN, LOOK_CAP, MANUAL_MAX, type BreakdownKey, type Ended, type Ending, type ErrorKind, type Outcome, type PipelineKind } from './schemas';
 import type { ClosedReason } from './post-check';
 
 /** `notRun`: the blocking prerequisite never ran (or archive cut it), rather than failed. */
@@ -79,8 +79,7 @@ export const copy = {
     lead: 'Looks like the same role as',
     aiLead: 'Looks like the same opening as',
     aiTail: 'The title is different; the AI check matched the rest.',
-    off: 'Apply for me is off for this job.',
-    offQuiet: 'You applied, or may have applied, to a copy of this job.', // the same block while the Labs switch is off: no feature named
+    off: 'You applied, or may have applied, to a copy of this job.',
     scoresIt: 'Different scores it and lets you apply.',
     overridden: 'You chose to apply again.',
     same: 'Same',
@@ -89,14 +88,9 @@ export const copy = {
     sameToast: (what: string) => `Link added to ${what}.`,
     /** Under Compare, on a copy with one look-alike, before it is answered. */
     sameOrDifferent: 'Same job adds this link to that job. Different job has it scored.',
-    applyAnyway: 'Re-apply',
-    runStopped: 'Stopped before filling anything.',
-    runAppliedOn: (date: string | null) => `You already applied to this posting${date ? ` on ${date}` : ''}`,
-    runFootnote: "The agent checks the employer's own page because boards repost the same job under other titles.",
     rejectedYouOn: (company: string, date: string) => `${company} rejected you on ${date}`,
     failedBold: "Couldn't check for reworded copies.",
-    failedRest: "The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply; the agent checks the employer's own page too.",
-    failedRestOff: 'The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply.', // Apply for me off: no agent
+    failedRest: 'The exact-title check ran and found none, so this job went on to scoring. Look it over before you apply.',
     checkAgain: 'Check again',
     listChanged: "Couldn't save the answer. The list changed.",
     /** A link research found as another post of a job already here (backlog 85). */
@@ -327,7 +321,6 @@ export const copy = {
   rejected: {
     undoRefused: "Can't undo: this job has moved on",
     dupOff: 'Adding copies to jobs you have is off.',
-    sameAnywayToast: (company: string) => `${company} moved back to your Inbox. The AI was not marked wrong.`,
     // `moved`: the line has changed since, so the line it fell below is past.
     reason: (score: number, below: number, refresh: boolean, moved = false) =>
       `Fit ${score.toFixed(1)} ${moved ? 'was' : 'is'} below your line of ${below}${moved ? ' when it moved' : ''}${refresh ? ', after a research refresh' : ''}.`,

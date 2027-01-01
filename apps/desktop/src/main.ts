@@ -199,8 +199,6 @@ async function run(): Promise<void> {
     [ITEM.open]: showWindow,
     [ITEM.signIn]: showWindow, // the sign-in banner and Settings are in the app
     [ITEM.resumeAi]: () => shellFetch('/api/ai/resume', { method: 'POST' }).then(refresh),
-    [ITEM.pause]: () => shellFetch('/api/apply/pause', { method: 'POST', body: '{"paused":true}' }).then(refresh),
-    [ITEM.resumeApply]: () => shellFetch('/api/apply/pause', { method: 'POST', body: '{"paused":false}' }).then(refresh),
     [ITEM.download]: () => update && shell.openExternal(update.url),
     [ITEM.check]: () => manualCheck?.(),
     [ITEM.restart]: () => {

@@ -6,7 +6,7 @@ import type { SavedAnswer, SavedAnswerInput } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { useAddAnswer, useApi, useApplyEnabled, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
+import { useAddAnswer, useApi, useDeleteAnswer, useOnce, usePatchAnswer, useSavedAnswers } from '@/api/hooks';
 import { useDraft, useDrafts, useSave } from '@/lib/drafts';
 import { plural } from '@/lib/format';
 import { focusLost } from '@/lib/return-focus';
@@ -69,7 +69,6 @@ function AnswerForm({ row, onDone }: { row: SavedAnswer | null; onDone: (box: El
 export function SavedAnswers() {
   const list = useSavedAnswers();
   const rowGone = useRowGone(list.data?.map((a) => a.id) ?? []);
-  const applyOn = useApplyEnabled(); // off: no agent or filling is named
   const del = useDeleteAnswer();
   const restore = useApi((id: number) => api('POST', `apply/answers/${id}/restore`), ['apply'], { silent: true });
   const { once, pending } = useOnce();
@@ -109,7 +108,7 @@ export function SavedAnswers() {
           {a.secret && <Button variant="link" className="ml-2 h-auto min-h-9 min-w-9 p-0 max-[840px]:min-h-11 max-[840px]:min-w-11 [@media(height<480px)]:min-h-11 [@media(height<480px)]:min-w-11" aria-label={`${shown.has(a.id) ? 'Hide' : 'Show'} answer to ${a.question}`} onClick={() => flip(setShown, a.id)}>{shown.has(a.id) ? 'Hide' : 'Show'}</Button>}
         </div>
         <div className={NOTE}>Used {plural(a.uses, 'time')}{a.lastUsedOn && ` · last ${a.lastUsedOn}`}</div>
-        {a.secret && <div className={NOTE}>{applyOn ? 'Looks secret: it fills only a question worded the same way, is never sent to the AI, and shows as (hidden) in records.' : 'Looks secret: it is never sent to the AI, and shows as (hidden) in records.'}</div>}
+        {a.secret && <div className={NOTE}>Looks secret: it is never sent to the AI, and shows as (hidden) in records.</div>}
       </div>
       <div className="ml-auto flex gap-1">
         <Act data-edit variant="ghost" aria-label={`Edit ${a.question}`} title={`Edit ${a.question}`} onClick={() => open(a.id)}>Edit</Act>
@@ -119,7 +118,7 @@ export function SavedAnswers() {
   );
   return (
     <div ref={keep.ref}>
-      {list.data.length ? <ul>{list.data.map(row)}</ul> : <p className="text-sm">{applyOn ? 'No saved answers yet. When the agent asks you something on a form, tick Remember for next time.' : 'No saved answers yet.'}</p>}
+      {list.data.length ? <ul>{list.data.map(row)}</ul> : <p className="text-sm">No saved answers yet.</p>}
       {forms.has('new')
         ? <AnswerForm row={null} onDone={(box) => close('new', box)} />
         : <Button ref={addButton} variant="outline" className={cn('mt-3', CONTROL)} onClick={() => open('new')}>Add an answer</Button>}

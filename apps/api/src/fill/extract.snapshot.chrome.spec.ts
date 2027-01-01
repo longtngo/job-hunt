@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { readPage } from './extract';
 import { ATS_PAGES } from './test/ats-pages';
-import { cold, withGated } from './test/forms';
+import { cold, withForms } from './test/forms';
 
 const PINNED: Record<
   string,
@@ -228,7 +228,7 @@ describe('labels of every ATS-shaped page (R1a)', () => {
   it(
     'match the pinned table',
     () =>
-      withGated(
+      withForms(
         Object.fromEntries(
           Object.entries(ATS_PAGES).map(([p, html]) => [p, { html }]),
         ),

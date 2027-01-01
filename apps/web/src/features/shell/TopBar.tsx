@@ -11,8 +11,6 @@ import { cn } from '@/lib/utils';
 export interface TopBarProps {
   /** Jobs To decide; null while the jobs are still out. */
   inboxCount: number | null; inboxNew: number;
-  /** Runs in the slot and the queue; null while the read is unknown (no count). */
-  applying: number | null; needsYou: number;
   filter: string; onFilter: (q: string) => void;
   /** Phone layout: the search box was opened by its icon (it also shows while there is search text). */
   finding?: boolean; onFinding?: (open: boolean) => void;
@@ -21,8 +19,6 @@ export interface TopBarProps {
   /** A tab was pressed, the current one included. */
   onNav?: () => void;
   onProfile: () => void; onIntegrations?: () => void; name?: string | null; profileOpen?: boolean; onAdd?: () => void; searching?: boolean;
-  /** The Applying tab: off with Apply for me, unless a run waits at "Did it go through?". */
-  applyingShown?: boolean;
   /** The Resumes tab: only while Optimized resumes is on. */
   resumesShown?: boolean;
   /** Resumes to review or out of date. */
@@ -32,7 +28,7 @@ export interface TopBarProps {
 // A page tab as a plain word with a line under the current one. The `!` beats the dark theme's transparent border on the line variant.
 const TAB = 'h-full flex-none rounded-none border-0 border-b-2 border-transparent px-1 min-[900px]:px-2 after:hidden data-active:border-b-primary! data-active:font-semibold min-[1100px]:px-3';
 
-export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, applyingShown = true, resumesShown = false, toReview = 0 }: TopBarProps) => {
+export const TopBar = ({ inboxCount, inboxNew, filter, onFilter, finding = false, onFinding, title = 'Inbox', onNav, onProfile, onIntegrations, name, profileOpen = false, onAdd, searching = false, resumesShown = false, toReview = 0 }: TopBarProps) => {
   const compact = useCompact();
   const input = useRef<HTMLInputElement>(null);
   const icon = useRef<HTMLButtonElement>(null);
@@ -71,11 +67,6 @@ export const TopBar = ({ inboxCount, inboxNew, applying, needsYou, filter, onFil
             {/* The margins are the bubble's room, up to "99+", equal so the label is centred, and the same at every count so no tab moves. */}
             <span className="relative mx-7 min-[900px]:mx-5 min-[1100px]:mx-2">Inbox{!!inboxCount && ' '}<CountBubble n={inboxCount} tone="action" max={99} />{inboxNew > 0 && ' '}<NewDot n={inboxNew} /></span>
           </TabsTrigger>
-          {applyingShown && <TabsTrigger value="applying" data-nav="applying" onClick={onNav} className={TAB}>Applying {applying !== null && (
-            <Badge className={cn('px-1.5 text-xs font-bold', needsYou > 0 ? 'bg-mid-soft text-mid' : 'bg-foreground/10 text-foreground')} title={needsYou > 0 ? `${needsYou} needs you` : undefined}>
-              <Capped n={applying} />{needsYou > 0 && <span className="sr-only">, {needsYou} needs you</span>}
-            </Badge>
-          )}</TabsTrigger>}
           {resumesShown && <TabsTrigger value="resumes" data-nav="resumes" onClick={onNav} className={TAB}>Resumes{toReview > 0 && <>{' '}<Badge className="bg-mid-soft px-1.5 text-xs font-bold text-mid"><Capped n={toReview} /><span className="sr-only"> to review</span></Badge></>}</TabsTrigger>}
           <TabsTrigger value="board" data-nav="board" onClick={onNav} className={TAB}>Board</TabsTrigger>
           <TabsTrigger value="searches" data-nav="searches" onClick={onNav} className={TAB}>Searches{searching && <span role="img" aria-label="(a search is running)" className="size-2 rounded-full bg-primary" />}</TabsTrigger>

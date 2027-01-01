@@ -8,9 +8,6 @@ import type { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
 import { PHOTO, type LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
-import type { ApplyService } from '../apply/apply.service';
-import type { Gate } from '../apply/gate';
-import { GreenhouseViewer } from './greenhouse-viewer';
 import { allowedHost, cleanName, guardNavigation, LINKEDIN_HOSTS, LinkedinViewer, LoginViewer, type ViewSite } from './linkedin-viewer';
 
 const flush = async () => {
@@ -1266,52 +1263,6 @@ describe('a second site on the same viewer (I21)', () => {
     void gh.close('shutdown');
     await vi.advanceTimersByTimeAsync(5_000);
     expect([apply.browserCloses, held, ended]).toEqual([0, 0, 1]);
-  });
-
-  describe('the shipped GreenhouseViewer', () => {
-    const real = () => {
-      const calls: string[] = [];
-      const closeBrowser = vi.fn(async () => undefined);
-      const guard = { busy: false, holderLabels: () => [] as string[], acquire: async () => () => undefined };
-      const applyFake = { loginGuard: () => guard, context: async () => apply.ctx, closeBrowser } as unknown as ApplyService;
-      const gate = { reset: () => calls.push('reset'), armUser: () => calls.push('armUser'), noteUserAction: (t: string) => calls.push(`input ${t}`), closeUser: () => calls.push('closeUser') } as unknown as Gate;
-      const v = new GreenhouseViewer(applyFake, gate, { setGreenhouse: () => undefined } as unknown as ProfileService, { start: GH, hosts: ['greenhouse.io'] });
-      return { v, calls, closeBrowser };
-    };
-
-    it('ending the view never closes the shared apply browser, even when the page close hangs (I21)', async () => {
-      const { v, closeBrowser } = real();
-      await open(v);
-      apply.pageCloseHangs = true;
-      void v.close('shutdown');
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect([closeBrowser.mock.calls.length, apply.browserCloses, v.state]).toEqual([0, 0, 'none']);
-    });
-
-    it('opening resets the gate before it arms the user window, input is forwarded, and the end closes the window (I12)', async () => {
-      const { v, calls } = real();
-      await open(v);
-      expect(calls).toEqual(['reset', 'armUser']);
-      await v.input({ type: 'text', text: 'x' });
-      await v.close('delete');
-      expect(calls.at(-1)).toBe('closeUser');
-      expect(calls.filter((c) => c === 'reset')).toHaveLength(1);
-    });
-
-    it('a failing self check on the 2 s poll logs its coarse cause once per view, never a body', async () => {
-      const warns: string[] = [];
-      vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => void warns.push(JSON.stringify(m)));
-      const { v } = real();
-      (apply.ctx as unknown as { request: unknown }).request = { get: async () => ({ status: () => 500, text: async () => 'SECRET-BODY' }) };
-      await open(v);
-      await advance(10_000);
-      expect(warns.filter((w) => w.includes('greenhouse-self')).map((w) => JSON.parse(w))).toEqual([{ event: 'greenhouse-self', status: 500 }]);
-      expect(warns.join('')).not.toMatch(/SECRET/);
-      await v.close('delete');
-      await open(v);
-      await advance(2_000);
-      expect(warns.filter((w) => w.includes('greenhouse-self'))).toHaveLength(2); // the next view logs its own
-    });
   });
 
   it('a browser that can close is closed on the same hang', async () => {

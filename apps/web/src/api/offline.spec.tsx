@@ -5,7 +5,7 @@ import { server } from '../test/setup';
 import { testQueryClient } from '../test/fixtures';
 import { askChat, stopWhenHeard, useChats } from '@/features/chat/live';
 import { saveWords } from '@/lib/messages';
-import { useEnqueue, usePatchProfile, useSetStatus } from './hooks';
+import { usePatchProfile, useSetStatus } from './hooks';
 import { DOWN } from './client';
 
 const wait = (ms = 40) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
@@ -36,10 +36,10 @@ const ending = (p: Promise<unknown>) => {
 };
 
 it('a press with no connection fails at once, and the connection coming back sends nothing', async () => {
-  const api = serve('*/api/apply');
-  const { result } = hook(() => useEnqueue());
+  const api = serve('*/api/jobs/7/status');
+  const { result } = hook(() => useSetStatus());
   act(() => onlineManager.setOnline(false));
-  const how = ending(result.current.mutateAsync([1]));
+  const how = ending(result.current.mutateAsync({ id: 7, status: 'done' }));
   await wait();
   expect(how()).toBe(DOWN);
   act(() => onlineManager.setOnline(true));
@@ -48,7 +48,7 @@ it('a press with no connection fails at once, and the connection coming back sen
 });
 
 it.each([
-  ['a setting', '*/api/profile', () => { const m = usePatchProfile(); return () => m.mutateAsync({ applyStop: 'never' }); }],
+  ['a setting', '*/api/profile', () => { const m = usePatchProfile(); return () => m.mutateAsync({ dupAuto: { enabled: false } }); }],
   ['a move of a job', '*/api/jobs/7/status', () => { const m = useSetStatus(); return () => m.mutateAsync({ id: 7, status: 'done' }); }],
   ['follow-up words', '*/api/jobs/7', () => () => saveWords('follow:7', () => fetch(new URL('/api/jobs/7', window.location.origin), { method: 'PATCH', body: '{}' }).then((r) => { if (!r.ok) throw new Error(DOWN); }))],
 ] as [string, string, () => () => Promise<unknown>][])('%s pressed with no connection behind one still out is not sent when that one ends', async (_n, path, use) => {

@@ -198,7 +198,7 @@ test('44 px of reach on a turned phone: sliders, chip Remove, switches', async (
   await page.goto('/?tab=settings&section=profile');
   await tall(page.getByRole('button', { name: 'Remove Travel' }));
   await page.goto('/?tab=settings&section=labs');
-  await reaches(page.getByRole('switch', { name: 'Apply for me' }));
+  await reaches(page.getByRole('switch', { name: 'Optimized resumes' }));
 });
 
 // A row that is deleted brings the next one up under the pointer: the second press of a double press is not for it (lib/too-soon).

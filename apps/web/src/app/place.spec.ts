@@ -3,7 +3,7 @@ import { job } from '../test/fixtures';
 import { formatPlace, locate, parsePlace, replaces, type Place } from './place';
 
 describe('place', () => {
-  it.each(['', '?tab=board', '?tab=settings&section=profile', '?tab=settings&section=ai-tools&job=3', '?tab=settings&section=labs', '?tab=settings&section=skills', '?job=12', '?tab=applying&run=3', '?tab=board&job=7&chat=7', '?job=999999999999999'])('round-trips %j', (s) => {
+  it.each(['', '?tab=board', '?tab=settings&section=profile', '?tab=settings&section=ai-tools&job=3', '?tab=settings&section=labs', '?tab=settings&section=skills', '?job=12', '?tab=board&job=7&chat=7', '?job=999999999999999'])('round-trips %j', (s) => {
     expect(formatPlace(parsePlace(s))).toBe(s);
   });
 
@@ -12,8 +12,8 @@ describe('place', () => {
     ['?tab=xyz', ''], ['?tab=inbox', ''], ['?tab=profile', ''], ['?section=apply', ''],
     ['?tab=board&section=apply', '?tab=board'],
     ['?tab=settings', '?tab=settings&section=profile'], ['?tab=settings&section=nope', '?tab=settings&section=profile'],
-    // A run has its page, and the chat there is the run's; a chat alone opens its job.
-    ['?chat=4&run=3', '?tab=applying&run=3&chat=4'], ['?run=3&job=2&tab=board', '?tab=applying&job=2&run=3'], ['?chat=4', '?job=4&chat=4'],
+    // A chat alone opens its job. Apply for me is gone: its page is the Inbox, and a run is never written back.
+    ['?tab=applying', ''], ['?tab=applying&run=3', ''], ['?chat=4&run=3', '?job=4&chat=4'], ['?run=3&job=2&tab=board', '?tab=board&job=2'], ['?chat=4', '?job=4&chat=4'],
     ['tab=board', '?tab=board'], ['?tab=board&', '?tab=board'],
     // Names that are Object.prototype keys must not read as tabs.
     ['?tab=constructor', ''], ['?tab=__proto__', ''], ['?tab=toString', ''],
@@ -35,28 +35,31 @@ describe('place', () => {
   });
 
   it('keeps a section on the profile tab', () => {
-    expect(parsePlace('?tab=settings&section=apply')).toEqual({ tab: 'profile', section: 'apply', job: null, chat: null, run: null });
+    expect(parsePlace('?tab=settings&section=apply')).toEqual({ tab: 'profile', section: 'apply', job: null, chat: null });
   });
 
   it('parses to a place that already holds only what it can show', () => {
-    expect(parsePlace('?tab=board&section=apply')).toEqual({ tab: 'board', section: null, job: null, chat: null, run: null });
-    expect(parsePlace('?chat=4&run=3')).toEqual({ tab: 'applying', section: null, job: null, chat: 4, run: 3 });
-    expect(parsePlace('?chat=4')).toEqual({ tab: 'inbox', section: null, job: 4, chat: 4, run: null });
+    expect(parsePlace('?tab=board&section=apply')).toEqual({ tab: 'board', section: null, job: null, chat: null });
+    expect(parsePlace('?chat=4')).toEqual({ tab: 'inbox', section: null, job: 4, chat: 4 });
+  });
+
+  it('an old link to a run keeps its number while the address names no job or chat', () => {
+    expect(parsePlace('?tab=applying&run=3')).toEqual({ tab: 'inbox', section: null, job: null, chat: null, pastRun: 3 });
+    for (const q of ['?run=3&job=2', '?chat=4&run=3', '?run=abc', '?tab=applying']) expect(parsePlace(q)).not.toHaveProperty('pastRun');
   });
 
   it('formats only what a place can show', () => {
-    const base: Place = { tab: 'board', section: 'apply', job: null, chat: 2, run: 3 };
+    const base: Place = { tab: 'board', section: 'apply', job: null, chat: 2 };
     expect(formatPlace(base)).toBe('?tab=board&chat=2');
     expect(formatPlace({ ...base, tab: 'profile', section: null, chat: null })).toBe('?tab=settings&section=profile');
-    expect(formatPlace({ ...base, tab: 'applying' })).toBe('?tab=applying&run=3&chat=2');
-    expect(formatPlace({ tab: 'profile', section: null, job: null, chat: null, run: null })).toBe('?tab=settings&section=profile');
+    expect(formatPlace({ tab: 'profile', section: null, job: null, chat: null })).toBe('?tab=settings&section=profile');
   });
 
-  const P = (o: Partial<Place> = {}): Place => ({ tab: 'inbox', section: null, job: null, chat: null, run: null, ...o });
+  const P = (o: Partial<Place> = {}): Place => ({ tab: 'inbox', section: null, job: null, chat: null, ...o });
   const S = (section: Place['section'], o: Partial<Place> = {}) => P({ tab: 'profile', section, ...o });
 
   it.each<[string, Place]>([
-    ['inbox', P()], ['board with job', P({ tab: 'board', job: 5 })], ['chat on its job', P({ job: 4, chat: 4 })], ['a run', P({ tab: 'applying', run: 3 })], ['a search and its run', P({ tab: 'searches', search: 2, srun: 7 })], ['tab, job and chat', P({ tab: 'board', job: 7, chat: 7 })],
+    ['inbox', P()], ['board with job', P({ tab: 'board', job: 5 })], ['chat on its job', P({ job: 4, chat: 4 })], ['a search and its run', P({ tab: 'searches', search: 2, srun: 7 })], ['tab, job and chat', P({ tab: 'board', job: 7, chat: 7 })],
     ...(['list', 'profile', 'scoring', 'learned', 'apply', 'integrations', 'ai-tools', 'app', 'extension', 'labs'] as const).map((x): [string, Place] => [`settings ${x}`, S(x)]),
     ['settings, section and job', S('ai-tools', { job: 3 })],
   ])('parse(format(p)) returns p: %s', (_n, p) => {
@@ -80,7 +83,6 @@ describe('place', () => {
     ['tab inbox to board', P(), P({ tab: 'board' }), false],
     ['tab inbox to board with job 1 to 2', P({ job: 1 }), P({ tab: 'board', job: 2 }), false],
     ['section change with job null to 1', S('profile'), S('apply', { job: 1 }), false],
-    ['chat 1 to run 3', P({ chat: 1 }), P({ run: 3 }), false],
     ['chat null to 1', P(), P({ chat: 1 }), false],
     ['the chat following the job', P({ job: 1, chat: 1 }), P({ job: 2, chat: 2 }), true],
   ])('replaces: %s', (_n, a, b, want) => {
@@ -119,7 +121,6 @@ describe('where a followed link opens a job', () => {
     expect(locate(jobs, 3, ctx, 'decide')).toEqual({ tab: 'board', stage: 'applied' });
     expect(locate(jobs, 4, ctx, 'snoozed')).toEqual({ tab: 'board', stage: 'finished' });
     expect(locate([job(5, { archived: true, status: 'applied' })], 6, ctx, 'decide')).toBeNull();
-    expect(locate([job(7, { applying: { runId: 1, state: 'queued' } })], 7, ctx, 'decide')).toBeNull();
   });
   it('the Board stage and Finished are in the address, only on the Board', () => {
     expect(parsePlace('?tab=board&stage=finished&job=4')).toMatchObject({ tab: 'board', stage: 'finished', job: 4 });
@@ -129,7 +130,7 @@ describe('where a followed link opens a job', () => {
 });
 
 describe('a company in the address', () => {
-  const P = (o: Partial<Place> = {}): Place => ({ tab: 'inbox', section: null, job: null, chat: null, run: null, ...o });
+  const P = (o: Partial<Place> = {}): Place => ({ tab: 'inbox', section: null, job: null, chat: null, ...o });
   it.each(['nvidia', 'société générale', '株式会社 日立製作所', 'büro 24', '100% & co = x?#', '+a+', '-dash $1|[x]*', 'two\nlines', 'x'.repeat(200)])('comes back as it was written: %s', (company) => {
     for (const p of [P({ company }), P({ company, about: true }), P({ company, job: 5 }), P({ company, job: 5, chat: 5 }), P({ company, tab: 'board', stage: 'finished', job: 5 }), P({ company, tab: 'searches', search: 2, srun: 3 }), P({ company, tab: 'activity' }), P({ company, list: 'follow' })]) {
       expect(parsePlace(formatPlace(p))).toEqual(p);
@@ -137,7 +138,7 @@ describe('a company in the address', () => {
     }
   });
   it.each([
-    ['?company=', ''], ['?company=%20%20', ''], ['?company=%20acme%20', '?company=acme'], ['?tab=settings&section=profile&company=acme', '?tab=settings&section=profile'], ['?tab=applying&company=acme', '?tab=applying'], ['?run=3&company=acme', '?tab=applying&run=3'],
+    ['?company=', ''], ['?company=%20%20', ''], ['?company=%20acme%20', '?company=acme'], ['?tab=settings&section=profile&company=acme', '?tab=settings&section=profile'], ['?tab=applying&company=acme', '?company=acme'],
     ['?about=1', ''], ['?company=acme&about=1&job=4', '?company=acme&job=4'], ['?company=acme&about=2', '?company=acme'], ['?company=acme&chat=4', '?company=acme&job=4&chat=4'], ['?company=a&company=b', '?company=a'],
   ])('cleans %j to %j', (from, to) => expect(formatPlace(parsePlace(from))).toBe(to));
   it('neither half keeps what cannot show', () => {
@@ -146,7 +147,7 @@ describe('a company in the address', () => {
     expect(parsePlace('?company=a&about=1&job=4')).toEqual(P({ company: 'a', job: 4 }));
     expect(formatPlace(P({ about: true }))).toBe('');
     expect(parsePlace('?about=1')).toEqual(P());
-    for (const q of ['?tab=settings&company=a', '?tab=applying&company=a', '?run=2&company=a', '?company=%20', '?about=1']) expect(parsePlace(q)).not.toHaveProperty('company');
+    for (const q of ['?tab=settings&company=a', '?company=%20', '?about=1']) expect(parsePlace(q)).not.toHaveProperty('company');
   });
   it('a company coming, going or changing is a new place; another job of it is not', () => {
     const a = P({ company: 'a', job: 1 });

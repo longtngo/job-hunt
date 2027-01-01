@@ -1,9 +1,9 @@
-import { awayApplying, isSystemStatus, type ClosedEntry, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
+import { isSystemStatus, type ClosedEntry, type DuplicateEntry, type JobSummary, type RejectedEntry } from '@jh/shared';
 import { upNext } from './follow-up';
 
 /** Every place a job can be and its name, in the order they are listed. */
 export const PLACE_NAMES = {
-  decide: 'To decide', follow: 'Follow up', applying: 'Applying', applied: 'Applied', screening: 'Screening', interviewing: 'Interviewing', offered: 'Offered',
+  decide: 'To decide', follow: 'Follow up', applied: 'Applied', screening: 'Screening', interviewing: 'Interviewing', offered: 'Offered',
   negotiation: 'Negotiation', snoozed: 'Snoozed', filtered: 'Filtered', unread: 'Could not be read', finished: 'Finished',
 } as const;
 export type JobPlace = keyof typeof PLACE_NAMES;
@@ -23,17 +23,15 @@ export function filteredKinds({ rejected, duplicates = [], closed = [] }: Omit<P
   return kinds;
 }
 
-/** Is the job in the Follow up list: a due date, and neither put off (Snoozed) nor with the agent. An undecided job is in it while it
+/** Is the job in the Follow up list: a due date and not put off (Snoozed). An undecided job is in it while it
  * stays in To decide, so a list asks this, not `placeOf`. */
-export const inFollowUp = (j: JobSummary, today: string) => upNext([j], today).length > 0 && j.status !== 'snoozed' && !awayApplying(j);
+export const inFollowUp = (j: JobSummary, today: string) => upNext([j], today).length > 0 && j.status !== 'snoozed';
 
 /** What orders the due follow-ups first, by date: every other job after them. */
 export const dueKey = (j: JobSummary, today: string) => (inFollowUp(j, today) ? j.followUpOn! : '9999');
 
 /** The one place a job is in. */
 export function placeOf(j: JobSummary, { today, rejected, duplicates = [], closed = [] }: PlaceContext): JobPlace {
-  // What the user said last, Finished or Snoozed, wins over a run left open: the job must be where they put it.
-  if (awayApplying(j) && j.status !== 'done' && j.status !== 'snoozed') return 'applying';
   if (!isSystemStatus(j.status) && inFollowUp(j, today)) return 'follow';
   // ponytail: a scan per job; index the ids if the rejected list ever grows into the thousands.
   const mine = (e: { jobId: number }) => e.jobId === j.id;
@@ -81,9 +79,9 @@ export const BOARD_STAGES = ['applied', 'screening', 'interviewing', 'offered', 
 export type Stage = (typeof BOARD_STAGES)[number] | 'finished';
 export const isBoardStage = (s: string): s is (typeof BOARD_STAGES)[number] => (BOARD_STAGES as readonly string[]).includes(s);
 
-/** Where a job is on the Board; null for one that is not on it: undecided, snoozed, filtered or with the agent, each in its own place. */
+/** Where a job is on the Board; null for one that is not on it: undecided, snoozed or filtered, each in its own place. */
 export function stageOf(j: JobSummary, ctx: PlaceContext): Stage | null {
-  // A job in a stage is always in its column, though Follow up (due) or Applying (an open run) has it too.
+  // A job in a stage is always in its column, though Follow up (due) has it too.
   if (isBoardStage(j.status)) return j.status;
   return placeOf(j, ctx) === 'finished' ? 'finished' : null;
 }

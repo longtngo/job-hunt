@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canMove, STATUSES } from '@jh/shared';
 import { jobs, profile, ratingEvents, statusEvents } from '../db/schema';
 import { makeFixture, type Fixture } from './test-helpers';
+import { agentSend } from './agent-send.kit';
 
 let f: Fixture;
 beforeEach(async () => { f = await makeFixture(); });
@@ -100,30 +101,10 @@ describe('snoozedFrom and the Inbox', () => {
     expect(summary(id).snoozedFrom).toBeNull();
   });
 
-  it('agentApplied while snoozed writes no event and keeps snoozedFrom', () => {
-    const id = inbox(); f.svc.setStatus(id, 'applied', 'user'); f.clock.t += 120_000; f.svc.setStatus(id, 'snoozed', 'user');
-    const n0 = evs(id).length;
-    f.svc.setStatus(id, 'snoozed', 'user');
-    f.svc.agentApplied(id, new Date(0));
-    expect(evs(id).length).toBe(n0);
-    expect(row(id).status).toBe('snoozed');
-    expect(summary(id).snoozedFrom).toBe('applied');
-  });
-
-  it('a send confirmed while snoozed from To decide moves the job to Applied, and the old wake time does nothing', () => {
-    const id = inbox();
-    f.svc.setStatus(id, 'snoozed', 'user', { snoozeUntil: new Date(f.clock.t + 3_600_000).toISOString() });
-    f.svc.agentApplied(id, new Date(0));
-    expect([row(id).status, row(id).snoozeUntil]).toEqual(['applied', null]);
-    f.clock.t += 2 * 3_600_000;
-    expect(f.svc.wake(id)).toBe(false);
-    expect(row(id).status).toBe('applied');
-  });
-
   it('Undo after a send confirmed while snoozed puts the snooze back: the card sends Applied -> To decide, the server restores Snoozed and its wake time', () => {
     const id = inbox(); const until = f.clock.t + 3_600_000;
     f.svc.setStatus(id, 'snoozed', 'user', { snoozeUntil: new Date(until).toISOString() });
-    f.svc.agentApplied(id, new Date(0));
+    agentSend(f, id);
     f.clock.t += 1000;
     f.svc.setStatus(id, 'ingested', 'user');
     expect([row(id).status, row(id).snoozeUntil?.getTime(), row(id).followUpOn, summary(id).snoozedFrom]).toEqual(['snoozed', until, null, 'ingested']);
@@ -271,17 +252,16 @@ describe('undoMove', () => {
     expect([row(id).status, row(id).followUpOn, row(id).followUpReason]).toEqual(['snoozed', ...fu]);
   });
   it('C: agent confirmed while snoozed; Undo of the move to Applied puts it back to snoozed and keeps the agent applied signal, detached', () => {
-    const id = inbox(); f.svc.setStatus(id, 'snoozed', 'user'); f.svc.agentApplied(id, new Date(0));
+    const id = inbox(); f.svc.setStatus(id, 'snoozed', 'user'); agentSend(f, id);
     expect(sig(id)).toEqual(['applied:agent']);
     undo(id);
     expect(row(id).status).toBe('snoozed');
     expect(sigRows(id).map((r) => [r.kind, r.by, r.statusEventId])).toEqual([['applied', 'agent', null]]);
   });
-  it('C2: a job with an applied signal already (Applied, Done, back to To decide), snoozed, then sent by the agent: Undo is offered and restores Snoozed', () => {
+  it('C2: a job with an applied signal already (Applied, Done, back to To decide), snoozed, then sent by the agent: Undo restores Snoozed', () => {
     const id = inbox(); f.svc.setStatus(id, 'applied', 'user'); f.svc.setStatus(id, 'done', 'user', { outcome: 'Abandoned' }); f.svc.setStatus(id, 'ingested', 'user');
     expect(sig(id)).toContain('applied:user');
-    f.svc.setStatus(id, 'snoozed', 'user'); f.svc.agentApplied(id, new Date(0));
-    expect(f.svc.sendUndoMs(id)).toBeGreaterThan(0);
+    f.svc.setStatus(id, 'snoozed', 'user'); agentSend(f, id);
     undo(id);
     expect(row(id).status).toBe('snoozed');
   });
@@ -376,9 +356,9 @@ describe('undoMove', () => {
     expect(f.svc.list().rejected!.some((r) => r.jobId === id)).toBe(true);
   });
   it('Inbox -> Applied: undoMove and the I-applied undo leave the same row and signals', () => {
-    for (const agentSignal of [false, true]) {
+    for (const agent of [false, true]) {
       const [a, b] = [inbox(), inbox()];
-      for (const id of [a, b]) { f.clock.t += 1_000; f.svc.setStatus(id, 'applied', 'user', { today: '2026-12-16', agentSignal }); }
+      for (const id of [a, b]) { f.clock.t += 1_000; if (agent) agentSend(f, id); else f.svc.setStatus(id, 'applied', 'user', { today: '2026-12-16' }); }
       undo(a); f.svc.setStatus(b, 'ingested', 'user');
       const shape = (id: number) => { const { id: _i, url: _u, urlKey: _k, createdAt: _c, ...r } = row(id) as Record<string, unknown>; return [r, evs(id).map((e) => [e.fromStatus, e.toStatus]), sigRows(id).map((r) => [r.kind, r.by, r.statusEventId === null])]; };
       const [sa, sb] = [shape(a), shape(b)];

@@ -668,7 +668,7 @@ describe('the match run answers a known post', () => {
     const move = movedCopy(db(), B)!;
     expect([jobOf(B).status, s.svc.list().folded]).toMatchObject(['done', [{ jobId: B, into: { id: A }, confidence: 82, waiting: true }]]);
     // B's history words this move as a post, not as the AI's.
-    expect(s.svc.ref(B)!.history).toMatchObject([{ kind: 'done', byAi: true, byPost: true }]);
+    expect(s.svc['jobRef'](s.svc['job'](B))!.history).toMatchObject([{ kind: 'done', byAi: true, byPost: true }]);
     s.svc.dupAnswer(B, false, move.eventId);
     expect([jobOf(B).duplicateOf, jobOf(B).status, postRow(A, url)]).toEqual([null, 'initialized', answered]);
     s.svc.undoDupAnswer(B, move.eventId);

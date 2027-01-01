@@ -6,14 +6,13 @@ import { flushSync } from 'react-dom';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type LinkResult, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { jobQuery, useApplyEnabled, useCareer, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoLink, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { jobQuery, useCareer, useDupAnswer, stillSo, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoLink, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { standingOf, jobAndStanding } from '@/lib/folded';
 import { useTakeOut } from '@/features/shared/use-take-out';
 import { comparing, returning, shownJob, takenFromCompare } from './other-posts';
 import { api } from '@/api/client';
 import { JobResumeTab } from '@/features/resumes/JobResumeTab';
 import { ResumeNav } from '@/features/resumes/open-review';
-import { MissingBasics, SKIP, skippedText } from '@/features/applying/PanelCards';
 import { Badge } from '@/features/shared/MetaLine';
 import { YoursBadge } from '@/features/shared/RatedBadge';
 import { Quoted, useQuoteIds } from '@/features/shared/Quoted';
@@ -96,7 +95,6 @@ export interface JobViewProps {
   onLearned: () => void;
   /** Opens the setting that filtered the job: a selector in Settings. */
   onRule?: (target: string) => void;
-  onOpenRun: (runId: number, jobId: number) => void;
   onChat: (jobId: number) => void;
   /** Opens the note box; the host keeps it, so it outlives this job's view. */
   onNote: (r: NoteRequest) => void;
@@ -183,7 +181,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 
 /** The post's line aimed at applicants (muted) or only at an AI (amber), as its chip under the title is coloured. */
 const POST_LINE = {
-  word: { chip: 'Post asks for a word', notice: "Mention it yourself. The agent won't add it.", tone: 'bg-muted text-muted-foreground', rule: 'border-border', words: 'text-foreground' },
+  word: { chip: 'Post asks for a word', notice: "Mention it yourself. Fill the form won't add it.", tone: 'bg-muted text-muted-foreground', rule: 'border-border', words: 'text-foreground' },
   ai: { chip: 'Post has a line for AI', notice: 'Only AI is asked. Leave it out.', tone: 'bg-mid-soft text-mid', rule: 'border-mid', words: 'text-mid' },
 } as const;
 
@@ -199,7 +197,7 @@ function PostLineBlock({ line }: { line: NonNullable<JobDetail['postLine']> }) {
   );
 }
 
-export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, linkBack = 'Back', onCompare = onLink, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onOpenRun, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
+export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: [] }, onClose, onOpen, onLink = onOpen, back: backLabel, linkBack = 'Back', onCompare = onLink, companyLink, step, quiet, rows, still = () => () => true, onReturn = onOpen, onLearned, onRule, onChat, onNote, lastPress, opened, stays }: JobViewProps) {
   const closed = lists.closed?.find((e) => e.jobId === read.id);
   const under = !!closedUnder && !!closed;
   // Read before the list was, after a closing or a move made elsewhere: it says done, and no list yet says why. It is drawn as it
@@ -218,7 +216,6 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const jobBar = useContext(JobBar);
   const today = localDay();
   const run = useRun();
-  const applyOn = useApplyEnabled();
   // ponytail: silent, the automatic ask is not the user's action; a refused or failed ask shows nothing and is tried again next page load.
   const { mutate: askStale } = useRun({ silent: true });
   const stale = !!d.companyResearch?.research?.stale;
@@ -513,43 +510,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     );
   };
 
-  // Apply for me, as the Inbox starts it: the four basics first when they were never confirmed.
-  const enqueue = useEnqueue();
-  const { once, pending } = useOnce();
-  const [basics, setBasics] = useState(false);
-  // Silent: after a closed post was moved back, a refused start is said together with that move.
-  const startMoved = useEnqueue({ silent: true });
   // A form of yours may have been sent: until you say, nothing else offers to apply.
   const askSent = !!d.sentForms?.some((f) => f.state === 'open');
-  const canApply = applyOn && d.status === 'ingested' && !!d.url && !d.applying && !d.agentApplied && !d.copyBlock && !askSent;
-  const refused = (skipped: { why: string }[]) => {
-    for (const s of skipped) toast(s.why === 'already-submitted' ? `You already applied to ${d.company ?? 'this company'} through the agent.` : `Couldn't start ${jobInSentence(d)}: ${SKIP[s.why] ?? 'the queue did not take it'}.`);
-  };
-  // A closed job cannot be queued: it goes back to To decide first. Refused, nothing was saved and the MutationCache says why.
-  const moveBackAndApply = (eventId: number) => once('apply', async () => {
-    await back.mutateAsync({ eventId });
-    if (qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed !== true) {
-      toast(copy.rejected.backToast(sentence));
-      return setBasics(true);
-    }
-    const stayed = `${sentence} is back in To decide, but did not start`;
-    try {
-      const res = await startMoved.mutateAsync([d.id]);
-      if (res.queued[0]) onOpenRun(res.queued[0].runId, d.id);
-      else toast.error(`${stayed}: ${skippedText(res.skipped)}.`);
-    } catch (e) {
-      toast.error(`${stayed}. ${(e as Error).message}`);
-    }
-  });
-  const applyForMe = () => {
-    if (under) return moveBackAndApply(closed.eventId);
-    if (qc.getQueryData<ProfileData>(['profile'])?.apply?.basicsConfirmed !== true) return setBasics(true);
-    once('apply', async () => {
-      const res = await enqueue.mutateAsync([d.id]);
-      if (res.queued[0]) onOpenRun(res.queued[0].runId, d.id);
-      refused(res.skipped);
-    });
-  };
 
   const follow = useFollowUp(d);
   const [followAt, setFollowAt] = useState<'date' | 'reason' | null>(null);
@@ -566,15 +528,11 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   };
   const notJustArrived = (f: () => void) => (e: { detail: number; currentTarget: Element }) => { if (tooSoon(e, arrived.current)) showRefused(e.currentTarget); else f(); };
   const rescore = () => run.mutate({ id: d.id, kind: 'score' });
-  const openRun = d.applying;
-  const runOpen = !!openRun && (applyOn || openRun.state === 'confirm');
   const place = barPlace(d, under ? { ...lists, closed: undefined } : lists, today);
   const check = place === 'decide' && !under && qc.getQueryData<ProfileData>(['profile'])?.closedEveryHours !== null ? checkLine(d) : null;
   const act: Acts = {
     pass: decide(under ? keepOut : () => move('done', 'passed')),
     applied: decide(() => move('applied')),
-    applyForMe: decide(applyForMe),
-    openRun: () => { if (openRun) onOpenRun(openRun.runId, d.id); },
     move: decide((to: Status) => move(to)),
     finish: decide((ended: Ended) => move('done', ended)),
     snooze: decide(snoozeFor),
@@ -594,8 +552,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const working = d.status === 'initialized' && (!!d.error || !!d.progress);
   const readFailed = working && d.error?.run === 'read';
   // A stopped copy is carried on only from its note: the three runs would skip that decision.
-  const runs = { read: !d.stopped && d.url !== '', research: !d.stopped, score: !d.stopped && !handNoAi(d), busy: run.isPending || !!d.progress, sending: setStatus.isPending || pending('apply') };
-  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, applyOn, canApply, askSent, runOpen, listedCopy: !!listed, runs };
+  const runs = { read: !d.stopped && d.url !== '', research: !d.stopped, score: !d.stopped && !handNoAi(d), busy: run.isPending || !!d.progress, sending: setStatus.isPending };
+  const bar: BarProps = { d, place, compact, act, followUp: { ...follow, inDays: decide(follow.inDays), pick: decide(follow.pick) }, last, askSent, listedCopy: !!listed, runs };
 
   // A copy waiting on you (also when its check did not finish), or moved by the AI, opens on the two posts side by side.
   const several = severalLooks(d);
@@ -691,7 +649,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
         <>
           {/* On a folded link the timeline alone, to read: a note or a round would make it a job of your own again. */}
           {!folded && <><SentQuestion d={d} /><Rounds d={d} /></>}
-          <Block title="Timeline"><Timeline d={d} onSent={resumeOn ? seeSent : undefined} onOpenRun={onOpenRun} /></Block>
+          <Block title="Timeline"><Timeline d={d} onSent={resumeOn ? seeSent : undefined} /></Block>
           {!folded && <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>}
         </>
       ),
@@ -788,7 +746,6 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
           ) : (
             <>
               {d.error?.run === 'read' ? <FailedSource job={d} onArchive={archive} inline /> : (d.error || d.progress) && <div role="status"><Progress job={d} onFix={() => undefined} boxed />{d.error?.kind === 'unknown' && <FailureTail id={d.id} run={d.error.run} />}</div>}
-              {basics && <div data-basics className="mt-3"><MissingBasics jobIds={[d.id]} onCancel={() => setBasics(false)} onStarted={(res) => { setBasics(false); onOpenRun(res.queued[0].runId, d.id); refused(res.skipped); }} /></div>}
               {closed && (
                 <InfoBox data-closed-note>
                   <b className="block">{copy.closedPost.closed}</b>

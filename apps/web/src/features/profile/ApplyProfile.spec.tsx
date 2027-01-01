@@ -9,14 +9,13 @@ import { useProfilePage } from './ProfilePage';
 import { SavedAnswers } from './SavedAnswers';
 import { LeaveDialog, leave } from './leave';
 import { spoken } from '../../test/toasts';
-import { runUndo } from '@/lib/messages';
 import { COMPACT } from '@/lib/use-compact';
 
 vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).recorded(orig));
 
 const profile = (o: object = {}) => ({
   preferences: {}, resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, homeCity: null, useLearned: true,
-  apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, ...o,
+  apply: {}, toolCalls: 8, ...o,
 });
 type Body = Record<string, unknown>;
 /** Serves the profile and records every PATCH body; `answer` may answer one (else: merged as the server does, with what it replaced). */
@@ -44,7 +43,7 @@ const Page = () => useProfilePage((p) => <><ApplicationDetails p={p} /><LeaveDia
 const open = async (o: object = {}, answer?: Parameters<typeof serveProfile>[1]) => {
   const patches = serveProfile(o, answer);
   renderWithClient(<Page />);
-  await screen.findByRole('heading', { name: 'Apply for me' });
+  await screen.findByRole('heading', { name: 'Application details' });
   return patches;
 };
 const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
@@ -52,106 +51,6 @@ const type = (label: string, value: string) => fireEvent.change(field(label), { 
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 const bar = () => screen.queryByRole('region', { name: 'Unsaved changes' });
 const said = (title: string) => spoken.getHistory().some((t) => 'title' in t && t.title === title);
-const MINUTES = 'Keep a stopped form open for, in minutes';
-const WARNING = 'Applications will be sent without you seeing them first. A wrong answer cannot be taken back.';
-
-describe('Apply for me settings', () => {
-  it('shows the saved choices with what the chosen one does; the Never warning shows only under Never', async () => {
-    await open();
-    expect(field('Stop so you can check').value).toBe('unsure');
-    expect([...(field('Stop so you can check') as unknown as HTMLSelectElement).options].map((o) => o.text)).toEqual(['When unsure, or you answered something (default)', 'Always', 'Never']);
-    expect(screen.getByText(/are submitted without stopping/)).toBeTruthy();
-    expect(screen.queryByText(/first application to an employer/)).toBeNull();
-    expect(screen.queryByText(WARNING)).toBeNull();
-    expect(screen.getByRole('switch', { name: 'Stop on every page' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText(/Some sites send each page as you go/)).toBeTruthy();
-    expect(field(MINUTES).value).toBe('10');
-    expect(bar()).toBeNull();
-  });
-
-  it('a choice of Never acts at once, alone, with the warning; its Undo sends the replaced value', async () => {
-    const patches = await open();
-    type('Stop so you can check', 'never');
-    expect(await screen.findByText(WARNING)).toBeTruthy();
-    expect(screen.getByText(/still stops on the first application to an employer/)).toBeTruthy();
-    await waitFor(() => expect(said('Saved: Stop so you can check')).toBe(true));
-    expect(patches).toEqual([{ applyStop: 'never' }]);
-    const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Saved: Stop so you can check') as unknown as { action: { onClick: () => void } };
-    t.action.onClick();
-    await waitFor(() => expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'unsure', expect: { applyStop: 'never' } }]));
-    await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
-  });
-
-  it.each([
-    ['Stop so you can check', { applyStop: 'never' }, () => type('Stop so you can check', 'always')],
-    ['Stop so you can check', { applyStop: 'never' }, () => type('Stop so you can check', 'unsure')],
-    ['Stop so you can check', { applyStop: 'unsure' }, () => type('Stop so you can check', 'always')],
-    ['Stop on every page', { applyReviewAt: 'end' }, () => fireEvent.click(screen.getByRole('switch', { name: 'Stop on every page' }))],
-  ] as const)('%s set to stop more (from %j) is said with no Undo', async (label, from, change) => {
-    await open(from);
-    change();
-    await waitFor(() => expect(said(`Saved: ${label}`)).toBe(true));
-    expect([...spoken.getHistory()].reverse().find((x) => x.title === `Saved: ${label}`)!.action).toBeUndefined();
-  });
-
-  it('a change that stops more takes the earlier one\'s Undo with it: Z puts nothing back', async () => {
-    const patches = await open();
-    type('Stop so you can check', 'never');
-    await waitFor(() => expect(patches).toHaveLength(1));
-    await waitFor(() => expect(said('Saved: Stop so you can check')).toBe(true));
-    type('Stop so you can check', 'always');
-    await waitFor(() => expect(patches).toHaveLength(2));
-    await act(async () => { runUndo(); await new Promise((r) => setTimeout(r, 100)); });
-    expect(patches).toEqual([{ applyStop: 'never' }, { applyStop: 'always' }]);
-  });
-
-  it('switching off Stop on every page sends applyReviewAt end', async () => {
-    const patches = await open();
-    fireEvent.click(screen.getByRole('switch', { name: 'Stop on every page' }));
-    await waitFor(() => expect(patches).toEqual([{ applyReviewAt: 'end' }]));
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Stop on every page' }).getAttribute('aria-checked')).toBe('false'));
-  });
-
-  it('a refused choice says so on its line and goes back to the saved one', async () => {
-    await open({}, () => HttpResponse.json({ message: 'boom.' }, { status: 500 }));
-    type('Stop so you can check', 'always');
-    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save. Your choice was undone.");
-    expect(field('Stop so you can check').value).toBe('unsure');
-  });
-
-  it('the minutes wait for Save; a refusal shows on the field, named and invalid, and what you typed stays', async () => {
-    const patches = await open({}, (b) => (b.applyKeepOpenMin === 0 ? HttpResponse.json({ message: 'applyKeepOpenMin: Enter a whole number of minutes from 1 to 120.' }, { status: 400 }) : undefined));
-    type(MINUTES, '0');
-    fireEvent.blur(field(MINUTES));
-    expect(patches).toEqual([]);
-    save();
-    expect((await screen.findByRole('alert')).textContent).toBe('Enter a whole number of minutes from 1 to 120.');
-    expect([field(MINUTES).value, field(MINUTES).getAttribute('aria-invalid')]).toEqual(['0', 'true']);
-    expect(screen.getByRole('spinbutton', { name: MINUTES, description: /not submitted\.\s*Enter a whole number/ })).toBe(field(MINUTES));
-    type(MINUTES, '25');
-    expect(screen.queryByRole('alert')).toBeNull();
-    fireEvent.keyDown(field(MINUTES), { key: 'Enter' });
-    await waitFor(() => expect(bar()).toBeNull());
-    expect(patches).toEqual([{ applyKeepOpenMin: 0 }, { applyKeepOpenMin: 25 }]);
-    expect(field(MINUTES).value).toBe('25');
-  });
-
-  it('a failure that is not the number marks no field and shows in the Save bar', async () => {
-    await open({}, () => HttpResponse.json({ message: 'nope.' }, { status: 500 }));
-    type(MINUTES, '20');
-    save();
-    expect((await screen.findByRole('alert')).closest('[role="region"]')).toBe(bar());
-    expect(field(MINUTES).hasAttribute('aria-invalid')).toBe(false);
-  });
-
-  it('minutes typed back to the saved value leave nothing to save', async () => {
-    await open();
-    type(MINUTES, '9');
-    expect(bar()).toBeTruthy();
-    type(MINUTES, '10');
-    expect(bar()).toBeNull();
-  });
-});
 
 describe('Application details', () => {
   it.each([
@@ -188,11 +87,11 @@ describe('Application details', () => {
 
   it('after a Save focus stays with the part typed in, not at the top of the page', async () => {
     await open();
-    type(MINUTES, '20');
+    type('City', 'Oslo');
     const button = screen.getByRole('button', { name: 'Save' });
     button.focus();
     fireEvent.click(button);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Apply for me' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Application details' })));
   });
 
   const kept = { apply: { fullName: 'Alex Rivera', email: 'a@x.test', authorizedUs: 'Yes', gender: 'Male', basicsConfirmed: true } };
@@ -268,10 +167,10 @@ describe('SavedAnswers', () => {
   it('empty: says how answers get here', async () => {
     serveAnswers([]);
     renderWithClient(<SavedAnswers />);
-    expect(await screen.findByText('No saved answers yet. When the agent asks you something on a form, tick Remember for next time.')).toBeTruthy();
+    expect(await screen.findByText('No saved answers yet.')).toBeTruthy();
   });
 
-  it('rows: question, use count with the last company, answer; a secret one says it fills only the same question and never goes to the AI', async () => {
+  it('rows: question, use count with the last company, answer; a secret one says it never goes to the AI', async () => {
     serveAnswers([a(1, { uses: 4, lastUsedOn: 'Northwind Robotics' }), a(2, { uses: 1 }), a(3, { question: 'Social Security Number', secret: true })]);
     renderWithClient(<SavedAnswers />);
     const rows = await screen.findAllByRole('listitem');
@@ -279,20 +178,9 @@ describe('SavedAnswers', () => {
     expect(within(rows[0]).getByText('Answer 1')).toBeTruthy();
     expect(within(rows[1]).getByText('Used 1 time')).toBeTruthy();
     expect(within(rows[2]).getByText('Used 0 times')).toBeTruthy();
-    const secret = 'Looks secret: it fills only a question worded the same way, is never sent to the AI, and shows as (hidden) in records.';
+    const secret = 'Looks secret: it is never sent to the AI, and shows as (hidden) in records.';
     expect(within(rows[2]).getByText(secret)).toBeTruthy();
     expect(within(rows[0]).queryByText(secret)).toBeNull();
-  });
-
-  it('Apply for me off: the empty line and the secret note do not name the agent or filling', async () => {
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
-    serveAnswers([a(3, { question: 'Social Security Number', secret: true })]);
-    const { unmount } = renderWithClient(<SavedAnswers />);
-    expect(await screen.findByText('Looks secret: it is never sent to the AI, and shows as (hidden) in records.')).toBeTruthy();
-    unmount();
-    serveAnswers([]);
-    renderWithClient(<SavedAnswers />);
-    expect(await screen.findByText('No saved answers yet.')).toBeTruthy();
   });
 
   it('a secret answer shows as (hidden) until Show; Hide hides it again; Edit reveals it in the field', async () => {
@@ -558,7 +446,7 @@ describe('Voluntary questions', () => {
     expect(texts('Gender')).toEqual([['', 'Not set'], ['Male', 'Male'], ['Female', 'Female'], ['Non-binary', 'Non-binary'], ['Decline to self-identify', 'Decline to answer']]);
     expect(texts('Disability status')).toEqual([['', 'Not set'], ['Yes', 'Yes'], ['No', 'No'], ['I do not wish to answer', 'Decline to answer']]);
     expect(texts('Pronouns').map(([, t]) => t)).toEqual(['Not set', 'He/him', 'She/her', 'They/them', 'Decline to answer']);
-    for (const t of ['US forms ask these. You may decline.', '“Not set” questions are asked.', 'Form without “Decline to answer”?', 'Optional stays blank. Required is asked.']) expect(screen.getByText(t)).toBeTruthy();
+    for (const t of ['US forms ask these. You may decline.', '“Not set” questions are left for you.', 'Form without “Decline to answer”?', 'Optional stays blank. Required is left for you.']) expect(screen.getByText(t)).toBeTruthy();
   });
 
   it('the switch saves at once, alone; Undo only when turned on, with expect', async () => {
@@ -566,7 +454,7 @@ describe('Voluntary questions', () => {
     fireEvent.click(sw());
     await waitFor(() => expect(toasts()).toHaveLength(1));
     expect(patches).toEqual([{ apply: { fillSelfId: true } }]);
-    expect(screen.getByText('Fills them in Apply for me and the extension.')).toBeTruthy();
+    expect(screen.getByText('Fills them in Fill the form.')).toBeTruthy();
     toasts()[0].action!.onClick();
     await waitFor(() => expect(patches[1]).toEqual({ apply: { fillSelfId: false }, expect: { apply: { fillSelfId: true } } }));
     await rests(false);
@@ -637,7 +525,7 @@ describe('Voluntary questions', () => {
     serveProfile();
     renderWithClient(<div data-testid="pane" style={{ overflowY }}><Page /></div>);
     const kept = () => (overflowY ? screen.getByTestId('pane') : document.documentElement).style.scrollPaddingBottom;
-    await screen.findByRole('heading', { name: 'Apply for me' });
+    await screen.findByRole('heading', { name: 'Application details' });
     type('Pronouns', 'She/her'); act(() => fire());
     expect(kept()).toBe('58px');
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
@@ -658,7 +546,7 @@ describe('Voluntary questions', () => {
     serveProfile();
     renderWithClient(<div data-testid="outer" style={{ overflowY: 'auto' }}><div data-testid="inner"><Page /></div></div>);
     const room = () => [screen.getByTestId('outer').style.scrollPaddingBottom, screen.getByTestId('inner').style.scrollPaddingBottom];
-    await screen.findByRole('heading', { name: 'Apply for me' });
+    await screen.findByRole('heading', { name: 'Application details' });
     type('Pronouns', 'She/her'); act(() => fire());
     expect(room()).toEqual(['58px', '']);
     screen.getByTestId('inner').style.overflowY = 'auto';
@@ -671,8 +559,8 @@ describe('the resume applications get', () => {
   const says = () => screen.getByText(/^When a form asks for a resume/).textContent;
   // The upload may carry the general resume's own name: the server says which it is.
   it.each([
-    ['uploaded', 'attaches your uploaded AD-Resume.pdf.'],
-    ['general', 'attaches AD-Resume.pdf, your approved general resume.'],
+    ['uploaded', "attaches your uploaded AD-Resume.pdf, or the job's own resume when it has one."],
+    ['general', "attaches AD-Resume.pdf, your approved general resume, or the job's own resume when it has one."],
   ])('Application details name the %s file, names being equal', async (applyResumeSource, words) => {
     await open({ resumeFile: 'AD-Resume.pdf', applyResume: 'AD-Resume.pdf', applyResumeSource });
     expect(says()).toContain(words);
@@ -680,6 +568,6 @@ describe('the resume applications get', () => {
 
   it('with no file at all it says to upload one', async () => {
     await open({ resumeFile: null, applyResume: null, applyResumeSource: null });
-    expect(says()).toContain('attaches your uploaded resume (none yet: upload one under Resume and preferences).');
+    expect(says()).toContain("attaches your uploaded resume (none yet: upload one under Resume and preferences), or the job's own resume when it has one.");
   });
 });

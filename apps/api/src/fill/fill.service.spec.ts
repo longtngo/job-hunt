@@ -247,7 +247,6 @@ describe('essays', () => {
     const r = await start([essayField('w')]);
     expect(item(r, 'w')).toEqual({ id: 'w', required: true, state: 'pending', essay: true });
     expect(value(item(await done(r), 'w'))).toBe('A short draft.');
-    expect(s.applyEssay.mock.calls).toEqual([[{ mcp: false }]]);
     expect(s.essay[0].prompt).toContain(DESCRIPTION);
   });
 

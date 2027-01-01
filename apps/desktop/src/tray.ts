@@ -2,9 +2,8 @@ import { writeFileSync } from 'node:fs';
 
 export interface HealthShell {
   aiPaused?: { kind: string };
-  /** Health's `shell.busy`: the agent is actually working (search, pipeline, learning run, apply); waiting on the user is idle, except a stopped run whose keep-open timer will start the next queued run, which counts as working. Only ever true when present. */
+  /** Health's `shell.busy`: the agent is actually working (search, pipeline, learning run). Only ever true when present. */
   busy?: true;
-  apply: { queued: number; running: boolean; paused: boolean; /** Labs switch; absent reads as on (older API, dev only). */ enabled?: boolean };
 }
 interface TrayModel {
   status: string;
@@ -18,8 +17,6 @@ export const ITEM = {
   open: 'Open job-hunt',
   signIn: 'Sign in...',
   resumeAi: 'Resume',
-  pause: 'Pause Apply for me',
-  resumeApply: 'Resume Apply for me',
   download: 'Download',
   check: 'Check for updates...',
   checking: 'Checking for updates...',
@@ -30,24 +27,21 @@ export const ITEM = {
   quit: 'Quit job-hunt',
 };
 
-/** The `shell` part of GET /api/health, or null unless every field has the expected type (the API is a separate process: check, don't cast). */
+/** The `shell` part of GET /api/health, or null when there is none (the API is a separate process: check, don't cast). */
 export function parseHealth(body: unknown): HealthShell | null {
-  const shell = (body as { shell?: unknown } | null)?.shell as { aiPaused?: unknown; apply?: unknown; busy?: unknown } | undefined;
-  const a = shell?.apply as { queued?: unknown; running?: unknown; paused?: unknown; enabled?: unknown } | undefined;
-  if (!a || !Number.isInteger(a.queued) || typeof a.running !== 'boolean' || typeof a.paused !== 'boolean') return null;
-  const kind = (shell?.aiPaused as { kind?: unknown } | undefined)?.kind;
+  const shell = (body as { shell?: unknown } | null)?.shell as { aiPaused?: unknown; busy?: unknown } | null | undefined;
+  if (typeof shell !== 'object' || shell === null) return null;
+  const kind = (shell.aiPaused as { kind?: unknown } | undefined)?.kind;
   return {
     ...(typeof kind === 'string' && { aiPaused: { kind } }),
-    ...(shell?.busy === true && { busy: true as const }),
-    // enabled: absent = on; true = on; anything else (present, not a boolean) = off, so the tray never offers Apply actions it cannot justify.
-    apply: { queued: a.queued as number, running: a.running, paused: a.paused, ...(a.enabled !== undefined && { enabled: a.enabled === true }) },
+    ...(shell.busy === true && { busy: true as const }),
   };
 }
 
 const TAIL = [ITEM.diagnostics, ITEM.dataFolder, SEP, ITEM.login, SEP, ITEM.quit];
 
-/** The menu under the header: the state's own actions (no separator before the first), a separator, Open job-hunt, Pause when `pause`, the common tail. */
-const menu = (actions: string[], pause = false, check: string[] = []): string[] => [...actions, SEP, ITEM.open, ...(pause ? [ITEM.pause] : []), SEP, ...check, ...TAIL];
+/** The menu under the header: the state's own actions (no separator before the first), a separator, Open job-hunt, the common tail. */
+const menu = (actions: string[], check: string[] = []): string[] => [...actions, SEP, ITEM.open, SEP, ...check, ...TAIL];
 
 /** Menu header text, warning flag and item labels per ui-spec "Menu bar". SEP is a separator. `fatal` is the API's fatal kind. */
 export function trayModel(health: HealthShell | null, state: { fatal?: string; updateAvailable?: string; check?: 'idle' | 'checking' }): TrayModel {
@@ -63,7 +57,7 @@ export function trayModel(health: HealthShell | null, state: { fatal?: string; u
       return { status: 'job-hunt stopped working', warning: true, items: [ITEM.open, ...fatalTail] };
   }
   const check = state.check ? [state.check === 'checking' ? ITEM.checking : ITEM.check] : [];
-  const m = (actions: string[], pause = false) => menu(actions, pause, check);
+  const m = (actions: string[]) => menu(actions, check);
   if (!health) return { status: STARTING, warning: false, items: m([]) };
   const update = state.updateAvailable ? [ITEM.download] : [];
   const kind = health.aiPaused?.kind;
@@ -72,12 +66,8 @@ export function trayModel(health: HealthShell | null, state: { fatal?: string; u
     const status = kind === 'ai_quota' ? 'Paused: Claude usage limit reached' : 'Paused: Claude needs attention'; // ponytail: billing/config/missing CLI share one line; the Inbox banner has the detail
     return { status, warning: true, items: m([ITEM.resumeAi, ...update]) };
   }
-  const { queued, running, paused, enabled } = health.apply;
-  const on = enabled !== false; // off wins over paused and running: no Apply status, no Apply actions
-  if (on && paused) return { status: 'Apply for me is paused', warning: false, items: m([ITEM.resumeApply, ...update]) };
-  if (on && (running || queued > 0)) return { status: `Applying: ${running ? 1 : 0} running, ${queued} queued`, warning: false, items: m(update, true) };
-  if (state.updateAvailable) return { status: `Update available: ${state.updateAvailable}`, warning: false, items: m(update) }; // v2: no Pause here
-  return { status: 'job-hunt is running', warning: false, items: m([], on) };
+  if (state.updateAvailable) return { status: `Update available: ${state.updateAvailable}`, warning: false, items: m(update) };
+  return { status: 'job-hunt is running', warning: false, items: m([]) };
 }
 
 /** The notification text when `next` is a warning that differs from `prev` (null: first sight); null otherwise. */

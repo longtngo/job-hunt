@@ -26,7 +26,6 @@ async function one(page: Page, otherPosts: object, { hold = false } = {}) {
       return route.fulfill({ status: 202, json: {} });
     }
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs: [j], noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/jobs/1') return route.fulfill({ json: { ...detail(j), parse, otherPosts: state.otherPosts } });
     return route.fulfill({ json: [] });

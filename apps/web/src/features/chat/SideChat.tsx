@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CHAT_TEXT_MAX, EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
 import { notFound } from '@/api/client';
 import { useChat, useClearChat, useStopChat } from '@/api/chat';
-import { useApplyEnabled, useApplyRun, useJob, useJobs, useProfile } from '@/api/hooks';
+import { useJob, useJobs, useProfile } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -18,13 +18,16 @@ import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { plain } from '@/features/shared/markdown-parse';
 import { Markdown } from '@/features/shared/Markdown';
-import { Callout } from '../applying/ApplyPanel';
 import { openPostOf, useRemoved } from '../detail/other-posts';
 import { ContextsLine } from './ContextsLine';
 import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
 import { noteOf } from './liveTrace';
-import { ASK_PH, askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeAdd, takeBack, useChats, type Chats } from './live';
+import { askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeBack, useChats, type Chats } from './live';
+
+const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi'; children: React.ReactNode }) => (
+  <div className={cn('rounded-[7px] px-3 py-2 text-sm', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>
+);
 
 const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
 
@@ -130,8 +133,6 @@ interface SideChatProps {
   jobId: number;
   /** A page of its own, in the job's place: the way out is Back to the job, not a close button. */
   page?: boolean;
-  /** What the page's way back goes to. */
-  back?: 'Job' | 'Application';
   /** The message is shown above the box. */
   bar?: boolean;
   /** Set when the person opened the chat: the box takes focus once. */
@@ -144,7 +145,7 @@ interface SideChatProps {
 }
 
 /** The chat about one job, beside it (or, on a phone, a page). Give it the job's id as its key. */
-export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpenChat = () => undefined, onAddSource, onManageSources }: SideChatProps) {
+export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => undefined, onAddSource, onManageSources }: SideChatProps) {
   const qc = useQueryClient();
   const compact = useCompact();
   const drafts = useDrafts<string>();
@@ -168,11 +169,9 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const live = useChats((all) => all[jobId]?.live ?? null);
   const ready = useChats((all) => !!all[jobId]?.ready);
   const unsent = useChats((all) => all[jobId]?.draft ?? '');
-  const add = useChats((all) => all[jobId]?.add ?? '');
   const other = useChats(otherOf(jobId));
   const reading = !!live?.reading;
   const chat = useChat(jobId, { streaming: reading });
-  const applyOn = useApplyEnabled(); // off: no run is read, so no essay chips
   const jobQ = useJob(jobId);
   const job = jobQ.data;
   const removed = useRemoved(jobId);
@@ -183,8 +182,6 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
   const title = job?.title ?? listed?.title ?? '';
   const resumeFile = useProfile().data?.applyResume ?? null; // the file applications get
   // Questions live on a run with a page open: a queued run has none yet and a confirm run none left (its 1 s poll would buy nothing).
-  const asking = applyOn && job?.applying && job.applying.state !== 'queued' && job.applying.state !== 'confirm' ? job.applying.runId : null;
-  const essays = useApplyRun(asking).data?.questions.filter((q) => q.reason === 'essay' && !q.aim) ?? []; // never a draft for text aimed at an AI
   const stop = useStopChat(jobId);
   const clear = useClearChat(jobId);
   useEffect(() => { if (clear.error) keep.current?.focus(); }, [clear.error]);
@@ -231,28 +228,6 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
     setText(typed ? `${q}\n${typed}` : q);
     setPutBack(!!typed);
   }, [unsent, drafts, key, setText, qc, jobId]);
-  // Add to chat: the block goes under what is typed, in place of one for the same question, and the instruction is ready to be typed over.
-  useEffect(() => {
-    const el = input.current;
-    const block = el && add && takeAdd(qc, jobId); // no box (the job is gone): it stays in the store
-    if (!el || !block) return;
-    const typed = drafts.get(key) ?? '';
-    const lines = typed.split('\n');
-    const from = lines.indexOf(block.slice(0, block.indexOf('\n'))); // its Question line, whole
-    // ponytail: a block is found by its lines, so a draft holding its own "Question: " or "Instruction: " line is not replaced cleanly. Upgrade path: keep the placed block's text and match that.
-    const end = from < 0 ? -1 : lines.findIndex((l, i) => i > from && /^(Question|Instruction): /.test(l));
-    const own = end >= 0 && lines[end].startsWith('Instruction: '); // not the next block's: that one is not ours to cut
-    const above = own ? lines.slice(0, from).map((l) => `${l}\n`).join('') : typed.trim() ? `${typed.trimEnd()}\n\n` : '';
-    const below = own ? lines.slice(end + 1).map((l) => `\n${l}`).join('') : '';
-    const next = `${above}${block}${below}`;
-    el.value = next; // now, not at the next draw: the selection needs the words there
-    setText(next);
-    setPv(false); // a box that already has focus is told nothing
-    el.focus();
-    const ph = above.length + block.lastIndexOf(ASK_PH);
-    el.setSelectionRange(ph, ph + ASK_PH.length);
-    el.scrollTop = 0;
-  }, [add, drafts, key, setText, qc, jobId]);
 
   // I15: the live reply is derived, never cleared by an effect. It shows while a reply is coming and its saved row has not arrived: the saved
   // reply is the newest row, it is the assistant's, and it is not the row that was newest at send. (The refetch lands a commit before the read ends.)
@@ -329,7 +304,7 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
         <Gone jobId={jobId} onClose={onClose} />
       </> : <>
         <div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4 [@media(height<480px)]:py-[2px]">
-          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9', '[@media(height<480px)]:h-[44px]')} data-leave-chat aria-label={`Back to the ${back.toLowerCase()}`} onClick={onClose}><ChevronLeftIcon />{back}</Button>}
+          {page && <Button variant="ghost" className={cn('-ml-3 shrink-0', compact ? 'h-11' : 'h-9', '[@media(height<480px)]:h-[44px]')} data-leave-chat aria-label="Back to the job" onClick={onClose}><ChevronLeftIcon />Job</Button>}
           <Heading data-chat-title tabIndex={-1} className="min-w-0 flex-1 text-base font-semibold">
             <span className="block truncate" title={about}>Ask about {about}</span>
             <span className="block truncate text-sm font-normal text-muted-foreground [@media(height<360px)]:hidden" title={title}>{title}</span>
@@ -395,16 +370,6 @@ export function SideChat({ jobId, page, back = 'Job', bar, focus, onClose, onOpe
         {/* Short windows with large text: the chat scrolls and this stays at its bottom, so Send is always on screen. */}
         <div className="sticky bottom-0 shrink-0 bg-card">
           {bar && <MessageBar />}
-          {essays.length > 0 && (
-            // One row that scrolls sideways: the messages keep their room however many there are.
-            <div className="flex shrink-0 gap-1.5 overflow-x-auto px-4 pt-2 pb-1 [scrollbar-width:thin] [@media(height<480px)]:py-[2px]">
-              {essays.map((q) => (
-                <Button key={q.fieldId} size="sm" variant="outline" title={q.label} className="max-w-[85%] shrink-0 border-dashed pointer-coarse:h-[44px]" onClick={() => { const ask = `Draft an answer to: ${q.label}`; setText(text.trim() ? `${text.replace(/\n+$/, '')}\n${ask}` : ask); input.current?.focus(); }}>
-                  <span className="truncate">Ask about: {q.label}</span>
-                </Button>
-              ))}
-            </div>
-          )}
           {putBack && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-mid">The question that wasn&apos;t sent is back in the box, above what you typed.</p>}
           {over > 0 && <p role="status" className="shrink-0 px-4 pt-1 text-[12.5px] text-lo">{over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'} over the {CHAT_TEXT_MAX.toLocaleString('en-US')} limit.</p>}
           <div className="shrink-0 border-t px-4 py-3 [@media(height<480px)]:py-[4px]">

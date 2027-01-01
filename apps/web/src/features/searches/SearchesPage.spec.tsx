@@ -1281,7 +1281,7 @@ describe('SearchesPage null bodies', () => {
 });
 
 describe('TopBar Searches tab', () => {
-  const bar = (searching?: boolean) => renderWithClient(<Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} applying={0} needsYou={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} searching={searching} /></Tabs>);
+  const bar = (searching?: boolean) => renderWithClient(<Tabs value="inbox"><TopBar inboxCount={0} inboxNew={0} filter="" onFilter={vi.fn()} onProfile={vi.fn()} searching={searching} /></Tabs>);
   it('has a Searches tab with a dot while a run is going', () => {
     bar(true);
     expect(within(screen.getByRole('tab', { name: /^Searches/ })).getByRole('img', { name: '(a search is running)' })).toBeTruthy();

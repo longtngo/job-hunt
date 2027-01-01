@@ -1,6 +1,6 @@
 import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type JobResumeCall, type McpFeature, type PostsCall, type ReportSkillsCall, type ResumeAskCall, type ResumeWordingCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
+import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type JobResumeCall, type PostsCall, type ReportSkillsCall, type ResumeAskCall, type ResumeWordingCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,8 +15,7 @@ export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
 /** `mcp: false`: an essay model with no MCP server attached, for a draft that goes into an employer's page unseen. */
-type EssayModelOpts = { mcp?: false };
-export type Models = Record<Exclude<Task, 'chat' | 'applyEssay'>, () => LanguageModel> & { applyEssay: (o?: EssayModelOpts) => LanguageModel; chat: (o?: ChatModelOpts) => LanguageModel };
+export type Models = Record<Exclude<Task, 'chat'>, () => LanguageModel> & { chat: (o?: ChatModelOpts) => LanguageModel };
 
 export const TOOLS: Record<Task, string[]> = {
   parse: [],
@@ -43,9 +42,6 @@ export const TOOLS: Record<Task, string[]> = {
   // No WebFetch (I11): a fetched page is attacker-controlled text the side chat would read next to the resume.
   chat: ['WebSearch'],
 };
-
-/** The MCP feature whose ticked servers a task may use. The chat path takes its servers from `ChatModelOpts`, never from `mcpFor`. */
-const FEATURE_OF: Partial<Record<Task, McpFeature>> = { applyEssay: 'essay' };
 
 /** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29, the posts probe ran at 20); every other task gets 12. The employer search (client) does web search and fetch like research, so it gets research's 25 (turns not measured for client; its calls take about 15 s a turn). */
 const BASE_TURNS: Partial<Record<Task, number>> = { client: 25, research: 25, pay: 29, posts: 20 };
@@ -77,16 +73,13 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
 /** Pinned: the bundled Agent SDK resolves the `sonnet` alias to claude-sonnet-5. */
 const SONNET = 'claude-sonnet-5-6';
 
-/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; Sonnet 5.6 for the rest), run in `<home>/ai-cwd` so the CLI never sees a project. `mcpFor` is asked on every model built (but an essay model asked with no server), so a changed table applies to the next call. */
-export function aiModels(home: string, mcpFor: (f: McpFeature) => Server[] = () => []): Models {
+/** One model per task (haiku for search, which only lists what web search returns, and for the copy judge; Sonnet 5.6 for the rest), run in `<home>/ai-cwd` so the CLI never sees a project.*/
+export function aiModels(home: string): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
-  const make = (task: Exclude<Task, 'chat'>) => (o?: EssayModelOpts) => {
-    // Attached only when nothing was said about it: any value given for `mcp` gets none.
-    const feature = o?.mcp === undefined ? FEATURE_OF[task] : undefined;
-    return provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, feature ? mcpFor(feature) : [], cwd));
-  };
+  // No MCP server but in the chat: what these write goes into an employer's page or the app's own record.
+  const make = (task: Exclude<Task, 'chat'>) => () => provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, [], cwd));
   const chat = (o?: ChatModelOpts) => {
     const s = settingsFor('chat', o?.servers ?? [], cwd);
     // The guard sits beside the servers' breaker, which stays.

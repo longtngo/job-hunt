@@ -219,8 +219,7 @@ describe('judge every look-alike, then ask once (backlog 200): the card words', 
     expect(l.checking(1, 0)).toBe('Checking 1 job… 0 done');
     expect(l.failedAll(1)).toBe("Couldn't check the 1 job.");
   });
-  it('no string holds an em-dash, and Re-apply is the button', () => {
+  it('no string holds an em-dash', () => {
     for (const v of Object.values(l)) expect(typeof v === 'function' ? (v as (...a: unknown[]) => string)(2, 1, true) : v).not.toMatch(/—|undefined|NaN/);
-    expect(copy.copies.applyAnyway).toBe('Re-apply');
   });
 });

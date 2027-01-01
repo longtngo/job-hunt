@@ -45,8 +45,8 @@ function linesOf(d: JobDetail): Line[] {
   return out;
 }
 
-/** `onSent`: shows the resume that went out with a move (backlog 249). `onOpenRun`: a run's step log. */
-export function Timeline({ d, onSent, onOpenRun }: { d: JobDetail; onSent?: () => void; onOpenRun: (runId: number, jobId: number) => void }) {
+/** `onSent`: shows the resume that went out with a move (backlog 249). */
+export function Timeline({ d, onSent }: { d: JobDetail; onSent?: () => void }) {
   const nav = useContext(SentNav);
   const ask = nav.show?.job === d.id ? nav.show : null;
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -86,7 +86,7 @@ export function Timeline({ d, onSent, onOpenRun }: { d: JobDetail; onSent?: () =
                 {has && <Button variant="link" data-sent={k} className={LINK} aria-expanded={on} aria-controls={on ? id : undefined} aria-label={`${words}, ${shortDate(l.at)}`} onClick={() => toggle(k)}>{words}</Button>}
               </span>
             </div>
-            {on && <div id={id} className="my-1.5">{l.form ? <Record f={l.form} onSent={l.resume ? onSent : undefined} /> : run && <ApplicationSent jobId={d.id} sent={run} onOpenRun={onOpenRun} />}</div>}
+            {on && <div id={id} className="my-1.5">{l.form ? <Record f={l.form} onSent={l.resume ? onSent : undefined} /> : run && <ApplicationSent sent={run} />}</div>}
           </li>
         );
       })}

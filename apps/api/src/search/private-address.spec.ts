@@ -1,14 +1,11 @@
-// The apply gate and the search's liveness check share one private-address rule (privateAddress). Every range either of them
-// blocked before the merge is pinned at both edges, with the address just outside it: deleting a range from the list turns
+// The search's private-address rule (privateAddress). Every range is pinned at both edges, with the address just outside it: deleting a range from the list turns
 // its row red. Each entry: [range, first, last, just below, just above] (null: nothing public sits on that side, or it is another blocked range).
 import { describe, expect, it } from 'vitest';
-import { nonPublic } from '../apply/gate';
 import { privateAddress } from './liveness';
 
 type Row = [range: string, first: string, last: string, below: string | null, above: string | null];
 
-/** The apply gate's old NON_PUBLIC list (and its NAT64 rule). */
-const GATE: Row[] = [
+const MORE: Row[] = [
   ['127.0.0.0/8', '127.0.0.0', '127.255.255.255', '126.255.255.255', '128.0.0.0'],
   ['10.0.0.0/8', '10.0.0.0', '10.255.255.255', '9.255.255.255', '11.0.0.0'],
   ['172.16.0.0/12', '172.16.0.0', '172.31.255.255', '172.15.255.255', '172.32.0.0'],
@@ -25,8 +22,7 @@ const GATE: Row[] = [
   ['64:ff9b::/96 carrying a private IPv4', '64:ff9b::a00:0', '64:ff9b::a00:ffff', '64:ff9b::9ff:ffff', '64:ff9b::b00:0'],
 ];
 
-/** The liveness check's old PRIVATE list (and its carried-IPv4 rules). */
-const LIVENESS: Row[] = [
+const RANGES: Row[] = [
   ['0.0.0.0/8', '0.0.0.0', '0.255.255.255', null, '1.0.0.0'],
   ['127.0.0.0/8', '127.0.0.0', '127.255.255.255', '126.255.255.255', '128.0.0.0'],
   ['10.0.0.0/8', '10.0.0.0', '10.255.255.255', '9.255.255.255', '11.0.0.0'],
@@ -43,25 +39,22 @@ const LIVENESS: Row[] = [
   ['64:ff9b::/96 (NAT64) carrying a private IPv4', '64:ff9b::a00:0', '64:ff9b::a00:ffff', '64:ff9b::9ff:ffff', '64:ff9b::b00:0'],
 ];
 
-const RULES: [string, (a: string) => boolean][] = [['nonPublic (the gate)', nonPublic], ['privateAddress (the search)', privateAddress]];
-
-describe.each(RULES)('%s blocks every range either old list blocked', (_name, blocked) => {
-  it.each([...GATE, ...LIVENESS])('%s: both edges blocked, the neighbours outside it open', (range, first, last, below, above) => {
-    expect([first, blocked(first)]).toEqual([first, true]);
-    expect([last, blocked(last)]).toEqual([last, true]);
-    for (const open of [below, above]) if (open !== null) expect([open, blocked(open)]).toEqual([open, false]);
+describe('privateAddress blocks every range', () => {
+  it.each([...MORE, ...RANGES])('%s: both edges blocked, the neighbours outside it open', (range, first, last, below, above) => {
+    expect([first, privateAddress(first)]).toEqual([first, true]);
+    expect([last, privateAddress(last)]).toEqual([last, true]);
+    for (const open of [below, above]) if (open !== null) expect([open, privateAddress(open)]).toEqual([open, false]);
   });
 });
 
 describe('a public address stays public', () => {
   it.each(['8.8.8.8', '1.1.1.1', '2606:4700::1111', '2001:db8::1', '64:ff9b::808:808', '::ffff:8.8.8.8', '2002:808:808::'])('%s', (ip) => {
-    expect([ip, nonPublic(ip), privateAddress(ip)]).toEqual([ip, false, false]);
+    expect([ip, privateAddress(ip)]).toEqual([ip, false]);
   });
 });
 
 describe('what is not an address', () => {
-  it('the gate reads a non-IP as no address (not blocked); the search reads it and a zone id as private (the safe side)', () => {
-    expect([nonPublic('not-an-ip'), nonPublic('[::1]'), nonPublic('[8.8.8.8]')]).toEqual([false, true, false]);
+  it('it and a zone id read as private (the safe side)', () => {
     expect([privateAddress('not-an-ip'), privateAddress('fe80::1%eth0')]).toEqual([true, true]);
   });
 });

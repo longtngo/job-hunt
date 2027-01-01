@@ -13,16 +13,6 @@ async function serve(page: Page, jobs: ReturnType<typeof job>[], rejectAfterMs =
     const path = new URL(req.url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } }); // the shell polls it
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true } } });
-    // Apply for me queues the jobs: they leave the Inbox list.
-    if (path === '/api/apply' && req.method() === 'POST') {
-      const ids = (req.postDataJSON() as { ids: number[] }).ids;
-      for (const id of ids) jobs[jobs.findIndex((j) => j.id === id)] = { ...jobs.find((j) => j.id === id)!, applying: { state: 'queued', runId: 100 + id } } as never;
-      return route.fulfill({ json: { queued: ids.map((id) => ({ jobId: id, runId: 100 + id })), skipped: [] } });
-    }
-    // A run with no detail: the run panel shows nothing (answering {} crashes it).
-    if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'Not found' } });
-    // The Applying tab's summary: nothing applying (the top bar reads its queue).
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     const id = Number(path.split('/')[3]);
     const body = req.postDataJSON() as Record<string, unknown> | null;
     if (path === '/api/jobs' && req.method() === 'GET') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
@@ -435,7 +425,6 @@ test.describe('focus returns', () => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
       if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-      if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
       if (path === '/api/jobs' && req.method() === 'GET') {
         const snap = JSON.parse(JSON.stringify(s.jobs)); // the server's state when the request arrived
         const after = Object.entries(answered);
@@ -555,17 +544,5 @@ test.describe('focus returns', () => {
     await expect(row(page, 'Acme')).toBeVisible();
     await afterToasts(page);
     await expectFocus(page, row(page, 'Acme'));
-  });
-
-  test('Start on selected rows focuses the first row left', async ({ page }) => {
-    await serve(page, [job(1, 'Acme'), job(2, 'Beta'), job(3, 'Gamma')]);
-    await page.goto('/');
-    await page.getByRole('button', { name: 'Select' }).click();
-    await page.waitForTimeout(800); // no row takes a press just after Select (lib/too-soon)
-    for (const n of ['Acme', 'Beta']) await row(page, n).getByRole('checkbox', { name: `Select ${n}` }).check();
-    await page.getByRole('button', { name: 'Start 2' }).focus();
-    await page.keyboard.press('Enter');
-    await expect(row(page, 'Acme')).toHaveCount(0);
-    await expectFocus(page, row(page, 'Gamma'));
   });
 });

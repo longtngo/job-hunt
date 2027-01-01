@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { inputRefused } from '@/api/client';
 import { focusLost } from '@/lib/return-focus';
-import { useAiTools, useApplyEnabled, useLostSave, usePatchProfile, useProfile } from '@/api/hooks';
+import { useAiTools, useLostSave, usePatchProfile, useProfile } from '@/api/hooks';
 import { useDraft, useSave } from '@/lib/drafts';
 import { cn } from '@/lib/utils';
 import { useUnsaved } from '@/features/profile/leave';
@@ -52,7 +52,6 @@ function ToolCalls({ saved }: { saved: number }) {
 /** `openAdd`: open the add form when this page shows (the Side chat's "Add a source…"); `onOpened` tells the caller it did. */
 export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened?: () => void }) {
   const { data, isError } = useAiTools();
-  const applyOn = useApplyEnabled();
   const { data: profile } = useProfile();
   const [adding, setAdding] = useState(false);
   const [addedId, setAddedId] = useState<number | null>(null); // the tool just added is marked until the page is left
@@ -73,7 +72,7 @@ export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened
         {data.servers.length > 0 ? (
           <ul>{data.servers.map((s) => <ServerRow key={s.id} s={s} customAllowed={data.customAllowed} isNew={s.id === addedId} />)}</ul>
         ) : (
-          <p className="text-sm">No tools yet. Add your reports, and the chat can use your own work in its answers.{applyOn && ' Essay drafts can use it too.'}</p>
+          <p className="text-sm">No tools yet. Add your reports, and the chat can use your own work in its answers.</p>
         )}
         {adding
           ? <div ref={form}><AddServer data={data} onAdded={(s) => setAddedId(s.id)} onClose={close} /></div>

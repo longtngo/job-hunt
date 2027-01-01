@@ -1,13 +1,44 @@
 import { useState } from 'react';
-import type { JobDetail } from '@jh/shared';
-import { useApplyEnabled } from '@/api/hooks';
+import { markOf, type FieldSource, type JobDetail, type SentField } from '@jh/shared';
 import { Button } from '@/components/ui/button';
-import { Fields } from '@/features/applying/PanelCards';
+import { Clamp } from '@/features/shared/Quoted';
 import { clock, plural } from '@/lib/format';
+import { cn } from '@/lib/utils';
 
-/** What the agent sent in one run, under its line of the timeline. Values come as recorded: a secret reads "(hidden)". */
-export function ApplicationSent({ jobId, sent, onOpenRun }: { jobId: number; sent: NonNullable<JobDetail['applyRecords']>[number]; onOpenRun: (runId: number, jobId: number) => void }) {
-  const applyOn = useApplyEnabled(); // off: the run panel is hidden, so the step log has nowhere to open
+const SOURCE: Record<FieldSource, string> = {
+  profile: 'your profile', 'resume-file': 'your resume', saved: 'saved answer', today: 'today', asked: 'you, this run', essay: 'drafted essay',
+  'essay-edited': 'your edited draft', drafted: 'drafted by the agent', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
+  aimed: 'the agent left it', 'left-blank': 'you left it blank',
+};
+
+/** Sent fields as a table: label (with its MARKED pill), value and where it came from. Values are text; a secret reads "(hidden)". */
+function Fields({ fields }: { fields: SentField[] }) {
+  return (
+    <table className="w-full border-collapse text-xs">
+      <tbody>
+        {fields.map((f, i) => {
+          const m = markOf(f.source);
+          // A field left for its AI text or your AI use: its label is the form's words, quoted, and it may hold nothing.
+          const left = f.source === 'aimed' || f.source === 'left-blank';
+          const pill = m && <span className="rounded-full bg-mid-soft px-[7px] py-px text-xs font-semibold whitespace-nowrap text-mid">{m}</span>;
+          return (
+            <tr key={i} data-marked={m ?? undefined}>
+              <td className="w-[38%] border-t px-1.5 py-[5px] align-top [overflow-wrap:anywhere] text-muted-foreground">
+                {left ? <span className="grid grid-cols-[minmax(0,1fr)]"><Clamp as="span" text={f.label} of="form question" /><span>{pill}</span></span> : <>{f.label}{pill && <> {pill}</>}</>}
+              </td>
+              <td className={cn('border-t px-1.5 py-[5px] align-top whitespace-pre-wrap [overflow-wrap:anywhere]', m === 'you answered' && 'font-semibold')}>
+                {left && !f.value ? '(left blank)' : f.value}<span className="block text-xs font-normal text-muted-foreground">{f.you && !f.value ? SOURCE['left-blank'] : f.source === 'aimed' && f.value ? 'on the form' : (SOURCE[f.source] ?? f.source)}</span>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/** What Apply for me (removed) sent in one run, under its line of the timeline. Values come as recorded: a secret reads "(hidden)". */
+export function ApplicationSent({ sent }: { sent: NonNullable<JobDetail['applyRecords']>[number] }) {
   // A run the user confirmed went through has a record but may have no screenshot: the route 404s and the image goes.
   const [noShot, setNoShot] = useState(false);
   const { runId, at, record: r } = sent;
@@ -25,12 +56,11 @@ export function ApplicationSent({ jobId, sent, onOpenRun }: { jobId: number; sen
       {pages.map((p) => (
         <section key={p} aria-label={`Page ${p}`}>
           <h4 className="text-xs font-semibold text-muted-foreground">Page {p}</h4>
-          <Fields plain fields={r.fields.filter((f) => f.page === p)} />
+          <Fields fields={r.fields.filter((f) => f.page === p)} />
         </section>
       ))}
       <div className="flex flex-wrap gap-1.5">
         <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" asChild><a href={`/api/apply/runs/${runId}/record`} download>Download the record (JSON)</a></Button>
-        {applyOn && <Button variant="outline" className="h-auto min-h-9 max-w-full shrink whitespace-normal max-[840px]:min-h-11" onClick={() => onOpenRun(runId, jobId)}>Open the run&apos;s step log</Button>}
       </div>
     </section>
   );

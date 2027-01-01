@@ -11,8 +11,6 @@ async function serve(page: Page, jobs = [job(1, 'Acme'), job(2, 'Beta')]) {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true } } });
-    if (path.startsWith('/api/apply/runs/')) return route.fulfill({ status: 404, json: { message: 'Not found' } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs: jobs.filter((j) => !j.archived), noProfile: false, rejected: [], line: 5 } });
     if (/^\/api\/jobs\/\d+\/runs$/.test(path)) return route.fulfill({ json: [] });
     const m = path.match(/^\/api\/jobs\/(\d+)$/);
@@ -88,16 +86,15 @@ test.describe('deep links', () => {
     await expect(tab(page, /^Inbox/)).toBeVisible();
     await expect(page).toHaveURL('/');
   });
-  // Labs: with Apply for me off, the Applying tab and a run link fall back to the Inbox, and the address drops both.
-  test('Apply for me off: ?tab=applying&run=7 lands on the Inbox and the address loses both', async ({ page }) => {
-    // Registered after serve(), so these answer first. Run 7 exists, so only the switch (not a 404) can drop the link.
-    const run7 = { id: 7, jobId: 1, company: 'Acme', title: 'Engineer', score: 7, state: 'stopped', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null };
-    await page.route((u) => u.pathname === '/api/apply/runs/7', (route) => route.fulfill({ json: run7 }));
-    await page.route((u) => u.pathname === '/api/apply', (route) => route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } }));
-    await page.goto('/?tab=applying&run=7');
+  // Apply for me is gone: its page is the Inbox, and a link to a run opens the job it was for.
+  test('an old link: ?tab=applying lands on the Inbox, and with a run on its job', async ({ page }) => {
+    await page.route((u) => u.pathname === '/api/apply/runs/7', (route) => route.fulfill({ json: { jobId: 1 } }));
+    await page.goto('/?tab=applying');
     await expect(tab(page, /^Inbox/)).toBeVisible();
     await expect(page).toHaveURL('/');
-    await expect(page.getByRole('tab', { name: /Apply:/ })).toHaveCount(0);
+    await page.goto('/?tab=applying&run=7');
+    await expect(page).toHaveURL('/?job=1');
+    await expect(panel(page)).toContainText('Acme');
   });
 });
 

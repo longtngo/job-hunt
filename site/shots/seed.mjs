@@ -147,9 +147,9 @@ const inbox = [
 
 // The Board, and jobs elsewhere. hist = [status, days ago].
 const board = [
-  { key: 'heronfield', company: 'Heronfield', title: 'Senior Full-Stack Engineer', age: 9, location: 'United States', salary: '$180,000 - $205,000', b: [9, 9, 10, 8, 8, 8], hist: [['applied', 6]], follow: [0, 'Ask about the timeline'] , apply: true },
-  { key: 'oakenshore', company: 'Oakenshore', title: 'Backend Engineer, Billing', age: 8, location: 'United States', salary: '$175,000 - $195,000', b: [8, 8, 9, 8, 7, 8], hist: [['applied', 4]], apply: true },
-  { key: 'wrenhollow', company: 'Wrenhollow Labs', title: 'Senior Software Engineer', age: 7, location: 'Austin, TX', mode: 'Hybrid', salary: '$172,000 - $198,000', b: [8, 9, 9, 7, 7, 7], hist: [['applied', 2]], apply: true },
+  { key: 'heronfield', company: 'Heronfield', title: 'Senior Full-Stack Engineer', age: 9, location: 'United States', salary: '$180,000 - $205,000', b: [9, 9, 10, 8, 8, 8], hist: [['applied', 6]], follow: [0, 'Ask about the timeline']  },
+  { key: 'oakenshore', company: 'Oakenshore', title: 'Backend Engineer, Billing', age: 8, location: 'United States', salary: '$175,000 - $195,000', b: [8, 8, 9, 8, 7, 8], hist: [['applied', 4]] },
+  { key: 'wrenhollow', company: 'Wrenhollow Labs', title: 'Senior Software Engineer', age: 7, location: 'Austin, TX', mode: 'Hybrid', salary: '$172,000 - $198,000', b: [8, 9, 9, 7, 7, 7], hist: [['applied', 2]] },
   { key: 'kestrelmoor', company: 'Kestrelmoor', title: 'Senior API Engineer', age: 16, location: 'United States', salary: '$185,000 - $210,000', b: [8, 9, 10, 9, 7, 7], hist: [['applied', 12]], follow: [-1, 'No reply yet, send a short note'] },
   { key: 'larkspindle', company: 'Larkspindle', title: 'Senior Backend Engineer', age: 18, location: 'United States', salary: '$188,000 - $212,000', b: [9, 9, 10, 9, 8, 7], hist: [['applied', 14], ['screening', 5]],
     rounds: [['Recruiter screen', 1, 'Pending', 'Dana Whitcomb', 'Recruiter']] },
@@ -313,9 +313,7 @@ export function seed(db, now = Date.now()) {
       linkedin: 'https://example.com/in/maya-torres', website: 'https://mayatorres.example.com', earliestStart: 'Three weeks after an offer',
       authorizedUs: 'Yes', sponsorship: 'No, now or later', employment: 'Employed, open to offers', basicsConfirmed: true,
     },
-    apply_enabled: true,
     closed_every_hours: null, // the still-open check is off, or it could close a seeded job while the pictures are taken
-    apply_stop: 'unsure',
     auto_dismiss_on: false,
   });
 
@@ -331,43 +329,24 @@ export function seed(db, now = Date.now()) {
     addJob({ ...boardCopy(j), ...j }, status);
   }
 
-  // ---- Apply for me: one run waiting at review, three finished.
-  const reviewJob = ids.tamberlane;
-  const step = (t, kind, text, sub) => ({ at: iso(t), kind, text, ...(sub && { sub }) });
-  const field = (label, value, source, page = 1) => ({ page, label, value, source });
-  const baseFields = [
-    field('Full name', 'Maya Torres', 'profile'), field('Email', 'maya.torres@example.com', 'profile'), field('Phone', '(512) 555-0142', 'profile'),
-    field('Resume', 'maya-torres-resume.pdf', 'resume-file'), field('Location', 'Austin, TX', 'profile'),
-    field('Are you authorized to work in the US?', 'Yes', 'profile'), field('Will you need visa sponsorship?', 'No', 'profile'),
-  ];
-  const reviewId = Number(ins('apply_runs', {
-    job_id: reviewJob, state: 'review', created_at: at(0, 0.12), started_at: at(0, 0.11),
-    fields_json: { host: 'tamberlane.example.com', pages: 1, fields: [], answered: 1, tookControl: 0, confirmation: null, sent: [], filled: true, screenshot: null },
-    steps_json: [
-      step(at(0, 0.11), 'ok', 'Opened the job post'),
-      step(at(0, 0.10), 'ok', 'Found the application form', 'tamberlane.example.com'),
-      step(at(0, 0.08), 'ok', 'Filled 7 fields from your profile'),
-      step(at(0, 0.07), 'ok', 'Attached your resume', 'maya-torres-resume.pdf'),
-      step(at(0, 0.05), 'you', 'You answered 2 questions'),
-      step(at(0, 0.02), 'now', 'Paused before Submit'),
-    ],
-  }));
-  const reviewFields = [
-    ...baseFields,
-    field('Salary expectation', '$195,000', 'asked'),
-    field('Why do you want to work on our API?', 'I have spent the last three years designing and versioning a public billing API, including the unglamorous parts: idempotency, webhooks and deprecation notices. Your API-first product is the kind of work I want to do more of.', 'essay-edited'),
-  ];
-
-  const finishedDays = { heronfield: 6, oakenshore: 4, wrenhollow: 2 };
-  for (const [key, ago] of Object.entries(finishedDays)) {
-    const host = `${slug(board.find((b) => b.key === key).company)}.example.com`;
-    const t = at(ago);
-    ins('apply_runs', {
-      job_id: ids[key], state: 'submitted', created_at: t - 5 * MIN, started_at: t - 4 * MIN, ended_at: t,
-      fields_json: { host, pages: 2, fields: baseFields, answered: 1, tookControl: 0, confirmation: 'Thanks for applying. We received your application.', sent: [{ method: 'POST', path: '/careers/apply', status: 200 }], filled: true, screenshot: null },
-      steps_json: [step(t - 4 * MIN, 'ok', 'Opened the job post'), step(t - 2 * MIN, 'ok', 'Filled the form'), step(t, 'sent', 'Application submitted')],
-    });
-  }
+  // ---- What was sent with Fill the form, two days ago.
+  const sentJob = ids.oakenshore;
+  const applied = db.prepare("select id, at from status_events where job_id = ? and to_status = 'applied'").get(sentJob);
+  const detail = (label, value) => ({ label, value, from: 'details' });
+  ins('sent_forms', {
+    key: 'site-1', job_id: sentJob, status_event_id: applied.id, state: 'sent', said_by: 'site', at: applied.at, page_url: 'https://oakenshore.example.com/careers/apply',
+    form_json: {
+      selfId: 4, file: { name: 'maya-torres-resume.pdf', ours: true, source: 'general' },
+      answers: [
+        detail('Full name', 'Maya Torres'), detail('Email', 'maya.torres@example.com'), detail('Phone', '(512) 555-0142'), detail('Location', 'Austin, TX'),
+        detail('Are you authorized to work in the US?', 'Yes'), detail('Will you need visa sponsorship?', 'No'),
+        { label: 'Why do you want to work on billing?', value: 'I have spent the last three years designing and versioning a public billing API, including the unglamorous parts: idempotency, webhooks and deprecation notices. Your billing team does the kind of work I want to do more of.', long: true, from: 'ai', changed: true },
+        { label: 'Salary expectation', value: '$190,000' },
+        { label: 'How did you hear about us?', value: 'A friend on your platform team' },
+        { label: 'When could you start?', value: 'Three weeks after an offer', from: 'details' },
+      ],
+    },
+  });
 
   // ---- Side chat about the top job.
   const chatJob = ids.calmthistle;
@@ -414,5 +393,5 @@ export function seed(db, now = Date.now()) {
     });
   });
 
-  return { ids, reviewId, reviewFields };
+  return { ids };
 }

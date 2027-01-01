@@ -15,11 +15,11 @@ vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).re
 const FOLDERS = [{ name: 'atlas', files: 20 }, { name: 'pickup-v2', files: 10 }, { name: 'velrayo', files: 5 }];
 const test = (o = {}) => ({ at: Date.now() - 120_000, ok: true, ms: 400, tools: ['search', 'read', 'list'], tail: '', ...o });
 const rootOf = (o: Partial<ReportsRootView> = {}): ReportsRootView => ({ name: 'reports', root: '/home/u/reports', include: ['atlas', 'pickup-v2'], folders: FOLDERS, ...o });
-const reports = (o: Partial<McpServerView> = {}, r: Partial<ReportsRootView> = {}): McpServerView => ({ id: 1, name: 'Reports', kind: 'reports', enabled: true, features: ['essay'], roots: [rootOf(r)], argv: ['/bin/reports-mcp', '--dir=/home/u/reports', '--include=reports/atlas,reports/pickup-v2', '--max-calls=8'], test: test(), ...o });
+const reports = (o: Partial<McpServerView> = {}, r: Partial<ReportsRootView> = {}): McpServerView => ({ id: 1, name: 'Reports', kind: 'reports', enabled: true, features: ['chat'], roots: [rootOf(r)], argv: ['/bin/reports-mcp', '--dir=/home/u/reports', '--include=reports/atlas,reports/pickup-v2', '--max-calls=8'], test: test(), ...o });
 const custom = (o: Partial<McpServerView> = {}): McpServerView => ({ id: 2, name: 'Notes search', kind: 'custom', enabled: true, features: [], argv: ['npx', '-y', 'notes-mcp'], test: test({ tools: ['find_note', 'get_note'] }), ...o });
 const list = (servers: McpServerView[], customAllowed = true) => HttpResponse.json({ servers, customAllowed, reportsRoot: '/home/u/reports' });
 let probes = 0;
-const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
+const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8 };
 beforeEach(() => { probes = 0; server.use(http.get('*/api/profile', () => HttpResponse.json(PROFILE))); });
 const serve = (servers: McpServerView[], customAllowed = true, probeBody: object = { ok: true, ms: 300, tools: ['search'], folders: FOLDERS, tail: '' }) => server.use(
   http.get('*/api/ai-tools', () => list(servers, customAllowed)),
@@ -222,11 +222,11 @@ describe('AiToolsPage', () => {
   });
 
   it('custom servers off: switch, its grid cells, Test and Edit are disabled with the flag note; Remove works', async () => {
-    serve([custom({ features: ['essay'] })], false);
+    serve([custom({ features: ['chat'] })], false);
     await show();
     expect(await screen.findByText('Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow it.', { selector: 'p' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Use Notes search' }).getAttribute('aria-disabled')).toBe('true');
-    const cell = sw('Essay drafts may use Notes search');
+    const cell = sw('Chat may use Notes search');
     expect(cell.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(cell);
     expect(on(cell)).toBe(true); // its tick is kept
@@ -302,30 +302,16 @@ describe('AiToolsPage', () => {
     expect(screen.getByText('find_note')).toBeTruthy();
     expect(screen.getByText('The app does not check what a custom server reads or sends. Leave it on only if you trust it.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
-    expect(on(sw('Essay drafts may use Notes search'))).toBe(false);
+    expect(on(sw('Chat may use Notes search'))).toBe(false);
   });
 
   it('empty text', async () => {
     serve([]);
     await show();
-    expect((await screen.findByText(/^No tools yet\./)).textContent).toBe('No tools yet. Add your reports, and the chat can use your own work in its answers. Essay drafts can use it too.');
+    expect((await screen.findByText(/^No tools yet\./)).textContent).toBe('No tools yet. Add your reports, and the chat can use your own work in its answers.');
     expect(screen.getByRole('button', { name: 'Add a tool' }).getAttribute('data-variant')).toBe('default');
   });
 
-  const applyOff = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: false })));
-  it('Apply for me off: the Essay drafts row and the empty-state pointer are hidden, the Side chat row stays', async () => {
-    applyOff();
-    serve([]);
-    renderWithClient(<AiToolsPage />, false);
-    await waitFor(() => expect(screen.getByText(/^No tools yet\./).textContent).not.toContain('Essay drafts'));
-    expect(screen.queryByText('Essay drafts')).toBeNull();
-    expect(screen.getByText('Add a tool above to switch it on here.')).toBeTruthy();
-  });
-  it('Apply for me on: the Essay drafts row and the empty-state pointer show', async () => {
-    serve([]);
-    renderWithClient(<AiToolsPage />, false);
-    expect(await screen.findByText(/Essay drafts can use it too\./)).toBeTruthy();
-  });
 
   it('loading skeleton, then error text', async () => {
     server.use(http.get('*/api/ai-tools', () => new HttpResponse(null, { status: 500 })));
@@ -1279,7 +1265,7 @@ describe('AiToolsPage', () => {
     await show();
     expect(await screen.findByText('Off', { selector: '[role="status"]' })).toBeTruthy();
     expect(screen.getByText('Off: not offered to any feature, nothing is started.')).toBeTruthy();
-    const box = sw('Essay drafts may use Reports');
+    const box = sw('Chat may use Reports');
     expect(box.getAttribute('aria-disabled')).toBe('true');
     expect(on(box)).toBe(true);
     let patches = 0;
@@ -1296,17 +1282,16 @@ describe('AiToolsPage', () => {
     expect(await screen.findByRole('checkbox', { name: /atlas/ })).toBeTruthy();
   });
 
-  it('grid: Essay drafts ticked for Reports, Side chat enabled, no unshipped note; ticking sends features', async () => {
+  it('grid: the chat may use Reports; ticking sends features', async () => {
     serve([reports({ features: [] })]);
     let body: unknown;
     server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports()); }));
     await show();
     expect(await screen.findByText('Which parts of the app may use it')).toBeTruthy();
     expect(screen.getByText('A part only sees the tools switched on for it.')).toBeTruthy();
-    expect(screen.queryByText('· Not yet used by the side chat')).toBeNull();
     expect(screen.getByRole('switch', { name: 'Chat may use Reports' }).getAttribute('aria-disabled')).not.toBe('true');
-    fireEvent.click(screen.getByRole('switch', { name: 'Essay drafts may use Reports' }));
-    await waitFor(() => expect(body).toEqual({ features: ['essay'] }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Chat may use Reports' }));
+    await waitFor(() => expect(body).toEqual({ features: ['chat'] }));
   });
 
   it('the switch patches enabled, and Remove deletes', async () => {
@@ -1329,18 +1314,18 @@ describe('AiToolsPage', () => {
   });
 
   it('the Side chat box is enabled and sends features', async () => {
-    serve([reports()]);
+    serve([reports({ features: [] })]);
     let body: unknown;
-    server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports({ features: ['essay', 'chat'] })); }));
+    server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports()); }));
     await show();
     fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
-    await waitFor(() => expect(body).toEqual({ features: ['essay', 'chat'] }));
+    await waitFor(() => expect(body).toEqual({ features: ['chat'] }));
     await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Chat may use Reports')).toBe(true));
   });
 
   it('a tick refetches the chat', async () => {
     serve([reports()]);
-    server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json(reports({ features: ['essay', 'chat'] }))));
+    server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json(reports({ features: ['chat', 'chat'] }))));
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><AiToolsPage /></QueryClientProvider>);
     qc.setQueryData(['chat', 1], { sources: [] });
@@ -1469,7 +1454,7 @@ describe('what a tool row and its forms keep and say', () => {
     expect(document.activeElement).toBe(limit);
   });
 
-  it("a feature switch's Undo changes that feature only, in the list as it is by then", async () => {
+  it("a feature switch's Undo puts it back as it was", async () => {
     let server1 = reports({ features: [] });
     const sent: unknown[] = [];
     server.use(
@@ -1480,12 +1465,8 @@ describe('what a tool row and its forms keep and say', () => {
     fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
     await waitFor(() => expect(titles()).toContain('Saved: Chat may use Reports'));
     const undo = action('Saved: Chat may use Reports');
-    await waitFor(() => expect(sw('Essay drafts may use Reports').getAttribute('aria-disabled')).not.toBe('true'));
-    fireEvent.click(sw('Essay drafts may use Reports'));
-    await waitFor(() => expect(sent).toHaveLength(2));
-    await waitFor(() => expect(on(sw('Essay drafts may use Reports'))).toBe(true));
     undo.onClick();
-    await waitFor(() => expect(sent[2]).toEqual({ features: ['essay'] }));
+    await waitFor(() => expect(sent).toEqual([{ features: ['chat'] }, { features: [] }]));
   });
 
   it('a refused Undo of a tool switch is told once, with Undo to try again', async () => {

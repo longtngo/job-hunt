@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { safeJson } from './utils';
 
-/** What the divider sets: the list on the left of the open job, the list of runs on Applying, the job on the right of the Board, or the chat beside the job (ui-spec.md, Panels).
+/** What the divider sets: the list on the left of the open job, the job on the right of the Board, or the chat beside the job (ui-spec.md, Panels).
  * `keeps`: what the other side keeps. */
 export const LIST_MIN = 280, LIST_MAX = 640, JOB_KEEPS = 480;
 export const SIDE_MIN = 420, SIDE_MAX = 1100, BOARD_KEEPS = 320;
@@ -10,7 +10,6 @@ const JOB_USABLE = 360;
 const SIDES = {
   list: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_USABLE, grows: 1, label: 'Resize the list', normal: () => (window.innerWidth <= 1180 ? 330 : 400) },
   job: { min: SIDE_MIN, max: SIDE_MAX, keeps: BOARD_KEEPS, other: BOARD_KEEPS, grows: -1, label: 'Resize the job', normal: () => (window.innerWidth >= 1366 ? 608 : 560) },
-  applying: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: 1, label: 'Resize the run list', normal: () => 360 },
   resumes: { min: LIST_MIN, max: LIST_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: 1, label: 'Resize the resume list', normal: () => 360 },
   wording: { min: 300, max: 640, keeps: 480, other: 480, grows: -1, label: 'Width of the notes', normal: () => 380 },
 } as const;
@@ -18,7 +17,7 @@ const SIDES = {
 export const CHAT_MIN = 300, CHAT_MAX = 760;
 const CHAT = { min: CHAT_MIN, max: CHAT_MAX, keeps: JOB_KEEPS, other: JOB_KEEPS, grows: -1, label: 'Resize the chat', normal: () => 360 } as const;
 const KEY = 'jh.widths';
-type Stored = { list?: unknown; job?: unknown; chat?: unknown; applying?: unknown; resumes?: unknown; wording?: unknown };
+type Stored = { list?: unknown; job?: unknown; chat?: unknown; resumes?: unknown; wording?: unknown };
 const read = (): Stored => {
   try { return (safeJson(localStorage.getItem(KEY)) as Stored | null) ?? {}; } catch { return {}; }
 };

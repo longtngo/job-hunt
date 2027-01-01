@@ -419,7 +419,7 @@ const release = async (i: number, status: number) => {
 /** The sheet on job 1 under one client, so another job can be opened and this one again. */
 const openSwitching = async () => {
   served = job(done());
-  const client = testQueryClient(true);
+  const client = testQueryClient();
   const ui = (id: number) => <QueryClientProvider client={client}><DetailSheet id={id} onClose={vi.fn()} /></QueryClientProvider>;
   const r = render(ui(1));
   await openTab(/^(Job p|P)ost$/);

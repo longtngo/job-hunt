@@ -111,7 +111,6 @@ async function serve(page: Page, { jobs = all, ...over }: { jobs?: typeof all; c
     if (req.method() !== 'GET') sent.push(`${req.method()} ${path}`);
     if (path === '/api/jobs/viewed') viewed = true;
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs' && req.method() === 'GET') {
       return route.fulfill({ json: {
         jobs: viewed ? jobs.map((j) => ({ ...j, isNew: false })) : jobs, noProfile: false, line: 5,
@@ -131,18 +130,17 @@ async function stillClock(page: Page) {
   await later();
   return later;
 }
-const select = (page: Page) => page.getByRole('button', { name: 'Select', exact: true });
 const middle = async (page: Page, name: string) => {
   const b = (await page.getByRole('button', { name, exact: true }).boundingBox())!;
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 };
-/** The bar above the rows: how tall it is, and whether its X and Select end the first row together. */
+/** The bar above the rows: how tall it is, and whether its X ends the first row. */
 const bar = (page: Page) => page.getByRole('button', { name: 'Dismiss notice' }).evaluate((x) => {
-  const b = x.parentElement!, s = x.nextElementSibling!.getBoundingClientRect(), r = x.getBoundingClientRect(), box = b.getBoundingClientRect();
+  const b = x.parentElement!, r = x.getBoundingClientRect(), box = b.getBoundingClientRect();
   const second = b.querySelector(':scope > div');
   return {
-    xThenSelect: x.nextElementSibling!.textContent === 'Select' && Math.abs((r.top + r.bottom) - (s.top + s.bottom)) < 2, atRight: box.right - s.right,
-    secondBelow: !!second && second.getBoundingClientRect().top >= s.bottom - 1,
+    atRight: box.right - r.right,
+    secondBelow: !!second && second.getBoundingClientRect().top >= r.bottom - 1,
     wide: [...b.querySelectorAll('*')].every((e) => e.getBoundingClientRect().right <= box.right + 1),
     secondOneRow: !!second && new Set([...second.querySelectorAll('button')].map((e) => Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2))).size === 1,
   };
@@ -152,11 +150,11 @@ for (const width of [320, 390, 1280]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(({ page }) => page.setViewportSize({ width, height: 800 }));
 
-    test('the bar is two rows: the notice with X and Select at its right end, then the other links', async ({ page }) => {
+    test('the bar is two rows: the notice with its X at the right end, then the other links', async ({ page }) => {
       await serve(page);
       await page.goto('/');
       await expect(page.getByText('2 posts closed.')).toBeVisible();
-      expect(await bar(page)).toEqual({ xThenSelect: true, atRight: 16, secondBelow: true, wide: true, secondOneRow: true });
+      expect(await bar(page)).toEqual({ atRight: 16, secondBelow: true, wide: true, secondOneRow: true });
     });
 
     test('signed out, the notice stays one row of the bar, and its link takes a finger', async ({ page }) => {
@@ -169,20 +167,6 @@ for (const width of [320, 390, 1280]) {
       // The press area does not take the top of the link under it.
       const under = page.getByRole('button', { name: '1 link could not be read' });
       expect(await under.evaluate((u) => { const r = u.getBoundingClientRect(); return document.elementFromPoint(r.left + 5, r.top + 2) === u; })).toBe(true);
-    });
-
-    test('a double press on Select passes no job', async ({ page }) => {
-      const api = await serve(page);
-      await stillClock(page);
-      await page.goto('/');
-      await expect(page.getByText('2 posts closed.')).toBeVisible();
-      const p = await middle(page, 'Select');
-      await page.mouse.click(p.x, p.y);
-      await expect(page.getByRole('button', { name: 'Start 0' })).toBeVisible();
-      await page.mouse.click(p.x, p.y);
-      await page.waitForTimeout(300);
-      expect(api.passes()).toEqual([]);
-      await expect(page.getByRole('button', { name: 'Start 0' })).toBeVisible();
     });
 
     test('a double press on "Mark as seen", which leaves the bar and moves the rows up, passes no job', async ({ page }) => {
@@ -204,29 +188,13 @@ for (const width of [320, 390, 1280]) {
       expect(api.passes()).toEqual([]);
     });
 
-    test('a double press on Cancel does not start selecting again', async ({ page }) => {
-      await serve(page);
-      const later = await stillClock(page);
-      await page.goto('/');
-      await expect(page.getByText('2 posts closed.')).toBeVisible();
-      await select(page).click();
-      await later();
-      const p = await middle(page, 'Cancel');
-      await page.mouse.click(p.x, p.y);
-      await expect(select(page)).toBeVisible();
-      await page.mouse.click(p.x, p.y);
-      await page.waitForTimeout(300);
-      await expect(select(page)).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
-    });
-
-    test('a press on a row just after Select is not taken; a later one is', async ({ page }) => {
+    test('a press on a row just after the X is not taken; a later one is', async ({ page }) => {
       const api = await serve(page);
       const later = await stillClock(page);
       await page.goto('/');
       await expect(page.getByText('2 posts closed.')).toBeVisible();
-      await select(page).click();
-      await expect(page.getByRole('button', { name: 'Start 0' })).toBeVisible();
+      await page.getByRole('button', { name: 'Dismiss notice' }).click();
+      await expect(page.getByText('2 posts closed.')).toHaveCount(0);
       const p = await middle(page, 'Pass on Bolt');
       await page.mouse.click(p.x, p.y);
       await page.waitForTimeout(300);
@@ -272,8 +240,6 @@ async function serveOpen(page: Page, start: { closed?: boolean } = {}) {
     if (req.method() !== 'GET') sent.push(req.postData() ? `${is} ${req.postData()}` : is);
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
     if (path === '/api/profile') return route.fulfill({ json: { apply: { basicsConfirmed: true }, closedEveryHours: 24 } });
-    if (is === 'GET /api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
-    if (is === 'POST /api/apply') return route.fulfill({ json: { queued: [], skipped: [{ id: 1, why: 'open' }] } });
     if (is === 'GET /api/jobs') {
       await list;
       if (listFails) {
@@ -314,7 +280,6 @@ const PRESSES: { name: RegExp; said: string; sent: RegExp[]; undo?: RegExp }[] =
   { name: /^Pass/, said: 'Acme kept out. It stays in Finished.', sent: [/^POST \/api\/jobs\/rejected\/ok \{.*"jobId":1,"eventId":10/], undo: /^POST \/api\/jobs\/rejected\/ok\/undo / },
   { name: /^Snooze( for |$)/, said: 'Acme snoozed until ', sent: [/^PATCH \/api\/jobs\/1\/status \{"status":"snoozed"/], undo: /^POST \/api\/jobs\/1\/status\/undo / },
   { name: /^I applied/, said: 'Acme marked applied.', sent: [/^PATCH \/api\/jobs\/1\/status \{"status":"applied"/], undo: /^POST \/api\/jobs\/1\/status\/undo / },
-  { name: /^Apply for me/, said: 'Acme is back in To decide, but did not start', sent: [/^POST \/api\/jobs\/1\/move-back \{"eventId":10/, /^POST \/api\/apply \{"ids":\[1\]/] },
 ];
 
 for (const width of [390, 1280]) {
@@ -424,7 +389,7 @@ async function toolbarTo(page: Page, loc: Locator) {
 for (const width of [390, 1280]) {
   test.describe(`the job answers before the list, at ${width}px`, () => {
     test.beforeEach(({ page }) => page.setViewportSize({ width, height: 800 }));
-    const WAITING = /^Pass|Snooze|follow-up|I applied|Apply for me/;
+    const WAITING = /^Pass|Snooze|follow-up|I applied/;
     const opened = async (page: Page) => {
       const api = await serveOpen(page);
       await page.goto('/?job=1');
@@ -475,13 +440,6 @@ for (const width of [390, 1280]) {
 for (const width of [320, 390, 1280]) {
   test.describe(`what comes by itself holds no press, at ${width}px`, () => {
     test.beforeEach(({ page }) => page.setViewportSize({ width, height: 800 }));
-
-    test('on a fresh load, Select takes its first press', async ({ page }) => {
-      await serve(page);
-      await page.goto('/');
-      await select(page).click();
-      await expect(page.getByRole('button', { name: 'Start 0' })).toBeVisible({ timeout: 500 });
-    });
 
     test('on a fresh load, the unread link takes its first press', async ({ page }) => {
       await serve(page);

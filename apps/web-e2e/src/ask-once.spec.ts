@@ -51,7 +51,6 @@ async function copyJob(page: Page, { refuse = false, at = '/?job=977', listed = 
       return route.fulfill({ status: 202, json: {} });
     }
     if (path === '/api/searches') return route.fulfill({ json: { searches: [] } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: false, now: null, queue: [], finished: [], paused: false, needsYou: 0 } });
     if (path === '/api/jobs') { state.lists++; return route.fulfill({ json: { jobs: [current(), ...others], noProfile: false, rejected: [], line: 5 } }); }
     if (path === '/api/jobs/977') { state.details++; return route.fulfill({ json: detail(current()) }); }
     return route.fulfill({ json: [] });

@@ -3,13 +3,12 @@ import { detail, job, patientMenus } from './support';
 
 test.beforeEach(({ page }) => patientMenus(page));
 
-// The app's shell, on answers given here: 124 new jobs, a search running, a run queued (so Applying shows) and one that needs you.
+// The app's shell, on answers given here: 124 new jobs and a search running.
 async function crowded(page: Page, n = 124, resumes = false) {
   const jobs = Array.from({ length: n }, (_, i) => job(i + 1, `Co${i + 1}`, { isNew: true }));
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/jobs') return route.fulfill({ json: { jobs, noProfile: false, rejected: [], line: 5 } });
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: Array.from({ length: n > 999 ? n : 1 }, (_, i) => ({ id: i + 1, jobId: 1, company: 'Co1', title: 'Engineer', state: 'queued' })), finished: [], paused: false, needsYou: resumes ? 100 : 1 } });
     if (resumes && path === '/api/career') return route.fulfill({ json: { on: true, state: 'done', questions: [], unplaced: [], career: null, reading: [] } });
     if (resumes && path === '/api/resumes/jobs') return route.fulfill({ json: [] });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 's', running: true, last: null }] } });
@@ -52,7 +51,6 @@ test('at 840 px with every count shown, the search box keeps 140 px of text', as
   await page.goto('/');
   for (const width of [840, 999, 1000, 1099, 1100, 1280]) {
   await page.setViewportSize({ width, height: 800 });
-  await expect(page.getByRole('tab', { name: /^Applying/ })).toBeVisible();
   const box = page.getByRole('searchbox', { name: 'Find a job' });
   await box.fill('Co1'); // the clear button takes its room too
   expect((await box.boundingBox())!.width).toBeGreaterThanOrEqual(140);
@@ -71,7 +69,6 @@ test('with the Resumes tab and every count shown, the top bar keeps one row', as
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/');
     await expect(page.getByRole('tab', { name: 'Resumes' })).toBeVisible();
-    await expect(page.getByRole('tab', { name: /^Applying/ })).toContainText('100 needs you');
     const box = page.getByRole('searchbox', { name: 'Find a job' });
     await box.fill('nothing');
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -119,7 +116,6 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/health') return route.fulfill({ json: { ok: true, version: 't', commit: 't' } });
     await new Promise((r) => setTimeout(r, wait));
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 1 } });
     if (path === '/api/jobs') return route.fulfill({ json: { jobs: [1, 2, 3].map((i) => job(i, `Co${i}`, { isNew: true })), noProfile: false, rejected: [], line: 5 } });
     if (path === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'x', queries: 'x', sites: '', everyHours: null, cap: 5, nextRunAt: null, running: true, last: null, adapters: [] }] } });
     return route.fulfill({ json: {} });
@@ -130,7 +126,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px no 
   await expect(nav.locator('[data-nav="inbox"]')).toHaveAccessibleName(/^Inbox 3 3 new/);
   await expect(nav.getByRole('img', { name: '(a search is running)' })).toBeAttached();
   const settled = await places();
-  expect(settled.map((p) => p.split(' ')[0])).toEqual(['inbox', 'applying', 'board', 'searches', 'activity']);
+  expect(settled.map((p) => p.split(' ')[0])).toEqual(['inbox', 'board', 'searches', 'activity']);
   wait = 4000;
   await page.reload();
   await expect(nav.locator('[data-nav="inbox"]')).toBeVisible();
@@ -150,7 +146,6 @@ async function answered(page: Page, jobs: (route: Route) => Promise<unknown>) {
   await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/jobs') return jobs(route);
-    if (path === '/api/apply') return route.fulfill({ json: { enabled: true, now: null, queue: [], finished: [], paused: false, needsYou: 1 } });
     return route.fulfill({ json: {} });
   });
 }
@@ -284,7 +279,6 @@ for (const [width, height] of [[1440, 900], [390, 844]]) test(`at ${width}px the
   const places = () => nav.locator('[data-nav]').evaluateAll((all) => all.map((e) => `${e.getAttribute('data-nav')} ${Math.round(e.getBoundingClientRect().x)} ${Math.round(e.getBoundingClientRect().width)}`));
   await page.goto('/');
   await expect(bubble).toHaveText('');
-  await expect(nav.locator('[data-nav="applying"]')).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   expect((await clashes(page)).bad).toEqual([]);
   const waiting = await places();

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { parseCommand, TOOL_CALLS_DEFAULT, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
+import { MCP_FEATURES, parseCommand, TOOL_CALLS_DEFAULT, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
 import { and, eq } from 'drizzle-orm';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -139,7 +139,7 @@ export class AiToolsService {
       r = await this.probeReports(bin, [root]);
       const folders = r.folders?.[0] ?? [];
       const include = checkInclude(body.root, body.include, folders); // the folder as typed
-      row = { ...base, kind: 'reports', configJson: JSON.stringify({ bin, roots: [{ root, include, folders }] } satisfies ReportsCfg), featuresJson: JSON.stringify(['essay', 'chat']) };
+      row = { ...base, kind: 'reports', configJson: JSON.stringify({ bin, roots: [{ root, include, folders }] } satisfies ReportsCfg), featuresJson: JSON.stringify(['chat']) };
     }
     try {
       const { id } = this.handle.db.insert(mcpServers).values({ ...row, testJson: JSON.stringify(testOf(r)) }).returning({ id: mcpServers.id }).get();
@@ -298,7 +298,7 @@ function checkInclude(root: string, include: string[], folders: ReportsFolder[],
 /** A Reports row with a root refused at launch shows a failed test naming it, computed here and never stored: the chip says "Not starting" for the reason the launch rule gives. */
 function view(r: Row, { cfg, home }: AiToolsOpts, calls: number): McpServerView {
   const stored = r.testJson ? (JSON.parse(r.testJson) as McpTest) : null;
-  const base = { id: r.id, name: r.name, enabled: r.enabled, features: JSON.parse(r.featuresJson) as McpFeature[], test: stored };
+  const base = { id: r.id, name: r.name, enabled: r.enabled, features: (JSON.parse(r.featuresJson) as string[]).filter((f): f is McpFeature => MCP_FEATURES.some((x) => x.id === f)), test: stored };
   if (r.kind !== 'reports') return { ...base, kind: 'custom', argv: (JSON.parse(r.configJson) as { argv: string[] }).argv };
   const c = reportsConfig(r.configJson);
   const roots = c.roots.map((x) => ({ name: rootName(x.root), ...x, refused: rootProblem(cfg, home, x.root) }));

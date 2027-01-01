@@ -1,6 +1,6 @@
 import { StrictMode, useState } from 'react';
 import { QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/react-query';
-import { useApply, useCreateJobs, useCreateManual, useJob, useSetNote, useSetStatus } from '../../api/hooks';
+import { useCreateJobs, useCreateManual, useJob, useSetNote, useSetStatus } from '../../api/hooks';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { saveTaken, toast } from '@/lib/messages';
@@ -2211,13 +2211,12 @@ describe('DetailSheet', () => {
     await waitFor(() => expect(calls).toEqual([{ method: 'POST', url: '/api/jobs/2/not-duplicate', body: undefined }]));
   });
 
-  it('a copy waiting for you: Same job and Different job in the bar, Re-apply in the note, the posts compared', async () => {
+  it('a copy waiting for you: Same job and Different job in the bar, the posts compared', async () => {
     const other = { id: 1, company: 'Acme', companySource: 'post' as const, via: [], url: 'https://x.com/1', status: 'done' as const, archived: false, title: 'Engineer', history: [] };
     await open(detail(2, { status: 'initialized', stopped: true, score: null, scoreDetail: null, duplicateOf: other, matchedBy: 'ai', matchConfidence: 61 }));
     expect(within(screen.getByRole('toolbar', { name: 'Actions for Co2' })).getByRole('button', { name: 'Same job' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Different job' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^(Same|Different)$/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Re-apply' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Compare' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Compare the two posts' })).toBeTruthy();
   });
@@ -2514,61 +2513,13 @@ describe('DetailSheet', () => {
     });
   });
 
-  describe('Apply for me', () => {
-    const at = '2026-11-28T10:47:00.000Z';
-    const record = { host: 'acme.example', pages: 1, answered: 0, tookControl: 0, confirmation: null, sent: [], fields: [{ page: 1, label: 'Email', value: 'a@b.c', source: 'profile' as const }] };
-
-    it('a job with an open run has Open run, which opens it in the run panel', async () => {
-      const onOpenRun = vi.fn();
-      serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
-      renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
-      expect(onOpenRun).toHaveBeenCalledWith(9, 1);
-    });
-
-    describe('Apply for me off', () => {
-      const off = () => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0 })));
-      it('a stopped run has no Open run', async () => {
-        off();
-        serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'stopped' } }));
-        renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={vi.fn()} />);
-        await screen.findByRole('button', { name: 'Ask about Co1' });
-        await waitFor(() => expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull());
-      });
-      it('a run at "Did it go through?" keeps Open run, which opens it', async () => {
-        off();
-        const onOpenRun = vi.fn();
-        serve(detail(1, { status: 'ingested', applying: { runId: 9, state: 'confirm' } }));
-        render(<QueryClientProvider client={testQueryClient(false)}><DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} /></QueryClientProvider>); // no seeded read: off from the start
-        fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
-        expect(onOpenRun).toHaveBeenCalledWith(9, 1);
-      });
-    });
-
-    it('Ask about opens the job\'s chat, and the job stays', async () => {
-      const onChat = vi.fn(), onClose = vi.fn();
-      serve(detail(1, { status: 'ingested' }));
-      renderWithClient(<DetailSheet id={1} onClose={onClose} onChat={onChat} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
-      expect(onChat).toHaveBeenCalledWith(1);
-      expect(onClose).not.toHaveBeenCalled();
-    });
-
-    it('a job with no open run has no Open run', async () => {
-      await open(detail(1, { status: 'ingested' }));
-      expect(screen.queryByRole('button', { name: 'Open run' })).toBeNull();
-    });
-
-    it('what the agent sent opens from its line in the timeline, and its step log opens the run', async () => {
-      const onOpenRun = vi.fn();
-      serve(detail(1, { status: 'applied', applyRecords: [{ runId: 5, at, record }] }));
-      renderWithClient(<DetailSheet id={1} onClose={vi.fn()} onOpenRun={onOpenRun} />);
-      await openTab(/^Progress/);
-      fireEvent.click(await screen.findByRole('button', { name: /^Show what was sent/ }));
-      const sent = screen.getByRole('region', { name: 'Application sent by the app' });
-      fireEvent.click(within(sent).getByRole('button', { name: "Open the run's step log" }));
-      expect(onOpenRun).toHaveBeenCalledWith(5, 1);
-    });
+  it('Ask about opens the job\'s chat, and the job stays', async () => {
+    const onChat = vi.fn(), onClose = vi.fn();
+    serve(detail(1, { status: 'ingested' }));
+    renderWithClient(<DetailSheet id={1} onClose={onClose} onChat={onChat} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about Co1' }));
+    expect(onChat).toHaveBeenCalledWith(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 
@@ -2682,36 +2633,28 @@ describe('a job that does not load', () => {
       await waitFor(() => expect(hits).toBe(4));
     });
 
-    // Every kind of refresh the app fires (the shared REFRESHED set, the exact ['job', id] key, the Apply poll), each through its real hook.
+    // Every kind of refresh the app fires (the shared REFRESHED set, the exact ['job', id] key), each through its real hook.
     function Fire() {
-      const qc = useQueryClient();
       const status = useSetStatus({ silent: true }), note = useSetNote(9), create = useCreateJobs(), manual = useCreateManual();
-      useApply();
       return <>
         <button onClick={() => status.mutate({ id: 9, status: 'applied' })}>fire status</button>
         <button onClick={() => note.mutate({ note: { skills: 'x' } })}>fire note</button>
         <button onClick={() => create.mutate({ urls: [] })}>fire create</button>
         <button onClick={() => manual.mutate({} as never)}>fire manual</button>
-        <button onClick={() => void qc.invalidateQueries({ queryKey: ['apply'] })}>fire apply</button>
       </>;
     }
-    const FIRES = ['fire status', 'fire note', 'fire create', 'fire manual', 'fire apply'];
-    let applyHits = 0;
+    const FIRES = ['fire status', 'fire note', 'fire create', 'fire manual'];
     const serveWrites = () => server.use(
       http.patch('*/api/jobs/:id/status', () => HttpResponse.json({})), http.put('*/api/jobs/:id/scores', () => HttpResponse.json({})),
       http.post('*/api/jobs', () => HttpResponse.json({})), http.post('*/api/jobs/manual', () => HttpResponse.json({})),
       http.get('*/api/jobs', () => HttpResponse.json({ jobs: [] })), http.get('*/api/activity', () => HttpResponse.json({})),
-      // the poll sees a different run each time, which is what makes it refresh the jobs and details
-      http.get('*/api/apply', () => { applyHits += 1; return HttpResponse.json({ now: { id: applyHits, state: 'running' }, queue: [], finished: [], paused: false, needsYou: 0, enabled: true }); }),
     );
     const mountJob = async (status = 404) => {
-      applyHits = 0;
       serveWrites();
       answer(status);
       const qc = createQueryClient();
       qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retryDelay: 0 } });
       render(<QueryClientProvider client={qc}><DetailSheet id={9} onClose={vi.fn()} /><Fire /></QueryClientProvider>);
-      await waitFor(() => expect(applyHits).toBeGreaterThan(0)); // the Apply poll has its first answer
       return status === 404 ? screen.findByText("This job isn't here any more") : screen.findByText("Couldn't load this job");
     };
 
@@ -2719,14 +2662,13 @@ describe('a job that does not load', () => {
       await mountJob();
       expect(hits).toBe(1);
       fireEvent.click(screen.getByText(fire));
-      await waitFor(() => expect(applyHits).toBeGreaterThan(fire === 'fire apply' ? 1 : 0));
       await settle(100);
       expect(hits).toBe(1);
       expect(screen.getByText("This job isn't here any more")).toBeTruthy();
       expect(screen.queryByText('Loading')).toBeNull();
     });
 
-    it.each(FIRES.slice(0, 4))('%s: a 503 job still refreshes (only a 404 is left alone; a healthy one is in the one-client test below)', async (fire) => {
+    it.each(FIRES)('%s: a 503 job still refreshes (only a 404 is left alone; a healthy one is in the one-client test below)', async (fire) => {
       await mountJob(503);
       const before = hits;
       fireEvent.click(screen.getByText(fire));
@@ -2907,17 +2849,12 @@ describe('Open post in every state', () => {
   ];
   const phone = () => vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
   afterEach(() => { vi.unstubAllGlobals(); });
-  it.each(states.flatMap(([name, d]) => [[name, 'desktop', d], [name, 'phone', d]] as const))('%s, %s: exactly one Open post, to the post in a new tab', async (name, size, d) => {
+  it.each(states.flatMap(([name, d]) => [[name, 'desktop', d], [name, 'phone', d]] as const))('%s, %s: exactly one Open post, to the post in a new tab', async (_name, size, d) => {
     if (size === 'phone') phone();
     await open(d);
     // The phone's way out is 44 px high.
     if (size === 'phone') expect(screen.getByRole('button', { name: 'Close' }).className.split(/\s+/)).toContain('h-11');
-    let links = screen.queryAllByRole('link', { name: /^Open post/ });
-    // A phone's bar with Apply for me on has no room for it: it is in "...".
-    if (size === 'phone' && name === 'the normal view') {
-      expect(links).toHaveLength(0);
-      links = within(await openActions()).getAllByRole('menuitem', { name: /^Open post/ });
-    }
+    const links = screen.queryAllByRole('link', { name: /^Open post/ });
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute('href')).toBe(url);
     expect(links[0]?.getAttribute('target')).toBe('_blank');

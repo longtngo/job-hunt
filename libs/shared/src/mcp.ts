@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
 export const MCP_FEATURES = [
-  { id: 'essay', label: 'Essay drafts', description: 'Apply for me drafts paragraph answers from your resume and the servers switched on here. You see every draft before it is typed.' },
   { id: 'chat', label: 'Chat', description: 'Answers about a job can draw on the servers switched on here, and on a web search when the post and research do not answer. Each answer lists the calls it made.' },
 ] as const;
 export type McpFeature = (typeof MCP_FEATURES)[number]['id'];

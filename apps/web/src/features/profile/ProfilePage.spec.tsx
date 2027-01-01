@@ -8,8 +8,6 @@ import { job, noLearning, renderWithClient, skillsData } from '../../test/fixtur
 import { LeaveDialog, leave } from './leave';
 import { MessageBar } from '@/features/shell/MessageBar';
 import { ProfilePage, ScoringPage } from './ProfilePage';
-import { ApplySettings } from './ApplySettings';
-import { useProfile } from '@/api/hooks';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 
 /** Stands in for `!`: a lookup that found nothing fails the test naming what was missing, rather than dereferencing null. */
@@ -22,7 +20,7 @@ vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).re
 
 const base = { preferences: { minSalary: '$180k', workMode: 'remote-only', locations: ['NYC', 'Remote'], titles: 'Staff', companySize: '50+', preferredTech: ['TS'], dealbreakers: ['Onsite'], note: 'hi' },
   resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 3, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false },
-  apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 };
+  apply: {}, toolCalls: 8 };
 const serve = (p: object = {}) => server.use(http.get('*/api/profile', () => HttpResponse.json({ ...base, ...p })));
 /** PATCH's answer: the profile, and what was stored for the fields sent. */
 const patched = (stored: Record<string, unknown>, sent: Record<string, unknown>) => ({ ...base, ...stored, replaced: Object.fromEntries(Object.entries(sent).map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v)
@@ -202,66 +200,6 @@ describe('ProfilePage', () => {
     await waitFor(() => expect(sent).toEqual([{ preferences: { locations: ['Berlin'] } }]));
   });
 
-  it('the choice being saved shows while it is out, and after a refused first of two, Undo goes back to what was saved and says no value', async () => {
-    let saved = 'always';
-    const sent: unknown[] = [];
-    let refuse!: () => void;
-    const held = new Promise<void>((r) => (refuse = r));
-    server.use(
-      http.get('*/api/profile', () => HttpResponse.json({ ...base, applyStop: saved })),
-      http.patch('*/api/profile', async ({ request }) => {
-        const b = (await request.json()) as { applyStop: string };
-        sent.push(b.applyStop);
-        if (sent.length === 1) { await held; return HttpResponse.json({ message: 'no' }, { status: 500 }); }
-        const before = saved;
-        saved = b.applyStop;
-        return HttpResponse.json(patched({ applyStop: before }, b));
-      }),
-    );
-    const Stop = () => { const { data: p } = useProfile(); return p ? <ApplySettings p={p} keep="10" busy={false} onKeep={() => undefined} onKeyDown={() => undefined} /> : null; };
-    renderWithClient(<Stop />);
-    const stop = (await screen.findByLabelText('Stop so you can check')) as HTMLSelectElement;
-    fireEvent.change(stop, { target: { value: 'unsure' } });
-    await waitFor(() => expect(sent).toEqual(['unsure']));
-    expect(stop.value).toBe('unsure');
-    fireEvent.change(stop, { target: { value: 'never' } });
-    refuse();
-    const undo = await offered('Stop so you can check');
-    let said: unknown = 'not yet';
-    act(() => { void undo().then((v) => { said = v; }); });
-    await waitFor(() => expect(sent).toEqual(['unsure', 'never', 'always']));
-    // The message shows a string its Undo resolves to: the replaced value must not be it.
-    await waitFor(() => expect(said).toBeUndefined());
-  });
-
-  it.each([
-    ['Stop so you can check', () => fireEvent.change(screen.getByLabelText('Stop so you can check'), { target: { value: 'never' } }), { applyStop: 'unsure', expect: { applyStop: 'never' } }],
-    ['Stop on every page', () => fireEvent.click(screen.getByRole('switch', { name: 'Stop on every page' })), { applyReviewAt: 'page', expect: { applyReviewAt: 'end' } }],
-  ])('the Undo of %s names what it expects to replace; refused, the page shows what is stored', async (label, change, body) => {
-    let stored = { applyStop: 'unsure', applyReviewAt: 'page' };
-    const sent: object[] = [];
-    server.use(
-      http.get('*/api/profile', () => HttpResponse.json({ ...base, ...stored })),
-      http.patch('*/api/profile', async ({ request }) => {
-        const b = (await request.json()) as { expect?: object };
-        sent.push(b);
-        if (b.expect) { stored = { applyStop: 'always', applyReviewAt: 'page' }; return HttpResponse.json({ message: 'This setting was changed somewhere else. Nothing was undone.' }, { status: 409 }); }
-        const before = stored;
-        stored = { ...stored, ...b };
-        return HttpResponse.json({ ...base, ...stored, replaced: before });
-      }),
-    );
-    const Stop = () => { const { data: p } = useProfile(); return p ? <ApplySettings p={p} keep="10" busy={false} onKeep={() => undefined} onKeyDown={() => undefined} /> : null; };
-    renderWithClient(<Stop />);
-    await screen.findByLabelText('Stop so you can check');
-    change();
-    const undo = await offered(label);
-    let refused = '';
-    await act(() => undo().then(() => undefined, (e: Error) => { refused = e.message; }));
-    expect(sent[1]).toEqual(body);
-    expect(refused).toBe('This setting was changed somewhere else. Nothing was undone.');
-    await waitFor(() => expect((screen.getByLabelText('Stop so you can check') as HTMLSelectElement).value).toBe('always'));
-  });
 
   it.each([['Home city', HOME_CITY_NAMES[0]]])('a refused %s is described by its control', async (label, value) => {
     serve();
@@ -488,6 +426,30 @@ describe('Scoring: the filter line', () => {
     expect(sw().getAttribute('aria-checked')).toBe('false');
   });
 
+  it('the Undo of a switch names what it expects to replace; refused, the page shows what is stored', async () => {
+    let stored = { autoDismiss: { enabled: false, below: 5, quiet: false } };
+    const sent: object[] = [];
+    server.use(
+      http.get('*/api/profile', () => HttpResponse.json({ ...base, ...stored })),
+      http.patch('*/api/profile', async ({ request }) => {
+        const b = (await request.json()) as { autoDismiss: object; expect?: object };
+        sent.push(b);
+        if (b.expect) { stored = { autoDismiss: { enabled: true, below: 5, quiet: true } }; return HttpResponse.json({ message: 'This setting was changed somewhere else. Nothing was undone.' }, { status: 409 }); }
+        const before = stored;
+        stored = { autoDismiss: { ...stored.autoDismiss, ...b.autoDismiss } };
+        return HttpResponse.json(patched(before, { autoDismiss: b.autoDismiss }));
+      }),
+    );
+    await open();
+    fireEvent.click(screen.getByRole('switch', { name: /^Filter out low scores/ }));
+    const undo = await offered('Filter out low scores');
+    let refused = '';
+    await act(() => undo().then(() => undefined, (e: Error) => { refused = e.message; }));
+    expect(sent).toEqual([{ autoDismiss: { enabled: true } }, { autoDismiss: { enabled: false }, expect: { autoDismiss: { enabled: true } } }]);
+    expect(refused).toBe('This setting was changed somewhere else. Nothing was undone.');
+    await waitFor(() => expect(screen.getByRole('switch', { name: /^Do not ask me to confirm/ }).getAttribute('aria-checked')).toBe('true'));
+  });
+
   it('Do not ask me to confirm: off while the filter is off; on, it sends the saved line', async () => {
     const st = stateful();
     await open();
@@ -606,14 +568,6 @@ describe('Scoring: the filter line', () => {
     fireEvent.change(line(), { target: { value: '8' } }); // typed, not saved: no sweep at a line not saved
     expect(screen.queryByRole('button', { name: /Filter \d+ now/ })).toBeNull();
     expect(screen.getByText('Save first to filter jobs already in your Inbox.')).toBeTruthy();
-  });
-
-  // Task 21 fix round 2: the server never dismisses a job with an open run, a stopped one included, so the count leaves them out.
-  it('count leaves out a job with an open run, a stopped one included', async () => {
-    serve({ autoDismiss: { enabled: true, below: 5, quiet: false } });
-    serveJobs([job(1, { score: 3 }), job(2, { score: 3, applying: { runId: 2, state: 'running' } }), job(3, { score: 3, applying: { runId: 3, state: 'stopped' } })]);
-    await open();
-    expect(await screen.findByText('1 job in your Inbox already score below 5.')).toBeTruthy();
   });
 
   const sweepWorld = (quiet: boolean, moved = 3) => {

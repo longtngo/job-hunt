@@ -8,6 +8,7 @@ import { applyRuns, statusEvents } from '../db/schema';
 import { CompaniesController } from './companies.controller';
 import { JobsService } from './jobs.service';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
+import { agentSend } from './agent-send.kit';
 
 let f: Fixture;
 beforeEach(async () => { f = await makeFixture(); });
@@ -76,11 +77,11 @@ describe('I11 appliedOn', () => {
   });
   it('applied by the app: the day it was sent, kept when the move is undone', () => {
     const id = job(); const at = later(); applyRun(id, 'submitted', at);
-    f.svc.agentApplied(id, new Date(at));
+    agentSend(f, id);
     expect(sum(id)).toMatchObject({ status: 'applied', appliedOn: iso(at) });
     const ev = f.handle.db.select().from(statusEvents).where(eq(statusEvents.jobId, id)).all().at(-1)!;
     f.svc.undoMove(id, ev.id);
-    expect(sum(id)).toMatchObject({ status: 'ingested', agentApplied: true, appliedOn: iso(at) });
+    expect(sum(id)).toMatchObject({ status: 'ingested', appliedOn: iso(at) });
   });
   it('applied, moved on and moved to Applied again: the first day', () => {
     const id = job(); const at = later(); f.svc.setStatus(id, 'applied', 'user'); later();

@@ -42,9 +42,3 @@ export async function pressesSend(page: Page, press: NonNullable<Probe['press']>
   const args = scanArgs({ formKnown: true, written: {}, nextId: 0 }, { name: null, id: '', wall: true, press });
   return ((await page.evaluate(scan, args)) as unknown as { sends: boolean }).sends;
 }
-
-/** What the react-select box stamped `id` shows, by the page read's own rule (so a pick's read-back is what the next read returns); [] when it is none. */
-export async function rsShows(page: Page, id: string): Promise<string[]> {
-  const r = await page.evaluate(scan, scanArgs({ formKnown: false, written: {}, nextId: 0 }, { name: null, id, rs: true }));
-  return (r as unknown as { shows: string[] }).shows;
-}

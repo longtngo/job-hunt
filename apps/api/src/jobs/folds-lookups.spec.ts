@@ -121,14 +121,6 @@ describe('the other lookups', () => {
     expect(labels.filter((l) => l.includes('Platform Lead') || l.includes('Globex'))).toEqual([]);
     expect(f.svc.knownPostLabel('https://zed.example/found-on-the-copy')).toBe('Acme - Staff Engineer (Inbox)');
   });
-
-  it('a copy\'s link is applied to when the job is, and a job is not blocked by its own copy', () => {
-    const r = job({ status: 'applied' }), other = job(), copy = moved(r);
-    event(r, { fromStatus: 'ingested', toStatus: 'applied', outcome: null });
-    keyed();
-    expect(f.svc.appliedPosting(url(copy), other)).toEqual({ other: r, pending: false });
-    expect(f.svc.appliedPosting(url(copy), r)).toBeNull();
-  });
 });
 
 describe('jobForPage', () => {

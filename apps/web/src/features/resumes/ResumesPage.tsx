@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useApplyEnabled, useCareer, useGeneralResume, useJobResumes, useUndoWording, useWording } from '@/api/hooks';
+import { useCareer, useGeneralResume, useJobResumes, useUndoWording, useWording } from '@/api/hooks';
 import { dayOrToday } from '@/lib/format';
 import { toast } from '@/lib/messages';
 import { HANDLE, useSplit } from '@/lib/resize';
@@ -10,7 +10,6 @@ import { cn } from '@/lib/utils';
 import { GeneralResume, message } from './GeneralResume';
 import { JobResumePage } from './JobResumePage';
 import { listed, ResumeList } from './ResumeList';
-import { applyOwn, applySays } from './status';
 import { GeneralReview } from './WordingReview';
 import { useWordingNews, WordingChip } from './WordingRow';
 
@@ -85,8 +84,7 @@ export function ResumesPage({ onCareer, onProfile, onInbox, onOpenJob = () => un
     else (typeof opened.current === 'number' ? document.querySelector<HTMLElement>(`[data-resume-row="${opened.current}"]`) : row.current)?.focus();
   }, [page, compact]);
   const approvedAt = general.data?.approvedAt;
-  const own = applyOwn(general.data, useApplyEnabled());
-  const goes = [own === 'general' ? 'Apply for me sends this one.' : applySays(own, 'Apply for me sends'), approvedAt && `Changed ${dayOrToday(approvedAt)}`].filter(Boolean).join(' ');
+  const goes = approvedAt ? `Changed ${dayOrToday(approvedAt)}` : '';
 
   const on = career.data?.on === true;
   const jobs = useJobResumes(on);

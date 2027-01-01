@@ -52,7 +52,6 @@ beforeEach(() => {
     }),
     http.get('*/api/profile', () => HttpResponse.json({ resumeFile: 'r.pdf' })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
     http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { added: false, login: null, profile: null, task: null, view: 'none' } })),

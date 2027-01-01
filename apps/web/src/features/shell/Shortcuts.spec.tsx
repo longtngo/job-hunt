@@ -9,7 +9,7 @@ import { Shortcuts } from './Shortcuts';
 
 const key = (k: string, o: KeyboardEventInit = {}, on: Element = document.activeElement ?? document.body) => act(() => { on.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o })); });
 const add = (html: string) => { const box = document.createElement('div'); box.innerHTML = html; document.body.appendChild(box); return box; };
-const mount = (qc = testQueryClient(false), extra?: React.ReactNode) => render(<QueryClientProvider client={qc}><Shortcuts />{extra}</QueryClientProvider>);
+const mount = (qc = testQueryClient(), extra?: React.ReactNode) => render(<QueryClientProvider client={qc}><Shortcuts />{extra}</QueryClientProvider>);
 const undone = vi.fn(async () => undefined);
 beforeEach(() => { document.body.innerHTML = ''; localStorage.clear(); undone.mockClear(); act(() => toast.dismiss()); });
 const decision = () => act(() => toast('Passed.', { undo: { said: '', failed: '', run: undone } }));
@@ -24,7 +24,7 @@ it('a held key does not repeat its action', () => {
 });
 
 it('Z waits while a decision is still out', async () => {
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   let release!: () => void;
   function Out() {
     const m = useMutation({ mutationKey: DECIDES, mutationFn: () => new Promise<void>((r) => { release = r; }) });
@@ -52,7 +52,7 @@ const HOOKS: [string, () => { mutate: (v: never) => void }, unknown][] = [
 ];
 it.each(HOOKS)('%s counts as a decision still out', async (_, useIt, vars) => {
   server.use(http.all('*/api/*', () => new Promise<never>(() => undefined)));
-  const qc = testQueryClient(false);
+  const qc = testQueryClient();
   function Out() { const m = useIt(); return <button type="button" onClick={() => m.mutate(vars as never)}>go</button>; }
   mount(qc, <Out />);
   await act(async () => screen.getByRole('button', { name: 'go' }).click());

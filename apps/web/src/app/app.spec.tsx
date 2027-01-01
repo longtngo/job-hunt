@@ -44,9 +44,8 @@ describe('App shell', () => {
   beforeEach(() => server.use(http.get('*/api/jobs/:id', ({ params }) => HttpResponse.json(detail(Number(params.id))))));
   beforeEach(() => server.use(
     http.get('*/api/skills', () => HttpResponse.json(skillsData())),
-    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8 })),
+    http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8 })),
     http.get('*/api/learning', () => HttpResponse.json(noLearning)),
-    http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
     http.get('*/api/apply/answers', () => HttpResponse.json([])),
     http.get('*/api/searches', () => HttpResponse.json({ searches: [] })),
     http.get('*/api/activity', () => HttpResponse.json({ events: [] })),
@@ -129,7 +128,7 @@ describe('App shell', () => {
     ));
     const names = (all: HTMLElement[]) => all.map((b) => b.textContent!.replace(/\d.*$/, '').trim());
 
-    it('shows only while Optimized resumes is on, between Applying and Board, desktop and phone', async () => {
+    it('shows only while Optimized resumes is on, between Inbox and Board, desktop and phone', async () => {
       for (const on of [false, true]) {
         for (const phone of [false, true]) {
           const l = phone ? layout() : null;
@@ -138,7 +137,7 @@ describe('App shell', () => {
           const items = () => (phone ? within(screen.getByRole('navigation', { name: 'Main' })).getAllByRole('button') : screen.getAllByRole('tab'));
           try {
             await waitFor(() => expect(qc.getQueryData(['career'])).toBeTruthy());
-            await waitFor(() => expect(names(items())).toEqual(['Inbox', 'Applying', ...(on ? ['Resumes'] : []), 'Board', 'Searches', 'Activity']));
+            await waitFor(() => expect(names(items())).toEqual(['Inbox', ...(on ? ['Resumes'] : []), 'Board', 'Searches', 'Activity']));
           } finally { l?.restore(); } // left in place, the phone layout would fail the tests after this one
           cleanup();
           localStorage.removeItem('jh.tabs');
@@ -304,145 +303,6 @@ describe('App shell', () => {
     expect(icon.nextElementSibling).toBe(within(banner).getByRole('heading', { name: 'Job hunt' }));
   });
 
-  it('a job with an open apply run leaves the Inbox count; Applying counts the run and the queue, with what needs you', async () => {
-    const r = (id: number, state: string) => ({ id, jobId: id, company: `Co${id}`, title: 'Engineer', score: 7, state, reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: false });
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'waiting' } }), job(2, { applying: { runId: 2, state: 'queued' } }), job(3, { applying: { runId: 3, state: 'confirm' }, isNew: true }), job(4), job(5, { isNew: true }), job(6, { applying: { runId: 6, state: 'stopped' }, isNew: true })] });
-    server.use(http.get('*/api/apply', () => HttpResponse.json({ now: r(1, 'waiting'), queue: [r(2, 'queued')], finished: [r(3, 'confirm')], paused: false, enabled: true, needsYou: 2 })));
-    renderApp();
-    expect(await screen.findByRole('tab', { name: 'Applying 2, 2 needs you' })).toBeTruthy();
-    // A stopped run's job is back in the Inbox (Stop puts the job back).
-    expect(screen.getByRole('tab', { name: 'Inbox 3 2 new' })).toBeTruthy();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Applying/ }), { button: 0 });
-    expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy();
-    // The search covers every page, the Applying tab too.
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a job' }), { target: { value: 'zzz' } });
-    expect(screen.getByText(/No jobs match "zzz"/)).toBeTruthy();
-  });
-
-  it.each([
-    ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
-    ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
-  ])('the run panel\'s %s opens Settings on the Apply for me tab; coming back to Settings later opens Profile', async (link, o) => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-    );
-    renderApp();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
-    const side = await screen.findByRole('complementary', { name: 'Apply for me' });
-    fireEvent.click(await within(side).findByRole('button', { name: link }));
-    expect((await screen.findByRole('button', { name: /^Application answers/ })).getAttribute('aria-current')).toBe('page');
-    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Inbox/ }), { button: 0 });
-    await goTo('Profile & settings');
-    expect((await screen.findByRole('button', { name: /^Resume and preferences/ })).getAttribute('aria-current')).toBe('page');
-  });
-
-
-  it('Show opens the run beside the list; Expand fills the screen, Show the list brings it back, Close removes it', async () => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-    );
-    renderApp();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
-    expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Now' })).toBeTruthy(); // the list beside it
-    const bar = () => screen.getByRole('banner').parentElement!;
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
-    expect(await screen.findByRole('region', { name: 'Run screen' })).toBeTruthy();
-    expect(bar().className).toBe('hidden');
-    expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Show the list' }));
-    expect(await screen.findByRole('complementary', { name: 'Apply for me' })).toBeTruthy();
-    expect(bar().className).not.toBe('hidden');
-    fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull());
-    // Both panes stay: the list keeps its width, and the right one says what goes there.
-    expect(screen.getByText('Select a run to see what the agent did')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Now' }).closest<HTMLElement>('[role="tabpanel"] > div')!.style.width).toBe('360px');
-  });
-
-  it('on a phone, Applying with no run open is the list alone, across the screen', async () => {
-    const l = layout();
-    try {
-      const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
-      serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
-      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
-      renderApp();
-      fireEvent.click(await within(await screen.findByRole('navigation', { name: 'Main' })).findByRole('button', { name: /^Applying/ }));
-      const list = (await screen.findByRole('heading', { name: 'Now' })).closest('[role="tabpanel"] > div')!;
-      expect(list.className).toContain('flex-1');
-      expect(screen.queryByText('Select a run to see what the agent did')).toBeNull();
-      expect(screen.queryByRole('separator', { name: 'Resize the run list' })).toBeNull();
-      expect((list as HTMLElement).style.width).toBe('');
-    } finally { l.restore(); }
-  });
-
-  it('the run list has a divider, with a run open or not, and its width is remembered apart from the Inbox\'s', async () => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'running', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'running' } })] });
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-    );
-    const width = (name: string) => Number(screen.getByRole('separator', { name }).getAttribute('aria-valuenow'));
-    const list = () => screen.getByRole('heading', { name: 'Now' }).closest<HTMLElement>('[role="tabpanel"] > div')!.style.width;
-    const toApplying = async () => fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    const first = renderApp();
-    await screen.findByRole('separator', { name: 'Resize the list' });
-    const inbox = width('Resize the list');
-    await toApplying();
-    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
-    const side = await screen.findByRole('complementary', { name: 'Apply for me' });
-    expect(width('Resize the run list')).toBe(360);
-    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize the run list' }), { key: 'ArrowRight' });
-    expect(width('Resize the run list')).toBe(376);
-    expect(list()).toBe('376px');
-    fireEvent.click(within(side).getByRole('button', { name: 'Close' }));
-    await screen.findByText('Select a run to see what the agent did');
-    expect(width('Resize the run list')).toBe(376);
-    first.unmount();
-    window.history.replaceState(null, '', '/');
-    renderApp();
-    await screen.findByRole('separator', { name: 'Resize the list' });
-    expect(width('Resize the list')).toBe(inbox);
-    await toApplying();
-    await screen.findByRole('heading', { name: 'Now' });
-    expect(list()).toBe('376px');
-  });
-
-
-  it.each([
-    ['Change when it stops', { state: 'review', review: { page: 1, final: true, reason: 'always', unread: [], answered: 0, guessed: 0, fields: [], sentBefore: [] } }],
-    ['Settings, Apply for me', { state: 'closed', reason: 'timed-out' }],
-  ])("an expanded run's %s leaves the run screen for Settings", async (link, o) => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, reason: null, turn: null, pos: null, filled: true, line: '', startedAt: null, endedAt: '2026-11-28T10:00:00.000Z', jobBack: true, ...o };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'review' } })] });
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: r, queue: [], finished: [], paused: false, enabled: true, needsYou: 1 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], closeAt: null, keepOpenMin: 10, record: null, host: 'x.test', stepOf: null, page: 1, review: null, ...o })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-    );
-    renderApp();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: /^Applying/ }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: /Co\d\s*Engineer/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
-    const screenRegion = await screen.findByRole('region', { name: 'Run screen' });
-    fireEvent.click(await within(screenRegion).findByRole('button', { name: link }));
-    expect(screen.queryByRole('region', { name: 'Run screen' })).toBeNull();
-    expect(await screen.findByRole('heading', { name: 'Apply for me' })).toBeTruthy();
-  });
-
 
   it('a Board card\'s 💬 opens that job\'s chat beside it', async () => {
     serve({ jobs: [job(1, { company: 'Acme', status: 'applied' })] });
@@ -494,28 +354,6 @@ describe('App shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Chat and AI tools/ }));
     expect(await screen.findByRole('button', { name: 'Add a tool' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Add a tool: which kind?' })).toBeNull();
-  });
-
-  it('Open run goes to the run on Applying, and Ask chat puts the chat about its job beside it', async () => {
-    const r = { id: 1, jobId: 1, company: 'Co1', title: 'Engineer', score: 7, state: 'stopped', reason: 'by-you', turn: null, pos: null, filled: false, line: '', startedAt: null, endedAt: null, jobBack: true };
-    serve({ jobs: [job(1, { applying: { runId: 1, state: 'stopped' } })] });
-    server.use(
-      http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [r], paused: false, enabled: true, needsYou: 0 })),
-      http.get('*/api/apply/runs/1', () => HttpResponse.json({ ...r, control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1 })),
-      http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-      http.get('*/api/jobs/:id/chat', () => HttpResponse.json({ messages: [], busy: false })),
-      http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'ingested', company: 'Co1', applying: { runId: 1, state: 'stopped' } }))),
-    );
-    renderApp();
-    fireEvent.click(await screen.findByRole('article'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Open run' }));
-    const run = await screen.findByRole('complementary', { name: 'Apply for me' });
-    expect((await screen.findByRole('tab', { name: /^Applying/ })).getAttribute('aria-selected')).toBe('true');
-    fireEvent.click(await within(run).findByRole('button', { name: 'Ask chat' }));
-    expect(await screen.findByRole('heading', { name: /^Ask about Co1/ })).toBeTruthy();
-    expect(screen.getByRole('complementary', { name: 'Apply for me' })).toBeTruthy(); // the run stays beside the chat
-    fireEvent.click(within(screen.getByRole('complementary', { name: 'Apply for me' })).getByRole('button', { name: 'Ask chat' }));
-    await waitFor(() => expect(screen.queryByRole('heading', { name: /^Ask about Co1/ })).toBeNull()); // pressed again
   });
 
   it('the Inbox tab counts new live Inbox jobs, ignoring the search, archived and Done jobs', async () => {
@@ -643,15 +481,6 @@ describe('App shell', () => {
     expect(await screen.findByText('No jobs yet')).toBeTruthy();
   });
 
-  it('with no live jobs the Applying tab still shows its own page, not the shared empty screen', async () => {
-    serve({ jobs: [] });
-    renderApp();
-    await screen.findByText('No jobs yet');
-    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Applying/ }), { button: 0 });
-    expect(await screen.findByRole('heading', { name: 'Nothing to apply for' })).toBeTruthy();
-    expect(screen.queryByText('No jobs yet')).toBeNull();
-  });
-
   it('a search with no match says so and what it looks at; Clear search gives the page back and focuses the box', async () => {
     serve({ jobs: [job(1), job(2, { techs: ['Rust'], company: 'Acme' })] });
     renderApp();
@@ -699,7 +528,7 @@ describe('App shell', () => {
 
   it('the search finds a job in each place, listed once and in order, from any page; a row opens its job', async () => {
     const jobs = [
-      job(1, { followUpOn: localDay() }), job(2, { status: 'applied', followUpOn: localDay() }), job(3, { applying: { runId: 3, state: 'queued' } }), job(4, { status: 'applied' }),
+      job(1, { followUpOn: localDay() }), job(2, { status: 'applied', followUpOn: localDay() }), job(3), job(4, { status: 'applied' }),
       job(5, { status: 'screening' }), job(6, { status: 'interviewing' }), job(7, { status: 'offered' }), job(8, { status: 'negotiation' }), job(9, { status: 'snoozed' }),
       job(10, { status: 'done' }), job(11, { status: 'initialized', error: { run: 'read', kind: 'unknown', message: 'x' } }), job(12, { status: 'done' }),
       job(13, { status: 'done' }), job(14, { status: 'initialized', duplicateOf: { id: 1 } as never }), job(15, { archived: true }),
@@ -712,7 +541,7 @@ describe('App shell', () => {
     fireEvent.change(box, { target: { value: ' ENGINEER ' } });
     expect(results().getByRole('heading', { level: 2 }).textContent).toBe('14 matches in all your jobs');
     expect(results().getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
-      'To decide 2', 'Follow up 1', 'Applying 1', 'Applied 1', 'Screening 1', 'Interviewing 1', 'Offered 1', 'Negotiation 1', 'Snoozed 1', 'Filtered 2', 'Could not be read 1', 'Finished 1',
+      'To decide 3', 'Follow up 1', 'Applied 1', 'Screening 1', 'Interviewing 1', 'Offered 1', 'Negotiation 1', 'Snoozed 1', 'Filtered 2', 'Could not be read 1', 'Finished 1',
     ]);
     const ids = found().map((a) => Number(a.getAttribute('data-job-id')));
     expect([...ids].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
@@ -977,7 +806,7 @@ describe('App shell', () => {
       const nav = within(await screen.findByRole('navigation', { name: 'Main' }));
       expect(await nav.findByRole('button', { name: 'Inbox 1' })).toBeTruthy();
       expect(screen.queryByRole('tab')).toBeNull();
-      expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Inbox 1', 'Applying', 'Board', 'Searches', 'Activity']);
+      expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Inbox 1', 'Board', 'Searches', 'Activity']);
       const current = () => nav.getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'page').map((b) => b.textContent);
       expect(current()).toEqual(['Inbox 1']);
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Inbox');
@@ -1011,7 +840,7 @@ describe('App shell', () => {
     serve({ jobs: [job(1)] });
     renderApp();
     await screen.findByRole('tab', { name: 'Inbox 1' });
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 1', 'Applying ', 'Board', 'Searches', 'Activity']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Inbox 1', 'Board', 'Searches', 'Activity']);
     expect(profileButton().getAttribute('aria-current')).toBeNull();
     await goTo('Profile & settings');
     expect(await screen.findByLabelText('Lowest base salary')).toBeTruthy();
@@ -1493,7 +1322,7 @@ describe('App shell', () => {
       [undefined, 'Jobs that score below your line of 5 are listed here, so you can check them.'],
     ])('the empty Filtered list reads the profile: check every %s hours', async (closedEveryHours, words) => {
       serve({ jobs: [job(1)] });
-      server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, applyStop: 'unsure', applyReviewAt: 'page', applyKeepOpenMin: 10, toolCalls: 8, closedEveryHours })));
+      server.use(http.get('*/api/profile', () => HttpResponse.json({ preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: {}, toolCalls: 8, closedEveryHours })));
       renderApp();
       fireEvent.click(await screen.findByRole('button', { name: 'Filtered' }));
       expect(await screen.findByText(words)).toBeTruthy();
@@ -2021,151 +1850,6 @@ describe('App shell', () => {
     await waitFor(() => expect(screen.queryByLabelText('Job links')).toBeNull());
     expect(await within(await pane()).findByRole('button', { name: 'I applied' })).toBeTruthy();
     expect(window.location.search).toBe('?job=1');
-  });
-
-  describe('Apply for me off', () => {
-    const AT = '2026-11-28T10:47:00.000Z';
-    const run = (id: number, o: object = {}) => ({ id, jobId: id, company: `Co${id}`, title: 'Engineer', score: 7, state: 'queued', reason: null, turn: null, pos: null, filled: false, line: '', startedAt: AT, endedAt: null, jobBack: false, ...o });
-    const read = (o: object = {}) => server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: false, needsYou: 0, ...o })));
-    const tabs = () => within(screen.getByRole('tablist', { name: 'Main' })).getAllByRole('tab').map((t) => t.textContent);
-
-    it('hides the Applying tab and its badge; on, the tab is there', async () => {
-      serve({ jobs: [job(1)] });
-      read();
-      renderApp();
-      await screen.findByRole('tab', { name: 'Inbox 1' });
-      await waitFor(() => expect(tabs()).toEqual(['Inbox 1', 'Board', 'Searches', 'Activity']));
-      cleanup();
-      server.use(http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 })));
-      renderApp();
-      expect(await screen.findByRole('tab', { name: /^Applying/ })).toBeTruthy();
-    });
-
-    it('a run at "Did it go through?" keeps the Applying tab with its needs-you badge, its page lists only that run, and Show opens its answer card', async () => {
-      serve({ jobs: [job(1)] });
-      read({ needsYou: 1, finished: [run(5, { state: 'confirm', endedAt: AT }), run(6, { state: 'submitted', endedAt: AT })] });
-      server.use(
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-        http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
-      );
-      renderApp();
-      const tab = await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' });
-      fireEvent.mouseDown(tab, { button: 0 });
-      expect(await screen.findByText('Co5')).toBeTruthy();
-      expect(screen.queryByText('Co6')).toBeNull();
-      expect(screen.queryByRole('heading', { name: 'Now' })).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: /Co\d\s*Engineer/ }));
-      expect(await screen.findByRole('button', { name: 'Yes, it was sent' })).toBeTruthy();
-      expect(screen.getByText('Co5', { selector: '[data-run-company]' })).toBeTruthy();
-    });
-
-    it('a link to the Applying tab is not left before the apply read lands: on, it stays', async () => {
-      window.history.replaceState(null, '', '/?tab=applying');
-      serve({ jobs: [job(1)] });
-      server.use(http.get('*/api/apply', async () => { await new Promise((r) => setTimeout(r, 150)); return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 }); }));
-      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>); // no seeded read: unknown until it lands
-      await screen.findByRole('tab', { name: 'Inbox 1' });
-      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
-      expect(window.location.search).toBe('?tab=applying'); // not moved to the Inbox meanwhile
-      expect((await screen.findByRole('tab', { name: /^Applying/ })).getAttribute('aria-selected')).toBe('true');
-    });
-
-    it('a failed first read on the Applying tab keeps the tab and the link, says so with Retry, and Retry brings the page', async () => {
-      window.history.replaceState(null, '', '/?tab=applying');
-      serve({ jobs: [job(1)] });
-      let down = true;
-      server.use(http.get('*/api/apply', () => (down ? new HttpResponse(null, { status: 503 }) : HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 }))));
-      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>);
-      const alert = await screen.findByRole('alert');
-      expect(alert.textContent).toContain('Could not load Apply for me');
-      expect((screen.getByRole('tab', { name: 'Applying' })).getAttribute('aria-selected')).toBe('true'); // no count: it is not known
-      expect(window.location.search).toBe('?tab=applying');
-      down = false;
-      fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
-      expect(await screen.findByText('Nothing to apply for')).toBeTruthy();
-      expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByRole('tab', { name: 'Applying' }).getAttribute('aria-selected')).toBe('true'); // a loaded 0 shows
-    });
-
-    it('while the first read is loading, the Applying tab stays on a link to it; off elsewhere the tab is not drawn until the read says on', async () => {
-      window.history.replaceState(null, '', '/?tab=applying');
-      serve({ jobs: [job(1)] });
-      server.use(http.get('*/api/apply', async () => { await new Promise((r) => setTimeout(r, 300)); return HttpResponse.json({ now: null, queue: [], finished: [], paused: false, enabled: true, needsYou: 0 }); }));
-      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>);
-      await screen.findByRole('tab', { name: 'Inbox 1' });
-      expect(screen.getByRole('tab', { name: 'Applying' }).getAttribute('aria-selected')).toBe('true'); // read still out
-      expect(screen.getByRole('tab', { name: 'Applying' }).childElementCount).toBe(0); // no empty badge either
-      expect(window.location.search).toBe('?tab=applying');
-      cleanup();
-      window.history.replaceState(null, '', '/');
-      render(<QueryClientProvider client={testQueryClient(false)}><App /></QueryClientProvider>);
-      await screen.findByRole('tab', { name: 'Inbox 1' });
-      expect(screen.queryByRole('tab', { name: /^Applying/ })).toBeNull(); // unknown, not on the Applying tab: still hidden
-    });
-
-    it('the badge counts only the runs the page lists: a stopped keep-open run in now is not one', async () => {
-      serve({ jobs: [job(1)] });
-      read({ needsYou: 2, now: run(8, { state: 'stopped' }), finished: [run(5, { state: 'confirm', endedAt: AT })] });
-      renderApp();
-      expect(await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' })).toBeTruthy();
-    });
-
-    it('answering the last run at "Did it go through?" leaves the empty Applying tab for the Inbox', async () => {
-      serve({ jobs: [job(1)] });
-      let answered = false;
-      server.use(
-        http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: answered ? [] : [run(5, { state: 'confirm', endedAt: AT })], paused: false, enabled: false, needsYou: answered ? 0 : 1 })),
-        http.post('*/api/apply/runs/:id/confirm', () => { answered = true; return new HttpResponse(null, { status: 204 }); }),
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-        http.get('*/api/apply/runs/5', () => HttpResponse.json({ ...run(5, { state: 'confirm', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
-      );
-      renderApp();
-      fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Applying 1, 1 needs you' }), { button: 0 });
-      fireEvent.click(await screen.findByRole('button', { name: /Co5/ }));
-      const yes = await screen.findByRole('button', { name: 'Yes, it was sent' });
-      await waitFor(() => expect(yes.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 });
-      fireEvent.click(yes);
-      const inbox = await screen.findByRole('tab', { name: 'Inbox 1' });
-      await waitFor(() => expect(inbox.getAttribute('aria-selected')).toBe('true'));
-      expect(screen.queryByRole('tab', { name: /^Applying/ })).toBeNull();
-      expect(document.querySelector('article[data-job-id="1"]')).toBeTruthy();
-    });
-
-    it('a run is not opened while off, unless that run waits at "Did it go through?"', async () => {
-      window.history.replaceState(null, '', '/?run=7');
-      serve({ jobs: [job(1)] });
-      server.use(
-        http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })),
-        http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'stopped', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })),
-      );
-      read();
-      renderApp();
-      await screen.findByRole('tab', { name: 'Inbox 1' });
-      await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
-      expect(screen.queryByText('Co1', { selector: '[data-run-company]' })).toBeNull();
-      expect(screen.queryByRole('complementary', { name: 'Apply for me' })).toBeNull();
-      cleanup();
-      window.history.replaceState(null, '', '/?run=7'); // the first render, off, replaced the run link away
-      read({ finished: [run(7, { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT })], needsYou: 1 });
-      server.use(http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json({ ...run(Number(params.id), { state: 'confirm', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null })));
-      renderApp();
-      expect(await screen.findByText('Co1', { selector: '[data-run-company]' })).toBeTruthy();
-    });
-
-    it('an expanded run left open when it goes off neither fills the screen nor hides the app', async () => {
-      window.history.replaceState(null, '', '/?run=7');
-      serve({ jobs: [job(1)] });
-      const body = (id: number) => ({ ...run(id, { state: 'stopped', jobId: 1, company: 'Co1', endedAt: AT }), control: 'agent', steps: [], questions: [], drafts: [], review: null, closeAt: null, keepOpenMin: 10, record: null, host: null, stepOf: null, page: 1, appliedBefore: null, savedResume: null });
-      server.use(http.get('*/api/apply/live', () => new HttpResponse(null, { status: 204 })), http.get('*/api/apply/runs/:id', ({ params }) => HttpResponse.json(body(Number(params.id)))));
-      renderApp(); // seeded on, and the default read says on
-      fireEvent.click(await screen.findByRole('button', { name: 'Expand' }));
-      const shell = () => document.querySelector('header')?.parentElement as HTMLElement;
-      await waitFor(() => expect(shell().className).toMatch(/(^|\s)hidden(\s|$)/)); // on: the run fills the screen
-      read();
-      await act(async () => { await qc.invalidateQueries({ queryKey: ['apply'] }); });
-      await waitFor(() => expect(screen.queryByLabelText('Run screen')).toBeNull());
-      expect(shell().className).not.toMatch(/(^|\s)hidden(\s|$)/);
-    });
   });
 
   it("a search run is in the address: a link opens it, and picking another replaces the entry", async () => {
