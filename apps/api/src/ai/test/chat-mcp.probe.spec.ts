@@ -4,7 +4,7 @@
 // JH_PROBE_PORT picks the fake API's port (default 3551). The CLI's HOME is a fresh temp dir; the key is a dummy and the base URL is the fake, so nothing leaves localhost.
 import { streamText } from 'ai';
 import { createServer, type Server as Http } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolCall } from '@jh/shared';
@@ -15,17 +15,19 @@ import { DUMMY_KEY, scrubEnv } from './probe-env';
 
 const PORT = Number(process.env.JH_PROBE_PORT ?? 3551);
 const stub = join(__dirname, '../../ai-tools/test/stub-server.mjs');
-const R = 'mcp__reports__';
+const R = 'mcp__s1__';
 type Use = { name: string; input: Record<string, unknown> };
 const use = (name: string, input: Record<string, unknown>): Use => ({ name, input });
 const search = use(`${R}search`, { query: 'event sourcing' });
 const read = use(`${R}read`, { path: 'reports/atlas/a.md' });
 
 /** The ticked server: the stub in `mode`, with the tools the app would allow (never `list`). */
-const reports = (mode: string, include: string[] = []): Server => ({ id: 1, key: 'reports', name: 'Reports', include, argv: [process.execPath, stub, mode], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'], calls: 8 }) as Server;
+const notes = (mode: string): Server => ({ key: 's1', name: 'Notes', include: [], folders: undefined, argv: [process.execPath, stub, mode], env: { PATH: process.env.PATH ?? '' }, tools: ['search', 'read'], calls: 8 });
 
 let script: { plan: Use[][]; pretext: boolean; webError: boolean } = { plan: [], pretext: false, webError: false };
 const requests: { tools: string[]; isWeb: boolean }[] = [];
+/** What each tool call gave the AI, as the CLI sent it on. */
+let given: string[] = [];
 let http: Http;
 let home = '';
 let restoreEnv = (): void => undefined;
@@ -42,6 +44,7 @@ function answer(body: { stream?: boolean; tools?: { name?: string; type?: string
   const isWeb = (body.tools ?? []).some((t) => String(t.type ?? '').startsWith('web_search'));
   requests.push({ tools: (body.tools ?? []).map((t) => t.name ?? t.type ?? ''), isWeb });
   const used = (body.messages ?? []).filter((m) => m.role === 'assistant' && Array.isArray(m.content)).flatMap((m) => m.content as { type: string }[]).filter((c) => c.type === 'tool_use').length;
+  given = (body.messages ?? []).flatMap((m) => (Array.isArray(m.content) ? (m.content as { type: string; content?: unknown }[]) : [])).filter((c) => c.type === 'tool_result').map((c) => (typeof c.content === 'string' ? c.content : ((c.content ?? []) as { text?: string }[]).map((x) => x.text ?? '').join('')));
   let turn = -1;
   for (let k = 0, cum = 0; k < script.plan.length; cum += script.plan[k].length, k++) if (cum === used) { turn = k; break; }
   let s = sse('message_start', { message: MESSAGE });
@@ -60,7 +63,7 @@ function answer(body: { stream?: boolean; tools?: { name?: string; type?: string
 
 type Seen = { call: ToolCall; at: number; endAt: number | null };
 /** Streams one answer through the app's own chat model and maps the parts the way the chat service does. */
-async function drive(servers: Server[], plan: Use[][], opts: { pretext?: boolean; webError?: boolean } = {}) {
+async function drive(servers: Server[], plan: Use[][], opts: { pretext?: boolean; webError?: boolean; break?: 'PreToolUse' | 'PostToolUse' } = {}) {
   script = { plan, pretext: !!opts.pretext, webError: !!opts.webError };
   requests.length = 0;
   const t0 = Date.now();
@@ -71,9 +74,13 @@ async function drive(servers: Server[], plan: Use[][], opts: { pretext?: boolean
   const model = aiModels(home).chat({
     servers,
     onMcpStatus: (list) => {
-      for (const s of servers) if (list.find((x) => x.name === s.key)?.status !== 'connected' && !down.includes(s.key)) { down.push(s.key); downAt ??= types.length; }
+      for (const s of servers) if (s.argv && list.find((x) => x.name === s.key)?.status !== 'connected' && !down.includes(s.key)) { down.push(s.key); downAt ??= types.length; }
     },
   });
+  if (opts.break) { // a hook that is lost
+    const { hooks } = (model as unknown as { settings: { hooks: Record<string, { matcher: string; hooks: unknown[] }[]> } }).settings;
+    hooks[opts.break] = hooks[opts.break].map((h) => (h.matcher.includes('Read') ? { ...h, hooks: [async () => { throw new Error('lost'); }] } : h));
+  }
   const ac = new AbortController(); // aborted in finally: a failed arm must not leave the CLI, the stub or the stream running
   const r = streamText({ model, system: 'probe', messages: [{ role: 'user', content: 'probe question' }], maxRetries: 0, onError: () => undefined, abortSignal: ac.signal });
   try {
@@ -121,14 +128,8 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
     rmSync(home, { recursive: true, force: true });
   });
 
-  it('C8 real arm: an answered search and read carry their result text and folders (the provider hands objects)', async () => {
-    const r = await drive([reports('answers', ['reports/atlas', 'reports/job-hunt'])], [[search], [read]]);
-    expect(r.list.map((c) => c.call.status)).toEqual(['done', 'done']);
-    expect(r.list.map((c) => c.call.result)).toEqual([{ text: '2 matches', folders: ['reports/atlas', 'reports/job-hunt'] }, { text: '412 lines', folders: ['reports/atlas'] }]);
-  }, 90_000);
-
   it('C2: the request offers WebSearch and the stub tools, never WebFetch', async () => {
-    await drive([reports('ok')], [[search]]);
+    await drive([notes('ok')], [[search]]);
     const first = requests.find((r) => !r.isWeb && r.tools.length > 0)!;
     expect(first.tools).toContain('WebSearch');
     expect(first.tools).toContain(`${R}search`);
@@ -136,15 +137,15 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
   }, 60_000);
 
   it('down: a stub that exits 1 is reported failed before any part, and its forced call reads closed (PD3, PD22)', async () => {
-    const r = await drive([reports('exit1')], [[search]]);
-    expect(r.down).toEqual(['reports']);
+    const r = await drive([notes('exit1')], [[search]]);
+    expect(r.down).toEqual(['s1']);
     expect(r.downAt).toBe(1); // only the `start` part came before it
     expect(r.codes).toEqual(['closed']);
   }, 60_000);
 
   it('C11 + C16: hang: a hung read times out at 30 s, then the breaker answers at once', async () => {
     // The first call is the stub's own error text imitating a timeout: it must read as `error`, not trip the breaker.
-    const r = await drive([reports('hangread')], [[search], [read], [read], [search]]);
+    const r = await drive([notes('hangread')], [[search], [read], [read], [search]]);
     expect(r.codes).toEqual(['error', 'timeout', 'breaker', 'breaker']);
     const [mimic, hung, b1, b2] = r.list;
     expect(mimic.call.reason).toEqual({ code: 'error' });
@@ -158,23 +159,16 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
   }, 90_000);
 
   it('C16: closed trips the breaker: the second call reads closed, the third breaker', async () => {
-    const r = await drive([reports('die2')], [[search], [search], [search]]);
+    const r = await drive([notes('die2')], [[search], [search], [search]]);
     expect(r.codes).toEqual(['done', 'closed', 'breaker']);
     expect(r.list[2].call.reason).toEqual({ code: 'breaker', trip: { code: 'closed' } });
   }, 60_000);
 
   it('C16: an unlisted tool keeps its permission refusal after the trip (PD24)', async () => {
-    const r = await drive([reports('die2')], [[search], [search], [use(`${R}list`, { path: '' })]]);
+    const r = await drive([notes('die2')], [[search], [search], [use(`${R}list`, { path: '' })]]);
     expect(r.codes).toEqual(['done', 'closed', 'permission']);
     expect(r.list[2].call.status).toBe('denied');
   }, 60_000);
-
-  it('budget, refused and not found read as their own codes', async () => {
-    const b = await drive([reports('budget')], [[search]]);
-    expect(b.list[0].call).toMatchObject({ status: 'denied', reason: { code: 'budget', n: 8 } });
-    const r = await drive([reports('refuse')], [[search], [read]]);
-    expect(r.codes).toEqual(['refused', 'not-found']);
-  }, 90_000);
 
   it('C17: a web search error is failed web-error', async () => {
     const r = await drive([], [[use('WebSearch', { query: 'Fennel Labs' })]], { webError: true });
@@ -182,9 +176,79 @@ describe.runIf(process.env.JH_CLI_PROBE === '1')('the real CLI against a fake AP
   }, 60_000);
 
   it('C18 pretext: two text blocks arrive as two text-start parts', async () => {
-    const r = await drive([reports('ok')], [[search]], { pretext: true });
+    const r = await drive([notes('ok')], [[search]], { pretext: true });
     expect(r.types.filter((p) => p.type === 'text-start')).toHaveLength(2);
   }, 60_000);
+
+  describe('the context folders, by Claude\'s own Read and Grep', () => {
+    let top = '';
+    const RAW = 'canary-person@example.com';
+    const folders = (calls = 8): Server => ({ key: 'reports', name: 'Context folders', include: ['reports/atlas'], calls, tools: [], argv: undefined, folders: [{ root: join(top, 'reports'), include: ['atlas'] }] });
+    const grep = (pattern: string, path?: string) => use('Grep', { pattern, ...(path !== undefined && { path }) });
+    const open = (file_path: string, o: object = {}) => use('Read', { file_path, ...o });
+    beforeAll(() => {
+      top = realpathSync(mkdtempSync(join(tmpdir(), 'jh-folders-probe-')));
+      for (const d of ['atlas', 'shut']) mkdirSync(join(top, 'reports', d), { recursive: true });
+      writeFileSync(join(top, 'outside.md'), 'OUTSIDE-CANARY');
+      writeFileSync(join(top, 'reports/shut/s.md'), 'SHUT-CANARY');
+      writeFileSync(join(top, 'reports/atlas/a.md'), `event sourcing by ${RAW}\n`);
+      writeFileSync(join(top, 'reports/atlas/CLAUDE.md'), 'MEMORY-CANARY\n');
+      writeFileSync(join(top, 'reports/atlas/long.md'), Array.from({ length: 400 }, (_, i) => `${i === 399 ? 'the finish' : i ? 'row' : 'the start'} ${'w'.repeat(80)}`).join('\n'));
+    });
+    afterAll(() => rmSync(top, { recursive: true, force: true }));
+
+    it('a search and a read are answered with the hidden parts hidden, and the trace has their counts and folders', async () => {
+      const r = await drive([folders()], [[grep('event sourcing')], [open('reports/atlas/a.md')], [open('.')], [open('reports/atlas')]]);
+      expect(r.list.map((c) => [c.call.tool, c.call.status, c.call.result])).toEqual([['search', 'done', { text: '1 match', folders: ['reports/atlas'] }], ['read', 'done', { text: '1 line', folders: ['reports/atlas'] }], ['list', 'done', undefined], ['list', 'done', undefined]]);
+      expect(given).toHaveLength(4);
+      expect(given[0]).toContain('event sourcing by [hidden]');
+      expect(given[1]).toContain('event sourcing by [hidden]');
+      expect(given[3]).toContain('long.md');
+      expect(given.join()).not.toMatch(/canary-person|MEMORY-CANARY/);
+    }, 60_000);
+    it('only Read and Grep join the web search: no other tool, and no MCP one', async () => {
+      await drive([folders()], [[grep('event')]]);
+      expect([...requests.find((r) => !r.isWeb && r.tools.length > 0)!.tools].sort()).toEqual(['Grep', 'Read', 'WebSearch']);
+    }, 60_000);
+    it('a full page reaches the AI whole, and its trace still has the count', async () => {
+      const r = await drive([folders()], [[open('reports/atlas/long.md', { limit: 400 })]]);
+      expect(given[0]).toContain('the start w');
+      expect(given[0]).toContain('the finish w');
+      expect(r.list[0].call.result).toEqual({ text: '400 lines', folders: ['reports/atlas'] });
+    }, 60_000);
+    it('a big search answer arrives whole, and a read works when the data folder is a link', async () => {
+      writeFileSync(join(top, 'reports/atlas', `${'n'.repeat(150)}.md`), `zebra ${'"'.repeat(400)}\n`.repeat(40));
+      const real = home;
+      symlinkSync(real, join(top, 'link'));
+      home = join(top, 'link');
+      try {
+        const r = await drive([folders()], [[grep('zebra')], [open('reports/atlas/a.md')]]);
+        expect(r.list.map((c) => c.call.status)).toEqual(['done', 'done']);
+        expect(r.list[0].call.result?.text).toMatch(/^\d+\+ matches$/);
+        expect(given[0]).not.toContain('persisted-output');
+      } finally {
+        home = real;
+      }
+    }, 60_000);
+    it('no other file is reached: outside, not ticked, by its real path, or the app\'s own', async () => {
+      const r = await drive([folders(20)], [[open(join(top, 'outside.md')), open(join(top, 'reports/atlas/a.md')), open('reports/shut/s.md'), open('reports/../../outside.md')], [open('/etc/passwd'), grep('root', '/etc'), grep('CANARY', top), grep('CANARY', 'reports/shut')]]);
+      expect(r.list.map((c) => c.call.status)).toEqual(Array(8).fill('failed'));
+      expect(r.codes).toEqual(Array(8).fill('not-found'));
+      expect(given.join()).not.toMatch(/CANARY|canary-person|root:/);
+    }, 60_000);
+    it('several calls in one turn each get their own answer, and the budget holds over them', async () => {
+      const r = await drive([folders(3)], [[open('reports/atlas/a.md'), grep('the finish'), open('.'), open('reports/atlas/a.md')], [grep('event')]]);
+      expect(r.codes).toEqual(['done', 'done', 'done', 'budget', 'budget']);
+      for (const own of ['"text":"event sourcing', '"matches":', '"entries":']) expect(given.filter((g) => g.includes(own)), own).toHaveLength(1); // they come back in any order
+    }, 60_000);
+    it.each(['PreToolUse', 'PostToolUse'] as const)('with the %s hook lost, the AI gets nothing of any file', async (broken) => {
+      const real = join(top, 'reports/atlas/a.md');
+      await drive([folders()], [[open(real), open('reports/atlas/a.md'), grep('event', join(top, 'reports')), open('/etc/passwd')]], { break: broken });
+      expect(given).toHaveLength(4);
+      expect(given.join()).not.toMatch(/event sourcing by|canary-person|root:/);
+      console.log(`lost ${broken}: ${JSON.stringify(given.map((g) => g.slice(0, 90)))}`);
+    }, 60_000);
+  });
 
   it('only the dummy key ever reached the fake API', () => {
     expect(auth.some((a) => a.key === DUMMY_KEY)).toBe(true);

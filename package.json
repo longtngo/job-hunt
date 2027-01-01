@@ -14,6 +14,7 @@
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
     "@tanstack/react-query": "^5.108.1",
+    "@vscode/ripgrep": "1.18.0",
     "ai": "^7.0.177",
     "ai-sdk-provider-claude-code": "4.4.1",
     "better-sqlite3": "^13.2.0",

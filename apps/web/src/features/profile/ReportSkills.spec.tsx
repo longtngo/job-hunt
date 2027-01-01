@@ -78,7 +78,7 @@ const open = async (client = testQueryClient()) => {
   await screen.findByRole('button', { name: /^See all \d+ skill/ });
   return { ...r, client };
 };
-const box = () => screen.getByText(/Find more skills in your reports|Reading your reports|You stopped reading|Your reports (are read|could not)/).closest<HTMLElement>('[data-source]')!;
+const box = () => screen.getByText(/Find more skills in your context folders|Reading your context folders|You stopped reading|Your context folders (are read|could not)/).closest<HTMLElement>('[data-source]')!;
 const lines = () => [...box().querySelectorAll('p')].slice(1).map((p) => p.textContent);
 const buttons = () => within(box()).queryAllByRole('button').map((b) => b.textContent);
 const button = (name: string | RegExp) => screen.findByRole('button', { name });
@@ -95,10 +95,10 @@ const answered = async (name: string, n = 1) => { await press(name); await waitF
 describe('the reports box', () => {
   it('asks twice before a read that needs AI, and gives focus to Stop', async () => {
     await open();
-    await button('Read my reports');
-    expect(lines()).toEqual(['2,182 reports. 1 folder left out.', '1,200 need AI, which uses your plan: about an hour.']);
+    await button('Read my folders');
+    expect(lines()).toEqual(['2,182 files. 1 folder left out.', '1,200 need AI, which uses your plan: about an hour.']);
     await press('Choose folders');
-    await press('Read my reports');
+    await press('Read my folders');
     expect(calls).toEqual([]);
     await press('Confirm?');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Stop' })));
@@ -112,9 +112,9 @@ describe('the reports box', () => {
   it('reads once for two presses at once, and takes no second click of a double one', async () => {
     about = status({ needAi: 0 });
     await open();
-    await button('Read my reports');
+    await button('Read my folders');
     expect(lines()[1]).toBe('They name their own skills: no AI needed.');
-    const read = screen.getByRole('button', { name: 'Read my reports' });
+    const read = screen.getByRole('button', { name: 'Read my folders' });
     act(() => { read.click(); read.click(); }); // two presses before anything is drawn
     const stop = await button('Stop');
     await waitFor(() => expect(document.activeElement).toBe(stop));
@@ -135,7 +135,7 @@ describe('the reports box', () => {
       return HttpResponse.json({ message: 'No.' }, { status: 409 });
     }));
     await open();
-    const read = await button('Read my reports');
+    const read = await button('Read my folders');
     fireEvent.click(read);
     await waitFor(() => expect(document.activeElement).toBe(read), { timeout: 3000 });
     moved = true;
@@ -147,12 +147,12 @@ describe('the reports box', () => {
   it('takes a Stop while the read is still being answered for, and only one', async () => {
     about = status({ needAi: 0 });
     await open();
-    await button('Read my reports');
+    await button('Read my folders');
     server.use(
       http.get('*/api/report-skills/found', async () => { await delay(1500); return HttpResponse.json(found); }),
       http.post('*/api/report-skills/stop', async () => { calls.push('stop'); await delay('infinite'); return HttpResponse.json(about); }),
     );
-    await press('Read my reports');
+    await press('Read my folders');
     await press('Stop');
     await waitFor(() => expect(calls).toEqual(['read', 'stop']), { timeout: 4000 });
     // The read is answered for now: focus is back on the button, whose own answer is still out.
@@ -167,7 +167,7 @@ describe('the reports box', () => {
     about = status({ needAi: 0 });
     server.use(http.post('*/api/report-skills/read', async () => { await delay('infinite'); return HttpResponse.json(about); }));
     await open();
-    const read = await button('Read my reports');
+    const read = await button('Read my folders');
     fireEvent.click(read);
     read.focus(); // as a mouse does, before its click
     fireEvent.click(read, { detail: 2 });
@@ -185,7 +185,7 @@ describe('the reports box', () => {
 
   it('carries no armed button into another state', async () => {
     const { client } = await open();
-    await press('Read my reports');
+    await press('Read my folders');
     await button('Confirm?');
     about = status({ state: 'stopped' });
     await act(() => client.invalidateQueries({ queryKey: ['report-skills'] }));
@@ -205,7 +205,7 @@ describe('the reports box', () => {
   it.each([[19, 'a few minutes'], [20, 'about half an hour'], [45, 'about an hour'], [150, 'about 3 hours']])('calls %i minutes of AI "%s"', async (minutes, words) => {
     about = status({ needAi: 1, minutes });
     await open();
-    await button('Read my reports');
+    await button('Read my folders');
     expect(lines()[1]).toBe(`1 needs AI, which uses your plan: ${words}.`);
   });
 
@@ -214,7 +214,7 @@ describe('the reports box', () => {
     found = [skill('Terraform')];
     await open();
     await act(() => new Promise((r) => setTimeout(r, 50)));
-    expect(screen.queryByText(/your reports/i)).toBeNull();
+    expect(screen.queryByText(/your context folders/i)).toBeNull();
   });
 
   it('counts on while reading, and Stop stops it', async () => {
@@ -246,16 +246,16 @@ describe('the reports box', () => {
     found = [skill('Terraform')];
     await open();
     await button('Try again');
-    expect(lines()).toEqual(['No new reports.', '1 report could not be read.', '1 needs AI, which uses your plan: a few minutes.']);
+    expect(lines()).toEqual(['No new files.', '1 file could not be read.', '1 needs AI, which uses your plan: a few minutes.']);
     await press('Try again');
     await press('Confirm?');
     await button('Stop');
     expect(calls).toEqual(['read']);
     // With no AI needed it takes one press, and new reports keep their own words.
     about = status({ state: 'done', fresh: 2, needAi: 0, failed: 3 });
-    await screen.findByRole('button', { name: 'Read new reports' }, { timeout: 4000 }); // the next 2 s poll
-    expect(lines()).toEqual(['2 new reports since.', '3 reports could not be read.']);
-    expect(buttons()).toEqual(['Choose folders', 'Read new reports']);
+    await screen.findByRole('button', { name: 'Read new files' }, { timeout: 4000 }); // the next 2 s poll
+    expect(lines()).toEqual(['2 new files since.', '3 files could not be read.']);
+    expect(buttons()).toEqual(['Choose folders', 'Read new files']);
   }, 15_000);
 
   it('goes on with a stopped read that has only failed reports left, also ones that need no AI', async () => {
@@ -267,8 +267,8 @@ describe('the reports box', () => {
   it.each(['failed', 'stopped'] as const)('shows a %s read with nothing left as a finished one', async (state) => {
     about = status({ state, error: null, read: 2182, fresh: 0, needAi: 0 });
     await open();
-    await waitFor(() => expect(lines()).toEqual(['No new reports.']));
-    expect(box().querySelector('p')!.textContent).toBe('Your reports are read');
+    await waitFor(() => expect(lines()).toEqual(['No new files.']));
+    expect(box().querySelector('p')!.textContent).toBe('Your context folders are read');
     expect(buttons()).toEqual(['Choose folders']);
   });
 
@@ -276,15 +276,15 @@ describe('the reports box', () => {
     about = status({ state: 'done', readAt: '2026-12-30T12:00:00.000Z', fresh: 36, needAi: 0 });
     found = [skill('Terraform')];
     await open();
-    await button('Read new reports');
-    expect(lines()).toEqual(['Read Dec 30. 36 new reports since.']);
-    expect(buttons()).toEqual(['Choose folders', 'Read new reports']);
+    await button('Read new files');
+    expect(lines()).toEqual(['Read Dec 30. 36 new files since.']);
+    expect(buttons()).toEqual(['Choose folders', 'Read new files']);
   });
 
   it('after a read that found nothing, with no new report, has no read button', async () => {
     about = status({ state: 'done', readAt: '2026-12-30T12:00:00.000Z', fresh: 0, needAi: 0 });
     await open();
-    await waitFor(() => expect(lines()).toEqual(['Read Dec 30. No new skills found. No new reports since.']));
+    await waitFor(() => expect(lines()).toEqual(['Read Dec 30. No new skills found. No new files since.']));
     expect(buttons()).toEqual(['Choose folders']);
   });
 
@@ -293,7 +293,7 @@ describe('the reports box', () => {
     await open();
     await button('Choose folders');
     expect(lines()).toEqual(['No folder is chosen.']);
-    expect(box().querySelector('p')!.textContent).toBe('You stopped reading your reports');
+    expect(box().querySelector('p')!.textContent).toBe('You stopped reading your context folders');
   });
 
   it('saves a folder at once, and says when none is chosen', async () => {
@@ -330,7 +330,7 @@ describe('the reports box', () => {
     found = [skill('Terraform')];
     server.use(http.get('*/api/report-skills/found', () => new HttpResponse(null, { status: 500 }), { once: true }));
     await open();
-    await screen.findByText('Couldn\'t load your reports.');
+    await screen.findByText('Couldn\'t load your context folders.');
     expect(buttons()).toEqual(['Stop']);
     await press('Try again');
     await button('I have Terraform');
@@ -340,10 +340,10 @@ describe('the reports box', () => {
     let fail = true;
     server.use(http.get('*/api/report-skills', () => (fail ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(about))));
     await open();
-    await screen.findByText('Couldn\'t load your reports.');
+    await screen.findByText('Couldn\'t load your context folders.');
     fail = false;
     await press('Try again');
-    await button('Read my reports');
+    await button('Read my folders');
   });
 });
 
@@ -356,7 +356,7 @@ describe('found in your reports', () => {
     await open();
     await button('See all 41 found skills');
     expect(badges()).toEqual(many(shown).map((s) => s.name));
-    expect(screen.getByRole('button', { name: /^Found in your reports/ }).textContent).toBe('Found in your reports40 new');
+    expect(screen.getByRole('button', { name: /^Found in your context folders/ }).textContent).toBe('Found in your context folders40 new');
   });
 
   it('keeps the places of this visit\'s list, not of the one left cached by the last visit', async () => {
@@ -499,7 +499,7 @@ describe('found in your reports', () => {
     await answered('Not mine: Terraform');
     expect(said()).toEqual(['Terraform is marked not yours.']);
     await screen.findByRole('button', { name: 'Undo not mine: Terraform' });
-    expect(screen.getByRole('button', { name: /^Found in your reports/ }).textContent).toBe('Found in your reportsall answered');
+    expect(screen.getByRole('button', { name: /^Found in your context folders/ }).textContent).toBe('Found in your context foldersall answered');
     expect(screen.getByRole('button', { name: 'I have Terraform' })).toBeTruthy();
     await later();
     await press('Undo not mine: Terraform');
@@ -536,7 +536,7 @@ describe('found in your reports', () => {
     await press('See all 2 found skills');
     await press('Remove Terraform');
     await waitFor(() => expect(badges()).toEqual(['Ansible']));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Found in your reports' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Found in your context folders' })));
   });
 
   it('says a save with no Undo when My skills will not load after it', async () => {
@@ -623,7 +623,7 @@ describe('found in your reports', () => {
     fireEvent.click(name());
     const why = await screen.findByRole('dialog', { name: 'Terraform' });
     expect([...why.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Title 3widgets, Jan 3', 'Title 2widgets, Jan 2', 'Title 1widgets, Jan 1']);
-    expect([...why.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['Used in 12 reports', 'and 9 more', 'Missing in 7 jobs', 'Initech, Globex, Umbrella, Hooli, Vandelay, and others']);
+    expect([...why.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['Used in 12 files', 'and 9 more', 'Missing in 7 jobs', 'Initech, Globex, Umbrella, Hooli, Vandelay, and others']);
     expect(within(why).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Close']);
     // The title is read before its Close.
     expect(within(why).getByRole('heading').compareDocumentPosition(within(why).getByRole('button'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -674,7 +674,7 @@ describe('found in your reports', () => {
     found = [skill('Ansible', { answer: 'no' }), skill('Terraform'), skill('Rust', { kind: 'language', answer: 'yes' })];
     await open();
     await press('See all 3 found skills');
-    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Found in your reports' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Found in your context folders' }));
     expect(screen.getByText('1 new, 1 added, 1 not yours. Skills you already have are not listed.')).toBeTruthy();
     expect(badges()).toEqual(['Rust', 'Terraform', 'Ansible']);
     expect(screen.getAllByRole('heading', { level: 2 }).slice(1).map((h) => h.textContent)).toEqual(['Languages1', 'Tools2']);

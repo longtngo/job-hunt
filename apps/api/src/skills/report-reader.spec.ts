@@ -14,7 +14,7 @@ import { planReports, putScan, readScan, ReportReader } from './report-reader';
 import { putList } from './state';
 import { fakes, HOLD, skill } from './test-helpers';
 
-const stub = join(__dirname, '../ai-tools/test/stub-texts.mjs');
+vi.mock('../context-folders/context-folders', async (original) => ({ ...(await original<object>()), readFolderFile: (await import('./test-reading')).markedRead }));
 /** The fake AI finds `SKILL:<name>` in each report it is given. */
 const reportsIn = (prompt: string) => [...prompt.matchAll(/^<report id="([^"]+)">\n(.*)\n<\/report>$/gm)].map(([, id, body]) => ({ id, text: JSON.parse(body) as string }));
 const found = (prompt: string) => ({
@@ -24,7 +24,6 @@ const refused = (errorKind: string) => new APICallError({ message: 'limit reache
 
 let tmp: string;
 let root: string;
-let bin: string;
 let handle: DbHandle;
 let ai: ReturnType<typeof fakes>;
 let paused: boolean;
@@ -35,23 +34,20 @@ let log: MockInstance<Logger['log']>;
 const ends = () => log.mock.calls.map(([m]) => m as { event: string; state: string; why?: string }).filter((m) => m.event === 'report-run-ended').map((m) => (m.why ? `${m.state} ${m.why}` : m.state));
 const pipe = { state: () => ({ inFlightAi: 0, ...(paused && { aiPaused: { kind: 'ai_quota' as const, message: 'used up' } }) }), authEpoch: 0 };
 const make = () => {
-  const r = new ReportReader(handle, pipe as unknown as PipelineService, ai.models, () => clock, { cfg: { allowCustomMcp: false }, home: tmp, path: '' });
+  const r = new ReportReader(handle, pipe as unknown as PipelineService, ai.models, () => clock, { cfg: { allowCustomMcp: false }, home: tmp });
   let t = 0;
   r.files = new ReportFiles(() => (t += 10_000)); // no scan is reused: the tests change files between presses
   return r;
 };
 const link = (include: string[]) => {
   handle.db.delete(mcpServers).run();
-  handle.db.insert(mcpServers).values({ name: 'Reports', kind: 'reports', configJson: JSON.stringify({ bin, roots: [{ root, include }] }), createdAt: new Date() }).run();
+  handle.db.insert(mcpServers).values({ name: 'Reports', kind: 'reports', configJson: JSON.stringify({ roots: [{ root, include }] }), createdAt: new Date() }).run();
 };
 
 beforeEach(async () => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), 'jh-reader-')));
   root = join(tmp, 'reports');
   mkdirSync(root);
-  bin = join(tmp, 'reports-mcp');
-  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${stub}" "$@"\n`);
-  chmodSync(bin, 0o755);
   handle = await openDb(tmp);
   link(['a', 'b']);
   ai = fakes();
@@ -103,7 +99,7 @@ const many = (n: number) => {
 };
 
 describe('a run', () => {
-  it('sends only reports-mcp\'s text of ticked folders, stores what was worked with, and logs no name', async () => {
+  it('sends only the context folders\' text of ticked folders, stores what was worked with, and logs no name', async () => {
     put(at(1, 'plain'), 'id-plain SKILL:Rust');
     put(at(2, 'lined'), 'id-lined\nSkills used: LineOnly, Go');
     put(at(1, 'other', 'b'), 'id-other SKILL:Secretive');
@@ -144,7 +140,7 @@ describe('a run', () => {
     expect(ai.of('reportSkills')).toHaveLength(1);
     expect(stored()).toEqual(['copy:ai:one', 'lined:line:Go', 'moved:ai:one']); // the old path's row is gone
     utimesSync(join(root, at(3, 'copy')), new Date(), new Date(Date.now() + 5000)); // touched only
-    await expect(svc.start()).rejects.toThrow('There are no new reports to read');
+    await expect(svc.start()).rejects.toThrow('There are no new files to read');
   });
 
   it('reads a changed report again, only that one, and drops what it said before', async () => {
@@ -246,12 +242,12 @@ describe('what starts and what is shown', () => {
   });
 });
 
-describe('while reports-mcp reads', () => {
+describe('while the folders are read', () => {
   /** Presses, and holds the first read until `change` is done. */
   const during = async (change: () => void) => {
     writeFileSync(join(tmp, 'hold'), '');
     await svc.start();
-    await vi.waitFor(() => expect(existsSync(join(tmp, 'reading'))).toBe(true), { timeout: 10_000, interval: 20 });
+    await vi.waitFor(() => expect(existsSync(join(tmp, 'started'))).toBe(true), { timeout: 10_000, interval: 20 });
     change();
     rmSync(join(tmp, 'hold'));
   };
@@ -271,7 +267,7 @@ describe('while reports-mcp reads', () => {
     expect(stored()).toEqual(['copy:ai:Old', 'first:ai:New', 'hide:hidden:']);
   });
 
-  it('asks the AI nothing when the Reports tool is taken away meanwhile', async () => {
+  it('asks the AI nothing when the context folders are taken away meanwhile', async () => {
     put(at(1, 'one'), report('one'));
     await during(() => handle.db.delete(mcpServers).run());
     await until('stopped');
@@ -311,7 +307,7 @@ describe('stopping and going on', () => {
     await calls(2);
     expect(rows()).toHaveLength(10);
     expect(svc.running()).toBe(true);
-    await expect(svc.start()).rejects.toThrow('Your reports are already being read');
+    await expect(svc.start()).rejects.toThrow('Your context folders are already being read');
   });
 
   it('after Stop: the call is aborted, its late reply is not written, and Go on waits for it to return', async () => {
@@ -375,7 +371,7 @@ describe('stopping and going on', () => {
     call.reply(found(call.prompt));
     await until('stopped');
     expect(rows()).toHaveLength(10);
-    await expect(svc.start()).rejects.toThrow('No Reports tool is linked');
+    await expect(svc.start()).rejects.toThrow('No context folder is linked');
   });
 
   it('stops when the linked folders change under it, and sends nothing more', async () => {
@@ -445,7 +441,7 @@ describe('reports that fail', { timeout: 20_000 }, () => {
     for (let i = 11; i <= 13; i++) put(at(i, `bad${i}`), report(`bad${i}`));
     ai.plan = bad;
     await press('failed');
-    expect(readScan(handle).error).toBe('Some reports could not be read.');
+    expect(readScan(handle).error).toBe('Some files could not be read.');
     expect(stored()).toEqual(['bad11:failed:', 'bad12:failed:', 'bad13:failed:']);
     await press('failed'); // the three fail again, after the good ones
     expect(stored()).toEqual(['bad11:failed:', 'bad12:failed:', 'bad13:failed:', 'good1:ai:good1', 'good2:ai:good2']);
@@ -501,7 +497,7 @@ describe('reports that fail', { timeout: 20_000 }, () => {
     put(at(1, 'two'), report('two'));
     handle.sqlite.exec(`CREATE TRIGGER full BEFORE INSERT ON report_files WHEN NEW.how = 'ai' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
     await press('failed');
-    expect(readScan(handle).error).toBe('Your reports could not be read.');
+    expect(readScan(handle).error).toBe('Your context folders could not be read.');
     expect(ai.of('reportSkills')).toHaveLength(1);
     expect(rows()).toEqual([]);
     // Also outside a batch: the rows a skills line gives.
@@ -519,11 +515,11 @@ describe('reports that fail', { timeout: 20_000 }, () => {
     expect(stored()).toEqual(['one:failed:']);
   });
 
-  it('says when reports-mcp does not start, and asks the AI nothing', async () => {
+  it('says when the folders do not open, and asks the AI nothing', async () => {
     put(at(1, 'one'), report('one'));
     writeFileSync(join(tmp, 'no-start'), '');
     await press('failed');
-    expect(readScan(handle).error).toBe('Your Reports tool could not be started.');
+    expect(readScan(handle).error).toBe('Your context folders could not be opened.');
     expect(rows()).toEqual([]);
     expect(ai.of('reportSkills')).toHaveLength(0);
     // Also in the middle of a run: the report that had already failed alone keeps its row.
@@ -538,9 +534,10 @@ describe('reports that fail', { timeout: 20_000 }, () => {
     expect(ends()).toEqual(['failed not-started', 'failed not-started']);
     // The log names the error, never its message: it may hold a path.
     const warn = vi.spyOn(Logger.prototype, 'warn');
-    rmSync(bin);
+    rmSync(join(tmp, 'no-start'), { force: true });
+    writeFileSync(join(tmp, 'no-rg'), '');
     await press('failed');
-    expect(warn.mock.calls.map(([m]) => m)).toEqual([{ event: 'report-mcp-not-started', run: 3, kind: 'ENOENT' }]);
+    expect(warn.mock.calls.map(([m]) => m)).toEqual([{ event: 'report-folders-not-opened', run: 3, kind: 'ENOENT' }]);
   });
 
   it('hidden ones are marked, never block, and a shown copy takes a hidden one\'s place', async () => {
@@ -551,8 +548,8 @@ describe('reports that fail', { timeout: 20_000 }, () => {
     await press();
     expect(sent()).toEqual([['good', 'twin']]); // the shown copy is read after the rest
     expect(stored()).toEqual(['good:ai:good', 'hide0-twin:hidden:', 'hide11:hidden:', 'hide12:hidden:', 'hide13:hidden:', 'shown:ai:twin']);
-    await expect(svc.start()).rejects.toThrow('There are no new reports to read'); // hidden alone is nothing new
-    // What reports-mcp now shows is read at the next press, after the new ones.
+    await expect(svc.start()).rejects.toThrow('There are no new files to read'); // hidden alone is nothing new
+    // What is now shown is read at the next press, after the new ones.
     writeFileSync(join(tmp, 'unhide'), '');
     put(at(3, 'new'), report('new'));
     await press();
@@ -575,7 +572,7 @@ describe('planReports', () => {
   const file = (name: string, size: number, hash = name): ReportFile => ({ path: name, folder: 'f', day: 'd', title: name, size, hash, line: null });
   const shape = (files: ReportFile[]) => planReports(files, [], []).batches.map((b) => b.map((g) => g[0].path));
 
-  it('puts at most 10 reports and 160,000 bytes in a batch, one too big alone, and counts a text once', () => {
+  it('puts at most 10 files and 160,000 bytes in a batch, one too big alone, and counts a text once', () => {
     const ten = Array.from({ length: 11 }, (_, i) => file(`n${i}`, 1));
     expect(shape(ten).map((b) => b.length)).toEqual([10, 1]);
     expect(shape([file('a', 100_000), file('b', 60_000), file('c', 1), file('d', 200_000), file('e', 1)])).toEqual([['a', 'b'], ['c'], ['d'], ['e']]);

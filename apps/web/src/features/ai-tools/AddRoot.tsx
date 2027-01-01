@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { AddFailed, describedBy, ProbeProblem, probeFailed, probeFolderBad } from './AddServer';
 import { defaultTicked, FolderPicker } from './FolderPicker';
 
-/** "+ Add report folder": a path, Find folders, the picker, Add folder. The patch is its own silent one: Add folder waits for any other edit (`busy`) and the rest wait for it; its failure shows under the form. */
+/** "+ Add context folder": a path, Find folders, the picker, Add folder. The patch is its own silent one: Add folder waits for any other edit (`busy`) and the rest wait for it; its failure shows under the form. */
 export function AddRoot({ s, add, busy, onShow }: { s: McpServerView; add: ReturnType<typeof usePatchMcpServerInline>; busy: boolean; /** Opens the part this sits in, which may be closed. */ onShow: () => void }) {
   const [tried, setTried] = useState(false); // Save was asked for before the folders were listed
   const [open, setOpen] = useState(false);
@@ -37,13 +37,13 @@ export function AddRoot({ s, add, busy, onShow }: { s: McpServerView; add: Retur
     onShow();
     return wrongField(() => document.getElementById(id));
   };
-  useUnsaved(!!path.trim(), { name: 'Report folder', busy: add.isPending, save, discard: close });
+  useUnsaved(!!path.trim(), { name: 'Context folder', busy: add.isPending, save, discard: close });
   const unread = tried && !!path.trim() && (!checked || path.trim() !== checked);
-  if (!open) return <Act className="mt-2" onClick={() => setOpen(true)}>+ Add report folder</Act>;
+  if (!open) return <Act className="mt-2" onClick={() => setOpen(true)}>+ Add context folder</Act>;
   return (
     <div className="mt-3 grid gap-3 rounded-lg border p-3">
       <div className="grid gap-1.5">
-        <Label htmlFor={id}>Report folder</Label>
+        <Label htmlFor={id}>Context folder</Label>
         <div className="flex flex-wrap gap-2">
           <Input autoFocus id={id} className={cn('font-mono', CONTROL, BOX)} value={path} aria-invalid={bad || inputRefused(add.error) || undefined} aria-describedby={describedBy(why && `${id}-why`, addId, unread && `${id}-first`)} onChange={(e) => { setPath(e.target.value); if (add.isError) add.reset(); }} onKeyDown={(e) => { if (e.key === 'Enter') find(); }} />
           <Act busy={!path.trim() || probe.isFetching} onClick={find}>Find folders</Act>
@@ -53,14 +53,14 @@ export function AddRoot({ s, add, busy, onShow }: { s: McpServerView; add: Retur
       {!checked ? <p className="text-sm text-muted-foreground">Type the folder's full path, then Find folders. Its folders are listed here.</p>
         : refused ? <div id={`${id}-why`} role="alert" className="text-sm text-lo">{refused}</div>
         : !folders ? <ProbeProblem probe={probe} id={`${id}-why`} hint="Check the folder path, then Find folders again." />
-        : dup ? <div id={`${id}-why`} role="alert" className="text-sm text-lo">Another report folder is already named {name}.</div>
+        : dup ? <div id={`${id}-why`} role="alert" className="text-sm text-lo">Another context folder is already named {name}.</div>
         : (
           <>
             <p className="text-sm text-muted-foreground">It will be listed as {name}/… in what the AI sees.</p>
             <FolderPicker folders={folders} ticked={ticked} onChange={setPicked} />
           </>
         )}
-      {add.error && <AddFailed e={add.error} id={addId} hint="Check the folder path, then Find folders and Add folder again." />}
+      {add.error && <AddFailed folders e={add.error} id={addId} hint="Check the folder path, then Find folders and Add folder again." />}
       <div className="flex gap-2">
         {folders && !refused && (
           <Act busy={!ready} onClick={() => add.mutate(body(), { onSuccess: close })}>Add folder</Act>

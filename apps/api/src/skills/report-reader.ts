@@ -5,7 +5,7 @@ import { AI_PAUSE, classify } from '../ai/classify';
 import type { Models } from '../ai/models';
 import { TIMEOUT_MS } from '../ai/tasks';
 import { AI_TOOLS_OPTS, reportsLink, type AiToolsOpts, type ReportsLink } from '../ai-tools/ai-tools.service';
-import { folderKey } from '../ai-tools/reports-config';
+import { folderKey } from '../context-folders/context-folders';
 import type { DbHandle } from '../db/db';
 import { reportFiles, reportScan } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -23,9 +23,9 @@ type Group = ReportFile[];
 
 const BATCH_FILES = 10;
 const BATCH_BYTES = 160_000;
-const NOT_STARTED = 'Your Reports tool could not be started.';
-const SOME_FAILED = 'Some reports could not be read.';
-const BROKEN = 'Your reports could not be read.';
+const NOT_STARTED = 'Your context folders could not be opened.';
+const SOME_FAILED = 'Some files could not be read.';
+const BROKEN = 'Your context folders could not be read.';
 
 /** What a run would do with the ticked files: the fresh ones, those that need no AI, and the rest in batches, one group per text.
  * `again`: the rows that are tried once more, after the fresh files. */
@@ -88,7 +88,7 @@ const halting = (e: unknown): Halt | null => {
 const keysOf = (link: ReportsLink) => link.roots.flatMap((r) => r.include.map((f) => folderKey(r.root, f)));
 
 /** Reads the linked, ticked reports for skills, beside the skills worker: one call at a time, the `report_files` rows are its
- * checkpoint. A report's text reaches the AI only through reports-mcp. */
+ * checkpoint. A report's text reaches the AI only through the context folders' own reading. */
 @Injectable()
 export class ReportReader implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('report-reader');
@@ -122,7 +122,7 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
     this.ac?.abort();
   }
 
-  /** The linked Reports tool with the ticked folders only; null when nothing may be read. */
+  /** The linked context folders with the ticked folders only; null when nothing may be read. */
   link(): ReportsLink | null {
     const link = reportsLink(this.handle, this.opts.cfg, this.opts.home);
     if (!link) return null;
@@ -144,15 +144,15 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
   /** Read, Go on and Try again. */
   async start(): Promise<void> {
     const busy = () => {
-      if (this.running()) throw new ConflictException('Your reports are already being read');
+      if (this.running()) throw new ConflictException('Your context folders are already being read');
     };
     busy();
     const link = this.link();
-    if (!link) throw new ConflictException('No Reports tool is linked');
+    if (!link) throw new ConflictException('No context folder is linked');
     const { files } = await this.files.scan(link);
     busy(); // a second press while this one looked
     const plan = planReports(files, this.db.select().from(reportFiles).all(), ['failed']);
-    if (!plan.fresh.length && !plan.retried.length) throw new ConflictException('There are no new reports to read');
+    if (!plan.fresh.length && !plan.retried.length) throw new ConflictException('There are no new files to read');
     putScan(this.handle, { state: 'running', error: null });
     this.launch();
   }
@@ -183,13 +183,12 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
     try {
       const link = this.link();
       if (!link) throw new Halt('stopped', null);
-      const argv = link.argv(keysOf(link));
       /** Every linked folder, the left out ones too. */
       const linked = new Set(keysOf(reportsLink(this.handle, this.opts.cfg, this.opts.home)!));
       /** The link as it is now, as long as it serves what this run began with. */
       const same = () => {
         const now = this.link();
-        if (!now || JSON.stringify(now.argv(keysOf(now))) !== JSON.stringify(argv)) throw new Halt('stopped', null);
+        if (!now || JSON.stringify(now.roots) !== JSON.stringify(link.roots)) throw new Halt('stopped', null);
         return now;
       };
       const scan = await this.files.scan(link);
@@ -210,14 +209,14 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
 
       let inRow = 0;
       const call = async (groups: Group[]) => {
-        if (!(await this.readBatch(groups, argv, same, signal))) return;
+        if (!(await this.readBatch(groups, link.roots, same, signal))) return;
         sent++;
         inRow = 0;
       };
       /** A single report's failure; an error of the whole run goes up. */
       const failed = (e: unknown) => {
         signal.throwIfAborted();
-        if (e instanceof ReportsNotStarted) this.log.warn({ event: 'report-mcp-not-started', run, kind: e.kind });
+        if (e instanceof ReportsNotStarted) this.log.warn({ event: 'report-folders-not-opened', run, kind: e.kind });
         const halt = halting(e);
         if (halt) throw halt;
         this.log.warn({ event: 'report-call-failed', run, kind: classify(e) });
@@ -288,9 +287,9 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
     return out;
   }
 
-  /** One batch: its texts through reports-mcp, one AI call, its rows. A path reports-mcp does not show gets a `hidden` row and
+  /** One batch: its texts as the context folders show them, one AI call, its rows. A path they do not show gets a `hidden` row and
    * leaves its group, and the next path with that text is read in its place. False, with no call made, when nothing is left. */
-  private async readBatch(groups: Group[], argv: string[], same: () => ReportsLink, signal: AbortSignal): Promise<boolean> {
+  private async readBatch(groups: Group[], folders: ReportsLink['roots'], same: () => ReportsLink, signal: AbortSignal): Promise<boolean> {
     const reports: { group: Group; text: string }[] = [];
     let pending = groups;
     while (pending.length) {
@@ -302,10 +301,10 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
       }
       if (!heads.length) break;
       this.notPaused();
-      const texts = await readTexts(argv, heads.map((h) => h.file.path), signal);
+      const texts = await readTexts(folders, heads.map((h) => h.file.path), signal);
       pending = [];
       for (const { group, file } of heads) {
-        // Asked again: changed while reports-mcp read it, the text may be another one's. It is left for the next run.
+        // Asked again: changed while it was read, the text may be another one's. It is left for the next run.
         // Its group goes round again, without it: an unchanged twin is read in its place.
         if (!(await stillScanned(link, file))) {
           pending.push(group);
@@ -322,7 +321,7 @@ export class ReportReader implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (!reports.length) return false;
-    same(); // the tool or a folder may have been taken away while reports-mcp read
+    same(); // the tool or a folder may have been taken away while they were read
     const sentAs = reports.map((r, i) => ({ id: `r${i + 1}`, text: r.text }));
     const reply = await this.ask(sentAs, signal);
     if (reply.skills.length && !reply.skills.some((s) => sentAs.some((r) => r.id === s.report))) throw new Error('The reply names no sent report');

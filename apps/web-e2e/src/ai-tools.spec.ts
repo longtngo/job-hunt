@@ -22,7 +22,7 @@ const ratio = (control: Locator) => control.evaluate((el) => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 });
 
-test('AI tools: add Reports, it is on for the chat, turn it off, remove it', async ({ page }) => {
+test('AI tools: add context folders, they are on for the chat, turn them off, remove them', async ({ page }) => {
   await page.goto('/');
   await openSettings(page);
   await settingsPage(page, 'Chat and AI tools').click();
@@ -30,15 +30,15 @@ test('AI tools: add Reports, it is on for the chat, turn it off, remove it', asy
 
   await page.getByRole('button', { name: 'Add a tool' }).click();
   await expect(page.getByRole('button', { name: /^Another tool/ })).toBeEnabled();
-  await page.getByRole('button', { name: /^Your reports/ }).click();
+  await page.getByRole('button', { name: /^Context folders/ }).click();
   await expect(page.getByLabel('atlas')).toBeChecked();
   await expect(page.getByLabel('job-hunt')).toBeChecked();
   await expect(page.getByText('atlas').locator('..').getByText('1 file')).toBeVisible();
   await expect(page.getByText('job-hunt').locator('..').getByText('1 file')).toBeVisible();
   await page.getByRole('button', { name: 'Test and add' }).click();
 
-  await expect(page.getByRole('status').filter({ hasText: 'Connected · 3 tools' })).toBeVisible();
-  const chat = page.getByRole('switch', { name: 'Chat may use Reports' });
+  await expect(page.getByRole('status').filter({ hasText: 'Working' })).toBeVisible();
+  const chat = page.getByRole('switch', { name: 'Chat may use Context folders' });
   await expect(chat).toBeChecked(); // a new tool is on for the chat
 
   // 390 px: nothing scrolls sideways. Measured in the browser, the document and the active panel.
@@ -59,7 +59,7 @@ test('AI tools: add Reports, it is on for the chat, turn it off, remove it', asy
   }
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await page.getByRole('switch', { name: 'Use Reports', exact: true }).click();
+  await page.getByRole('switch', { name: 'Use Context folders', exact: true }).click();
   await expect(page.getByText('Off: not offered to any feature, nothing is started.')).toBeVisible();
   await expect(chat).toHaveAttribute('aria-disabled', 'true');
 
@@ -69,33 +69,31 @@ test('AI tools: add Reports, it is on for the chat, turn it off, remove it', asy
   await expect(page.getByText(/^No tools yet/)).toBeVisible();
 });
 
-test('AI tools: add a second report folder through the UI, tick it, remove it with a confirm', async ({ page, request }) => {
+test('AI tools: add a second context folder through the UI, tick it, remove it with a confirm', async ({ page, request }) => {
   const { reportsRoot } = (await (await request.get('/api/ai-tools', { headers: { 'x-job-hunt': '1' } })).json()) as { reportsRoot: string };
   const cents = reportsRoot.replace(/reports$/, 'cents-reports');
   await page.goto('/');
   await openSettings(page);
   await settingsPage(page, 'Chat and AI tools').click();
   await page.getByRole('button', { name: 'Add a tool' }).click();
-  await page.getByRole('button', { name: /^Your reports/ }).click();
+  await page.getByRole('button', { name: /^Context folders/ }).click();
   await page.getByRole('button', { name: 'Test and add' }).click();
   await page.getByRole('button', { name: 'Change folders' }).click();
-  await page.getByRole('button', { name: '+ Add report folder' }).click();
-  await page.getByLabel('Report folder').fill(cents);
+  await page.getByRole('button', { name: '+ Add context folder' }).click();
+  await page.getByLabel('Context folder', { exact: true }).fill(cents);
   await page.getByRole('button', { name: 'Find folders' }).click();
   await expect(page.getByLabel('essays')).toBeChecked();
   await page.getByRole('button', { name: 'Add folder' }).click();
-  await expect(page.getByText('Your engineering reports in 2 folders, read-only.')).toBeVisible();
+  await expect(page.getByText('Your files in 2 folders, read-only.')).toBeVisible();
   await expect(page.getByText(cents, { exact: true })).toBeVisible();
-  await page.getByText('Command', { exact: true }).click();
-  await expect(page.getByText(new RegExp(`--dir=${reportsRoot} --dir=${cents} --include=reports/atlas,reports/job-hunt,cents-reports/essays --max-calls=`))).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: 'Connected · 3 tools' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Working' })).toBeVisible();
   const trash = page.getByRole('button', { name: 'Remove root cents-reports' });
   await trash.click();
   await expect(trash).toHaveText('Confirm?');
   await page.waitForTimeout(850);
   await trash.click();
   await expect(page.getByText(cents, { exact: true })).toHaveCount(0);
-  await expect(page.getByText(`Your engineering reports in ${reportsRoot}, read-only.`)).toBeVisible(); // back to the single-root description
+  await expect(page.getByText(`Your files in ${reportsRoot}, read-only.`)).toBeVisible(); // back to the single-root description
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await page.waitForTimeout(850); // a double tap is not an answer
   await page.getByRole('button', { name: 'Confirm?', exact: true }).click();
@@ -120,9 +118,9 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Cancel', exact: true }).tap();
     await expect.poll(onBody).toBe(false);
     await page.getByRole('button', { name: 'Add a tool' }).tap();
-    await page.getByRole('button', { name: /^Your reports/ }).tap();
+    await page.getByRole('button', { name: /^Context folders/ }).tap();
     await page.getByRole('button', { name: 'Test and add' }).tap();
-    const use = page.getByRole('switch', { name: 'Use Reports', exact: true });
+    const use = page.getByRole('switch', { name: 'Use Context folders', exact: true });
     await expect(use).toBeChecked();
     await expect.poll(onBody).toBe(false);
     await use.tap();

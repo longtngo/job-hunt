@@ -540,12 +540,12 @@ export const useAddAnswer = () => useApi((b: SavedAnswerInput) => api<SavedAnswe
 export const usePatchAnswer = () => useApi(({ id, ...b }: { id: number } & SavedAnswerInput) => api<SavedAnswer>('PATCH', `apply/answers/${id}`, b), ['apply'], { silent: true });
 export const useDeleteAnswer = () => useApi((id: number) => api('DELETE', `apply/answers/${id}`), ['apply']);
 
-// AI tools (MCP servers). Every write refreshes the list, a refused one too (a 409 means the screen was stale). Both add forms (Add server, and Add report folder via usePatchMcpServerInline) show their own error (a failed start has output to show); the rest toast.
+// AI tools (MCP servers). Every write refreshes the list, a refused one too (a 409 means the screen was stale). Both add forms (Add server, and Add context folder via usePatchMcpServerInline) show their own error (a failed start has output to show); the rest toast.
 export type AiToolsData = { servers: McpServerView[]; customAllowed: boolean; reportsRoot: string };
 export type AiProbe = { name: string; folders?: ReportsFolder[]; tail: string };
 export const useAiTools = () => useQuery({ queryKey: ['ai-tools'], queryFn: () => api<AiToolsData>('GET', 'ai-tools') });
-/** The folders under a Reports root (a probe starts the server, so it is cached under its own key, which a write does not refresh). */
-// Retry once, unless it would only say the same again: a refusal (4xx) or a 503 with the server's own reason (reports-mcp missing). A dropped connection reads as DOWN and is tried once more.
+/** The folders under a context folder (a walk of the disk, so it is cached under its own key, which a write does not refresh). */
+// Retry once, unless it would only say the same again: a refusal (4xx) or a 503 with the server's own reason. A dropped connection reads as DOWN and is tried once more.
 export const useAiProbe = (root: string | null, enabled = true) =>
   useQuery({ queryKey: ['ai-probe', root], enabled: enabled && !!root, staleTime: 60_000, retry: (n, e) => !(e instanceof ApiError && ((e.status >= 400 && e.status < 500) || (e.status === 503 && e.message !== DOWN))) && n < 1, queryFn: () => api<AiProbe>('POST', 'ai-tools/probe', { kind: 'reports', root }) });
 function useAiMutation<V, R = unknown>(fn: (v: V) => Promise<R>, meta?: { silent: true }) {
@@ -560,7 +560,7 @@ export const rootsPatch = (id: number, rendered: ReportsRootView[], next: { root
 /** Removing the server from its last folder's trash: `base` is the list rendered, so the server stays when another tab added a folder. The plain Remove sends no base. */
 export const rootsRemove = (id: number, rendered?: ReportsRootView[]) => ({ id, base: rendered && plain(rendered) });
 export const usePatchMcpServer = () => useAiMutation(patchServer);
-/** The "+ Add report folder" form's own patch: its failure shows under the form (a toast cannot carry a start failure's output). */
+/** The "+ Add context folder" form's own patch: its failure shows under the form (a toast cannot carry a start failure's output). */
 export const usePatchMcpServerInline = () => useAiMutation(patchServer, { silent: true });
 export const useRemoveMcpServer = () => useAiMutation(({ id, base }: ReturnType<typeof rootsRemove>) => api('DELETE', `ai-tools/servers/${id}`, base && { base }));
 export const useTestMcpServer = () => useAiMutation((id: number) => api<McpServerView>('POST', `ai-tools/servers/${id}/test`));
@@ -655,7 +655,7 @@ export const useReadSkills = () => useListAction('read');
 export const useStopSkills = () => useListAction('stop');
 /** Puts back the list from before the last read. */
 export const useUndoSkills = () => useListAction('undo');
-/** The reading of your reports; null when no Reports tool is linked. */
+/** The reading of your reports; null when no context folder is linked. */
 export const useReportSkills = () => useQuery({
   queryKey: ['report-skills'], queryFn: () => api<ReportSkillsStatus | null>('GET', 'report-skills'),
   refetchInterval: (q) => (q.state.data?.state === 'running' ? 2000 : false),

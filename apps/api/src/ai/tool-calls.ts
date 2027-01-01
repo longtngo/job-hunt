@@ -1,3 +1,5 @@
+import { FOLDER_TOOLS } from '../context-folders/folder-tools';
+
 type Part = { type: string; toolCallId?: string; toolName?: string; input?: unknown; output?: unknown };
 export type ToolCall = { name: string; path?: string; resultPaths?: string[] };
 
@@ -15,21 +17,30 @@ export function asJson(output: unknown): unknown {
   return typeof output === 'object' ? output ?? undefined : undefined;
 }
 
-/** The `matches[].path` of an answered `mcp__reports__search` result; none when the output is not the expected JSON. */
+/** The path and the line count of a Read's answer. Claude puts a line number before it and a long one comes cut short, so it is no JSON: those two stand first in it. */
+export function readOf(output: unknown): { path: string; totalLines: number } | null {
+  const o = asJson(output) as { path?: unknown; totalLines?: unknown } | undefined; // whole, from the fake model
+  if (typeof o?.path === 'string' && typeof o.totalLines === 'number') return { path: o.path, totalLines: o.totalLines };
+  const m = typeof output === 'string' ? /^\s*\d+[\t→]\{"path":("(?:[^"\\]|\\.)*"),"totalLines":(\d+)/.exec(output) : null;
+  return m && { path: JSON.parse(m[1]) as string, totalLines: Number(m[2]) };
+}
+
+/** The `matches[].path` of an answered search of the context folders; none when the output is not the expected JSON. */
 function searchPaths(output: unknown): string[] | undefined {
   const matches = (asJson(output) as { matches?: unknown } | undefined)?.matches;
   const paths = Array.isArray(matches) ? matchPaths(matches) : [];
   return paths.length ? paths : undefined;
 }
 
-/** The MCP tool calls of a run (`mcp__<server>__<tool>`) that got a result (a `tool-error` is not one), with the `path` argument when it is a string and, for a reports search, the paths it found. A denied, failed or unanswered call is not a lookup; built-in tools are not listed. */
+/** The calls of a run to an MCP server (`mcp__<server>__<tool>`) or to the context folders (Claude's Read and Grep) that got a result (a `tool-error` is not one), with the path argument when it is a string and, for a search of the folders, the paths it found. A denied, failed or unanswered call is not a lookup; the web tools are not listed. */
 export function toolCallsOf(steps: { content: Part[] }[]): ToolCall[] {
   const parts = steps.flatMap((s) => s.content);
   const answered = new Map(parts.filter((c) => c.type === 'tool-result').map((c) => [c.toolCallId, c]));
   return parts.flatMap((c) => {
-    if (c.type !== 'tool-call' || !c.toolName?.startsWith('mcp__') || !answered.has(c.toolCallId)) return [];
-    const path = (c.input as { path?: unknown } | null | undefined)?.path;
-    const resultPaths = c.toolName === 'mcp__reports__search' ? searchPaths(answered.get(c.toolCallId)?.output) : undefined;
-    return [{ name: c.toolName, ...(typeof path === 'string' && { path }), ...(resultPaths && { resultPaths }) }];
+    if (c.type !== 'tool-call' || !(c.toolName?.startsWith('mcp__') || FOLDER_TOOLS.includes(c.toolName ?? '')) || !answered.has(c.toolCallId)) return [];
+    const input = c.input as { path?: unknown; file_path?: unknown } | null | undefined;
+    const path = input?.file_path ?? input?.path;
+    const resultPaths = c.toolName === 'Grep' ? searchPaths(answered.get(c.toolCallId)?.output) : undefined;
+    return [{ name: c.toolName!, ...(typeof path === 'string' && { path }), ...(resultPaths && { resultPaths }) }];
   });
 }

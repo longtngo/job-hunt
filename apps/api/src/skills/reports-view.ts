@@ -2,7 +2,7 @@ import { cleanNames, effectiveSkills, guessKind, indexSkills, skillKey, skillSco
 import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import { asc, desc, eq, isNull } from 'drizzle-orm';
 import { AI_TOOLS_OPTS, reportsLink, type AiToolsOpts } from '../ai-tools/ai-tools.service';
-import { folderKey } from '../ai-tools/reports-config';
+import { folderKey } from '../context-folders/context-folders';
 import type { DbHandle } from '../db/db';
 import { foldsOf } from '../jobs/duplicates';
 import { jobs, reportFiles, reportScan, runs, skillMatches } from '../db/schema';
@@ -14,7 +14,7 @@ import { planReports, putScan, readScan, ReportReader } from './report-reader';
 import { SkillsView } from './skills-view';
 import { readSettings } from './state';
 
-/** What one batch takes: 32 s the AI, 10 s reports-mcp. */
+/** What one batch takes: 32 s the AI, 10 s the reading. */
 const BATCH_SECONDS = 42;
 
 type Answers = Map<string, { name: string; answer: 'yes' | 'no' }>;
@@ -54,7 +54,7 @@ export class ReportsView {
     // `running` with no run: its last write failed, so nothing goes on until a press.
     const broke = stored.state === 'running' && !this.reader.running();
     const state = broke ? 'failed' : stored.state;
-    const error = broke ? 'Your reports could not be read.' : stored.error;
+    const error = broke ? 'Your context folders could not be read.' : stored.error;
     const rows = this.db.select().from(reportFiles).all();
     // As start(): a press from any state tries the failed ones again.
     const plan = planReports(files, rows, ['failed']);
@@ -163,7 +163,7 @@ export class ReportsView {
   }
 
   async folders({ key, on }: ReportFolderPatch): Promise<ReportSkillsStatus | null> {
-    if (this.reader.running()) throw new ConflictException('Stop reading your reports first');
+    if (this.reader.running()) throw new ConflictException('Stop reading your context folders first');
     const known = this.link()?.roots.some((r) => r.include.some((f) => folderKey(r.root, f) === key));
     if (!known) throw new BadRequestException(`${JSON.stringify(key)} is not a linked folder`);
     const out = new Set(readScan(this.handle).leftOut);

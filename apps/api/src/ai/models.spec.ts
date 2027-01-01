@@ -7,7 +7,7 @@ import { CareerReadCall, MatchVerdict, PostsCall, prompts, type ParseOutput } fr
 import { aiModels, fakeModels, mcpAttached, settingsFor, TOOLS, type Task } from './models';
 import { runTask } from './tasks';
 
-const server = { id: 1, name: 'Reports', include: [] as string[], key: 'reports', argv: ['reports-mcp', '--root=/r'], env: { A: 'b' }, tools: ['search', 'my_tool'], calls: 8 };
+const server = { id: 1, name: 'Notes', include: [] as string[], key: 's1', folders: undefined, argv: ['notes-mcp', '--root=/r'], env: { A: 'b' }, tools: ['search', 'my_tool'], calls: 8 };
 
 describe('settingsFor', () => {
   it('with no servers is today\'s object exactly', () => {
@@ -15,8 +15,8 @@ describe('settingsFor', () => {
   });
   it('with servers adds the servers, dontAsk, the allowed tools and the turn cap', () => {
     const s = settingsFor('applyEssay', [server], '/c');
-    expect(s).toMatchObject({ permissionMode: 'dontAsk', maxTurns: 16, strictMcpConfig: true, allowedTools: ['mcp__reports__search', 'mcp__reports__my_tool'],
-      mcpServers: { reports: { type: 'stdio', command: 'reports-mcp', args: ['--root=/r'], env: { A: 'b' } } } });
+    expect(s).toMatchObject({ permissionMode: 'dontAsk', maxTurns: 16, strictMcpConfig: true, allowedTools: ['mcp__s1__search', 'mcp__s1__my_tool'],
+      mcpServers: { s1: { type: 'stdio', command: 'notes-mcp', args: ['--root=/r'], env: { A: 'b' } } } });
   });
 });
 
@@ -46,10 +46,30 @@ describe('the chat MCP arm', () => {
   it('settingsFor chat with a server', () => {
     const s = settingsFor('chat', [server], '/c') as Record<string, any>;
     expect(s.permissionMode).toBe('dontAsk');
-    expect(s.allowedTools).toEqual(['WebSearch', 'mcp__reports__search', 'mcp__reports__my_tool']);
+    expect(s.allowedTools).toEqual(['WebSearch', 'mcp__s1__search', 'mcp__s1__my_tool']);
     expect(s.allowedTools).not.toContain('WebFetch');
     expect(s.env).toEqual({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' });
     expect(s.hooks.PreToolUse[0].matcher).toBe('^mcp__');
+  });
+  describe('with the context folders', () => {
+    const folders = { name: 'Context folders', include: ['reports/a'], key: 'reports', folders: [{ root: '/h/reports', include: ['a'] }], argv: undefined, tools: [], calls: 8 };
+    it('adds Read and Grep, answered by hooks, and never allows them by name: a lost hook is then a refusal', () => {
+      const s = settingsFor('chat', [folders, server], home) as Record<string, any>;
+      expect(s.tools).toEqual(['WebSearch', 'Read', 'Grep']);
+      expect(s.permissionMode).toBe('dontAsk');
+      expect(s.allowedTools).toEqual(['WebSearch', 'mcp__s1__search', 'mcp__s1__my_tool']);
+      expect(Object.keys(s.mcpServers)).toEqual(['s1']); // they are no server
+      expect(s.hooks.PreToolUse.map((h: { matcher: string }) => h.matcher)).toEqual(['^mcp__', '^(Read|Grep)$']);
+      expect(s.hooks.PostToolUse.map((h: { matcher: string }) => h.matcher)).toEqual(['^(Read|Grep)$']);
+      expect(s.hooks.PostToolUseFailure).toHaveLength(1);
+    });
+    it('a server alone gets neither tool', () => {
+      const s = settingsFor('chat', [server], home) as Record<string, any>;
+      expect([s.tools, s.hooks.PostToolUse]).toEqual([['WebSearch'], undefined]);
+    });
+    it('counts as material beside the prompt, so a draft for an employer that had them is known', () => {
+      expect(mcpAttached(aiModels(home).chat({ servers: [folders] }))).toBe(true);
+    });
   });
   it('gives no task a server: only the chat has them, through opts', () => {
     const { chat, ...tasks } = aiModels(home);

@@ -116,7 +116,7 @@ Working on it: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## First steps
 
-Open the profile menu (top right), then Profile & settings, upload your resume, and set your preferences. Optionally add LinkedIn under the profile menu, then Integrations: log in to LinkedIn inside the app, and give your profile by reading it from there, uploading LinkedIn's PDF (on your profile: More, then Save to PDF), or pasting the text. Then add job links. The page My skills, under Profile & settings, lists the skills read from your resume and LinkedIn profile, which count toward each job's score. With a Reports tool linked, it also takes skills found in your reports. Matching them costs one more AI call for each new job, and the new score is the one auto-dismiss filters by.
+Open the profile menu (top right), then Profile & settings, upload your resume, and set your preferences. Optionally add LinkedIn under the profile menu, then Integrations: log in to LinkedIn inside the app, and give your profile by reading it from there, uploading LinkedIn's PDF (on your profile: More, then Save to PDF), or pasting the text. Then add job links. The page My skills, under Profile & settings, lists the skills read from your resume and LinkedIn profile, which count toward each job's score. With context folders added, it also takes skills found in the reports there. Matching them costs one more AI call for each new job, and the new score is the one auto-dismiss filters by.
 
 Upgrading: an existing home starts with LinkedIn at "No login", even if it already has your LinkedIn text. Open the profile menu (top right), then Integrations, and click Log in once.
 
@@ -128,7 +128,7 @@ Apply for me, an agent that filled and sent applications in its own browser, was
 
 ## AI tools (MCP)
 
-Settings, AI tools lets the Side chat draw on your own reports. Each server is switched on for it there; the Side chat can also search the web. My skills reads the linked reports for skills when you press it, whatever the ticks say. Install `reports-mcp` (a separate server by the same author, not published yet) 0.2.1 or later on the service's PATH, then add it in Settings, AI tools.
+Settings, AI tools lets the Side chat draw on your own notes and reports in **context folders**: you choose the folders, and the AI can search and read the `.md`, `.markdown` and `.txt` files in them, never change them. Emails, phone numbers, ticket ids, IP addresses, tokens and passwords are hidden before the AI sees any text. Nothing has to be installed. Other MCP servers can be added there too. Each source is switched on for the chat there; the Side chat can also search the web. My skills reads the context folders for skills when you press it, whatever the ticks say.
 
 ## Environment
 
@@ -137,7 +137,7 @@ Settings, AI tools lets the Side chat draw on your own reports. Each server is s
 | `JOB_HUNT_HOME` | Data directory. Default `~/.job-hunt`. |
 | `PORT` | API port. Default 3333. |
 | `API_PORT` | Web dev server only: the API port its `/api` proxy targets. Default 3333. Set it to match `PORT`. |
-| `JOB_HUNT_ALLOW_CUSTOM_MCP` | Unset is off. Set it to `1` to allow custom MCP servers in Settings, AI tools, and report folders other than `~/reports`. |
+| `JOB_HUNT_ALLOW_CUSTOM_MCP` | Unset is off. Set it to `1` to allow custom MCP servers in Settings, AI tools, and context folders other than `~/reports`. |
 | `JOB_HUNT_AI=fake` | Canned AI output. Needs `JOB_HUNT_HOME`. Any other value is refused at start. |
 | `JOB_HUNT_READER=fake` | Canned page reader. Needs `JOB_HUNT_HOME`. LinkedIn's browser still starts but cannot reach the network (it resolves no host). Any other value is refused at start. |
 

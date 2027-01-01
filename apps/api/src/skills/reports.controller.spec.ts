@@ -2,7 +2,7 @@ import { type ListSkill, type StoredMatch } from '@jh/shared';
 import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { eq } from 'drizzle-orm';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +19,7 @@ import { SkillsModule } from './skills.module';
 import { putList } from './state';
 import { fakes, HOLD, skill } from './test-helpers';
 
-const stub = join(__dirname, '../ai-tools/test/stub-texts.mjs');
+vi.mock('../context-folders/context-folders', async (original) => ({ ...(await original<object>()), readFolderFile: (await import('./test-reading')).markedRead }));
 const YEAR = 2023; // the fixture clock's year
 
 let f: Fixture;
@@ -43,7 +43,7 @@ beforeEach(async () => {
     .overrideProvider(PROFILE_HOME).useValue(f.home)
     .overrideProvider(CLOCK).useValue(() => f.clock.t)
     .overrideProvider(AI_MODELS).useValue(ai.models)
-    .overrideProvider(AI_TOOLS_OPTS).useValue({ cfg: { allowCustomMcp: false }, home: tmp, path: '' })
+    .overrideProvider(AI_TOOLS_OPTS).useValue({ cfg: { allowCustomMcp: false }, home: tmp })
     .compile();
   app = mod.createNestApplication();
   app.setGlobalPrefix('api');
@@ -70,10 +70,7 @@ const get = async (path = '') => {
   return r.body;
 };
 const link = (...include: string[]) => {
-  const bin = join(tmp, 'reports-mcp');
-  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${stub}" "$@"\n`);
-  chmodSync(bin, 0o755);
-  db().insert(mcpServers).values({ name: 'Reports', kind: 'reports', configJson: JSON.stringify({ bin, roots: [{ root, include }] }), createdAt: new Date() }).run();
+  db().insert(mcpServers).values({ name: 'Reports', kind: 'reports', configJson: JSON.stringify({ roots: [{ root, include }] }), createdAt: new Date() }).run();
 };
 /** `n` is the day of January. */
 const file = (folder: string, n: number, name: string, text: string) => {
@@ -157,7 +154,7 @@ describe('GET /report-skills', () => {
     putScan(f.handle, { state: 'running' }); // as a run whose last write failed leaves it: this one was not there at boot
     const [report] = (await app.get(ReportReader).scan())!.files;
     db().insert(reportFiles).values({ path: report.path, folder: report.folder, day: report.day, title: 't', hash: report.hash, how: 'failed', readAt: new Date() }).run();
-    expect(await get()).toMatchObject({ state: 'failed', error: 'Your reports could not be read.', needAi: 1 });
+    expect(await get()).toMatchObject({ state: 'failed', error: 'Your context folders could not be read.', needAi: 1 });
   });
 
   it('gives the minutes of every batch', async () => {

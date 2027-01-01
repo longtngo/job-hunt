@@ -202,7 +202,7 @@ export class ChatService {
         }),
         onMcpStatus: (list) => {
           statusMs ??= Date.now() - t0;
-          mcp = servers.map((s) => ({ key: s.key, status: list.find((x) => x.name === s.key)?.status ?? 'missing' }));
+          mcp = servers.filter((s) => s.argv).map((s) => ({ key: s.key, status: list.find((x) => x.name === s.key)?.status ?? 'missing' }));
           for (const m of mcp) if (m.status !== 'connected' && !down.some((d) => d.key === m.key)) {
             const d = { key: m.key, name: servers.find((s) => s.key === m.key)!.name };
             down.push(d);

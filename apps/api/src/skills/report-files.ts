@@ -4,11 +4,11 @@ import type { Dirent } from 'node:fs';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ReportsLink } from '../ai-tools/ai-tools.service';
-import { folderKey, rootName } from '../ai-tools/reports-config';
+import { folderKey, rootName } from '../context-folders/context-folders';
 
 /** The report files of the linked, ticked folders: `<root>/<folder>/<yyyy-mm>/<yyyy-mm-dd>/<yyyy-mm-dd>-*.md`. Read only; no symlink is followed at any level. */
 
-/** `path` is `<root name>/<folder>/...` as reports-mcp names it; `folder` its first two parts. */
+/** `path` is `<root name>/<folder>/...` as the AI sees it; `folder` its first two parts. */
 export type ReportFile = { path: string; folder: string; day: string; title: string; size: number; hash: string; line: string[] | null };
 /** `folders`: the keys of those read whole. A folder that is missing, or that had something unreadable, is not one: nothing of it is known to be gone. */
 export type ReportScan = { files: ReportFile[]; folders: string[] };

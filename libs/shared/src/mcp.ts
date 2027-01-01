@@ -1,7 +1,10 @@
 import { z } from 'zod';
 
+/** What the user calls the folders the AI may read. Stored as kind `reports`. */
+export const CONTEXT_FOLDERS = 'Context folders';
+
 export const MCP_FEATURES = [
-  { id: 'chat', label: 'Chat', description: 'Answers about a job can draw on the servers switched on here, and on a web search when the post and research do not answer. Each answer lists the calls it made.' },
+  { id: 'chat', label: 'Chat', description: 'Answers about a job can draw on the sources switched on here, and on a web search when the post and research do not answer. Each answer lists the calls it made.' },
 ] as const;
 export type McpFeature = (typeof MCP_FEATURES)[number]['id'];
 const isFeature = (f: string): f is McpFeature => MCP_FEATURES.some((x) => x.id === f);

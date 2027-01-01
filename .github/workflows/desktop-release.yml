@@ -70,6 +70,7 @@ jobs:
           test -x "$res/claude/claude"
           test -f "$res/api/main.js" && test -f "$res/web/index.html"
           test -f "$res/api/node_modules/better-sqlite3/prebuilds/darwin-arm64.node"
+          "$res/api/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg" --version # the context folders need it
           data=$(mktemp -d /tmp/jhs.XXXXXX)
           # a packaged app never takes the fake AI / reader from its environment; the smoke only loads pages and screens
           TMPDIR=$(mktemp -d /tmp/jht.XXXXXX) "$app" --smoke --user-data-dir="$data"

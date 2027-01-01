@@ -7,7 +7,7 @@ const call = (source: string, tool: string, o: Partial<ToolCall> = {}): ToolCall
   id: `c${n++}`, source, sourceName: source === 'web' ? 'Web search' : 'Reports', tool, arg: 'atlas/x.md', status: 'done', ms: 400, ...o,
 });
 const CALLSBOTH = [call('reports', 'search'), call('reports', 'search'), call('reports', 'read'), call('reports', 'read'), call('web', 'search')];
-const SUMMARY = 'Searched your reports twice, read 2 files, and searched the web once';
+const SUMMARY = 'Searched your context folders twice, read 2 files, and searched the web once';
 
 describe('WorkLog', () => {
   it('one call renders as its row, the path in code', () => {
@@ -36,12 +36,12 @@ describe('WorkLog', () => {
   it('a failed row has its reason on a second line and a cross; opened, the reason shows once', () => {
     const failed = call('reports', 'read', { status: 'failed', reason: { code: 'timeout', n: 30 } });
     render(<WorkLog calls={[failed]} />);
-    const why = 'The Reports server gave no answer in 30 s.';
+    const why = 'Your context folders gave no answer in 30 s.';
     expect(screen.getAllByText(why)).toHaveLength(1);
     expect(screen.getByLabelText('Failed')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Failed to read/ }));
     expect(screen.getAllByText(why)).toHaveLength(1); // the detail's copy; the row's own line is hidden
-    expect(screen.getByText(/Reports · MCP server · tool read/)).toBeTruthy();
+    expect(screen.getByText(/Context folders · Read-only · tool read/)).toBeTruthy();
   });
 
   it('a denied row shows the stop sign and no cross', () => {

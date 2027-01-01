@@ -492,7 +492,7 @@ describe('SideChat', () => {
     const { container } = mount();
     await screen.findByText('Because.');
     const answer = container.querySelector('[data-answer]')!;
-    expect(answer.textContent!.startsWith('Your reports were not available (the server did not start), so this answer uses the job post, the research and your resume.')).toBe(true);
+    expect(answer.textContent!.startsWith('Your context folders were not available, so this answer uses the job post, the research and your resume.')).toBe(true);
   });
 
   it('a reload mid-answer shows no live group and one saved group after', async () => {

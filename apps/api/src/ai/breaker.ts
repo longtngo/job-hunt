@@ -1,6 +1,6 @@
 import type { ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 
-const TOOL = /^mcp__(reports|s\d+)__[A-Za-z0-9_-]{1,64}$/;
+const TOOL = /^mcp__(s\d+)__[A-Za-z0-9_-]{1,64}$/;
 
 export function keyOf(tool: string, keys: readonly string[]): string | null {
   const k = TOOL.exec(tool)?.[1];

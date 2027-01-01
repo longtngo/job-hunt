@@ -7,36 +7,36 @@ const failed = (id: string) => ({ type: 'tool-error', toolCallId: id });
 describe('toolCallsOf', () => {
   it('lists answered MCP calls only, with the path when it is a string', () => {
     const steps = [
-      { content: [{ type: 'text' }, call('1', 'mcp__reports__read', { path: 'atlas/x.md' }), result('1')] },
-      { content: [call('2', 'WebSearch', { query: 'q' }), result('2'), call('3', 'mcp__reports__search', { path: 3 }), result('3'), call('4', 'mcp__s1__t', null), result('4')] },
+      { content: [{ type: 'text' }, call('1', 'Read', { file_path: 'reports/atlas/x.md' }), result('1')] },
+      { content: [call('2', 'WebSearch', { query: 'q' }), result('2'), call('3', 'Grep', { path: 3 }), result('3'), call('4', 'mcp__s1__t', null), result('4')] },
     ];
-    expect(toolCallsOf(steps)).toEqual([{ name: 'mcp__reports__read', path: 'atlas/x.md' }, { name: 'mcp__reports__search' }, { name: 'mcp__s1__t' }]);
+    expect(toolCallsOf(steps)).toEqual([{ name: 'Read', path: 'reports/atlas/x.md' }, { name: 'Grep' }, { name: 'mcp__s1__t' }]);
   });
   it('does not count a call that errored or has no result', () => {
-    const steps = [{ content: [call('1', 'mcp__reports__read', {}), failed('1'), call('2', 'mcp__beta__x', {}), call('3', 'mcp__reports__list', {}), result('3')] }];
-    expect(toolCallsOf(steps)).toEqual([{ name: 'mcp__reports__list' }]);
+    const steps = [{ content: [call('1', 'Read', {}), failed('1'), call('2', 'mcp__beta__x', {}), call('3', 'Read', {}), result('3')] }];
+    expect(toolCallsOf(steps)).toEqual([{ name: 'Read' }]);
   });
   it('pairs a result with its call across steps', () => {
-    expect(toolCallsOf([{ content: [call('1', 'mcp__reports__read', {})] }, { content: [result('1')] }])).toEqual([{ name: 'mcp__reports__read' }]);
+    expect(toolCallsOf([{ content: [call('1', 'Read', {})] }, { content: [result('1')] }])).toEqual([{ name: 'Read' }]);
   });
   it('reads search result paths', () => {
     const output = JSON.stringify({ matches: [{ path: 'atlas/a.md', line: 1, text: 'x' }], next: null, timedOut: false });
-    const steps = [{ content: [call('1', 'mcp__reports__search', { query: 'q' }), { type: 'tool-result', toolCallId: '1', output }] }];
-    expect(toolCallsOf(steps)).toEqual([{ name: 'mcp__reports__search', resultPaths: ['atlas/a.md'] }]);
+    const steps = [{ content: [call('1', 'Grep', { query: 'q' }), { type: 'tool-result', toolCallId: '1', output }] }];
+    expect(toolCallsOf(steps)).toEqual([{ name: 'Grep', resultPaths: ['atlas/a.md'] }]);
   });
   it('gives no resultPaths when a search output is not JSON', () => {
-    const steps = [{ content: [call('1', 'mcp__reports__search', {}), { type: 'tool-result', toolCallId: '1', output: 'not json' }] }];
-    expect(toolCallsOf(steps)).toEqual([{ name: 'mcp__reports__search' }]);
+    const steps = [{ content: [call('1', 'Grep', {}), { type: 'tool-result', toolCallId: '1', output: 'not json' }] }];
+    expect(toolCallsOf(steps)).toEqual([{ name: 'Grep' }]);
   });
 });
 
 describe('toolCallsOf with the provider\'s object output', () => {
-  const run = (output: unknown) => toolCallsOf([{ content: [call('1', 'mcp__reports__search', { query: 'q' }), { type: 'tool-result', toolCallId: '1', output }] }]);
+  const run = (output: unknown) => toolCallsOf([{ content: [call('1', 'Grep', { query: 'q' }), { type: 'tool-result', toolCallId: '1', output }] }]);
   it('reads search paths from an object', () => {
-    expect(run({ matches: [{ path: 'atlas/a.md' }, { path: 3 }, { path: 'x/b.md' }], next: null })).toEqual([{ name: 'mcp__reports__search', resultPaths: ['atlas/a.md', 'x/b.md'] }]);
+    expect(run({ matches: [{ path: 'atlas/a.md' }, { path: 3 }, { path: 'x/b.md' }], next: null })).toEqual([{ name: 'Grep', resultPaths: ['atlas/a.md', 'x/b.md'] }]);
   });
   it('gives none for a truncated string, null, a number or non-array matches, and never throws', () => {
-    for (const o of ['{"matches":[...[truncated 9 chars]', null, 7, { matches: 'x' }, { matches: {} }]) expect(run(o)).toEqual([{ name: 'mcp__reports__search' }]);
+    for (const o of ['{"matches":[...[truncated 9 chars]', null, 7, { matches: 'x' }, { matches: {} }]) expect(run(o)).toEqual([{ name: 'Grep' }]);
   });
 });
 

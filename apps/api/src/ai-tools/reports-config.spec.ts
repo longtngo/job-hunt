@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { prefixedInclude, probeArgv, reportsArgv, reportsConfig } from './reports-config';
+import { prefixedInclude, reportsConfig } from './reports-config';
 
 describe('reportsConfig', () => {
   it('I6: an old-shape row reads as one root with the same values, and nothing else', () => {
@@ -10,10 +10,11 @@ describe('reportsConfig', () => {
     const roots = [{ root: '/h/reports', include: ['atlas'] }, { root: '/h/cents', include: [] }];
     expect(reportsConfig(JSON.stringify({ bin: '/b', roots }))).toEqual({ bin: '/b', roots });
   });
+  it('a row stored without the old command stays without one', () => {
+    expect(reportsConfig('{"roots":[]}')).toStrictEqual({ roots: [] });
+  });
   it('prefixes include by root basename only on the way out', () => {
     const c = { bin: '/b', roots: [{ root: '/h/reports', include: ['atlas', 'notes'] }, { root: '/h/src/cents', include: ['essays'] }] };
     expect(prefixedInclude(c)).toEqual(['reports/atlas', 'reports/notes', 'cents/essays']);
-    expect(reportsArgv(c, 8)).toEqual(['/b', '--dir=/h/reports', '--dir=/h/src/cents', '--include=reports/atlas,reports/notes,cents/essays', '--max-calls=8']);
-    expect(probeArgv('/b', ['/h/reports', '/h/src/cents'])).toEqual(['/b', '--dir=/h/reports', '--dir=/h/src/cents', '--all', '--max-calls=1000']);
   });
 });

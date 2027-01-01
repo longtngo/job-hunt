@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { parseCommand, type McpServerView } from '@jh/shared';
+import { CONTEXT_FOLDERS, parseCommand, type McpServerView } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -15,12 +15,12 @@ export const FLAG_OFF = 'Turned off on this server. Set JOB_HUNT_ALLOW_CUSTOM_MC
 /**
  * The red alert for a server that would not start, with its output.
  * `refusedRoots`: how many roots say their own reason in their own box, so the alert counts them and leaves the reasons there.
- * `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command).
+ * `id`: set when a field's aria-describedby points here. `hint`: what to do next, true for the form it sits in (the default is for a command). `folders`: it is about the context folders, which are read, not started.
  */
-export function StartFailed({ tail, refused, id, hint = 'Check the command, then test again.' }: { tail: string; refused?: boolean; id?: string; hint?: string }) {
+export function StartFailed({ tail, refused, id, folders, hint = 'Check the command, then test again.' }: { tail: string; refused?: boolean; id?: string; folders?: boolean; hint?: string }) {
   return (
     <div id={id} role="alert" className="my-2 rounded-lg bg-mid-soft px-3 py-2 text-sm text-mid">
-      {refused ? "This report folder can't be used." : <><b>The tool did not start.</b> {hint}</>}
+      {refused ? "This context folder can't be used." : <><b>{folders ? 'The folders could not be read.' : 'The tool did not start.'}</b> {hint}</>}
       {tail && <pre className="mt-1 overflow-x-auto text-xs wrap-anywhere whitespace-pre-wrap">{tail}</pre>}
     </div>
   );
@@ -33,23 +33,23 @@ export const probeFailed = (probe: Probe) => probe.isError || !!probe.data;
 /** True when the listing failed because of the folder itself: the server refused the path (400) or would not start on it. A machine problem (503, 500) is described but not the field's fault. */
 export const probeFolderBad = (probe: Probe) => inputRefused(probe.error) || !!probe.data?.tail;
 export function ProbeProblem({ probe, id, hint }: { probe: Probe; id?: string; hint: string }) {
-  if (probe.data) return probe.data.tail ? <StartFailed tail={probe.data.tail} id={id} hint={hint} /> : <p id={id} className="text-sm text-muted-foreground">Couldn't list the folders.</p>;
-  // The server's own reason (a 400 about the path, a 503 for reports-mcp missing) when it sent one; a bare 500 keeps the plain line.
+  if (probe.data) return probe.data.tail ? <StartFailed folders tail={probe.data.tail} id={id} hint={hint} /> : <p id={id} className="text-sm text-muted-foreground">Couldn't list the folders.</p>;
+  // The server's own reason (a 400 about the path) when it sent one; a bare 500 keeps the plain line.
   const why = probe.error instanceof ApiError && probe.error.status !== 500 ? probe.error.message : "Couldn't list the folders.";
   return <p id={probe.isError ? id : undefined} className="text-sm text-muted-foreground">{probe.isError ? why : 'Loading folders…'}</p>;
 }
 
 /** What a failed add says: the start output when there is one, else the server's own reason. `id`: the field it is about points here; `hint`: what to do next in this form. */
-export const AddFailed = ({ e, id, hint }: { e: Error; id?: string; hint?: string }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed tail={e.tail} id={id} hint={hint} /> : <div id={id} role="alert" className="my-2 text-sm text-destructive">{e.message}</div>);
+export const AddFailed = ({ e, id, hint, folders }: { e: Error; id?: string; hint?: string; folders?: boolean }) => (e instanceof ApiError && e.tail !== undefined ? <StartFailed folders={folders} tail={e.tail} id={id} hint={hint} /> : <div id={id} role="alert" className="my-2 text-sm text-destructive">{e.message}</div>);
 
 /** A field's aria-describedby: the ids of the error elements on screen, space-separated; none when none. */
 export const describedBy = (...ids: (string | false | undefined)[]) => ids.filter(Boolean).join(' ') || undefined;
 
 /** The failure (if any) and the buttons both add forms end with. */
-function FormFooter({ error, errorId, hint, busy, disabled, onAdd, onBack, onClose }: { error: Error | null; errorId?: string; hint?: string; busy: boolean; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
+function FormFooter({ error, errorId, hint, folders, busy, disabled, onAdd, onBack, onClose }: { error: Error | null; errorId?: string; hint?: string; folders?: boolean; busy: boolean; disabled: boolean; onAdd: () => void; onBack: () => void; onClose: () => void }) {
   return (
     <>
-      {error && <AddFailed e={error} id={errorId} hint={hint} />}
+      {error && <AddFailed e={error} id={errorId} hint={hint} folders={folders} />}
       <div className="flex flex-wrap gap-2">
         <Act variant="default" busy={disabled || busy} onClick={onAdd}>{busy ? 'Testing…' : error ? 'Test again' : 'Test and add'}</Act>
         <Act onClick={onBack}>Back</Act>
@@ -94,7 +94,7 @@ function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdd
   const [picked, setPicked] = useState<string[] | null>(null);
   const ticked = picked ?? (folders ?? []).filter((f) => defaultTicked(f.name)).map((f) => f.name);
   const ready = !!folders && root === checked;
-  const body = () => ({ kind: 'reports' as const, name: 'Reports', root: checked, include: ticked });
+  const body = () => ({ kind: 'reports' as const, name: CONTEXT_FOLDERS, root: checked, include: ticked });
   save.current = () => {
     if (ready) return add.mutateAsync(body()).then((s) => { onAdded(s); return true; }, () => false);
     setTried(true);
@@ -104,9 +104,9 @@ function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdd
   const read = () => { if (root !== checked) { setChecked(root); setPicked(null); } else if (failed && !probe.isFetching) void probe.refetch(); };
   return (
     <div className="grid gap-3">
-      <StepTitle>Add your reports</StepTitle>
+      <StepTitle>Add context folders</StepTitle>
       <div className="grid gap-1.5">
-        <Label htmlFor={rootId}>Folder with your reports</Label>
+        <Label htmlFor={rootId}>Context folder</Label>
         <Input id={rootId} className={cn('font-mono', CONTROL, BOX)} readOnly={add.isPending} value={root} aria-invalid={(failed && probeFolderBad(probe)) || inputRefused(add.error) || undefined} aria-describedby={describedBy(failed && `${rootId}-why`, addId, unread && `${rootId}-first`)} onChange={(e) => { setRoot(e.target.value); if (add.isError) add.reset(); }} onBlur={read} onKeyDown={(e) => { if (e.key === 'Enter') read(); }} />
         {unread && <p id={`${rootId}-first`} role="alert" className="text-destructive">Find its folders first.</p>}
         <div><Act onClick={read}>Find folders</Act></div>
@@ -117,7 +117,7 @@ function ReportsForm({ root, setRoot, initial, save, add, onBack, onClose, onAdd
           : <ProbeProblem probe={probe} id={`${rootId}-why`} hint="Check the folder path, then leave the field to look again." />}
       </fieldset>
       <p className="text-muted-foreground">{REDACTION}</p>
-      <FormFooter error={add.error} errorId={addId} hint="Check the folder, then try again." busy={add.isPending} disabled={!ready} onAdd={() => add.mutate(body(), { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
+      <FormFooter error={add.error} errorId={addId} folders hint="Check the folder, then try again." busy={add.isPending} disabled={!ready} onAdd={() => add.mutate(body(), { onSuccess: onAdded })} onBack={onBack} onClose={onClose} />
     </div>
   );
 }
@@ -181,7 +181,7 @@ export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClo
         : (
           <>
             <StepTitle>Add a tool: which kind?</StepTitle>
-            {opt('reports', 'Your reports', hasReports ? 'Already added. Use Change folders to add more.' : 'The chat can search your own reports. Read-only.', hasReports)}
+            {opt('reports', CONTEXT_FOLDERS, hasReports ? 'Already added. Use Change folders to add more.' : 'The chat can search your own notes and reports, in folders you choose. Read-only.', hasReports)}
             {opt('custom', 'Another tool (MCP server)', data.customAllowed ? 'Any MCP server on this computer, by its start command.' : FLAG_OFF, !data.customAllowed)}
             <div><Act variant="ghost" onClick={onClose}>Cancel</Act></div>
           </>

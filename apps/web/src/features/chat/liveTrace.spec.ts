@@ -12,7 +12,7 @@ const stop = (source: string) => call(source, 'read', 'failed', 'stopped');
 
 describe('verbOf', () => {
   it('reads each tool by status, and an unknown tool by its source name', () => {
-    expect(verbOf(call('reports', 'search', 'running'))).toBe('Searching your reports for');
+    expect(verbOf(call('reports', 'search', 'running'))).toBe('Searching your context folders for');
     expect(verbOf(call('reports', 'read', 'done'))).toBe('Read');
     expect(verbOf(call('web', 'search', 'failed'))).toBe('Failed to search the web for');
     expect(verbOf(call('reports', 'read', 'denied'))).toBe("Didn't read");
@@ -33,16 +33,16 @@ describe('a stopped call', () => {
 describe('reasonOf', () => {
   const r = (code: string, extra: object = {}) => reasonOf(call('reports', 'read', 'failed', undefined, { reason: { code: code as ReasonCode, ...extra } }));
   it('words every code', () => {
-    expect(r('timeout', { n: 30 })).toBe('The Reports server gave no answer in 30 s.');
-    expect(r('closed')).toBe('The Reports server stopped.');
-    expect(r('error')).toBe('The Reports server returned an error.');
-    expect(r('timeout')).toBe('The Reports server gave no answer.');
-    expect(r('budget')).toBe('The Reports server returned an error.');
-    expect(r('zzz')).toBe('The Reports server returned an error.');
-    expect(r('breaker', { trip: { code: 'timeout', n: 30 } })).toBe('The Reports server gave no answer in 30 s.');
-    expect(r('breaker', { trip: { code: 'closed' } })).toBe('The Reports server stopped.');
-    expect(r('breaker')).toBe('The Reports server returned an error.');
-    expect(r('not-found')).toBe('Not in your reports.');
+    expect(r('timeout', { n: 30 })).toBe('Your context folders gave no answer in 30 s.');
+    expect(r('closed')).toBe('Your context folders stopped.');
+    expect(r('error')).toBe('Your context folders returned an error.');
+    expect(r('timeout')).toBe('Your context folders gave no answer.');
+    expect(r('budget')).toBe('Your context folders returned an error.');
+    expect(r('zzz')).toBe('Your context folders returned an error.');
+    expect(r('breaker', { trip: { code: 'timeout', n: 30 } })).toBe('Your context folders gave no answer in 30 s.');
+    expect(r('breaker', { trip: { code: 'closed' } })).toBe('Your context folders stopped.');
+    expect(r('breaker')).toBe('Your context folders returned an error.');
+    expect(r('not-found')).toBe('Not in your context folders.');
     expect(r('bad-range')).toBe('That part of the file does not exist.');
     expect(r('refused')).toBeNull();
     expect(r('web-error')).toBe('The web search returned an error.');
@@ -66,15 +66,15 @@ describe('noteOf', () => {
   const none: { key: string; name: string }[] = [];
   const read = (code: string, n?: number) => call('reports', 'read', 'failed', undefined, { arg: 'reports/runbooks/long-running-processes.md', reason: { code: code as ReasonCode, n } });
   it('names a server that did not start', () => {
-    expect(noteOf({ calls: [], down: [{ key: 'reports', name: 'Reports' }] })).toBe('Your reports were not available (the server did not start), so this answer uses the job post, the research and your resume.');
+    expect(noteOf({ calls: [], down: [{ key: 'reports', name: 'Reports' }] })).toBe('Your context folders were not available, so this answer uses the job post, the research and your resume.');
     expect(noteOf({ calls: [], down: [{ key: 's3', name: 'GitHub' }] })).toBe('GitHub was not available (the server did not start), so this answer uses the rest.');
   });
   it('names one unreadable file, and does not count breaker reads', () => {
-    const one = 'One file in reports/runbooks could not be read (the server gave no answer in 30 s), so this answer may miss what it says.';
+    const one = 'One file in reports/runbooks could not be read (it gave no answer in 30 s), so this answer may miss what it says.';
     expect(noteOf({ calls: [read('timeout', 30)], down: none })).toBe(one);
     expect(noteOf({ calls: [read('timeout', 30), read('breaker'), read('breaker')], down: none })).toBe(one);
-    expect(noteOf({ calls: [read('closed')], down: none })).toContain('(the server stopped)');
-    expect(noteOf({ calls: [read('error')], down: none })).toContain('(the server returned an error)');
+    expect(noteOf({ calls: [read('closed')], down: none })).toContain('(it stopped)');
+    expect(noteOf({ calls: [read('error')], down: none })).toContain('(it returned an error)');
   });
   it('counts lookups', () => {
     expect(noteOf({ calls: [fail('web', 'web-error')], down: none })).toBe('1 lookup failed, so this answer may miss what it found.');
@@ -88,19 +88,19 @@ describe('noteOf', () => {
 
 describe('summaryOf with no call done', () => {
   const arms: [string, ToolCall[], string][] = [
-    ['reports not-found x2', [fail('reports', 'not-found'), fail('reports', 'not-found')], 'Tried your reports · 2 failed ✕'],
-    ['reports timeout + permission', [fail('reports', 'timeout'), deny('reports', 'permission')], "Couldn't reach your reports · 1 failed ✕"],
-    ['reports answer-timeout x2', [fail('reports', 'answer-timeout'), fail('reports', 'answer-timeout')], 'Tried your reports · 2 failed ✕'],
-    ['reports refused x2', [fail('reports', 'refused'), fail('reports', 'refused')], 'Tried your reports · 2 failed ✕'],
-    ['reports breaker + permission', [fail('reports', 'breaker'), deny('reports', 'permission')], "Couldn't reach your reports · 1 failed ✕"],
+    ['reports not-found x2', [fail('reports', 'not-found'), fail('reports', 'not-found')], 'Tried your context folders · 2 failed ✕'],
+    ['reports timeout + permission', [fail('reports', 'timeout'), deny('reports', 'permission')], "Couldn't reach your context folders · 1 failed ✕"],
+    ['reports answer-timeout x2', [fail('reports', 'answer-timeout'), fail('reports', 'answer-timeout')], 'Tried your context folders · 2 failed ✕'],
+    ['reports refused x2', [fail('reports', 'refused'), fail('reports', 'refused')], 'Tried your context folders · 2 failed ✕'],
+    ['reports breaker + permission', [fail('reports', 'breaker'), deny('reports', 'permission')], "Couldn't reach your context folders · 1 failed ✕"],
     ['web timeout + error', [fail('web', 'timeout'), fail('web', 'error')], "Couldn't search the web · 2 failed ✕"],
     ['GitHub closed x2', [fail('s3', 'closed'), fail('s3', 'closed')], "Couldn't reach GitHub · 2 failed ✕"],
-    ['reports timeout + web not-found', [fail('reports', 'timeout'), fail('web', 'not-found')], "Couldn't reach your reports · 1 failed ✕"],
-    ['reports timeout + web web-error', [fail('reports', 'timeout'), fail('web', 'web-error')], "Couldn't reach your reports or the web · 2 failed ✕"],
-    ['reports not-found + web refused', [fail('reports', 'not-found'), fail('web', 'refused')], 'Tried your reports and a web search · 2 failed ✕'],
-    ['three sources', [fail('reports', 'timeout'), fail('s3', 'closed'), fail('web', 'web-error')], "Couldn't reach your reports, GitHub or the web · 3 failed ✕"],
+    ['reports timeout + web not-found', [fail('reports', 'timeout'), fail('web', 'not-found')], "Couldn't reach your context folders · 1 failed ✕"],
+    ['reports timeout + web web-error', [fail('reports', 'timeout'), fail('web', 'web-error')], "Couldn't reach your context folders or the web · 2 failed ✕"],
+    ['reports not-found + web refused', [fail('reports', 'not-found'), fail('web', 'refused')], 'Tried your context folders and a web search · 2 failed ✕'],
+    ['three sources', [fail('reports', 'timeout'), fail('s3', 'closed'), fail('web', 'web-error')], "Couldn't reach your context folders, GitHub or the web · 3 failed ✕"],
     ['web alone, no server failure', [fail('web', 'refused')], 'Tried a web search · 1 failed ✕'],
-    ['stopped never counts', [fail('reports', 'timeout'), stop('reports')], "Couldn't reach your reports · 1 failed ✕"],
+    ['stopped never counts', [fail('reports', 'timeout'), stop('reports')], "Couldn't reach your context folders · 1 failed ✕"],
     ['two unknown tools both denied', [call('other', 'alpha', 'denied', 'permission', { sourceName: 'alpha' }), call('other', 'beta', 'denied', 'permission', { sourceName: 'beta' })], 'Tried alpha and beta · 2 failed ✕'],
     ['two unknown tools both errored', [call('other', 'alpha', 'failed', 'timeout', { sourceName: 'alpha' }), call('other', 'beta', 'failed', 'timeout', { sourceName: 'beta' })], "Couldn't reach alpha or beta · 2 failed ✕"],
   ];
@@ -127,7 +127,7 @@ describe('summaryOf with a done call', () => {
   const done = (tool: string, ms: number, source = 'reports', folders?: string[]) => call(source, tool, 'done', undefined, { ms, result: { text: 't', folders } });
   const BOTH = [done('search', 340, 'reports', ['atlas']), done('search', 300, 'reports', ['atlas', 'runbooks']), done('read', 120), done('read', 110), done('search', 1900, 'web')];
   it('counts the done calls and sums the time', () => {
-    expect(summaryOf(BOTH)).toEqual({ label: 'Searched your reports twice, read 2 files, and searched the web once', folders: ['atlas', 'runbooks'], trailing: '2.8 s', failed: false });
+    expect(summaryOf(BOTH)).toEqual({ label: 'Searched your context folders twice, read 2 files, and searched the web once', folders: ['atlas', 'runbooks'], trailing: '2.8 s', failed: false });
   });
   it('an unknown tool is counted once per server, whatever its tool names', () => {
     const g = (tool: string) => done(tool, 100, 's3');
@@ -137,7 +137,7 @@ describe('summaryOf with a done call', () => {
     const o = (tool: string) => call('other', tool, 'done', undefined, { ms: 100, sourceName: tool, result: { text: 't' } });
     expect(summaryOf([o('alpha'), o('beta'), o('beta')]).label).toBe('Used alpha once and used beta twice');
   });
-  it('joins two clauses with and', () => expect(summaryOf([done('search', 100), done('read', 100)]).label).toBe('Searched your reports once and read 1 file'));
+  it('joins two clauses with and', () => expect(summaryOf([done('search', 100), done('read', 100)]).label).toBe('Searched your context folders once and read 1 file'));
   it('counts failed calls but not stopped ones', () => {
     expect(summaryOf([...BOTH, fail('reports', 'timeout'), stop('reports')])).toMatchObject({ trailing: '1 failed ✕', failed: true });
   });
@@ -154,13 +154,13 @@ describe('summaryOf with a done call', () => {
 
 describe('detailOf', () => {
   it('lists source, kind, tool, time, then the result', () => {
-    expect(detailOf(call('reports', 'search', 'done', undefined, { ms: 340, result: { text: '5 matches', folders: ['atlas', 'runbooks'] } }))).toEqual(['Reports · MCP server · tool search · 0.3 s', '5 matches in atlas, runbooks']);
+    expect(detailOf(call('reports', 'search', 'done', undefined, { ms: 340, result: { text: '5 matches', folders: ['atlas', 'runbooks'] } }))).toEqual(['Context folders · Read-only · tool search · 0.3 s', '5 matches in atlas, runbooks']);
     expect(detailOf(call('web', 'search', 'done', undefined, { ms: 1900, result: { text: '6 results' } }))).toEqual(['Web search · Built in · tool search · 1.9 s', '6 results']);
   });
   it('omits the time of a denied call and adds a failure reason', () => {
-    expect(detailOf(call('reports', 'read', 'denied', 'permission'))).toEqual(['Reports · MCP server · tool read']);
-    expect(detailOf(call('reports', 'read', 'denied', undefined, { reason: { code: 'budget', n: 8 } }))).toEqual(['Reports · MCP server · tool read', '8 lookups is the most for one answer. Ask a narrower question to look further.']);
-    expect(detailOf(call('reports', 'read', 'failed', 'closed'))).toEqual(['Reports · MCP server · tool read · 0.4 s', 'The Reports server stopped.']);
+    expect(detailOf(call('reports', 'read', 'denied', 'permission'))).toEqual(['Context folders · Read-only · tool read']);
+    expect(detailOf(call('reports', 'read', 'denied', undefined, { reason: { code: 'budget', n: 8 } }))).toEqual(['Context folders · Read-only · tool read', '8 lookups is the most for one answer. Ask a narrower question to look further.']);
+    expect(detailOf(call('reports', 'read', 'failed', 'closed'))).toEqual(['Context folders · Read-only · tool read · 0.4 s', 'Your context folders stopped.']);
   });
 });
 

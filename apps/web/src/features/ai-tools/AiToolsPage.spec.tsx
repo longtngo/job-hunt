@@ -15,7 +15,7 @@ vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).re
 const FOLDERS = [{ name: 'atlas', files: 20 }, { name: 'pickup-v2', files: 10 }, { name: 'velrayo', files: 5 }];
 const test = (o = {}) => ({ at: Date.now() - 120_000, ok: true, ms: 400, tools: ['search', 'read', 'list'], tail: '', ...o });
 const rootOf = (o: Partial<ReportsRootView> = {}): ReportsRootView => ({ name: 'reports', root: '/home/u/reports', include: ['atlas', 'pickup-v2'], folders: FOLDERS, ...o });
-const reports = (o: Partial<McpServerView> = {}, r: Partial<ReportsRootView> = {}): McpServerView => ({ id: 1, name: 'Reports', kind: 'reports', enabled: true, features: ['chat'], roots: [rootOf(r)], argv: ['/bin/reports-mcp', '--dir=/home/u/reports', '--include=reports/atlas,reports/pickup-v2', '--max-calls=8'], test: test(), ...o });
+const reports = (o: Partial<McpServerView> = {}, r: Partial<ReportsRootView> = {}): McpServerView => ({ id: 1, name: 'Context folders', kind: 'reports', enabled: true, features: ['chat'], roots: [rootOf(r)], test: test(), ...o });
 const custom = (o: Partial<McpServerView> = {}): McpServerView => ({ id: 2, name: 'Notes search', kind: 'custom', enabled: true, features: [], argv: ['npx', '-y', 'notes-mcp'], test: test({ tools: ['find_note', 'get_note'] }), ...o });
 const list = (servers: McpServerView[], customAllowed = true) => HttpResponse.json({ servers, customAllowed, reportsRoot: '/home/u/reports' });
 let probes = 0;
@@ -34,7 +34,7 @@ const show = async () => {
 };
 const addTool = async (kind?: 'reports' | 'custom') => {
   fireEvent.click(await screen.findByRole('button', { name: 'Add a tool' }));
-  if (kind) fireEvent.click(screen.getByRole('button', { name: kind === 'reports' ? /^Your reports/ : /^Another tool/ }));
+  if (kind) fireEvent.click(screen.getByRole('button', { name: kind === 'reports' ? /^Context folders/ : /^Another tool/ }));
 };
 const sw = (name: string) => screen.getByRole('switch', { name });
 const on = (e: HTMLElement) => e.getAttribute('aria-checked') === 'true';
@@ -52,10 +52,10 @@ describe('AiToolsPage', () => {
   it('two roots: description, a section each with path and trash, the empty one open with its own note', async () => {
     serve([two()]);
     await show();
-    expect(await screen.findByText('Your engineering reports in 2 folders, read-only.')).toBeTruthy();
+    expect(await screen.findByText('Your files in 2 folders, read-only.')).toBeTruthy();
     expect(screen.getByText('/home/u/cents')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove root cents' }).getAttribute('title')).toBe('Remove root');
-    expect(screen.getByText('No folder ticked in cents: features that use Reports will find nothing there.')).toBeTruthy();
+    expect(screen.getByText('No folder ticked in cents: features that use context folders will find nothing there.')).toBeTruthy();
   });
   it('a root trash needs a second press, then PATCHes the other root unchanged', async () => {
     let body: unknown; serve([two()]);
@@ -110,7 +110,7 @@ describe('AiToolsPage', () => {
     const rm = screen.getByRole('button', { name: 'Remove' });
     await waitFor(() => expect(off(rm)).toBe(true));
     fireEvent.click(rm); fireEvent.click(rm);
-    fireEvent.click(screen.getByRole('switch', { name: 'Use Reports' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Use Context folders' }));
     await new Promise((r) => setTimeout(r, 50));
     expect(patches).toBe(1);
     release();
@@ -134,11 +134,11 @@ describe('AiToolsPage', () => {
     fireEvent.click(screen.getAllByText(/^Folders it may read/)[0]);
     expect(screen.getAllByText(/Before the AI sees any text/).length).toBe(1);
   });
-  it('F4: the entry reads roots, then "+ Add report folder", then Command, under the redaction note of the tool', async () => {
+  it('F4: the entry reads roots, then "+ Add context folder", under the redaction note of the tool', async () => {
     serve([two()]);
     await show();
     const trash = await screen.findByRole('button', { name: 'Remove root cents' });
-    const order = [screen.getByText(/Before the AI sees any text/), trash, screen.getByRole('button', { name: '+ Add report folder' }), screen.getByText('Command')];
+    const order = [screen.getByText(/Before the AI sees any text/), trash, screen.getByRole('button', { name: '+ Add context folder' })];
     order.slice(1).forEach((el, i) => expect(order[i].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, `step ${i}`).toBeTruthy());
   });
   it("the last root's confirm sends DELETE, never roots: []", async () => {
@@ -146,20 +146,20 @@ describe('AiToolsPage', () => {
     server.use(http.delete('*/api/ai-tools/servers/1', async ({ request }) => { deleted = true; sent = await request.json(); return new HttpResponse(null, { status: 204 }); }), http.patch('*/api/ai-tools/servers/1', () => { patched = true; return HttpResponse.json(reports()); }));
     await show();
     const b = await screen.findByRole('button', { name: 'Remove root reports' });
-    expect(b.getAttribute('title')).toBe('Remove root (last folder: removes the Reports server)');
+    expect(b.getAttribute('title')).toBe('Remove root (last folder: removes the context folders)');
     fireEvent.click(b); fireEvent.click(b);
     await waitFor(() => expect(deleted).toBe(true)); expect(patched).toBe(false);
     expect(sent).toEqual({ base: [{ root: '/home/u/reports', include: ['atlas', 'pickup-v2'] }] }); // D1: the list this screen rendered, no name or folders
   });
-  it('populated: switch, chip, tool chips, folders summary, Test, Remove, and the tested line', async () => {
+  it('populated: switch, chip, folders summary, Test, Remove, and the tested line', async () => {
     serve([reports()]);
     await show();
     
-    expect(screen.getByRole('switch', { name: 'Use Reports' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('Connected · 3 tools')).toBeTruthy();
-    for (const t of ['search', 'read', 'list']) expect(screen.getByText(t)).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Use Context folders' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Working')).toBeTruthy();
+    for (const t of ['search', 'read', 'list']) expect(screen.queryByText(t)).toBeNull(); // the folders are no set of tools
     expect(screen.getByText('Folders it may read · 2 of 3 folders, 30 files')).toBeTruthy();
-    expect(screen.getByText('Started and answered in 0.4 s. Tested 2 minutes ago.')).toBeTruthy();
+    expect(screen.getByText('Answered in 0.4 s. Tested 2 minutes ago.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
@@ -203,7 +203,7 @@ describe('AiToolsPage', () => {
     await show();
     fireEvent.click(await screen.findByText('Folders it may read · 2 of 3 folders, 30 files'));
     expect(await screen.findByText('boom')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('The tool did not start.');
+    expect(screen.getByRole('alert').textContent).toContain('The folders could not be read.');
   });
 
   it('a failed probe without a tail says Couldn\'t list the folders.', async () => {
@@ -308,7 +308,7 @@ describe('AiToolsPage', () => {
   it('empty text', async () => {
     serve([]);
     await show();
-    expect((await screen.findByText(/^No tools yet\./)).textContent).toBe('No tools yet. Add your reports, and the chat can use your own work in its answers.');
+    expect((await screen.findByText(/^No tools yet\./)).textContent).toBe('No tools yet. Add context folders, and the chat can use your own work in its answers.');
     expect(screen.getByRole('button', { name: 'Add a tool' }).getAttribute('data-variant')).toBe('default');
   });
 
@@ -326,13 +326,13 @@ describe('AiToolsPage', () => {
     server.use(http.post('*/api/ai-tools/servers', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports(), { status: 201 }); }));
     await show();
     await addTool('reports');
-    expect((screen.getByLabelText('Folder with your reports') as HTMLInputElement).value).toBe('/home/u/reports');
+    expect((screen.getByLabelText('Context folder') as HTMLInputElement).value).toBe('/home/u/reports');
     await screen.findByRole('checkbox', { name: /atlas/ });
     expect(screen.getByText(/Before the AI sees any text/)).toBeTruthy();
     expect((screen.getByRole('checkbox', { name: /pickup-v2/ }) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByRole('checkbox', { name: /atlas/ }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
-    await waitFor(() => expect(body).toEqual({ kind: 'reports', name: 'Reports', root: '/home/u/reports', include: ['atlas'] }));
+    await waitFor(() => expect(body).toEqual({ kind: 'reports', name: 'Context folders', root: '/home/u/reports', include: ['atlas'] }));
   });
 
   describe('R2: refused roots, boxes, names', () => {
@@ -404,13 +404,13 @@ describe('AiToolsPage', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBeNull());
     });
   });
-  describe('+ Add report folder', () => {
+  describe('+ Add context folder', () => {
     let errorToast: ReturnType<typeof vi.spyOn>;
     beforeEach(() => { errorToast = vi.spyOn(toast, 'error'); });
     afterEach(() => errorToast.mockRestore());
     const open = async (path: string) => {
-      fireEvent.click(await screen.findByRole('button', { name: '+ Add report folder' }));
-      fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: path } });
+      fireEvent.click(await screen.findByRole('button', { name: '+ Add context folder' }));
+      fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: path } });
       fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
     };
     const CENTS = [{ name: 'atlas', files: 3 }, { name: 'pickup-v2', files: 2 }, { name: 'velrayo', files: 1 }, { name: 'notes', files: 4 }];
@@ -419,9 +419,9 @@ describe('AiToolsPage', () => {
       server.use(http.post('*/api/ai-tools/probe', async ({ request }) => { const b = await request.json() as { root: string }; if (b.root === '/home/u/cents') { probe = b; return HttpResponse.json({ ok: true, ms: 1, tools: [], name: 'cents', folders: CENTS, tail: '' }); } return HttpResponse.json({ ok: true, ms: 1, tools: [], name: 'reports', folders: FOLDERS, tail: '' }); }),
         http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports()); }));
       await show();
-      fireEvent.click(await screen.findByRole('button', { name: '+ Add report folder' }));
+      fireEvent.click(await screen.findByRole('button', { name: '+ Add context folder' }));
       expect(screen.getByText("Type the folder's full path, then Find folders. Its folders are listed here.")).toBeTruthy();
-      fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/cents' } });
+      fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/cents' } });
       fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
       expect(screen.getByText('Loading folders…')).toBeTruthy();
       await screen.findByText('It will be listed as cents/… in what the AI sees.');
@@ -429,7 +429,7 @@ describe('AiToolsPage', () => {
       expect((screen.getByRole('checkbox', { name: /pickup-v2/ }) as HTMLInputElement).checked).toBe(false);
       fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
       await waitFor(() => expect(body).toEqual({ roots: [{ root: '/home/u/reports', include: ['atlas', 'pickup-v2'] }, { root: '/home/u/cents', include: ['atlas', 'notes'] }], base: [{ root: '/home/u/reports', include: ['atlas', 'pickup-v2'] }] }));
-      await waitFor(() => expect(screen.queryByLabelText('Report folder')).toBeNull()); // closed on success
+      await waitFor(() => expect(screen.queryByLabelText('Context folder')).toBeNull()); // closed on success
     });
     it('R2-3: Find folders pressed again with the same text asks again', async () => {
       serve([reports()]);
@@ -469,8 +469,8 @@ describe('AiToolsPage', () => {
       let probes = 0; serve([reports()]);
       server.use(http.post('*/api/ai-tools/probe', () => { probes++; return HttpResponse.json({ ok: true, ms: 1, tools: [], name: 'cents', folders: CENTS, tail: '' }); }));
       await show();
-      fireEvent.click(await screen.findByRole('button', { name: '+ Add report folder' }));
-      const input = screen.getByLabelText('Report folder');
+      fireEvent.click(await screen.findByRole('button', { name: '+ Add context folder' }));
+      const input = screen.getByLabelText('Context folder');
       fireEvent.change(input, { target: { value: '/home/u/cents' } });
       fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
       await screen.findByText(/It will be listed as/);
@@ -480,18 +480,18 @@ describe('AiToolsPage', () => {
       serve([reports()]);
       server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'That folder does not exist.' }, { status: 400 })));
       await show();
-      fireEvent.click(await screen.findByRole('button', { name: '+ Add report folder' }));
-      expect(screen.getByLabelText('Report folder').getAttribute('aria-invalid')).not.toBe('true');
-      fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/nope' } });
+      fireEvent.click(await screen.findByRole('button', { name: '+ Add context folder' }));
+      expect(screen.getByLabelText('Context folder').getAttribute('aria-invalid')).not.toBe('true');
+      fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/nope' } });
       fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
       const alert = await screen.findByRole('alert');
-      const input = screen.getByLabelText('Report folder');
+      const input = screen.getByLabelText('Context folder');
       expect(input.getAttribute('aria-invalid')).toBe('true');
       expect(alert.id).toBeTruthy();
       expect(input.getAttribute('aria-describedby')).toBe(alert.id);
     });
     describe('F6: the path field names its error text', () => {
-      const field = () => screen.getByLabelText('Report folder');
+      const field = () => screen.getByLabelText('Context folder');
       const described = (name: string, description: string | RegExp) => screen.getByRole('textbox', { name, description }); // the library computes the accessible description
       const find = (path: string) => { fireEvent.change(field(), { target: { value: path } }); fireEvent.click(screen.getByRole('button', { name: 'Find folders' })); };
       it('a server that did not start: described by the alert, with its tail', async () => {
@@ -501,21 +501,21 @@ describe('AiToolsPage', () => {
         const alert = await screen.findByRole('alert');
         expect(field().getAttribute('aria-invalid')).toBe('true');
         expect(alert.textContent).toContain('boom: spawn failed');
-        expect(described('Report folder', /boom: spawn failed$/)).toBeTruthy();
+        expect(described('Context folder', /boom: spawn failed$/)).toBeTruthy();
       });
       it('F7: a server that did not start: the description tells you to check the path and Find folders again, not the command or Test', async () => {
         serve([reports()], true, { ok: false, ms: 1, tools: [], tail: 'boom: spawn failed' });
         await show();
         await open('/home/u/x');
         await screen.findByText('boom: spawn failed');
-        expect(described('Report folder', /^The tool did not start\. Check the folder path, then Find folders again\.\s*boom: spawn failed$/)).toBeTruthy();
+        expect(described('Context folder', /^The folders could not be read\. Check the folder path, then Find folders again\.\s*boom: spawn failed$/)).toBeTruthy();
       });
       it('a probe with neither folders nor tail: described by the plain line', async () => {
         serve([reports()], true, { ok: true, ms: 1, tools: [], tail: '' });
         await show();
         await open('/home/u/x');
         await screen.findByText("Couldn't list the folders.");
-        expect(described('Report folder', "Couldn't list the folders.")).toBeTruthy();
+        expect(described('Context folder', "Couldn't list the folders.")).toBeTruthy();
       });
       it.each([
         [500, 'boom', "Couldn't list the folders.", null, 2], // a bare 500: the plain line, a machine problem (retried once)
@@ -529,7 +529,7 @@ describe('AiToolsPage', () => {
         await open('/home/u/x');
         await screen.findByText(shown, undefined, { timeout: 5000 });
         expect(field().getAttribute('aria-invalid')).toBe(invalid);
-        expect(described('Report folder', shown)).toBeTruthy();
+        expect(described('Context folder', shown)).toBeTruthy();
         await new Promise((r) => setTimeout(r, 1500)); // a retry, if one is coming, lands within the backoff
         expect(n).toBe(calls);
       });
@@ -547,9 +547,9 @@ describe('AiToolsPage', () => {
         serve([reports()], true, { ok: true, ms: 1, tools: [], name: 'reports', folders: CENTS, tail: '' });
         await show();
         await open('/home/u/x/reports');
-        await screen.findByText('Another report folder is already named reports.');
+        await screen.findByText('Another context folder is already named reports.');
         expect(field().getAttribute('aria-invalid')).toBe('true');
-        expect(described('Report folder', 'Another report folder is already named reports.')).toBeTruthy();
+        expect(described('Context folder', 'Another context folder is already named reports.')).toBeTruthy();
       });
       it('a folder list, then Find folders on the same path is refused (400): the cached list stays, the field names the refusal', async () => {
         serve([reports()], true, { ok: true, ms: 1, tools: [], name: 'cents', folders: CENTS, tail: '' });
@@ -561,7 +561,7 @@ describe('AiToolsPage', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
         await screen.findByText('That folder is gone.');
         expect(field().getAttribute('aria-invalid')).toBe('true');
-        expect(described('Report folder', 'That folder is gone.')).toBeTruthy();
+        expect(described('Context folder', 'That folder is gone.')).toBeTruthy();
       });
       it('Find folders again on a failed path: while it re-checks, the field is invalid exactly while it names the alert still on screen', async () => {
         serve([reports()], true, { ok: false, ms: 1, tools: [], tail: 'boom' });
@@ -574,7 +574,7 @@ describe('AiToolsPage', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Find folders' }).getAttribute('aria-disabled') === 'true').toBe(true)); // re-checking
         expect(screen.getByRole('alert').textContent).toContain('boom'); // the alert is still on screen
         expect(field().getAttribute('aria-invalid')).toBe('true');
-        expect(described('Report folder', /boom$/)).toBeTruthy();
+        expect(described('Context folder', /boom$/)).toBeTruthy();
         release();
         await waitFor(() => expect(screen.getByRole('button', { name: 'Find folders' }).getAttribute('aria-disabled') === 'true').toBe(false));
         expect(field().getAttribute('aria-invalid')).toBe('true');
@@ -614,16 +614,16 @@ describe('AiToolsPage', () => {
         await waitFor(() => expect(patches).toBe(1));
         const trash = () => screen.getByRole('button', { name: /^Remove root / });
         await waitFor(() => expect(trash().getAttribute('aria-disabled')).toBe('true'));
-        fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/centsX' } });
+        fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/centsX' } });
         await new Promise((r) => setTimeout(r, 50)); // the reset, if it were sent, lands on the next tick
         expect(trash().getAttribute('aria-disabled')).toBe('true'); // still busy: the edit did not drop the pending add
         release();
-        await waitFor(() => expect(screen.queryByLabelText('Report folder')).toBeNull()); // onSuccess ran: the form closed
+        await waitFor(() => expect(screen.queryByLabelText('Context folder')).toBeNull()); // onSuccess ran: the form closed
       });
     });
     describe('F8: a failed Add folder is named by the path field', () => {
-      const field = () => screen.getByLabelText('Report folder');
-      const described = (description: string | RegExp) => screen.getByRole('textbox', { name: 'Report folder', description });
+      const field = () => screen.getByLabelText('Context folder');
+      const described = (description: string | RegExp) => screen.getByRole('textbox', { name: 'Context folder', description });
       const bad = (body: object) => server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json(body, { status: 400 })));
       const ready = async () => { await show(); await open('/home/u/cents'); await screen.findByText(/It will be listed as/); };
       it('with a start tail: described by the alert, invalid, and clear again once the path is edited', async () => {
@@ -633,7 +633,7 @@ describe('AiToolsPage', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
         await screen.findByText('spawn ENOENT');
         expect(field().getAttribute('aria-invalid')).toBe('true');
-        expect(described(/^The tool did not start\. Check the folder path, then Find folders and Add folder again\.\s*spawn ENOENT$/)).toBeTruthy();
+        expect(described(/^The folders could not be read\. Check the folder path, then Find folders and Add folder again\.\s*spawn ENOENT$/)).toBeTruthy();
         fireEvent.change(field(), { target: { value: '/home/u/cents2' } });
         await waitFor(() => expect(screen.queryByText('spawn ENOENT')).toBeNull()); // the reset reaches the screen on the next tick
         expect(field().hasAttribute('aria-describedby')).toBe(false);
@@ -649,7 +649,7 @@ describe('AiToolsPage', () => {
       });
       it('a pick gone stale against the listing (409): described, not invalid', async () => {
         serve([reports()]);
-        const message = '/home/u/cents: Not a folder in your reports: "gone"';
+        const message = '/home/u/cents: Not a folder in it: "gone"';
         server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json({ message }, { status: 409 })));
         await ready();
         fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
@@ -657,21 +657,21 @@ describe('AiToolsPage', () => {
         expect(described(message).hasAttribute('aria-invalid')).toBe(false);
       });
       it('with only a message: described by it', async () => {
-        serve([reports()]); bad({ message: 'Another report folder has that name.' });
+        serve([reports()]); bad({ message: 'Another context folder has that name.' });
         await ready();
         fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
-        await screen.findByText('Another report folder has that name.');
-        expect(described('Another report folder has that name.').getAttribute('aria-invalid')).toBe('true');
+        await screen.findByText('Another context folder has that name.');
+        expect(described('Another context folder has that name.').getAttribute('aria-invalid')).toBe('true');
       });
       it('a probe refusal and an add error at once: two ids, both texts, each id on screen', async () => {
-        serve([reports()]); bad({ message: 'Another report folder has that name.' });
+        serve([reports()]); bad({ message: 'Another context folder has that name.' });
         await ready();
         fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
-        await screen.findByText('Another report folder has that name.');
+        await screen.findByText('Another context folder has that name.');
         server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ message: 'That folder is gone.' }, { status: 400 })));
         fireEvent.click(screen.getByRole('button', { name: 'Find folders' })); // same path: no edit, so the add error stays
         await screen.findByText('That folder is gone.');
-        expect(described(/^That folder is gone\. Another report folder has that name\.$/)).toBeTruthy();
+        expect(described(/^That folder is gone\. Another context folder has that name\.$/)).toBeTruthy();
       });
     });
     it('a probe with neither folders nor tail says Couldn\'t list the folders.', async () => {
@@ -685,7 +685,7 @@ describe('AiToolsPage', () => {
       serve([reports()]);
       await show();
       await open('/home/u/x/reports/');
-      expect((await screen.findByRole('alert')).textContent).toBe('Another report folder is already named reports.');
+      expect((await screen.findByRole('alert')).textContent).toBe('Another context folder is already named reports.');
       expect(screen.getByRole('button', { name: 'Add folder' }).getAttribute('aria-disabled')).toBe('true');
       expect(screen.queryByText(/It will be listed as/)).toBeNull();
     });
@@ -696,9 +696,9 @@ describe('AiToolsPage', () => {
       await open('/home/u/link-to-notes');
       await screen.findByText('It will be listed as real notes/… in what the AI sees.');
       server.use(http.post('*/api/ai-tools/probe', () => HttpResponse.json({ ok: true, ms: 1, tools: [], name: 'reports', folders: CENTS, tail: '' })));
-      fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/symlink' } });
+      fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/symlink' } });
       fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
-      expect((await screen.findByRole('alert')).textContent).toBe('Another report folder is already named reports.');
+      expect((await screen.findByRole('alert')).textContent).toBe('Another context folder is already named reports.');
       expect(screen.getByRole('button', { name: 'Add folder' }).getAttribute('aria-disabled')).toBe('true');
     });
     it('a folder path with a space and $ is named by its last segment, sent as typed, and not read as a pattern', async () => {
@@ -715,7 +715,7 @@ describe('AiToolsPage', () => {
       await show();
       await open('/home/u/cents');
       fireEvent.click(await screen.findByRole('checkbox', { name: /velrayo/ }));
-      fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/other' } });
+      fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/other' } });
       fireEvent.click(screen.getByRole('button', { name: 'Find folders' }));
       await waitFor(() => expect(screen.getByText(/listed as other/)).toBeTruthy());
       expect((await screen.findByRole('checkbox', { name: /velrayo/ }) as HTMLInputElement).checked).toBe(false);
@@ -731,7 +731,7 @@ describe('AiToolsPage', () => {
       await waitFor(() => expect(screen.getAllByRole('alert').map((a) => a.textContent).join()).toContain('spawn ENOENT'));
       expect(screen.getAllByText(/spawn ENOENT/).length).toBe(1);
       expect(errorToast).not.toHaveBeenCalled(); // inline, not a toast
-      expect((screen.getByLabelText('Report folder') as HTMLInputElement).value).toBe('/home/u/cents');
+      expect((screen.getByLabelText('Context folder') as HTMLInputElement).value).toBe('/home/u/cents');
       expect((screen.getByRole('checkbox', { name: /velrayo/ }) as HTMLInputElement).checked).toBe(true);
       expect(screen.getAllByRole('button', { name: /^Remove root / }).length).toBe(1); // the entry still has its one root
     });
@@ -747,12 +747,12 @@ describe('AiToolsPage', () => {
       await waitFor(() => expect(patches).toBe(1));
       expect(off(screen.getAllByRole('checkbox', { name: /velrayo/ })[0])).toBe(true);
       expect(off(screen.getByRole('button', { name: 'Remove root reports' }))).toBe(true);
-      expect(off(screen.getByRole('switch', { name: 'Use Reports' }))).toBe(true);
+      expect(off(screen.getByRole('switch', { name: 'Use Context folders' }))).toBe(true);
       expect(off(screen.getByRole('button', { name: 'Add folder' }))).toBe(true);
-      fireEvent.click(screen.getByRole('switch', { name: 'Use Reports' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Use Context folders' }));
       expect(patches).toBe(1);
       release();
-      await waitFor(() => expect(screen.queryByLabelText('Report folder')).toBeNull());
+      await waitFor(() => expect(screen.queryByLabelText('Context folder')).toBeNull());
     });
     it('while a tick PATCH is held open, Add folder waits and sends nothing', async () => {
       const { gate, release } = held(); let patches = 0; serve([reports({}, { include: [] })]);
@@ -768,11 +768,11 @@ describe('AiToolsPage', () => {
       release();
       await waitFor(() => expect(off(screen.getByRole('button', { name: 'Add folder' }))).toBe(false));
     });
-    it.each([['the enable switch', () => screen.getByRole('switch', { name: 'Use Reports' })], ['a tick', () => screen.getAllByRole('checkbox', { name: /velrayo/ })[0]]])('a failed edit by %s still toasts and shows no inline failure', async (_n, control) => {
+    it.each([['the enable switch', () => screen.getByRole('switch', { name: 'Use Context folders' })], ['a tick', () => screen.getAllByRole('checkbox', { name: /velrayo/ })[0]]])('a failed edit by %s still toasts and shows no inline failure', async (_n, control) => {
       serve([reports({}, { include: [] })]);
       server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json({ message: 'nope', tail: 'spawn ENOENT' }, { status: 400 })));
       await show();
-      await screen.findByRole('switch', { name: 'Use Reports' });
+      await screen.findByRole('switch', { name: 'Use Context folders' });
       fireEvent.click(control());
       await waitFor(() => expect(errorToast).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole('alert')).toBeNull();
@@ -782,7 +782,7 @@ describe('AiToolsPage', () => {
       serve([reports({}, { include: [] })]);
       server.use(http.patch('*/api/ai-tools/servers/1', () => HttpResponse.json({ message: 'This server changed elsewhere. Reload and try again.' }, { status: 409 })));
       await show();
-      await screen.findByRole('switch', { name: 'Use Reports' });
+      await screen.findByRole('switch', { name: 'Use Context folders' });
       fireEvent.click(screen.getAllByRole('checkbox', { name: /velrayo/ })[0]);
       await waitFor(() => expect(errorToast).toHaveBeenCalledWith('This server changed elsewhere. Reload and try again.'));
       expect(screen.queryByRole('alert')).toBeNull();
@@ -819,11 +819,11 @@ describe('AiToolsPage', () => {
       fireEvent.click(screen.getAllByRole('checkbox', { name: /velrayo/ })[0]); // another edit: a tick, held open
       await waitFor(() => expect(patches).toBe(1));
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-      expect(screen.queryByLabelText('Report folder')).toBeNull();
+      expect(screen.queryByLabelText('Context folder')).toBeNull();
       await act(async () => { await new Promise((r) => setTimeout(r, 50)); }); // let a reset's re-render land (notifications are batched)
-      expect(off(screen.getByRole('switch', { name: 'Use Reports' }))).toBe(true);
+      expect(off(screen.getByRole('switch', { name: 'Use Context folders' }))).toBe(true);
       release();
-      await waitFor(() => expect(off(screen.getByRole('switch', { name: 'Use Reports' }))).toBe(false));
+      await waitFor(() => expect(off(screen.getByRole('switch', { name: 'Use Context folders' }))).toBe(false));
     });
     it('Cancel after a refused add clears the failure', async () => {
       serve([reports()]);
@@ -842,11 +842,11 @@ describe('AiToolsPage', () => {
       await open('/home/u/cents');
       await screen.findByText(/It will be listed as/);
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-      expect(screen.queryByLabelText('Report folder')).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: '+ Add report folder' }));
-      expect((screen.getByLabelText('Report folder') as HTMLInputElement).value).toBe('');
+      expect(screen.queryByLabelText('Context folder')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '+ Add context folder' }));
+      expect((screen.getByLabelText('Context folder') as HTMLInputElement).value).toBe('');
     });
-    it('the chooser says Already added. Add more report folders from its entry.', async () => {
+    it('the chooser says Already added. Add more context folders from its entry.', async () => {
       serve([reports()]);
       await show();
       await addTool();
@@ -858,7 +858,7 @@ describe('AiToolsPage', () => {
     serve([reports()]);
     await show();
     await addTool();
-      const pick = screen.getByRole('button', { name: /^Your reports/ });
+      const pick = screen.getByRole('button', { name: /^Context folders/ });
       expect(pick.getAttribute('aria-disabled')).toBe('true');
       fireEvent.click(pick);
       expect(screen.getByText('Add a tool: which kind?')).toBeTruthy(); // nothing was chosen
@@ -912,24 +912,24 @@ describe('AiToolsPage', () => {
       await show();
       await openForm();
       await screen.findByText('no such root');
-      const root = screen.getByLabelText('Folder with your reports');
+      const root = screen.getByLabelText('Context folder');
       expect(root.getAttribute('aria-invalid')).toBe('true');
       expect(screen.getByRole('alert').textContent).toContain('no such root');
-      expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: /no such root$/ })).toBe(root);
+      expect(screen.getByRole('textbox', { name: 'Context folder', description: /no such root$/ })).toBe(root);
     });
     it('F7: a server that did not start: the description tells you to check the path, not the command or Test', async () => {
       serve([], true, { ok: false, ms: 10, tools: [], tail: 'no such root', argv: [] });
       await show();
       await openForm();
       await screen.findByText('no such root');
-      expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: /^The tool did not start\. Check the folder path, then leave the field to look again\.\s*no such root$/ })).toBeTruthy();
+      expect(screen.getByRole('textbox', { name: 'Context folder', description: /^The folders could not be read\. Check the folder path, then leave the field to look again\.\s*no such root$/ })).toBeTruthy();
     });
     it('a probe with no tail: described by the plain line', async () => {
       serve([], true, { ok: true, ms: 10, tools: [], tail: '' });
       await show();
       await openForm();
       await screen.findByText("Couldn't list the folders.");
-      expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: "Couldn't list the folders." })).toBeTruthy();
+      expect(screen.getByRole('textbox', { name: 'Context folder', description: "Couldn't list the folders." })).toBeTruthy();
     });
     it.each([
       [500, 'boom', "Couldn't list the folders.", null, 2],
@@ -942,7 +942,7 @@ describe('AiToolsPage', () => {
       await show();
       await openForm();
       await screen.findByText(shown, undefined, { timeout: 5000 });
-      const root = screen.getByRole('textbox', { name: 'Folder with your reports', description: shown });
+      const root = screen.getByRole('textbox', { name: 'Context folder', description: shown });
       expect(root.getAttribute('aria-invalid')).toBe(invalid);
       await new Promise((r) => setTimeout(r, 1500));
       expect(n).toBe(calls);
@@ -955,10 +955,10 @@ describe('AiToolsPage', () => {
       await screen.findByRole('checkbox', { name: /atlas/ });
       fireEvent.click(screen.getByRole('button', { name: 'Test and add' }));
       await waitFor(() => expect(posts).toBe(1));
-      fireEvent.change(screen.getByLabelText('Folder with your reports'), { target: { value: '/home/u/other' } });
+      fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/other' } });
       await new Promise((r) => setTimeout(r, 50));
       release();
-      await waitFor(() => expect(screen.queryByLabelText('Folder with your reports')).toBeNull());
+      await waitFor(() => expect(screen.queryByLabelText('Context folder')).toBeNull());
       expect(posts).toBe(1);
     });
     describe('R1: the folder hint is true', () => {
@@ -968,7 +968,7 @@ describe('AiToolsPage', () => {
         await show();
         await openForm();
         await screen.findByText('transient');
-        fireEvent.focus(screen.getByLabelText('Folder with your reports')); fireEvent.blur(screen.getByLabelText('Folder with your reports'));
+        fireEvent.focus(screen.getByLabelText('Context folder')); fireEvent.blur(screen.getByLabelText('Context folder'));
         await screen.findByRole('checkbox', { name: /atlas/ });
         expect(n.probes).toBe(2);
       });
@@ -978,7 +978,7 @@ describe('AiToolsPage', () => {
         await show();
         await openForm();
         await screen.findByRole('checkbox', { name: /atlas/ });
-        fireEvent.blur(screen.getByLabelText('Folder with your reports'));
+        fireEvent.blur(screen.getByLabelText('Context folder'));
         await new Promise((r) => setTimeout(r, 100));
         expect(probes).toBe(1);
       });
@@ -989,7 +989,7 @@ describe('AiToolsPage', () => {
         await show();
         await openForm();
         await screen.findByText('transient');
-        const f = screen.getByLabelText('Folder with your reports');
+        const f = screen.getByLabelText('Context folder');
         fireEvent.blur(f); await waitFor(() => expect(probes).toBe(2));
         fireEvent.blur(f); fireEvent.blur(f);
         await new Promise((r) => setTimeout(r, 100));
@@ -1002,14 +1002,14 @@ describe('AiToolsPage', () => {
         await show();
         await openForm();
         await screen.findByText('transient');
-        fireEvent.change(screen.getByLabelText('Folder with your reports'), { target: { value: '/home/u/other' } });
-        fireEvent.blur(screen.getByLabelText('Folder with your reports'));
+        fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/other' } });
+        fireEvent.blur(screen.getByLabelText('Context folder'));
         await screen.findByRole('checkbox', { name: /atlas/ });
         expect(n.probes).toBe(2);
       });
     });
     describe('F8: a failed Test and add', () => {
-      const root = () => screen.getByLabelText('Folder with your reports');
+      const root = () => screen.getByLabelText('Context folder');
       const fail = async (body: object, status = 400) => {
         serve([]); server.use(http.post('*/api/ai-tools/servers', () => HttpResponse.json(body, { status })));
         await show();
@@ -1022,7 +1022,7 @@ describe('AiToolsPage', () => {
         await fail({ message: 'The server did not start.', tail: 'Error: no such file' });
         await screen.findByText('Error: no such file');
         expect(root().getAttribute('aria-invalid')).toBe('true');
-        expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: /^The tool did not start\. Check the folder, then try again\.\s*Error: no such file$/ })).toBe(root());
+        expect(screen.getByRole('textbox', { name: 'Context folder', description: /^The folders could not be read\. Check the folder, then try again\.\s*Error: no such file$/ })).toBe(root());
         fireEvent.change(root(), { target: { value: '/home/u/other' } });
         await waitFor(() => expect(screen.queryByText('Error: no such file')).toBeNull()); // the reset reaches the screen on the next tick
         expect(root().hasAttribute('aria-describedby')).toBe(false);
@@ -1031,19 +1031,19 @@ describe('AiToolsPage', () => {
       it('with only a message: described by it', async () => {
         await fail({ message: 'The folder must be inside your home folder.' });
         await screen.findByText('The folder must be inside your home folder.');
-        expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: 'The folder must be inside your home folder.' })).toBe(root());
+        expect(screen.getByRole('textbox', { name: 'Context folder', description: 'The folder must be inside your home folder.' })).toBe(root());
         expect(root().getAttribute('aria-invalid')).toBe('true'); // a 400: the folder was refused
       });
-      it.each([[403, 'Custom MCP servers are turned off on this server.'], [503, 'reports-mcp is not installed (it was not found on the PATH).'], [409, '/home/u/reports: Not a folder in your reports: "gone"']])('PR1: a %s from the add (this server\'s setup, not the folder) is described, not invalid', async (status, message) => {
+      it.each([[403, 'Custom MCP servers are turned off on this server.'], [503, 'The app is closing.'], [409, '/home/u/reports: Not a folder in it: "gone"']])('PR1: a %s from the add (this server\'s setup, not the folder) is described, not invalid', async (status, message) => {
       await fail({ message }, status);
       await screen.findByText(message);
-      expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: message })).toBe(root());
+      expect(screen.getByRole('textbox', { name: 'Context folder', description: message })).toBe(root());
       expect(root().hasAttribute('aria-invalid')).toBe(false);
     });
     it('a conflict, not a refusal of the folder: described, not invalid', async () => {
-        await fail({ message: 'Reports is already added.' }, 409);
-        await screen.findByText('Reports is already added.');
-        expect(screen.getByRole('textbox', { name: 'Folder with your reports', description: 'Reports is already added.' })).toBe(root());
+        await fail({ message: 'Context folders are already added.' }, 409);
+        await screen.findByText('Context folders are already added.');
+        expect(screen.getByRole('textbox', { name: 'Context folder', description: 'Context folders are already added.' })).toBe(root());
         expect(root().hasAttribute('aria-invalid')).toBe(false);
       });
     });
@@ -1054,7 +1054,7 @@ describe('AiToolsPage', () => {
       await show();
       await openForm();
       await screen.findByText('Loading folders…');
-      const root = screen.getByLabelText('Folder with your reports');
+      const root = screen.getByLabelText('Context folder');
       expect(root.hasAttribute('aria-describedby')).toBe(false);
       expect(root.hasAttribute('aria-invalid')).toBe(false);
       release();
@@ -1175,12 +1175,6 @@ describe('AiToolsPage', () => {
     expect(screen.getByText(/^1 of 1 folder ticked · 1 file the AI can search/)).toBeTruthy();
   });
 
-  it('the Command part shows the row\'s own argv', async () => {
-    serve([reports()]);
-    await show();
-    fireEvent.click(await screen.findByText('Command'));
-    expect(await screen.findByText('/bin/reports-mcp --dir=/home/u/reports --include=reports/atlas,reports/pickup-v2 --max-calls=8')).toBeTruthy();
-  });
 
   it('Edit and Save are disabled while a Test runs', async () => {
     serve([custom()]);
@@ -1201,8 +1195,8 @@ describe('AiToolsPage', () => {
   it('a server that did not start: chip, red alert and the output tail', async () => {
     serve([reports({ test: test({ ok: false, tools: [], tail: 'Error: Cannot find module' }) })]);
     await show();
-    expect(await screen.findByText('Not starting')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('The tool did not start. Check the report folders, then test.'); // a Reports server has no command, and Test is on its row
+    expect(await screen.findByText('Not working')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('The folders could not be read. Check the folders, then test.'); // there is no command, and Test is on the row
     expect(screen.getByText('Error: Cannot find module')).toBeTruthy();
   });
 
@@ -1211,7 +1205,7 @@ describe('AiToolsPage', () => {
     await show();
     await screen.findByText('gone');
     const t = screen.getAllByRole('alert').map((a) => a.textContent).join('|');
-    expect(t).toContain('Check that the report folder still exists.');
+    expect(t).toContain('Check that the folder still exists.');
     expect(t).not.toContain('Check the command');
   });
 
@@ -1229,24 +1223,24 @@ describe('AiToolsPage', () => {
     expect(screen.getByRole('alert').textContent).toContain('The tool did not start. Check the command, then test again.');
   });
 
-  it('a root refused at launch: chip says Not starting with the reason, never Connected', async () => {
-    const tail = '/home/u/.cfg: A hidden folder or node_modules cannot be a report folder.';
+  it('a root refused at launch: chip says Not working with the reason, never Working', async () => {
+    const tail = '/home/u/.cfg: A hidden folder or node_modules cannot be a context folder.';
     serve([reports({ test: test({ ok: false, ms: 0, tools: [], tail }) })]);
     await show();
-    expect(await screen.findByText('Not starting')).toBeTruthy();
-    expect(screen.queryByText(/Connected/)).toBeNull();
+    expect(await screen.findByText('Not working')).toBeTruthy();
+    expect(screen.queryByText('Working')).toBeNull();
     expect(screen.getByText(tail)).toBeTruthy();
   });
   it("U1: a refused root's alert leads with the folder, not 'Check the command'", async () => {
-    const tail = '/home/u/.cfg: A hidden folder or node_modules cannot be a report folder.';
+    const tail = '/home/u/.cfg: A hidden folder or node_modules cannot be a context folder.';
     serve([reports({ test: test({ ok: false, ms: 0, tools: [], tail, refused: true }) })]);
     await show();
-    expect(await screen.findByText("This report folder can't be used.", { exact: false })).toBeTruthy();
+    expect(await screen.findByText("This context folder can't be used.", { exact: false })).toBeTruthy();
     expect(screen.getByText(tail)).toBeTruthy();
     expect(screen.getByRole('alert').textContent).not.toContain('Check the command');
   });
   it('Test on a refused root shows the reason, with no error toast', async () => {
-    const tail = '/home/u/.cfg: A hidden folder or node_modules cannot be a report folder.';
+    const tail = '/home/u/.cfg: A hidden folder or node_modules cannot be a context folder.';
     const refused = reports({ test: test({ ok: false, ms: 0, tools: [], tail, refused: true }) });
     const errorToast = vi.spyOn(toast, 'error');
     serve([reports()]);
@@ -1254,8 +1248,8 @@ describe('AiToolsPage', () => {
     await show();
     fireEvent.click(await screen.findByRole('button', { name: 'Test' }));
     expect(await screen.findByText(tail)).toBeTruthy();
-    expect(screen.getByText('Not starting')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain("This report folder can't be used.");
+    expect(screen.getByText('Not working')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain("This context folder can't be used.");
     expect(errorToast).not.toHaveBeenCalled();
     errorToast.mockRestore();
   });
@@ -1265,7 +1259,7 @@ describe('AiToolsPage', () => {
     await show();
     expect(await screen.findByText('Off', { selector: '[role="status"]' })).toBeTruthy();
     expect(screen.getByText('Off: not offered to any feature, nothing is started.')).toBeTruthy();
-    const box = sw('Chat may use Reports');
+    const box = sw('Chat may use Context folders');
     expect(box.getAttribute('aria-disabled')).toBe('true');
     expect(on(box)).toBe(true);
     let patches = 0;
@@ -1278,7 +1272,7 @@ describe('AiToolsPage', () => {
   it('no folder ticked: amber note, and the folders part opens by itself', async () => {
     serve([reports({}, { include: [] })]);
     await show();
-    expect(await screen.findByText('No folder ticked: features that use Reports will find nothing.')).toBeTruthy();
+    expect(await screen.findByText('No folder ticked: features that use context folders will find nothing.')).toBeTruthy();
     expect(await screen.findByRole('checkbox', { name: /atlas/ })).toBeTruthy();
   });
 
@@ -1289,8 +1283,8 @@ describe('AiToolsPage', () => {
     await show();
     expect(await screen.findByText('Which parts of the app may use it')).toBeTruthy();
     expect(screen.getByText('A part only sees the tools switched on for it.')).toBeTruthy();
-    expect(screen.getByRole('switch', { name: 'Chat may use Reports' }).getAttribute('aria-disabled')).not.toBe('true');
-    fireEvent.click(screen.getByRole('switch', { name: 'Chat may use Reports' }));
+    expect(screen.getByRole('switch', { name: 'Chat may use Context folders' }).getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(screen.getByRole('switch', { name: 'Chat may use Context folders' }));
     await waitFor(() => expect(body).toEqual({ features: ['chat'] }));
   });
 
@@ -1302,7 +1296,7 @@ describe('AiToolsPage', () => {
       http.delete('*/api/ai-tools/servers/1', async ({ request }) => { removed = true; sent = (await request.text()) || undefined; return new HttpResponse(null, { status: 204 }); }),
     );
     await show();
-    fireEvent.click(await screen.findByRole('switch', { name: 'Use Reports' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Use Context folders' }));
     await waitFor(() => expect(body).toEqual({ enabled: false }));
     const rm = screen.getByRole('button', { name: 'Remove' });
     fireEvent.click(rm);
@@ -1318,9 +1312,9 @@ describe('AiToolsPage', () => {
     let body: unknown;
     server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports()); }));
     await show();
-    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Context folders' }));
     await waitFor(() => expect(body).toEqual({ features: ['chat'] }));
-    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Chat may use Reports')).toBe(true));
+    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Chat may use Context folders')).toBe(true));
   });
 
   it('a tick refetches the chat', async () => {
@@ -1329,7 +1323,7 @@ describe('AiToolsPage', () => {
     const qc = testQueryClient();
     render(<QueryClientProvider client={qc}><AiToolsPage /></QueryClientProvider>);
     qc.setQueryData(['chat', 1], { sources: [] });
-    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Context folders' }));
     await waitFor(() => expect(qc.getQueryState(['chat', 1])?.isInvalidated).toBe(true));
   });
 
@@ -1356,8 +1350,8 @@ describe('AiToolsPage', () => {
   it('a server that is off disables its boxes and says so', async () => {
     serve([reports({ enabled: false })]);
     await show();
-    expect(await screen.findByText('Reports is off, so its switches are kept but not used.')).toBeTruthy();
-    expect(screen.getByRole('switch', { name: 'Chat may use Reports' }).getAttribute('aria-disabled')).toBe('true');
+    expect(await screen.findByText('Context folders is off, so its switches are kept but not used.')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Chat may use Context folders' }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('a tick keeps focus on its box through the save, and a second click then sends nothing', async () => {
@@ -1365,7 +1359,7 @@ describe('AiToolsPage', () => {
     let patches = 0; serve([reports({ features: [] })]);
     server.use(http.patch('*/api/ai-tools/servers/1', async () => { patches++; await gate; return HttpResponse.json(reports()); }));
     await show();
-    const box = await screen.findByRole('switch', { name: 'Chat may use Reports' }) as HTMLInputElement;
+    const box = await screen.findByRole('switch', { name: 'Chat may use Context folders' }) as HTMLInputElement;
     box.focus(); fireEvent.click(box);
     await waitFor(() => expect(box.getAttribute('aria-disabled')).toBe('true'));
     expect([box.disabled, document.activeElement === box]).toEqual([false, true]); // native disabled would drop focus in Chromium
@@ -1416,9 +1410,9 @@ describe('a tool being added, and the switches', () => {
     serve([reports()]);
     server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { bodies.push(await request.json()); return HttpResponse.json(reports()); }));
     renderWithClient(<AiToolsPage />);
-    fireEvent.click(await screen.findByRole('switch', { name: 'Use Reports' }));
-    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Use Reports')).toBe(true));
-    const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Saved: Use Reports') as unknown as { action: { onClick: () => void } };
+    fireEvent.click(await screen.findByRole('switch', { name: 'Use Context folders' }));
+    await waitFor(() => expect(spoken.getHistory().some((t) => 'title' in t && t.title === 'Saved: Use Context folders')).toBe(true));
+    const t = spoken.getHistory().find((x) => 'title' in x && x.title === 'Saved: Use Context folders') as unknown as { action: { onClick: () => void } };
     t.action.onClick();
     await waitFor(() => expect(bodies).toEqual([{ enabled: false }, { enabled: true }]));
   });
@@ -1462,9 +1456,9 @@ describe('what a tool row and its forms keep and say', () => {
       http.patch('*/api/ai-tools/servers/1', async ({ request }) => { const b = await request.json() as { features: McpServerView['features'] }; sent.push(b); server1 = { ...server1, ...b }; return HttpResponse.json(server1); }),
     );
     renderWithClient(<AiToolsPage />);
-    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Reports' }));
-    await waitFor(() => expect(titles()).toContain('Saved: Chat may use Reports'));
-    const undo = action('Saved: Chat may use Reports');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Chat may use Context folders' }));
+    await waitFor(() => expect(titles()).toContain('Saved: Chat may use Context folders'));
+    const undo = action('Saved: Chat may use Context folders');
     undo.onClick();
     await waitFor(() => expect(sent).toEqual([{ features: ['chat'] }, { features: [] }]));
   });
@@ -1475,15 +1469,15 @@ describe('what a tool row and its forms keep and say', () => {
     serve([reports()]);
     server.use(http.patch('*/api/ai-tools/servers/1', () => (++tries === 2 ? HttpResponse.json({ message: 'nope' }, { status: 500 }) : HttpResponse.json(reports()))));
     renderWithClient(<AiToolsPage />);
-    fireEvent.click(await screen.findByRole('switch', { name: 'Use Reports' }));
-    await waitFor(() => expect(titles()).toContain('Saved: Use Reports'));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Use Context folders' }));
+    await waitFor(() => expect(titles()).toContain('Saved: Use Context folders'));
     error.mockClear();
-    action('Saved: Use Reports').onClick();
+    action('Saved: Use Context folders').onClick();
     await waitFor(() => expect(error).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 50));
-    expect(error.mock.calls.map((c) => c[0])).toEqual(["Couldn't change back: Use Reports. nope"]);
-    expect(action("Couldn't change back: Use Reports. nope").label).toBe('Undo');
-    action("Couldn't change back: Use Reports. nope").onClick();
+    expect(error.mock.calls.map((c) => c[0])).toEqual(["Couldn't change back: Use Context folders. nope"]);
+    expect(action("Couldn't change back: Use Context folders. nope").label).toBe('Undo');
+    action("Couldn't change back: Use Context folders. nope").onClick();
     await waitFor(() => expect(tries).toBe(3));
     error.mockRestore();
   });
@@ -1520,16 +1514,16 @@ describe('what a tool row and its forms keep and say', () => {
     expect(screen.getByRole('textbox', { name: 'Name', description: 'Give the tool a name.' })).toBeTruthy();
   });
 
-  it('Save in the leave question: a report folder whose folders were never listed, or a command that cannot run, stays on its field', async () => {
+  it('Save in the leave question: a context folder whose folders were never listed, or a command that cannot run, stays on its field', async () => {
     serve([reports(), custom()]);
     renderWithClient(<><AiToolsPage /><LeaveDialog /></>);
     fireEvent.click(await screen.findByRole('button', { name: 'Change folders' }));
-    fireEvent.click(screen.getByRole('button', { name: '+ Add report folder' }));
-    fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '/home/u/more' } });
+    fireEvent.click(screen.getByRole('button', { name: '+ Add context folder' }));
+    fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '/home/u/more' } });
     fireEvent.click(screen.getByRole('button', { name: 'Change folders' })); // closed again: Save opens it
-    await stayedOn(() => screen.getByLabelText('Report folder'), leaveAndSave());
-    expect(screen.getByRole('textbox', { name: 'Report folder', description: 'Press Find folders first.' })).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Report folder'), { target: { value: '' } });
+    await stayedOn(() => screen.getByLabelText('Context folder'), leaveAndSave());
+    expect(screen.getByRole('textbox', { name: 'Context folder', description: 'Press Find folders first.' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Context folder'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     fireEvent.change(screen.getByLabelText('Command that starts it'), { target: { value: 'a | b' } });
     await stayedOn(() => screen.getByLabelText('Command that starts it'), leaveAndSave());
@@ -1558,18 +1552,6 @@ describe('Most look-ups for one answer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(puts).toEqual([{ toolCalls: 50 }]));
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Unsaved changes' })).toBeNull());
-  });
-  it('saving 50 refreshes the Reports row command to --max-calls=50', async () => {
-    let calls = 8;
-    server.use(http.get('*/api/ai-tools', () => list([reports({ argv: ['/bin/reports-mcp', '--dir=/home/u/reports', '--include=reports/atlas,reports/pickup-v2', `--max-calls=${calls}`] })])),
-      http.patch('*/api/profile', () => { calls = 50; return HttpResponse.json({ ...PROFILE, toolCalls: 50, replaced: { toolCalls: 8 } }); }));
-    await show();
-    fireEvent.click(await screen.findByText('Command'));
-    expect(await screen.findByText('/bin/reports-mcp --dir=/home/u/reports --include=reports/atlas,reports/pickup-v2 --max-calls=8')).toBeTruthy();
-    const f = await field();
-    fireEvent.change(f, { target: { value: '50' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByText('/bin/reports-mcp --dir=/home/u/reports --include=reports/atlas,reports/pickup-v2 --max-calls=50')).toBeTruthy();
   });
   it("a 400 shows the server's message without its field prefix", async () => {
     server.use(http.patch('*/api/profile', () => HttpResponse.json({ message: 'toolCalls: Enter a whole number of calls from 1 to 50.' }, { status: 400 })));

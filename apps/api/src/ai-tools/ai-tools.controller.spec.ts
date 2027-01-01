@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Test } from '@nestjs/testing';
@@ -19,12 +19,12 @@ let opts: AiToolsOpts;
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'jh-aitoolsc-'));
-  mkdirSync(join(home, 'reports'));
-  mkdirSync(join(home, 'bin'));
-  writeFileSync(join(home, 'bin/reports-mcp'), `#!/bin/sh\nexec "${process.execPath}" "${stub}" ok "$@"\n`);
-  chmodSync(join(home, 'bin/reports-mcp'), 0o755);
+  for (const d of ['atlas', 'job-hunt']) {
+    mkdirSync(join(home, 'reports', d), { recursive: true });
+    writeFileSync(join(home, 'reports', d, 'a.md'), 'x');
+  }
   handle = await openDb(home);
-  opts = { cfg: { allowCustomMcp: false }, home, path: join(home, 'bin') };
+  opts = { cfg: { allowCustomMcp: false }, home };
   const mod = await Test.createTestingModule({
     controllers: [AiToolsController],
     providers: [AiToolsService, { provide: DB, useValue: handle }, { provide: AI_TOOLS_OPTS, useValue: opts }],

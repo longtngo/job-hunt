@@ -85,6 +85,7 @@ test -x "$res/claude/claude" || fail "missing $res/claude/claude"
 test -f "$res/api/main.js" || fail "missing $res/api/main.js"
 test -f "$res/web/index.html" || fail "missing $res/web/index.html"
 test -f "$res/api/node_modules/better-sqlite3/prebuilds/linux-x64.node" || fail "missing the better-sqlite3 prebuild"
+"$res/api/node_modules/@vscode/ripgrep-linux-x64/bin/rg" --version || fail "the packaged ripgrep does not run"
 app=/opt/job-hunt/job-hunt
 cli="$res/api/node_modules/playwright/cli.js"
 

@@ -17,12 +17,12 @@ const about = (minutes: number) => {
   return hours <= 1 ? 'about an hour' : `about ${hours} hours`;
 };
 const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
-const LABEL = { idle: 'Read my reports', stopped: 'Go on', failed: 'Try again', done: 'Read new reports' };
-const TITLE = { idle: 'Find more skills in your reports', running: 'Reading your reports', stopped: 'You stopped reading your reports', failed: 'Your reports could not be read', done: 'Your reports are read' };
+const LABEL = { idle: 'Read my folders', stopped: 'Go on', failed: 'Try again', done: 'Read new files' };
+const TITLE = { idle: 'Find more skills in your context folders', running: 'Reading your context folders', stopped: 'You stopped reading your context folders', failed: 'Your context folders could not be read', done: 'Your context folders are read' };
 
 const Lost = ({ retry }: { retry: () => void }) => (
   <div role="alert" className="mt-2.5 flex flex-wrap items-center gap-3 rounded-lg border px-3.5 py-2.5 text-sm">
-    <p>Couldn&apos;t load your reports.</p>
+    <p>Couldn&apos;t load your context folders.</p>
     <Button type="button" variant="outline" className={CONTROL} onClick={retry}>Try again</Button>
   </div>
 );
@@ -47,7 +47,7 @@ function Folders({ folders }: { folders: ReportSkillsStatus['folders'] }) {
   );
 }
 
-/** The box under the resume's: what the linked reports hold, and reading them. Not there with no Reports tool linked. */
+/** The box under the resume's: what the linked reports hold, and reading them. Not there with no context folder linked. */
 export function ReportBox() {
   const status = useReportSkills();
   const found = useFoundSkills();
@@ -63,7 +63,7 @@ export function ReportBox() {
   const cost = s.needAi > 0 && `${nf(s.needAi)} ${s.needAi === 1 ? 'needs' : 'need'} AI, which uses your plan: ${about(s.minutes)}.`;
   const kept = `${nf(s.read)} of ${nf(s.total)} are read and kept.`;
   const left = s.folders.filter((f) => !f.on).length;
-  const reports = (n: number, word = '') => `${nf(n)} ${word}${n === 1 ? 'report' : 'reports'}`;
+  const files = (n: number, word = '') => `${nf(n)} ${word}${n === 1 ? 'file' : 'files'}`;
   // With nothing to read the server refuses a read.
   const readable = !running && (s.fresh > 0 || s.needAi > 0 || s.failed > 0);
   const none = s.folders.every((f) => !f.on);
@@ -86,15 +86,15 @@ export function ReportBox() {
     if (none) return ['No folder is chosen.'];
     switch (state) {
       case 'idle': {
-        const first = `${reports(s.total)}.${left ? ` ${left === 1 ? '1 folder' : `${left} folders`} left out.` : ''}`;
+        const first = `${files(s.total)}.${left ? ` ${left === 1 ? '1 folder' : `${left} folders`} left out.` : ''}`;
         return [first, readable && (cost || 'They name their own skills: no AI needed.')];
       }
       case 'running': return [];
       case 'failed': return [s.error && sentence(s.error), kept, cost];
       case 'stopped': return [kept, cost];
       case 'done': return [
-        [s.readAt && `Read ${shortDate(s.readAt)}.`, found.data?.length === 0 && 'No new skills found.', s.fresh ? `${reports(s.fresh, 'new ')} since.` : `No new reports${s.readAt ? ' since' : ''}.`].filter(Boolean).join(' '),
-        s.failed > 0 && `${reports(s.failed)} could not be read.`,
+        [s.readAt && `Read ${shortDate(s.readAt)}.`, found.data?.length === 0 && 'No new skills found.', s.fresh ? `${files(s.fresh, 'new ')} since.` : `No new files${s.readAt ? ' since' : ''}.`].filter(Boolean).join(' '),
+        s.failed > 0 && `${files(s.failed)} could not be read.`,
         cost,
       ];
     }

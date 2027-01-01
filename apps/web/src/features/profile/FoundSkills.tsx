@@ -93,7 +93,7 @@ function Why({ s, close }: { s: FoundSkill; close: () => void }) {
         <h4 tabIndex={-1} className="pr-8 font-semibold wrap-anywhere outline-none compact:pr-11">{s.name}</h4>
         <Button variant="ghost" className="absolute -top-1 -right-1 size-8 compact:size-11" aria-label="Close" title="Close" onClick={close}><XIcon /></Button>
       </div>
-      <p className="mt-1.5 text-xs text-muted-foreground">Used in {plural(reports.n, 'report')}</p>
+      <p className="mt-1.5 text-xs text-muted-foreground">Used in {plural(reports.n, 'file')}</p>
       <ul className="divide-y text-xs">
         {reports.newest.map((r, n) => (
           <li key={n} className="py-1.5 wrap-anywhere">{r.title}<span className="block text-muted-foreground">{r.folder}, {shortDate(`${r.day}T00:00:00`)}</span></li>
@@ -196,7 +196,7 @@ export function FoundSection({ folds, onAll }: { folds: Folds; onAll: () => void
   for (const s of open) if (places.length < size && !places.includes(skillKey(s.name))) places.push(skillKey(s.name));
   const top = places.slice(0, size).flatMap((key) => found.find((s) => skillKey(s.name) === key) ?? []);
   return (
-    <Fold id="found" title="Found in your reports" extra={open.length ? `${open.length} new` : 'all answered'} folds={folds}>
+    <Fold id="found" title="Found in your context folders" extra={open.length ? `${open.length} new` : 'all answered'} folds={folds}>
       {top.length ? <><How /><Badges all={top} answer={answer} /></> : <p className="text-sm text-muted-foreground">You answered every skill found.</p>}
       <button type="button" data-all-found className="flex min-h-11 w-full items-center gap-2 rounded-lg text-left text-sm font-semibold hover:bg-muted" onClick={onAll}>
         <span className="flex-1">See all {found.length} found {found.length === 1 ? 'skill' : 'skills'}</span><ChevronRight aria-hidden className="size-4 shrink-0" />

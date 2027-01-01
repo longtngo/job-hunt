@@ -6,7 +6,7 @@ import { companyKey, prompts, type FieldSource } from '@jh/shared';
 import { streamText } from 'ai';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeChatCalls, fakeModels } from '../ai/models';
+import { fakeChatCalls, fakeModels, type Server } from '../ai/models';
 import { configureApp } from '../app/configure';
 import { applyRuns, chatMessages, jobs, mcpServers, profile, sentForms } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -567,10 +567,11 @@ describe('GET trace and sources', () => {
 });
 
 describe('tool calls', () => {
-  const reports = { id: 1, key: 'reports', name: 'Reports', include: ['reports/atlas', 'reports/job-hunt'], argv: ['x'], env: {}, tools: ['search', 'read'] };
-  const rebootWith = async (timeoutMs = 60_000, models = fakeModels()) => {
+  const reports = { key: 'reports', name: 'Context folders', include: ['reports/atlas', 'reports/job-hunt'], calls: 8, folders: [{ root: '/h/reports', include: ['atlas', 'job-hunt'] }], argv: undefined, tools: [] };
+  const notes = { key: 's1', name: 'Notes', include: [], calls: 8, folders: undefined, argv: ['x'], env: {}, tools: ['search', 'read'] };
+  const rebootWith = async (timeoutMs = 60_000, models = fakeModels(), servers: Server[] = [reports]) => {
     await app.close();
-    await boot(timeoutMs, models, { enabled: () => [reports], ticked: () => [] });
+    await boot(timeoutMs, models, { enabled: () => servers, ticked: () => [] });
   };
   const lines = () => {
     const out: string[] = [];
@@ -593,17 +594,30 @@ describe('tool calls', () => {
   });
 
   it.each(['FAKE-DOWN', 'FAKE-PENDING'])('C5: %s emits down before the first text', async (m) => {
-    await rebootWith();
+    await rebootWith(undefined, undefined, [reports, notes]);
     const { body } = await send(m, a, NDJSON);
     const ls = body.split('\n').filter(Boolean);
-    const d = ls.indexOf('{"type":"down","down":{"key":"reports","name":"Reports"}}');
+    const d = ls.indexOf('{"type":"down","down":{"key":"s1","name":"Notes"}}');
     expect(d).toBeGreaterThanOrEqual(0);
     expect(d).toBeLessThan(ls.findIndex((l) => l.startsWith('{"type":"text"')));
-    expect(trace().down).toEqual([{ key: 'reports', name: 'Reports' }]);
+    expect(trace().down).toEqual([{ key: 's1', name: 'Notes' }]); // the context folders are no server: never down
+  });
+
+  it('the context folders alone are never down', async () => {
+    await rebootWith();
+    await send('FAKE-DOWN', a, NDJSON);
+    expect(trace().down).toEqual([]);
+  });
+
+  it('a failed look in the context folders is still a done answer', async () => {
+    await rebootWith();
+    await send('FAKE-TOOL-FAIL', a, NDJSON);
+    expect(rows().at(-1)!.outcome).toBe('done');
+    expect(trace().calls[0]).toMatchObject({ source: 'reports', status: 'failed', reason: { code: 'error' } });
   });
 
   it('C7: FAKE-TOOL-FAIL is still done', async () => {
-    await rebootWith();
+    await rebootWith(undefined, undefined, [notes]);
     await send('FAKE-TOOL-FAIL', a, NDJSON);
     expect(rows().at(-1)!.outcome).toBe('done');
     expect(trace().calls[0]).toMatchObject({ status: 'failed', reason: { code: 'timeout', n: 30 } });
@@ -650,8 +664,8 @@ describe('tool calls', () => {
     expect(trace().calls).toHaveLength(1);
   });
 
-  it('C4 + C9: nothing raw leaves the service', async () => {
-    await rebootWith();
+  it.each([['the context folders', reports, 'error'], ['an MCP server', notes, 'timeout']])('C4 + C9: nothing raw leaves the service: %s', async (_n, source, why) => {
+    await rebootWith(undefined, undefined, [source]);
     const out = lines();
     const bodies: string[] = [];
     const traces: string[] = [];
@@ -666,9 +680,9 @@ describe('tool calls', () => {
     // `arg` is stored by design, so it is the one place these may appear; the stream carries it too (the row label).
     const noArg = bodies.map((b) => evs(b).map((e) => (e.call ? { ...e, call: { ...e.call, arg: '' } } : e))).map((e) => JSON.stringify(e)).join('\n');
     for (const s of raw) for (const [name, hay] of [['stream', noArg], ['trace', traces.join('\n')], ['log', logged]]) expect([s, name, hay.includes(s)]).toEqual([s, name, false]);
-    expect(out.some((l) => l.startsWith('chat-call') && l.includes('"reason":"timeout"'))).toBe(true);
+    expect(out.some((l) => l.startsWith('chat-call') && l.includes(`"reason":"${why}"`))).toBe(true);
     const done = JSON.parse(out.find((l) => l.startsWith('chat-done'))!.slice('chat-done '.length));
-    expect(done).toMatchObject({ lookups: 3, failed: 0, denied: 0, mcp: [{ key: 'reports', status: 'connected' }] });
+    expect(done).toMatchObject({ lookups: 3, failed: 0, denied: 0, mcp: source === notes ? [{ key: 's1', status: 'connected' }] : [] });
   });
 
   it('the prompt carries the profile tool call limit', async () => {

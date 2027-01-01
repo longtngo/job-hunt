@@ -2,10 +2,12 @@ import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claud
 import type { LanguageModel } from 'ai';
 import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type JobResumeCall, type PostsCall, type ReportSkillsCall, type ResumeAskCall, type ResumeWordingCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
 import type { z } from 'zod';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
+import type { ContextFolders } from '../context-folders/context-folders';
+import { FOLDER_TOOLS, folderHooks } from '../context-folders/folder-tools';
 import { breaker } from './breaker';
 import type { searchGuard } from './search-guard';
 import { SHELL } from '../shell/shell-mode';
@@ -46,7 +48,8 @@ export const TOOLS: Record<Task, string[]> = {
 /** Base turn budget for the tool-heavy tasks (measured: research needs 25, pay 29, the posts probe ran at 20); every other task gets 12. The employer search (client) does web search and fetch like research, so it gets research's 25 (turns not measured for client; its calls take about 15 s a turn). */
 const BASE_TURNS: Partial<Record<Task, number>> = { client: 25, research: 25, pay: 29, posts: 20 };
 
-/** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names. */
+/** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names.
+ * The context folders among them are no server: they add Claude's own Read and Grep, which the app answers (`folderHooks`). Those two stay off the allow-list. */
 export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeCodeSettings {
   const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: BASE_TURNS[task] ?? 12,
     // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
@@ -61,12 +64,17 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
     env: { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1' },
   };
   if (!servers.length) return base;
-  const allowedTools = [...TOOLS[task], ...servers.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))];
-  return { ...base, permissionMode: 'dontAsk', // 16 floor, or the limit plus 8 turns for the model's own steps beside its tool calls (every server carries the same limit)
-    maxTurns: Math.max(16, Math.max(...servers.map((s) => s.calls)) + 8),
+  const mcp = servers.flatMap((s) => (s.argv ? [{ ...s, argv: s.argv }] : []));
+  const folders: ContextFolders = servers.flatMap((s) => s.folders ?? []);
+  const allowedTools = [...TOOLS[task], ...mcp.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))];
+  const calls = Math.max(...servers.map((s) => s.calls));
+  const broken = breaker(mcp.map((s) => s.key), allowedTools);
+  const answered = folders.length ? folderHooks(folders, calls, cwd) : null;
+  return { ...base, ...(answered && { tools: [...TOOLS[task], ...FOLDER_TOOLS] }), permissionMode: 'dontAsk', // 16 floor, or the limit plus 8 turns for the model's own steps beside its tool calls (every server carries the same limit)
+    maxTurns: Math.max(16, calls + 8),
     env: { ...base.env, MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' },
-    hooks: breaker(servers.map((s) => s.key), allowedTools), allowedTools,
-    mcpServers: Object.fromEntries(servers.map((s) => [s.key, { type: 'stdio' as const, command: s.argv[0], args: s.argv.slice(1), env: s.env }])),
+    hooks: answered ? { ...broken, PreToolUse: [...(broken.PreToolUse ?? []), ...answered.PreToolUse], PostToolUse: answered.PostToolUse } : broken, allowedTools,
+    mcpServers: Object.fromEntries(mcp.map((s) => [s.key, { type: 'stdio' as const, command: s.argv[0], args: s.argv.slice(1), env: s.env }])),
   };
 }
 
@@ -89,8 +97,11 @@ export function aiModels(home: string): Models {
   return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
 }
 
-/** Whether MCP servers are attached to this model (its settings carry `mcpServers`): their instructions and tool descriptions reach the model with no tool call at all. */
-export const mcpAttached = (m: unknown): boolean => Object.keys((m as { settings?: { mcpServers?: object } } | null)?.settings?.mcpServers ?? {}).length > 0;
+/** Whether this model can draw on material beside its prompt: MCP servers (their instructions and tool descriptions reach it with no tool call at all), or the context folders. */
+export const mcpAttached = (m: unknown): boolean => {
+  const s = (m as { settings?: { mcpServers?: object; tools?: unknown } } | null)?.settings;
+  return Object.keys(s?.mcpServers ?? {}).length > 0 || (Array.isArray(s?.tools) && s.tools.some((t) => FOLDER_TOOLS.includes(t as string)));
+};
 
 export const FIXED: Record<Task, unknown> = {
   parse: {
@@ -346,7 +357,7 @@ const fakeChatStream = (opts?: ChatModelOpts) => async (options: { prompt: { rol
   const servers = opts?.servers ?? [];
   const K = servers[0]?.key ?? 'reports';
   const state = has('FAKE-DOWN') ? 'failed' : has('FAKE-PENDING') ? 'pending' : 'connected';
-  const names = state === 'connected' || servers.length ? servers.map((s) => s.key) : [K];
+  const names = state === 'connected' || servers.length ? servers.filter((s) => s.argv).map((s) => s.key) : [K];
   opts?.onMcpStatus?.(names.map((name) => ({ name, status: state })));
   const company = decoded(new RegExp(`"company":"${STR}"`), system) ?? '';
   const words = `Fake reply about ${company}: ${last}`.split(/(?<= )/);
@@ -363,24 +374,28 @@ const fakeChatStream = (opts?: ChatModelOpts) => async (options: { prompt: { rol
     return result === undefined ? [call] : [call,
       { type: 'tool-result', toolCallId, toolName, result: result as never, isError: error || undefined, dynamic: true }];
   };
-  const search = () => tool(`mcp__${K}__search`, { query: 'event sourcing' }, { matches: [{ path: 'reports/atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'reports/job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
-  const READ = { path: 'reports/runbooks/long-running-processes.md' };
+  // The context folders answer Claude's own tools; any other source is an MCP server.
+  const own = K === 'reports';
+  const named = (t: 'search' | 'read' | 'list') => (own ? (t === 'search' ? 'Grep' : 'Read') : `mcp__${K}__${t}`);
+  const read = (path: string) => (own ? { file_path: path } : { path });
+  const search = () => tool(named('search'), own ? { pattern: 'event sourcing' } : { query: 'event sourcing' }, { matches: [{ path: 'reports/atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'reports/job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
+  const READ = read('reports/runbooks/long-running-processes.md');
   const reply = () => block(a, b, c);
   const finish: StreamPart = { type: 'finish', usage: USAGE, finishReason: { unified: 'stop', raw: 'stop' } };
   const body: StreamPart[] =
     fail ? [{ type: 'text-start', id: 't1' }, { type: 'text-delta', id: 't1', delta: 'Fake ' }, { type: 'error', error: new Error('fake mid failure') }]
-    : has('FAKE-TOOLS') ? [...search(), ...tool(`mcp__${K}__read`, { path: 'reports/atlas/2026-10/ingest-lock.md' }, { path: 'reports/atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null }), ...tool('WebSearch', { query: 'Fennel Labs ledger' }, WEB_LINKS), ...reply(), finish]
+    : has('FAKE-TOOLS') ? [...search(), ...tool(named('read'), read('reports/atlas/2026-10/ingest-lock.md'), { path: 'reports/atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null }), ...tool('WebSearch', { query: 'Fennel Labs ledger' }, WEB_LINKS), ...reply(), finish]
     : has('FAKE-LONGARG') ? [...tool('WebSearch', { query: last.replace('FAKE-LONGARG', '').trim() }, WEB_LINKS), ...reply(), finish]
     : has('FAKE-LONGHANG') ? [...tool('WebSearch', { query: last.replace('FAKE-LONGHANG', '').trim() }), ...reply(), finish]
     : has('FAKE-LONGERR') ? [{ type: 'error', error: new Error('E'.repeat(400)) }]
-    : has('FAKE-HANG') ? [...tool(`mcp__${K}__read`, READ), ...reply(), finish]
-    : has('FAKE-TOOL-FAIL') ? [...tool(`mcp__${K}__read`, READ, `MCP server "${K}" tool "read" sent no response or progress for 30s; aborting.`, true), ...reply(), finish]
-    : has('FAKE-DENIED') ? [...tool(`mcp__${K}__list`, { path: '' }, PERMISSION_DENIED(`mcp__${K}__list`), true), ...reply(), finish]
+    : has('FAKE-HANG') ? [...tool(named('read'), READ), ...reply(), finish]
+    : has('FAKE-TOOL-FAIL') ? [...tool(named('read'), READ, own ? 'PreToolUse:Read hook error: JH-FOLDERS The context folders gave an error.' : `MCP server "${K}" tool "read" sent no response or progress for 30s; aborting.`, true), ...reply(), finish]
+    : has('FAKE-DENIED') ? [...tool(named('list'), read(''), PERMISSION_DENIED(named('list')), true), ...reply(), finish]
     : has('FAKE-PRETEXT') ? [...block('Let me check your reports.'), ...search(), ...block('FINAL ANSWER TEXT'), finish]
     : has('FAKE-EMPTYBLOCK') ? [...block('A'), ...block(' '), ...block('B'), ...block(''), finish]
     : has('FAKE-WSFIRST') ? [...block(' \n'), ...block('Hi'), finish]
     : has('FAKE-WEBERR') ? [...tool('WebSearch', { query: 'Fennel Labs' }, WEB_ERROR), ...reply(), finish]
-    : has('FAKE-STREAMERR') ? [...tool(`mcp__${K}__read`, { path: 'reports/atlas/a.md' }), { type: 'error', error: new Error('fake mid failure') }]
+    : has('FAKE-STREAMERR') ? [...tool(named('read'), read('reports/atlas/a.md')), { type: 'error', error: new Error('fake mid failure') }]
     : has('FAKE-NOTEXT') ? [...search(), finish]
     : [...reply(), finish];
   const chunks: StreamPart[] = [{ type: 'stream-start', warnings: [] }, ...body];
@@ -426,6 +441,9 @@ export function fakeModels(): Models {
     doGenerate: async (options) => {
       // `FAKE-SLOW-MATCH` in the post holds its skill match, so an e2e test can see a job wait for it.
       if (task === 'skillMatch' && promptText(options.prompt).includes('FAKE-SLOW-MATCH')) await delay(15_000, undefined, { signal: options.abortSignal });
+      // A report's `Fake-hold: <file>` line holds its reading for as long as that file stands.
+      const hold = task === 'reportSkills' ? /Fake-hold: ([^"\\]+)/.exec(promptText(options.prompt))?.[1] : undefined;
+      while (hold && existsSync(hold)) await delay(20, undefined, { signal: options.abortSignal });
       return {
         content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : task === 'posts' ? fakePosts(promptText(options.prompt)) : task === 'match' ? fakeMatch(promptText(options.prompt)) : task === 'reportSkills' ? fakeReportSkills(promptText(options.prompt)) : task === 'careerRead' ? fakeCareerRead(promptText(options.prompt)) : task === 'careerCompare' ? fakeCareerCompare(promptText(options.prompt)) : task === 'skillMatch' ? fakeSkillMatch(promptText(options.prompt)) : task === 'resumeWording' ? fakeWording(promptText(options.prompt)) : task === 'jobResume' ? fakeJobResume(promptText(options.prompt)) : task === 'resumeAsk' ? fakeResumeAsk(promptText(options.prompt)) : FIXED[task]) }],
         finishReason: { unified: 'stop', raw: 'stop' },

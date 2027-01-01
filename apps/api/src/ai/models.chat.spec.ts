@@ -106,22 +106,22 @@ describe('chat model tool markers', () => {
     const p = await all(call('FAKE-TOOLS'));
     expect(kinds(p)).toEqual([...SEARCH, ...SEARCH, ...SEARCH, ...BLOCK3, 'finish']);
     const res = p.filter((x) => x.type === 'tool-result');
-    expect(res.map((x) => x.toolName)).toEqual(['mcp__reports__search', 'mcp__reports__read', 'WebSearch']);
+    expect(res.map((x) => x.toolName)).toEqual(['Grep', 'Read', 'WebSearch']);
     expect(res.map((x) => x.toolCallId)).toEqual(['f1', 'f2', 'f3']);
     expect(res.every((x) => x.providerExecuted === true && x.dynamic === true)).toBe(true);
     expect(res.map((x) => typeof x.output)).toEqual(['object', 'object', 'string']); // as the provider delivers them
     expect(res[0].output).toEqual({ matches: [{ path: 'reports/atlas/2026-10/ingest-lock.md', line: 12, text: 'x' }, { path: 'reports/job-hunt/notes.md', line: 3, text: 'y' }], next: null, timedOut: false });
     expect(res[1].output).toEqual({ path: 'reports/atlas/2026-10/ingest-lock.md', text: 'x', from: 1, to: 1, totalLines: 412, next: null });
     expect(res[2].output).toMatch(/^Web search results for query: "Fennel Labs ledger"\n\nLinks: \[\{"title":"[^"]+","url":"https:[^"]+"\},\{"title":"[^"]+","url":"https:[^"]+"\}\]\n\n/);
-    expect(p.filter((x) => x.type === 'tool-call').map((x) => x.input)).toEqual([{ query: 'event sourcing' }, { path: 'reports/atlas/2026-10/ingest-lock.md' }, { query: 'Fennel Labs ledger' }]);
+    expect(p.filter((x) => x.type === 'tool-call').map((x) => x.input)).toEqual([{ pattern: 'event sourcing' }, { file_path: 'reports/atlas/2026-10/ingest-lock.md' }, { query: 'Fennel Labs ledger' }]);
   });
   it('uses the first server key, or reports', async () => {
     expect((await all(call('FAKE-TOOLS', undefined, 's7'))).find((x) => x.type === 'tool-call')?.toolName).toBe('mcp__s7__search');
     const none = streamText({ model: fakeModels().chat(), system: SYSTEM, messages: [{ role: 'user', content: 'FAKE-TOOLS' }], onError: () => undefined });
-    expect((await all(none as never)).find((x) => x.type === 'tool-call')?.toolName).toBe('mcp__reports__search');
+    expect((await all(none as never)).find((x) => x.type === 'tool-call')?.toolName).toBe('Grep');
   });
   it('FAKE-TOOL-FAIL, FAKE-DENIED: a tool-error, then text', async () => {
-    for (const [m, name, msg] of [['FAKE-TOOL-FAIL', 'mcp__reports__read', 'MCP server "reports" tool "read" sent no response or progress for 30s; aborting.'], ['FAKE-DENIED', 'mcp__reports__list', "Permission to use mcp__reports__list has been denied because Claude Code is running in don't ask mode."]] as const) {
+    for (const [m, name, msg] of [['FAKE-TOOL-FAIL', 'Read', 'PreToolUse:Read hook error: JH-FOLDERS The context folders gave an error.'], ['FAKE-DENIED', 'Read', "Permission to use Read has been denied because Claude Code is running in don't ask mode."]] as const) {
       const p = await all(call(m));
       expect(kinds(p)).toEqual(['tool-call', 'tool-error', ...BLOCK3, 'finish']);
       const e = p.find((x) => x.type === 'tool-error')!;
@@ -146,15 +146,17 @@ describe('chat model tool markers', () => {
     const t = Date.now();
     const p = await all(call('FAKE-HANG', undefined, 'reports', ac.signal));
     expect(Date.now() - t).toBeLessThan(1000);
-    expect(p.find((x) => x.type === 'tool-call')?.input).toEqual({ path: 'reports/runbooks/long-running-processes.md' });
+    expect(p.find((x) => x.type === 'tool-call')?.input).toEqual({ file_path: 'reports/runbooks/long-running-processes.md' });
     expect(p.some((x) => x.type === 'tool-result' || x.type === 'tool-error' || x.type === 'text-delta')).toBe(false);
   });
 
   describe('parts read back through the trace helpers', () => {
-    const servers = [{ key: 'reports', name: 'Reports', include: ['reports/atlas', 'reports/job-hunt'] } as never];
-    const ctx = { keys: ['reports'], down: [], earlier: [] };
-    it('FAKE-TOOL-FAIL is a 30 s timeout', async () => {
-      const e = (await all(call('FAKE-TOOL-FAIL'))).find((x) => x.type === 'tool-error')!;
+    const servers = [{ key: 'reports', name: 'Context folders', folders: [], include: ['reports/atlas', 'reports/job-hunt'] } as never];
+    const ctx = { keys: ['reports', 's1'], down: [], earlier: [] };
+    it('FAKE-TOOL-FAIL is an error of the folders, and a 30 s timeout of a server', async () => {
+      const own = (await all(call('FAKE-TOOL-FAIL'))).find((x) => x.type === 'tool-error')!;
+      expect(classify(own.toolName as string, own.error as string, ctx)).toEqual({ status: 'failed', reason: { code: 'error' } });
+      const e = (await all(call('FAKE-TOOL-FAIL', undefined, 's1'))).find((x) => x.type === 'tool-error')!;
       expect(classify(e.toolName as string, e.error as string, ctx)).toEqual({ status: 'failed', reason: { code: 'timeout', n: 30 } });
     });
     it('FAKE-DENIED is a permission denial', async () => {
@@ -176,14 +178,14 @@ describe('chat model tool markers', () => {
   describe('onMcpStatus, before any part', () => {
     const status = async (text: string) => {
       const seen: unknown[] = [];
-      const { stream } = await (fakeModels().chat({ servers: [{ key: 'reports' } as never, { key: 's2' } as never], onMcpStatus: (s) => seen.push(s) }) as LanguageModelV4).doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text }] }] });
+      const { stream } = await (fakeModels().chat({ servers: [{ key: 'reports', folders: [] } as never, { key: 's1', argv: [] } as never, { key: 's2', argv: [] } as never], onMcpStatus: (s) => seen.push(s) }) as LanguageModelV4).doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text }] }] });
       expect(seen).toHaveLength(1); // already called when the stream is handed back, before the first read
       void stream.cancel();
       return seen[0];
     };
-    it('connected for every server by default', async () => expect(await status('hi')).toEqual([{ name: 'reports', status: 'connected' }, { name: 's2', status: 'connected' }]));
-    it('FAKE-DOWN: failed', async () => expect(await status('FAKE-DOWN')).toEqual([{ name: 'reports', status: 'failed' }, { name: 's2', status: 'failed' }]));
-    it('FAKE-PENDING: pending', async () => expect(await status('FAKE-PENDING')).toEqual([{ name: 'reports', status: 'pending' }, { name: 's2', status: 'pending' }]));
+    it('connected for every server by default; the context folders are none', async () => expect(await status('hi')).toEqual([{ name: 's1', status: 'connected' }, { name: 's2', status: 'connected' }]));
+    it('FAKE-DOWN: failed', async () => expect(await status('FAKE-DOWN')).toEqual([{ name: 's1', status: 'failed' }, { name: 's2', status: 'failed' }]));
+    it('FAKE-PENDING: pending', async () => expect(await status('FAKE-PENDING')).toEqual([{ name: 's1', status: 'pending' }, { name: 's2', status: 'pending' }]));
     it('FAKE-DOWN and FAKE-PENDING stream text only', async () => {
       for (const m of ['FAKE-DOWN', 'FAKE-PENDING']) expect(await types(m)).toEqual([...BLOCK3, 'finish']);
     });

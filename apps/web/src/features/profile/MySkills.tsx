@@ -497,7 +497,7 @@ export function MySkills({ onResume }: { onResume: () => void }) {
   const frame = (body: React.ReactNode, add?: React.ReactNode) => (
     <>
       {view !== 'short' && <Button type="button" variant="ghost" className={cn(CONTROL, '-ml-2.5')} onClick={() => show('short')}><ChevronLeftIcon aria-hidden />My skills</Button>}
-      <Title add={add}>{view === 'short' ? 'My skills' : view === 'all' ? 'All skills' : 'Found in your reports'}</Title>
+      <Title add={add}>{view === 'short' ? 'My skills' : view === 'all' ? 'All skills' : 'Found in your context folders'}</Title>
       {body}
     </>
   );

@@ -1,25 +1,34 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdirSync as makeDir, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
-import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { basename, join } from 'node:path';
+import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/db';
 import { AiToolsService, enabledFor, reportsLink, tickedFor, type AiToolsOpts } from './ai-tools.service';
 import { reportsConfig } from './reports-config';
 
+// The folders under a root, as each test wants them: the reading itself has its own spec.
+type FoldersIn = (roots: string[]) => Promise<{ name: string; files: number }[][]>;
+const disk = vi.hoisted(() => ({ foldersIn: vi.fn<FoldersIn>(), real: undefined as FoldersIn | undefined }));
+vi.mock('../context-folders/context-folders', async (original) => {
+  const own = await original<{ foldersIn: FoldersIn }>();
+  disk.real = own.foldersIn;
+  return { ...own, foldersIn: disk.foldersIn };
+});
+
 const stub = join(__dirname, 'test/stub-server.mjs');
 let home: string;
-let bin: string;
 let handle: DbHandle;
 let opts: AiToolsOpts;
 let svc: AiToolsService;
 
-/** A `reports-mcp` on a PATH of our own that runs the stub in `mode`. */
-const install = (mode: string) => {
-  const p = join(bin, 'reports-mcp');
-  writeFileSync(p, `#!/bin/sh\nexec "${process.execPath}" "${stub}" ${mode} "$@"\n`);
-  chmodSync(p, 0o755);
-};
+const ATLAS = [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }];
+/** What reading the folders gives: `ok` (atlas and job-hunt under every root), `fail`, or its own list per root. `gate`: waits for that file first. */
+const reading = (mode: 'ok' | 'fail' | Record<string, { name: string; files: number }[]>, gate?: string) => disk.foldersIn.mockReset().mockImplementation(async (roots) => {
+  while (gate && !existsSync(gate)) await new Promise((go) => setTimeout(go, 10));
+  if (mode === 'fail') throw new Error('not found');
+  return roots.map((x) => (mode === 'ok' ? ATLAS : mode[basename(x)] ?? []));
+});
 const custom = (mode = 'ok') => `${process.execPath} ${stub} ${mode}`;
 const rejects = async (p: Promise<unknown>, cls: new (...a: never[]) => Error, msg?: string | RegExp) => {
   const e = await p.then(() => null, (x: unknown) => x);
@@ -33,11 +42,9 @@ const rows = () => handle.sqlite.prepare('select * from mcp_servers').all() as {
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'jh-aitools-'));
   mkdirSync(join(home, 'reports'));
-  bin = join(home, 'bin');
-  mkdirSync(bin);
-  install('ok');
+  reading('ok');
   handle = await openDb(home);
-  opts = { cfg: { allowCustomMcp: false }, home, path: `relative/dir::${bin}` };
+  opts = { cfg: { allowCustomMcp: false }, home };
   svc = new AiToolsService(handle, opts);
 });
 afterEach(() => {
@@ -59,27 +66,34 @@ describe('list', () => {
 });
 
 describe('Reports', () => {
-  it('adds after a passing probe, on for the chat, with a derived argv', async () => {
+  it('adds after a passing probe, on for the chat, and keeps no command', async () => {
     const v = await addReports();
-    expect(v).toMatchObject({ kind: 'reports', features: ['chat'], enabled: true, test: { ok: true, tools: ['search', 'read', 'list'] } });
-    expect(JSON.parse(rows()[0].config_json).bin).toBe(join(bin, 'reports-mcp'));
-    expect(Object.keys(JSON.parse(rows()[0].config_json)).sort()).toEqual(['bin', 'roots']);
+    expect(v).toMatchObject({ kind: 'reports', features: ['chat'], enabled: true, name: 'Context folders', test: { ok: true } });
+    expect(Object.keys(JSON.parse(rows()[0].config_json))).toEqual(['roots']);
     expect(v.roots).toEqual([{ name: 'reports', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
-    expect(v.argv).toEqual([join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8']); // the row shows the command it runs
+    expect(v).not.toHaveProperty('argv');
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([
-      { key: 'reports', name: 'Reports', include: ['reports/atlas'], calls: 8, argv: [join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8'], env: expect.objectContaining({ PATH: process.env.PATH }), tools: ['search', 'read', 'list'] },
+      { key: 'reports', name: 'Context folders', include: ['reports/atlas'], calls: 8, folders: [{ root: join(home, 'reports'), include: ['atlas'] }], tools: [] },
     ]);
-    expect(enabledFor(handle, opts.cfg, 'chat', home).map((s) => s.name)).toEqual(['Reports']); // a new tool is on for the chat
+    expect(enabledFor(handle, opts.cfg, 'chat', home).map((s) => s.name)).toEqual(['Context folders']); // a new tool is on for the chat
   });
   it('stores nothing when the probe fails and returns the tail', async () => {
-    install('exit1');
+    reading('fail');
     const e = (await rejects(addReports(), BadRequestException)) as BadRequestException;
-    expect(e.getResponse()).toMatchObject({ message: 'The server did not start.', tail: expect.stringContaining('boom') });
+    expect(e.getResponse()).toMatchObject({ message: 'The folders could not be read.', tail: 'not found' });
     expect(rows()).toEqual([]);
+  });
+  it('says which rule a folder breaks: a name that redaction would change', async () => {
+    opts.cfg.allowCustomMcp = true;
+    disk.foldersIn.mockReset().mockImplementation(disk.real!);
+    const root = join(home, 'ABC-1234-notes');
+    mkdirSync(root);
+    const e = (await rejects(addReports(root, []), BadRequestException)) as BadRequestException;
+    expect(e.getResponse()).toMatchObject({ message: 'The folders could not be read.', tail: expect.stringMatching(/^".*ABC-1234-notes" has a name that is not allowed/) });
   });
   it('refuses a second Reports row with 409 and keeps one', async () => {
     await addReports();
-    await rejects(addReports(), ConflictException, 'Reports is already added.');
+    await rejects(addReports(), ConflictException, 'Context folders are already added.');
     expect(rows()).toHaveLength(1);
   });
   it('refuses a root other than ~/reports while custom is off, including a symlink to it elsewhere', async () => {
@@ -108,7 +122,7 @@ describe('Reports', () => {
     await rejects(addReports(home), BadRequestException, `${home}: The folder must be inside your home folder, not your home folder itself.`);
     await rejects(svc.dryRun({ kind: 'reports', root: home }), BadRequestException, /not your home folder itself/);
     for (const d of ['.cfg/r', 'a/.b/c', 'node_modules/r', 'plain']) {
-      await rejects(addReports(join(home, d)), BadRequestException, `${join(home, d)}: A hidden folder or node_modules cannot be a report folder.`);
+      await rejects(addReports(join(home, d)), BadRequestException, `${join(home, d)}: A hidden folder or node_modules cannot be a context folder.`);
       await rejects(svc.dryRun({ kind: 'reports', root: join(home, d) }), BadRequestException, /hidden folder/);
     }
     expect(rows()).toEqual([]);
@@ -122,27 +136,10 @@ describe('Reports', () => {
     await rejects(addReports(undefined, ['nope']), ConflictException, /nope/);
     await rejects(addReports(undefined, ['atlas', '']), ConflictException);
     await rejects(addReports(undefined, ['atlas,job-hunt']), ConflictException);
-    install('commas');
+    reading({ reports: [{ name: 'a,b', files: 1 }, { name: 'atlas', files: 5 }] });
     await rejects(addReports(undefined, ['a,b']), ConflictException);
     await rejects(addReports(undefined, ['b']), ConflictException);
     expect(rows()).toEqual([]);
-  });
-  it('drops a folder whose name was redacted: never stored, returned, or tickable', async () => {
-    install('hiddenname');
-    expect((await svc.dryRun({ kind: 'reports', root: join(home, 'reports') })).folders).toEqual([{ name: 'atlas', files: 5 }]);
-    await rejects(addReports(undefined, ['client-[hidden]-notes']), ConflictException);
-    const v = await addReports();
-    expect(v.roots![0].folders).toEqual([{ name: 'atlas', files: 5 }]);
-    expect(rows()[0].config_json).not.toContain('[hidden]');
-  });
-  it('refuses when reports-mcp is not on an absolute PATH entry', async () => {
-    opts.path = `relative/dir::`;
-    await rejects(addReports(), ServiceUnavailableException, /not installed/);
-    opts.path = relative(process.cwd(), bin); // a real executable, but a relative entry
-    await rejects(addReports(), ServiceUnavailableException, /not installed/);
-    opts.path = bin;
-    chmodSync(join(bin, 'reports-mcp'), 0o644);
-    await rejects(addReports(), ServiceUnavailableException, /not installed/);
   });
   it('PATCH roots re-probes and validates; a command is refused', async () => {
     const { id } = await addReports();
@@ -150,21 +147,22 @@ describe('Reports', () => {
     expect(patched.roots![0].include).toEqual(['atlas', 'job-hunt']);
     expect(patched.roots![0].folders).toEqual([{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }]);
     await rejects(patchRoot(id, ['nope']), ConflictException);
-    await rejects(svc.patch(id, { command: custom() }), BadRequestException, /cannot be set/);
+    await rejects(svc.patch(id, { command: custom() }), BadRequestException, /have no command/);
     opts.cfg.allowCustomMcp = true;
-    await rejects(svc.patch(id, { command: custom() }), BadRequestException, /cannot be set/);
+    await rejects(svc.patch(id, { command: custom() }), BadRequestException, /have no command/);
     expect(JSON.parse(rows()[0].config_json).roots[0].include).toEqual(['atlas', 'job-hunt']);
     // a changed include is re-probed: a server that now fails stores nothing
-    install('exit1');
-    await rejects(patchRoot(id, ['atlas']), BadRequestException, 'The server did not start.');
+    reading('fail');
+    await rejects(patchRoot(id, ['atlas']), BadRequestException, 'The folders could not be read.');
     expect(JSON.parse(rows()[0].config_json).roots[0].include).toEqual(['atlas', 'job-hunt']);
   });
   it('an empty root gives 0 folders', async () => {
-    install('root');
+    reading({});
     expect((await svc.dryRun({ kind: 'reports', root: join(home, 'reports') })).folders).toEqual([]);
   });
   it('a vanished stored folder no longer blocks an edit: it is dropped, a new unknown name is still refused', async () => {
-    install('root');
+    disk.foldersIn.mockReset().mockImplementation(disk.real!);
+    const mkdirSync = (d: string) => { makeDir(d); writeFileSync(join(d, 'n.md'), 'x'); }; // a folder is listed for its readable files
     const reportsDir = join(home, 'reports');
     for (const d of ['alpha', 'beta']) mkdirSync(join(reportsDir, d));
     const { id } = await addReports(undefined, ['alpha', 'beta']);
@@ -183,7 +181,7 @@ describe('Reports', () => {
     await rejects(patchRoot(id, ['gamma', 'never']), ConflictException, /never/);
     expect(rows()[0].config_json).toBe(before);
     expect(stored().include).toEqual(['gamma']);
-    expect(stored().folders.map((f) => f.name)).toEqual(['alpha', 'gamma']);
+    expect(stored().folders.map((f) => f.name)).toEqual(['gamma', 'alpha']);
     // the add path stays strict
     await rejects(svc.add({ kind: 'reports', name: 'R', root: reportsDir, include: ['beta'] }), ConflictException, /beta/);
   });
@@ -198,25 +196,25 @@ describe('Reports', () => {
   });
   it('PATCH name, enabled and features do not re-probe', async () => {
     const { id } = await addReports();
-    install('exit1');
+    reading('fail');
     const v = await svc.patch(id, { name: 'R2', enabled: false, features: ['chat'] });
     expect(v).toMatchObject({ name: 'R2', enabled: false, features: ['chat'], test: { ok: true } });
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]); // disabled
   });
   it('test refreshes the stored result, ok or not', async () => {
     const { id } = await addReports();
-    install('exit1');
-    expect((await svc.test(id)).test).toMatchObject({ ok: false, tools: [], tail: expect.stringContaining('boom') });
-    install('ok');
+    reading('fail');
+    expect((await svc.test(id)).test).toMatchObject({ ok: false, tools: [], tail: 'not found' });
+    reading('ok');
     expect((await svc.test(id)).test).toMatchObject({ ok: true });
   });
   it('a server whose last test failed is not offered to a feature (the Not starting chip), and returns when a test passes', async () => {
     const { id } = await addReports();
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
-    install('exit1');
+    reading('fail');
     await svc.test(id);
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
-    install('ok');
+    reading('ok');
     await svc.test(id);
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
   });
@@ -294,7 +292,7 @@ describe('custom servers and the flag (B5): every site, off then on', () => {
     await rejects(svc.patch(id, { command: custom('exit1') }), BadRequestException, 'The server did not start.');
     expect(JSON.parse(rows()[0].config_json).argv).toEqual([process.execPath, stub, 'ok']);
     expect((await svc.patch(id, { command: custom('pages') })).argv).toEqual([process.execPath, stub, 'pages']);
-    await rejects(svc.patch(id, { roots: [{ root: home, include: [] }], base: baseOf() }), BadRequestException, /Only Reports/);
+    await rejects(svc.patch(id, { roots: [{ root: home, include: [] }], base: baseOf() }), BadRequestException, /Only context folders/);
   });
   it.each([['a; b', /Shell syntax/], ['$HOME', /Shell syntax/], ['`x`', /Shell syntax/], ['~x', /not expanded/], ["'unbalanced", /Unbalanced quote/], ["a'b'", /quote must cover/], ['a\\', /Shell syntax/], ['a\u0000b', /Control and hidden/], ['a‮b', /Control and hidden/], ['a | b', /Shell syntax/], ['-x*', /Shell syntax/], ['', /Enter a command/]])('refuses %j with 400 on add and patch', async (command, reason) => {
     opts.cfg.allowCustomMcp = true;
@@ -354,7 +352,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     expect((await svc.test(id)).test?.ok).toBe(true); // on
     const before = rows()[0].test_json;
     opts.cfg.allowCustomMcp = false;
-    install('exit1'); // a probe would say so: the refusal must come first
+    reading('fail'); // a probe would say so: the refusal must come first
     const v = await svc.test(id);
     expect(v.test).toMatchObject({ ok: false, refused: true, tools: [], tail: expect.stringContaining(`${join(home, 'other')}: The folder must be`) });
     expect(rows()[0].test_json).toBe(before); // T1: the refusal is not stored, so it cannot outlive the flag
@@ -363,7 +361,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     expect(svc.list().servers[0].test?.refused).toBeUndefined();
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
     opts.cfg.allowCustomMcp = false;
-    install('ok');
+    reading('ok');
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(setRoot(join(home, 'reports')));
     expect((await svc.test(id)).test?.ok).toBe(true); // ~/reports, off
   });
@@ -389,7 +387,7 @@ describe('Reports row with a foreign root after the flag goes off', () => {
     expect(svc.list().servers[0].test).toMatchObject({ ok: false, refused: true, tail });
     expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBe('refused');
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toEqual([]);
-    install('exit1'); // a probe would say so: the refusal comes first
+    reading('fail'); // a probe would say so: the refusal comes first
     expect((await svc.test(id)).test).toMatchObject({ ok: false, refused: true, tail });
   });
   it('K2b: one refused root among two names that root; the other root is untouched', async () => {
@@ -440,17 +438,18 @@ describe('Reports row with a foreign root after the flag goes off', () => {
 describe('old-shape rows and several roots', () => {
   const insert = (cfg: object) => handle.sqlite.prepare("insert into mcp_servers (name, kind, config_json, enabled, features_json, created_at) values ('Reports', 'reports', ?, 1, '[\"essay\",\"chat\"]', 1)").run(JSON.stringify(cfg));
   it('I6: patching roots on an old-shape row writes exactly { bin, roots } with bare include', async () => {
-    insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'reports'), include: ['atlas'], folders: [] });
+    insert({ bin: '/old/reports-mcp', root: join(home, 'reports'), include: ['atlas'], folders: [] });
     const id = (handle.sqlite.prepare('select id from mcp_servers').get() as { id: number }).id;
     await patchRoot(id, ['job-hunt']);
     const c = JSON.parse(rows()[0].config_json);
+    expect(c.bin).toBe('/old/reports-mcp'); // an older release still starts from it
     expect(Object.keys(c).sort()).toEqual(['bin', 'roots']);
     expect(c.roots).toEqual([{ root: join(home, 'reports'), include: ['job-hunt'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
     expect(tickedFor(handle, opts.cfg, 'chat', home)[0].scope).toEqual(['reports/job-hunt']);
   });
   it('F5: tickedFor hands the web every root name, ticked or not, in stored order; a custom row has none', async () => {
     mkdirSync(join(home, 'cents'));
-    insert({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'cents'), include: [] }] });
+    insert({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'cents'), include: [] }] });
     opts.cfg.allowCustomMcp = true;
     const [r] = tickedFor(handle, opts.cfg, 'chat', home);
     expect([r.scope, r.roots]).toEqual([['reports/atlas'], ['reports', 'cents']]);
@@ -458,17 +457,16 @@ describe('old-shape rows and several roots', () => {
     handle.sqlite.prepare("update mcp_servers set features_json = '[\"essay\",\"chat\"]' where kind = 'custom'").run();
     expect(tickedFor(handle, opts.cfg, 'chat', home)[1].roots).toBeUndefined();
   });
-  it('L-B12: svc.list() shows an old-shape row as one root, with its argv', () => {
-    insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }] });
+  it('L-B12: svc.list() shows an old-shape row as one root, by its new name', () => {
+    insert({ bin: '/old/reports-mcp', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }] });
     expect(svc.list().servers[0]).toMatchObject({
-      kind: 'reports',
+      kind: 'reports', name: 'Context folders',
       roots: [{ name: 'reports', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }] }],
-      argv: [join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, '--include=reports/atlas', '--max-calls=8'],
     });
   });
   it('test() checks every root: a second foreign root is refused with the flag off', async () => {
     mkdirSync(join(home, 'cents'));
-    insert({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: [] }, { root: join(home, 'cents'), include: [] }] });
+    insert({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: [] }, { root: join(home, 'cents'), include: [] }] });
     const id = (handle.sqlite.prepare('select id from mcp_servers').get() as { id: number }).id;
     expect((await svc.test(id)).test).toMatchObject({ ok: false, tail: `${join(home, 'cents')}: The folder must be ${join(home, 'reports')}. Set JOB_HUNT_ALLOW_CUSTOM_MCP=1 in the service to allow other folders.` });
     opts.cfg.allowCustomMcp = true;
@@ -484,31 +482,19 @@ describe('old-shape rows and several roots', () => {
 });
 
 describe('child environment', () => {
-  it('a Reports server gets only PATH, HOME, LANG (plus the SDK defaults); a custom one gets the full environment', async () => {
-    process.env.JH_TEST_SECRET = 'x';
-    const kept = { rg: process.env.RIPGREP_CONFIG_PATH, node: process.env.NODE_OPTIONS };
-    process.env.RIPGREP_CONFIG_PATH = '/nonexistent/rg.conf'; // a name a looser allow-list might add
-    process.env.NODE_OPTIONS = '--no-warnings';
+  it('a custom server gets the full environment; the context folders are no process and have none', async () => {
+    vi.stubEnv('JH_TEST_SECRET', 'x');
     try {
       opts.cfg.allowCustomMcp = true;
-      install('env');
-      const tail = async (id: number) => (await svc.test(id)).test?.tail ?? ''; // the stub prints its env names to stderr
-      const r = await tail((await addReports()).id);
-      const c = await tail((await svc.add({ kind: 'custom', name: 'C', command: custom('env') })).id);
-      expect(r).toContain('"PATH"');
-      expect(r).not.toContain('JH_TEST_SECRET');
-      expect(r).not.toContain('RIPGREP_CONFIG_PATH');
-      expect(r).not.toContain('NODE_OPTIONS');
-      expect(c).toContain('JH_TEST_SECRET'); // last in process.env, so inside the 2 KB tail
-      handle.sqlite.prepare("update mcp_servers set features_json = '[\"essay\",\"chat\"]'").run();
-      const e = enabledFor(handle, opts.cfg, 'chat', home); // the models factory reads env here
-      expect(e.find((x) => x.key === 'reports')?.env).not.toHaveProperty('JH_TEST_SECRET');
-      expect(e.find((x) => x.key === 'reports')?.env).not.toHaveProperty('RIPGREP_CONFIG_PATH');
-      expect(e.find((x) => x.key === 'reports')?.env).not.toHaveProperty('NODE_OPTIONS');
-      expect(e.find((x) => x.key !== 'reports')?.env).toHaveProperty('JH_TEST_SECRET');
+      await addReports();
+      const { id } = await svc.add({ kind: 'custom', name: 'C', command: custom('env') });
+      expect((await svc.test(id)).test?.tail).toContain('JH_TEST_SECRET'); // the stub prints its env names to stderr; last in process.env, so inside the 2 KB tail
+      await svc.patch(id, { features: ['chat'] });
+      const [folders, own] = enabledFor(handle, opts.cfg, 'chat', home);
+      expect((own as { env?: object }).env).toHaveProperty('JH_TEST_SECRET');
+      expect([folders.argv, (folders as { env?: object }).env]).toEqual([undefined, undefined]);
     } finally {
-      delete process.env.JH_TEST_SECRET;
-      for (const [k, v] of [['RIPGREP_CONFIG_PATH', kept.rg], ['NODE_OPTIONS', kept.node]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      vi.unstubAllEnvs();
     }
   });
 });
@@ -521,7 +507,7 @@ describe('logging (B9)', () => {
     const { id } = await svc.add({ kind: 'custom', name: 'C', command: custom() });
     const rid = (await addReports(join(home, 'other'))).id;
     await svc.patch(rid, { roots: [{ root: join(home, 'other'), include: ['atlas', 'job-hunt'] }], base: [{ root: join(home, 'other'), include: ['atlas'] }] }); // a roots change
-    install('exit1');
+    reading('fail');
     await svc.test(rid); // a failing test whose tail says boom
     await svc.test(id);
     await rejects(svc.add({ kind: 'custom', name: 'C', command: custom('exit1') }), BadRequestException);
@@ -540,17 +526,17 @@ describe('logging (B9)', () => {
 describe('tickedFor', () => {
   it('tickedFor lists ticked servers why', async () => {
     const r = (await addReports()).id;
-    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], roots: ['reports'] }]);
+    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Context folders', scope: ['reports/atlas'], roots: ['reports'] }]);
     await svc.patch(r, { features: [] });
     expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([]); // unticked row absent
     await svc.patch(r, { features: ['chat'] });
     await svc.patch(r, { enabled: false });
-    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Reports', scope: ['reports/atlas'], roots: ['reports'], why: 'off' }]);
+    expect(tickedFor(handle, opts.cfg, 'chat', home)).toEqual([{ key: 'reports', name: 'Context folders', scope: ['reports/atlas'], roots: ['reports'], why: 'off' }]);
     await svc.patch(r, { enabled: true });
-    install('exit1');
+    reading('fail');
     await svc.test(r);
     expect(tickedFor(handle, opts.cfg, 'chat', home)[0].why).toBe('test-failed');
-    install('ok');
+    reading('ok');
     await svc.test(r);
     opts.cfg.allowCustomMcp = true;
     const c = (await svc.add({ kind: 'custom', name: 'Mine', command: custom() })).id;
@@ -575,12 +561,12 @@ describe('K2: a stored root that fails the add-time rules is not launched', () =
     writeFileSync(join(home, 'afile'), 'x');
     for (const root of [home, join(home, '.cfg/r'), join(home, 'node_modules/r'), join(home, 'gone'), join(home, 'afile'), tmpdir()]) {
       handle.sqlite.prepare('delete from mcp_servers').run();
-      insert({ bin: join(bin, 'reports-mcp'), root, include: ['atlas'], folders: [] });
+      insert({ bin: '/old/reports-mcp', root, include: ['atlas'], folders: [] });
       expect(why(), root).toEqual(['refused']);
       expect(enabledFor(handle, opts.cfg, 'chat', home), root).toEqual([]);
     }
     handle.sqlite.prepare('delete from mcp_servers').run();
-    insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'cents'), include: ['atlas'], folders: [] }); // a normal root is unaffected
+    insert({ bin: '/old/reports-mcp', root: join(home, 'cents'), include: ['atlas'], folders: [] }); // a normal root is unaffected
     expect(why()).toEqual([undefined]);
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toHaveLength(1);
   });
@@ -592,23 +578,23 @@ describe('K2: a stored root that fails the add-time rules is not launched', () =
       mkdirSync(join(h, 'cents'));
       const whyAt = () => tickedFor(handle, opts.cfg, 'chat', h).map((x) => x.why);
       opts.cfg.allowCustomMcp = true;
-      insert({ bin: join(bin, 'reports-mcp'), root: join(h, 'cents'), include: ['atlas'], folders: [] });
+      insert({ bin: '/old/reports-mcp', root: join(h, 'cents'), include: ['atlas'], folders: [] });
       expect(whyAt()).toEqual(['refused']);
       handle.sqlite.prepare('delete from mcp_servers').run();
       for (const flag of [true, false]) {
         opts.cfg.allowCustomMcp = flag;
-        insert({ bin: join(bin, 'reports-mcp'), root: join(h, 'reports'), include: ['atlas'], folders: [] });
+        insert({ bin: '/old/reports-mcp', root: join(h, 'reports'), include: ['atlas'], folders: [] });
         expect(whyAt(), `flag=${flag}`).toEqual(['refused']);
         handle.sqlite.prepare('delete from mcp_servers').run();
       }
     } finally { rmSync(base, { recursive: true, force: true }); }
   });
   it('one bad root among several takes the row out of use; the same row on ~/reports with the flag off is unaffected', () => {
-    insert({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: [] }, { root: home, include: [] }] });
+    insert({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: [] }, { root: home, include: [] }] });
     opts.cfg.allowCustomMcp = true;
     expect(why()).toEqual(['refused']);
     handle.sqlite.prepare('delete from mcp_servers').run();
-    insert({ bin: join(bin, 'reports-mcp'), root: join(home, 'reports'), include: ['atlas'], folders: [] });
+    insert({ bin: '/old/reports-mcp', root: join(home, 'reports'), include: ['atlas'], folders: [] });
     opts.cfg.allowCustomMcp = false;
     expect(why()).toEqual([undefined]);
   });
@@ -626,29 +612,27 @@ describe('PATCH roots', () => {
     const { id } = await addReports();
     const v = await svc.patch(id, { roots: [R('reports'), R('cents', ['job-hunt'])], base: baseOf() });
     expect(v.roots!.map((r) => [r.name, r.include])).toEqual([['reports', ['atlas']], ['cents', ['job-hunt']]]);
-    expect(v.argv).toEqual([join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, `--dir=${join(home, 'cents')}`, '--include=reports/atlas,cents/job-hunt', '--max-calls=8']);
-    expect(Object.keys(JSON.parse(stored())).sort()).toEqual(['bin', 'roots']);
+    expect(disk.foldersIn).toHaveBeenLastCalledWith([join(home, 'reports'), join(home, 'cents')]);
+    expect(Object.keys(JSON.parse(stored()))).toEqual(['roots']);
   });
-  it('a folder named with a space and $ round-trips through PATCH, argv and view', async () => {
+  it('a folder named with a space and $ round-trips through PATCH and view', async () => {
     const { id } = await addReports();
     mkdirSync(join(home, 'my $reports'));
     const v = await svc.patch(id, { roots: [R('reports'), R('my $reports')], base: baseOf() });
     expect(v.roots![1].name).toBe('my $reports');
-    expect(v.argv).toContain(`--dir=${join(home, 'my $reports')}`);
-    expect(v.argv).toContain('--include=reports/atlas,my $reports/atlas');
     expect(svc.list().servers[0].roots![1].root).toBe(join(home, 'my $reports'));
   });
   it('duplicate names are judged on realpaths, 400 with the name', async () => {
     const { id } = await addReports();
     symlinkSync(join(home, 'cents'), join(home, 'link'));
     const before = stored();
-    await rejects(svc.patch(id, { roots: [R('reports'), R('x/reports')], base: baseOf() }), BadRequestException, 'Another report folder is already named reports.');
-    await rejects(svc.patch(id, { roots: [R('cents'), R('link')], base: baseOf() }), BadRequestException, 'Another report folder is already named cents.');
+    await rejects(svc.patch(id, { roots: [R('reports'), R('x/reports')], base: baseOf() }), BadRequestException, 'Another context folder is already named reports.');
+    await rejects(svc.patch(id, { roots: [R('cents'), R('link')], base: baseOf() }), BadRequestException, 'Another context folder is already named cents.');
     expect(stored()).toBe(before);
   });
   it('a stale name in one root is dropped; an unknown name in another root is still refused', async () => {
     const { id } = await addReports();
-    handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['gone'] }, { root: join(home, 'cents'), include: [] }] }));
+    handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: ['gone'] }, { root: join(home, 'cents'), include: [] }] }));
     const before = stored();
     await rejects(svc.patch(id, { roots: [R('reports'), R('cents', ['gone'])], base: baseOf() }), ConflictException, /gone/);
     expect(stored()).toBe(before);
@@ -659,9 +643,9 @@ describe('PATCH roots', () => {
     mkdirSync(join(home, '.hid'));
     const before = stored();
     await rejects(svc.patch(id, { roots: [R('reports'), R('nope')], base: baseOf() }), BadRequestException, /does not exist/);
-    await rejects(svc.patch(id, { roots: [R('cents'), R('.hid')], base: baseOf() }), BadRequestException, `${join(home, '.hid')}: A hidden folder or node_modules cannot be a report folder.`);
-    install('exit1');
-    await rejects(svc.patch(id, { roots: [R('reports'), R('cents')], base: baseOf() }), BadRequestException, 'The server did not start.');
+    await rejects(svc.patch(id, { roots: [R('cents'), R('.hid')], base: baseOf() }), BadRequestException, `${join(home, '.hid')}: A hidden folder or node_modules cannot be a context folder.`);
+    reading('fail');
+    await rejects(svc.patch(id, { roots: [R('reports'), R('cents')], base: baseOf() }), BadRequestException, 'The folders could not be read.');
     expect(stored()).toBe(before);
   });
   it('F2: with one stored root deleted on disk, ticking under the healthy root succeeds and the dead root stays stored and refused', async () => {
@@ -693,11 +677,11 @@ describe('PATCH roots', () => {
     await rejects(svc.patch(id, { roots: [R('reports'), R('cents', []), R('nope')], base: baseOf() }), BadRequestException, `${join(home, 'nope')}: That folder does not exist.`);
     expect(stored()).toBe(before);
   });
-  it('R2-9: ticking a folder that vanished names the report folder it was asked of', async () => {
+  it('R2-9: ticking a folder that vanished names the context folder it was asked of', async () => {
     const { id } = await addReports();
     await svc.patch(id, { roots: [R('reports'), R('cents', [])], base: baseOf() });
-    await rejects(svc.patch(id, { roots: [R('reports'), R('cents', ['gone'])], base: baseOf() }), ConflictException, `${join(home, 'cents')}: Not a folder in your reports: "gone"`);
-    await rejects(addReports(join(home, 'cents'), ['gone']), ConflictException, `${join(home, 'cents')}: Not a folder in your reports: "gone"`);
+    await rejects(svc.patch(id, { roots: [R('reports'), R('cents', ['gone'])], base: baseOf() }), ConflictException, `${join(home, 'cents')}: Not a folder in it: "gone"`);
+    await rejects(addReports(join(home, 'cents'), ['gone']), ConflictException, `${join(home, 'cents')}: Not a folder in it: "gone"`);
   });
   it('F2: every root error names the root: dry run and add too', async () => {
     await rejects(svc.dryRun({ kind: 'reports', root: join(home, 'nope') }), BadRequestException, `${join(home, 'nope')}: That folder does not exist.`);
@@ -741,10 +725,10 @@ describe('PATCH roots', () => {
     const { id } = await addReports();
     await svc.patch(id, { roots: [R('reports'), R('cents', ['job-hunt'])], base: baseOf() });
     const gate = join(home, 'gate');
-    install(`slow ${gate}`); // this tab's probe waits, so its read of the row is old when its write comes
+    reading('ok', gate); // this tab's probe waits, so its read of the row is old when its write comes
     const stale = svc.patch(id, { roots: [R('reports'), R('cents', ['job-hunt'])], base: baseOf() }); // the full list as this tab last saw it
     await new Promise((r) => setTimeout(r, 300));
-    const other = JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['atlas'], folders: [] }] }); // another tab removed cents
+    const other = JSON.stringify({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: ['atlas'], folders: [] }] }); // another tab removed cents
     handle.sqlite.prepare('update mcp_servers set config_json = ?').run(other);
     writeFileSync(gate, '');
     await rejects(stale, ConflictException, 'This server changed elsewhere. Reload and try again.');
@@ -782,7 +766,7 @@ describe('PATCH roots', () => {
     });
     it('a write landing after the read of the row but before the delete leaves the row (the delete is conditioned on the config read)', async () => {
       const id = await two();
-      const other = JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['atlas'], folders: [] }, { root: join(home, 'cents'), include: [], folders: [] }] });
+      const other = JSON.stringify({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: ['atlas'], folders: [] }, { root: join(home, 'cents'), include: [], folders: [] }] });
       const real = handle.db.delete.bind(handle.db);
       const spy = vi.spyOn(handle.db, 'delete').mockImplementation(((t: never) => { handle.sqlite.prepare('update mcp_servers set config_json = ?').run(other); return real(t); }) as never);
       expect(() => svc.remove(id, { base: baseOf() })).toThrow(ConflictException);
@@ -793,7 +777,7 @@ describe('PATCH roots', () => {
   it('C1: a roots PATCH for a row deleted meanwhile is a 404, not a 409', async () => {
     const { id } = await addReports();
     const gate = join(home, 'gate');
-    install(`slow ${gate}`);
+    reading('ok', gate);
     const p = svc.patch(id, { roots: [R('reports')], base: baseOf() });
     await new Promise((r) => setTimeout(r, 300));
     handle.sqlite.prepare('delete from mcp_servers').run();
@@ -835,7 +819,7 @@ describe('PATCH roots', () => {
     it('R2-10: nothing is logged as patched when the write lost to another write (409)', async () => {
       const { id } = await addReports();
       vi.spyOn(Logger.prototype, 'log');
-      const other = JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['atlas'], folders: [] }] });
+      const other = JSON.stringify({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: ['atlas'], folders: [] }] });
       const real = handle.db.update.bind(handle.db);
       const spy = vi.spyOn(handle.db, 'update').mockImplementation(((t: never) => { handle.sqlite.prepare('update mcp_servers set config_json = ?').run(other); return real(t); }) as never);
       await rejects(svc.patch(id, { roots: [R('reports', ['atlas', 'job-hunt'])], base: baseOf() }), ConflictException);
@@ -846,7 +830,7 @@ describe('PATCH roots', () => {
       const { id } = await addReports();
       const seen = baseOf();
       const gate = join(home, 'gate');
-      install(`slow ${gate}`);
+      reading('ok', gate);
       const a = svc.patch(id, { roots: [R('reports', ['atlas', 'job-hunt'])], base: seen });
       const b = svc.patch(id, { roots: [R('reports'), R('cents', [])], base: seen });
       await new Promise((r) => setTimeout(r, 300)); // both have read the row and started their probe
@@ -880,7 +864,7 @@ describe('PATCH roots', () => {
       mkdirSync(join(home, 'real/deep'), { recursive: true });
       symlinkSync(join(home, 'real'), join(home, 'link'));
       symlinkSync(join(home, 'real'), join(home, 'link2'));
-      handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'link'), include: [] }, { root: join(home, 'link2'), include: [] }, { root: join(home, 'real/deep'), include: [] }] }));
+      handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: '/old/reports-mcp', roots: [{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'link'), include: [] }, { root: join(home, 'link2'), include: [] }, { root: join(home, 'real/deep'), include: [] }] }));
       return id;
     };
     it('R3-1: trashing a moved root succeeds while another root sits inside its target', async () => {
@@ -906,7 +890,7 @@ describe('PATCH roots', () => {
       const id = await setup();
       mkdirSync(join(home, 'y/specs'), { recursive: true });
       const before = stored();
-      await rejects(svc.patch(id, { roots: [R('reports'), R('cents/specs', []), R('y/specs', [])], base: baseOf() }), BadRequestException, 'Another report folder is already named specs.');
+      await rejects(svc.patch(id, { roots: [R('reports'), R('cents/specs', []), R('y/specs', [])], base: baseOf() }), BadRequestException, 'Another context folder is already named specs.');
       expect(stored()).toBe(before);
     });
     it('K-A6: two roots whose paths share a prefix but not a folder both save', async () => {
@@ -915,7 +899,7 @@ describe('PATCH roots', () => {
       expect((await svc.patch(id, { roots: [R('reports'), R('cents', []), R('cents-x', [])], base: baseOf() })).roots!.map((r) => r.name)).toEqual(['reports', 'cents', 'cents-x']);
     });
     it('K-C3 / R3-5: a vanished tick on add names the folder as typed', async () => {
-      await rejects(addReports(join(home, 'cents') + '/', ['gone']), ConflictException, `${join(home, 'cents') + '/'}: Not a folder in your reports: "gone"`);
+      await rejects(addReports(join(home, 'cents') + '/', ['gone']), ConflictException, `${join(home, 'cents') + '/'}: Not a folder in it: "gone"`);
     });
     it('an unrelated new root next to a dead one still saves', async () => {
       const id = await setup();
@@ -925,13 +909,13 @@ describe('PATCH roots', () => {
   });
   it('a custom row refuses roots; an empty list is refused', async () => {
     const c = await svc.add({ kind: 'custom', name: 'C', command: custom() });
-    await rejects(svc.patch(c.id, { roots: [R('reports')], base: baseOf() }), BadRequestException, 'Only Reports has folders.');
+    await rejects(svc.patch(c.id, { roots: [R('reports')], base: baseOf() }), BadRequestException, 'Only context folders have folders.');
     const { id } = await addReports();
-    await rejects(svc.patch(id, { roots: [], base: [] }), BadRequestException, 'Reports needs at least one folder.');
+    await rejects(svc.patch(id, { roots: [], base: [] }), BadRequestException, 'Context folders need at least one folder.');
   });
   it('a stored roots: [] does not throw in list or view', async () => {
     const { id } = await addReports();
-    handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: join(bin, 'reports-mcp'), roots: [] }));
+    handle.sqlite.prepare('update mcp_servers set config_json = ?').run(JSON.stringify({ bin: '/old/reports-mcp', roots: [] }));
     expect(svc.list().servers[0]).toMatchObject({ roots: [] });
     expect((await svc.patch(id, { roots: [R('reports')], base: baseOf() })).roots).toHaveLength(1); // the roots PATCH repairs it
   });
@@ -941,7 +925,7 @@ describe('F3: ~/reports itself must pass the home, hidden and node_modules rules
   const R = () => join(home, 'reports');
   const HOME_MSG = 'The folder must be inside your home folder, not your home folder itself.';
   const OUT_MSG = 'The folder must be inside your home folder.';
-  const HIDDEN_MSG = 'A hidden folder or node_modules cannot be a report folder.';
+  const HIDDEN_MSG = 'A hidden folder or node_modules cannot be a context folder.';
   /** Make `<home>/reports` a symlink to `target` (the plain folder the beforeEach made goes away). */
   const relink = (target: string) => { rmSync(R(), { recursive: true }); symlinkSync(target, R()); };
   let outside: string;
@@ -1011,7 +995,7 @@ describe('F3: ~/reports itself must pass the home, hidden and node_modules rules
 });
 
 describe('reportsLink', () => {
-  it('serves only the asked folders that are ticked, from the roots that still pass, while the row is enabled', async () => {
+  it('gives the ticked folders of the roots that still pass, while the row is enabled', async () => {
     opts.cfg.allowCustomMcp = true;
     mkdirSync(join(home, 'notes'));
     await svc.add({ kind: 'custom', name: 'Mine', command: custom() }); // an enabled row that is not Reports
@@ -1021,7 +1005,6 @@ describe('reportsLink', () => {
     await svc.patch(v.id, { features: [] });
     const link = () => reportsLink(handle, opts.cfg, home);
     expect(link()!.roots).toEqual([{ root: join(home, 'reports'), include: ['atlas'] }, { root: join(home, 'notes'), include: ['atlas', 'job-hunt'] }]);
-    expect(link()!.argv(['notes/job-hunt', 'reports/job-hunt', 'reports/atlas'])).toEqual([join(bin, 'reports-mcp'), `--dir=${join(home, 'reports')}`, `--dir=${join(home, 'notes')}`, '--include=reports/atlas,notes/job-hunt', '--max-calls=10000']);
     opts.cfg.allowCustomMcp = false; // notes is now refused; reports still passes
     expect(link()!.roots).toEqual([{ root: join(home, 'reports'), include: ['atlas'] }]);
     rmSync(join(home, 'reports'), { recursive: true });
@@ -1034,18 +1017,9 @@ describe('reportsLink', () => {
 
 describe('tool call limit', () => {
   const setCalls = (n: number) => handle.sqlite.prepare('update profile set tool_calls = ?').run(n);
-  it.each([1, 8, 50])('toolCalls=%i: the launch argv and the row view both carry it', async (n) => {
+  it.each([1, 8, 50])('toolCalls=%i is what one answer may use', async (n) => {
     await addReports();
     setCalls(n);
-    const want = `--max-calls=${n}`;
     expect(enabledFor(handle, opts.cfg, 'chat', home)).toMatchObject([{ calls: n }]);
-    expect(enabledFor(handle, opts.cfg, 'chat', home)[0].argv.at(-1)).toBe(want);
-    expect(svc.list().servers[0]).toMatchObject({ argv: expect.arrayContaining([want]) });
-    expect((svc.list().servers[0] as { argv: string[] }).argv.at(-1)).toBe(want);
-  });
-  it('test() launches the probe with the limit too', async () => {
-    const v = await addReports();
-    setCalls(50);
-    expect(((await svc.test(v.id)) as { argv: string[] }).argv.at(-1)).toBe('--max-calls=50');
   });
 });
