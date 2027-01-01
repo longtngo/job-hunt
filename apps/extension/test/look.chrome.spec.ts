@@ -144,6 +144,18 @@ describe('plus sign look follows the page (real Chrome)', () => {
     await setLook(null);
   });
 
+  it('the check of a job already in Job hunt has no fill, on a light and on a dark page', async () => {
+    h.api.known.add(JOB);
+    await h.context.route('https://boards.greenhouse.io/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: page(route.request().url().endsWith('dark') ? 'body{background:#101418}' : '') }));
+    for (const at of ['light', 'dark']) {
+      const p = await h.context.newPage();
+      await p.goto(`https://boards.greenhouse.io/${at}`);
+      await settle(p, 'rgba(0, 0, 0, 0)', () => bg(p, 'data-jh-plus', 'known'), at);
+      await p.close();
+    }
+  });
+
   it('toggling class="dark" on html flips the badge within a second, and back', async () => {
     const p = await open(page('body{background:#fff}html.dark body{background:#111}'), 'light');
     await settle(p, LIGHT_BADGE, badge(p), 'start was not light');

@@ -13,8 +13,11 @@ const CSS = `
   transition:background .12s,transform .12s}
 .badge:hover{background:#d3dad7}
 .badge:focus-visible{outline:2px solid #2f6b5e;outline-offset:3px}
+/* Never in a selection: copied or dragged HTML holds the closed root's elements, and the page reads it (measured). */
+.badge{user-select:none}
 .badge svg{display:block;width:11px;height:11px}
 .badge.ok{background:#2d774b;border-color:#2d774b;color:#fff;cursor:default}
+.badge.known,.badge.known:hover{background:none;border-color:transparent;cursor:default}
 .badge.err{background:#ab4137;border-color:#ab4137;color:#fff}
 .badge.busy{border-color:transparent;color:#2f6b5e;cursor:progress}
 .badge.busy svg{display:none}

@@ -7,7 +7,7 @@
 import { TEXTS } from './texts';
 import { isHttpUrl, parseMessage, type Msg } from './messages';
 import { refreshFrom, storeFound, type StoredRule } from './rules';
-import { asFound, asPairing, isDesktop, sendLink, type Found, type SendResult } from './send';
+import { asFound, asPairing, isDesktop, lookUp, sendLink, type Found, type SendResult } from './send';
 import { stripTracking } from '@jh/shared';
 import { parseLook, type Look } from './content/look';
 import { dropQuestions, forgetTab, onFillMessage, startFill, targetChanged } from './fill/runs';
@@ -132,6 +132,16 @@ async function doSend(url: string): Promise<SendResult> {
   }
   console.log('[jh] send', sent, result.ok ? 'ok' : result.reason + (proofFailed ? ` (proof: ${proofFailed})` : ''));
   return result;
+}
+
+/**
+ * For the plus signs: whether Job hunt already has each of a page's links, in their order, or null. Silent: nobody asked
+ * for it.
+ */
+async function knownOf(urls: string[]): Promise<boolean[] | null> {
+  const s = await stored(['address', 'pairing']);
+  const known = await lookUp({ address: typeof s.address === 'string' ? s.address : '', pairing: asPairing(s.pairing) }, urls);
+  return known && urls.map((url) => known.includes(url));
 }
 
 // A content script's send. Once the app has a plus's (`mark`), every frame of the tab is told (no frameId), so the
@@ -296,6 +306,8 @@ async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<u
       return stateFor(sender);
     case 'send':
       return sendFrom(msg, sender);
+    case 'known':
+      return { known: await knownOf(msg.urls) };
     case 'hello':
       return helloFor(sender);
     case 'hide':

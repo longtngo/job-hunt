@@ -1,6 +1,7 @@
 // Sent state for this page visit, keyed by the resolved href (design: "Sent state is keyed by URL for the page
 // visit"), so a re-rendered or recycled link shows its state again. A Map is the whole of it.
-export type Sent = 'sending' | 'ok' | 'err';
+// `known`: nobody clicked it, and the app says it has the job (known.ts).
+export type Sent = 'sending' | 'ok' | 'err' | 'known';
 
 export const sentState = new Map<string, Sent>();
 

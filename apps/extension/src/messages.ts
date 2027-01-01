@@ -1,8 +1,13 @@
 // The message allowlist between a content script and the service worker (invariant 3). A message that does not
 // parse is null and the worker ignores it; nothing else the page can send reaches the network.
+/** How many links one `known` message may ask about. The answer costs the page one screen update, however many. */
+export const KNOWN_MAX = 200;
+
 export type Msg =
   // `mark`: a plus sent it, so the link's plus in every frame shows the check. The corner drop leaves it out.
   | { type: 'send'; url: string; mark?: true }
+  // Which of these links Job hunt already has.
+  | { type: 'known'; urls: string[] }
   | { type: 'state' }
   | { type: 'hello' }
   | { type: 'hide' }
@@ -53,6 +58,8 @@ export function parseMessage(m: unknown): Msg | null {
   switch (o.type) {
     case 'send':
       return isHttpUrl(o.url) ? { type: 'send', url: o.url, ...(o.mark === true && { mark: true }) } : null;
+    case 'known':
+      return Array.isArray(o.urls) && o.urls.length > 0 && o.urls.length <= KNOWN_MAX && o.urls.every(isHttpUrl) ? { type: 'known', urls: o.urls } : null;
     case 'state':
       return { type: 'state' };
     case 'hello':

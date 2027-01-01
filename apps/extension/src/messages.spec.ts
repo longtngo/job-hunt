@@ -20,6 +20,15 @@ describe('parseMessage', () => {
     expect(parseMessage({ type: 'open', page: 'options' })).toEqual({ type: 'open', page: 'options' });
   });
 
+  it('known: 1 to 200 http(s) links, or nothing', () => {
+    const url = 'https://boards.greenhouse.io/acme/jobs/1';
+    expect(parseMessage({ type: 'known', urls: Array(200).fill(url) })).toEqual({ type: 'known', urls: Array(200).fill(url) });
+    expect(parseMessage({ type: 'known', urls: Array(201).fill(url) })).toBeNull();
+    expect(parseMessage({ type: 'known', urls: [] })).toBeNull();
+    expect(parseMessage({ type: 'known', urls: [url, 'javascript:x'] })).toBeNull();
+    expect(parseMessage({ type: 'known', urls: url })).toBeNull();
+  });
+
   it('parses hello', () => {
     expect(parseMessage({ type: 'hello' })).toEqual({ type: 'hello' });
     expect(parseMessage({ type: 'hello', address: 'https://evil.example' })).toEqual({ type: 'hello' });

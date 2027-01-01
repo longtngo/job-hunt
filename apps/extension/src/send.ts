@@ -1,7 +1,8 @@
 // The only network calls the extension makes, and they only ever happen in the service worker: a
 // content-script fetch preflights and fails (design "API"). `f` is injectable so the unit specs drive these
 // without a browser; production passes the global fetch.
-import { PAIRING_CHALLENGE_HEADER, PAIRING_CODE_RE, PAIRING_HEADER, PAIRING_KEY_RE, PAIRING_PORTS, proofMessage } from '@jh/shared';
+import { PAIRING_CHALLENGE_HEADER, PAIRING_CODE_RE, PAIRING_HEADER, PAIRING_KEY_RE, PAIRING_PORTS, JOBS_BATCH_MAX, proofMessage, stripTracking, urlKey } from '@jh/shared';
+import type { CreateJobsResult } from '@jh/shared';
 import { TEXTS } from './texts';
 
 export type SendResult = { ok: true } | { ok: false; reason: string };
@@ -233,6 +234,37 @@ export async function sendLink(target: Target, url: string, f: FetchLike = fetch
   // Any 2xx is a check, including one that lists the url in `invalid` (user decision, Review Focus 3).
   const reason = await reasonOf(sent);
   return reason === null ? { ok: true, ...found } : { ok: false, reason, ...found, ...(sent.proofFailed && { proofFailed: sent.proofFailed }) };
+}
+
+/**
+ * Which of `urls` Job hunt already has, in any state; null when it cannot say, also when only a part failed. Not asked of a
+ * desktop app: a paired key may not look up jobs.
+ */
+export async function lookUp(target: Target, urls: string[], f: FetchLike = fetch): Promise<string[] | null> {
+  if (target.address === '' || isDesktop(target)) return null;
+  const keyOf = (url: string): string => {
+    const k = urlKey(url);
+    return 'invalid' in k ? '' : k.key;
+  };
+  // One link per job: the app answers a second link to it (view and apply) only with `repeatedInBatch`.
+  const byKey = new Map<string, string[]>();
+  for (const url of urls) {
+    const key = keyOf(url);
+    if (key !== '') byKey.set(key, [...(byKey.get(key) ?? []), url]);
+  }
+  const jobs = [...byKey.values()].map(([url]) => stripTracking(url));
+  const known: string[] = [];
+  for (let i = 0; i < jobs.length; i += JOBS_BATCH_MAX) {
+    const { res } = await postJobs(target, { urls: jobs.slice(i, i + JOBS_BATCH_MAX), dryRun: true }, f);
+    try {
+      if (!res?.ok) return null;
+      const { duplicates, archived } = (await res.json()) as CreateJobsResult;
+      for (const { url } of [...duplicates, ...archived]) known.push(...(byKey.get(keyOf(url)) ?? []));
+    } catch {
+      return null; // not the answer this extension knows
+    }
+  }
+  return known;
 }
 
 /** The origin and pairing key (null without one) a rules list was fetched with. */

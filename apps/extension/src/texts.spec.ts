@@ -10,6 +10,7 @@ describe('TEXTS', () => {
     expect(TEXTS.contextMenu).toBe('Send link to Job hunt');
     expect(TEXTS.plusLabel).toBe('Send to Job hunt');
     expect(TEXTS.sent).toBe('Sent to Job hunt');
+    expect(TEXTS.known).toBe('Already in Job hunt');
     expect(TEXTS.retry).toBe("Couldn't send - click to try again");
     expect(TEXTS.unreachable).toBe("Couldn't reach Job hunt - is it running?");
     expect(TEXTS.rulesUnavailable).toBe("Can't load job-link rules - right-click and drop still work");

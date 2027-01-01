@@ -51,6 +51,11 @@ export type FakeApi = {
   /** Answers POST /api/jobs only after this many milliseconds. A round trip long enough for the page's own
    *  reconcile batch to run while the request is in flight (measured: the plus's recorded href moves underneath it). */
   postDelayMs: number;
+  /** The links the app has: a plus lookup (a dry run with links) is answered from it and kept in `lookups`, not `requests`. */
+  known: Set<string>;
+  lookups: string[][];
+  /** Holds each lookup until it resolves. */
+  lookupGate: Promise<void> | null;
   /** Answers GET /api/job-link-rules with this status instead of 200. */
   rulesStatus: number;
   /** Answers GET /api/job-link-rules only after this many milliseconds, so concurrent callers overlap on the wire. */
@@ -93,6 +98,9 @@ export async function startFakeApi(own = new Set<string>()): Promise<FakeApi> {
     postStatus: null,
     hangPost: false,
     postDelayMs: 0,
+    known: new Set(),
+    lookups: [],
+    lookupGate: null,
     rulesStatus: 200,
     rulesDelayMs: 0,
     rulesBody: null,
@@ -106,6 +114,18 @@ export async function startFakeApi(own = new Set<string>()): Promise<FakeApi> {
     req.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8');
       const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      const asked = path === '/api/jobs' ? (JSON.parse(body || '{}') as { urls?: string[]; dryRun?: boolean }) : {};
+      // A paired app is never to be asked: such a lookup is counted below, with every other request.
+      if (asked.dryRun && asked.urls?.length && !api.pairingKey) {
+        const urls = asked.urls;
+        api.lookups.push(urls);
+        const has = (url: string): boolean => api.known.has(url);
+        void Promise.resolve(api.lookupGate).then(() => {
+          res.writeHead(201, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ created: [], new: urls.filter((u) => !has(u)), duplicates: urls.filter(has).map((url) => ({ url, id: 1, status: 'done' })), archived: [], invalid: [], repeatedInBatch: [] }));
+        });
+        return;
+      }
       requests.push({ method: req.method ?? '', path, headers: req.headers, body });
       const reply = (status: number, value: unknown): void => {
         res.writeHead(status, { 'content-type': 'application/json' });

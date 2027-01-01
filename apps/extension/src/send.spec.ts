@@ -16,7 +16,7 @@ import {
   PROBE_MS,
   proofOf,
   SEND_TIMEOUT_MS,
-  sendLink,
+  lookUp, sendLink,
   testApp,
 } from './send';
 import type { FetchLike, Found, Target } from './send';
@@ -194,6 +194,44 @@ describe('testApp', () => {
 
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const KEY2 = 'B'.repeat(43);
+
+describe('lookUp', () => {
+  const view = 'https://jobs.lever.co/acme/1?utm_source=x';
+  const apply = 'https://jobs.lever.co/acme/1/apply';
+  const other = 'https://jobs.lever.co/acme/2';
+  const closed = 'https://jobs.lever.co/acme/3';
+  const none = { created: [], new: [], duplicates: [], archived: [], invalid: [], repeatedInBatch: [] };
+
+  it('asks once per job, as a dry run without tracking, and answers every link of a known job', async () => {
+    const { f, calls } = fakeFetch([{ status: 201, body: { ...none, new: [other], duplicates: [{ url: 'https://jobs.lever.co/acme/1', id: 7, status: 'done' }], archived: [{ url: closed, id: 8, archivedAt: '' }] } }]);
+    expect(await lookUp({ address: ORIGIN }, [view, other, apply, closed], f)).toEqual([view, apply, closed]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).toBe(JSON.stringify({ urls: ['https://jobs.lever.co/acme/1', other, closed], dryRun: true }));
+  });
+
+  it('asks 50 jobs at a time, one call after the other, and one failed call makes the whole answer unsure', async () => {
+    const urls = Array.from({ length: 120 }, (_, i) => `https://jobs.lever.co/acme/n${i}`);
+    const hit = (url: string) => ({ status: 201, body: { ...none, duplicates: [{ url, id: 1, status: 'applied' }] } });
+    const { f, calls } = fakeFetch([hit(`${urls[0]}`), hit(`${urls[50]}`), hit(`${urls[119]}`)]);
+    expect(await lookUp({ address: ORIGIN }, urls, f)).toEqual([urls[0], urls[50], urls[119]]);
+    expect(calls.map((c) => (JSON.parse(c.body) as { urls: string[] }).urls.length)).toEqual([50, 50, 20]);
+    expect(await lookUp({ address: ORIGIN }, urls, fakeFetch([hit(`${urls[0]}`), new Error('down')]).f)).toBeNull();
+  });
+
+  it('says it cannot tell: app off, refused, or an answer without the lists', async () => {
+    for (const reply of [new Error('down'), { status: 500, body: none }, { status: 201, body: {} }]) {
+      expect(await lookUp({ address: ORIGIN }, [other], fakeFetch([reply]).f)).toBeNull();
+    }
+  });
+
+  it('asks nothing without an address, or of a desktop app', async () => {
+    const { f, calls } = fakeFetch([{ status: 201, body: none }]);
+    expect(await lookUp({ address: '' }, [other], f)).toBeNull();
+    expect(await lookUp({ address: 'http://127.0.0.1:27481', pairing: { port: 27481, key: KEY } }, [other], f)).toBeNull();
+    expect(await lookUp({ address: ORIGIN }, ['https://www.linkedin.com/feed/'], f)).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+});
 
 describe('pairing primitives', () => {
   it('parsePairingCode trims and checks shape and port', () => {

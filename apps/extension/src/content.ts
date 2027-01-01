@@ -15,6 +15,7 @@ import { hasForm, watchForm } from './content/form-check';
 import { handleFor, matchedCount, plusStarts, setState, startPlus, stopPlus } from './content/plus';
 import { startHandshake } from './content/handshake';
 import { isWatching, parseLook, setLook, sheetCount, stopLook } from './content/look';
+import { onJobSite } from './content/known';
 import { STATE_RETRY_MS, STATE_TRIES } from './content/state';
 import { isHttpUrl } from './messages';
 
@@ -132,7 +133,8 @@ function askState(attempt = 0, ask = ++asked): void {
       stopPlus();
       return;
     }
-    startPlus(makeMatcher(compileRules(rules)));
+    const compiled = compileRules(rules);
+    startPlus(makeMatcher(compiled), onJobSite(compiled, location.origin));
   });
 }
 

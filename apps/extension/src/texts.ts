@@ -151,6 +151,7 @@ export const TEXTS = {
     new: 'Not filled yet',
   },
   sent: 'Sent to Job hunt',
+  known: 'Already in Job hunt',
   retry: "Couldn't send - click to try again",
   unreachable: "Couldn't reach Job hunt - is it running?",
   refused: (code: number) => `Job hunt refused the link (HTTP ${code})`,

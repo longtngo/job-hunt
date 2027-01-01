@@ -8,6 +8,7 @@
 import { TEXTS } from '../texts';
 import { type PlusHandle } from './capture';
 import { failText } from './corner';
+import { askAgain, askKnown, startKnown, stopKnown } from './known';
 import { placePlus, type Placement } from './placement';
 import { sentState, type Sent } from './state';
 import { makeStyleSheet } from './styles';
@@ -93,6 +94,8 @@ export function stopPlus(): void {
   observer = null;
   if (typeof navigation !== 'undefined') navigation.removeEventListener('currententrychange', onNavigate);
   document.removeEventListener('DOMContentLoaded', fullScan);
+  document.removeEventListener('visibilitychange', onShown);
+  stopKnown();
   window.removeEventListener('load', onLoad);
   for (const plus of pluses.values()) {
     plus.host.remove();
@@ -110,7 +113,13 @@ function onNavigate(): void {
   schedule();
 }
 
-export function startPlus(check: Matcher): void {
+/** Back on the tab: a job may have been added or deleted elsewhere. Trusted only, or the page could make us ask. */
+function onShown(event: Event): void {
+  if (event.isTrusted && document.visibilityState === 'visible') askAgain(Array.from(pluses.values(), (p) => p.href));
+}
+
+/** `ask`: may this document ask the app which jobs it has (known.ts, onJobSite)? */
+export function startPlus(check: Matcher, ask = false): void {
   // Already running (the observer is the running marker): a second start would double every listener and plus.
   if (observer !== null) return;
   // ponytail: the ceiling is a start-up cost on EVERY page, job links or not. Measured at 4x throttle: a ~95-100 ms
@@ -122,6 +131,8 @@ export function startPlus(check: Matcher): void {
   // off `document_start`.
   starts += 1;
   matcher = check;
+  if (ask) startKnown(showKnown);
+  document.addEventListener('visibilitychange', onShown);
   // Kept across stopPlus: look.ts holds every sheet it is given, so a new one per restart would pile up.
   sheet ??= makeStyleSheet();
 
@@ -421,6 +432,7 @@ function consider(link: HTMLAnchorElement): void {
   place(link, p, placement);
   // A plus built after its href was sent (a re-created link, a second list item on that href) shows that state.
   render(p);
+  askKnown(href);
 }
 
 /** The href moved: keep the same host, update the record when it still matches, drop it when it does not. */
@@ -452,6 +464,7 @@ function refresh(link: HTMLAnchorElement, p: Plus): void {
   p.href = href;
   checkPosition(link, p);
   render(p);
+  askKnown(href);
 }
 
 /** Is the host still where it was put? That is NOT the question `placePlus` answers: a slot can still hold its host
@@ -617,7 +630,11 @@ function build(link: HTMLAnchorElement, scope: Element, placement: Placement, hr
   const bub = document.createElement('div');
   bub.className = 'bub';
   root.append(badge, bub);
-  if (placement.mode === 'inside') host.setAttribute('aria-hidden', 'true');
+  if (placement.mode === 'inside') {
+    host.setAttribute('aria-hidden', 'true');
+    // The badge too: its title would still join the link's accessible name (measured).
+    badge.setAttribute('aria-hidden', 'true');
+  }
 
   const p: Plus = {
     host,
@@ -639,11 +656,15 @@ function build(link: HTMLAnchorElement, scope: Element, placement: Placement, hr
 function render(p: Plus): void {
   const state = sentState.get(p.href);
   p.bub.classList.remove('show');
-  p.badge.className = state === 'ok' ? 'badge ok' : state === 'err' ? 'badge err' : state === 'sending' ? 'badge busy' : 'badge';
-  p.glyph.setAttribute('d', state === 'ok' ? GLYPH.check : state === 'err' ? GLYPH.x : GLYPH.plus);
+  const label = state === 'err' ? TEXTS.retry : state === 'ok' ? TEXTS.sent : state === 'known' ? TEXTS.known : TEXTS.plusLabel;
+  p.badge.className = state === undefined ? 'badge' : `badge ${state === 'sending' ? 'busy' : state}`;
+  p.glyph.setAttribute('d', state === 'ok' || state === 'known' ? GLYPH.check : state === 'err' ? GLYPH.x : GLYPH.plus);
+  p.badge.title = label;
   // Only an `after` plus is labelled: inside a link the host is aria-hidden and must stay out of the name.
   if (p.mode === 'after') {
-    p.badge.setAttribute('aria-label', state === 'err' ? TEXTS.retry : state === 'ok' ? TEXTS.sent : TEXTS.plusLabel);
+    p.badge.setAttribute('aria-label', label);
+    // Still a tab stop: focus that skips a link would tell the page the app has its job.
+    p.badge.setAttribute('aria-disabled', String(state === 'known'));
   }
 }
 
@@ -655,9 +676,9 @@ function activate(p: Plus): void {
     return;
   }
   const state = sentState.get(p.href);
-  // A check ignores further clicks. A send already in flight is not posted twice; the app de-duplicates anyway,
+  // A check, green or grey, ignores further clicks. A send already in flight is not posted twice; the app de-duplicates anyway,
   // but two posts for one click is not what the user asked for.
-  if (state === 'ok' || state === 'sending') return;
+  if (state === 'ok' || state === 'known' || state === 'sending') return;
   setState(p.href, 'sending');
   // The href THIS click is about, captured now. The reconcile batch can move `p.href` while the reply is in flight,
   // and the reply must not mark the href it moved to (finding 1: measured - the moved-to href showed a check it never
@@ -708,6 +729,21 @@ function send(p: Plus, href: string): void {
 export function setState(href: string, state: Sent): void {
   sentState.set(href, state);
   for (const q of pluses.values()) if (q.href === href) render(q);
+}
+
+/** The app's answer. What a click did, or is doing, wins over it, whenever it lands. */
+function showKnown(asked: string[], known: readonly unknown[]): void {
+  const drawn = new Set<string>();
+  for (const [i, href] of asked.entries()) {
+    const now = sentState.get(href);
+    if (now !== undefined && now !== 'known') continue;
+    const has = known[i] === true;
+    if (has === (now === 'known')) continue;
+    if (has) sentState.set(href, 'known');
+    else sentState.delete(href);
+    drawn.add(href);
+  }
+  for (const p of pluses.values()) if (drawn.has(p.href)) render(p);
 }
 
 function fail(p: Plus, href: string, reason: string): void {

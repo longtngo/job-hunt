@@ -2,6 +2,19 @@
 
 Sends a job link to Job hunt, and fills in an application form you have open. Built as an unpacked Manifest V3 extension.
 
+## Plus signs
+
+A plus sign after a job link sends that job to Job hunt. On LinkedIn, Dice, Built In, Greenhouse, Lever, Ashby,
+SmartRecruiters and Jobvite, a grey check instead of the plus means the job is already there, in any state: to decide,
+applied, passed or closed. The extension looks this up by itself, for the links that get a plus, when a page opens, when
+links are added to it, and when you come back to its tab.
+
+- With the app off or out of reach you see plus signs only. Sending a job twice adds no second copy.
+- Paired with the desktop app there are no grey checks: its pairing code may add jobs, not look them up.
+- Everywhere else, company pages included, you see plus signs only. A page could find out which jobs it names are in your
+  Job hunt by timing how fast the checks are drawn, so no other site gets them. The job sites above still could.
+- On a page that never stops adding links, the lookups slow down after 1,000 links.
+
 ## Fill the form
 
 Press **Fill the form** on an application page, click the toolbar icon, use the same item in the right-click menu, or

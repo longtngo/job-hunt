@@ -26,6 +26,7 @@ beforeEach(async () => {
   asks = [];
   tell = [];
   vi.stubGlobal('window', { top: null });
+  vi.stubGlobal('location', { origin: 'https://acme.com' });
   vi.stubGlobal('chrome', {
     runtime: {
       id: 'x',
