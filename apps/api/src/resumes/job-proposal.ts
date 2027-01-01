@@ -282,6 +282,15 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId, over }: {
   const firstOf = (job: string | null, gone?: Set<string | null>) =>
     [...ctx.lines.values()].find((l) => (job === null ? l.kind === 'summary' : l.job === job) && !gone?.has(l.id))?.id;
 
+  /** A request's new line may be one that was taken out: its card comes back with the new words, so no second card prints the line twice.
+   * The same words fit anywhere; another word only fits under a job on a fact it shares, and only where the card still holds the AI's own
+   * words, so what the person typed is never overwritten. Of two that fit, the one with the same words, else the first. */
+  const backOf = (under: string, text: string, facts: string[]) => {
+    const takenOut = changes.filter((c) => c.lineId === null && c.status === 'old' && c.job === under);
+    return takenOut.find((c) => bare(c.text) === bare(text))
+      ?? (under === 'summary' ? undefined : takenOut.find((c) => c.text === c.ai && c.facts?.some((f) => facts.includes(f.id))));
+  };
+
   let adds = 0;
   for (const a of reply.adds) {
     const text = oneLine(a.text);
@@ -309,9 +318,13 @@ export function fromJobReply({ reply, terms, ctx, offers, sent, newId, over }: {
       const placed = a.after === null
         ? group?.[0] !== firstOf(a.under === 'summary' ? null : a.under)
         : !!lineAt(a.after) && !!group?.includes(a.after);
+      // A line taken out and asked for again lands on its own card.
+      const back = over ? backOf(a.under, text, known.map((f) => f.id)) : undefined;
       if (land({
-        lineId: null, job: a.under, kind: 'added', old: '', ai: text, text, reason: why(a.reason),
+        id: back?.id ?? newId(), lineId: null, job: a.under, kind: 'added', old: '', ai: text, text, reason: why(a.reason),
         facts: known.map((f) => ({ id: f.id, text: ctx.record.get(f.id)! })),
+        // A note for a term the person said they used stays that term's.
+        ...(back && { terms: back.terms.filter((t) => says(text, t)) }),
         ...(placed && { after: a.after }),
         ...(ask && { ask: { words: ask, ok: false } }),
       })) adds++;

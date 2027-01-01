@@ -18,7 +18,7 @@ const career: Career = {
   lists: [rec('tools', 'Tools: Git, Make')],
   jobs: [
     job('j1', 'Northwind Labs', [rec('a', 'Built a billing service'), rec('b', 'Helped move the pager'), rec('c', 'Wrote the deploy scripts'), rec('d', 'Cut alerts by 40%'), rec('f', 'Set up the queues', { off: true })]),
-    job('j2', 'Globex', [rec('g', 'Fixed the import'), rec('h', 'Answered support mail')]),
+    job('j2', 'Globex', [rec('g', 'Fixed the import'), rec('h', 'Answered support mail'), rec('p', 'Watched the imports', { off: true })]),
   ],
 };
 const block = (l: Line): Block => ({ kind: 'bullet', text: l.text, runs: [], ids: [l.id] });
@@ -242,6 +242,85 @@ describe('a request on a job’s draft (backlog 250)', () => {
   it('prints no line twice', () => {
     const one = ask(NEW, { rewords: [{ lineId: 'c', text: 'Wrote deploy scripts' }] }).draft;
     expect(ask(one, { rewords: [{ lineId: 'a', text: 'Wrote deploy scripts' }] }).said).toBe('It reads like that already.');
+  });
+
+  describe('an added line asked for again (backlog 296)', () => {
+    const added = (under: string, facts: string[], text: string) => ({ adds: [{ under, after: null, facts, text }] });
+    /** A note taken out in the window: its words stand, and the line prints nothing. */
+    const note = (id: string, text: string, facts: string[] = ['f'], under = 'j1'): WordingChange => ({
+      id, lineId: null, job: under, kind: 'added', old: '', ai: text, text, terms: [], plus: [], reason: 'why', checked: null, status: 'old',
+      facts: facts.map((f) => ({ id: f, text: ctx.record.get(f)! })),
+    });
+    const cards = (draft: WordingDraft) => draft.changes.map((c) => [c.id, c.status, c.text]);
+
+    it('the same words bring the taken-out card back, and make no second one', () => {
+      const one = ask(NEW, added('summary', ['a'], 'Built a billing service too.'));
+      const id = one.draft.changes[0].id;
+      const two = ask(press(one.draft, id, { status: 'old' }), added('summary', ['a'], 'Built a billing service too.'));
+      expect(cards(two.draft)).toEqual([[id, 'new', 'Built a billing service too.']]);
+      expect(two.landed).toEqual([id]);
+    });
+
+    it('other words of a fact taken out under the job come back on that card', () => {
+      const one = ask(NEW, added('j1', ['f'], 'Set up the queues'));
+      const id = one.draft.changes[0].id;
+      const two = ask(press(one.draft, id, { status: 'old' }), added('j1', ['f'], 'Set the queues up'));
+      expect(cards(two.draft)).toEqual([[id, 'new', 'Set the queues up']]);
+      expect(two.draft.changes[0].facts).toEqual(one.draft.changes[0].facts);
+    });
+
+    it('words of the person are kept, and a new card is made', () => {
+      const one = ask(NEW, added('j1', ['f'], 'Set up the queues'));
+      const id = one.draft.changes[0].id;
+      const mine = press(one.draft, id, { text: 'Watched the queues myself', status: 'old' });
+      const two = ask(mine, added('j1', ['f'], 'Set the queues up'));
+      expect(cards(two.draft)).toEqual([[id, 'old', 'Watched the queues myself'], [two.draft.changes[1].id, 'new', 'Set the queues up']]);
+      expect(mine.changes[0].text).toBe('Watched the queues myself');
+    });
+
+    it('the summary takes no fact to match on: other words make a new card', () => {
+      const one = ask(NEW, added('summary', ['a'], 'Built a billing service too.'));
+      const id = one.draft.changes[0].id;
+      const two = ask(press(one.draft, id, { status: 'old' }), added('summary', ['a'], 'Builds back ends and billing'));
+      expect(cards(two.draft)).toEqual([[id, 'old', 'Built a billing service too.'], [two.draft.changes[1].id, 'new', 'Builds back ends and billing']]);
+    });
+
+    it('a note for a term the person used keeps the term when it comes back', () => {
+      const one = draftOf({ ...note('n1', 'Set up the queues'), terms: ['queues', 'Kafka'] });
+      const two = ask(one, added('j1', ['f'], 'Set up the queues'));
+      expect(two.draft.changes.map((c) => [c.id, c.status, c.terms])).toEqual([['n1', 'new', ['queues']]]);
+    });
+
+    it('another job with the same words makes a new card', () => {
+      const one = ask(NEW, added('j1', ['f'], 'Set up the queues'));
+      const id = one.draft.changes[0].id;
+      const two = ask(press(one.draft, id, { status: 'old' }), added('j2', ['p'], 'Set up the queues'));
+      expect(cards(two.draft)).toEqual([[id, 'old', 'Set up the queues'], [two.draft.changes[1].id, 'new', 'Set up the queues']]);
+    });
+
+    it('of two taken-out cards, the one with the same words, else the first', () => {
+      const two = draftOf(note('n1', 'Set up the queues'), note('n2', 'Set the queues up'));
+      expect(cards(ask(two, added('j1', ['f'], 'Set the queues up')).draft)).toEqual([['n1', 'old', 'Set up the queues'], ['n2', 'new', 'Set the queues up']]);
+      expect(cards(ask(two, added('j1', ['f'], 'Watched the queues')).draft)).toEqual([['n1', 'new', 'Watched the queues'], ['n2', 'old', 'Set the queues up']]);
+    });
+
+    it('prints the line once through take out, ask again and put back, twice over', () => {
+      const stands = (draft: WordingDraft) => printedOf(draft).lines.filter((t) => ['Set up the queues', 'Set the queues up'].includes(t));
+      // Every card left at its old words, which is what "Use the new version" does to it.
+      const putBack = (draft: WordingDraft) => draft.changes.filter((c) => c.status === 'old').reduce((d, c) => press(d, c.id, { status: 'new' }), draft);
+      const stood = (draft: WordingDraft) => ({ cards: draft.changes.map((c) => [c.id, c.status, c.text]), prints: stands(draft) });
+      const one = ask(NEW, added('j1', ['f'], 'Set up the queues'));
+      const id = one.draft.changes[0].id;
+      expect(stands(one.draft)).toEqual(['Set up the queues']);
+      // Taken out, asked for again in the same words, put back: that one card, and the line once.
+      const gone = press(one.draft, id, { status: 'old' });
+      expect(stands(gone)).toEqual([]);
+      let draft = putBack(ask(gone, added('j1', ['f'], 'Set up the queues')).draft);
+      expect(stood(draft)).toEqual({ cards: [[id, 'new', 'Set up the queues']], prints: ['Set up the queues'] });
+      // Taken out again, asked for again in other words, put back: still that one card, and the line once.
+      draft = putBack(ask(press(draft, id, { status: 'old' }), added('j1', ['f'], 'Set the queues up')).draft);
+      expect(stood(draft)).toEqual({ cards: [[id, 'new', 'Set the queues up']], prints: ['Set the queues up'] });
+    });
   });
 
   it('counts a list’s new entries from what the draft has', () => {
