@@ -259,6 +259,25 @@ describe('essays', () => {
     expect(s.essay[0].prompt).toContain(DESCRIPTION);
   });
 
+  it('the essay draft carries the saved instructions; no other call does', async () => {
+    s.job(PAGE);
+    s.h.db.update(profile).set({ essayInstructions: 'Keep it under 60 words.' }).where(eq(profile.id, 1)).run();
+    const r = await done(start([field('a', 'Which TypeScript work are you proud of?'), essayField('w')]));
+    expect(s.essay[0].prompt).toContain('<essay-instructions>\nKeep it under 60 words.\n</essay-instructions>');
+    expect(s.map.length).toBeGreaterThan(0);
+    expect(s.map.every((c) => !c.prompt.includes('essay-instructions') && !c.prompt.includes('Keep it under 60 words.'))).toBe(true);
+    expect(item(r, 'a').state).toBe('left'); // the rest of the run is as before
+  });
+
+  it('a second fill reads what is stored by then: changed between two fills, the new text is used', async () => {
+    s.job(PAGE);
+    s.h.db.update(profile).set({ essayInstructions: 'First words.' }).where(eq(profile.id, 1)).run();
+    await done(start([essayField('w')]));
+    s.h.db.update(profile).set({ essayInstructions: 'Second words.' }).where(eq(profile.id, 1)).run();
+    await done(start([essayField('w')]));
+    expect(s.essay.map((c) => c.prompt.includes('Second words.'))).toEqual([false, true]);
+  });
+
   it('are dropped with an MCP server attached, when aimed, empty, over length, leaking, or failed', async () => {
     s.job(PAGE);
     const text: Record<string, unknown> = { aimed: { text: 'x', aimedAtAi: true }, empty: { text: '  ' }, long: { text: 'abcdef' }, leak: { text: 'Call 512 555 0100.' }, good: { text: 'Fine.' } };

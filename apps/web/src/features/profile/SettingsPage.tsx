@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { ApplicationDetails } from './ApplicationDetails';
 import { AppSettings } from './ChatSettings';
 import { ExtensionSettings } from './ExtensionSettings';
+import { EssayInstructions } from './EssayInstructions';
 import { focusLost } from '@/lib/return-focus';
 import { LabsSettings } from './LabsSettings';
 import { Learning } from './Learning';
@@ -45,6 +46,7 @@ const WRAP = 'grid grid-cols-[minmax(0,1fr)] wrap-anywhere [&_.flex]:flex-wrap [
 function Answers() {
   return useProfilePage((p) => (
     <ApplicationDetails p={p}>
+      <EssayInstructions p={p} />
       <Section id="saved-answers" title="Saved answers" hint="Answers you saved earlier. Essays are never saved."><SavedAnswers /></Section>
     </ApplicationDetails>
   ));

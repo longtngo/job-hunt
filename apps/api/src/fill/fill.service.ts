@@ -244,7 +244,7 @@ export class FillService implements OnModuleDestroy {
 
     if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, resume, saved, details)).then(() => this.trim());
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
-    if (job && drafts.length) void this.draft(run, drafts, job, resume, saved, details).then(() => this.trim());
+    if (job && drafts.length) void this.draft(run, drafts, job, resume, saved, details, prof.essayInstructions).then(() => this.trim());
     return this.reply(run);
   }
 
@@ -361,12 +361,12 @@ export class FillService implements OnModuleDestroy {
     }
   }
 
-  private async draft(run: Run, fields: Asked[], job: Job, resume: string | null, saved: SavedAnswer[], details: ApplyDetails) {
+  private async draft(run: Run, fields: Asked[], job: Job, resume: string | null, saved: SavedAnswer[], details: ApplyDetails, instructions: string | null) {
     const todo = [...fields];
     const worker = async () => {
       for (let f = todo.shift(); f && !run.ac.signal.aborted; f = todo.shift()) {
         await this.guarded(run, [f], async () => {
-          const prompt = prompts.applyEssay({ question: f.label, job: { company: job.company, title: job.title, description: job.description }, resume, max: f.maxLength });
+          const prompt = prompts.applyEssay({ question: f.label, job: { company: job.company, title: job.title, description: job.description }, resume, max: f.maxLength, instructions });
           const out = await this.call(run, 'applyEssay', () => runTask(this.models, 'applyEssay', prompt, ApplyEssayOutput, run.ac.signal));
           const text = out?.output.text.trim();
           run.items.set(f.id, !out || out.mcpAttached ? left(f, 'ai-failed')

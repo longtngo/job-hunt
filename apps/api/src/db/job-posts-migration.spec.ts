@@ -48,12 +48,12 @@ it('0044 keeps every row, adds job_posts with the design columns, cascades, and 
   const job = raw.prepare("insert into jobs (url, url_key, status, created_at, status_changed_at) values (?, ?, 'ingested', 1, 1)");
   job.run('u', 'u');
   job.run('v', 'v');
-  const rows = (db: Database.Database) => [db.prepare('select * from jobs').all(), db.prepare('select * from profile').all()];
+  const rows = (db: Database.Database) => [db.prepare('select * from jobs').all() as object[], db.prepare('select * from profile').all() as object[]];
   const before = rows(raw);
   raw.close();
 
   const h = await openDb(home);
-  expect(rows(h.sqlite)).toEqual(before);
+  expect(rows(h.sqlite)).toEqual([before[0], before[1].map((r) => ({ ...r, essay_instructions: null }))]);
   const columns = h.sqlite.prepare('pragma table_info(job_posts)').all() as { name: string; notnull: number }[];
   expect(columns.map((c) => c.name)).toEqual(['id', 'job_id', 'url', 'url_key', 'site', 'title', 'employer', 'confidence', 'created_at', 'removed_at', 'removed_by', 'linked_at']);
   expect(columns.filter((c) => !c.notnull).map((c) => c.name)).toEqual(['title', 'removed_at', 'removed_by', 'linked_at']);

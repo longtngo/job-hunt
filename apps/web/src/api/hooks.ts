@@ -306,7 +306,7 @@ export const useResearchRound = () => useApi((roundId: number) => api('POST', `r
 export const usePutProfile = () => useApi((b: { preferences?: Preferences; homeCity?: string | null; resumeText?: string; linkedinText?: string | null; autoDismiss?: AutoDismiss; scoreWeights?: Record<BreakdownKey, number>; useLearned?: boolean; learnRuleMin?: number; apply?: ApplyDetails; toolCalls?: number; dupAuto?: DupAuto }) => api('PUT', 'profile', b), ['profile', 'integrations', 'learning', 'ai-tools', 'resumes'], { silent: true }, { id: 'profile-put' }); // Preferences, Home city and Auto-dismiss show the error inline (a toast if the card is gone); every profile PUT runs one at a time, so a later choice is never overtaken
 /** Only what the person changed: the server merges it, so a page showing old values puts nothing else back. Chips go as added and removed. */
 export type ProfilePatch = { preferences?: Partial<Omit<Preferences, 'dealbreakers'>> & { dealbreakers?: { add: string[]; remove: string[] } }; autoDismiss?: Partial<AutoDismiss>; dupAuto?: Partial<DupAuto>; scoreWeights?: Partial<Record<BreakdownKey, number>>; homeCity?: string | null; useLearned?: boolean; learnRuleMin?: number; closedEveryHours?: ProfileData['closedEveryHours'];
-  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; toolCalls?: number; skillShare?: number;
+  apply?: { [K in keyof ApplyDetails]?: ApplyDetails[K] | null }; toolCalls?: number; skillShare?: number; essayInstructions?: string | null;
   /** An Undo's: the values it expects to replace. Another one stored is a 409 and nothing changes. */
   expect?: Pick<ProfilePatch, 'autoDismiss' | 'dupAuto' | 'closedEveryHours'> & { apply?: { fillSelfId?: boolean } } };
 

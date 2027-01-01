@@ -1,0 +1,1 @@
+ALTER TABLE `profile` ADD `essay_instructions` text;

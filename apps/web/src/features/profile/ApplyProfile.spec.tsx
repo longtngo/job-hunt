@@ -15,7 +15,7 @@ vi.mock('@/lib/messages', async (orig) => (await import('../../test/toasts')).re
 
 const profile = (o: object = {}) => ({
   preferences: {}, resumeFile: 'cv.pdf', resumeImportedAt: 1, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, homeCity: null, useLearned: true,
-  apply: {}, toolCalls: 8, ...o,
+  apply: {}, toolCalls: 8, essayInstructions: null, ...o,
 });
 type Body = Record<string, unknown>;
 /** Serves the profile and records every PATCH body; `answer` may answer one (else: merged as the server does, with what it replaced). */

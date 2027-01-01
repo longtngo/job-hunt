@@ -160,6 +160,26 @@ describe('routes', () => {
     }
     expect((await json('GET', '/profile')).body.toolCalls).toBe(50);
   });
+  it('PUT /profile essayInstructions: saves trimmed, blank becomes null, 2,001 after the trim is a 400 with a plain message', async () => {
+    expect((await json('GET', '/profile')).body.essayInstructions).toBeNull();
+    const v = (await json('GET', '/profile')).body.version;
+    expect((await json('PUT', '/profile', { essayInstructions: '  Keep it short.  ' })).body).toMatchObject({ essayInstructions: 'Keep it short.', version: v });
+    expect((await json('GET', '/profile')).body.essayInstructions).toBe('Keep it short.');
+    expect((await json('PUT', '/profile', { essayInstructions: '  \n ' })).body.essayInstructions).toBeNull();
+    expect((await json('PUT', '/profile', { essayInstructions: 'a'.repeat(2000) })).body.essayInstructions).toBe('a'.repeat(2000));
+    const bad = await json('PUT', '/profile', { essayInstructions: `  ${'a'.repeat(2001)}  ` });
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toBe('Essay instructions can be at most 2000 characters.');
+    expect((await json('GET', '/profile')).body.essayInstructions).toBe('a'.repeat(2000)); // the refused write stored nothing
+    expect((await json('PUT', '/profile', { essayInstructions: 5 } as never)).status).toBe(400);
+  });
+
+  it('PATCH /profile essayInstructions on its own saves; a PATCH of another field leaves it alone', async () => {
+    expect((await json('PATCH', '/profile', { essayInstructions: 'New words.' })).body.essayInstructions).toBe('New words.');
+    expect((await json('PATCH', '/profile', { autoDismiss: { enabled: true, below: 7, quiet: false } })).body.essayInstructions).toBe('New words.');
+    expect((await json('GET', '/profile')).body.essayInstructions).toBe('New words.');
+  });
+
   it('PUT /profile useLearned: a boolean saves; anything else is 400', async () => {
     expect((await json('PUT', '/profile', { useLearned: false })).body.useLearned).toBe(false);
     expect((await json('PUT', '/profile', { useLearned: 'no' })).status).toBe(400);

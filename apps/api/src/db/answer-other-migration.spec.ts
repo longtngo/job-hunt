@@ -48,7 +48,7 @@ it('0045 keeps every row, adds a nullable other_id with no foreign key, and the 
   raw.close();
 
   const h = await openDb(home);
-  expect(rows(h.sqlite)).toEqual(before.map((t, i) => (i === 2 ? t.map((r) => ({ ...r, other_id: null })) : t)));
+  expect(rows(h.sqlite)).toEqual(before.map((t, i) => (i === 2 ? t.map((r) => ({ ...r, other_id: null })) : i === 3 ? t.map((r) => ({ ...r, essay_instructions: null })) : t)));
   const columns = h.sqlite.prepare('pragma table_info(duplicate_answers)').all() as { name: string; notnull: number }[];
   expect(columns.map((c) => c.name)).toEqual(['id', 'job_id', 'run_id', 'same', 'at', 'other_id']);
   expect(columns.find((c) => c.name === 'other_id')!.notnull).toBe(0);

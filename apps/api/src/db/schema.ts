@@ -191,6 +191,8 @@ export const profile = sqliteTable('profile', {
   applyKeepOpenMin: integer('apply_keep_open_min').notNull().default(10),
   /** Most tool calls the AI may make per answer (chat, essay draft); 1-50. */
   toolCalls: integer('tool_calls').notNull().default(TOOL_CALLS_DEFAULT),
+  /** The candidate's own instructions for how essay drafts should read (Fill the form); null = none saved. */
+  essayInstructions: text('essay_instructions'),
   applyPaused: integer('apply_paused', { mode: 'boolean' }).notNull().default(false),
   /** Not read any more: the switch of Apply for me, removed (backlog 292). So are the other apply settings and the Greenhouse login of this table. */
   applyEnabled: integer('apply_enabled', { mode: 'boolean' }).notNull().default(false),

@@ -13,7 +13,7 @@ const realMatchMedia = window.matchMedia;
 afterEach(() => { window.matchMedia = realMatchMedia; });
 const phone = () => { window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }); };
 
-const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: { fullName: 'Alex Rivera' }, toolCalls: 8 };
+const PROFILE = { preferences: {}, resumeFile: null, resumeImportedAt: null, version: 1, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 5, quiet: false }, apply: { fullName: 'Alex Rivera' }, toolCalls: 8, essayInstructions: null };
 
 beforeEach(() => {
   localStorage.clear();
@@ -170,6 +170,12 @@ describe('SettingsPage', () => {
     expect(await screen.findByRole('heading', { name: 'Application details' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Saved answers' }).closest('section')?.id).toBe('saved-answers');
     expect((await screen.findByRole('link', { name: 'Saved answers' })).getAttribute('href')).toBe('#saved-answers');
+    // The essay instructions: inside Application answers, right before the saved answers.
+    const said = [...document.querySelectorAll('section[data-mark] h2')].map((h) => h.textContent);
+    expect(said.indexOf('Essay instructions')).toBeGreaterThan(said.indexOf('Voluntary questions'));
+    expect(said.indexOf('Essay instructions')).toBeLessThan(said.indexOf('Saved answers'));
+    expect(screen.getByRole('heading', { name: 'Essay instructions' }).closest('section')?.id).toBe('essay-instructions');
+    expect(screen.getByRole('button', { name: 'Add instructions' })).toBeTruthy();
   });
 
   it('a phone shows the list first; a page replaces it with its title focused, and Back returns to its row', async () => {

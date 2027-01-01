@@ -586,6 +586,33 @@ describe('I11 profile version', () => {
     expect(svc.get().version).toBe(v);
   });
 
+  it('essay instructions round-trip: trimmed on save, blank stored as null, and the version never moves', () => {
+    expect(svc.get().essayInstructions).toBeNull();
+    const v = svc.get().version;
+    expect(svc.update({ essayInstructions: '  Keep it under 60 words.  ' }).essayInstructions).toBe('Keep it under 60 words.');
+    expect(row().essayInstructions).toBe('Keep it under 60 words.');
+    expect(svc.update({ essayInstructions: '   \n  ' }).essayInstructions).toBeNull();
+    expect(row().essayInstructions).toBeNull();
+    expect(svc.get().version).toBe(v); // never bumps: no score goes stale
+  });
+
+  it('essay instructions: 2,000 characters after the trim save, 2,001 are refused', () => {
+    const v = svc.get().version;
+    expect(svc.update({ essayInstructions: `${'a'.repeat(2000)}  ` }).essayInstructions).toBe('a'.repeat(2000));
+    expect(() => svc.update({ essayInstructions: 'a'.repeat(2001) })).toThrow('Essay instructions can be at most 2000 characters.');
+    expect(() => svc.update({ essayInstructions: `  ${'a'.repeat(2001)}  ` })).toThrow(); // the trim does not save it
+    expect(svc.get().essayInstructions).toBe('a'.repeat(2000));
+    expect(svc.get().version).toBe(v);
+  });
+
+  it('a PATCH of another field leaves the essay instructions alone, and a PATCH of them replaces them', () => {
+    svc.update({ essayInstructions: 'Keep it short.' });
+    svc.patch({ autoDismiss: { enabled: true, below: 7, quiet: false } });
+    expect(svc.get().essayInstructions).toBe('Keep it short.');
+    expect(svc.patch({ essayInstructions: 'New words.' }).essayInstructions).toBe('New words.');
+    expect(svc.get().essayInstructions).toBe('New words.');
+  });
+
   it('useLearned is on by default, and switching it keeps the version', () => {
     expect(svc.get().useLearned).toBe(true);
     expect(svc.update({ useLearned: false }).useLearned).toBe(false);
@@ -665,7 +692,7 @@ describe('GET', () => {
   it('shape: defaults, then filled', async () => {
     // The 15th key: every install reads all 1 until the Score weights card saves. Spelled out, not DEFAULT_WEIGHTS, so a
     // change to the default breaks this pin instead of passing through it.
-    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, applyResume: null, applyResumeSource: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, toolCalls: 8, closedEveryHours: 24, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
+    expect(svc.get()).toEqual({ preferences: {}, resumeFile: null, resumeImportedAt: null, applyResume: null, applyResumeSource: null, version: 1, scoreWeights: { skills: 1, level: 1, location: 1, pay: 1, bonus_equity: 1, culture: 1 }, staleCount: 0, unscoredCount: 0, autoDismiss: { enabled: false, below: 6, quiet: false }, homeCity: null, useLearned: true, name: null, apply: {}, toolCalls: 8, essayInstructions: null, closedEveryHours: 24, dupAuto: { enabled: true, min: 85 }, dupAnswers: [] });
     svc.update({ preferences: PREFS });
     await svc.uploadResume('cv.pdf', JOB_PDF);
     svc.update({ linkedinText: 'Ada Lovelace profile text' });

@@ -791,6 +791,8 @@ export interface ProfileData {
   apply: ApplyDetails;
   /** Most tool calls the AI may make per answer (Settings, 1-TOOL_CALLS_MAX). */
   toolCalls: number;
+  /** The candidate's own instructions for how essay drafts read (Settings, Application answers); null = none saved. */
+  essayInstructions: string | null;
   /** How often To decide's posts are checked for having closed, in hours (SEARCH_EVERY); null = off. */
   closedEveryHours?: (typeof SEARCH_EVERY)[number] | null;
 }
@@ -798,6 +800,8 @@ export interface ProfileData {
 export const TOOL_CALLS_MIN = 1;
 export const TOOL_CALLS_DEFAULT = 8;
 export const TOOL_CALLS_MAX = 50;
+/** The top of the candidate's essay instructions (Settings, Application answers): at most this many characters after the trim. */
+export const ESSAY_INSTRUCTIONS_MAX = 2000;
 
 /** A learned dealbreaker rule as the Profile shows it. */
 export interface LearnedRule {
