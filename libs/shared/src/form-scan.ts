@@ -310,6 +310,39 @@ export function scan(
     (isFile(el) && el.closest(LEVER_Q) !== null && el.parentElement !== null && visible(el.parentElement)) ||
     rsShown(el) ||
     (fileGroup(el) !== null && visible(fileGroup(el) as Element));
+  // A field an ancestor cuts away is no question (backlog 294): bunq's "Website" trap is a text input in a wrapper of
+  // 1 px by 1 px that clips, while the input's own box is 185x21, so `visible` reads it as shown. An ancestor cuts one
+  // away only when its own box is at most 4 px in BOTH width and height and it clips, the screen-reader-only idiom (a
+  // 1 px box, overflow hidden, clip). A radio, checkbox, file or react-select box is shown through a label or a group of
+  // its own, so it is never cut here.
+  // ponytail: a wrapper small and clipping that lays the field beside itself (a 1 px scroller) reads as cut. Upgrade
+  // path: hit-test the field's own box, which is what the writer's `seen` does.
+  const CUT = 4;
+  // A form answers `parentElement` with the field of that name, so the walk takes the node's own parent when the getter
+  // answers with something else: a control named `parentElement` must not stand in a field's chain.
+  const parentOf = (el: Element): Element | null => {
+    const p = el.parentNode;
+    return p instanceof Element && el.parentElement !== p ? p : el.parentElement;
+  };
+  const cutAway = (el: Element) => {
+    for (let p = parentOf(el); p; p = parentOf(p)) {
+      const b = p.getBoundingClientRect();
+      if (b.width > CUT || b.height > CUT) continue;
+      const s = getComputedStyle(p);
+      if (
+        ((s.overflowX === 'hidden' || s.overflowX === 'clip') &&
+          (s.overflowY === 'hidden' || s.overflowY === 'clip')) ||
+        s.clip !== 'auto' ||
+        s.clipPath !== 'none'
+      )
+        return true;
+    }
+    return false;
+  };
+  /** A text-like field or a select an ancestor cuts away: not listed, not counted, not written. */
+  const CUTTABLE = new Set<FieldKind>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select']);
+  const trap = (el: Input, kind: FieldKind | null = kindOf(el)) =>
+    kind !== null && CUTTABLE.has(kind) && cutAway(el);
   const optionOf = (el: HTMLInputElement) => {
     const next = el.nextSibling;
     return (
@@ -422,7 +455,7 @@ export function scan(
       continue;
     }
     const kind = kindOf(el);
-    if (!kind || !enabled(el) || !shownField(el)) continue;
+    if (!kind || !enabled(el) || !shownField(el) || trap(el, kind)) continue;
     // Ashby names each checkbox of a group by its option text: one inside its question's own fieldset is grouped by that
     // fieldset (the element itself, so no name string can collide), else by name as everywhere.
     const ashbyQ = kind === 'checkbox' ? el.closest('[data-field-path]') : null;
@@ -610,13 +643,14 @@ export function scan(
 
   const excluded = new Set<HTMLFormElement>();
   // Counted over every readable field, shown or not, so hidden voluntary fields keep an Email-only page a form. A
-  // honeypot is not counted: an input inside aria-hidden, or one not shown that is tabindex=-1 or off-screen. A
-  // shown input is never a honeypot, whatever its tabindex.
+  // honeypot is not counted: an input inside aria-hidden, one an ancestor cuts away (backlog 294), or one not shown
+  // that is tabindex=-1 or off-screen. A shown input is never one for its tabindex alone, whatever it is.
   const honeypot = (el: Input) =>
     el.closest('[aria-hidden=true]') !== null ||
     (!shownField(el) &&
       (el.getAttribute('tabindex')?.trim() === '-1' ||
-        (cssShown(el) && place(el).off)));
+        (cssShown(el) && place(el).off))) ||
+    trap(el);
   for (const form of document.forms) {
     const els = [
       ...form.querySelectorAll<Input>('input, textarea, select'),

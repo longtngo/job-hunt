@@ -2,6 +2,7 @@
 // safety catalog's hidden EEO fields), then the rules each guard in libs/shared/src/form-scan.ts enforces.
 import { describe, expect, it } from 'vitest';
 import { ind, NE, OK_PAGE, on, withGated } from './test/forms';
+import { GH_FIRST_NAME, ghPage, ghUpload, rsBox } from './test/react-select';
 import { CONFIRMATION, control, field, readPage } from './extract';
 
 const T = 30_000;
@@ -1315,6 +1316,100 @@ describe('readPage: final review, section context (C1)', () => {
             ['Name', 'Emergency contact'],
             ['Phone', 'Contact information'],
           ]);
+        },
+      ),
+    T,
+  );
+});
+
+describe('readPage: a field an ancestor cuts away (backlog 294)', () => {
+  // bunq's trap, the real markup off careers.bunq.com (saved page b5/probe/out/recruitee-bunq-1-0.html): a "Website"
+  // label and text input in a wrapper of 1 px by 1 px that clips, aria-hidden, tabindex=-1. The input's own box is
+  // 185x21 (measured), so `visible` reads it as shown and the profile rule would plan the user's website for it.
+  const TRAP =
+    '<div aria-hidden="true" style="position: absolute; width: 1px; height: 1px; padding: 0px; margin: -1px; overflow: hidden; clip: rect(0px, 0px, 0px, 0px); white-space: nowrap; border: 0px;">' +
+    '<label for="job-application-honeypot-r31">Website</label>' +
+    '<input id="job-application-honeypot-r31" type="text" name="website" tabindex="-1" autocomplete="off" value="">' +
+    '</div>';
+  // The same wrapper with no aria-hidden: the clipping alone has to say it, not the attribute.
+  const BARE = TRAP.replace(' aria-hidden="true"', '');
+  // Cut by overflow alone: 1 px, hides what is in it, no clip and no clip-path.
+  const OH =
+    '<div style="position:absolute;width:1px;height:1px;overflow:hidden"><label for=o1>Other site</label><input id=o1 name=o1 type=url value=""></div>';
+  // Cut by clip-path alone: 1 px, overflow left visible, clipped to nothing by inset(50%).
+  const CP =
+    '<div style="position:absolute;width:1px;height:1px;overflow:visible;clip-path:inset(50%)"><label for=bp>Blog</label><input id=bp name=bp type=url value=""></div>';
+  // The screen-reader-only idiom, the shape a custom control's own hidden input takes.
+  const VH = '<style>.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}</style>';
+
+  it(
+    'the trap is no question: not listed and not stamped',
+    () =>
+      on(
+        `<form method=post action=/done>${NE}${TRAP}${OH}${CP}<button type=submit>Submit application</button></form>`,
+        async (page) => {
+          const r = await readPage(page, cold);
+          expect(labels(r)).toEqual(['Full name', 'Email']);
+          expect(
+            await page.locator('#job-application-honeypot-r31, #o1, #bp').evaluateAll((els) => els.map((e) => e.getAttribute('data-jh-f'))),
+          ).toEqual([null, null, null]);
+        },
+      ),
+    T,
+  );
+
+  it(
+    'the trap is not counted either: a clipped wrapper with no aria-hidden still leaves an Email-only form out',
+    () =>
+      on(
+        `<form method=post><label for=e>Email</label><input id=e type=email name=e>${BARE}<button>Join</button></form>` +
+          STEP2,
+        async (page) => {
+          expect(r1(await readPage(page, warm))).toEqual([['ph'], 'Next']);
+        },
+      ),
+    T,
+  );
+
+  it(
+    'stays listed: a radio, a checkbox and a file box whose input is in a 1 px clipped wrapper; a collapsed section, a clipped box, below the fold, a 1 px wrapper that does not clip',
+    () =>
+      on(
+        VH +
+          '<form method=post action=/done>' +
+          NE +
+          '<div class=vh><input type=radio id=r1 name=r value=a></div><label for=r1>Alpha</label>' +
+          '<div class=vh><input type=checkbox id=c1 name=c></div><label for=c1>I agree</label>' +
+          '<div class=vh><input type=file id=f1 name=f></div><label for=f1>Resume</label>' +
+          '<div style="height:0;overflow:hidden"><label for=s1>Notes</label><input id=s1 name=s1></div>' +
+          '<div style="width:300px;height:40px;overflow:hidden"><label for=b1>Boxed</label><input id=b1 name=b1></div>' +
+          '<label for=bf>Later</label><input id=bf name=bf style="margin-top:3000px">' +
+          '<div style="position:absolute;width:1px;height:1px;overflow:visible"><label for=v1>Wide</label><input id=v1 name=v1></div>' +
+          '<button type=submit>Submit application</button></form>',
+        async (page) => {
+          expect(labels(await readPage(page, cold))).toEqual([
+            'Full name',
+            'Email',
+            'Alpha',
+            'I agree',
+            'Resume',
+            'Notes',
+            'Boxed',
+            'Later',
+            'Wide',
+          ]);
+        },
+      ),
+    T,
+  );
+
+  it(
+    'stays listed: a react-select box and a Greenhouse visually-hidden file input',
+    () =>
+      on(
+        ghPage(GH_FIRST_NAME + rsBox({ id: 'country', label: 'Country', required: true, options: ['United States', 'Canada'] }) + ghUpload('resume', 'Resume', false)),
+        async (page) => {
+          expect(labels(await readPage(page, cold))).toEqual(['First Name *', 'Country *', 'Resume']);
         },
       ),
     T,
