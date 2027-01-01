@@ -474,9 +474,11 @@ describe('plus signs (real Chrome)', () => {
       // Mirror the worker spec: drop the cached rules and age the retry clock past the window so the next state
       // request refetches; a failing endpoint leaves state.rules null, and the content script renders nothing.
       guard.api.rulesStatus = 500;
-      await guard.worker.evaluate(() => {
-        void chrome.storage.local.remove(['rules', 'rulesAt']);
-        return chrome.storage.local.set({ rulesTriedAt: Date.now() - 6 * 60 * 1000 });
+      await guard.worker.evaluate(async () => {
+        // The install's own fetch may still be on its way with good rules: let it land before they are dropped.
+        await (globalThis as unknown as { jhRefreshRules: () => Promise<unknown> }).jhRefreshRules();
+        await chrome.storage.local.remove(['rules', 'rulesAt']);
+        await chrome.storage.local.set({ rulesTriedAt: Date.now() - 6 * 60 * 1000 });
       });
       const page = await guard.context.newPage();
       await page.goto(await guard.serveFixture(readFixture('inline-list.html')), { waitUntil: 'load' });

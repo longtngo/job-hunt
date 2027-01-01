@@ -15,7 +15,7 @@ describe('Fill the form past a list that has no such option (real Chrome)', () =
     ['their answers come while the list is open', true],
     ['their answers come after the box was given up', false],
   ])('the box is left for the person, empty and closed, and the fields under its list are filled: %s', async (_case, atOnce) => {
-    app.state.answers = { 'Full name': 'Ada', Citizenship: 'US', Email: 'wait', Phone: 'wait', ...(atOnce && REST) };
+    app.state.answers = { 'Full name': 'Ada', Citizenship: 'Canada', Email: 'wait', Phone: 'wait', ...(atOnce && REST) };
     const run = await start(html);
     await when(run, (s) => entry(s, 'Citizenship').state === 'left', 30_000);
     Object.assign(app.state.answers, REST);
