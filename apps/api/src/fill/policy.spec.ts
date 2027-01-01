@@ -211,6 +211,24 @@ describe('leftWhy', () => {
     expect(mayTell(saved(1, 'Pronouns', 'She/her'))).toBe(false);
   });
 
+  it('backlog 290: the standard disability form is known by its choices, and follows the fill switch', () => {
+    // The real question as the reader gives it: a radio under a label that names nothing, its nearby text the first
+    // option's own aria-label.
+    const OPTIONS = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+    const ATTRS = 'Application_questions_Self_Identification_of_Disability_Status_ID-YES_REV_2026   Yes, I have a disability, or have had one in the past, Please check one of the boxes below:  ';
+    const real = field('Please check one of the boxes below:', { kind: 'radio', required: true, options: OPTIONS, attrs: ATTRS });
+    expect([leftWhy(real), leftWhy(real, true)]).toEqual(['voluntary', null]);
+    // One side only, or accommodation wording: no disability list, and the question stays left whatever the switch is.
+    const stays: [string, Partial<FillField>][] = [
+      ['only the Yes option', { options: [OPTIONS[0]], attrs: '' }],
+      ['only the No option', { options: [OPTIONS[1]], attrs: '' }],
+      ['an accommodation option', { options: [...OPTIONS, 'Yes, and I need an accommodation'] }],
+      ['an accommodation question', { label: 'Do you need an accommodation for a disability?' }],
+      ["another person's question", { label: 'Does a family member have a disability?' }],
+    ];
+    for (const [name, o] of stays) expect([name, leftWhy({ ...real, ...o }), leftWhy({ ...real, ...o }, true)]).toEqual([name, 'voluntary', 'voluntary']);
+  });
+
   it('"how do you identify" is not excused by a work word on the next line (attrs)', () => {
     for (const label of ['How do you identify', 'How do you self-identify'])
       for (const attrs of ['candidate-question-7', 'Candidates are not required to answer this question.', 'The candidate may decline to answer.', 'Requirements: none'])

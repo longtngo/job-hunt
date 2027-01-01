@@ -1203,6 +1203,38 @@ describe('self-identification (the fill switch)', () => {
     await expect(start([fields()[2]])).rejects.toThrow(ConflictException);
     h.release();
   });
+
+  it('backlog 290: the standard disability form is answered from the saved answer, switch on', async () => {
+    // The real question as the reader gives it (page.html, 2026-12-31): a radio under a label that names nothing, its
+    // nearby text the first option's own aria-label.
+    const OPTIONS = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+    const ATTRS = 'Application_questions_Self_Identification_of_Disability_Status_ID-YES_REV_2026   Yes, I have a disability, or have had one in the past, Please check one of the boxes below:  ';
+    const q = () => field('q', 'Please check one of the boxes below:', { kind: 'radio', options: OPTIONS, attrs: ATTRS });
+    s.onMap = ({ prompt }) => (prompt.includes('"detail":')
+      ? { fields: [{ id: idsIn(prompt)[0], value: OPTIONS[1], basis: 'profile', essay: false }] }
+      : { fields: idsIn(prompt).map((id) => ({ id, value: null, basis: 'unknown', essay: false })) });
+    // "No" and "Yes" are no option word for word (I10), so each goes to a voluntary call carrying its own detail, and its
+    // answer is a check. A decline takes its one option at once. Nothing saved is left for the user. One call all the way.
+    self({ fillSelfId: true });
+    const no = await done(start([q()], { pageUrl: `${PAGE}?no` }));
+    expect(item(no, 'q')).toMatchObject({ state: 'fill', value: OPTIONS[1], option: 1, from: 'ai', basis: 'self-id', answer: 'No' });
+    expect([volCalls().length, idsIn(volCalls()[0].prompt), s.map.length]).toEqual([1, ['q'], 1]);
+    expect(volCalls()[0].prompt).toContain('"detail":"No"');
+    expect(volCalls()[0].prompt).not.toMatch(/Initech|ada@byron/);
+
+    self({ fillSelfId: true, disability: 'I do not wish to answer' });
+    const dec = await done(start([q()], { pageUrl: `${PAGE}?dec` }));
+    expect(item(dec, 'q')).toMatchObject({ state: 'fill', value: OPTIONS[2], option: 2, from: 'details' });
+    expect(s.map.length).toBe(1);
+
+    self({ fillSelfId: true, disability: undefined });
+    const none = await done(start([q()], { pageUrl: `${PAGE}?none` }));
+    expect([why(item(none, 'q')), s.map.length]).toEqual(['voluntary', 1]);
+
+    self({});
+    const off = await done(start([q()], { pageUrl: `${PAGE}?off` }));
+    expect([why(item(off, 'q')), s.map.length]).toEqual(['voluntary', 1]);
+  });
 });
 
 describe('backlog 291: a field labelled today\'s date is filled at once, and never goes to the AI', () => {

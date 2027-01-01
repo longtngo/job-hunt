@@ -168,16 +168,38 @@ const unbracketed = (s: string) => s.replace(/\([^)]*\)/g, ' ');
 const ID_TOKEN = /\w+(?:-\w+)+|\w*_\w*|\boff\b/g;
 /** The sentences of the field's nearby text; the reader joins its parts with spaces, several where a part is empty. */
 const sentences = (s: string) => s.split(/(?<=[.?!])\s+|\n|\s{2,}/);
-/** The words of a label or nearby text that names no subject of its own ("Please select one", "Which best describes you?", "(optional)"). */
-const GENERIC = new Set('please select choose one all that apply which best describes you how do identify self identification voluntary about your option answer orientation optional required check mark'.split(' '));
+/** The words of a label or nearby text that names no subject of its own ("Please select one", "Which best describes you?", "(optional)").
+ *  290: "of", "the", "box", "boxes", "below" and "following" are what the federal form's own label is made of ("Please check one of the boxes below:"). */
+const GENERIC = new Set('please select choose one all that apply which best describes you how do identify self identification voluntary about your option answer orientation optional required check mark box boxes below following of the'.split(' '));
 /** A text that names no subject: generic words and digits only. */
 const isGeneric = (s: string): boolean => words(s).every((w) => GENERIC.has(w) || /^\d+$/.test(w));
+/** The nearby text with the field's own option texts taken out (290): a radio's aria-label repeats its option and then the
+ *  question ("Yes, I have a disability, ..., Please check one of the boxes below:"), and the option is no question. Two
+ *  words at least, so a one-word option ("Yes") is never taken out of the question's own words. */
+const withoutOptions = (text: string, options: string[]): string => {
+  const own = options.map(words).filter((w) => w.length > 1);
+  const ws = words(text);
+  const kept: string[] = [];
+  for (let i = 0; i < ws.length; ) {
+    const hit = own.find((o) => o.every((w, j) => ws[i + j] === w));
+    if (hit) i += hit.length;
+    else kept.push(ws[i++]);
+  }
+  return kept.join(' ');
+};
+/** The federal self-ID form's own disability list: an option starting "Yes, I have a disability" and one starting "No, I
+ *  do not have a disability" ("I don't have" as well), case and spaces aside. One side alone, or a bare Yes/No list, is no
+ *  disability list: either may ask about accommodation, which `accommodation` holds anyway. */
+const HAVE_DISABILITY = /^yes,?\s+i\s+have\s+a\s+disability\b/i;
+const NOT_DISABILITY = /^no,?\s+i\s+(?:do\s+not\s+have|don['’]t\s+have)\s+a\s+disability\b/i;
+const disabilityList = (options: string[]): boolean =>
+  options.some((o) => HAVE_DISABILITY.test(clean(o))) && options.some((o) => NOT_DISABILITY.test(clean(o)));
 /** The topics a list's options name when no text does. */
 const optionTopics = (f: Field): SelfIdTopic[] => {
   if (!listed(f)) return [];
   const t = f.options.join('\n');
   const lines = t.split('\n');
-  return ([['gender', genderList(t)], ['pronouns', pronounList(lines)], ['orientation', orientList(lines)], ['race', raceList(lines)]] as const).flatMap(([topic, hit]) => (hit ? [topic] : []));
+  return ([['gender', genderList(t)], ['pronouns', pronounList(lines)], ['orientation', orientList(lines)], ['race', raceList(lines)], ['disability', disabilityList(f.options)]] as const).flatMap(([topic, hit]) => (hit ? [topic] : []));
 };
 /** The one self-identification topic a field asks, and where it was read from (the fill switch only): the label, else the nearby text, else (the nearby text only under a generic label; the options only when that text is generic too) the options. The first that names any topic decides, and two or more there is none. */
 function selfIdRead(f: Field): { topic: SelfIdTopic; from: 'core' | 'label' | 'own' | 'options' } | null {
@@ -188,9 +210,10 @@ function selfIdRead(f: Field): { topic: SelfIdTopic; from: 'core' | 'label' | 'o
     ['core', () => namedTopics(f, unbracketed(f.label))],
     ['label', () => namedTopics(f, f.label)],
     ['own', () => (!isGeneric(f.label) ? [null] : [...new Set(sentences(f.attrs).flatMap((x) => namedTopics(f, unbracketed(x))))])],
-    // only under a generic label and nearby text: "Do you prefer a male or female interviewer?" lists genders and asks something else
+    // only under a generic label and nearby text: "Do you prefer a male or female interviewer?" lists genders and asks something else.
+    // The nearby text is read with the option texts out of it (290): a radio's aria-label is its own option and then the question.
     ['options', () => {
-      const named = isGeneric(f.label) && isGeneric(f.attrs.replace(ID_TOKEN, ' ')) ? optionTopics(f) : [];
+      const named = isGeneric(f.label) && isGeneric(withoutOptions(f.attrs.replace(ID_TOKEN, ' '), f.options)) ? optionTopics(f) : [];
       // "orientation" is a generic word only for an orientation list: over Male/Female it asks something else
       return /\borientation\b/i.test(`${f.label} ${f.attrs}`) && named.some((t) => t !== 'orientation') ? [null] : named;
     }],

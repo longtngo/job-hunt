@@ -301,3 +301,77 @@ describe('one voluntary call per field', () => {
     expect(plan('Man', 'profile', dotted)).toMatchObject({ action: 'select', value: 'Man' });
   });
 });
+
+describe('backlog 290: the standard disability form is known by its choices', () => {
+  // The real question, as the reader gives it from the site's own page (copied 2026-12-31): a radio under a label that
+  // names nothing, whose nearby text is the first option's own aria-label.
+  const OPTIONS = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+  const ATTRS = 'Application_questions_Self_Identification_of_Disability_Status_ID-YES_REV_2026   Yes, I have a disability, or have had one in the past, Please check one of the boxes below:  ';
+  const q = (o: Partial<Field> = {}): Field => ({ ...row(0), kind: 'radio', label: 'Please check one of the boxes below:', options: OPTIONS, attrs: ATTRS, required: true, ...o });
+  /** A profile with the switch as asked and one saved disability answer; undefined: nothing saved at all. */
+  type Saved = ApplyDetails['disability'];
+  const profileWith = (disability: Saved | undefined, on = true): ApplyDetails => {
+    const d: ApplyDetails = { ...(on ? ON : BASE) };
+    if (disability === undefined) delete d.disability;
+    else d.disability = disability;
+    return d;
+  };
+  const VALUES: (Saved | undefined)[] = ['No', 'Yes', 'I do not wish to answer', undefined];
+
+  it('the choices name the topic, and the option text is taken out of the nearby text', () => {
+    // The real nearby text, an empty one, and one that holds real prose beside the option: only the first two are generic.
+    expect([selfIdTopic(q()), selfIdTopic(q({ attrs: '' })), selfIdTopic(q({ attrs: `We are an equal opportunity employer. ${OPTIONS[0]}` }))])
+      .toEqual(['disability', 'disability', null]);
+  });
+
+  it('switch on: each saved value goes the way "Disability Status" with the same options goes', () => {
+    // I10: a loose match is never typed, so "No" and "Yes" go to the voluntary call carrying the detail; a decline takes its one option.
+    expect(VALUES.map((v) => [v, rulePlan(q(), profileWith(v))]))
+      .toEqual([['No', 'LEFT'], ['Yes', 'LEFT'], ['I do not wish to answer', 'check:I do not want to answer(profile)'], [undefined, 'ASK']]);
+    const same = q({ label: 'Disability Status', kind: 'select', options: ['Select...', ...OPTIONS] });
+    expect(VALUES.map((v) => [v, rulePlan(same, profileWith(v))]))
+      .toEqual([['No', 'LEFT'], ['Yes', 'LEFT'], ['I do not wish to answer', 'select:I do not want to answer(profile)'], [undefined, 'ASK']]);
+  });
+
+  it('switch on: the voluntary call carries the question and the saved detail, and nothing of the profile', () => {
+    const d = profileWith('No');
+    const { leftover } = resolveRules([q()], { details: d, saved: [], answers: {}, resumeName: null });
+    const m = mapInputs(leftover, d, []);
+    expect(m.mainFields).toEqual([]);
+    expect(m.vol.map((v) => [v.input.fields[0].detail, v.input.fields[0].label, v.input.candidate, v.input.saved]))
+      .toEqual([['No', 'Please check one of the boxes below:', {}, []]]);
+    expect(mapInputs(leftover, profileWith('I do not wish to answer'), []).vol).toEqual([]);
+  });
+
+  it('switch off: nothing changes, and the question is left for the user', () => {
+    expect([rulePlan(q(), BASE), leftWhy(q(), true), leftWhy(q(), false)]).toEqual(['ASK', null, 'voluntary']);
+  });
+
+  it('stays as today: a bare Yes/No list, one side only, accommodation wording, another question over these options', () => {
+    const cases: [string, Field][] = [
+      ['a bare Yes/No list', q({ options: ['Yes', 'No'], attrs: '' })],
+      ['only the Yes option', q({ options: [OPTIONS[0]], attrs: '' })],
+      ['only the No option', q({ options: [OPTIONS[1]], attrs: '' })],
+      ['an accommodation option', q({ options: [...OPTIONS, 'Yes, and I need an accommodation'] })],
+      ['an accommodation question', q({ label: 'Do you need an accommodation for a disability?' })],
+      ["another person's question", q({ label: 'Does a family member have a disability?' })],
+      ["another person's section", q({ section: 'Emergency contact' })],
+    ];
+    // Every one of these is what it is today (measured 2027-01-01 before the change).
+    expect(cases.map(([n, f]) => [n, selfIdTopic(f), rulePlan(f, ON), leftWhy(f, true), leftWhy(f, false)])).toEqual([
+      ['a bare Yes/No list', null, 'LEFT', null, null],
+      ['only the Yes option', null, 'ASK', 'voluntary', 'voluntary'],
+      ['only the No option', null, 'ASK', 'voluntary', 'voluntary'],
+      ['an accommodation option', null, 'ASK', 'voluntary', 'voluntary'],
+      ['an accommodation question', null, 'ASK', 'voluntary', 'voluntary'],
+      ["another person's question", null, 'ASK', 'voluntary', 'voluntary'],
+      ["another person's section", null, 'ASK', 'voluntary', 'voluntary'],
+    ]);
+  });
+
+  it('a label is generic only when every one of its words is, however it goes on', () => {
+    const list = (label: string) => selfIdTopic(q({ label, options: ['Male', 'Female'], attrs: '' }));
+    expect(['Please check one of the boxes below', 'Please select one of the following', 'Please choose one of the boxes below'].map(list)).toEqual(['gender', 'gender', 'gender']);
+    expect(['Please check one of the boxes below: Which mentor would you like?', 'Please check one of the interviewer boxes'].map(list)).toEqual([null, null]);
+  });
+});
