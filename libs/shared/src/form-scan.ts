@@ -297,14 +297,20 @@ export function scan(
   };
   // ponytail: time, month, week, datetime-local, range and color inputs are not read (an unread required one stops the
   // form moving on, a waiting turn). Upgrade path: a kind per type once the fill step can set them.
+  // A read-only list box (Workable's "Notice period / availability") is pressed, not typed in: no kind of its own, so the
+  // gap walker asks it as a list and the AI reading fills it by opening and pressing. All of it is needed;
+  // Ashby's and react-select's boxes are not read-only and still read as combobox (backlog 301). One that holds a
+  // choice is read with it, as any field is: it is kept, and told with what was sent.
   const kindOf = (el: Input): FieldKind | null =>
     el instanceof HTMLTextAreaElement
       ? 'textarea'
       : el instanceof HTMLSelectElement
         ? 'select'
-        : (el.type === 'text' || el.type === 'search') && el.matches('[role=combobox][aria-autocomplete=list]') && (el.matches('[data-field-path] *') || rsBox(el) !== null)
-          ? 'combobox'
-          : (KIND[el.type] ?? null);
+        : el instanceof HTMLInputElement && el.readOnly && el.value === '' && el.matches('[role=combobox][aria-haspopup=listbox]')
+          ? null
+          : (el.type === 'text' || el.type === 'search') && el.matches('[role=combobox][aria-autocomplete=list]') && (el.matches('[data-field-path] *') || rsBox(el) !== null)
+            ? 'combobox'
+            : (KIND[el.type] ?? null);
 
   /** The field's own names, in order: label, aria-labelledby, aria-label; '' for none. Nearby text, title and placeholder come after. */
   const named = (el: Own) => {

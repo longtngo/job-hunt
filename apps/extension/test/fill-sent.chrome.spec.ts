@@ -50,6 +50,16 @@ describe('a form submitted after Fill the form (real Chrome)', () => {
     expect(await page.evaluate(() => document.documentElement.outerHTML + JSON.stringify(Object.keys(window).filter((k) => k.startsWith('jh'))))).not.toMatch(/own words|"jh/);
   });
 
+  it('a read-only list box the person chose in is told with its answer (backlog 301)', async () => {
+    await clean();
+    const box = '<label for="nb">Notice period *</label><input id="nb" role="combobox" aria-haspopup="listbox" type="text" readonly onclick="this.value=\'2 weeks\'">';
+    await lever(leverForm(NAME + EMAIL + WHY + box));
+    await page.click('#nb');
+    await page.click('text=Submit application');
+    await states(['done']);
+    expect(app.state.sent[0].answers).toContainEqual(expect.objectContaining({ label: 'Notice period', value: '2 weeks' }));
+  });
+
   it('Enter in a line sends it just so', async () => {
     await clean();
     await lever();

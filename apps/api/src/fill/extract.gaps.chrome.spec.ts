@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { type Field, readPage } from './extract';
 import { cold, on } from './test/forms';
+import { rsBox } from './test/react-select';
 
 const BASE = '<label for=n>Full name</label><input id=n required><label for=e>Email</label><input id=e type=email required>';
 const CV = '<label>CV<input type=file></label>';
@@ -166,5 +167,58 @@ describe('readPage: what real forms had read wrong (backlog 5)', () => {
     expect(fields.find((f) => f.name === 'sms')?.label).toBe('Send me texts.');
     const two = await gapsOf(form('<div><input type=checkbox name=t value=checked> <span>I agree to the <a href="/t">terms</a></span></div>'));
     expect(two.fields.find((f) => f.name === 't')?.label).toBe('I agree to the terms');
+  });
+});
+
+describe('readPage: a read-only list box is a question to press, not words (backlog 301)', () => {
+  /** Workable's "Notice period / availability": the real attributes, its site ids removed. */
+  const BOX =
+    '<span id="nl">Notice period / availability</span>' +
+    '<input id="nb" role=combobox aria-haspopup=listbox aria-expanded=false aria-owns=nl-list aria-controls=nl-list aria-autocomplete=list aria-labelledby=nl placeholder="Select an option…" type=text readonly>';
+  const readOf = async (inner: string, label: string) => {
+    const out = { gaps: [] as object[], kind: null as string | null };
+    await on(form(inner), async (page) => {
+      const r = await readPage(page, cold);
+      out.gaps = r.gaps.map(({ label, required, kind }) => ({ label, required, kind }));
+      out.kind = r.fields.find((f) => f.label === label)?.kind ?? null;
+    });
+    return out;
+  };
+
+  it('the full shape is no field and one list gap, named and not required', async () => {
+    const { gaps, fields } = await gapsOf(form(BOX));
+    expect(gaps).toEqual([{ label: 'Notice period / availability', required: false, kind: 'list' }]);
+    expect(fields.some((f) => f.label === 'Notice period / availability')).toBe(false);
+  });
+
+  it('a required mark on it makes the gap required', async () => {
+    const { gaps } = await gapsOf(form(BOX.replace('type=text', 'type=text aria-required=true')));
+    expect(gaps).toEqual([{ label: 'Notice period / availability', required: true, kind: 'list' }]);
+  });
+
+  it.each([
+    ['its name beside it', BOX],
+    ['a label with a required mark', '<label for=nb>Notice period *</label>' + BOX.replace(' aria-labelledby=nl', '').replace(/<span.*?<\/span>/, '')],
+    ['a question, and a link after it', BOX.replace('availability<', 'availability?<') + '<a href="#x">Choose another</a>'],
+  ])('a value already chosen is read with it, and asks nothing: %s', async (_name, box) => {
+    await on(form(box.replace('type=text', 'type=text value="1 week"')), async (page) => {
+      const r = await readPage(page, cold);
+      expect(r.gaps).toEqual([]);
+      expect(r.fields.filter((f) => f.label.startsWith('Notice period')).map((f) => [f.kind, f.value])).toEqual([['text', '1 week']]);
+    });
+  });
+
+  it.each<[string, string, string, string | null]>([
+    ['the same without readonly', BOX.replace(' readonly', ''), 'Notice period / availability', 'text'],
+    ['the same without aria-haspopup', BOX.replace(' aria-haspopup=listbox', ''), 'Notice period / availability', 'text'],
+    ['the same without role', BOX.replace('role=combobox ', ''), 'Notice period / availability', 'text'],
+    ['aria-haspopup=dialog', BOX.replace('aria-haspopup=listbox', 'aria-haspopup=dialog'), 'Notice period / availability', 'text'],
+    ['a read-only date box with no role', '<label for="d">Start date</label><input id="d" type=date readonly>', 'Start date', 'date'],
+    ["Ashby's typeahead", '<div data-field-path=q-ta><label for="ta">Select your country</label><div><input id="ta" role=combobox aria-autocomplete=list aria-expanded=false placeholder="Start typing..."></div></div>', 'Select your country', 'combobox'],
+    ["react-select's box", rsBox({ id: 'country', label: 'Country', options: ['Canada', 'Chile'] }), 'Country', 'combobox'],
+  ])('reads as today: %s', async (_name, inner, label, kind) => {
+    const { gaps, kind: read } = await readOf(inner, label);
+    expect(gaps).toEqual([]);
+    expect(read).toBe(kind);
   });
 });
