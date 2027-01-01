@@ -1,6 +1,7 @@
 // The fill's bar and its list: a fixed element of its own in the corner's closed root (design §4, I9, I10).
 // User and page text (labels, the job's title) is in CSS generated content (attr) and aria-label only, so window.find()
 // and the page cannot read it. No answer comes here: the fill's report has ids, states, labels and counts.
+import type { FillReply } from '@jh/shared';
 import type { FillDo, Msg } from '../messages';
 import { aiWords, TEXTS } from '../texts';
 import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
@@ -20,7 +21,8 @@ export type FillView = {
   more: number;
   entries: BarEntry[];
   job?: Job;
-  maybe?: Job;
+  maybe?: Job & { resume?: true };
+  resume?: FillReply['resume'];
   post?: 'reading' | 'failed';
   /** While the post is read: the app does not answer. */
   away?: boolean;
@@ -76,7 +78,7 @@ const CSS = `
 .jh-item .jh-l::before{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .jh-w{flex:none;max-width:55%;font-size:12px;color:#5f6d73}
 .jh-ai .jh-w{color:#6a45b8}
-.jh-left .jh-w{color:#845200}
+.jh-left .jh-w,.jh-mid{color:#845200}
 .jh-say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* Out of the way of what it would cover: the head and the counts only. */
 .jh-bar.jh-tight>:not(.jh-head,.jh-sum,.jh-say){display:none}
@@ -94,7 +96,7 @@ const CSS = `
   .jh-bar summary,.jh-w{color:#9aa8a4}
   .jh-item:hover{background:#232c2a}
   .jh-ai .jh-w{color:#bda6f2}
-  .jh-left .jh-w{color:#eeb765}
+  .jh-left .jh-w,.jh-mid{color:#eeb765}
 }
 `;
 
@@ -188,7 +190,7 @@ type Spec = {
  * What the bar keeps of one run. `away`: nothing was free of the field with this key, so it is small until the field is
  * left; `keep`: the person opened it there all the same.
  */
-type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string };
+type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back' };
 let own: Own = { run: 0, small: false, list: undefined };
 let view: FillView | undefined;
 /** The run whose card the person closed: it stays closed until the next press. */
@@ -395,6 +397,10 @@ function specs(v: FillView): (Spec | false | undefined)[] {
   const bad = trouble(v);
   // A job the app is only nearly sure of is used only after a yes.
   const ask = settled && v.maybe && own.answered !== v.maybe.id ? v.maybe : undefined;
+  // The job's own resume is out of date: nothing that reads one goes in before the person says which.
+  const old = settled && v.resume && 'ask' in v.resume ? v.resume.ask : undefined;
+  const used = v.resume && 'used' in v.resume ? v.resume.used : undefined;
+  const general = (k: string) => btn('general', TEXTS.useGeneral, () => fillDo('general'), { guard: [k] });
   // Named once the app has used it.
   const job = v.job;
   // "Reading" only while we are asking about it.
@@ -424,15 +430,32 @@ function specs(v: FillView): (Spec | false | undefined)[] {
       }, { cls: 'jh-pri', guard: ['ask'] }),
       btn('no', TEXTS.no, () => {
         own.answered = ask.id;
+        // What waited for the answer gets the general resume.
+        if (ask.resume) send({ type: 'fill-do', what: 'general' }, (ok) => {
+          if (!ok) own.answered = undefined;
+        });
         paint();
       }, { guard: ['ask'] }),
     ),
+    !!ask?.resume && line('ask-waits', TEXTS.maybeResume),
+    !!old && line('old', old.locked ? TEXTS.sentOld(old.what) : !own.update ? TEXTS.resumeOld(old.what) : own.update === 'open' ? TEXTS.approveThere : TEXTS.notApproved, own.update === 'back' ? 'jh-t jh-err' : 'jh-t'),
+    !!old && buttons(
+      'which',
+      !old.locked && !own.update && btn('update', TEXTS.updateResume, () => send({ type: 'fill-do', what: 'update-resume' }, (ok) => {
+        if (ok) own.update = 'open';
+      }), { cls: 'jh-pri', guard: ['old'] }),
+      !old.locked && !!own.update && btn('updated', TEXTS.useUpdated, () => send({ type: 'fill-do', what: 'own' }, (ok) => {
+        if (ok) own.update = 'back';
+      }), { cls: 'jh-pri', guard: ['old'] }),
+      general('old'),
+    ),
+    !!old && line('old-waits', TEXTS.resumeWaits),
     !!sum && { k: 'sum', cls: 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
     buttons(
       'acts',
       name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
       settled && name !== 'working' && v.counts.check + v.counts.left > 0 &&
-        btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad ? '' : 'jh-pri' }),
+        btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad || old || ask?.resume ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
         btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
       name === 'undone' && btn('start', TEXTS.fillMenu, start, { cls: 'jh-pri', guard: [] }),
@@ -460,6 +483,8 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     },
     own.list === undefined && settled && fold('optional', TEXTS.optionalEmpty(optional.length), optional),
     !!(job?.title || job?.company) && line('for', TEXTS.forJob(job.title, job.company), 'jh-s jh-one', { title: TEXTS.forJob(job.title, job.company) }),
+    !!used?.name && line('resume', TEXTS.resume(used.name, used.source), 'jh-s', { title: TEXTS.resume(used.name, used.source) }),
+    !!used?.changed && line('changed', TEXTS.resumeChanged, 'jh-s jh-mid'),
     v.site !== undefined && line('site', notInApp ? `${TEXTS.site(v.site)}. ${TEXTS.notInApp}` : TEXTS.site(v.site)),
   ];
 }
@@ -810,6 +835,7 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(o.job && { job: o.job }),
     ...(o.maybe && { maybe: o.maybe }),
     ...(o.post && { post: o.post }),
+    ...(o.resume && { resume: o.resume }),
     ...(o.away && { away: true }),
     ...(typeof o.down === 'string' && { down: o.down }),
     ...(o.took && { took: true }),

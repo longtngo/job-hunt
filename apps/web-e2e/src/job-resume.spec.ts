@@ -140,7 +140,7 @@ test('made, reviewed from its message, approved, downloaded, out of date, update
   await expect(bar).toContainText('Approved.', WAIT);
   await page.getByRole('tab', { name: 'Resume', exact: true }).click();
   const tab = tabOf(page);
-  await expect(tab.getByText('Download it to send it.', { exact: false })).toBeVisible(WAIT);
+  await expect(tab.getByText('Fill the form attaches it.', { exact: false })).toBeVisible(WAIT);
   await tab.getByRole('button', { name: 'Changes' }).click();
   await expect(tab.locator('mark').first()).toBeVisible();
   await expect(tab.getByRole('button', { name: '1 line left out' })).toBeVisible();
@@ -156,7 +156,7 @@ test('made, reviewed from its message, approved, downloaded, out of date, update
   await expect(tab.getByRole('heading', { name: 'Out of date: your Acme start date changed' })).toBeVisible(WAIT);
   await tab.getByRole('button', { name: 'Update resume' }).click();
   await approve(page);
-  await expect(tab.getByText('Download it to send it.', { exact: false })).toBeVisible(WAIT);
+  await expect(tab.getByText('Fill the form attaches it.', { exact: false })).toBeVisible(WAIT);
 
   const del = tab.getByRole('button', { name: /^Delete/ });
   await del.click();

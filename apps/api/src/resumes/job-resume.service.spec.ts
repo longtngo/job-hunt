@@ -3,7 +3,7 @@ import { Logger, NotFoundException } from '@nestjs/common';
 import { eq, isNull } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { putCareer, readCareer } from '../career/state';
-import { applyRuns, jobs, profile, resumeDrafts, resumes, runs, skillList, skillMatches, statusEvents } from '../db/schema';
+import { applyRuns, jobs, profile, resumeDrafts, resumes, runs, sentResumes, skillList, skillMatches, statusEvents } from '../db/schema';
 import { JobsService } from '../jobs/jobs.service';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { HOLD } from '../skills/test-helpers';
@@ -700,5 +700,85 @@ describe('a job resume (backlog 248)', () => {
     await Promise.all(both);
     await svc.pdf(10, 'draft');
     expect(printer).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a resume that was sent (backlog 249)', () => {
+  const press = (jobId = 10) => {
+    h.db.update(jobs).set({ status: 'ingested' }).where(eq(jobs.id, jobId)).run();
+    return jobsSvc.setStatus(jobId, 'applied', 'user').eventId!;
+  };
+
+  it('is locked as approved, whatever draft waits over it, and Undo of the move gives all of it back', async () => {
+    await reopened();
+    const before = await svc.get(10);
+    const file = approvedRow(10)!.approvedPdf;
+    const event = press();
+    const view = await svc.get(10);
+    expect([view.state, view.approved, view.review, view.undo]).toEqual(['sent', null, null, null]);
+    const { doc, draft, ids, gaps, contact: header } = before.approved!;
+    expect(view.sent).toMatchObject({ source: 'job', copy: { doc, draft, ids, gaps, contact: header } });
+    expect(svc.sentFile(10, view.sent!.id)).toEqual({ mimeType: 'application/pdf', bytes: file });
+    expect(await svc.list()).toEqual([expect.objectContaining({ jobId: 10, state: 'sent', at: view.sent!.at, outdated: null })]);
+    const rows = () => [draftRow(10), approvedRow(10)];
+    const was = rows();
+    const { updatedAt, hash } = { updatedAt: before.review!.updatedAt!, hash: before.review!.hash! };
+    for (const act of [() => svc.make(10), () => svc.put(10, { updatedAt, changes: [] } as never), () => svc.approve(10, { updatedAt, hash }), () => svc.reopen(10), () => svc.keep(10), () => svc.undo(10, { was: 'approve', at: 1 }), () => svc.delete(10), () => svc.ask(10, { updatedAt, text: 'x' })])
+      await expect(act()).rejects.toThrow('This resume was sent, so it cannot be changed.');
+    expect(rows()).toEqual(was);
+    jobsSvc.undoMove(10, event);
+    expect(await svc.get(10)).toEqual(before);
+  });
+
+  it('a send while a change is being made (250): the reply lands nowhere, and says why', async () => {
+    await reopened();
+    const { updatedAt } = await shown();
+    ai.plan = () => HOLD;
+    const answer = svc.ask(10, { updatedAt, text: 'Praise the servers' });
+    await vi.waitFor(() => expect(ai.of('resumeAsk')).toHaveLength(1));
+    const was = draftRow(10);
+    press();
+    ai.of('resumeAsk')[0].reply({ rewords: [{ lineId: 'b1', text: 'Led 5 servers.' }], adds: [], moves: [], outs: [], backs: [], no: 'none' });
+    expect(await answer).toMatchObject({ said: 'This resume was sent, so it cannot be changed. Nothing changed.', done: false, view: { state: 'sent', review: null } });
+    expect(draftRow(10)).toEqual(was);
+  });
+
+  it('a send while Approve prints refuses that Approve', async () => {
+    await reopened();
+    const was = approvedRow(10);
+    const open = holdPrints();
+    const run = approve().then(() => 'approved', (e: Error) => e.message);
+    await printed(2);
+    press();
+    open();
+    expect(await run).toBe('This resume was sent, so it cannot be changed.');
+    expect(approvedRow(10)).toEqual(was);
+  });
+
+  it('a general one that went out is shown with the state the job has, and locks nothing', async () => {
+    await approvedOne();
+    const doc = JSON.parse(approvedRow(10)!.approvedJson);
+    h.db.insert(sentResumes).values({ jobId: 10, source: 'general', name: 'AD-Resume.pdf', mimeType: 'application/pdf', file: Buffer.from('x'), text: approvedRow(10)!.approvedText, docJson: JSON.stringify(doc), attachedAt: new Date(1), sentAt: new Date(2) }).run();
+    const { contact } = (await svc.get(10)).approved!;
+    const view = await svc.get(10);
+    expect([view.state, view.approved !== null]).toEqual(['approved', true]);
+    expect(view.sent).toMatchObject({ source: 'general', name: 'AD-Resume.pdf', at: new Date(2).toISOString(), copy: { doc, contact, draft: null, ids: {}, gaps: [] } });
+    await svc.reopen(10);
+  });
+
+  it('an uploaded file has no words to show, and one only attached is not sent', async () => {
+    const row = { jobId: 11, source: 'uploaded' as const, name: 'cv.docx', mimeType: 'application/msword', file: Buffer.from('x'), attachedAt: new Date(1) };
+    const attached = h.db.insert(sentResumes).values(row).returning({ id: sentResumes.id }).get().id;
+    expect((await svc.get(11)).sent).toBeNull();
+    expect(() => svc.sentFile(11, attached)).toThrow(NotFoundException);
+    h.db.insert(sentResumes).values({ ...row, sentAt: new Date(2) }).run();
+    expect((await svc.get(11)).sent).toMatchObject({ name: 'cv.docx', copy: null });
+  });
+
+  it('says how an approved copy is out of date', async () => {
+    await approvedOne();
+    expect([await svc.outOfDate(10), await svc.outOfDate(11)]).toEqual([null, null]);
+    setRecord(career({ jobs: [{ ...JOB, lines: [{ ...JOB.lines[0], text: 'Ran 6 servers.' }, ...JOB.lines.slice(1)] }] }));
+    expect(await svc.outOfDate(10)).toEqual({ serious: true, what: 'a number changed' });
   });
 });

@@ -39,12 +39,16 @@ export type WorkState = Extract<GeneralView['state'], 'printing' | 'reading'>;
 export const working = (state: GeneralView['state'] | undefined): state is WorkState => state === 'printing' || state === 'reading';
 
 /** A resume for one job (backlog 248). */
-export type JobResumeState = 'none' | 'making' | 'failed' | 'draft' | 'approved';
+/** `sent`: the job's own resume went to the employer, and is locked (backlog 249). */
+export type JobResumeState = 'none' | 'making' | 'failed' | 'draft' | 'approved' | 'sent';
 
 /** What the review window reads; 247's view fits it, but for `gaps`. */
 export type ReviewView = Pick<WordingView, 'state' | 'updatedAt' | 'doc' | 'contact' | 'hash' | 'ids' | 'jobs' | 'lists'> & { gaps: Gap[]; draft: ReviewDraft | null; /** A job's draft: the general resume, for Side-by-side (backlog 250). */ general?: ResumeDoc };
 /** A job's draft as shown: an open question about a new figure says what Yes would do. */
 export type ReviewDraft = Omit<WordingDraft, 'changes'> & { changes: (Omit<WordingChange, 'ask'> & { ask?: { words: string[]; ok: boolean; figure?: FigureAsk } })[] };
+
+/** Made for this job, the approved general one, or the uploaded file. */
+export type ResumeSource = 'job' | 'general' | 'uploaded';
 
 /** Why an approved copy no longer matches the record; `serious`: a head, a figure or the contact line. */
 export type Outdated = { serious: boolean; what: string };
@@ -71,6 +75,14 @@ export type JobResumeView = {
     contact: WordingView['contact'];
     gaps: Gap[];
     outdated: Outdated | null;
+  } | null;
+  /** What went out for this job, as it was then; also a general or uploaded resume, whatever the state. `copy` null: only the file can be had. */
+  sent: {
+    id: number;
+    at: string;
+    source: ResumeSource;
+    name: string;
+    copy: { doc: ResumeDoc; contact: NonNullable<WordingView['contact']>; draft: WordingDraft | null; ids: Record<string, string>; gaps: Gap[] } | null;
   } | null;
   /** The latest other job of this company that was applied to, and how many more there are. */
   same: { jobId: number; title: string; at: string; more: number } | null;

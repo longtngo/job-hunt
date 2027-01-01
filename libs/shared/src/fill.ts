@@ -1,8 +1,11 @@
 // Fill the form (backlog 95): the types the API and the extension share.
 import type { Field } from './form-scan';
+import type { ResumeSource } from './resumes';
 
 /** Why a question is left for the user. `leftWhy` (api fill/policy) takes the first that applies of: cut, trap / ai-use, secret, signature, consent, you, voluntary, pay, other-person, and last the weak signs of consent and you (a consent heading over a choice, a box alone). */
-export type LeftWhy = 'you' | 'pay' | 'consent' | 'voluntary' | 'secret' | 'other-person' | 'trap' | 'ai-use' | 'no-answer' | 'too-long' | 'needs-job' | 'cut' | 'ai-failed' | 'no-file' | 'signature' | 'not-seen' | 'refused' | 'busy';
+export type LeftWhy = 'you' | 'pay' | 'consent' | 'voluntary' | 'secret' | 'other-person' | 'trap' | 'ai-use' | 'no-answer' | 'too-long' | 'needs-job' | 'cut' | 'ai-failed' | 'no-file' | 'signature' | 'not-seen' | 'refused' | 'busy'
+  /** Which resume goes in is a question to the user: nothing that depends on it is filled (backlog 249). */
+  | 'needs-resume';
 
 export type FillItem = { id: string; required: boolean } & (
   | ({ state: 'fill'; value: string; option?: number; quote?: string } & (
@@ -18,4 +21,11 @@ export type FillItem = { id: string; required: boolean } & (
 );
 /** `cut`: its label or option list was truncated or dropped, so the words the rules look for may be missing. */
 export type FillField = Field & { cut?: true };
-export type FillReply = { id: string; job: { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed' } | null; maybe?: { id: number; title: string; company: string }; items: FillItem[] };
+/** Which resume a run uses. `job`: the job's own, also out of date, when one is in the form already. */
+export type FillResume = 'job' | 'general';
+/** With Optimized resumes on. `used`: the resume in the form and behind its AI answers; `changed`: its record has other words since. `ask`: the
+ * job's own is out of date in `what`, a date, title, employer or number, so nothing goes in before the user's choice; `locked`: it was sent,
+ * so it cannot be updated. */
+export type FillResumeInfo = { used: { source: ResumeSource; name: string | null; changed?: true } } | { ask: { what: string; locked?: true } };
+/** `maybe.resume`: that job has a resume of its own, so what depends on the resume waits for the answer. */
+export type FillReply = { resume?: FillResumeInfo; id: string; job: { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed' } | null; maybe?: { id: number; title: string; company: string; resume?: true }; items: FillItem[] };

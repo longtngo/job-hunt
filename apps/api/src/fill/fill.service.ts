@@ -3,12 +3,11 @@
 // Logs carry counts and ids, never a label or a value.
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
-import { ApplyEssayOutput, ApplyMapOutput, localDay, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type LeftWhy, type SavedAnswer } from '@jh/shared';
+import { ApplyEssayOutput, ApplyMapOutput, localDay, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type FillResume, type FillResumeInfo, type LeftWhy, type SavedAnswer } from '@jh/shared';
 import { asc, and, eq } from 'drizzle-orm';
 import { mapMain, mapVol } from '../apply/ai-map';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
-import { ApplyService } from '../apply/apply.service';
 import { heldCount } from '../apply/held';
 import { applyAi, classOf, fillsSelfId, mapInputs, resolveRules, type FillPlan, type VolIn } from '../apply/resolve';
 import { SavedAnswers } from '../apply/saved-answers';
@@ -18,17 +17,22 @@ import { DB } from '../db/tokens';
 import { CLOCK, newestDone, originalLabel } from '../jobs/jobs.service';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { storedApply } from '../profile/profile.service';
-import { effectiveText } from '../resumes/current';
+import { readCareer } from '../career/state';
+import { hasOwn, resumeFor, type ResumeFile } from '../resumes/current';
+import { JobResumeService } from '../resumes/job-resume.service';
+import { isLocked, noteAttached } from '../resumes/sent';
 import { storedObject } from '../stored-json';
 import { jobForPage } from './job-for-page';
 import { clean, leaks, leftWhy, mayTell } from './policy';
 
-export type FillBody = { pageUrl: string; frameUrl?: string; jobId?: number; fields: FillField[] };
+export type FillBody = { pageUrl: string; frameUrl?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[] };
 type Job = NonNullable<FillReply['job']> & { description: string };
-type Run = { id: string; at: number; ac: AbortController; job: FillReply['job']; maybe: FillReply['maybe']; items: Map<string, FillItem> };
+type Run = { id: string; at: number; ac: AbortController; job: FillReply['job']; maybe: FillReply['maybe']; resume?: FillResumeInfo; items: Map<string, FillItem> };
 /** A field as the rules and the prompts read it (cleaned), with the page's own option texts, which are what goes back. */
 type Asked = FillField & { own: string[]; same: boolean };
 
+/** The app's data folder, where the uploaded resume is. */
+export const FILL_HOME = Symbol('FILL_HOME');
 /** Left for the user, but the rules may still answer one from the user's own words; it never goes to the AI. */
 const BY_RULES: ReadonlySet<LeftWhy> = new Set(['you', 'consent', 'signature', 'pay']);
 const MAX_FIELDS = 100;
@@ -110,7 +114,8 @@ export class FillService implements OnModuleDestroy {
     @Inject(AI_MODELS) private readonly models: Models,
     @Inject(CLOCK) private readonly now: () => number,
     private readonly answers: SavedAnswers,
-    private readonly apply: ApplyService,
+    @Inject(FILL_HOME) private readonly home: string,
+    private readonly jobResumes: JobResumeService,
   ) {}
 
   onModuleDestroy() {
@@ -118,7 +123,7 @@ export class FillService implements OnModuleDestroy {
     this.live.clear();
   }
 
-  start(b: FillBody): FillReply {
+  async start(b: FillBody): Promise<FillReply> {
     this.sweep();
     const found = jobForPage(this.handle, b);
     // A job number alone is only a question; `jobId` is the user's yes to it, and no other id is believed.
@@ -128,15 +133,25 @@ export class FillService implements OnModuleDestroy {
     // "Is this <title> at <company>?" cannot be asked without both.
     const maybe = guess?.title && guess.company ? guess : null;
 
+    // Which resume (backlog 249). A job's own goes in only for a job we are sure of, and only as the record has it today; otherwise the
+    // user says which, and until then nothing that reads a resume is filled. `b.resume`: what this form got before, or the user's answer.
+    const own = job !== null && b.fields.length > 0 && b.resume !== 'general' && hasOwn(this.handle, job.id);
+    const outdated = own ? await this.jobResumes.outOfDate(job.id) : null;
+    // No await from here: one read, so the file, the answers, the drafts and the quote check agree.
+    const old = outdated?.serious && b.resume === undefined && hasOwn(this.handle, job!.id) ? outdated : null;
+    const unsure = !!maybe && b.resume === undefined && hasOwn(this.handle, maybe.id);
+    const waits = !!old || unsure;
+    const resumed = resumeFor(this.handle, this.home, b.resume === 'general' ? null : job);
+    const resume = resumed.text;
+
     const prof = this.handle.db.select().from(profile).where(eq(profile.id, 1)).get()!;
     const details = storedApply(prof.applyJson);
     const saved = this.answers.list();
-    const resume = effectiveText(this.handle).text; // one read: the answers, the drafts and the quote check agree
 
     const run: Run = {
       id: randomUUID(), at: this.now(), ac: new AbortController(), items: new Map(),
       job: job && { id: job.id, title: job.title, company: job.company, read: job.read },
-      maybe: maybe ? { id: maybe.id, title: maybe.title, company: maybe.company } : undefined,
+      maybe: maybe ? { id: maybe.id, title: maybe.title, company: maybe.company, ...(unsure && { resume: true }) } : undefined,
     };
     const seen = new Set<string>();
     const fields = b.fields.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map(capped);
@@ -162,7 +177,7 @@ export class FillService implements OnModuleDestroy {
       // Never ticked or signed for the user: what they typed stays, and a consent question may take a profile value.
       if ((w === 'consent' || w === 'signature') && p.action !== 'keep' && !(w === 'consent' && p.source === 'profile')) run.items.set(f.id, left(f, w));
       else if (p.action === 'keep') run.items.set(f.id, { id: f.id, required: f.required, state: 'keep' });
-      else if (p.action === 'upload') run.items.set(f.id, this.resume(f));
+      else if (p.action === 'upload') run.items.set(f.id, waits ? left(f, 'needs-resume') : this.resume(f, resumed.file));
       else if (value !== undefined) {
         // Their saved answer on an "only you" or pay question is tagged with that question, to be checked.
         const own = (w === 'you' || w === 'pay') && p.savedId !== undefined ? saved.find((x) => x.id === p.savedId) : undefined;
@@ -177,23 +192,32 @@ export class FillService implements OnModuleDestroy {
     // The main call gets the plain ones; `vol` is one call per self-identification field, with only its own detail.
     // Off, the class alone must not earn a call: it reads "Vete-ran status" without the hyphen, and policy does not.
     const input = mapInputs(leftover.filter((f) => !leftAs.has(f.id) && (classOf(f) === 'plain' || (on && classOf(f).startsWith('voluntary'))) && askable(f)), details, saved.filter(mayTell));
-    const asks = input.mainFields as Asked[];
+    const asks = waits ? [] : (input.mainFields as Asked[]);
+    const held = new Set(waits ? input.mainFields : []);
     const vol = input.vol;
-    const inAi = new Set([...input.mainFields, ...vol.map((v) => v.field)]);
+    const inAi = new Set([...asks, ...vol.map((v) => v.field)]);
     // A field neither call takes is left as the rules would ask it.
     for (const f of leftover)
       run.items.set(f.id, inAi.has(f) ? { id: f.id, required: f.required, state: 'pending', essay: false }
-        : left(f, leftAs.get(f.id) ?? asked(applyAi([f], null)[0])));
+        : left(f, held.has(f) ? 'needs-resume' : leftAs.get(f.id) ?? asked(applyAi([f], null)[0])));
 
     const ready = job?.read === 'ready';
-    essays.forEach((f, i) => run.items.set(f.id, !ready ? left(f, 'needs-job') : i < MAX_DRAFTS ? { id: f.id, required: f.required, state: 'pending', essay: true } : left(f, 'busy')));
-    const drafts = ready ? essays.slice(0, MAX_DRAFTS) : [];
+    essays.forEach((f, i) => run.items.set(f.id, !ready ? left(f, 'needs-job') : waits ? left(f, 'needs-resume') : i < MAX_DRAFTS ? { id: f.id, required: f.required, state: 'pending', essay: true } : left(f, 'busy')));
+    const drafts = ready && !waits ? essays.slice(0, MAX_DRAFTS) : [];
 
-    if ((input.mainFields.length || drafts.length || vol.length) && [...this.live.values()].filter((r) => this.pending(r)).length >= MAX_LIVE)
+    if ((asks.length || drafts.length || vol.length) && [...this.live.values()].filter((r) => this.pending(r)).length >= MAX_LIVE)
       throw new ConflictException('Too many forms at once. Finish one first.');
+    if (readCareer(this.handle).enabled) {
+      const items = [...run.items.values()];
+      const inForm = items.some((i) => i.state === 'file');
+      if (old && items.some((i) => i.state === 'left' && i.why === 'needs-resume')) run.resume = { ask: { what: old.what, ...(isLocked(this.handle, job!.id) && { locked: true }) } };
+      else if (inForm || asks.length || drafts.length) run.resume = { used: { source: resumed.source, name: resumed.name, ...(outdated && !outdated.serious && resumed.source === 'job' && { changed: true }) } };
+      // What "I applied" will keep as sent; also a file that went in before the form's job was known.
+      if (job && (inForm || b.attached)) noteAttached(this.handle, job, resumed, new Date(this.now()), !inForm);
+    }
     this.live.set(run.id, run);
     this.trim();
-    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: input.mainFields.length, voluntary: vol.length, drafts: drafts.length, held: heldCount(fields) });
+    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: asks.length, voluntary: vol.length, drafts: drafts.length, held: heldCount(fields) });
 
     if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, resume, saved, details)).then(() => this.trim());
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
@@ -231,18 +255,12 @@ export class FillService implements OnModuleDestroy {
     const items = [...run.items.values()];
     // The resume's bytes go out once, and are not kept after that.
     for (const i of items) if (i.state === 'file' && i.base64) run.items.set(i.id, { ...i, base64: '' });
-    return { id: run.id, job: run.job, ...(run.maybe && { maybe: run.maybe }), items };
+    return { id: run.id, job: run.job, ...(run.resume && { resume: run.resume }), ...(run.maybe && { maybe: run.maybe }), items };
   }
 
-  private resume(f: FillField): FillItem {
-    try {
-      const file = this.apply.savedResume();
-      if (file.buffer.length > MAX_RESUME) return left(f, 'no-file');
-      return { id: f.id, required: f.required, state: 'file', name: file.name, base64: file.buffer.toString('base64') };
-    } catch (e) {
-      if (!(e instanceof ConflictException)) throw e;
-      return left(f, 'no-file');
-    }
+  private resume(f: FillField, file: ResumeFile | null): FillItem {
+    if (!file || file.buffer.length > MAX_RESUME) return left(f, 'no-file');
+    return { id: f.id, required: f.required, state: 'file', name: file.name, base64: file.buffer.toString('base64') };
   }
 
   private jobOf(id: number): Job {

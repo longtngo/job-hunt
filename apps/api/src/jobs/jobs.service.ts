@@ -27,7 +27,8 @@ import { profileIsEmpty } from '../profile/empty';
 import { PREREQ } from '../pipeline/prereq';
 import { queueMatch } from '../skills/state';
 import { ENQUEUER, type Enqueuer } from './enqueuer';
-import { APPLIED_RUN_STATES, appliedAt, appliedOf, type Applied, type ApplySignal } from './applied';
+import { recordSent, sentEvents } from '../resumes/sent';
+import { APPLIED_RUN_STATES, APPLIED_STATUSES, appliedAt, appliedOf, type Applied, type ApplySignal } from './applied';
 
 export const CLOCK = Symbol('CLOCK');
 export type RunRow = typeof runs.$inferSelect;
@@ -1431,6 +1432,13 @@ export class JobsService implements OnModuleInit {
         .returning({ id: statusEvents.id }).get();
       eventId = ev.id;
       if (reopened) this.takeCopyBack(jobId);
+      // "I applied" (backlog 249): the resume that went out is kept as it was. Not for what Apply for me sent, a job that was applied to
+      // already, or a round added to a job (`keepFollowUp`), which offers no Undo.
+      const byApp = () => tx.select({ id: applyRuns.id }).from(applyRuns).where(and(eq(applyRuns.jobId, jobId), inArray(applyRuns.state, [...APPLIED_RUN_STATES]))).get();
+      const before = () => tx.select({ id: statusEvents.id }).from(statusEvents).where(and(eq(statusEvents.jobId, jobId), inArray(statusEvents.toStatus, [...APPLIED_STATUSES]), lt(statusEvents.id, ev.id))).get();
+      if (by === 'user' && opts.agentSignal === undefined && !opts.keepFollowUp && APPLIED_STATUSES.includes(to) && !APPLIED_STATUSES.includes(origin ?? '') && !(origin === 'done' && before()) && !byApp()) {
+        recordSent(this.handle, { id: jobId, company: originalLabel(this.db, jobId)?.company ?? '' }, { statusEventId: ev.id, at });
+      }
       // What the user decided on an Inbox job teaches the scorer (I5); every other move writes no signal.
       let kind: SignalKind | null = null;
       // The agent's confirmed send decides its own applied signal (agentApplied: exactly one per job).
@@ -2595,6 +2603,7 @@ export class JobsService implements OnModuleInit {
     const before = j.status === 'ingested' ? events.filter((e) => e.closedJson !== null).at(-1) : undefined;
     const folds = foldsOf(this.handle);
     const into = folds.get(id);
+    const resumeSent = new Set(events.length ? sentEvents(this.handle, id) : []);
     return {
       ...summary,
       ...(into && { foldedInto: {
@@ -2623,7 +2632,7 @@ export class JobsService implements OnModuleInit {
       rounds: roundRows.map(toRound),
       timeline: events.map((e) => ({
         fromStatus: e.fromStatus as Status | null, toStatus: e.toStatus as Status, outcome: e.outcome as Outcome | null,
-        note: e.note, at: e.at.toISOString(), ...(e.closedJson !== null && { closed: true as const }),
+        note: e.note, at: e.at.toISOString(), ...(e.closedJson !== null && { closed: true as const }), ...(resumeSent.has(e.id) && { resumeSent: true as const }),
       })),
       ...doneMove(events.at(-1)),
       noProfile,

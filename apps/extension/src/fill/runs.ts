@@ -2,7 +2,7 @@
 // site and board, and the relay between that document, the top frame and the app. The worker can be stopped at any
 // time, so the run lives in storage.session: ids, documents, origin and consent key (the address where there is no key),
 // never an answer or the resume.
-import { isVendorHost, postingOf, rsHelper, stripTracking, type FillReply, type Posting } from '@jh/shared';
+import { isVendorHost, postingOf, rsHelper, stripTracking, urlKey, type FillReply, type FillResume, type Posting } from '@jh/shared';
 import type { FillMsg } from '../messages';
 import { TEXTS } from '../texts';
 import { asPairing, isDesktop, sendLink, type Target } from '../send';
@@ -40,6 +40,15 @@ type Run = {
   /** The job the app asked about ("Is this <title> at <company>?"), and the one the user said yes to. */
   maybe?: number;
   jobId?: number;
+  /** Which resume the form has, or is to get by the person's word: sent with each ask, so that a form never gets two (backlog 249). */
+  resume?: FillResume;
+  /** The job whose own resume the app said is out of date. */
+  old?: number;
+  /** A file of that resume went in. */
+  attached?: true;
+  /** The job the address at the press shows, and that a Reset took our answers out: the next press in this document starts from nothing. */
+  from: string;
+  undone?: boolean;
 };
 export type PollReply = { replies: FillReply[]; gone: string[]; failed: string[] };
 
@@ -77,6 +86,12 @@ const keyOf = (f: { origin: string; url: string }) => consentKey(f.origin, named
 /** A second press this soon is the same one: a run that was done at once would ask its open fields twice. */
 const DOUBLE_MS = 500;
 const bare = (url: string) => url.split('#')[0];
+/** Which job an address shows, as the app keys it: a hash can be all that tells two apart. */
+const pageOf = (url: string) => {
+  const posting = postingOf(url);
+  const key = posting?.id ? undefined : urlKey(url);
+  return posting?.id ? `${posting.vendor} ${posting.board} ${posting.id}` : key && 'key' in key ? key.key : url;
+};
 /** Whether the run's "yes" still covers what is in its document now. */
 const sameForm = (run: Run, f: { origin: string; url: string }) => (run.key === null ? bare(f.url) === run.at : keyOf(f) === run.key);
 
@@ -412,7 +427,10 @@ export async function startFill(tabId: number, clicked?: { frameId?: number }): 
     const key = consentKey(origin, posting);
     const { fillSites } = await chrome.storage.local.get('fillSites');
     const asking = !(Array.isArray(fillSites) && fillSites.includes(key)); // a null key is never stored
-    const run: Run = { top, documentId, frameId, origin, key, ...(key === null && { at: bare(url) }), asking, token: crypto.randomUUID(), ids: [], pressed };
+    // The same form again: the file is in it, so what is asked now is written from the same resume.
+    const kept = old?.resume && old.documentId === documentId && old.from === pageOf(url) && !old.undone
+      ? { resume: old.resume, ...(old.attached && { attached: true as const }), ...(old.resume === 'job' && old.jobId !== undefined && { jobId: old.jobId }) } : {};
+    const run: Run = { top, documentId, frameId, origin, key, ...(key === null && { at: bare(url) }), asking, token: crypto.randomUUID(), ids: [], pressed, from: pageOf(url), ...kept };
     await writing(tabId, () => chrome.storage.session.set({ [runKey(tabId)]: run }));
     if (!asking) return void (await inject(tabId, run));
     // A bar of the run before would stand beside the question.
@@ -550,10 +568,17 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
         });
         return { ok: true };
       }
+      // The app's own page for it, by the id the app gave.
+      if (msg.what === 'update-resume') {
+        const { address } = await targetOf();
+        if (run.old === undefined || address === '') return { ok: false };
+        await chrome.tabs.create({ url: `${address}/?job=${run.old}&show=resume` });
+        return { ok: true };
+      }
       // Yes to the job question: only to the one the app asked about in this run.
       if (msg.what === 'job' && (run.maybe === undefined || msg.id !== String(run.maybe))) return undefined;
       // These ask the app again.
-      const again = msg.what === 'job' || msg.what === 'retry' || msg.what === 'more' || msg.what === 'add-job';
+      const again = msg.what === 'job' || msg.what === 'retry' || msg.what === 'more' || msg.what === 'add-job' || msg.what === 'general' || msg.what === 'own';
       /** Why the press was not taken: said by the bar that made it. */
       let refused: string | undefined;
       await inTurn(tabId, async () => {
@@ -595,10 +620,12 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
         const going = await update(tabId, r.token, (x) => ({
           ...x,
           ...(msg.what === 'job' && { jobId: x.maybe }),
+          ...(msg.what === 'general' && { resume: 'general' as const }),
           ...(again && { ended: false }),
           // Put back asks nothing, but a question it reveals will.
           ...((again || msg.what === 'put-back') && { stopped: false }),
-          ...((msg.what === 'undo' || msg.what === 'clear-changed') && { ended: true }),
+          ...((msg.what === 'undo' || msg.what === 'clear-changed') && { ended: true, undone: true }),
+          ...(msg.what === 'put-back' && { undone: false }),
         }));
         if (going) tell(tabId, run.documentId, msg); // not: Stop came during the check
       });
@@ -641,16 +668,17 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
   const target = await targetOf();
   if (msg.type === 'fill-ask') {
     const result = await postFill(target, {
-      pageUrl: sender.tab!.url, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), fields: msg.fields,
+      pageUrl: sender.tab!.url, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), fields: msg.fields,
     });
     if (result.ok) {
-      const { id, maybe } = result.reply;
+      const { id, maybe, resume, job, items } = result.reply;
+      const used = resume && 'used' in resume && items.some((i) => i.state === 'file') ? { resume: resume.used.source === 'job' ? 'job' as const : 'general' as const, attached: true as const } : {};
       // A reading of the job: a run of nothing, not one to keep and poll.
       if (!msg.fields.length) {
         void deleteFill(target, id);
         return result;
       }
-      if (await update(tabId, run.token, (r) => ({ ...r, ids: [...r.ids, id], ...(maybe && { maybe: maybe.id }) }))) return result;
+      if (await update(tabId, run.token, (r) => ({ ...r, ids: [...r.ids, id], ...(maybe && { maybe: maybe.id }), ...used, ...(resume && 'ask' in resume && job && { old: job.id }) }))) return result;
       await deleteFill(target, id); // stopped while it was on the wire
       return undefined;
     }

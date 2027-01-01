@@ -9,7 +9,7 @@ import App from './app';
 
 const JOB_RESUMES = ['resumes', 'jobs'];
 const row = (jobId: number, state: JobResumeRow['state']): JobResumeRow => ({ jobId, company: `Co${jobId}`, title: 'Engineer', state, at: '2026-12-31T10:00:00.000Z', outdated: null });
-const viewOf = (jobId: number): JobResumeView => ({ jobId, company: `Co${jobId}`, title: 'Engineer', state: 'failed', error: 'Stopped by a restart.', cannot: null, review: null, edited: false, approved: null, same: null, undo: null });
+const viewOf = (jobId: number): JobResumeView => ({ jobId, company: `Co${jobId}`, title: 'Engineer', state: 'failed', error: 'Stopped by a restart.', cannot: null, review: null, edited: false, approved: null, sent: null, same: null, undo: null });
 let rows: JobResumeRow[];
 let on: boolean;
 

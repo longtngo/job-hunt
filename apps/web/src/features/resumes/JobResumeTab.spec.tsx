@@ -20,7 +20,7 @@ const APPROVED: NonNullable<JobResumeView['approved']> = {
   at: '2026-12-12T10:00:00.000Z', doc, draft: draft([{ ...DB, checked: DB.text }, OUT]), ids: { a: 'l-a', o: 'l-o' }, contact: { name: 'Alex Doe', city: 'Berlin', reach: 'a@example.com' },
   gaps: [{ changeId: 'o', section: 0, index: 1 }], outdated: null,
 };
-const viewOf = (o: Partial<JobResumeView> = {}): JobResumeView => ({ jobId: 1, company: 'Acme', title: 'Engineer', state: 'none', error: null, cannot: null, review: null, edited: false, approved: null, same: null, undo: null, ...o });
+const viewOf = (o: Partial<JobResumeView> = {}): JobResumeView => ({ jobId: 1, company: 'Acme', title: 'Engineer', state: 'none', error: null, cannot: null, review: null, edited: false, approved: null, sent: null, same: null, undo: null, ...o });
 const reviewOf = (changes: WordingChange[], o: Partial<ReviewDraft> = {}): JobResumeView['review'] => ({ state: 'ready', updatedAt: 7, hash: 'h1', contact: null, jobs: [], lists: [], doc, ids: { a: 'l-a' }, gaps: [], draft: { ...draft(changes), ...o } });
 
 /** `now`: what the next read and every POST answer; `after`: what a POST turns it into. */
@@ -36,12 +36,12 @@ function serve(first: JobResumeView, after: Record<string, Partial<JobResumeView
   );
   return api;
 }
-async function open(first: JobResumeView, after?: Parameters<typeof serve>[1], o: { general?: string; page?: boolean } = {}) {
+async function open(first: JobResumeView, after?: Parameters<typeof serve>[1], o: { general?: string; page?: boolean; sent?: boolean } = {}) {
   const api = serve(first, after, o.general);
   const opened: number[] = [];
   const nav = { show: null, shown: () => undefined, career: vi.fn() };
   renderWithClient(
-    <ResumeNav.Provider value={nav}><OpenJobReview.Provider value={(id) => opened.push(id)}><JobResumeTab jobId={1} page={o.page} /></OpenJobReview.Provider></ResumeNav.Provider>,
+    <ResumeNav.Provider value={nav}><OpenJobReview.Provider value={(id) => opened.push(id)}><JobResumeTab jobId={1} page={o.page} sent={o.sent} /></OpenJobReview.Provider></ResumeNav.Provider>,
   );
   await waitFor(() => expect(document.querySelector('[data-resume-of="1"]')).toBeTruthy());
   return { api, opened, nav };
@@ -117,7 +117,7 @@ describe('A job’s Resume tab', () => {
 
   it('approved: the words for what goes out, the copy final or with its changes, and Edit reopens into the window', async () => {
     const { api, opened } = await open(viewOf({ state: 'approved', approved: APPROVED }), { reopen: { state: 'draft', review: reviewOf([DB]) } }, { general: '2026-12-01' });
-    expect(text()).toContain('ApprovedDownload it to send it. Apply for me still sends your general resume.');
+    expect(text()).toContain('ApprovedFill the form attaches it. Apply for me still sends your general resume.');
     expect(document.querySelector('mark')).toBeNull();
     expect(screen.queryByText('1 line left out')).toBeNull();
     await press(button('Changes')!);
@@ -232,10 +232,50 @@ describe('A job’s Resume tab', () => {
     const api = serve(viewOf({ state: 'approved', approved: APPROVED }));
     server.use(http.get('*/api/resumes/general', () => HttpResponse.json({ state: 'ready', approvedAt: null, uploadedName: 'cv.pdf', ...general })), http.get('*/api/apply', () => HttpResponse.json({ now: null, queue: [], finished: [], paused: false, needsYou: 0, enabled: applyOn })));
     renderWithClient(<JobResumeTab jobId={1} />, false);
-    await waitFor(() => expect(text()).toContain('Download it to send it.'));
+    await waitFor(() => expect(text()).toContain('Fill the form attaches it.'));
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
     expect(text()!.includes('Apply for me')).toBe(said !== null);
     if (said) expect(text()).toContain(said);
     expect(api.calls).toEqual([]);
+  });
+});
+
+describe('what you sent (backlog 249)', () => {
+  const copy = { doc, contact: APPROVED.contact!, draft: APPROVED.draft, ids: APPROVED.ids, gaps: APPROVED.gaps };
+  const sent = (o: Partial<NonNullable<JobResumeView['sent']>> = {}): JobResumeView['sent'] => ({ id: 5, at: APPROVED.at, source: 'job', name: 'AD-Acme-1.pdf', copy, ...o });
+
+  it("the job's own: locked, read as final or with its changes, and the file downloads under its name", async () => {
+    const asked: string[] = [];
+    server.use(http.get('*/api/resumes/jobs/1/sent/:id', ({ params }) => { asked.push(params.id as string); return new HttpResponse('PDF'); }));
+    await open(viewOf({ state: 'sent', sent: sent() }));
+    expect(text()).toContain('What Acme has. It cannot be changed.');
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Final', 'Changes', 'Download']);
+    expect(document.querySelector('mark')).toBeNull();
+    await press(button('Changes')!);
+    expect([...document.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['PostgreSQL']);
+    const names: string[] = [];
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    await press(button('Download')!);
+    await waitFor(() => expect(names).toEqual(['AD-Acme-1.pdf']));
+    expect(asked).toEqual(['5']);
+  });
+
+  it('the general one: said over the job\'s own, shown on a press, and Back returns', async () => {
+    await open(viewOf({ state: 'approved', approved: APPROVED, sent: sent({ source: 'general', name: 'AD-Resume.pdf', copy: { ...copy, draft: null, ids: {}, gaps: [] } }) }));
+    expect(text()).toContain('You sent your general resume');
+    expect(button('Edit')).toBeTruthy();
+    await press(button('See what you sent')!);
+    expect(text()).toContain('AD-Resume.pdf, your general resume as it was then.');
+    expect([button('Edit'), button('Changes')]).toEqual([null, null]);
+    await press(button("Back to this job's resume")!);
+    expect(button('Edit')).toBeTruthy();
+  });
+
+  it('opened from the timeline it starts at what was sent; an uploaded file can only be downloaded', async () => {
+    await open(viewOf({ sent: sent({ source: 'uploaded', name: 'cv.docx', copy: null }) }), {}, { sent: true });
+    expect(text()).toContain('cv.docx, your uploaded resume as it was then.');
+    expect(text()).toContain('Download it to read it.');
+    expect(button('Create resume')).toBeNull();
   });
 });

@@ -23,7 +23,7 @@ const job = (id: number) => ({
   statusChangedAt: '2026-11-01', roundCount: 0, why: null, archived: false, isNew: false, movedBack: false, snoozedFrom: null, snoozeUntil: null, wokeAt: null, byHand: false, ratedByYou: 0, scoreYours: false, researchSkipped: null, duplicateOf: null, similarApplied: null, matchFailed: false, matchedBy: null, applyAgain: false, copyBlock: false, blockedBy: null, followUpOn: null, followUpReason: null, hasChat: false, stopped: false,
 }) as JobSummary;
 const VIEW: JobResumeView = {
-  jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, same: null, undo: null,
+  jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, sent: null, same: null, undo: null,
   review: { state: 'ready', updatedAt: 7, hash: 'h1', contact: null, jobs: [], lists: [], ids: {}, gaps: [], doc: { v: 1, sections: [] }, draft: { terms: [], changes: [], missing: [], jobs: 1, removed: 0 } },
 };
 const career = (on: boolean) => http.get('*/api/career', () => HttpResponse.json({ on, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 }));

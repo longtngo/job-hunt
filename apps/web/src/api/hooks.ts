@@ -166,7 +166,8 @@ const chains = new WeakMap<QueryClient, Map<number, Promise<unknown>>>();
 // write keeps the move if the refresh fails, and the refresh is not awaited so a slow list or detail cannot hold the move open.
 export function useSetStatus(meta?: { silent: true }) {
   const qc = useQueryClient();
-  const refresh = () => Promise.all(REFRESHED.map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  // A move to Applied keeps the resume that went out.
+  const refresh = () => Promise.all([...REFRESHED, 'resumes'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   return useMutation({
     mutationKey: MOVES,
     meta, // silent: the caller shows the error inline; otherwise the toast comes from the app's MutationCache
@@ -186,7 +187,7 @@ export function useSetStatus(meta?: { silent: true }) {
   });
 }
 // The Undo on a move toast: the server takes back only the move that event recorded, and refuses (400) once the job has moved on. A refusal toasts from the MutationCache.
-export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }), [], { silent: true }, undefined, undefined, UNDOES);
+export const useUndoMove = () => useApi(({ id, eventId }: { id: number; eventId: number }) => api<JobDetail>('POST', `jobs/${id}/status/undo`, { eventId }), ['resumes'], { silent: true }, undefined, undefined, UNDOES);
 // Undo mutations are silent: the Undo's message says why it was refused (lib/messages).
 /** Before an Undo the server would not refuse (a plain write): throws once the job no longer holds what that decision left. */
 export async function stillSo(id: number, same: (now: JobDetail) => boolean) {
@@ -809,10 +810,10 @@ export const useGeneralResume = (on: boolean) => useQuery({ queryKey: ['resumes'
 /** The reading view of one print; a print never changes, so each hash is asked for once. */
 export const useResumeView = (hash: string | null) => useQuery({ queryKey: ['resumes', 'view', hash], enabled: hash !== null, staleTime: Infinity, queryFn: () => api<{ html: string }>('GET', `resumes/general/view?hash=${encodeURIComponent(hash!)}`) });
 export const useApproveResume = () => useApi((hash: string) => api<GeneralView>('POST', 'resumes/general/approve', { hash }), ['skills', 'resumes', 'profile'], { silent: true }); // the page shows the error inline
-async function saveFile(path: string): Promise<void> {
+async function saveFile(path: string, as?: string): Promise<void> {
   const { blob, name } = await apiBlob(path);
   const url = URL.createObjectURL(blob);
-  Object.assign(document.createElement('a'), { href: url, download: name ?? 'resume.pdf' }).click();
+  Object.assign(document.createElement('a'), { href: url, download: as ?? name ?? 'resume.pdf' }).click();
   // Later, not now: older Safari and iOS read the address after the click has returned.
   setTimeout(() => URL.revokeObjectURL(url));
 }
@@ -904,4 +905,5 @@ export function useAskJobResume(jobId: number) {
   });
 }
 export const useStopAskJobResume = (jobId: number) => useMutation({ meta: { silent: true }, mutationFn: () => api<JobResumeView>('POST', `resumes/jobs/${jobId}/ask/stop`) });
+export const downloadSentResume = (jobId: number, sent: { id: number; name: string }) => saveFile(`resumes/jobs/${jobId}/sent/${sent.id}`, sent.name);
 export const downloadJobResume = (jobId: number, of: 'draft' | 'approved') => saveFile(`resumes/jobs/${jobId}/pdf?of=${of}`);

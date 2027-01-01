@@ -155,7 +155,7 @@ export function App() {
   // Every job's resume: the tab's count, and the messages when one is made or not.
   const resumeRows = useJobResumes(career?.on === true).data;
   // A page loaded on a review: the job under it is to show its Resume tab, as the one it was opened from did.
-  const [showResume, setShowResume] = useState<number | null>(linked.review && linked.review === linked.job ? linked.review : null);
+  const [showResume, setShowResume] = useState<number | null>(linked.showResume || (linked.review && linked.review === linked.job) ? linked.job : null);
   // A resume read that ends has changed the record, and with it what is out of date.
   const reading = career?.state === 'running';
   const wasReading = useRef(reading);

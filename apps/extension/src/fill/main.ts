@@ -209,6 +209,8 @@ function boot(): Fill {
     else if (m.what === 'add-job') void engine.readPost();
     // The worker has the job by now: the long answers that needed it.
     else if (m.what === 'job') void engine.askLong();
+    // And which resume to send.
+    else if (m.what === 'general' || m.what === 'own') void engine.askResume();
   });
 
   // The user left a field: an edit counts now. (The engine takes nothing of a write under way for typing.)

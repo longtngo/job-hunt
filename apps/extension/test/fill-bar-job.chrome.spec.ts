@@ -54,6 +54,22 @@ describe('the fill bar (real Chrome)', () => {
     expect(app.state.asked.length).toBeGreaterThan(before);
   });
 
+  it("the job's resume is out of date: nothing that reads one is written before the choice, and the choice goes with every later ask", async () => {
+    app.state.job = { id: 7, title: 'Engineer', company: 'Acme', read: 'ready' };
+    app.state.answers['Why us'] = { left: 'needs-resume' };
+    app.state.resume = (sent) => (sent === 'general' ? { used: { source: 'general', name: 'AL-Resume.pdf' } } : { ask: { what: 'a number changed' } });
+    await filled();
+    await find((d) => d.k === 'old' && d.data === 'Your resume for this job is out of date: a number changed.');
+    await everywhere('resume-old');
+    app.state.answers['Why us'] = { ai: 'From the general one.' };
+    await click('general');
+    await until(() => page.inputValue('[name=why]'), (v) => v === 'From the general one.');
+    await find((d) => d.k === 'resume' && d.data === 'Resume: AL-Resume.pdf, your general resume');
+    await everywhere('resume-used');
+    expect(app.state.sentResume).toEqual([undefined, 'general']);
+    await notOnBody();
+  });
+
   it('many new questions wait behind Fill N new questions', async () => {
     await filled();
     await page.evaluate(() => {

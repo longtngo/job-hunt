@@ -588,7 +588,9 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
   const [tab, setTab] = useState<TabKey>(() => (returning(read.id) ? 'post' : 'why'));
   // A tab is drawn on its first visit and then kept: what was typed in it survives a look at another.
   const [seen, setSeen] = useState<ReadonlySet<TabKey>>(() => new Set<TabKey>([tab]));
-  const pick = (k: string) => { setTab(k as TabKey); setSeen((s) => new Set(s).add(k as TabKey)); };
+  // The Resume tab was opened to see what was sent.
+  const [sentOpen, setSentOpen] = useState(false);
+  const pick = (k: string) => { setSentOpen(false); setTab(k as TabKey); setSeen((s) => new Set(s).add(k as TabKey)); };
   // A look-alike picked on the card: into the table and on to Compare, or out of it, where the card stays in hand.
   const pickLook = (id: number) => {
     const show = !table.shown.includes(id) || table.shown.length === 1;
@@ -615,6 +617,10 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-tab="resume"]')?.scrollIntoView?.({ block: 'start' }));
     resumeNav.shown();
   }, [resumeNav.show, resumeOn, d.id]);
+  const seeSent = () => {
+    flushSync(() => { pick('resume'); setSentOpen(true); });
+    root.current?.querySelector<HTMLElement>('[data-tab="resume"]')?.focus({ preventScroll: true });
+  };
   const history = d.company ? (d.companyJobs?.length ?? 0) : 0;
   const researchFailed = d.error?.run === 'research';
   const rounds = d.rounds.length;
@@ -646,7 +652,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       body: tab === 'skills' && <Skills d={d} onResume={settings?.('#resume h2')} onSettings={settings?.('#my-skills h2')} />,
     }] : []),
     // Drawn only while on show: it polls a run, and a message is held back only while it is in sight.
-    ...(resumeOn ? [{ k: 'resume' as const, label: 'Resume', body: tab === 'resume' && <JobResumeTab jobId={d.id} /> }] : []),
+    ...(resumeOn ? [{ k: 'resume' as const, label: 'Resume', body: tab === 'resume' && <JobResumeTab jobId={d.id} sent={sentOpen} /> }] : []),
     { k: 'post', label: compact && (hasSkills || resumeOn) ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} onCompare={onCompare} /></> },
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
@@ -660,7 +666,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
         <>
           {/* On a folded link the timeline alone, to read: a note or a round would make it a job of your own again. */}
           {!folded && <><ApplicationSent d={d} onOpenRun={onOpenRun} /><Rounds d={d} /></>}
-          <Block title="Timeline"><Timeline d={d} /></Block>
+          <Block title="Timeline"><Timeline d={d} onSent={resumeOn ? seeSent : undefined} /></Block>
           {!folded && <Block title="Notes"><Notes id={d.id} initial={d.notes} /></Block>}
         </>
       ),

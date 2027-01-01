@@ -1,7 +1,7 @@
 import { useContext, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Check, Download } from 'lucide-react';
-import { kindOf, type JobResumeView, type WordingChange } from '@jh/shared';
+import { kindOf, type Gap, type JobResumeView, type ResumeDoc, type WordingChange, type WordingDraft, type WordingView } from '@jh/shared';
 import { downloadJobResume, useDeleteJobResume, useJobResumeAct } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/confirm-button';
@@ -44,20 +44,47 @@ export function DownloadResume({ jobId, of }: { jobId: number; of: 'draft' | 'ap
   return <Button variant="outline" className={ACT} disabled={download.isPending} onClick={() => download.mutate()}><Download aria-hidden />Download</Button>;
 }
 
+export type Show = 'final' | 'changes';
+/** Final or Changes, for a copy made for a job. */
+export function ShowSwitch({ show, onShow }: { show: Show; onShow: (show: Show) => void }) {
+  return (
+    <div role="group" aria-label="Show" className="flex gap-0.5 rounded-lg bg-muted p-0.5">
+      {([['Final', 'final'], ['Changes', 'changes']] as const).map(([label, v]) => (
+        <Button key={v} variant="ghost" aria-pressed={show === v} className="h-auto min-h-8 py-1 text-muted-foreground aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:ring-2 aria-pressed:ring-primary compact:min-h-11" onClick={() => onShow(v)}>{label}</Button>
+      ))}
+    </div>
+  );
+}
+
+/** A stored copy, read only. What cannot be read is null: nothing is drawn from half of it. */
+export function StoredCopy({ copy: { doc, contact, draft, ids, gaps }, changes }: { copy: { doc: ResumeDoc | null; contact: WordingView['contact']; draft: WordingDraft | null; ids: Record<string, string>; gaps: Gap[] }; changes: boolean }) {
+  const compact = useCompact();
+  const [picked, setPicked] = useState<string | null>(null);
+  const sheet = draft?.changes.find((c) => c.id === picked);
+  return (
+    <>
+      {changes && !(doc && draft && contact) ? <p>The changes cannot be shown.</p>
+        : doc && contact && (
+          <div className="rounded-lg bg-muted p-2">
+            <DraftDocument contact={contact} doc={doc} ids={ids} draft={changes ? draft! : { terms: [], changes: [], missing: [], jobs: 0, removed: 0 }}
+              locked={{ gaps: changes ? gaps : [] }} onPick={setPicked} onCheck={() => undefined} card={(c) => <Was change={c} />} />
+          </div>
+        )}
+      <LineSheet open={compact && !!sheet} onClose={() => setPicked(null)}>{sheet && <div className="text-sm"><Was change={sheet} /></div>}</LineSheet>
+    </>
+  );
+}
+
 /** The approved copy of a job's resume (backlog 248): as it reads, or with its changes. `newer`: a draft waits over it. */
 export function ApprovedView({ view, own, newer }: { view: JobResumeView; own: Own; newer: boolean }) {
   const approved = view.approved!;
   const { jobId } = view;
-  const { doc, draft, contact, outdated } = approved;
-  const compact = useCompact();
+  const { outdated } = approved;
   const open = useContext(OpenJobReview);
   const reopen = useJobResumeAct(jobId, 'reopen');
-  const [show, setShow] = useState<'final' | 'changes'>('final');
-  const [picked, setPicked] = useState<string | null>(null);
-  const sheet = draft?.changes.find((c) => c.id === picked);
+  const [show, setShow] = useState<Show>('final');
   // Edit and Update are one thing: the approved draft again, on today's record. The window opens once it is there.
   const edit = () => { void reopen.mutateAsync().then(() => open(jobId), () => undefined); };
-  const changes = show === 'changes';
   return (
     <div className="grid gap-3">
       {newer && <p className={BOX}>This is your approved version. A newer draft waits for review.</p>}
@@ -74,15 +101,11 @@ export function ApprovedView({ view, own, newer }: { view: JobResumeView; own: O
         {newer ? null : outdated ? <h3 className="font-semibold">Your approved version</h3> : (
           <>
             <span className="inline-flex items-center gap-1 rounded-full bg-hi-soft px-2.5 py-0.5 text-xs font-semibold text-hi"><Check aria-hidden className="size-3.5" />Approved</span>
-            <span className="text-muted-foreground">{['Download it to send it.', applySays(own, 'Apply for me still sends')].filter(Boolean).join(' ')}</span>
+            <span className="text-muted-foreground">{['Fill the form attaches it.', applySays(own, 'Apply for me still sends')].filter(Boolean).join(' ')}</span>
           </>
         )}
         <span className="flex-1 compact:hidden" />
-        <div role="group" aria-label="Show" className="flex gap-0.5 rounded-lg bg-muted p-0.5">
-          {([['Final', 'final'], ['Changes', 'changes']] as const).map(([label, v]) => (
-            <Button key={v} variant="ghost" aria-pressed={show === v} className="h-auto min-h-8 py-1 text-muted-foreground aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:ring-2 aria-pressed:ring-primary compact:min-h-11" onClick={() => setShow(v)}>{label}</Button>
-          ))}
-        </div>
+        <ShowSwitch show={show} onShow={setShow} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <DownloadResume jobId={jobId} of="approved" />
@@ -90,15 +113,7 @@ export function ApprovedView({ view, own, newer }: { view: JobResumeView; own: O
         <DeleteResume jobId={jobId} />
       </div>
       {reopen.error && <p role="alert" className="text-destructive">{reopen.error.message}</p>}
-      {/* A stored copy that cannot be read is null here: nothing is drawn from half of it. */}
-      {changes && !(doc && draft && contact) ? <p>The changes cannot be shown.</p>
-        : doc && contact && (
-          <div className="rounded-lg bg-muted p-2">
-            <DraftDocument contact={contact} doc={doc} ids={approved.ids} draft={changes ? draft! : { terms: [], changes: [], missing: [], jobs: 0, removed: 0 }}
-              locked={{ gaps: changes ? approved.gaps : [] }} onPick={setPicked} onCheck={() => undefined} card={(c) => <Was change={c} />} />
-          </div>
-        )}
-      <LineSheet open={compact && !!sheet} onClose={() => setPicked(null)}>{sheet && <div className="text-sm"><Was change={sheet} /></div>}</LineSheet>
+      <StoredCopy copy={approved} changes={show === 'changes'} />
     </div>
   );
 }

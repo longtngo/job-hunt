@@ -737,7 +737,8 @@ export function Description({ d, onCompare }: { d: JobDetail; onCompare?: (copy:
   );
 }
 
-export function Timeline({ d }: { d: JobDetail }) {
+/** `onSent`: shows the resume that went out with a move (backlog 249). */
+export function Timeline({ d, onSent }: { d: JobDetail; onSent?: () => void }) {
   return (
     <ul className="my-1">
       {d.timeline.map((e, i) => (
@@ -748,6 +749,7 @@ export function Timeline({ d }: { d: JobDetail }) {
             {e.closed ? (e.note ?? copy.closedPost.group)
               : e.toStatus === 'done' && e.note === 'duplicate' ? 'Same job as another'
               : <>{e.fromStatus ? `Moved to ${statusLabel(e.toStatus)}` : d.byHand ? copy.addedByHand : copy.linkAdded}{e.outcome && ` (${e.outcome === 'Abandoned' ? (e === d.timeline.filter((x) => x.toStatus === 'done').at(-1) ? outcomeWord({ ...d, outcome: e.outcome }) || 'Set aside' : 'Passed') : e.outcome})`}{e.note && `: ${e.note}`}</>}
+            {e.resumeSent && onSent && <> <Button variant="link" className="h-auto p-0 px-1 underline compact:min-h-11" onClick={onSent}>See what you sent</Button></>}
           </span>
         </li>
       ))}

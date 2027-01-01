@@ -1,4 +1,4 @@
-import { useContext, useEffect } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { plural, type ReviewDraft } from '@jh/shared';
 import { useApplyEnabled, useGeneralResume, useJobResume, useJobResumeAct } from '@/api/hooks';
@@ -11,6 +11,7 @@ import { DraftDocument, isChecked, quiet } from './DraftDocument';
 import { useKeepApproved } from './job-source';
 import { ACT } from './LineEditor';
 import { OpenJobReview } from './open-review';
+import { SentOther, SentView } from './SentView';
 import { applyOwn, applySays } from './status';
 import { newsId } from './useResumeNews';
 
@@ -27,8 +28,10 @@ export function counted({ changes }: ReviewDraft): string {
 const STEPS = ['Read the job post', 'Picked your facts', "Writing in the post's words", 'Checking numbers and dates'];
 const spin = <span aria-hidden className="inline-block size-4 flex-none animate-spin rounded-full border-2 border-current border-t-transparent" />;
 
-/** A job's resume by its state (backlog 248): the job's Resume tab, and with `page` the body of its page on the Resumes tab. */
-export function JobResumeTab({ jobId, page }: { jobId: number; page?: boolean }) {
+/** A job's resume by its state (backlog 248): the job's Resume tab, and with `page` the body of its page on the Resumes tab.
+ * `sent`: opened to see what was sent, whichever resume that was. */
+export function JobResumeTab({ jobId, page, sent = false }: { jobId: number; page?: boolean; sent?: boolean }) {
+  const [seeSent, setSeeSent] = useState(sent);
   const read = useJobResume(jobId);
   const general = useGeneralResume(true);
   const make = useJobResumeAct(jobId, 'make');
@@ -52,9 +55,13 @@ export function JobResumeTab({ jobId, page }: { jobId: number; page?: boolean })
   const cannot = view.cannot && <Cannot cannot={view.cannot} />;
   const start = (label: string) => <Button className={ACT} disabled={!!view.cannot || make.isPending} onClick={() => make.mutate()}>{label}</Button>;
   const { draft } = view.review ?? {};
+  if (view.sent && (view.state === 'sent' || seeSent)) {
+    return <div data-resume-of={jobId} className="grid gap-3"><SentView jobId={jobId} company={view.company} sent={view.sent} onBack={view.state === 'sent' ? undefined : () => setSeeSent(false)} /></div>;
+  }
 
   return (
     <div data-resume-of={jobId} className="grid gap-3">
+      {view.sent && <SentOther sent={view.sent} onSee={() => setSeeSent(true)} />}
       {view.state === 'none' && (
         <>
           <div className={BOX}>

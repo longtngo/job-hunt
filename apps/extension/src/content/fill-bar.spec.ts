@@ -366,6 +366,68 @@ describe('the bar of a run', () => {
     expect(root.activeElement).toBe(q('sum'));
   });
 
+  describe('which resume (backlog 249)', () => {
+    const line = (k: string) => q(k)?.dataset['t'];
+    it.each([['job', 'made for this job'], ['general', 'your general resume'], ['uploaded', 'your uploaded file']])('names one from %s, and warns only when its wording changed', (source, words) => {
+      const used = { source, name: 'AD-Acme-7.pdf' };
+      show('done', undefined, { resume: { used } });
+      expect([line('resume'), line('changed')]).toEqual([`Resume: AD-Acme-7.pdf, ${words}`, undefined]);
+      show('done', undefined, { resume: { used: { ...used, changed: true } } });
+      expect(line('changed')).toBe(TEXTS.resumeChanged);
+    });
+    it('says nothing of a resume the app says nothing of, or that has no name', () => {
+      show('done');
+      expect(q('resume')).toBeNull();
+      show('done', undefined, { resume: { used: { source: 'uploaded', name: null } } });
+      expect(q('resume')).toBeNull();
+    });
+    const old = { resume: { ask: { what: 'a number changed' } } };
+    it('out of date: says why, and Update leads to the app, then to trying the updated one', () => {
+      show('done', undefined, old);
+      expect([line('old'), line('old-waits')]).toEqual(['Your resume for this job is out of date: a number changed.', TEXTS.resumeWaits]);
+      expect(shownButtons().filter((k) => ['update', 'updated', 'general'].includes(k!))).toEqual(['update', 'general']);
+      expect(q('next')!.className).toBe(''); // one main button
+      press1('update');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'update-resume' }]);
+      corner.sendMessage.mock.calls[0][1]({ ok: true }, false);
+      expect([line('old'), q('update')]).toEqual([TEXTS.approveThere, null]);
+      press1('updated');
+      expect(sent()[1]).toEqual({ type: 'fill-do', what: 'own' });
+      corner.sendMessage.mock.calls[1][1]({ ok: true }, false);
+      show('done', undefined, old);
+      expect(line('old')).toBe(TEXTS.notApproved);
+      press1('general');
+      expect(sent()[2]).toEqual({ type: 'fill-do', what: 'general' });
+    });
+    it('Update that is not taken stays', () => {
+      show('done', undefined, old);
+      press1('update');
+      corner.sendMessage.mock.calls[0][1]({ ok: false }, false);
+      expect([line('said'), q('update') !== null]).toEqual([TEXTS.unconfirmed, true]);
+    });
+    it('one that was sent cannot be updated', () => {
+      show('done', undefined, { resume: { ask: { what: 'a number changed', locked: true } } });
+      expect([line('old'), q('update'), q('general') !== null]).toEqual(['The resume you sent for this job is out of date: a number changed.', null, true]);
+    });
+    it('each choice is a press on what the line says', () => {
+      show('done', undefined, old);
+      for (const k of ['update', 'general']) {
+        press1(k);
+        expect(press.trusted.mock.calls.at(-1)![1].map((x: unknown) => (x as HTMLElement).dataset['k'])).toEqual([k, 'old']);
+      }
+    });
+    it('a job we are nearly sure of that has its own: No takes the general one, and a No not taken asks again', () => {
+      const maybe = { id: 7, title: 'Engineer', company: 'Acme', resume: true };
+      show('done', undefined, { maybe });
+      expect(line('ask-waits')).toBe(TEXTS.maybeResume);
+      press1('no');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'general' }]);
+      expect(q('ask')).toBeNull();
+      corner.sendMessage.mock.calls[0][1]({ ok: false }, false);
+      expect(q('ask')).not.toBeNull();
+    });
+  });
+
   describe('a job the app is nearly sure of', () => {
     const maybe = { id: 7, title: 'Engineer', company: 'Acme' };
     const entries = [e('1', 'left', { why: 'needs-job' })];

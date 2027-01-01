@@ -300,7 +300,7 @@ const ROWS = [
   row(3, 'Initech', 'Backend Engineer', 'approved'),
   row(4, 'Umbra', 'Engineer', 'making'),
 ];
-const jobView = (jobId: number): JobResumeView => ({ jobId, company: 'Acme', title: 'Staff Engineer', state: 'failed', error: `Read ${jobId}.`, cannot: null, review: null, edited: false, approved: null, same: null, undo: null });
+const jobView = (jobId: number): JobResumeView => ({ jobId, company: 'Acme', title: 'Staff Engineer', state: 'failed', error: `Read ${jobId}.`, cannot: null, review: null, edited: false, approved: null, sent: null, same: null, undo: null });
 const withJobs = async (rows = ROWS, o: { onOpenJob?: (id: number) => void } = {}, ready?: string) => {
   const api = serve(view());
   api.jobs = rows;

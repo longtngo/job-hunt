@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { copy } from '@jh/shared';
+import { copy, type ResumeSource } from '@jh/shared';
 import { basename, extname, join } from 'node:path';
 import { eq, isNull } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -9,7 +9,7 @@ import { profile, resumes } from '../db/schema';
 import { storedObject } from '../stored-json';
 
 /** Which resume applications get, and its text: the one place that decides (backlog 246). Imported by services, imports none. */
-export type Source = 'uploaded' | 'general';
+export type Source = ResumeSource;
 export type ResumeFile = { name: string; mimeType: string; buffer: Buffer };
 
 const MIME: Record<string, string> = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
@@ -44,13 +44,14 @@ export function jobResumeName(fullName: string | null | undefined, company: stri
 }
 
 export const uploadName = (p: ReturnType<typeof profileRow>): string | null => basename(p?.resumeFile ?? '') || null;
-function approvedName(p: ReturnType<typeof profileRow>): string {
+function fullNameOf(p: ReturnType<typeof profileRow>): string | null {
   const fullName = storedObject<{ fullName: unknown }>(p?.applyJson)?.fullName;
-  return generalName(typeof fullName === 'string' ? fullName : null);
+  return typeof fullName === 'string' ? fullName : null;
 }
+const approvedName = (p: ReturnType<typeof profileRow>) => generalName(fullNameOf(p));
 /** The name of the file applications get and where it is from, by the same switch rule, with no PDF column and no file bytes. An upload
  * keeps its stored name also when the file is gone: a run stops on it (`resumeFor`'s `file`), and labels say what the profile says. */
-export function resumeLabel(h: DbHandle): { name: string | null; source: Source | null } {
+export function resumeLabel(h: DbHandle): { name: string | null; source: Exclude<Source, 'job'> | null } {
   const row = approved(h, { approvedAt: resumes.approvedAt });
   const p = profileRow(h);
   if (row) return { name: approvedName(p), source: 'general' };
@@ -70,19 +71,25 @@ function uploaded(home: string, name: string | null): ResumeFile | null {
   }
 }
 
-// ponytail: `_jobId` is only null until resumes per job exist; they will select by it.
-/** `name` is set whenever the profile has a resume file, also one that cannot be read (`file` null). */
-export function resumeFor(h: DbHandle, home: string, _jobId: null): { text: string | null; file: ResumeFile | null; name: string | null; source: Source; approvedAt: string | null } {
-  const row = approved(h, { approvedText: resumes.approvedText, approvedAt: resumes.approvedAt, approvedPdf: resumes.approvedPdf });
+/** Whether the job has an approved resume of its own (backlog 249), only while the switch is on. */
+export const hasOwn = (h: DbHandle, jobId: number): boolean =>
+  readCareer(h).enabled && !!h.db.select({ id: resumes.id }).from(resumes).where(eq(resumes.jobId, jobId)).get();
+
+/** `job`: one the caller is sure of; its own approved resume goes out when it has one. `name` is set whenever the profile has a resume
+ * file, also one that cannot be read (`file` null). */
+export function resumeFor(h: DbHandle, home: string, job: { id: number; company: string } | null): { text: string | null; file: ResumeFile | null; name: string | null; source: Source; approvedAt: string | null } {
+  const columns = { approvedText: resumes.approvedText, approvedAt: resumes.approvedAt, approvedPdf: resumes.approvedPdf };
+  const own = job && readCareer(h).enabled ? h.db.select(columns).from(resumes).where(eq(resumes.jobId, job.id)).get() : undefined;
+  const row = own ?? approved(h, columns);
   const p = profileRow(h);
   if (!row) {
     const name = uploadName(p);
     return { text: p?.resumeText ?? null, source: 'uploaded', approvedAt: null, name, file: uploaded(home, name) };
   }
-  const name = approvedName(p);
+  const name = own ? jobResumeName(fullNameOf(p), job!.company, job!.id) : approvedName(p);
   return {
     text: row.approvedText,
-    source: 'general',
+    source: own ? 'job' : 'general',
     approvedAt: row.approvedAt.toISOString(),
     name,
     file: { name, mimeType: 'application/pdf', buffer: row.approvedPdf },

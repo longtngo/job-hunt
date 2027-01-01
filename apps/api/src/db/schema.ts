@@ -575,6 +575,23 @@ export const resumes = sqliteTable('resumes', {
   draftJson: text('draft_json'),
 }, () => [uniqueIndex('resumes_one_general').on(sql`(1)`).where(sql`job_id is null`)]);
 
+/** What went to an employer (backlog 249), as it was: a later edit, approval or delete of a resume changes nothing here. `sentAt` null: the
+ * extension attached it, and nobody said yet that it was sent (at most one per job). Undo of "I applied" takes its copy with the event. */
+export const sentResumes = sqliteTable('sent_resumes', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  jobId: integer('job_id').notNull().references(() => jobs.id, { onDelete: 'cascade' }),
+  statusEventId: integer('status_event_id').references(() => statusEvents.id, { onDelete: 'cascade' }),
+  source: text('source', { enum: ['job', 'general', 'uploaded'] }).notNull(),
+  name: text('name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  file: blob('file', { mode: 'buffer' }).notNull(),
+  text: text('text'),
+  docJson: text('doc_json'),
+  draftJson: text('draft_json'),
+  attachedAt: ts('attached_at').notNull(),
+  sentAt: ts('sent_at'),
+}, (t) => [index('sent_resumes_job').on(t.jobId), index('sent_resumes_event').on(t.statusEventId)]);
+
 /** Wording suggestions for a resume (backlog 247): the general one has no job (at most one), or one per job. */
 export const resumeDrafts = sqliteTable('resume_drafts', {
   id: integer('id').primaryKey({ autoIncrement: true }),

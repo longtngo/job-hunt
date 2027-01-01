@@ -457,3 +457,26 @@ describe("the post's line aimed at applicants or AI", () => {
     expect(screen.queryByText('The job post says:')).toBeNull();
   });
 });
+
+describe('what you sent (backlog 249)', () => {
+  const sentView = { jobId: 1, company: 'Acme', title: 'Engineer', state: 'sent', error: null, cannot: null, review: null, edited: false, approved: null, same: null, undo: null, sent: { id: 5, at: '2026-12-12T10:00:00.000Z', source: 'job', name: 'AD-Acme-1.pdf', copy: null } };
+  const applied = detail(1, { status: 'applied', timeline: [{ fromStatus: null, toStatus: 'ingested', outcome: null, note: null, at: '2026-12-11T10:00:00.000Z' }, { fromStatus: 'ingested', toStatus: 'applied', outcome: null, note: null, at: '2026-12-12T10:00:00.000Z', resumeSent: true }] });
+
+  it.each([true, false])('Optimized resumes on %s: the move whose resume is known leads to it only while on', async (on) => {
+    server.use(
+      http.get('*/api/career', () => HttpResponse.json({ on, state: 'none', error: null, reading: [], resume: null, linkedin: null, questions: [], career: null, unplaced: [], news: null, added: 0, gone: 0 })),
+      http.get('*/api/resumes/general', () => HttpResponse.json({ state: 'ready', approvedAt: null, uploadedName: 'cv.pdf' })),
+      http.get('*/api/resumes/jobs', () => HttpResponse.json([])),
+      http.get('*/api/resumes/jobs/1', () => HttpResponse.json(sentView)),
+    );
+    await open(applied);
+    await waitFor(() => expect(screen.queryAllByRole('tab', { name: 'Resume' })).toHaveLength(on ? 1 : 0));
+    await openTab(/^Progress/);
+    const links = within(panel()).queryAllByRole('button', { name: 'See what you sent' });
+    expect(links).toHaveLength(on ? 1 : 0);
+    if (!on) return;
+    fireEvent.click(links[0]);
+    await waitFor(() => expect(panel().textContent).toContain('What Acme has. It cannot be changed.'));
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Resume' }));
+  });
+});

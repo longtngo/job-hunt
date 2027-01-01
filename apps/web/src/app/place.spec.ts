@@ -28,6 +28,12 @@ describe('place', () => {
     expect(formatPlace(parsePlace('?tab=resumes'))).toBe('?tab=resumes');
   });
 
+  it('show=resume opens the job on its Resume tab, and is not written back', () => {
+    expect(parsePlace('?job=7&show=resume')).toMatchObject({ job: 7, showResume: true });
+    expect(formatPlace(parsePlace('?job=7&show=resume'))).toBe('?job=7');
+    for (const q of ['?job=7', '?job=7&show=post', '?show=resume']) expect(parsePlace(q)).not.toHaveProperty('showResume');
+  });
+
   it('keeps a section on the profile tab', () => {
     expect(parsePlace('?tab=settings&section=apply')).toEqual({ tab: 'profile', section: 'apply', job: null, chat: null, run: null });
   });

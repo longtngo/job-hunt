@@ -1,17 +1,16 @@
 // Harness for the fill service and controller specs: a real database and saved answers, stub models that record every prompt.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConflictException } from '@nestjs/common';
-import { urlKey, type FillField } from '@jh/shared';
+import { urlKey, type FillField, type Outdated } from '@jh/shared';
 import { MockLanguageModelV4 } from 'ai/test';
 import { eq } from 'drizzle-orm';
 import { vi } from 'vitest';
 import type { Models } from '../ai/models';
-import type { ApplyService } from '../apply/apply.service';
 import { SavedAnswers } from '../apply/saved-answers';
 import { openDb } from '../db/db';
 import { jobs, profile, runs } from '../db/schema';
+import type { JobResumeService } from '../resumes/job-resume.service';
 
 export const RESUME = 'Ada Byron. Ten years of TypeScript at Initech.';
 export const DETAILS = { fullName: 'Ada Byron', email: 'ada@byron.test', phone: '+1 512 555 0100', city: 'Austin' };
@@ -41,9 +40,12 @@ const model = (calls: Call[], reply: () => Reply, extra: object = {}) =>
 export async function setup() {
   const home = mkdtempSync(join(tmpdir(), 'jh-fill-'));
   const h = await openDb(home);
+  mkdirSync(join(home, 'resume'));
+  writeFileSync(join(home, 'resume', 'cv.pdf'), '%PDF-resume');
   h.db.update(profile).set({ applyJson: JSON.stringify(DETAILS), resumeText: RESUME, resumeFile: 'cv.pdf' }).where(eq(profile.id, 1)).run();
   const s = {
     h,
+    home,
     time: 1_000_000,
     map: [] as Call[],
     essay: [] as Call[],
@@ -54,9 +56,10 @@ export async function setup() {
     essayModel: {} as object,
     models: null as unknown as Models,
     applyEssay: vi.fn(),
-    savedResume: vi.fn(() => ({ name: 'cv.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-resume') })),
+    /** How a job's own resume differs from the record. */
+    outOfDate: vi.fn(async (): Promise<Outdated | null> => null),
     answers: new SavedAnswers(h),
-    apply: null as unknown as ApplyService,
+    jobResumes: null as unknown as JobResumeService,
     now: () => s.time,
     /** A stored job at `url`; `read`: its read run's state, with a post when done. */
     job(url: string, read: 'done' | 'queued' | 'running' | 'failed' | null = 'done', description = DESCRIPTION) {
@@ -77,8 +80,7 @@ export async function setup() {
   };
   s.applyEssay.mockImplementation(() => model(s.essay, () => s.onEssay, s.essayModel));
   s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay } as unknown as Models;
-  s.apply = { savedResume: s.savedResume } as unknown as ApplyService;
+  s.jobResumes = { outOfDate: s.outOfDate } as unknown as JobResumeService;
   return s;
 }
 export type Setup = Awaited<ReturnType<typeof setup>>;
-export const missing = () => { throw new ConflictException('Your saved resume is missing.'); };

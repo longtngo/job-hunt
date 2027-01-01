@@ -21,6 +21,9 @@ export async function fakeApp() {
     status: undefined as number | undefined,
     job: null as Job | null,
     maybe: undefined as { id: number; title: string; company: string } | undefined,
+    /** Which resume the app says it used, or what it asks; by the `resume` an ask carried. */
+    resume: undefined as ((sent: string | undefined) => unknown) | undefined,
+    sentResume: [] as (string | undefined)[],
     /** Each reading of the job (an ask of no fields) takes the next; the last one stays. */
     reads: [] as Job['read'][],
     added: [] as unknown[],
@@ -43,7 +46,7 @@ export async function fakeApp() {
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       const path = req.url ?? '/';
-      const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { fields?: never[]; urls?: string[] }) : {};
+      const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { fields?: never[]; urls?: string[]; resume?: string }) : {};
       const json = (status: number, v: unknown) => {
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify(v));
@@ -61,20 +64,22 @@ export async function fakeApp() {
       if (state.status === 0) return void res.socket?.destroy();
       if (state.status !== undefined) return json(state.status, { message: 'no' });
       let id = path.split('/').pop()!;
+      const resume = req.method === 'POST' ? state.resume?.(body.resume) : undefined;
       if (req.method === 'POST') {
         id = `run-${runs.size + 1}`;
         runs.set(id, body.fields!);
         state.asked.push(body.fields!.length);
+        state.sentResume.push(body.resume);
         if (!body.fields!.length && state.reads.length) state.job = { id: 3, title: 'Engineer', company: 'Acme', read: state.reads.length > 1 ? state.reads.shift()! : state.reads[0] };
       }
-      json(200, { id, job: state.job, ...(state.maybe && { maybe: state.maybe }), items: (runs.get(id) ?? []).map(item) });
+      json(200, { id, job: state.job, ...(resume ? { resume } : {}), ...(state.maybe && { maybe: state.maybe }), items: (runs.get(id) ?? []).map(item) });
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   state.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     state,
-    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, reads: [], added: [], asked: [], slow: 0 }),
+    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], reads: [], added: [], asked: [], slow: 0 }),
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

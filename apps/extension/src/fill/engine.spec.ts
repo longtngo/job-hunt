@@ -15,7 +15,7 @@ const at = (t: Target) => t.el as unknown as El;
 const fill = (id: string, value = `v-${id}`, from: 'details' | 'ai' = 'details'): FillItem => ({ id, required: true, state: 'fill', value, from });
 const ai = (id: string, value = `v-${id}`) => fill(id, value, 'ai');
 const pending = (id: string, essay = false): FillItem => ({ id, required: true, state: 'pending', essay });
-const leftItem = (id: string, why: 'needs-job' | 'pay' = 'pay'): FillItem => ({ id, required: true, state: 'left', why });
+const leftItem = (id: string, why: 'needs-job' | 'pay' | 'needs-resume' = 'pay'): FillItem => ({ id, required: true, state: 'left', why });
 const reply = (id: string, ...items: FillItem[]): FillReply => ({ id, job: null, items });
 
 /** The page, the app and the worker, all in memory. */
@@ -597,6 +597,33 @@ describe('the AI part', () => {
     await w.run(0);
     expect(w.asked(1)).toEqual(['a', 'c']);
     expect(w.states()).toEqual({ a: 'ai', b: 'left', c: 'ai' });
+  });
+
+  it('a yes to the job with nothing that waited for it still tells the app', async () => {
+    const w = world({ id: 'a' });
+    w.answer = () => reply('r1', fill('a'));
+    await w.start();
+    await w.run(10_000);
+    void w.engine.askLong();
+    await w.run(0);
+    expect(w.asked(1)).toEqual([]);
+  });
+
+  it('what waits for a resume is asked again once one is chosen, and no poll of the first ask brings its question back', async () => {
+    const ask = { ask: { what: 'a number changed' } }, used = { used: { source: 'general' as const, name: 'x.pdf' } };
+    const w = world({ id: 'a' }, { id: 'b' }, { id: 'c' });
+    w.answer = (f, n) => (n === 1 ? { ...reply('r1', leftItem('a', 'needs-resume'), pending('b'), leftItem('c')), resume: ask } : { ...reply(`r${n}`, ...f.map((x) => ai(x.id))), resume: used });
+    const told = () => (w.reports.at(-1) as { resume?: unknown }).resume;
+    await w.start();
+    await w.run(0);
+    expect(told()).toEqual(ask);
+    w.polled = { replies: [{ ...reply('r1', leftItem('a', 'needs-resume'), pending('b'), leftItem('c')), resume: ask }], gone: [], failed: [] };
+    void w.engine.askResume();
+    expect(told()).toBeUndefined();
+    await w.run(10_000);
+    expect(w.asked(1)).toEqual(['a']);
+    expect(told()).toEqual(used);
+    expect(w.state('a')).toBe('ai');
   });
 });
 

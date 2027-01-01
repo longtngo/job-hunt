@@ -29,7 +29,7 @@ export type Msg =
   | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
 
 export type FillMsg = Extract<Msg, { type: `fill-${string}` }>;
-const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check'] as const;
+const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check', 'general', 'own', 'update-resume'] as const;
 export type FillDo = (typeof FILL_DO)[number];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

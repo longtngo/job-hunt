@@ -27,7 +27,7 @@ function viewOf(changes: WordingChange[] = [DB, MOVED, OUT, ADDED], o: Partial<J
   const at = (id: string) => changes.find((c) => c.id === id);
   const line = (c: WordingChange | undefined, was: WordingChange) => (c && !text(c) ? [] : [bullet(was.lineId!, c ? text(c) : was.old)]);
   return {
-    jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, same: null, undo: null,
+    jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, sent: null, same: null, undo: null,
     review: {
       state: 'ready', updatedAt, hash: 'h1', contact: null, jobs: [], lists: [], general: GENERAL,
       draft: { terms: [], changes, missing: [], jobs: 1, removed: 0 } satisfies ReviewDraft,

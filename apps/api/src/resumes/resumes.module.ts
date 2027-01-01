@@ -13,6 +13,7 @@ import { WordingService } from './wording.service';
 @Module({
   imports: [PipelineModule, ProfileModule, JobsModule, SkillsModule], // CLOCK comes from the first
   controllers: [ResumesController, WordingController, JobResumeController],
+  exports: [JobResumeService],
   providers: [ResumesService, WordingService, JobResumeService, { provide: PRINTER, useValue: printAndCheck }],
 })
 export class ResumesModule {}

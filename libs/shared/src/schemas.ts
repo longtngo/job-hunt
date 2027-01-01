@@ -572,7 +572,7 @@ export interface JobDetail extends JobSummary {
   rounds: Round[];
   /** What the agent sent when it applied for you; absent when it never submitted. */
   applyRecord?: { runId: number; at: string; record: ApplyRecord };
-  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string; /** The still-open check closed the job here. */ closed?: true }[];
+  timeline: { fromStatus: Status | null; toStatus: Status; outcome: Outcome | null; note: string | null; at: string; /** The still-open check closed the job here. */ closed?: true; /** Which resume went out with this move is known (backlog 249). */ resumeSent?: true }[];
   /** What the last still-open check of the post found; only while the job is in To decide. */
   postCheck?: { result: 'open' | 'signed_out' | 'blocked'; at: string };
   /** A job back in To decide that the check once closed: why and when. */

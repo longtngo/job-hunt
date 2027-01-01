@@ -67,4 +67,10 @@ export class JobResumeController {
     const { name, bytes } = await this.service.pdf(id, parse(Pdf, query).of);
     return new StreamableFile(bytes, { type: 'application/pdf', disposition: `attachment; filename="${name}"` });
   }
+
+  /** What the employer has. Unnamed: the name is in the view, and an uploaded file's may hold what a header may not. */
+  @Get(':id/sent/:sent') sent(@Param('id', ParseIntPipe) id: number, @Param('sent', ParseIntPipe) sent: number) {
+    const { mimeType, bytes } = this.service.sentFile(id, sent);
+    return new StreamableFile(bytes, { type: mimeType, disposition: 'attachment' });
+  }
 }

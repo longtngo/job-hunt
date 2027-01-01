@@ -30,6 +30,7 @@ import { answerTerm, boxOf, sayYes, shownOf } from './job-put';
 import { jobTerms } from './job-terms';
 import { outdatedOf, stillOut, type Sheet } from './outdated';
 import { personOf, plain, ResumesService, type JobDoc } from './resumes.service';
+import { isLocked, lastSent, lockedJobs, sentFile } from './sent';
 import { buildContext } from './wording-check';
 import { applyPut, rebase, recheck } from './wording-draft';
 
@@ -39,6 +40,7 @@ const BEING_READ = 'Your resume is being read.';
 const MAKING = 'This resume is already being made.';
 const APPROVING = 'This resume is being approved.';
 const ASKING = 'A change is being made.';
+const SENT = 'This resume was sent, so it cannot be changed.';
 const UNREADABLE = 'The resume could not be read. Delete it and create it again.';
 
 type Built = Extract<JobDoc, { doc: ResumeDoc }>;
@@ -73,6 +75,14 @@ const sheetOf = (row: ApprovedRow): Approved | null => {
   const doc = docOf(row);
   const kept = Kept.safeParse(storedObject(row.draftJson)).data;
   return doc && kept ? { ...kept, doc } : null;
+};
+/** The header a general copy printed under, which its row has only in its text (`plain`): name, city, reach, above the first section. */
+const headerIn = (text: string | null, doc: ResumeDoc) => {
+  const lines = text?.split('\n') ?? [];
+  const end = lines.indexOf(doc.sections[0]?.title);
+  if (end < 1) return undefined;
+  const [name, ...rest] = lines.slice(0, end);
+  return { name, city: rest.slice(0, -1).join(' • '), reach: rest.at(-1) ?? '' };
 };
 /** What the person can change in a draft's words; a check mark is no edit. */
 const content = ({ changes, missing }: WordingDraft) => ({ changes: changes.map((c) => ({ ...c, checked: null, aiAsk: undefined, before: undefined, yours: undefined })), missing });
@@ -132,8 +142,9 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     if (!this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, jobId)).get()) throw new NotFoundException('No such job.');
   }
 
-  /** Delete, Keep, Reopen and Undo wait for an Approve's print. */
+  /** A sent resume takes no write (backlog 249). Delete, Keep, Reopen and Undo wait for an Approve's print. */
   private free(jobId: number): void {
+    if (isLocked(this.handle, jobId)) throw new ConflictException(SENT);
     if (this.approving.has(jobId)) throw new ConflictException(APPROVING);
   }
 
@@ -230,6 +241,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       if (state === 'none' || state === 'approved') continue;
       rows.set(d.jobId!, { jobId: d.jobId!, ...label(d.jobId!), state, at: d.updatedAt.toISOString(), outdated: rows.get(d.jobId!)?.outdated ?? null });
     }
+    // Whatever else its rows hold, one that went out is the sent copy.
+    for (const [jobId, at] of lockedJobs(this.handle)) rows.set(jobId, { jobId, ...label(jobId), state: 'sent', at: at.toISOString(), outdated: null });
     return [...rows.values()].sort((a, b) => b.at.localeCompare(a.at) || b.jobId - a.jobId);
   }
 
@@ -248,7 +261,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     // No await from here: nothing lands between a row's read and its write.
     const row = this.draftRow(jobId);
     const approved = this.approvedRow(jobId);
-    const state = this.stateOf(row, !!approved);
+    const locked = isLocked(this.handle, jobId);
+    const state = locked ? 'sent' : this.stateOf(row, !!approved);
     const sheet = approved && sheetOf(approved);
     let cannot: JobResumeView['cannot'] = 'cannot' in base ? base.cannot : null;
     if (foldsOf(this.handle).has(jobId)) cannot = { reason: FOLDED, action: null };
@@ -271,10 +285,11 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const { company, title } = originalLabel(this.db, jobId) ?? { company: '', title: '' };
-    const slot = row && !row.findingAt ? (storedObject<Slot>(row.undoJson) as Slot | undefined) : undefined;
+    const slot = row && !row.findingAt && !locked ? (storedObject<Slot>(row.undoJson) as Slot | undefined) : undefined;
     return {
       jobId, company, title, state, error: state !== 'failed' ? null : row!.state === 'ready' ? UNREADABLE : row!.error, ...(state === 'failed' && row!.state === 'ready' && { unreadable: true as const }), cannot, review, edited,
-      approved: approved ? {
+      sent: this.sentView(jobId),
+      approved: approved && !locked ? {
         at: approved.approvedAt.toISOString(), doc: sheet?.doc ?? docOf(approved), draft: sheet?.draft ?? null, ids: sheet?.ids ?? {},
         contact: sheet?.contact ?? null, gaps: sheet?.gaps ?? [], outdated: this.outdatedFor(approved, base, context),
       } : null,
@@ -282,6 +297,26 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       undo: slot ? { was: slot.was, at: slot.at } : null,
       ...(this.asking.has(jobId) && { asking: true as const }),
     };
+  }
+
+  /** What the employer has: the newest copy that went out, as it was. `copy` null: an uploaded file, or words that cannot be read. */
+  private sentView(jobId: number): JobResumeView['sent'] {
+    const row = lastSent(this.handle, jobId);
+    if (!row) return null;
+    const doc = ResumeDoc.safeParse(storedObject(row.docJson)).data;
+    const own = Kept.safeParse(storedObject(row.draftJson)).data;
+    const contact = own?.contact ?? (doc && headerIn(row.text, doc));
+    return {
+      id: row.id, at: row.sentAt!.toISOString(), source: row.source, name: row.name,
+      copy: doc && contact ? { doc, contact, draft: own?.draft ?? null, ids: own?.ids ?? {}, gaps: own?.gaps ?? [] } : null,
+    };
+  }
+
+  /** How the job's approved copy differs from today's record (backlog 249); null also when it cannot be told. */
+  async outOfDate(jobId: number): Promise<Outdated | null> {
+    const base = await this.resumes.jobDoc();
+    const row = this.approvedRow(jobId);
+    return row ? this.outdatedFor(row, base, this.lazyContext(base)) : null;
   }
 
   private name(jobId: number): string {
@@ -293,6 +328,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     this.known(jobId);
     const startable = () => {
       if (foldsOf(this.handle).has(jobId)) throw new ConflictException(FOLDED);
+      this.free(jobId);
       const row = this.draftRow(jobId);
       if (row?.findingAt) throw new ConflictException(MAKING);
       if (row?.state === 'ready' || this.approvedRow(jobId)) throw new ConflictException('This job has a resume already.');
@@ -541,6 +577,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   private commit(jobId: number, shown: { updatedAt: number; hash: string }, print: { pdf: Buffer; pages: number }, base: JobDoc): void {
     this.db.transaction(() => {
       stillRead(this.handle);
+      if (isLocked(this.handle, jobId)) throw new ConflictException(SENT);
       const stored = this.shownDraft(jobId, shown.updatedAt);
       if ('cannot' in base) throw itChanged();
       const next = this.today(stored, this.context(base));
@@ -643,5 +680,13 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     const { pdf } = await this.resumes.printOf(this.sure(made).rendered, made.record);
     mustBeOn(this.handle);
     return { name: this.name(jobId), bytes: pdf };
+  }
+
+  /** The file that went out, as it went. */
+  sentFile(jobId: number, id: number): { mimeType: string; bytes: Buffer } {
+    this.known(jobId);
+    const row = sentFile(this.handle, jobId, id);
+    if (!row) throw new NotFoundException('There is no such sent resume.');
+    return { mimeType: row.mimeType, bytes: row.file };
   }
 }

@@ -10,11 +10,11 @@ import { named } from './status';
 /** Waiting for the person: a draft, or an approved copy the record has moved past. */
 export const toReview = (r: JobResumeRow) => r.state === 'draft' || (r.state === 'approved' && !!r.outdated);
 /** What the page lists, by group; a run under way or one that failed is on its job's tab. */
-const GROUPS = [['To review', toReview], ['Approved', (r: JobResumeRow) => r.state === 'approved' && !r.outdated]] as const;
+const GROUPS = [['To review', toReview], ['Approved', (r: JobResumeRow) => r.state === 'approved' && !r.outdated], ['Sent', (r: JobResumeRow) => r.state === 'sent']] as const;
 export const listed = (rows: JobResumeRow[]) => rows.filter((r) => GROUPS.some(([, has]) => has(r)));
 
 const chip = (text: string, tone: string) => <span className={cn('flex-none rounded-full px-2 py-px text-xs font-semibold whitespace-nowrap', tone)}>{text}</span>;
-const chipOf = (r: JobResumeRow) => (r.state === 'draft' ? chip('To review', 'bg-mid-soft text-mid') : r.outdated ? chip('Out of date', 'bg-mid-soft text-mid') : chip('Approved', 'bg-hi-soft text-hi'));
+const chipOf = (r: JobResumeRow) => (r.state === 'sent' ? chip('Sent', 'bg-muted text-muted-foreground') : r.state === 'draft' ? chip('To review', 'bg-mid-soft text-mid') : r.outdated ? chip('Out of date', 'bg-mid-soft text-mid') : chip('Approved', 'bg-hi-soft text-hi'));
 
 /** The Resumes tab's list: the general resume (`general`), then each job's by group. `picked`: the row open beside it. */
 export function ResumeList({ general, rows, failed, onRetry, picked, onPick, find, onFind, onInbox }: {
@@ -54,7 +54,7 @@ export function ResumeList({ general, rows, failed, onRetry, picked, onPick, fin
                 className={cn('block min-h-11 w-full border-b px-3.5 py-2.5 text-left text-sm', !compact && picked === r.jobId ? 'bg-accent' : 'hover:bg-muted')}>
                 <span className="flex flex-wrap items-center justify-between gap-x-2"><strong className="min-w-0 flex-[1_1_10rem] wrap-anywhere">{named(r.company) || r.title}</strong>{chipOf(r)}</span>
                 {named(r.company) && <span className="block truncate" title={r.title}>{r.title}</span>}
-                <span className="block truncate text-muted-foreground">{r.state === 'draft' ? 'Made' : 'Approved'} {dayOrToday(r.at)}</span>
+                <span className="block truncate text-muted-foreground">{r.state === 'draft' ? 'Made' : r.state === 'sent' ? 'Sent' : 'Approved'} {dayOrToday(r.at)}</span>
               </button>
             ))}
           </section>

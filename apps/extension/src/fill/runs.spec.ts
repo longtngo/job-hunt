@@ -55,6 +55,9 @@ function fakes() {
     noTop: false,
     /** POST answers carry this job as `maybe`. */
     maybe: undefined as number | undefined,
+    /** More of what POST answers, and the addresses opened. */
+    more: {} as Record<string, unknown>,
+    opened: [] as string[],
     /** executeScript refuses the whole tab, or one document's post to its parent. */
     noScripting: false,
     noPost: new Set<string>(),
@@ -139,6 +142,7 @@ function fakes() {
     },
     tabs: {
       get: async (tabId: number) => ({ active: true, windowId: tabId }),
+      create: async ({ url }: { url: string }) => void world.opened.push(url),
       sendMessage: async (tabId: number, message: { type: string }, { documentId }: { documentId: string }) => {
         world.said.push({ tabId, documentId, message });
         if (world.deaf) throw new Error('Receiving end does not exist');
@@ -155,7 +159,7 @@ function fakes() {
     if (method === 'DELETE') return new Response(null, { status: 204 });
     const id = method === 'POST' ? `run-${++world.nextId}` : path.split('/').pop()!;
     const status = method === 'POST' ? world.postStatus : (world.gets.get(id) ?? 200);
-    return new Response(JSON.stringify({ id, job: null, ...(world.maybe && { maybe: { id: world.maybe, title: 'T', company: 'C' } }), items: [{ id: 'f1', state: 'file', base64: 'UkVTVU1F', value: 'ann@example.test' }] }), { status });
+    return new Response(JSON.stringify({ id, job: null, ...(world.maybe && { maybe: { id: world.maybe, title: 'T', company: 'C' } }), items: [{ id: 'f1', state: 'file', base64: 'UkVTVU1F', value: 'ann@example.test' }], ...world.more }), { status });
   });
   return world;
 }
@@ -1497,6 +1501,112 @@ describe('the job question (ruling)', () => {
     expect(await send({ type: 'fill-do', what: 'job', ...(id && { id }) }, top)).toBeUndefined();
     await send({ type: 'fill-ask', fields }, child);
     expect(posted().jobId).toBeUndefined();
+  });
+});
+
+describe('one form gets one resume (backlog 249)', () => {
+  const posted = () => world.requests.filter((r) => r.method === 'POST').at(-1)!.body as { jobId?: number; resume?: string };
+  const used = (source: string) => ({ resume: { used: { source, name: 'x.pdf' } } });
+  const ask = async (child: Frame) => {
+    await send({ type: 'fill-ask', fields }, child);
+    return [posted().resume, posted().jobId];
+  };
+  const press = async (child: Frame) => {
+    await send({ type: 'fill-state', state: { name: 'done' } }, child);
+    await runs.startFill(TAB, undefined);
+    if (run()?.asking) await answer(true);
+  };
+  const late = () => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+
+  it.each([['job', 'job'], ['general', 'general'], ['uploaded', 'general']])('a file from %s: every later ask says %s, the next press too', async (source, says) => {
+    world.more = used(source);
+    const { child } = await going();
+    expect(await ask(child)).toEqual([undefined, undefined]);
+    expect(await ask(child)).toEqual([says, undefined]);
+    late();
+    await press(child);
+    expect(await ask(child)).toEqual([says, undefined]);
+  });
+
+  it('says that the file is in the form only once one went in', async () => {
+    const said = () => (posted() as { attached?: true }).attached;
+    world.more = { ...used('general'), items: [] };
+    const { top, child } = await going();
+    await ask(child);
+    await send({ type: 'fill-do', what: 'general' }, top);
+    await ask(child);
+    expect([posted().resume, said()]).toEqual(['general', undefined]);
+    world.more = used('general');
+    await ask(child);
+    await ask(child);
+    expect(said()).toBe(true);
+    late();
+    await press(child);
+    await ask(child);
+    expect(said()).toBe(true);
+  });
+
+  it('an answer without a file in it, or from an app that says nothing of it, binds nothing', async () => {
+    const { child } = await going();
+    await ask(child);
+    world.more = { ...used('job'), items: [] };
+    expect(await ask(child)).toEqual([undefined, undefined]);
+    expect(await ask(child)).toEqual([undefined, undefined]);
+  });
+
+  it('a Reset before the next press starts from nothing; one put back does not', async () => {
+    world.more = used('general');
+    for (const [whats, says] of [[['undo'], undefined], [['undo', 'put-back'], 'general']] as const) {
+      const { top, child } = await going();
+      await ask(child);
+      for (const what of whats) await send({ type: 'fill-do', what }, top);
+      late();
+      await press(child);
+      expect(await ask(child)).toEqual([says, undefined]);
+      await runs.forgetTab(TAB);
+    }
+  });
+
+  it.each([['address', 'https://acme.test/jobs/1', 'https://acme.test/jobs/2'], ['hash', 'https://acme.test/#/jobs/1', 'https://acme.test/#/jobs/2']])('another posting in the same document, told by its %s, starts from nothing', async (_, first, second) => {
+    world.more = used('job');
+    const page = frame(0, 'top-1', first);
+    world.tabs.set(TAB, [page]);
+    await send({ type: 'fill-form', n: 3 }, page);
+    await runs.startFill(TAB);
+    await answer(true);
+    await ask(page);
+    const next = { ...page, url: second };
+    world.tabs.set(TAB, [next]);
+    late();
+    await press(next);
+    expect(await ask(next)).toEqual([undefined, undefined]);
+  });
+
+  it("the job the user said yes to goes with its resume to the next press", async () => {
+    world.maybe = 4;
+    const { top, child } = await going();
+    await ask(child);
+    await send({ type: 'fill-do', what: 'job', id: '4' }, top);
+    world.more = used('job');
+    expect(await ask(child)).toEqual([undefined, 4]);
+    late();
+    await press(child);
+    expect(await ask(child)).toEqual(['job', 4]);
+  });
+
+  it('out of date: Update opens that job in the app, Use general says so with the next ask, Use updated asks as before', async () => {
+    world.more = { job: { id: 12, title: 'T', company: 'C', read: 'ready' }, resume: { ask: { what: 'a number changed' } }, items: [{ id: 'f1', state: 'left', why: 'needs-resume' }] };
+    const { top, child } = await going();
+    expect(await send({ type: 'fill-do', what: 'update-resume' }, top)).toEqual({ ok: false });
+    await ask(child);
+    expect(await send({ type: 'fill-do', what: 'update-resume', id: '99' }, top)).toEqual({ ok: true });
+    expect(world.opened).toEqual([`${APP}/?job=12&show=resume`]);
+    await send({ type: 'fill-state', state: { name: 'done' } }, child);
+    for (const [what, says] of [['own', undefined], ['general', 'general']] as const) {
+      expect(await send({ type: 'fill-do', what }, top)).toEqual({ ok: true });
+      expect(world.said.at(-1)).toMatchObject({ documentId: child.documentId, message: { type: 'fill-do', what } });
+      expect(await ask(child)).toEqual([says, undefined]);
+    }
   });
 });
 

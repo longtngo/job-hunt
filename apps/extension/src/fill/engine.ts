@@ -215,6 +215,8 @@ export function createEngine(io: EngineIo) {
   let autoFields = 0;
   let job: FillReply['job'] = null;
   let maybe: FillReply['maybe'];
+  /** Which resume the newest ask used, or what it asks about it. */
+  let resume: FillReply['resume'];
   /** The job post a press asked the app to read: under way, or given up on. */
   let post: 'reading' | 'failed' | undefined;
   const inflight = new Set<Promise<unknown>>();
@@ -285,6 +287,7 @@ export function createEngine(io: EngineIo) {
       ...(job && { job }),
       ...(maybe && { maybe }),
       ...(post && { post }),
+      ...(resume && { resume }),
     });
   }
 
@@ -626,6 +629,8 @@ export function createEngine(io: EngineIo) {
     landed = io.clock();
     asked.forEach((r, i) => Object.assign(r, { run: res.reply.id, sentId: sent[i].id }));
     live.add(res.reply.id);
+    // Not from a poll: an earlier ask's reply still has its question.
+    resume = res.reply.resume ?? resume;
     apply(res.reply);
     emit();
     void poll();
@@ -916,7 +921,16 @@ export function createEngine(io: EngineIo) {
     retry: () => again('ai-failed', 'stopped', 'busy', 'unreached', 'app-busy', 'app-old', 'app-failed'),
     more: () => again('more', 'new'),
     /** After the job is confirmed: the long answers that needed it. */
-    askLong: () => again('needs-job'),
+    askLong: () => {
+      // With nothing that waited for it, the app is still told which job the form is for: it keeps what was attached.
+      if (!recs.some((r) => !r.gone && r.entry.state === 'left' && (r.entry.why === 'needs-job' || r.entry.why === 'needs-resume'))) void io.ask([]).catch(() => undefined);
+      return again('needs-job', 'needs-resume');
+    },
+    /** After the person said which resume: what waited for it. */
+    askResume: () => {
+      resume = undefined;
+      return again('needs-resume');
+    },
     /** After the job is added. */
     readPost,
 

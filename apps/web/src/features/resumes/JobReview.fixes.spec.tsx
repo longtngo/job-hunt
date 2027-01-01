@@ -14,7 +14,7 @@ const change = (id: string, lineId: string | null, old: string, text: string, o:
 const DB = change('a', 'l1', 'Ran Postgres.', 'Ran PostgreSQL.');
 function viewOf(changes: WordingChange[] = [DB], o: Partial<JobResumeView> = {}, draft: Partial<ReviewDraft> = {}, lines: [string, string][] = [['l1', changes[0]?.text ?? 'x'], ['l2', 'Second.']]): JobResumeView {
   return {
-    jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, same: null, undo: null,
+    jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, sent: null, same: null, undo: null,
     review: {
       state: 'ready', updatedAt: 7, hash: 'h1', contact: null, lists: [], jobs: [{ id: 'j1', title: 'Engineer', employer: 'Acme' }],
       draft: { terms: [], changes, missing: [], jobs: 1, removed: 0, ...draft },

@@ -14,7 +14,7 @@ const FillField = z.object({
   optionNames: texts.optional(), optionValues: texts.optional(), optionTicked: z.array(z.boolean()).optional(), chosen: texts.optional(),
   formValues: texts.optional(), was: text.optional(), maxLength: z.number().int().positive().optional(), cut: z.literal(true).optional(),
 });
-const FillBody = z.object({ pageUrl: z.string().max(8000), frameUrl: z.string().max(8000).optional(), jobId: z.number().int().positive().optional(), fields: z.array(FillField) });
+const FillBody = z.object({ pageUrl: z.string().max(8000), frameUrl: z.string().max(8000).optional(), jobId: z.number().int().positive().optional(), resume: z.enum(['job', 'general']).optional(), attached: z.literal(true).optional(), fields: z.array(FillField) });
 
 /** Every write is behind requestGuard (x-job-hunt). A reply can hold the resume and the user's details: never cached. */
 @Controller('fill')

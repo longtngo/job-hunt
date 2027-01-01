@@ -26,7 +26,7 @@ const draftOf = (changes: WordingChange[], o: Partial<ReviewDraft> = {}): Review
 function viewOf(o: Partial<JobResumeView> = {}, changes: WordingChange[] = [DB, MOVED, OUT, ASKED], draft: Partial<ReviewDraft> = {}): JobResumeView {
   const printed = changes.filter((c) => c !== OUT);
   return {
-    jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, same: null, undo: null,
+    jobId: 1, company: 'Quietloom', title: 'Staff Engineer', state: 'draft', error: null, cannot: null, edited: false, approved: null, sent: null, same: null, undo: null,
     review: {
       state: 'ready', updatedAt: 7, hash: 'h1', contact: null, jobs: [], lists: [], draft: draftOf(changes, draft),
       doc: { v: 1, sections: [{ title: 'EXPERIENCE', blocks: printed.map((c) => ({ kind: 'bullet', text: c.text, runs: [], ids: [c.lineId!] })) }] },

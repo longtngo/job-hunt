@@ -1,17 +1,19 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ApplyMapOutput, prompts, type FillItem, type FillReply } from '@jh/shared';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { mapLeftover } from '../apply/ai-map';
 import { classOf, type FillPlan, resolveRules, selfIdTopic } from '../apply/resolve';
 import { BASE, row, ROWS } from '../apply/self-id.fixture';
 import { savedKey } from '../apply/saved-answers';
 import { putCareer } from '../career/state';
-import { profile, resumes } from '../db/schema';
+import { profile, resumes, sentResumes } from '../db/schema';
 import { FillService } from './fill.service';
 import { leftWhy } from './policy';
-import { DESCRIPTION, DETAILS, field, idsIn, missing, RESUME, setup, type Row, type Setup } from './test-fill';
+import { DESCRIPTION, DETAILS, field, idsIn, RESUME, setup, type Row, type Setup } from './test-fill';
 
 let s: Setup;
 let fill: FillService;
@@ -20,14 +22,15 @@ beforeEach(async () => {
   logged.length = 0;
   vi.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => void logged.push(m));
   s = await setup();
-  fill = new FillService(s.h, s.models, s.now, s.answers, s.apply);
+  fill = new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes);
 });
 afterEach(() => { fill.onModuleDestroy(); s.close(); vi.restoreAllMocks(); });
 
 const PAGE = 'https://acme.test/careers/1';
-const start = (fields: ReturnType<typeof field>[], o: { jobId?: number; pageUrl?: string } = {}) => fill.start({ pageUrl: PAGE, fields, ...o });
+const start = (fields: ReturnType<typeof field>[], o: { jobId?: number; pageUrl?: string; resume?: 'job' | 'general'; attached?: true } = {}) => fill.start({ pageUrl: PAGE, fields, ...o });
 const item = (r: FillReply, id: string) => r.items.find((i) => i.id === id)!;
-const done = async (r: FillReply) => {
+const done = async (started: FillReply | Promise<FillReply>) => {
+  const r = await started;
   await vi.waitFor(() => expect(fill.get(r.id).items.filter((i) => i.state === 'pending')).toEqual([]));
   return fill.get(r.id);
 };
@@ -52,7 +55,7 @@ describe('the rules answer at once', () => {
   it('details are filled and AI fields are pending in the first reply', async () => {
     const ai = held(() => ({ fields: [{ id: 'f3', value: 'Ten years', basis: 'resume', essay: false }] }));
     s.onMap = ai.on;
-    const r = start([field('f1', 'Full name'), field('f2', 'Email', { kind: 'email' }), field('f3', 'How long have you used TypeScript?')]);
+    const r = await start([field('f1', 'Full name'), field('f2', 'Email', { kind: 'email' }), field('f3', 'How long have you used TypeScript?')]);
     expect(r.items).toEqual([
       { id: 'f1', required: true, state: 'fill', value: 'Ada Byron', from: 'details' },
       { id: 'f2', required: true, state: 'fill', value: 'ada@byron.test', from: 'details' },
@@ -67,7 +70,7 @@ describe('the rules answer at once', () => {
 
   it('a value the user typed is kept, an option answer carries its index, a saved answer fills by the rules', async () => {
     s.answers.add({ question: 'Favourite editor', answer: 'Emacs, always' });
-    const r = start([
+    const r = await start([
       field('f1', 'Full name', { userValue: true, value: 'Someone', formValue: 'Someone' }),
       field('f2', 'Are you authorized to work in the US?', { kind: 'select', options: ['No', 'Yes'] }),
       field('f3', 'Favourite editor'),
@@ -77,8 +80,8 @@ describe('the rules answer at once', () => {
     expect(s.map).toHaveLength(0);
   });
 
-  it('a detail that is an option is sent as its index; one past maxlength is left', () => {
-    const r = start([field('f1', 'City', { kind: 'select', options: ['Boston', 'Austin'] }), field('f2', 'Email', { maxLength: 5 })]);
+  it('a detail that is an option is sent as its index; one past maxlength is left', async () => {
+    const r = await start([field('f1', 'City', { kind: 'select', options: ['Boston', 'Austin'] }), field('f2', 'Email', { maxLength: 5 })]);
     expect(item(r, 'f1')).toMatchObject({ state: 'fill', value: 'Austin', option: 1 });
     expect(why(item(r, 'f2'))).toBe('too-long');
   });
@@ -224,24 +227,24 @@ describe('essays', () => {
     for (const [i, state] of states.entries()) {
       const url = `https://acme.test/e/${i}`;
       s.job(url, state);
-      const r = start([essayField('w')], { pageUrl: url });
+      const r = await start([essayField('w')], { pageUrl: url });
       expect([r.job?.read, why(item(r, 'w'))]).toEqual([state === 'queued' || state === 'running' ? 'reading' : 'failed', 'needs-job']);
     }
     s.job('https://acme.test/e/blank', 'done', '  ');
-    expect(start([essayField('w')], { pageUrl: 'https://acme.test/e/blank' }).job?.read).toBe('failed');
-    expect(why(item(start([essayField('w')], { pageUrl: 'https://acme.test/nothing' }), 'w'))).toBe('needs-job');
+    expect((await start([essayField('w')], { pageUrl: 'https://acme.test/e/blank' })).job?.read).toBe('failed');
+    expect(why(item(await start([essayField('w')], { pageUrl: 'https://acme.test/nothing' }), 'w'))).toBe('needs-job');
     expect(s.essay).toHaveLength(0);
   });
 
   it('a re-read that is queued leaves the read post usable', async () => {
     const id = s.job(PAGE);
     s.run(id, 'queued');
-    expect(start([essayField('w')]).job).toEqual({ id, title: 'Engineer', company: 'Acme', read: 'ready' });
+    expect((await start([essayField('w')])).job).toEqual({ id, title: 'Engineer', company: 'Acme', read: 'ready' });
   });
 
   it('draft with the post, no MCP server, and the answer is filled', async () => {
     s.job(PAGE);
-    const r = start([essayField('w')]);
+    const r = await start([essayField('w')]);
     expect(item(r, 'w')).toEqual({ id: 'w', required: true, state: 'pending', essay: true });
     expect(value(item(await done(r), 'w'))).toBe('A short draft.');
     expect(s.applyEssay.mock.calls).toEqual([[{ mcp: false }]]);
@@ -265,7 +268,7 @@ describe('essays', () => {
     const ai = held(() => ({ text: 'Fine.' }));
     s.onEssay = ai.on;
     const twenty = Array.from({ length: 20 }, (_, i) => essayField(`w${i}`));
-    const r = start(twenty);
+    const r = await start(twenty);
     expect(r.items.map(why)).toEqual([...Array(8).fill('pending'), ...Array(12).fill('busy')]);
     while (s.essay.length < 8) {
       await vi.waitFor(() => expect(ai.open.length).toBeGreaterThan(0));
@@ -277,7 +280,7 @@ describe('essays', () => {
     expect([s.essay.length, ai.state.most]).toEqual([8, 2]);
 
     s.essay.length = 0;
-    const again = start(twenty);
+    const again = await start(twenty);
     await vi.waitFor(() => expect(s.essay).toHaveLength(2));
     fill.stop(again.id);
     await new Promise((r) => setTimeout(r, 20));
@@ -291,7 +294,7 @@ describe('essays', () => {
     const essay = held(() => ({ text: 'x' }));
     s.onMap = map.on;
     s.onEssay = essay.on;
-    const r = start([field('f', 'Q1'), essayField('w')]);
+    const r = await start([field('f', 'Q1'), essayField('w')]);
     await vi.waitFor(() => expect([map.open.length, essay.open.length]).toEqual([1, 1]));
     fill.stop(r.id);
     expect([map.state.aborted, essay.state.aborted]).toEqual([1, 1]);
@@ -302,7 +305,7 @@ describe('essays', () => {
     s.job(PAGE);
     const map = held(() => ({ fields: ['w', 'f', 'n', 'x'].map((id) => ({ id, value: `map ${id}`, basis: 'resume', essay: false })) }));
     s.onMap = map.on;
-    const r = start([essayField('w'), field('f', 'Q1'), field('n', 'Full name'), field('x', 'Desired salary')]);
+    const r = await start([essayField('w'), field('f', 'Q1'), field('n', 'Full name'), field('x', 'Desired salary')]);
     await vi.waitFor(() => expect([map.open.length, item(fill.get(r.id), 'w').state]).toEqual([1, 'fill']));
     const before = fill.get(r.id).items;
     map.release();
@@ -334,42 +337,157 @@ describe('the job', () => {
     expect(s.essay.at(-1)!.prompt).toContain(DESCRIPTION);
   });
 
-  it('a job without a title or a company is not offered', () => {
+  it('a job without a title or a company is not offered', async () => {
     const none = s.job('https://job-boards.greenhouse.io/a/jobs/1?gh_jid=1', null);
     for (const [n, named] of [[2, { companyName: '' }], [3, { positionTitle: '' }]] as const)
       s.run(s.job(`https://job-boards.greenhouse.io/a/jobs/${n}?gh_jid=${n}`, null), 'done', DESCRIPTION, named);
     expect(none).toBeGreaterThan(0);
     for (const n of [1, 2, 3]) {
-      const r = start([], { pageUrl: `https://careers.acme.test/apply?gh_jid=${n}` });
+      const r = await start([], { pageUrl: `https://careers.acme.test/apply?gh_jid=${n}` });
       expect([r.job, r.maybe]).toEqual([null, undefined]);
       expect(r).not.toHaveProperty('maybe');
     }
   });
 
-  it('a jobId that is not this page\'s job is not believed', () => {
+  it('a jobId that is not this page\'s job is not believed', async () => {
     const mine = s.job(PAGE);
     const other = s.job('https://acme.test/other', 'done', 'OTHER-DESCRIPTION');
-    expect(start([], { jobId: other }).job?.id).toBe(mine);
-    expect(start([], { jobId: other, pageUrl: 'https://acme.test/none' })).toMatchObject({ job: null });
-    expect(fill.start({ pageUrl: PAGE, frameUrl: frame, fields: [], jobId: mine }).job?.id).toBe(mine);
+    expect((await start([], { jobId: other })).job?.id).toBe(mine);
+    expect(await start([], { jobId: other, pageUrl: 'https://acme.test/none' })).toMatchObject({ job: null });
+    expect((await fill.start({ pageUrl: PAGE, frameUrl: frame, fields: [], jobId: mine })).job?.id).toBe(mine);
   });
 });
 
 describe('the resume', () => {
   const file = field('r', 'Resume', { kind: 'file' });
-  it('is read only for an upload, and its bytes are only in the first reply', () => {
-    start([field('n', 'Full name')]);
-    expect(s.savedResume).not.toHaveBeenCalled();
-    const r = start([file]);
+  it('its bytes are only in the first reply', async () => {
+    const r = await start([file]);
     expect(item(r, 'r')).toEqual({ id: 'r', required: true, state: 'file', name: 'cv.pdf', base64: Buffer.from('%PDF-resume').toString('base64') });
     expect(item(fill.get(r.id), 'r')).toMatchObject({ state: 'file', base64: '' });
   });
-  it('missing or over 10 MB gives no-file, and the other fields are still filled', () => {
-    for (const f of [missing, () => ({ name: 'cv.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) })]) {
-      s.savedResume.mockImplementationOnce(f);
-      const r = start([file, field('n', 'Full name')]);
+  it('missing or over 10 MB gives no-file, and the other fields are still filled', async () => {
+    const cv = join(s.home, 'resume', 'cv.pdf');
+    for (const f of [() => rmSync(cv), () => writeFileSync(cv, Buffer.alloc(10 * 1024 * 1024 + 1))]) {
+      f();
+      const r = await start([file, field('n', 'Full name')]);
       expect([why(item(r, 'r')), value(item(r, 'n'))]).toEqual(['no-file', 'Ada Byron']);
     }
+  });
+});
+
+describe('which resume (backlog 249)', () => {
+  const file = field('r', 'Resume', { kind: 'file' });
+  const at = (ms: number) => new Date(ms);
+  const approve = (jobId: number | null, text: string, ms = 5) => s.h.db.insert(resumes).values({ jobId, approvedJson: '{}', approvedText: text, approvedPdf: Buffer.from(`%PDF-${text}`), approvedHash: 'x', approvedAt: at(ms), updatedAt: at(ms) }).run();
+  const sent = () => s.h.db.select().from(sentResumes).all().map((r) => [r.jobId, r.source, r.name, r.file.toString(), r.sentAt]);
+  const ALL = [file, field('a', 'Q1'), essayField('w'), field('n', 'Full name')];
+  /** What went into the file field, and whose words both AI calls read. */
+  const got = (r: FillReply) => {
+    const i = item(r, 'r');
+    return [i.state === 'file' ? i.name : why(i), ...[s.map, s.essay].map((calls) => ['OWN', 'GENERAL', RESUME].filter((t) => calls.some((c) => c.prompt.includes(t))))];
+  };
+  let job: number;
+  beforeEach(() => {
+    putCareer(s.h, { enabled: true });
+    s.onMap = answer({ id: 'a', value: 'x', basis: 'guess' });
+    job = s.job(PAGE);
+    approve(null, 'GENERAL');
+    approve(job, 'OWN');
+  });
+  const ask = async (o: { jobId?: number; pageUrl?: string; resume?: 'job' | 'general'; attached?: true } = {}, fields = ALL) => {
+    const first = await start(fields, o);
+    await done(first);
+    return first;
+  };
+
+  it("the job's own approved one: the file, the answers and the drafts, and what went in is kept", async () => {
+    const r = await ask();
+    expect(got(r)).toEqual([`AB-Acme-${job}.pdf`, ['OWN'], ['OWN']]);
+    expect(r.resume).toEqual({ used: { source: 'job', name: `AB-Acme-${job}.pdf` } });
+    expect(sent()).toEqual([[job, 'job', `AB-Acme-${job}.pdf`, '%PDF-OWN', null]]);
+  });
+
+  it('the general one where the job has none, or the user said so; the last one in replaces what was kept', async () => {
+    await ask();
+    s.map.length = s.essay.length = 0;
+    const r = await ask({ resume: 'general' });
+    expect(got(r)).toEqual(['AB-Resume.pdf', ['GENERAL'], ['GENERAL']]);
+    expect(r.resume).toEqual({ used: { source: 'general', name: 'AB-Resume.pdf' } });
+    expect(sent()).toEqual([[job, 'general', 'AB-Resume.pdf', '%PDF-GENERAL', null]]);
+    const other = s.job('https://acme.test/careers/2');
+    expect(got(await ask({ pageUrl: 'https://acme.test/careers/2' }))[0]).toBe('AB-Resume.pdf');
+    expect(sent().map(([id]) => id)).toEqual([job, other]);
+  });
+
+  it('switched off: the uploaded file and its words, no word of it in the reply, nothing kept', async () => {
+    putCareer(s.h, { enabled: false });
+    const r = await ask();
+    expect(got(r)).toEqual(['cv.pdf', [RESUME], [RESUME]]);
+    expect(r).not.toHaveProperty('resume');
+    expect([sent(), s.outOfDate.mock.calls]).toEqual([[], []]);
+  });
+
+  it('a date, title, employer or number changed: what depends on a resume waits, the rest is filled', async () => {
+    s.outOfDate.mockResolvedValue({ serious: true, what: 'a number changed' });
+    const r = await ask();
+    expect(r.items.map(value)).toEqual(['needs-resume', 'needs-resume', 'needs-resume', 'Ada Byron']);
+    expect(r.resume).toEqual({ ask: { what: 'a number changed' } });
+    expect([s.map.length, s.essay.length, sent()]).toEqual([0, 0, []]);
+    // The answer: the general one. Or it is in the form already, and is not asked about again.
+    expect(got(await ask({ resume: 'general' }))).toEqual(['AB-Resume.pdf', ['GENERAL'], ['GENERAL']]);
+    s.map.length = s.essay.length = 0;
+    const again = await ask({ resume: 'job' });
+    expect(got(again)).toEqual([`AB-Acme-${job}.pdf`, ['OWN'], ['OWN']]);
+    expect(again.resume).toEqual({ used: { source: 'job', name: `AB-Acme-${job}.pdf` } });
+  });
+
+  it('out of date with nothing that depends on a resume asks nothing; a sent one says it cannot be updated', async () => {
+    s.outOfDate.mockResolvedValue({ serious: true, what: 'a number changed' });
+    expect(await ask({}, [field('n', 'Full name')])).not.toHaveProperty('resume');
+    s.h.db.insert(sentResumes).values({ jobId: job, source: 'job', name: 'x.pdf', mimeType: 'application/pdf', file: Buffer.from('x'), attachedAt: at(1), sentAt: at(1) }).run();
+    expect((await ask()).resume).toEqual({ ask: { what: 'a number changed', locked: true } });
+  });
+
+  it('only wording changed: it goes in, and the reply says so', async () => {
+    s.outOfDate.mockResolvedValue({ serious: false, what: 'some wording changed' });
+    const r = await ask();
+    expect(got(r)).toEqual([`AB-Acme-${job}.pdf`, ['OWN'], ['OWN']]);
+    expect(r.resume).toEqual({ used: { source: 'job', name: `AB-Acme-${job}.pdf`, changed: true } });
+  });
+
+  it('a job we are not sure of: one with its own resume waits for the answer, one without goes on', async () => {
+    const id = s.job('https://boards.greenhouse.io/acme/jobs/4001');
+    const pageUrl = 'https://elsewhere.test/apply?gh_jid=4001';
+    const plain = await ask({ pageUrl });
+    expect([got(plain)[0], plain.maybe]).toEqual(['AB-Resume.pdf', { id, title: 'Engineer', company: 'Acme' }]);
+    approve(id, 'OWN');
+    s.map.length = s.essay.length = 0;
+    const held = await ask({ pageUrl });
+    expect(held.items.map(value)).toEqual(['needs-resume', 'needs-resume', 'needs-job', 'Ada Byron']);
+    expect([held.maybe?.resume, held.resume, s.map.length]).toEqual([true, undefined, 0]);
+    expect(got(await ask({ pageUrl, jobId: id }))).toEqual([`AB-Acme-${id}.pdf`, ['OWN'], ['OWN']]);
+    expect(got(await ask({ pageUrl, resume: 'general' }))[0]).toBe('AB-Resume.pdf');
+  });
+
+  it('a file that went in before the job was known is kept once it is, as it was then', async () => {
+    await ask({ resume: 'general', attached: true }, []);
+    expect(sent()).toEqual([[job, 'general', 'AB-Resume.pdf', '%PDF-GENERAL', null]]);
+    s.h.db.update(resumes).set({ approvedText: 'NEWER', approvedPdf: Buffer.from('%PDF-NEWER') }).where(isNull(resumes.jobId)).run();
+    s.time += 60_000;
+    await ask({ resume: 'general', attached: true }, []);
+    expect(sent()).toEqual([[job, 'general', 'AB-Resume.pdf', '%PDF-GENERAL', null]]);
+    expect(s.h.db.select().from(sentResumes).get()!.attachedAt).toEqual(new Date(s.time));
+  });
+
+  it.each([['switched off', () => putCareer(s.h, { enabled: false }), 'cv.pdf'], ['deleted', () => void s.h.db.delete(resumes).where(eq(resumes.jobId, job)).run(), 'AB-Resume.pdf']])(
+    'its own resume %s while it was looked at: nothing waits for an answer nobody can give', async (_, change, name) => {
+      s.outOfDate.mockImplementation(async () => { change(); return { serious: true, what: 'a number changed' }; });
+      expect(got(await ask())[0]).toBe(name);
+    });
+
+  it('reading the job (an ask of no fields) checks no resume', async () => {
+    expect(await start([])).not.toHaveProperty('resume');
+    expect(s.outOfDate).not.toHaveBeenCalled();
   });
 });
 
@@ -425,7 +543,7 @@ describe('invisible characters', () => {
     const r = await done(start([field('n', 'Full na\u200bme'), essayField('w', 'Why th\u200bis?')]));
     expect(value(item(r, 'n'))).toBe('Ada Byron');
     expect(s.essay[0].prompt).toContain('"Why this?"');
-    expect(why(item(start([field('f', 'Attachment', { kind: 'file', section: 'Res\u200bume' }), field('c', 'Cover letter', { kind: 'file' })]), 'f'))).toBe('file');
+    expect(why(item(await start([field('f', 'Attachment', { kind: 'file', section: 'Res\u200bume' }), field('c', 'Cover letter', { kind: 'file' })]), 'f'))).toBe('file');
   });
 });
 
@@ -441,9 +559,9 @@ describe('options that read the same', () => {
     expect(idsIn(s.map[0].prompt)).toEqual(['free']);
   });
 
-  it('are filled by a rule only on an exact match with one of the page\'s own options', () => {
+  it('are filled by a rule only on an exact match with one of the page\'s own options', async () => {
     for (const [question, answer] of [['Letter', 'को'], ['Number', '10²'], ['Plain number', '102'], ['Near number', '102.'], ['Near letter', 'कु']]) s.answers.add({ question, answer });
-    const r = start([
+    const r = await start([
       select('a', 'Letter', letters), select('b', 'Number', numbers), select('c', 'Plain number', numbers), select('d', 'Near number', numbers), select('e', 'Near letter', letters),
       select('f', 'City', ['का', 'की', 'Austin']), select('g', 'City', ['का', 'की', ' Austin', 'Austin ']),
     ]);
@@ -464,7 +582,7 @@ describe('a throw in the background', () => {
   const boom = () => { throw new TypeError('SECRET-MESSAGE'); };
   it('fails what the map call still had pending', async () => {
     s.onMap = answer({ id: 'a', value: 'one' }, { id: 'b', value: 'two' }, { id: 'c', value: 'three' });
-    const first = start([field('a', 'Q1'), field('b', 'Q2'), field('c', 'Q3'), field('n', 'Full name')]);
+    const first = await start([field('a', 'Q1'), field('b', 'Q2'), field('c', 'Q3'), field('n', 'Full name')]);
     const { items } = (fill as unknown as Inner).live.get(first.id)!;
     const set = items.set.bind(items);
     vi.spyOn(items, 'set').mockImplementationOnce(set).mockImplementationOnce(boom); // the second answer's write
@@ -485,9 +603,9 @@ describe('what stays in memory', () => {
   const kept = (id: string) => (fill as unknown as { live: Map<string, { items: Map<string, FillItem> }> }).live.get(id)?.items.get('r');
   const file = field('r', 'Resume', { kind: 'file' });
 
-  it('not the resume, once a reply carried it, whether the run is finished or pending', () => {
+  it('not the resume, once a reply carried it, whether the run is finished or pending', async () => {
     s.onMap = held(() => ({ fields: [] })).on;
-    for (const r of [start([file]), start([file, field('f', 'Q1')])]) {
+    for (const r of [await start([file]), await start([file, field('f', 'Q1')])]) {
       expect(item(r, 'r')).toMatchObject({ state: 'file', base64: Buffer.from('%PDF-resume').toString('base64') });
       expect(kept(r.id)).toMatchObject({ state: 'file', name: 'cv.pdf', base64: '' });
       expect(item(fill.get(r.id), 'r')).toMatchObject({ base64: '' });
@@ -497,10 +615,10 @@ describe('what stays in memory', () => {
   it('20 finished runs, the oldest dropped first; a pending one is neither counted nor dropped', async () => {
     const ai = held(() => ({ fields: [] }));
     s.onMap = ai.on;
-    const pending = start([field('f', 'Q1')]);
-    const finished = Array.from({ length: 20 }, () => start([field('n', 'Full name')]));
+    const pending = await start([field('f', 'Q1')]);
+    const finished = await Promise.all(Array.from({ length: 20 }, () => start([field('n', 'Full name')])));
     for (const r of [pending, ...finished]) expect(fill.get(r.id).id).toBe(r.id);
-    const last = start([field('n', 'Full name')]);
+    const last = await start([field('n', 'Full name')]);
     expect(() => fill.get(finished[0].id)).toThrow(NotFoundException);
     for (const r of [pending, ...finished.slice(1), last]) expect(fill.get(r.id).id).toBe(r.id);
   });
@@ -512,8 +630,8 @@ describe('what stays in memory', () => {
     s.onEssay = essay.on;
     s.job('https://acme.test/e');
     for (const [ai, fields] of [[map, [field('f', 'Q1')]], [essay, [essayField('w')]]] as const) {
-      const first = start([...fields], { pageUrl: 'https://acme.test/e' });
-      const finished = Array.from({ length: 20 }, () => start([field('n', 'Full name')]));
+      const first = await start([...fields], { pageUrl: 'https://acme.test/e' });
+      const finished = await Promise.all(Array.from({ length: 20 }, () => start([field('n', 'Full name')])));
       await vi.waitFor(() => expect(ai.open).toHaveLength(1));
       ai.release();
       await vi.waitFor(() => expect(() => fill.get(first.id)).toThrow(NotFoundException));
@@ -526,21 +644,21 @@ describe('runs', () => {
   it('the sixth live run is refused and none is dropped; a finished one does not count', async () => {
     const ai = held(() => ({ fields: [] }));
     s.onMap = ai.on;
-    const runs = Array.from({ length: 5 }, () => start([field('f', 'Q1')]));
-    expect(() => start([field('f', 'Q1')])).toThrow(new ConflictException('Too many forms at once. Finish one first.'));
+    const runs = await Promise.all(Array.from({ length: 5 }, () => start([field('f', 'Q1')])));
+    await expect(start([field('f', 'Q1')])).rejects.toThrow(new ConflictException('Too many forms at once. Finish one first.'));
     for (const r of runs) expect(item(fill.get(r.id), 'f').state).toBe('pending');
     // A form the rules answer whole holds no call, so it is not refused.
-    expect(value(item(start([field('n', 'Full name')]), 'n'))).toBe('Ada Byron');
+    expect(value(item(await start([field('n', 'Full name')]), 'n'))).toBe('Ada Byron');
     await vi.waitFor(() => expect(ai.open).toHaveLength(5));
     ai.open.shift()!();
     await done(runs[0]);
-    expect(start([field('f', 'Q1')]).items).toHaveLength(1);
+    expect((await start([field('f', 'Q1')])).items).toHaveLength(1);
   });
 
   it('a run lasts 30 minutes, then its calls are aborted', async () => {
     const ai = held(() => ({ fields: [] }));
     s.onMap = ai.on;
-    const r = start([field('f', 'Q1')]);
+    const r = await start([field('f', 'Q1')]);
     await vi.waitFor(() => expect(ai.open).toHaveLength(1));
     s.time += 30 * 60_000 - 1;
     expect(fill.get(r.id).id).toBe(r.id);
@@ -549,8 +667,8 @@ describe('runs', () => {
     expect(ai.state.aborted).toBe(1);
   });
 
-  it('a second field with the same id is not answered twice', () => {
-    expect(start([field('a', 'Full name'), field('a', 'Email')]).items.map(value)).toEqual(['Ada Byron']);
+  it('a second field with the same id is not answered twice', async () => {
+    expect((await start([field('a', 'Full name'), field('a', 'Email')])).items.map(value)).toEqual(['Ada Byron']);
   });
 });
 
@@ -568,7 +686,7 @@ describe('caps', () => {
     ]));
     expect(r.items.map(why)).toEqual(['cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'cut', 'no-answer']);
     expect(idsIn(s.map[0].prompt)).toEqual(['ashby']);
-    const many = start(Array.from({ length: 101 }, (_, i) => field(`n${i}`, 'Full name')));
+    const many = await start(Array.from({ length: 101 }, (_, i) => field(`n${i}`, 'Full name')));
     expect([many.items.filter((i) => i.state === 'fill').length, why(item(many, 'n100'))]).toEqual([100, 'cut']);
   });
 });
@@ -1030,8 +1148,8 @@ describe('self-identification (the fill switch)', () => {
     self({ fillSelfId: true });
     const h = held(() => ({ fields: [] }));
     s.onMap = h.on;
-    for (let n = 0; n < 5; n++) start([fields()[2]], { pageUrl: `${PAGE}?${n}` });
-    expect(() => start([fields()[2]])).toThrow(ConflictException);
+    for (let n = 0; n < 5; n++) await start([fields()[2]], { pageUrl: `${PAGE}?${n}` });
+    await expect(start([fields()[2]])).rejects.toThrow(ConflictException);
     h.release();
   });
 });
@@ -1042,7 +1160,7 @@ describe('backlog 291: a field labelled today\'s date is filled at once, and nev
 
   it('the local day, and the field is in no prompt', async () => {
     late();
-    const r = start([field('f1', "Today's date"), field('f2', 'How long have you used TypeScript?')]);
+    const r = await start([field('f1', "Today's date"), field('f2', 'How long have you used TypeScript?')]);
     expect(value(item(r, 'f1'))).toBe('12/31/2026');
     expect(item(r, 'f2').state).toBe('pending');
     await vi.waitFor(() => expect(s.map).toHaveLength(1));
@@ -1050,17 +1168,17 @@ describe('backlog 291: a field labelled today\'s date is filled at once, and nev
     expect(allPrompts()).not.toContain("Today's date");
   });
 
-  it('a saved answer never fills it', () => {
+  it('a saved answer never fills it', async () => {
     late();
     s.answers.add({ question: "Today's date", answer: '03/04/2019' });
-    const r = start([field('f1', "Today's date")]);
+    const r = await start([field('f1', "Today's date")]);
     expect(value(item(r, 'f1'))).toBe('12/31/2026');
     expect([s.map.length, s.essay.length]).toEqual([0, 0]);
   });
 
-  it('a date box keeps ISO whatever the page shows', () => {
+  it('a date box keeps ISO whatever the page shows', async () => {
     late();
-    const r = start([field('f1', 'Today’s date', { kind: 'date', placeholder: 'MM/DD/YYYY' })]);
+    const r = await start([field('f1', 'Today’s date', { kind: 'date', placeholder: 'MM/DD/YYYY' })]);
     expect(value(item(r, 'f1'))).toBe('2026-12-31');
   });
 });
