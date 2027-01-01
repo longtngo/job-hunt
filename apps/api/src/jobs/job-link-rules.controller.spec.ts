@@ -7,6 +7,7 @@ import { configureApp } from '../app/configure';
 import { JobLinkRulesController } from './job-link-rules.controller';
 import { JobsController } from './jobs.controller';
 import { JobsService } from './jobs.service';
+import { LinksService } from './links.service';
 
 let app: NestExpressApplication;
 let port: number;
@@ -14,7 +15,7 @@ beforeEach(async () => {
   const mod = await Test.createTestingModule({
     // JobsController is registered too, so the route-order sanity test sees the real shadowing risk.
     controllers: [JobLinkRulesController, JobsController],
-    providers: [{ provide: JobsService, useValue: { list: () => [], detail: () => ({}) } }],
+    providers: [{ provide: JobsService, useValue: { list: () => [], detail: () => ({}) } }, { provide: LinksService, useValue: {} }],
   }).compile();
   app = mod.createNestApplication<NestExpressApplication>();
   configureApp(app);

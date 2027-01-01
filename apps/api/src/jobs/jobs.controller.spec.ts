@@ -11,6 +11,7 @@ import { DB } from '../db/tokens';
 import { ENQUEUER } from './enqueuer';
 import { JobsController } from './jobs.controller';
 import { CLOCK, JobsService } from './jobs.service';
+import { LinksService } from './links.service';
 import { makeFixture, seedRun, type Fixture } from './test-helpers';
 
 let f: Fixture;
@@ -22,6 +23,7 @@ beforeEach(async () => {
     controllers: [JobsController],
     providers: [
       JobsService,
+      LinksService,
       { provide: DB, useValue: f.handle },
       { provide: ENQUEUER, useValue: { enqueue: (jobId: number, kind: string, _r?: number, intent?: string) => f.calls.push({ jobId, kind, ...(intent && { intent }) } as never), cancelJob: () => undefined, onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, state: () => ({}), waiting: () => undefined, progress: () => undefined } },
       { provide: CLOCK, useValue: () => f.clock.t },

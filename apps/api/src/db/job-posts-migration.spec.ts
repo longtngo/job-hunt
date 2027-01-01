@@ -55,8 +55,8 @@ it('0044 keeps every row, adds job_posts with the design columns, cascades, and 
   const h = await openDb(home);
   expect(rows(h.sqlite)).toEqual(before);
   const columns = h.sqlite.prepare('pragma table_info(job_posts)').all() as { name: string; notnull: number }[];
-  expect(columns.map((c) => c.name)).toEqual(['id', 'job_id', 'url', 'url_key', 'site', 'title', 'employer', 'confidence', 'created_at', 'removed_at', 'removed_by']);
-  expect(columns.filter((c) => !c.notnull).map((c) => c.name)).toEqual(['title', 'removed_at', 'removed_by']);
+  expect(columns.map((c) => c.name)).toEqual(['id', 'job_id', 'url', 'url_key', 'site', 'title', 'employer', 'confidence', 'created_at', 'removed_at', 'removed_by', 'linked_at']);
+  expect(columns.filter((c) => !c.notnull).map((c) => c.name)).toEqual(['title', 'removed_at', 'removed_by', 'linked_at']);
   const post = h.sqlite.prepare("insert into job_posts (job_id, url, url_key, site, confidence, created_at) values (?, 'p', 'k', 's', 90, 1)");
   post.run(1);
   post.run(2); // the same post can belong to two jobs
@@ -91,7 +91,7 @@ it.each([['0042', '_post_check'], ['0043', '_job_posts'], ['nothing', null]])('a
   const first = await openDb(home);
   const after = state(first.sqlite);
   first.close();
-  expect(after).toEqual({ applied: journalOf(REAL).entries.length, posts: 11, profile: [{ version: cut ? 7 : 1 }] }); // a fresh database gets its profile row at version 1
+  expect(after).toEqual({ applied: journalOf(REAL).entries.length, posts: 12, profile: [{ version: cut ? 7 : 1 }] }); // a fresh database gets its profile row at version 1
   const second = await openDb(home);
   expect(state(second.sqlite)).toEqual(after);
   second.close();
