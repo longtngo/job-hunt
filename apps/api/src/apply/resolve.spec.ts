@@ -1,4 +1,4 @@
-import { prompts, type ApplyDetails, type FillField, type SavedAnswer } from '@jh/shared';
+import { localDay, prompts, type ApplyDetails, type FillField, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
 import { isPay } from './held';
@@ -1510,5 +1510,73 @@ describe('held questions (backlog 264): the rules decide them, never the AI', ()
 
   it('a pay label is pay by its own words only', () => {
     expect([classOf(f('Hourly rate')), classOf(f('Amount', { section: 'Expected pay' }))]).toEqual(['pay', 'plain']);
+  });
+});
+
+describe('backlog 291: a field labelled only today\'s date gets today, never a guess', () => {
+  // 5 January 2026: a one-digit month and a one-digit day, so a padded format and an unpadded one cannot be mistaken.
+  const today = '2026-01-05';
+  const at = (o: Partial<ResolveCtx> = {}) => ctx({ today, ...o });
+
+  it('the four labels, whatever the case, the required mark and a trailing format', () => {
+    const yes = ["Today's date", 'Todays date', 'Current date', 'Date today', 'TODAY’S DATE', 'today’s date', 'Today’s Date',
+      "Today's date *", 'Today’s date (required)', 'Current date*', "Today's date (MM/DD/YYYY)", 'Date today*', 'Todays Date'];
+    for (const label of yes) expect([label, one(f(label), at()).plan?.value]).toEqual([label, '01/05/2026']);
+    expect(one(f("Today's date"), at()).plan).toMatchObject({ action: 'fill', source: 'today' });
+  });
+
+  it('nothing else is today', () => {
+    const no = ['Date', 'Date signed', 'Signature date', 'Start date', 'Available date', 'Earliest start date', 'Today', 'Date applied',
+      'Available from', "Today's date of birth", 'Date (MM/DD/YYYY)', 'Signing date', 'Date today of signature', 'Today’s date, please'];
+    expect(no.filter((label) => one(f(label), at()).plan?.value === '01/05/2026')).toEqual([]);
+  });
+
+  it('only a text or a date box takes it', () => {
+    const others = [f("Today's date", { kind: 'textarea' }), f("Today's date", { kind: 'number' }), f("Today's date", { kind: 'select', options: ['Yes', 'No'] })];
+    expect(others.filter((x) => one(x, at()).plan?.value === '01/05/2026')).toEqual([]);
+  });
+
+  it('a secret label is never today', () => {
+    expect(one(f("Today's date", { name: 'date_of_birth' }), at()).plan?.value ?? 'not filled').not.toBe('01/05/2026');
+  });
+
+  it('a date box is always ISO, whatever its placeholder', () => {
+    expect(one(f("Today's date", { kind: 'date' }), at()).plan).toMatchObject({ value: '2026-01-05' });
+    expect(one(f("Today's date", { kind: 'date', placeholder: 'MM/DD/YYYY' }), at()).plan).toMatchObject({ value: '2026-01-05' });
+  });
+
+  it('a text box takes its placeholder’s format, else MM/DD/YYYY', () => {
+    const formats: [string | null, string][] = [
+      ['MM/DD/YYYY', '01/05/2026'], ['DD/MM/YYYY', '05/01/2026'], ['YYYY-MM-DD', '2026-01-05'], ['MM-DD-YYYY', '01-05-2026'],
+      ['M/D/YYYY', '1/5/2026'], ['MM/DD/YY', '01/05/26'], ['DD/MM/YY', '05/01/26'], ['YYYY/MM/DD', '2026/01/05'],
+      [null, '01/05/2026'], ['D MMMM YYYY', '01/05/2026'], ['01/05/2026', '01/05/2026'], ['mm/dd/yyyy', '01/05/2026'],
+    ];
+    for (const [placeholder, want] of formats) expect([placeholder, one(f("Today's date", { placeholder }), at()).plan?.value]).toEqual([placeholder, want]);
+  });
+
+  it('the format in the label when the box has no placeholder, and the placeholder wins over it', () => {
+    expect(one(f("Today's date (DD/MM/YYYY)"), at()).plan).toMatchObject({ value: '05/01/2026' });
+    expect(one(f('Date today (YYYY-MM-DD)'), at()).plan).toMatchObject({ value: '2026-01-05' });
+    expect(one(f('Current date - YYYY-MM-DD'), at()).plan).toMatchObject({ value: '2026-01-05' });
+    expect(one(f("Today's date (DD/MM/YYYY)", { placeholder: 'YYYY-MM-DD' }), at()).plan).toMatchObject({ value: '2026-01-05' });
+  });
+
+  it('a date beside a signature stays with the person', () => {
+    for (const x of [f("Today's date", { section: 'Electronic Signature', required: true }), f("Today's date", { section: 'Signature', required: true }),
+      f('Date signed', { required: true }), f('Signature date', { required: true })])
+      expect(one(x, at()).plan).toMatchObject({ action: 'ask', ask: { gate: 'signature' } });
+  });
+
+  it('a saved answer never fills it, and what the user typed stays', () => {
+    const c = at({ saved: [saved("Today's date", '03/04/2019', savedKey("Today's date"))] });
+    expect(one(f("Today's date"), c).plan).toMatchObject({ action: 'fill', value: '01/05/2026', source: 'today' });
+    const typed = f("Today's date", { userValue: true, value: '03/04/2019', formValue: '03/04/2019' });
+    expect(one(typed, at()).plan).toMatchObject({ action: 'keep', value: '03/04/2019' });
+  });
+
+  it('the day is the one the context carries; with none, today in this process’s timezone', () => {
+    expect(one(f("Today's date"), ctx({ today: '2026-12-31' })).plan).toMatchObject({ value: '12/31/2026' });
+    const iso = localDay();
+    expect(one(f("Today's date"), ctx()).plan?.value).toBe(`${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}`);
   });
 });

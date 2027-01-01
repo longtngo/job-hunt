@@ -45,10 +45,10 @@ export const ApplyDetails = z
   .partial();
 export type ApplyDetails = z.infer<typeof ApplyDetails>;
 
-/** `aimed`: a field aimed at an AI that the agent left alone; `left-blank`: a question about your AI use that you left blank. `drafted`: an essay the agent wrote into the form itself, unseen by you (reviewed as a check). `loose` is kept only for older run records: nothing produces it now. */
-export type FieldSource = 'profile' | 'resume-file' | 'saved' | 'asked' | 'essay' | 'essay-edited' | 'drafted' | 'guess' | 'loose' | 'typed' | 'aimed' | 'left-blank';
+/** `aimed`: a field aimed at an AI that the agent left alone; `left-blank`: a question about your AI use that you left blank. `drafted`: an essay the agent wrote into the form itself, unseen by you (reviewed as a check). `loose` is kept only for older run records: nothing produces it now. `today`: the day the rule wrote for a field labelled today's date. */
+export type FieldSource = 'profile' | 'resume-file' | 'saved' | 'today' | 'asked' | 'essay' | 'essay-edited' | 'drafted' | 'guess' | 'loose' | 'typed' | 'aimed' | 'left-blank';
 export const MARKED: Record<FieldSource, 'you answered' | 'check' | 'aimed at AI' | 'left blank' | null> = {
-  profile: null, 'resume-file': null, saved: null,
+  profile: null, 'resume-file': null, saved: null, today: null,
   asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', typed: 'you answered',
   drafted: 'check', guess: 'check', loose: 'check',
   aimed: 'aimed at AI', 'left-blank': 'left blank',

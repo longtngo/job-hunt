@@ -1035,3 +1035,32 @@ describe('self-identification (the fill switch)', () => {
     h.release();
   });
 });
+
+describe('backlog 291: a field labelled today\'s date is filled at once, and never goes to the AI', () => {
+  // 23:30 local on 31 December 2026: UTC is already on 1 January, so a UTC reading would write 01/01/2027.
+  const late = () => { s.time = new Date(2026, 11, 31, 23, 30).getTime(); };
+
+  it('the local day, and the field is in no prompt', async () => {
+    late();
+    const r = start([field('f1', "Today's date"), field('f2', 'How long have you used TypeScript?')]);
+    expect(value(item(r, 'f1'))).toBe('12/31/2026');
+    expect(item(r, 'f2').state).toBe('pending');
+    await vi.waitFor(() => expect(s.map).toHaveLength(1));
+    expect(idsIn(s.map[0].prompt)).toEqual(['f2']);
+    expect(allPrompts()).not.toContain("Today's date");
+  });
+
+  it('a saved answer never fills it', () => {
+    late();
+    s.answers.add({ question: "Today's date", answer: '03/04/2019' });
+    const r = start([field('f1', "Today's date")]);
+    expect(value(item(r, 'f1'))).toBe('12/31/2026');
+    expect([s.map.length, s.essay.length]).toEqual([0, 0]);
+  });
+
+  it('a date box keeps ISO whatever the page shows', () => {
+    late();
+    const r = start([field('f1', 'Today’s date', { kind: 'date', placeholder: 'MM/DD/YYYY' })]);
+    expect(value(item(r, 'f1'))).toBe('2026-12-31');
+  });
+});

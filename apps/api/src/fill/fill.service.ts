@@ -3,7 +3,7 @@
 // Logs carry counts and ids, never a label or a value.
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
-import { ApplyEssayOutput, ApplyMapOutput, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type LeftWhy, type SavedAnswer } from '@jh/shared';
+import { ApplyEssayOutput, ApplyMapOutput, localDay, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type LeftWhy, type SavedAnswer } from '@jh/shared';
 import { asc, and, eq } from 'drizzle-orm';
 import { mapMain, mapVol } from '../apply/ai-map';
 import type { Models } from '../ai/models';
@@ -152,7 +152,7 @@ export class FillService implements OnModuleDestroy {
     });
 
     // Any path: the rules only pick the file field; the bytes are read below, and a missing file says so there.
-    const { plans, leftover } = resolveRules(open, { details, resumeName: 'saved', saved, answers: {} });
+    const { plans, leftover } = resolveRules(open, { details, resumeName: 'saved', saved, answers: {}, today: localDay(new Date(this.now())) });
     const byId = new Map(open.map((f) => [f.id, f]));
     const essays: Asked[] = [];
     for (const p of plans) {

@@ -13,6 +13,7 @@ import {
   type ApplyTurn,
   type FieldSource,
   type FileAsk,
+  localDay,
   MARKED,
   placeOption,
   prompts,
@@ -1742,7 +1743,7 @@ export class ApplyRunner {
   /** Rules, then the AI for what is left; every question asked and answered. Null when aborted. */
   private async resolve(fields: Field[], prof: ReturnType<RunHost['profile']>, job: RunJob): Promise<FillPlan[] | null> {
     const { host } = this.o;
-    const ctx = (): ResolveCtx => ({ details: prof.details, resumeName: prof.resumeName, saved: host.saved(), answers: this.answers, controlled: this.tookControl > 0, flagged: this.flagged });
+    const ctx = (): ResolveCtx => ({ details: prof.details, resumeName: prof.resumeName, saved: host.saved(), answers: this.answers, controlled: this.tookControl > 0, flagged: this.flagged, today: localDay(new Date(this.now())) });
     // What each field's note says the page shows, recorded where the note is made (the context string is never parsed back).
     const noted: Record<string, string> = {};
     // An option field that holds what the agent wrote (carried over a relabel, or written before the page moved it) is never

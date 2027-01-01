@@ -1,13 +1,14 @@
 // Resolving form values (design §4 step 4, I3, I5-I7, I10, I11, I14, I15): rules route by `classOf`. The user's own values are kept,
 // then this run's answers (an essay the agent drafted is one); what `gate` holds (consent, signature, only the user's) is never guessed;
-// another person's section is asked or skipped; a label-only other person takes a word-for-word saved answer, else is asked; profile rules; a voluntary field with a topic is set from the profile on an
+// another person's section is asked or skipped; a label-only other person takes a word-for-word saved answer, else is asked;
+// a plain text or date box whose whole label asks for today gets today in the format it asks for (291), never the AI and never a saved answer; profile rules; a voluntary field with a topic is set from the profile on an
 // exact option, else left to the AI when its detail is known and it lists options, else asked (with the fill switch on, a
 // one-topic self-identification question is answered from that saved answer, see `selfIdRead`; any other keeps the exact option
 // only, and not on a secret, sex at birth, trans, two topics or a one-race list); saved answers; pay with no saved answer that
 // fits is asked; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
-import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, localDay, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { AGE_ELIGIBILITY, clean, gate, isCut, isPay, loneBox, seriousTopics } from './held';
@@ -23,6 +24,8 @@ export type ResolveCtx = {
   controlled?: boolean;
   /** `aimText` of each field the model flagged as aimed at an AI. */
   flagged?: ReadonlySet<string>;
+  /** Today's calendar day as `YYYY-MM-DD`, read by the caller from its own clock (`localDay(new Date(now()))`). Unset: today in this process's timezone. */
+  today?: string;
 };
 
 const OPTION_KINDS = new Set<Field['kind']>(['select', 'radio', 'checkbox', 'buttons']);
@@ -418,6 +421,39 @@ const aimed = (f: Field, aim: Aim): FillPlan => (aim === 'trap' && !f.required ?
 const reask = (f: Field): FillPlan =>
   isVoluntary(texts(f)) ? ask(f, 'voluntary') : isPay(f) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
 
+// Backlog 291: a field whose whole label asks for today gets today, in the format it asks for. The AI is never told the
+// date (it guesses in some runs and leaves it in others), and a saved answer is never used: an old date would be wrong.
+/** The labels that ask for today, as words: "Today's date", "Todays date", "Current date", "Date today". */
+const TODAY = new Set(['todays date', 'current date', 'date today']);
+/** A date format as three parts and two separators: MM/DD/YYYY, DD/MM/YYYY, YYYY-MM-DD or MM-DD-YYYY. M and D alone are unpadded, YY a two-digit year. */
+const SHAPE = String.raw`[mdy]{1,4}\s*[/.\-]\s*[mdy]{1,4}\s*[/.\-]\s*[mdy]{1,4}`;
+const FORMAT = new RegExp(String.raw`\b(([mdy]{1,4})\s*([/.\-])\s*([mdy]{1,4})\s*([/.\-])\s*([mdy]{1,4}))\b`, 'i');
+const ANY_FORMAT = new RegExp(SHAPE, 'gi');
+type DateFormat = { order: 'mdy' | 'dmy' | 'ymd'; sep: string; m: boolean; d: boolean; y: number };
+/** The format a text names, or null: the parts in m/d/y order, one separator, each part one letter repeated. */
+function formatOf(text: string): DateFormat | null {
+  const m = FORMAT.exec(text);
+  if (!m) return null;
+  const parts = [m[2], m[4], m[6]].map((p) => p.toLowerCase());
+  if (m[3] !== m[5] || parts.some((p) => !/^(.)\1*$/u.test(p))) return null;
+  const order = parts.map((p) => p[0]).join('');
+  if (order !== 'mdy' && order !== 'dmy' && order !== 'ymd') return null;
+  // Each part by its letter, not by its place: YYYY-MM-DD has the year first.
+  const width = (letter: string) => parts.find((p) => p[0] === letter)!.length;
+  const mo = width('m'), da = width('d'), yr = width('y');
+  return mo > 2 || da > 2 || (yr !== 2 && yr !== 4) ? null : { order: order as DateFormat['order'], sep: m[3], m: mo > 1, d: da > 1, y: yr };
+}
+/** Today as the field asks for it: a format it names, else MM/DD/YYYY. */
+const todayIn = (iso: string, fmt: DateFormat | null): string => {
+  const [y, mo, da] = iso.split('-');
+  const part = (v: string, pad: boolean) => (pad ? v : String(Number(v)));
+  const p = { y: fmt?.y === 2 ? y.slice(2) : y, m: part(mo, fmt?.m ?? true), d: part(da, fmt?.d ?? true) };
+  const order = fmt?.order ?? 'mdy';
+  return (order === 'ymd' ? [p.y, p.m, p.d] : order === 'dmy' ? [p.d, p.m, p.y] : [p.m, p.d, p.y]).join(fmt?.sep ?? '/');
+};
+/** The label asks for today: its whole words are one of the three, an apostrophe, a date format and a required mark aside. */
+const asksToday = (label: string): boolean => TODAY.has(key(label.replace(/['’]/gu, '').replace(ANY_FORMAT, ' ').replace(REQUIRED_MARK, '')));
+
 function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   if (theirs(f, c.flagged)) return { fieldId: f.id, action: 'keep', value: f.value, source: 'typed' };
   // A file field that addresses an AI is left empty and listed; a required one then stops the run as any file we cannot attach.
@@ -457,6 +493,17 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   if (cls.startsWith('other:')) {
     const s0 = key ? c.saved.find((x) => x.key === key && !x.secret) : undefined;
     return (s0 && put(f, s0.answer, 'saved', s0.id)) || reask(f);
+  }
+  // 291: a plain text or date box whose whole label asks for today gets today, in the format it asks for. Never the AI and
+  // never a saved answer (an old date would be wrong); what the user typed stayed at the top, and a signature, consent or
+  // secret holds the field above.
+  if (cls === 'plain' && (f.kind === 'text' || f.kind === 'date')) {
+    const text = clean(f.label);
+    if (asksToday(text)) {
+      // A date input takes no format of its own: it is always YYYY-MM-DD, whatever the page shows in it.
+      const iso = c.today ?? localDay();
+      return { fieldId: f.id, action: actionOf(f), value: f.kind === 'date' ? iso : todayIn(iso, formatOf(clean(f.placeholder ?? '')) ?? formatOf(text)), source: 'today' };
+    }
   }
   if (byProfile) return byProfile;
   const on = fillsSelfId(c.details);

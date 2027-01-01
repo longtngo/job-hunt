@@ -21,7 +21,7 @@ describe('apply', () => {
   });
 
   it('MARKED', () => {
-    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', drafted: 'check', typed: 'you answered', guess: 'check', loose: 'check', aimed: 'aimed at AI', 'left-blank': 'left blank' });
+    expect(MARKED).toEqual({ profile: null, 'resume-file': null, saved: null, today: null, asked: 'you answered', essay: 'you answered', 'essay-edited': 'you answered', drafted: 'check', typed: 'you answered', guess: 'check', loose: 'check', aimed: 'aimed at AI', 'left-blank': 'left blank' });
   });
 
   it('ApplyDetails: four new answers end with "Decline to answer"; fillSelfId is a boolean', () => {
@@ -40,7 +40,7 @@ describe('apply', () => {
   });
 
   it('one rule says which rows are marked: every source with a word, blanks included, and any it does not know', () => {
-    expect(['profile', 'saved', 'asked', 'guess', 'aimed', 'left-blank', 'new-kind', 'constructor'].map((s) => markOf(s as never))).toEqual([null, null, 'you answered', 'check', 'aimed at AI', 'left blank', 'check', 'check']);
+    expect(['profile', 'saved', 'today', 'asked', 'guess', 'aimed', 'left-blank', 'new-kind', 'constructor'].map((s) => markOf(s as never))).toEqual([null, null, null, 'you answered', 'check', 'aimed at AI', 'left blank', 'check', 'check']);
   });
   it('the required-blank line', () => {
     expect(applyCopy.review.requiredBlank).toBe('You left a required question blank. The form may refuse it.');

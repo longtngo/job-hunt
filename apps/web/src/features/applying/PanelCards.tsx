@@ -38,7 +38,7 @@ const FIELD = 'h-auto max-sm:min-h-10 bg-card px-[9px] py-1.5 text-sm md:text-sm
 
 /** Where a sent value came from, as v3's table says it under the value. */
 const SOURCE: Record<FieldSource, string> = {
-  profile: 'your profile', 'resume-file': 'your resume', saved: 'saved answer', asked: 'you, this run', essay: 'drafted essay',
+  profile: 'your profile', 'resume-file': 'your resume', saved: 'saved answer', today: 'today', asked: 'you, this run', essay: 'drafted essay',
   'essay-edited': 'your edited draft', drafted: 'drafted by the agent', typed: 'you typed it', guess: 'unsure: guessed', loose: 'unsure: closest option',
   aimed: 'the agent left it', 'left-blank': 'you left it blank',
 };
