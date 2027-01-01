@@ -116,8 +116,10 @@ it('a search whose query is the text --files does not jump the queue: only front
   await sleep(50);
   const killed = new Set<number>();
   const onPath = rg.path;
-  for (const p of await slow.done()) { killed.add(p); process.kill(p, 'SIGKILL'); }
+  const [one] = await slow.done(); // end one run, so one starts: two at once would log in any order
   rg.path = onPath;
+  killed.add(one!);
+  process.kill(one!, 'SIGKILL');
   await slow.ready(MAX_RG + 1);
   const starts = await slow.args();
   expect(starts[MAX_RG]).toContain('first'); // the --files-text query waits behind it
@@ -163,8 +165,16 @@ it('an onLine that never settles still resolves at the deadline and frees its sl
 it('a hung onLine while rg is still running: the deadline kills rg and the run resolves', async () => {
   const t = await mkTree({ 'a.md': 'x\n' });
   const slow = await slowRg(undefined, 'x');
-  const r = await Promise.race([runRg(t.root, ['-F', '--', 'x'], { onLine: () => new Promise<void>(() => undefined), timeoutMs: 200 }), sleep(2000).then(() => 'hung' as const)]);
-  expect(r).not.toBe('hung');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // the deadline passes only once the line is held, however slowly the stand-in starts
+  try {
+    let held!: () => void;
+    const holding = new Promise<void>((go) => (held = go));
+    const run = runRg(t.root, ['-F', '--', 'x'], { onLine: () => { held(); return new Promise<void>(() => undefined); }, timeoutMs: 200 });
+    await holding;
+    await slow.ready();
+    vi.advanceTimersByTime(200);
+    expect(await Promise.race([run, sleep(2000).then(() => 'hung' as const)])).toMatchObject({ timedOut: true });
+  } finally { vi.useRealTimers(); }
   const pids = await slow.done();
   expect(pids.length).toBe(1);
   expect(pids.some(alive)).toBe(false);
