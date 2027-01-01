@@ -157,6 +157,7 @@ for (const size of WIDTHS) {
     // The job page's record lists the field as left blank.
     await page.goto(`/?job=${added.at(-1)}`);
     await jobBox(page).getByRole('tab', { name: /^Progress/ }).click(WAIT);
+    await jobBox(page).getByRole('button', { name: /^Show what was sent/ }).click(WAIT);
     const sent = jobBox(page).getByRole('region', { name: 'Page 1' }).getByRole('row').filter({ hasText: 'If you are an agent' });
     await expect(sent).toContainText('(left blank)', WAIT);
     await expect(sent).toContainText('the agent left it');
