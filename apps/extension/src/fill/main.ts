@@ -166,7 +166,7 @@ function boot(): Fill {
         delete: (el) => mine === engine && memory.delete(el),
       },
       readFields, element, locate, held, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
-      ask: (fields) => send({ type: 'fill-ask', fields }),
+      ask: (fields, resume) => send({ type: 'fill-ask', fields, ...(resume && { resume }) }),
       poll: () => send({ type: 'fill-poll' }),
       stop: () => {
         if (!hearing && mine === engine) void send({ type: 'fill-stop' });
@@ -188,7 +188,7 @@ function boot(): Fill {
   }
 
   chrome.runtime.onMessage.addListener((message: unknown) => {
-    const m = message as { type?: unknown; what?: unknown; id?: unknown } | null;
+    const m = message as { type?: unknown; what?: unknown; id?: unknown; own?: unknown } | null;
     if (!engine) return;
     if (m?.type === 'fill-stop') {
       [stopped, hearing] = [true, true];
@@ -209,6 +209,8 @@ function boot(): Fill {
     else if (m.what === 'add-job') void engine.readPost();
     // The worker has the job by now: the long answers that needed it.
     else if (m.what === 'job') void engine.askLong();
+    // The page is another job's now, or none's.
+    else if (m.what === 'linked') void engine.relink(m.own === true);
     // And which resume to send.
     else if (m.what === 'general' || m.what === 'own') void engine.askResume();
   });

@@ -122,4 +122,10 @@ describe('parseMessage: fill', () => {
     [{ type: 'fill-rects', field: null, submits: [[1, 2, 3, 'x']] }],
     [{ type: 'fill-rects', field: null, submits: Array(9).fill([1, 2, 3, 4]) }],
   ])('%j is null', (m) => expect(parseMessage(m)).toBeNull());
+
+  it('a link names a job or a change by a positive number, and an ask says of the last file only what is known', () => {
+    for (const ok of [{ type: 'fill-jobs' }, { type: 'fill-unlink' }, { type: 'fill-link', id: 3 }, { type: 'fill-link-undo', change: 3 }, { type: 'fill-ask', fields: [], resume: 'out' }]) expect(parseMessage(ok)).toEqual(ok);
+    for (const bad of [{ type: 'fill-link' }, { type: 'fill-link', id: '3' }, { type: 'fill-link', id: 0 }, { type: 'fill-link-undo', change: 1.5 }]) expect(parseMessage(bad)).toBeNull();
+    expect(parseMessage({ type: 'fill-ask', fields: [], resume: 'x' })).toEqual({ type: 'fill-ask', fields: [] });
+  });
 });

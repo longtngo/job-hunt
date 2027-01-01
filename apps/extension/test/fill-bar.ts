@@ -2,6 +2,7 @@
 import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { JobPicks } from '@jh/shared';
 import type { Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'vitest';
 import { launchWithExtension, type Harness } from './harness';
@@ -9,8 +10,8 @@ import { launchWithExtension, type Harness } from './harness';
 /** Pictures for a person to look at, written only when asked for. */
 export const SHOTS = process.env.JH_SHOTS;
 
-export type Answer = string | { ai: string; quote?: string } | 'pending' | { left: string };
-export type Job = { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed' };
+export type Answer = string | { ai: string; quote?: string; /** A long answer: pending in the ask's own reply, as the app's are. */ draft?: true } | 'pending' | { left: string };
+export type Job = { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed'; standing?: string; other?: true; line?: string };
 
 export async function fakeApp() {
   const state = {
@@ -20,7 +21,7 @@ export async function fakeApp() {
     /** What POST and GET /api/fill answer with instead: 0 drops the connection. */
     status: undefined as number | undefined,
     job: null as Job | null,
-    maybe: undefined as { id: number; title: string; company: string } | undefined,
+    maybe: undefined as { id: number; title: string; company: string; link?: string } | undefined,
     /** Which resume the app says it used, or what it asks; by the `resume` an ask carried. */
     resume: undefined as ((sent: string | undefined) => unknown) | undefined,
     sentResume: [] as (string | undefined)[],
@@ -30,14 +31,18 @@ export async function fakeApp() {
     /** How long POST /api/jobs takes. */
     slow: 0,
     asked: [] as number[],
+    /** The picker's list, and the links sent: each answers with the next change and makes the pick the page's job. */
+    picks: { company: null, near: [], rest: [] } as JobPicks,
+    linked: [] as { path: string; body: Record<string, unknown> }[],
   };
   const runs = new Map<string, { id: string; label: string; required: boolean }[]>();
-  const item = (f: { id: string; label: string; required: boolean }) => {
+  const item = (f: { id: string; label: string; required: boolean }, asked: boolean) => {
     const a = state.answers[f.label];
     const base = { id: f.id, required: f.required };
     if (a === undefined) return { ...base, state: 'left', why: 'no-answer' };
     if (a === 'pending') return { ...base, state: 'pending' };
     if (typeof a === 'string') return { ...base, state: 'fill', value: a, from: 'details' };
+    if ('ai' in a && a.draft && asked) return { ...base, state: 'pending', essay: true };
     if ('left' in a) return { ...base, state: 'left', why: a.left };
     return { ...base, state: 'fill', value: a.ai, from: 'ai', quote: a.quote };
   };
@@ -63,6 +68,14 @@ export async function fakeApp() {
       if (req.method === 'DELETE') return void res.writeHead(204).end();
       if (state.status === 0) return void res.socket?.destroy();
       if (state.status !== undefined) return json(state.status, { message: 'no' });
+      const what = /^\/api\/fill\/(jobs|link|unlink|link\/undo)$/.exec(path)?.[1];
+      if (what) {
+        state.linked.push({ path: what, body });
+        if (what === 'jobs') return json(200, state.picks);
+        const pick = [...state.picks.near, ...state.picks.rest].find((j) => j.id === (body as { jobId?: number }).jobId);
+        state.job = pick ? { ...pick, read: 'ready', other: true } : null;
+        return json(200, { change: state.linked.length, off: !pick });
+      }
       let id = path.split('/').pop()!;
       const resume = req.method === 'POST' ? state.resume?.(body.resume) : undefined;
       if (req.method === 'POST') {
@@ -72,14 +85,14 @@ export async function fakeApp() {
         state.sentResume.push(body.resume);
         if (!body.fields!.length && state.reads.length) state.job = { id: 3, title: 'Engineer', company: 'Acme', read: state.reads.length > 1 ? state.reads.shift()! : state.reads[0] };
       }
-      json(200, { id, job: state.job, ...(resume ? { resume } : {}), ...(state.maybe && { maybe: state.maybe }), items: (runs.get(id) ?? []).map(item) });
+      json(200, { id, job: state.job, ...(resume ? { resume } : {}), ...(state.maybe && { maybe: state.maybe }), items: (runs.get(id) ?? []).map((f) => item(f, req.method === 'POST')) });
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   state.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     state,
-    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], reads: [], added: [], asked: [], slow: 0 }),
+    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [] }),
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

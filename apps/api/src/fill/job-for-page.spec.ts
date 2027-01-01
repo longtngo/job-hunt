@@ -161,8 +161,8 @@ describe('jobForPage and a job\'s other posts', () => {
     const id = add('https://www.linkedin.com/jobs/view/1');
     post(id, 'https://acme.test/careers/x');
     post(id, `https://jobs.ashbyhq.com/acme/${U}`);
-    expect(find('https://www.acme.test/careers/x/?utm_source=a')).toEqual({ maybe: id });
-    expect(find(`https://jobs.ashbyhq.com/ACME/${U}/application?x=1`)).toEqual({ maybe: id });
+    expect(find('https://www.acme.test/careers/x/?utm_source=a')).toEqual({ maybe: id, other: true });
+    expect(find(`https://jobs.ashbyhq.com/ACME/${U}/application?x=1`)).toEqual({ maybe: id, other: true });
     expect(find('https://acme.test/careers/y')).toBeNull();
     expect(find(`https://jobs.ashbyhq.com/other/${U}`)).toBeNull();
   });
@@ -173,7 +173,7 @@ describe('jobForPage and a job\'s other posts', () => {
     expect(find('https://acme.test/careers/x')).toEqual({ job: own });
     add('https://acme.test/careers?gh_jid=4455');
     post(other, 'https://acme.test/apply?gh_jid=4455');
-    expect(find('https://acme.test/apply?gh_jid=4455')).toEqual({ maybe: other });
+    expect(find('https://acme.test/apply?gh_jid=4455')).toEqual({ maybe: other, other: true });
   });
   it('a removed link is not one', () => {
     const id = add('https://www.linkedin.com/jobs/view/1');
@@ -187,8 +187,8 @@ describe('jobForPage and a job\'s other posts', () => {
     const b = add('https://www.linkedin.com/jobs/view/2');
     post(a, 'https://boards.greenhouse.io/acme/jobs/4455');
     post(b, 'https://acme.test/careers/x');
-    expect(find('https://acme.test/careers/x', frame)).toEqual({ maybe: a });
-    expect(find('https://acme.test/careers/x', 'https://evil.test/f')).toEqual({ maybe: b });
+    expect(find('https://acme.test/careers/x', frame)).toEqual({ maybe: a, other: true });
+    expect(find('https://acme.test/careers/x', 'https://evil.test/f')).toEqual({ maybe: b, other: true });
     expect(find('https://job-boards.greenhouse.io/acme/jobs/4455?x=1', 'https://evil.test/f')).toBeNull();
   });
 
@@ -206,6 +206,6 @@ describe('jobForPage and a job\'s other posts', () => {
     // the newest is the app's own, unanswered: nothing said about b
     const run = h.db.insert(runs).values({ jobId: newest, kind: 'match', state: 'done', outputJson: JSON.stringify({ copyOf: b, checked: [b], failed: false, confidence: 90 }), createdAt: new Date() }).returning({ id: runs.id }).get().id;
     h.db.update(statusEvents).set({ note: null, undoJson: null, dupRun: run }).where(eq(statusEvents.jobId, newest)).run();
-    expect(find('https://job-boards.greenhouse.io/embed/job_app?for=acme&token=31')).toEqual({ maybe: b });
+    expect(find('https://job-boards.greenhouse.io/embed/job_app?for=acme&token=31')).toEqual({ maybe: b, other: true });
   });
 });

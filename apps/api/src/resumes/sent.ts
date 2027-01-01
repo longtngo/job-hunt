@@ -49,6 +49,11 @@ export function dropSent(h: DbHandle, jobId: number, id: number): void {
   h.db.delete(sentResumes).where(and(eq(sentResumes.id, id), eq(sentResumes.jobId, jobId), isNotNull(sentResumes.sentAt))).run();
 }
 
+/** The page is no form of this job's after all: what was noted as attached for it goes. */
+export function dropAttached(h: DbHandle, jobId: number): void {
+  h.db.delete(sentResumes).where(attachedTo(jobId)).run();
+}
+
 const META = { id: sentResumes.id, jobId: sentResumes.jobId, source: sentResumes.source, name: sentResumes.name, sentAt: sentResumes.sentAt };
 type Meta = { id: number; jobId: number; source: Source; name: string; sentAt: Date | null };
 

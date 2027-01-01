@@ -2108,6 +2108,12 @@ describe('createManual', () => {
     expect(status(id)).toBeTruthy();
   });
 
+  it('undoManual refuses a hand job the person linked a page to', () => {
+    const id = made(f.svc.createManual(base));
+    f.handle.db.insert(jobPosts).values({ jobId: id, url: 'https://c.com/j/1', urlKey: 'https://c.com/j/1', site: 'c', confidence: 100, createdAt: new Date(f.clock.t), linkedAt: new Date(f.clock.t) }).run();
+    expect(() => f.svc.undoManual(id)).toThrow('so it stays');
+  });
+
   it('undoManual refuses a hand job some answer names by other_id', () => {
     const id = made(f.svc.createManual(base));
     const near = made(f.svc.createManual({ ...base, title: 'Designer' }));

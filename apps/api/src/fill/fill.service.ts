@@ -3,7 +3,7 @@
 // Logs carry counts and ids, never a label or a value.
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
-import { ApplyEssayOutput, ApplyMapOutput, localDay, ParseOutput, prompts, type ApplyDetails, type FillField, type FillItem, type FillReply, type FillResume, type FillResumeInfo, type LeftWhy, type SavedAnswer } from '@jh/shared';
+import { ApplyEssayOutput, ApplyMapOutput, copy, localDay, ParseOutput, postingOf, prompts, stripTracking, type ApplyDetails, type FillField, type FillItem, type FillLinked, type FillReply, type FillResume, type FillResumeInfo, type JobPicks, type LeftWhy, type SavedAnswer } from '@jh/shared';
 import { asc, and, eq } from 'drizzle-orm';
 import { mapMain, mapVol } from '../apply/ai-map';
 import type { Models } from '../ai/models';
@@ -15,17 +15,25 @@ import type { DbHandle } from '../db/db';
 import { profile, runs } from '../db/schema';
 import { DB } from '../db/tokens';
 import { CLOCK, newestDone, originalLabel } from '../jobs/jobs.service';
+import { LinksService } from '../jobs/links.service';
+import { pickOf, type About } from '../jobs/picks';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { storedApply } from '../profile/profile.service';
 import { readCareer } from '../career/state';
 import { hasOwn, resumeFor, type ResumeFile } from '../resumes/current';
 import { JobResumeService } from '../resumes/job-resume.service';
-import { isLocked, noteAttached } from '../resumes/sent';
+import { dropAttached, isLocked, noteAttached } from '../resumes/sent';
 import { storedObject } from '../stored-json';
 import { jobForPage } from './job-for-page';
 import { clean, leaks, leftWhy, mayTell } from './policy';
 
-export type FillBody = { pageUrl: string; frameUrl?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[] };
+export type FillBody = { pageUrl: string; frameUrl?: string; /** The page's title: it says which of the user's jobs the page may be. */ title?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[] };
+type PageRef = Pick<FillBody, 'pageUrl' | 'frameUrl' | 'title'>;
+/** `attached`: a file went into the form, for the job it was on. `on`: that job, where the page does not say it: after a yes to a question, or a change made in the app. */
+type MovedPage = PageRef & { attached?: true; on?: number };
+/** The address that stands for the form, as "Add to Job hunt" sends it: its posting's own link, else the page's. */
+const linkOf = (b: PageRef) => [b.frameUrl, b.pageUrl].flatMap((u) => (u && postingOf(u)?.id ? [postingOf(u)!.url] : []))[0] ?? stripTracking(b.pageUrl);
+const aboutPage = (b: PageRef): About => ({ title: b.title?.slice(0, 500) ?? null, board: [b.frameUrl, b.pageUrl].map((u) => u && postingOf(u)?.board).find(Boolean) || null });
 type Job = NonNullable<FillReply['job']> & { description: string };
 type Run = { id: string; at: number; ac: AbortController; job: FillReply['job']; maybe: FillReply['maybe']; resume?: FillResumeInfo; items: Map<string, FillItem> };
 /** A field as the rules and the prompts read it (cleaned), with the page's own option texts, which are what goes back. */
@@ -116,6 +124,7 @@ export class FillService implements OnModuleDestroy {
     private readonly answers: SavedAnswers,
     @Inject(FILL_HOME) private readonly home: string,
     private readonly jobResumes: JobResumeService,
+    private readonly links: LinksService,
   ) {}
 
   onModuleDestroy() {
@@ -130,8 +139,11 @@ export class FillService implements OnModuleDestroy {
     const jobId = found && ('job' in found ? found.job : b.jobId === found.maybe ? found.maybe : null);
     const job = jobId === null ? null : this.jobOf(jobId);
     const guess = found && 'maybe' in found && jobId === null ? this.jobOf(found.maybe) : null;
+    // A page the app has on no job: the one job whose company and title it shows (backlog 69). A yes links it.
+    const likely = !found && b.fields.length > 0 && b.title ? this.links.likely(aboutPage(b)) : null;
+    const close = likely && this.jobOf(likely.id);
     // "Is this <title> at <company>?" cannot be asked without both.
-    const maybe = guess?.title && guess.company ? guess : null;
+    const maybe = [guess, close].find((j) => j?.title && j.company) ?? null;
 
     // Which resume (backlog 249). A job's own goes in only for a job we are sure of, and only as the record has it today; otherwise the
     // user says which, and until then nothing that reads a resume is filled. `b.resume`: what this form got before, or the user's answer.
@@ -150,8 +162,8 @@ export class FillService implements OnModuleDestroy {
 
     const run: Run = {
       id: randomUUID(), at: this.now(), ac: new AbortController(), items: new Map(),
-      job: job && { id: job.id, title: job.title, company: job.company, read: job.read },
-      maybe: maybe ? { id: maybe.id, title: maybe.title, company: maybe.company, ...(unsure && { resume: true }) } : undefined,
+      job: job && { id: job.id, title: job.title, company: job.company, read: job.read, ...this.links.about(job.id, !!found?.other) },
+      maybe: maybe ? { id: maybe.id, title: maybe.title, company: maybe.company, ...(unsure && { resume: true }), ...(likely && { link: `${pickOf(likely).standing}, from ${pickOf(likely).site}` }) } : undefined,
     };
     const seen = new Set<string>();
     const fields = b.fields.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map(capped);
@@ -223,6 +235,44 @@ export class FillService implements OnModuleDestroy {
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
     if (job && drafts.length) void this.draft(run, drafts, job, resume, saved, details).then(() => this.trim());
     return this.reply(run);
+  }
+
+  /** The user's jobs to pick from, for the page. */
+  picks(b: PageRef): JobPicks {
+    return this.links.picks(aboutPage(b));
+  }
+
+  /** The page becomes another post of the job the user picked. */
+  link(b: MovedPage & { jobId: number }): FillLinked {
+    const was = this.onJob(b);
+    const r = this.links.link(b.jobId, linkOf(b), { picked: true });
+    // A try whose reply was lost: the form has still to be told, and what it holds may be of the job before.
+    if (r.state === 'here') return { own: true, ...this.left(null, b, b.jobId) };
+    if (r.state !== 'linked') return { refused: r.state === 'kept' ? copy.links.kept[r.why]([r.job.title, r.job.company].filter(Boolean).join(', ')) : copy.links.failed };
+    return { change: r.change, ...this.left(was, b, r.into.id), ...(r.from && { from: r.from.title }) };
+  }
+
+  unlink(b: MovedPage): FillLinked {
+    const was = this.onJob(b);
+    const { change } = this.links.unlink([linkOf(b), b.pageUrl]);
+    return { change, ...this.left(was, b, this.onJob(b)) };
+  }
+
+  undoLink(b: MovedPage & { change: number }): FillLinked {
+    const was = this.onJob(b);
+    this.links.undo(b.change);
+    return { change: b.change, ...this.left(was, b, this.onJob(b)) };
+  }
+
+  private onJob(b: PageRef): number | null {
+    const at = jobForPage(this.handle, b);
+    return at && 'job' in at ? at.job : null;
+  }
+
+  /** The page went from the job `was` to `now`: a job it left was sent nothing by it, and its own resume goes, or the new one's comes. */
+  private left(was: number | null, { attached, on }: MovedPage, now: number | null): { own?: true; off?: true } {
+    for (const id of new Set([was, on])) if (attached && id != null && id !== now) dropAttached(this.handle, id);
+    return { ...([was, on, now].some((id) => id != null && hasOwn(this.handle, id)) && { own: true }), ...(now === null && { off: true }) };
   }
 
   get(id: string): FillReply {

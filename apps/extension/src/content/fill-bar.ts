@@ -1,17 +1,18 @@
 // The fill's bar and its list: a fixed element of its own in the corner's closed root (design §4, I9, I10).
 // User and page text (labels, the job's title) is in CSS generated content (attr) and aria-label only, so window.find()
 // and the page cannot read it. No answer comes here: the fill's report has ids, states, labels and counts.
-import type { FillReply } from '@jh/shared';
+import type { FillMaybe, FillReply, JobPicks } from '@jh/shared';
 import type { FillDo, Msg } from '../messages';
 import { aiWords, TEXTS } from '../texts';
 import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
+import { LINK_CSS, linkNews, linkSpoken, picker, twoButtons, typeInto, type LinkActs, type LinkState } from './fill-link';
 import { registerSheet } from './look';
 import { holdEnter, OUR_HOSTS } from './submit-guard';
 import { raise, trusted, unwatch, watch } from './press-guard';
 import { submitButtons } from './submits';
 
 type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean };
-type Job = { id: number; title: string; company: string; read?: string };
+type Job = { id: number; title: string; company: string; read?: string; /** Backlog 69: as in `FillJob`. */ standing?: string; other?: true; line?: string };
 /** One report of a run (fill/engine.ts), and the site the worker says it fills. */
 export type FillView = {
   name: 'fill';
@@ -21,8 +22,10 @@ export type FillView = {
   more: number;
   entries: BarEntry[];
   job?: Job;
-  maybe?: Job & { resume?: true };
+  maybe?: FillMaybe;
   resume?: FillReply['resume'];
+  /** The resume of the job the page was on before is still in the form. */
+  stuckFile?: boolean;
   post?: 'reading' | 'failed';
   /** While the post is read: the app does not answer. */
   away?: boolean;
@@ -150,6 +153,7 @@ function close(): void {
   parts.forEach(unwatch);
   if (view) bar?.querySelectorAll('*').forEach(unwatch);
   parts = [];
+  typeInto(undefined);
   shownState = '';
   view = undefined;
   listening?.abort();
@@ -169,9 +173,9 @@ function giveFocusBack(): void {
 /* ---------- the bar of a run ---------- */
 
 /** One thing the bar holds. `k` keeps its element from draw to draw: a button that is rebuilt starts its 700 ms again. */
-type Spec = {
+export type Spec = {
   k: string;
-  tag?: 'div' | 'button' | 'details' | 'summary' | 'span';
+  tag?: 'div' | 'button' | 'details' | 'summary' | 'span' | 'input';
   cls?: string;
   /** Words drawn by the sheet and named for a screen reader. */
   t?: string;
@@ -190,7 +194,7 @@ type Spec = {
  * What the bar keeps of one run. `away`: nothing was free of the field with this key, so it is small until the field is
  * left; `keep`: the person opened it there all the same.
  */
-type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back' };
+type Own = { run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back'; /** The picker and what was last said of a link (backlog 69). */ link?: LinkState };
 let own: Own = { run: 0, small: false, list: undefined };
 let view: FillView | undefined;
 /** The run whose card the person closed: it stays closed until the next press. */
@@ -222,6 +226,106 @@ function send(msg: Msg, done?: (ok: boolean) => void): void {
     if (!ok) own.said = failed || reply?.reason || TEXTS.unconfirmed;
     paint();
   });
+}
+
+/* ---------- the page is another post of a job the person has (backlog 69) ---------- */
+
+/** The cursor to the first of these that stands. */
+const focusOn = (...keys: string[]) => (keys.map(byKey).find(Boolean) ?? bar)?.focus({ preventScroll: true });
+
+/** Asks the worker, and draws what came of it unless the run or the picker went on meanwhile. */
+function askWorker(msg: Msg, done: (reply: Record<string, unknown> | undefined, why: string | undefined) => void): void {
+  if (!chrome.runtime?.id) return fillBar.show({ name: 'error', text: TEXTS.updated });
+  const { run, link } = own;
+  own.said = undefined;
+  sendMessage(msg, (reply, failed) => {
+    if (run !== own.run || own.link !== link) return;
+    done(!failed && reply?.ok === true ? (reply as Record<string, unknown>) : undefined, failed || reply?.reason);
+    paint();
+  });
+}
+const linkState = (o: Partial<LinkState> = {}): LinkState => ({ q: '', since: performance.now(), ...o });
+/** The question about the same job is not asked again once it was answered by a link, a pick or an Undo. */
+const answeredFor = () => { if (view?.maybe) own.answered = view.maybe.id; };
+
+const linkActs: LinkActs = {
+  open() {
+    own.link = linkState({ mode: 'loading' });
+    paint();
+    focusOn('back');
+    askWorker({ type: 'fill-jobs' }, (reply) => {
+      const at = byKey('back');
+      const held = at !== undefined && (at.getRootNode() as ShadowRoot).activeElement === at;
+      own.link = reply ? linkState({ mode: 'pick', picks: reply['picks'] as JobPicks }) : linkState({ mode: 'off' });
+      paint();
+      if (held) focusOn(reply ? 'find' : 'reopen');
+    });
+  },
+  back() {
+    own.link = undefined;
+    paint();
+    focusOn('have', 'change', 'sum');
+  },
+  pick({ id, title }) {
+    own.link = linkState({ saving: title });
+    answeredFor();
+    paint();
+    focusOn('saving');
+    askWorker({ type: 'fill-link', id }, (reply, why) => {
+      const from = reply?.['from'];
+      own.link = reply ? linkState({ note: { text: typeof from === 'string' ? TEXTS.movedFrom(from) : TEXTS.linked, change: reply['change'] as number } }) : linkState({ failed: { id, title, text: why } });
+      // What waits for the answer has its question again.
+      if (!reply && view?.maybe?.resume) own.answered = undefined;
+      paint();
+      focusOn(reply ? 'linked' : 'linkagain');
+    });
+  },
+  unlink() {
+    askWorker({ type: 'fill-unlink' }, (reply, why) => {
+      own.link = reply ? linkState({ note: { text: TEXTS.unlinked, change: reply['change'] as number } }) : undefined;
+      if (!reply) own.said = why ?? TEXTS.unconfirmed;
+      answeredFor();
+      paint();
+      focusOn('linked', 'sum');
+    });
+  },
+  undo(change) {
+    const was = own.link?.note;
+    askWorker({ type: 'fill-link-undo', change }, (reply, why) => {
+      answeredFor();
+      own.link = reply && was?.text === TEXTS.linked ? linkState({ note: { text: TEXTS.unlinked } }) : undefined;
+      if (!reply) own.said = why ?? TEXTS.unconfirmed;
+      paint();
+      focusOn('linked', 'change', 'sum');
+    });
+  },
+  add() {
+    // Once: the app may take its time.
+    if (own.adding) return;
+    own.adding = true;
+    own.link = undefined;
+    send({ type: 'fill-do', what: 'add-job' }, (ok) => {
+      if (!ok) own.adding = false;
+    });
+    paint();
+  },
+};
+
+/** Keys in the picker: Escape leaves it, the arrows walk the box and the rows, Enter takes the only result. */
+function pickerKey(e: KeyboardEvent): void {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    return linkActs.back();
+  }
+  const stops = [...(bar?.querySelectorAll<HTMLElement>('.jh-find, button.jh-pick') ?? [])];
+  if (e.key === 'Enter' && !e.isComposing && stops.length === 2 && own.link?.q.trim()) {
+    e.preventDefault();
+    return stops[1].click();
+  }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const at = stops.indexOf((bar!.getRootNode() as ShadowRoot).activeElement as HTMLElement);
+  stops[Math.min(Math.max(at + (e.key === 'ArrowDown' ? 1 : -1), 0), stops.length - 1)]?.focus();
 }
 
 function make(spec: Spec): HTMLElement {
@@ -392,11 +496,13 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     paint();
   }, { attrs: { 'aria-expanded': String(own.list !== undefined) } });
   const head: Spec = { k: 'head', cls: 'jh-head jh-row', kids: [{ k: 'icon', tag: 'span', own: '', icon: true }, title, list, minimise] };
+  if (settled && own.link?.mode) return picker(own.link, v.job?.other ? v.job : undefined, !!own.adding, linkActs);
   if (name === 'next-page') return [head, buttons('acts', btn('start', TEXTS.fillThisPage, start, { cls: 'jh-pri', guard: [] }))];
 
   const bad = trouble(v);
   // A job the app is only nearly sure of is used only after a yes.
   const ask = settled && v.maybe && own.answered !== v.maybe.id ? v.maybe : undefined;
+  const link = own.link;
   // The job's own resume is out of date: nothing that reads one goes in before the person says which.
   const old = settled && v.resume && 'ask' in v.resume ? v.resume.ask : undefined;
   const used = v.resume && 'used' in v.resume ? v.resume.used : undefined;
@@ -410,6 +516,8 @@ function specs(v: FillView): (Spec | false | undefined)[] {
   const optional = v.entries.filter((e) => !e.required && (e.state === 'left' || e.state === 'cleared'));
   const details = v.entries.filter((e) => e.state === 'yours');
   // Not said while the app is being asked about it, or is reading it.
+  // Where the job stands is said of a page that was linked to it.
+  const forWords = job ? TEXTS.forJob(job.title, job.company, job.other && job.standing) : '';
   const notInApp = needsJob && !job && !ask && !read;
   const sum = summary(v);
   return [
@@ -418,9 +526,11 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     !!bad?.again && buttons('again', btn('retry', bad.again, () => fillDo('retry'), { cls: 'jh-pri', guard: ['bad'] })),
     own.said !== undefined && line('said', own.said, 'jh-t jh-err'),
     !!ask && line('ask', TEXTS.isThis(ask.title, ask.company), 'jh-t jh-three', { title: TEXTS.isThis(ask.title, ask.company) }),
+    !!ask?.link && line('ask-from', ask.link),
     !!ask && buttons(
       'answer',
       btn('yes', TEXTS.yes, () => {
+        if (ask.link) return linkActs.pick(ask);
         own.answered = ask.id;
         send({ type: 'fill-do', what: 'job', id: String(ask.id) }, (ok) => {
           // Not taken: asked again.
@@ -455,7 +565,7 @@ function specs(v: FillView): (Spec | false | undefined)[] {
       'acts',
       name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
       settled && name !== 'working' && v.counts.check + v.counts.left > 0 &&
-        btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad || old || ask?.resume ? '' : 'jh-pri' }),
+        btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad || old || ask?.resume || ask?.link || link?.failed ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
         btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
       name === 'undone' && btn('start', TEXTS.fillMenu, start, { cls: 'jh-pri', guard: [] }),
@@ -467,23 +577,21 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     settled && read === 'failed' && needsJob && line('unread', TEXTS.cantRead),
     settled && read === 'failed' && needsJob && buttons('app', btn('open', TEXTS.menuOpen, () => send({ type: 'open' }), { guard: ['unread'] }),
       name !== 'working' && btn('start', TEXTS.tryAgain, start, { guard: ['unread'] })),
-    settled && notInApp && line('draft', TEXTS.why['needs-job']),
-    settled && notInApp && buttons('add', btn('job', own.adding ? TEXTS.adding : TEXTS.addJob, () => {
-      // Once: the app may take its time.
-      if (own.adding) return;
-      own.adding = true;
-      send({ type: 'fill-do', what: 'add-job' }, (ok) => {
-        if (!ok) own.adding = false;
-      });
-      paint();
-    }, { guard: ['draft'], attrs: { 'aria-disabled': String(!!own.adding) } })),
+    ...(settled ? linkNews(link, linkActs) : []),
+    settled && notInApp && !link?.saving && line('draft', TEXTS.why['needs-job']),
+    settled && notInApp && !link?.saving && twoButtons(!!own.adding, linkActs),
     own.list !== undefined && settled && {
       k: 'rows', cls: 'jh-group', kids: [...open.map((e) => item(e)), fold('optional', TEXTS.optionalEmpty(optional.length), optional),
         fold('details', TEXTS.detailsIn(details.length), details, true)],
     },
     own.list === undefined && settled && fold('optional', TEXTS.optionalEmpty(optional.length), optional),
-    !!(job?.title || job?.company) && line('for', TEXTS.forJob(job.title, job.company), 'jh-s jh-one', { title: TEXTS.forJob(job.title, job.company) }),
-    !!used?.name && line('resume', TEXTS.resume(used.name, used.source), 'jh-s', { title: TEXTS.resume(used.name, used.source) }),
+    settled && !!job?.line && line('warn', job.line, 'jh-t jh-warn'),
+    !!(job?.title || job?.company) && { k: 'forrow', cls: 'jh-for', kids: [
+      line('for', forWords, job.other ? 'jh-s jh-three' : 'jh-s jh-one', { title: forWords }),
+      settled && !!job.other && !link?.note?.change && !link?.saving && btn('change', TEXTS.change, linkActs.open),
+    ] },
+    !!v.stuckFile && line('stuckfile', TEXTS.resumeStays, 'jh-s jh-mid'),
+    !!used?.name && !v.stuckFile && line('resume', TEXTS.resume(used.name, used.source), 'jh-s', { title: TEXTS.resume(used.name, used.source) }),
     !!used?.changed && line('changed', TEXTS.resumeChanged, 'jh-s jh-mid'),
     v.site !== undefined && line('site', notInApp ? `${TEXTS.site(v.site)}. ${TEXTS.notInApp}` : TEXTS.site(v.site)),
   ];
@@ -493,6 +601,8 @@ function specs(v: FillView): (Spec | false | undefined)[] {
 function spoken(v: FillView): string {
   if (v.run_name === 'next-page') return TEXTS.fillThisPage;
   const resume = v.entries.some((e) => e.state === 'left' && e.why === 'no-file');
+  const picking = linkSpoken(own.link);
+  if (picking) return picking;
   return [own.said, trouble(v)?.text, resume ? TEXTS.why['no-file'] : undefined, summary(v)].filter(Boolean).join(' ');
 }
 
@@ -514,6 +624,12 @@ function paint(): void {
     : specs(v);
   // The live region stays first and is never rebuilt.
   patch(bar, [{ k: 'say', cls: 'jh-say', attrs: { 'aria-live': 'polite' } }, ...shown]);
+  const find = byKey('find') as HTMLInputElement | undefined;
+  typeInto(find && { el: find, root, key: pickerKey, input: () => {
+    own.link!.q = find.value;
+    paint();
+    byKey('rows')!.scrollTop = 0;
+  } });
   const say = byKey('say')!;
   const text = spoken(v);
   if (say.textContent !== text) say.textContent = text;
@@ -596,11 +712,13 @@ function settle(): void {
     own.away = undefined;
     if (view) return paint();
   }
+  // The person is in our own list, not in the field: it stays whole.
+  const picking = !!own.link?.mode;
   const small = own.small || own.away !== undefined;
   /** `strict`: off what stays on screen too, at full size. */
   const place = (strict: boolean): boolean =>
     // A card with one line keeps its line: only the bar of a run has less to show.
-    [[false, false], [true, false], ...(view && !small && !strict ? [[false, true], [true, true]] : [])].some(([up, tight]) => {
+    [[false, false], [true, false], ...(view && !small && !strict && !picking ? [[false, true], [true, true]] : [])].some(([up, tight]) => {
       bar!.classList.remove('jh-up');
       bar!.classList.toggle('jh-tight', tight);
       // Off the round button first (corner.ts).
@@ -610,7 +728,7 @@ function settle(): void {
       return !avoid.some((r) => meets(r, b)) && !(strict && onFixed(b));
     });
   if (place(true) || place(false)) return;
-  if (view && !small && field !== undefined && own.keep !== field) {
+  if (view && !small && !picking && field !== undefined && own.keep !== field) {
     own.away = field;
     paint();
   }
@@ -682,7 +800,7 @@ function open(): HTMLElement {
   const root = barRoot();
   if (!sheet) {
     sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS);
+    sheet.replaceSync(CSS + LINK_CSS);
     registerSheet(sheet);
   }
   if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
@@ -837,6 +955,7 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(o.post && { post: o.post }),
     ...(o.resume && { resume: o.resume }),
     ...(o.away && { away: true }),
+    ...(o.stuckFile && { stuckFile: true }),
     ...(typeof o.down === 'string' && { down: o.down }),
     ...(o.took && { took: true }),
     ...(typeof o.changed === 'number' && { changed: o.changed }),

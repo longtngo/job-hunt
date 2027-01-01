@@ -1,6 +1,6 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ApplyMapOutput, prompts, type FillItem, type FillReply } from '@jh/shared';
+import { ApplyMapOutput, prompts, type FillItem, type FillReply, urlKey } from '@jh/shared';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, isNull } from 'drizzle-orm';
@@ -10,7 +10,7 @@ import { classOf, type FillPlan, resolveRules, selfIdTopic } from '../apply/reso
 import { BASE, row, ROWS } from '../apply/self-id.fixture';
 import { savedKey } from '../apply/saved-answers';
 import { putCareer } from '../career/state';
-import { profile, resumes, sentResumes } from '../db/schema';
+import { jobPosts, profile, resumes, sentResumes } from '../db/schema';
 import { FillService } from './fill.service';
 import { leftWhy } from './policy';
 import { DESCRIPTION, DETAILS, field, idsIn, RESUME, setup, type Row, type Setup } from './test-fill';
@@ -22,7 +22,7 @@ beforeEach(async () => {
   logged.length = 0;
   vi.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => void logged.push(m));
   s = await setup();
-  fill = new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes);
+  fill = new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links);
 });
 afterEach(() => { fill.onModuleDestroy(); s.close(); vi.restoreAllMocks(); });
 
@@ -239,7 +239,7 @@ describe('essays', () => {
   it('a re-read that is queued leaves the read post usable', async () => {
     const id = s.job(PAGE);
     s.run(id, 'queued');
-    expect((await start([essayField('w')])).job).toEqual({ id, title: 'Engineer', company: 'Acme', read: 'ready' });
+    expect((await start([essayField('w')])).job).toEqual({ id, title: 'Engineer', company: 'Acme', read: 'ready', standing: 'To decide' });
   });
 
   it('draft with the post, no MCP server, and the answer is filled', async () => {
@@ -331,7 +331,7 @@ describe('the job', () => {
 
     s.map.length = 0;
     const yes = await done(start(fields, { pageUrl: page, jobId: id }));
-    expect(yes.job).toEqual({ id, title: 'Engineer', company: 'Acme', read: 'ready' });
+    expect(yes.job).toEqual({ id, title: 'Engineer', company: 'Acme', read: 'ready', standing: 'To decide' });
     expect(yes).not.toHaveProperty('maybe');
     expect(s.map[0].prompt).toContain('"company":"Acme"');
     expect(s.essay.at(-1)!.prompt).toContain(DESCRIPTION);
@@ -467,6 +467,57 @@ describe('which resume (backlog 249)', () => {
     expect([held.maybe?.resume, held.resume, s.map.length]).toEqual([true, undefined, 0]);
     expect(got(await ask({ pageUrl, jobId: id }))).toEqual([`AB-Acme-${id}.pdf`, ['OWN'], ['OWN']]);
     expect(got(await ask({ pageUrl, resume: 'general' }))[0]).toBe('AB-Resume.pdf');
+  });
+
+  it('a page the app does not know: the one job it reads like is a question, and a yes, a move, Undo and Unlink each say whether a resume of a job goes with it', async () => {
+    const pageUrl = `https://jobs.ashbyhq.com/acme/${'11111111-2222-4333-8444-555555555555'}/application`;
+    const page = { pageUrl, title: 'Engineer @ Acme' };
+    const ask = async () => { const r = await start(ALL, page); await done(r); return r; };
+    const held = await ask();
+    expect(held.maybe).toEqual({ id: job, title: 'Engineer', company: 'Acme', resume: true, link: 'To decide, from acme.test' });
+    expect([held.job, held.items.map(value).slice(0, 2), sent()]).toEqual([null, ['needs-resume', 'needs-resume'], []]);
+    // the page's own words choose nothing by themselves
+    expect((await start([], page)).maybe).toBeUndefined();
+
+    const linked = fill.link({ ...page, jobId: job });
+    expect(linked).toEqual({ change: expect.any(Number), own: true });
+    const r = await ask();
+    expect([got(r)[0], r.job]).toEqual([`AB-Acme-${job}.pdf`, { id: job, title: 'Engineer', company: 'Acme', read: 'ready', standing: 'To decide', other: true }]);
+    expect(sent()).toHaveLength(1);
+    // a try again after a lost reply: the form has still to be told
+    expect(fill.link({ ...page, jobId: job })).toEqual({ own: true });
+
+    const plain = s.job('https://plain.test/1');
+    expect(fill.link({ ...page, jobId: plain, attached: true })).toEqual({ change: expect.any(Number), own: true, from: 'Engineer' });
+    expect(sent()).toEqual([]); // the form is not that job's any more
+    expect((await ask()).job).toMatchObject({ id: plain, other: true });
+    const off = fill.unlink(page) as { change: number };
+    expect(off).toEqual({ change: expect.any(Number), off: true });
+    expect((await start([], page)).job).toBeNull();
+    expect(fill.undoLink({ ...page, change: off.change })).toEqual({ change: off.change });
+    expect((await start([], page)).job).toMatchObject({ id: plain });
+    expect(fill.picks(page)).toMatchObject({ company: 'Acme', rest: [] });
+  });
+
+  it('a yes to a post the app found counts for what the form holds: linked to another job, the resume of the first goes', async () => {
+    const pageUrl = `https://jobs.ashbyhq.com/acme/${'11111111-2222-4333-8444-555555555555'}`;
+    const plain = s.job('https://plain.test/1');
+    s.h.db.insert(jobPosts).values({ jobId: job, url: pageUrl, urlKey: (urlKey(pageUrl) as { key: string }).key, site: 'Ashby', confidence: 90, createdAt: at(1) }).run();
+    expect(got(await ask({ pageUrl, jobId: job }))[0]).toBe(`AB-Acme-${job}.pdf`);
+    expect(sent()).toHaveLength(1);
+    expect(fill.link({ pageUrl, jobId: plain, attached: true, on: job })).toMatchObject({ own: true });
+    expect(sent()).toEqual([]);
+  });
+
+  it('the page was moved in the app since: the resume of the job the form was filled for goes all the same', async () => {
+    const pageUrl = `https://jobs.ashbyhq.com/acme/${'11111111-2222-4333-8444-555555555555'}`;
+    const [y, w] = [s.job('https://plain.test/1'), s.job('https://plain.test/2')];
+    fill.link({ pageUrl, jobId: job });
+    expect(got(await ask({ pageUrl }))[0]).toBe(`AB-Acme-${job}.pdf`);
+    fill.link({ pageUrl, jobId: y }); // as the app would: nothing said of the form
+    expect(sent()).toHaveLength(1);
+    expect(fill.link({ pageUrl, jobId: w, attached: true, on: job })).toMatchObject({ own: true });
+    expect(sent()).toEqual([]);
   });
 
   it('a file that went in before the job was known is kept once it is, as it was then', async () => {

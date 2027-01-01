@@ -470,11 +470,170 @@ describe('the bar of a run', () => {
     });
   });
 
+  describe('the page is another post of a job you have (backlog 69)', () => {
+    const entries = [e('1', 'left', { why: 'needs-job' }), e('2', 'yours')];
+    const near = { id: 11, title: 'Staff Engineer, DSP', company: 'Harbor AI', standing: 'To decide', site: 'LinkedIn' };
+    const other = { id: 12, title: 'Backend Engineer', company: 'Toast', standing: 'Passed Dec 16', site: 'Dice' };
+    const maybe = { id: 11, title: 'Staff Engineer, DSP', company: 'Harbor AI' };
+    const picks = { company: 'Harbor AI', near: [near], rest: [other] };
+    afterEach(() => void vi.restoreAllMocks());
+    /** Answers the message sent last. */
+    const reply = (r: unknown, failed: string | false = false) => corner.sendMessage.mock.calls.at(-1)![1](r, failed);
+    const text = (k: string) => q(k)?.dataset['t'];
+    const at = () => (root.activeElement as HTMLElement | null)?.dataset['k'];
+    const find = () => root.querySelector<HTMLInputElement>('.jh-find')!;
+    /** As the browser's own event reaches the window: trusted, and at our host. */
+    const own = async (type: string, k = '') => {
+      const { keepTyping } = await import('./fill-link');
+      const stop = vi.fn(), prevent = vi.fn();
+      keepTyping({ type, key: k, isTrusted: true, target: (root as ShadowRoot).host, stopImmediatePropagation: stop, preventDefault: prevent } as never);
+      return stop.mock.calls.length > 0;
+    };
+    const later = (ms = 400) => { const t = performance.now(); vi.spyOn(performance, 'now').mockReturnValue(t + ms); };
+    const open = () => {
+      show('done', entries);
+      press1('have');
+      reply({ ok: true, picks });
+    };
+    const type = async (words: string) => { find().value = words; await own('input'); };
+
+    it('two buttons; the picker takes the whole bar, its search box has the cursor, and Back gives it back', () => {
+      show('done', entries);
+      expect([q('job')!.textContent, q('have')!.textContent]).toEqual(['Add to Job hunt', 'I already have this job']);
+      press1('have');
+      expect([text('getting'), q('sum'), at()]).toEqual(['Getting your jobs...', null, 'back']);
+      expect(sent()).toEqual([{ type: 'fill-jobs' }]);
+      reply({ ok: true, picks });
+      expect([text('near'), text('rest'), at()]).toEqual(['At Harbor AI, closest title first', 'Other jobs, newest first', 'find']);
+      expect([...root.querySelectorAll('button.jh-pick')].map((b) => b.getAttribute('aria-label'))).toEqual(['Staff Engineer, DSP, Harbor AI · To decide · LinkedIn', 'Backend Engineer, Toast · Passed Dec 16 · Dice']);
+      // the jobs' words are drawn, never text in the page
+      expect(root.querySelector('.jh-rows')!.textContent).toBe('');
+      press1('back');
+      expect(at()).toBe('have');
+    });
+
+    it('a pick links it; the run goes on, with Undo; the same question is not asked again', () => {
+      show('done', entries, { maybe });
+      press1('no');
+      press1('have');
+      reply({ ok: true, picks });
+      later();
+      press1('pick12');
+      expect([sent().at(-1), text('saving'), at(), q('have')]).toEqual([{ type: 'fill-link', id: 12 }, 'Linking to Backend Engineer...', 'saving', null]);
+      reply({ ok: true, change: 5 });
+      expect([text('linked'), at()]).toEqual(['Linked to your job.', 'linked']);
+      show('done', [e('1', 'ai')], { job: { ...other, other: true, standing: 'Applied Dec 30', line: 'You applied to this job Dec 30.' } });
+      expect([text('for'), text('warn'), q('change')]).toEqual(['For: Backend Engineer, Toast (applied Dec 30)', 'You applied to this job Dec 30.', null]);
+      press1('undolink');
+      expect(sent().at(-1)).toEqual({ type: 'fill-link-undo', change: 5 });
+      reply({ ok: true });
+      show('done', entries, { maybe });
+      expect([text('linked'), q('undolink'), q('have')!.textContent]).toEqual(['Link removed. Its unchecked drafts are cleared.', null, 'I already have this job']);
+    });
+
+    it('a press that was meant for what the list replaced picks nothing', () => {
+      open();
+      press1('pick11');
+      expect(sent()).toHaveLength(1);
+    });
+
+    it('one close match is asked by name; Yes links it, No leaves the two buttons', () => {
+      const likely = { ...maybe, link: 'To decide, from LinkedIn' };
+      show('done', entries, { maybe: likely });
+      expect([text('ask-from'), q('have'), q('next')?.className ?? '']).toEqual(['To decide, from LinkedIn', null, '']);
+      press1('yes');
+      expect(sent()).toEqual([{ type: 'fill-link', id: maybe.id }]);
+      reply({ ok: false });
+      expect([text('linkbad'), q('ask'), q('have')!.textContent]).toEqual([`Couldn't link to ${maybe.title}. Nothing changed.`, null, 'I already have this job']);
+      press1('linkagain');
+      expect(sent()).toHaveLength(2);
+      reply({ ok: false, reason: 'This page is on that job already.' });
+      expect([text('linkbad'), q('linkagain')]).toEqual(['This page is on that job already.', null]);
+      show('done', entries, { maybe: likely, run: 2 });
+      press1('no');
+      expect([q('ask'), q('have')!.textContent]).toEqual([null, 'I already have this job']);
+    });
+
+    it('on a later visit: Change marks the job it is on, moves it, or takes it off', () => {
+      const job = { ...near, other: true as const };
+      show('done', [e('1', 'ai')], { job });
+      press1('change');
+      reply({ ok: true, picks });
+      expect([text('now'), q('now11')!.tagName, q('pick12')!.tagName]).toEqual(['Now: Staff Engineer, DSP, Harbor AI', 'DIV', 'BUTTON']);
+      later();
+      press1('pick12');
+      reply({ ok: true, change: 6, from: 'Staff Engineer, DSP' });
+      expect(text('linked')).toBe('Moved here from Staff Engineer, DSP.');
+      press1('undolink');
+      reply({ ok: true });
+      show('done', [e('1', 'ai')], { job });
+      expect([q('linked'), q('change')!.textContent]).toEqual([null, 'Change']);
+      press1('change');
+      reply({ ok: true, picks });
+      press1('unlink');
+      reply({ ok: true, change: 7 });
+      expect([sent().at(-1), text('linked'), q('undolink')!.textContent]).toEqual([{ type: 'fill-unlink' }, 'Link removed. Its unchecked drafts are cleared.', 'Undo']);
+      show('done', [e('1', 'ai')], { job: near, run: 3 }); // its own link
+      expect(q('change')).toBeNull();
+    });
+
+    it('the app is not reached: says so, and Try again asks again', () => {
+      show('done', entries);
+      press1('have');
+      reply(undefined, 'Could not reach');
+      expect([text('off'), at()]).toEqual(["Couldn't reach Job hunt. Check that it is running, then try again.", 'reopen']);
+      press1('reopen');
+      expect(sent()).toHaveLength(2);
+    });
+
+    it('the search: by any words, its count is told, Enter takes the only one, Escape goes back; the page hears none of it', async () => {
+      open();
+      await type('toast back');
+      expect([...root.querySelectorAll<HTMLElement>('button.jh-pick')].map((b) => b.dataset['k'])).toEqual(['pick12']);
+      expect(q('say')!.textContent).toBe('1 job');
+      await type('zzz');
+      expect([text('none'), q('job')!.textContent]).toEqual(['No job of yours matches "zzz". Try fewer words.', 'Add to Job hunt']);
+      await own('keydown', 'Enter');
+      expect(sent()).toHaveLength(1);
+      await type('dsp');
+      later();
+      await own('keydown', 'Enter');
+      expect(sent().at(-1)).toEqual({ type: 'fill-link', id: 11 });
+      reply({ ok: false });
+      press1('have');
+      reply({ ok: true, picks });
+      for (const t of ['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'compositionupdate', 'paste', 'copy', 'cut']) expect([t, await own(t, 'a')]).toEqual([t, true]);
+      await own('keydown', 'ArrowDown');
+      expect(at()).toBe('pick11');
+      // on a row: the arrows are ours, other keys go the bar's usual way
+      expect([await own('keydown', 'Enter'), await own('keydown', 'ArrowUp'), at()]).toEqual([false, true, 'find']);
+      await own('keydown', 'Escape');
+      expect([at(), await own('keydown', 'a')]).toEqual(['have', false]);
+    });
+
+    it('an answer that comes after the person went back, or for another run, changes nothing', () => {
+      show('done', entries);
+      press1('have');
+      press1('back');
+      reply({ ok: true, picks });
+      expect(q('find')).toBeNull();
+      press1('have');
+      show('done', entries, { run: 9 });
+      reply({ ok: true, picks });
+      expect(q('find')).toBeNull();
+    });
+
+    it('a resume of the job before that would not come out is said, in place of the resume line', () => {
+      show('done', entries, { stuckFile: true, resume: { used: { source: 'general', name: 'x.pdf' } } });
+      expect([text('stuckfile'), q('resume')]).toEqual(['The earlier resume is still in the form. Change it yourself.', null]);
+    });
+  });
+
   describe('a job that is not in the app', () => {
     const entries = [e('1', 'left', { why: 'needs-job' }), e('2', 'yours')];
     it('says so, and Add to Job hunt is sent', () => {
       show('done', entries);
-      expect(q('draft')!.dataset['t']).toBe('Add this job to get a draft');
+      expect(q('draft')!.dataset['t']).toBe('Add or link this job to get a draft');
       expect(q('site')!.dataset['t']).toBe('Site: jobs.example. Not in Job hunt yet.');
       press1('job');
       expect(sent()).toEqual([{ type: 'fill-do', what: 'add-job' }]);

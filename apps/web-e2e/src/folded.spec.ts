@@ -118,3 +118,48 @@ test('three copies are said in one message, listed in Filtered, taken out and ba
   await expect(page.getByRole('heading', { level: 2, name: 'Engineer' })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('job')).toBe(String(root));
 });
+
+test('on a phone, a pasted link and a job picked in the menu become other posts of a job, and each Undo takes it back (backlog 69)', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 360, height: 740 });
+  const n = `${Date.now().toString(36)}-${test.info().repeatEachIndex}`;
+  const ids: number[] = [];
+  for (const title of ['Engineer', 'Engineer II']) {
+    const id = await add(request, `https://acme.example/${title.replace(' ', '-')}-${n}?login`);
+    await paste(request, id, `Company: Linking ${n}\nTitle: ${title}\nBuild and run services.`);
+    await expect.poll(async () => (await list(request)).jobs.find((j) => j.id === id)?.status, { timeout: 60_000 }).toBe('ingested');
+    ids.push(id);
+  }
+  const [root, second] = ids;
+  await page.goto(`/?job=${root}`);
+  await page.getByRole('tab', { name: /post/i }).click();
+  await page.getByRole('button', { name: 'Add a link' }).click();
+  const box = page.getByLabel('Link to another post of this job');
+  await expect(box).toBeFocused();
+  await box.fill(`https://careers${n}.example/jobs/1`);
+  // The buttons stand under the input, and nothing makes the page wider.
+  const add1 = page.getByRole('button', { name: 'Add', exact: true });
+  expect((await add1.boundingBox())!.y).toBeGreaterThanOrEqual((await box.boundingBox())!.y + (await box.boundingBox())!.height);
+  expect(await noOverflow(page)).toBe(true);
+  await add1.click();
+  const link = page.getByRole('link', { name: new RegExp(`careers${n}\\.example`) });
+  await expect(link).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(link).toHaveCount(0);
+
+  await page.goto(`/?job=${second}`);
+  await page.getByRole('button', { name: /^More actions/ }).click();
+  await page.getByRole('menuitem', { name: 'Same job as another...' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByPlaceholder('Title or company')).toBeFocused();
+  expect(await dialog.evaluate((e) => { const b = e.getBoundingClientRect(); return [b.left >= 0, b.right <= innerWidth, b.bottom <= innerHeight, e.scrollWidth <= e.clientWidth]; })).toEqual([true, true, true, true]);
+  await dialog.getByPlaceholder('Title or company').fill(`engineer linking ${n}`);
+  await dialog.getByRole('button', { name: `Linking ${n}` }).click();
+  await expect(bar(page)).toContainText('Now another post of Engineer');
+  const folded = async () => (await list(request)).folded?.some((f) => f.jobId === second);
+  expect(await folded()).toBe(true);
+  await page.waitForTimeout(400); // the bar takes no press just after it appears
+  await bar(page).getByRole('button', { name: /^Undo/ }).click();
+  await expect.poll(folded).toBeFalsy();
+  expect((await list(request)).jobs.find((j) => j.id === second)?.status).toBe('ingested');
+});

@@ -81,7 +81,8 @@ export type EngineIo = {
   restore: typeof restore;
   idle: typeof idle;
   topIdle?: TopIdle;
-  ask: (fields: FillField[]) => Promise<AskResult | undefined>;
+  /** `resume`: with the first ask after the page's job changed, whether the last file is out of the form. */
+  ask: (fields: FillField[], resume?: 'out' | 'stuck') => Promise<AskResult | undefined>;
   poll: () => Promise<PollReply | undefined>;
   stop: () => unknown;
   report: (state: Record<string, unknown>) => unknown;
@@ -217,6 +218,12 @@ export function createEngine(io: EngineIo) {
   let maybe: FillReply['maybe'];
   /** Which resume the newest ask used, or what it asks about it. */
   let resume: FillReply['resume'];
+  /** The page's job changed and the file of the one before would not come out. */
+  let stuckFile = false;
+  /** A relink that has not ended, and whether a job's own resume is to come out by it. */
+  let swapDue: boolean | undefined;
+  /** What the next ask says of that file. */
+  let fileNow: 'out' | 'stuck' | undefined;
   /** The job post a press asked the app to read: under way, or given up on. */
   let post: 'reading' | 'failed' | undefined;
   const inflight = new Set<Promise<unknown>>();
@@ -288,6 +295,7 @@ export function createEngine(io: EngineIo) {
       ...(maybe && { maybe }),
       ...(post && { post }),
       ...(resume && { resume }),
+      ...(stuckFile && { stuckFile }),
     });
   }
 
@@ -617,7 +625,9 @@ export function createEngine(io: EngineIo) {
     if (moved()) return newPage();
     const sent = asked.map((r) => r.t.field);
     asking++;
-    const res = await io.ask(fit(sent)).catch(() => undefined);
+    const was = fileNow;
+    fileNow = undefined;
+    const res = await io.ask(fit(sent), was).catch(() => undefined);
     asking--;
     if (g !== gen) return;
     if (!res?.ok) {
@@ -918,7 +928,10 @@ export function createEngine(io: EngineIo) {
       emit();
     },
 
-    retry: () => again('ai-failed', 'stopped', 'busy', 'unreached', 'app-busy', 'app-old', 'app-failed'),
+    // A Stop in the middle of a relink left it to be ended.
+    retry(): Promise<void> {
+      return swapDue !== undefined ? this.relink(swapDue) : again('ai-failed', 'stopped', 'busy', 'unreached', 'app-busy', 'app-old', 'app-failed');
+    },
     more: () => again('more', 'new'),
     /** After the job is confirmed: the long answers that needed it. */
     askLong: () => {
@@ -933,6 +946,54 @@ export function createEngine(io: EngineIo) {
     },
     /** After the job is added. */
     readPost,
+
+    /**
+     * The page is another post of a job now, or of none. What was written for the job before and not checked goes, and, when a
+     * job's own resume comes or goes (`swap`), the file and the AI answers written from it; then those are asked for again.
+     */
+    async relink(swap: boolean): Promise<void> {
+      if (dead()) return;
+      if (moved()) return newPage();
+      const g = ++gen;
+      // One that is overtaken told nobody that the file is out.
+      swapDue = swapDue || swap;
+      live.clear();
+      over = failure = down = post = undefined;
+      silent = false;
+      dropBoxes();
+      for (const r of recs) if (r.entry.state === 'writing' && !r.taking?.length) giveUp(r, 'needs-job');
+      await Promise.all(inflight);
+      if (g !== gen) return;
+      swap = swapDue ?? swap;
+      const isFile = (r: Rec) => r.item?.state === 'file';
+      const fromResume = (r: Rec) => isFile(r) || (toCheck(r.entry) && r.item?.state === 'fill' && r.item.from === 'ai' && (!r.item.basis || r.item.basis === 'guess'));
+      const out = recs.filter((r) => !r.gone && ours(r) && (swap ? fromResume(r) : toCheck(r.entry) && !!r.entry.essay));
+      // Each as it comes out, whatever takes over meanwhile: what was the other job's is never there to put back.
+      const taken = Promise.all(out.map(async (r) => {
+        await takeOut(r);
+        if (r.entry.state !== 'cleared') return;
+        // Asked for as it stands now: with our old answer still in it, the app takes that for the person's own words.
+        const f = io.readFields().find((x) => x.id === r.entry.id);
+        if (f) r.t.field = f.options.length ? f : { ...f, options: r.t.field.options };
+        r.before = undefined;
+        set(r, 'left', 'needs-job');
+      }));
+      emit();
+      await taken;
+      if (g !== gen) return;
+      swapDue = undefined;
+      if (swap) stuckFile = recs.some((r) => !r.gone && isFile(r) && ours(r));
+      if (swap) fileNow = stuckFile ? 'stuck' : 'out';
+      [job, maybe, resume] = [null, undefined, undefined];
+      if (recs.some((r) => !r.gone && r.entry.state === 'left' && (r.entry.why === 'needs-job' || r.entry.why === 'needs-resume'))) return again('needs-job', 'needs-resume');
+      // Nothing waits for it: the app still says which job this is.
+      const res = await io.ask([], fileNow).catch(() => undefined);
+      fileNow = undefined;
+      if (g !== gen) return;
+      if (res?.ok) ({ job, maybe } = res.reply);
+      else down = res?.why ?? 'failed';
+      emit();
+    },
 
     /** What the field shows now: what a strip drawn now is about. */
     words(id: string): string | undefined {

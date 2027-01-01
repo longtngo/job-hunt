@@ -61,8 +61,8 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); resetRemoved(); localStorage.removeItem('jh-detail-folds'); });
 
-it.each([['not searched', { state: 'not-searched', items: [] } as View], ['an older API', undefined]])('%s: nothing', async (_, view) => {
-  await open(job(view));
+it('an older API: nothing', async () => {
+  await open(job(undefined));
   expect(screen.queryByText('Other posts of this job')).toBeNull();
 });
 

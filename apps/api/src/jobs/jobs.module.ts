@@ -4,13 +4,14 @@ import { CompaniesController } from './companies.controller';
 import { JobLinkRulesController } from './job-link-rules.controller';
 import { JobsController } from './jobs.controller';
 import { JobsService } from './jobs.service';
+import { LinksService } from './links.service';
 import { SnoozeWaker } from './snooze-waker';
 
 @Module({
   imports: [PipelineModule],
   controllers: [JobsController, CompaniesController, JobLinkRulesController],
-  providers: [JobsService, SnoozeWaker], // CLOCK comes from PipelineModule
-  exports: [JobsService],
+  providers: [JobsService, LinksService, SnoozeWaker], // CLOCK comes from PipelineModule
+  exports: [JobsService, LinksService],
 })
 export class JobsModule implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(private readonly waker: SnoozeWaker) {}

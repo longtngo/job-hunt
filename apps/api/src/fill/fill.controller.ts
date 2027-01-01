@@ -14,7 +14,10 @@ const FillField = z.object({
   optionNames: texts.optional(), optionValues: texts.optional(), optionTicked: z.array(z.boolean()).optional(), chosen: texts.optional(),
   formValues: texts.optional(), was: text.optional(), maxLength: z.number().int().positive().optional(), cut: z.literal(true).optional(),
 });
-const FillBody = z.object({ pageUrl: z.string().max(8000), frameUrl: z.string().max(8000).optional(), jobId: z.number().int().positive().optional(), resume: z.enum(['job', 'general']).optional(), attached: z.literal(true).optional(), fields: z.array(FillField) });
+// The title is the page's: cut, never refused.
+const Page = z.object({ pageUrl: z.string().max(8000), frameUrl: z.string().max(8000).optional(), title: z.string().optional() });
+const Moved = Page.extend({ attached: z.literal(true).optional(), on: z.number().int().positive().optional() });
+const FillBody = Page.extend({ jobId: z.number().int().positive().optional(), resume: z.enum(['job', 'general']).optional(), attached: z.literal(true).optional(), fields: z.array(FillField) });
 
 /** Every write is behind requestGuard (x-job-hunt). A reply can hold the resume and the user's details: never cached. */
 @Controller('fill')
@@ -23,6 +26,23 @@ export class FillController {
 
   @Post() @HttpCode(200) @Header('Cache-Control', 'no-store') start(@Body() body: unknown) {
     return this.fill.start(parse(FillBody, body));
+  }
+
+  // A page of the form becomes another post of a job (backlog 69).
+  @Post('jobs') @HttpCode(200) @Header('Cache-Control', 'no-store') picks(@Body() body: unknown) {
+    return this.fill.picks(parse(Page, body));
+  }
+
+  @Post('link') @HttpCode(200) link(@Body() body: unknown) {
+    return this.fill.link(parse(Moved.extend({ jobId: z.number().int().positive() }), body));
+  }
+
+  @Post('unlink') @HttpCode(200) unlink(@Body() body: unknown) {
+    return this.fill.unlink(parse(Moved, body));
+  }
+
+  @Post('link/undo') @HttpCode(200) undoLink(@Body() body: unknown) {
+    return this.fill.undoLink(parse(Moved.extend({ change: z.number().int().positive() }), body));
   }
 
   @Get(':id') @Header('Cache-Control', 'no-store') get(@Param('id') id: string) {

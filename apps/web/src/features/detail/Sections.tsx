@@ -713,7 +713,7 @@ export function Company({ d, onResearch }: { d: JobDetail; /** A research can be
   );
 }
 
-export function Description({ d, onCompare }: { d: JobDetail; onCompare?: (copy: number) => void }) {
+export function Description({ d, onCompare, onMine }: { d: JobDetail } & Pick<React.ComponentProps<typeof OtherPosts>, 'onCompare' | 'onMine'>) {
   const p = d.parse;
   return (
     <>
@@ -730,7 +730,7 @@ export function Description({ d, onCompare }: { d: JobDetail; onCompare?: (copy:
           </>
         )}
       </dl>
-      <OtherPosts d={d} onCompare={onCompare} />
+      <OtherPosts d={d} onCompare={onCompare} onMine={onMine} />
       {p ? <p className="mt-2 whitespace-pre-line">{(p.description ?? '').trim() ? p.description : copy.notListed}</p> : <p>Not read yet.</p>}
       {!!p?.benefits.length && <p className="mt-2"><b>Benefits listed:</b> {p.benefits.join(', ')}</p>}
     </>

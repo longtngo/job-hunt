@@ -1,4 +1,4 @@
-// The fill's three calls to the app, made by the worker only and sent by send.ts. `f` and `ms` are injectable for the
+// The fill's calls to the app, made by the worker only and sent by send.ts. `f` and `ms` are injectable for the
 // specs. A paired desktop app takes no fill yet (PAIRED_ROUTES in the API), so nothing goes out to one.
 import type { FillReply } from '@jh/shared';
 import { fillFetch, isDesktop, type FetchLike, type Target } from '../send';
@@ -44,6 +44,16 @@ export async function getFill(target: Target, id: string, { f = fetch, ms = READ
   if (res?.status === 404) return 'gone';
   const json: unknown = res?.ok ? await res.json().catch(() => null) : null;
   return isReply(json) ? json : 'failed';
+}
+
+/** The page's jobs, link, unlink and their Undo (backlog 69). `text`: why the app would not. */
+export async function postPage<T>(target: Target, rest: '/jobs' | '/link' | '/unlink' | '/link/undo', body: unknown, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<{ ok: true; reply: T } | { ok: false; why: 'offline' | 'failed'; text?: string }> {
+  const res = target.address === '' ? null : await call(target, rest, { method: 'POST', body: JSON.stringify(body) }, ms, f);
+  if (res === null) return { ok: false, why: 'offline' };
+  const json: unknown = await res.json().catch(() => null);
+  if (res.ok && json !== null) return { ok: true, reply: json as T };
+  const text = (json as { message?: unknown } | null)?.message;
+  return { ok: false, why: 'failed', ...((res.status === 409 || res.status === 400) && typeof text === 'string' && { text }) };
 }
 
 /** Stop. A run the app cannot be told about is dropped there after 30 minutes. */

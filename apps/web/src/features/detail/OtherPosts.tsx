@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Building2Icon, ChevronDown, ChevronRight, ExternalLinkIcon, Undo2Icon, XIcon } from 'lucide-react';
-import { copy, type JobDetail, type JobsData, type OtherPost } from '@jh/shared';
+import { Building2Icon, ChevronDown, ChevronRight, ExternalLinkIcon, PlusIcon, Undo2Icon, XIcon } from 'lucide-react';
+import { copy, type JobDetail, type JobsData, type LinkResult, type OtherPost } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/api/client';
-import { usePostRemoved, useRun } from '@/api/hooks';
+import { usePostRemoved, useRun, useUndoLink } from '@/api/hooks';
 import { useAnswering } from '@/features/shared/DuplicateNote';
 import { useTakeOut } from '@/features/shared/use-take-out';
 import { linkNamed } from '@/lib/folded';
@@ -13,6 +13,7 @@ import { dayOrToday, isWeb, shortDate } from '@/lib/format';
 import { focusAfterUndo } from '@/lib/return-focus';
 import { readFold, saveFold } from '@/lib/folds';
 import { useOwnRedraw, useRowGone } from '@/lib/too-soon';
+import { AddLink } from './AddLink';
 import { comparing, dropPost, removePost, restorePost, returned, returning, rowsOf, startWrite, useRemoved } from './other-posts';
 
 const FOLDS = 'jh-detail-folds';
@@ -20,6 +21,9 @@ const FOLDS = 'jh-detail-folds';
 const GUARD = { ms: 350, keys: true };
 /** The heading is as tall with the fold button as without it. */
 const LINE = 'flex min-h-9 items-center gap-1.5 max-[840px]:min-h-11';
+
+/** The row of a link that was pasted again. */
+const HERE = 'rounded-md bg-mid-soft px-2';
 
 const INLINE = 'h-9 px-1 underline max-[840px]:h-11 max-[840px]:min-w-11';
 
@@ -39,12 +43,12 @@ function PostName({ item, children }: { item: OtherPost; children?: React.ReactN
 }
 
 /** A link of yours folded into this job (backlog 289): when it was added, Compare, and Different job in the ×'s place. */
-function FoldedPostRow({ item, folded, onCompare, onDifferent }: { item: OtherPost; folded: NonNullable<OtherPost['folded']>; onCompare: () => void; onDifferent: () => void }) {
+function FoldedPostRow({ item, folded, onCompare, onDifferent, found }: { found: boolean; item: OtherPost; folded: NonNullable<OtherPost['folded']>; onCompare: () => void; onDifferent: () => void }) {
   const answering = useAnswering();
   const { at, confidence, jobId } = folded;
   const differs = copy.folded.differentName(item.site);
   return (
-    <li className="flex min-h-9 items-center gap-2 max-[840px]:min-h-11">
+    <li className={`flex min-h-9 items-center gap-2 max-[840px]:min-h-11 ${found ? HERE : ''}`}>
       <PostName item={item}>
         <span className="text-muted-foreground">{copy.folded.added(dayOrToday(at), confidence)}</span>
         <Button variant="link" className={INLINE} data-compare-link={jobId} aria-label={copy.folded.compareName(item.site)} onClick={onCompare}>{copy.folded.compare}</Button>
@@ -55,7 +59,7 @@ function FoldedPostRow({ item, folded, onCompare, onDifferent }: { item: OtherPo
 }
 
 /** One post: its link and ×, or, once removed, the words and Undo in the same place. */
-function Row({ item, removed, send }: { item: OtherPost; removed: boolean; send: (removed: boolean, onFail: () => void) => void }) {
+function Row({ item, removed, send, found }: { found: boolean; item: OtherPost; removed: boolean; send: (removed: boolean, onFail: () => void) => void }) {
   const li = useRef<HTMLLIElement>(null), act = useRef<HTMLButtonElement>(null), takeFocus = useRef(false);
   const [pressed, justPressed] = useOwnRedraw(GUARD);
   const [height, setHeight] = useState(0);
@@ -73,7 +77,7 @@ function Row({ item, removed, send }: { item: OtherPost; removed: boolean; send:
   };
   const { site } = item;
   return (
-    <li ref={li} className="flex min-h-9 items-center gap-2 max-[840px]:min-h-11" style={{ minHeight: removed && height ? height : undefined }}>
+    <li ref={li} className={`flex min-h-9 items-center gap-2 max-[840px]:min-h-11 ${found ? HERE : ''}`} style={{ minHeight: removed && height ? height : undefined }}>
       {removed ? (
         <>
           <span role="status" className="min-w-0 wrap-anywhere text-muted-foreground">{copy.otherPosts.removed(site)}</span>
@@ -90,7 +94,7 @@ function Row({ item, removed, send }: { item: OtherPost; removed: boolean; send:
 }
 
 /** The job's other posts of the same opening (backlog 85): folded to one line with their count, each with a link and "Not this job". */
-export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: number) => void }) {
+export function OtherPosts({ d, onCompare, onMine }: { d: JobDetail; onCompare?: (copy: number) => void; /** This job became another post of one it was asked about. */ onMine?: (r: Extract<LinkResult, { state: 'linked' }>) => void }) {
   const view = d.otherPosts;
   const kept = useRemoved(d.id);
   const patch = usePostRemoved();
@@ -99,8 +103,13 @@ export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: 
   // Back from a Compare the rows are open, whatever the fold says.
   const [folded, setFolded] = useState(() => !returning(d.id) && (readFold(FOLDS, 'otherPosts') ?? true));
   const takeOut = useTakeOut();
-  /** A link was taken out here: the section stays for the heading focus is on, though it may have no row left. */
-  const [tookOut, setTookOut] = useState(() => returning(d.id)?.on === 'heading');
+  const undoLink = useUndoLink();
+  // The plus and its box (backlog 69); what was last said of a link, with its Undo; the row a pasted link is in already.
+  const [adding, setAdding] = useState(false);
+  const [told, setTold] = useState<{ text: string; change?: number } | null>(null);
+  const [here, setHere] = useState<string | null>(null);
+  const plus = useRef<HTMLButtonElement>(null);
+  const [boxed, justBoxed] = useOwnRedraw(GUARD);
   const [foldedJust, justFolded] = useOwnRedraw({ ms: GUARD.ms }); // pointer only: nothing takes the fold's place, and a held key is meant
   const [triedAgain, justTried] = useOwnRedraw(GUARD);
   // A folded row that goes brings the next one up: its × takes no second press meant for the arrow.
@@ -133,11 +142,23 @@ export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: 
     (to ?? heading.current)?.focus();
   }, []);
 
-  if (!view) return null;
+  // A link of another job has no list of its own.
+  if (!view || (d.foldedInto && !view.items.length)) return null;
   const rows = rowsOf(view.items, kept);
-  // Nothing was searched, or every post was taken off since: the section is hidden (backlog 212). A row the person just took off
-  // is kept here with its Undo, so the section stays while one is.
-  if (view.state === 'not-searched' && !rows.length && !tookOut) return null;
+  const unfold = () => { setFolded(false); saveFold(FOLDS, 'otherPosts', false); };
+  const closeBox = (to?: HTMLElement | null) => { setAdding(false); setHere(null); (to ?? plus.current)?.focus(); };
+  const openBox = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (justBoxed(e)) return;
+    boxed();
+    if (adding) return closeBox();
+    setAdding(true);
+    if (told && !told.change) setTold(null);
+    unfold();
+  };
+  const undoIt = (change: number) => {
+    heading.current!.focus();
+    undoLink.mutateAsync(change).then(() => setTold({ text: copy.links.undone }), (e: Error) => setTold({ text: `${copy.links.undoFailed} ${e.message}` }));
+  };
   // Posts found before stay through a later search: its line shows with them, above the rows.
   const line = !rows.length || !folded;
   const fold = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -178,7 +199,6 @@ export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: 
   };
   const different = (item: OtherPost, copyId: number) => {
     heading.current!.focus();
-    setTookOut(true);
     // By a query, not the ref: the Undo may come after this view has gone and another is up.
     // The link's own name, as Filtered's arrow says it; the job's only while the list has not brought it.
     const link = qc.getQueryData<JobsData>(['jobs'])?.folded?.find((l) => l.jobId === copyId);
@@ -195,7 +215,8 @@ export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: 
   const Chevron = folded ? ChevronRight : ChevronDown;
   return (
     <section ref={section} data-other-posts className="mt-3">
-      <h3 ref={heading} tabIndex={-1} className={`${LINE} font-semibold`}>
+      <div className="flex items-center gap-1">
+      <h3 ref={heading} tabIndex={-1} className={`${LINE} min-w-0 flex-1 font-semibold`}>
         {rows.length ? (
           <button type="button" aria-expanded={!folded} className={`${LINE} w-full cursor-pointer rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50`} onClick={fold}>
             <Chevron aria-hidden className="size-4" />{copy.otherPosts.title}<span className="font-normal text-muted-foreground tabular-nums">{rows.filter((r) => !r.removed).length}</span>
@@ -204,6 +225,13 @@ export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: 
           <>{view.state === 'loading' && <ChevronDown aria-hidden className="size-4" />}{copy.otherPosts.title}</>
         )}
       </h3>
+      {!d.foldedInto && <Button ref={plus} variant="ghost" className="size-9 shrink-0 max-[840px]:size-11" title={copy.links.add} aria-label={copy.links.add} aria-expanded={adding} onClick={openBox}><PlusIcon aria-hidden /></Button>}
+      </div>
+      {told && <p role="status" className="text-muted-foreground wrap-anywhere">{told.text}{told.change !== undefined && <>{' '}<Button variant="link" className={INLINE} disabled={undoLink.isPending} onClick={() => undoIt(told.change!)}>{copy.otherPosts.undo}</Button></>}</p>}
+      {adding && <AddLink d={d} onClose={() => closeBox()} onHere={setHere}
+        onNot={() => { setTold({ text: copy.links.notAdded }); closeBox(); }}
+        onMine={(r) => { closeBox(); onMine?.(r); }}
+        onAdded={(r, text) => { setTold({ text, change: r.change }); closeBox(heading.current); unfold(); }} />}
       {view.state === 'loading' && line && (
         <>
           <p role="status" className="text-muted-foreground">{copy.otherPosts.loading}</p>
@@ -225,8 +253,8 @@ export function OtherPosts({ d, onCompare }: { d: JobDetail; onCompare?: (copy: 
           e.stopPropagation();
         }}>
           {rows.map(({ item, removed }, i) => (item.folded
-            ? <FoldedPostRow key={item.urlKey} item={item} folded={item.folded} onCompare={() => { comparing(d.id, item.folded!.jobId); onCompare?.(item.folded!.jobId); }} onDifferent={() => different(item, item.folded!.jobId)} />
-            : <Row key={item.urlKey} item={item} removed={removed} send={send(item, i)} />))}
+            ? <FoldedPostRow key={item.urlKey} item={item} found={here === item.urlKey} folded={item.folded} onCompare={() => { comparing(d.id, item.folded!.jobId); onCompare?.(item.folded!.jobId); }} onDifferent={() => different(item, item.folded!.jobId)} />
+            : <Row key={item.urlKey} item={item} found={here === item.urlKey} removed={removed} send={send(item, i)} />))}
         </ul>
       )}
     </section>

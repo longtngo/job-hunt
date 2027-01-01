@@ -627,6 +627,122 @@ describe('the AI part', () => {
   });
 });
 
+describe('the page became another post of a job, or of none (backlog 69)', () => {
+  const job = (id: number) => ({ id, title: `T${id}`, company: 'C', read: 'ready' as const });
+  const file = (id: string): FillItem => ({ id, required: true, state: 'file', name: 'x.pdf', base64: '' });
+  /** A form filled for job 1: its file, a detail, an AI answer, a saved answer and two drafts, one of them checked. */
+  async function done() {
+    const w = world({ id: 'cv', kind: 'file' }, { id: 'name' }, { id: 'years' }, { id: 'told' }, { id: 'why', kind: 'textarea' }, { id: 'more', kind: 'textarea' });
+    const first = [file('cv'), fill('name'), ai('years'), { ...ai('told'), basis: 'saved', saved: 'Q' } as FillItem];
+    w.answer = () => ({ ...reply('r1', ...first, pending('why', true), pending('more', true)), job: job(1) });
+    w.polled = { replies: [{ ...reply('r1', ...first, ai('why'), ai('more')), job: job(1) }], gone: [], failed: [] };
+    await w.start();
+    await w.run(4_000);
+    expect(w.states()).toEqual({ cv: 'yours', name: 'yours', years: 'ai', told: 'ai', why: 'ai', more: 'ai' });
+    w.engine.check('more');
+    w.polled = { replies: [], gone: [], failed: [] };
+    w.answer = (f, n) => ({ ...reply(`r${n}`, ...f.map((x) => (x.id === 'cv' ? file('cv') : ai(x.id, `new-${x.id}`)))), job: job(2) });
+    return w;
+  }
+  const how = (w: ReturnType<typeof world>) => w.io.ask.mock.calls.map((c) => (c as unknown[])[1]);
+
+  it('the same resume: only the drafts not checked go, and are written again for the new job', async () => {
+    const w = await done();
+    void w.engine.relink(false);
+    await w.run(4_000);
+    expect([w.asked(1), how(w)[1]]).toEqual([['why'], undefined]);
+    expect(['cv', 'name', 'years', 'why', 'more'].map(w.value)).toEqual(['x.pdf', 'v-name', 'v-years', 'new-why', 'v-more']);
+    expect((w.reports.at(-1) as unknown as { job: { id: number } }).job.id).toBe(2);
+  });
+
+  it('another resume: its file and what was written from it go too, and the worker is told that the file is out', async () => {
+    const w = await done();
+    void w.engine.relink(true);
+    await w.run(4_000);
+    expect([w.asked(1), how(w)[1], w.restores]).toEqual([['cv', 'years', 'why'], 'out', ['cv', 'years', 'why']]);
+    // With the old answers still in them, the app would take those for the person's own words.
+    expect(w.asks[1].map((f) => f.value)).toEqual(['', '', '']);
+    expect([w.value('told'), w.value('more'), w.value('years')]).toEqual(['v-told', 'v-more', 'new-years']);
+    await w.run(10_000);
+    expect(how(w).slice(2).every((x) => x === undefined)).toBe(true);
+  });
+
+  it.each([true, false])('another link while the first is still taking out (its resume: %s): all is asked for again, once, and the worker is told', async (second) => {
+    const w = await done();
+    let slow = true;
+    w.io.restore.mockImplementation(async (t, was) => {
+      if (t.field.id === 'years' && slow) { slow = false; await w.io.wait(3_000); }
+      return w.restore(t, was);
+    });
+    void w.engine.relink(true);
+    await w.run(1_000);
+    void w.engine.relink(second);
+    await w.run(20_000);
+    expect(w.asks.slice(1).map((a) => a.map((f) => f.id))).toEqual([['cv', 'years', 'why']]);
+    expect([how(w)[1], w.value('cv'), w.value('years')]).toEqual(['out', 'x.pdf', 'new-years']);
+  });
+
+  it('stopped while it was taking out: Try again ends it, for the new job', async () => {
+    const w = await done();
+    let slow = true;
+    w.io.restore.mockImplementation(async (t, was) => {
+      if (t.field.id === 'years' && slow) { slow = false; await w.io.wait(3_000); }
+      return w.restore(t, was);
+    });
+    void w.engine.relink(true);
+    await w.run(1_000);
+    w.engine.stop();
+    await w.run(8_000);
+    expect(w.asks).toHaveLength(1);
+    void w.engine.retry();
+    await w.run(8_000);
+    expect([how(w)[1], w.value('cv'), w.value('why')]).toEqual(['out', 'x.pdf', 'new-why']);
+    expect((w.reports.at(-1) as unknown as { job: { id: number } }).job.id).toBe(2);
+    const asks = w.asks.length;
+    void w.engine.retry(); // ended: nothing of it is left
+    await w.run(8_000);
+    expect(w.asks).toHaveLength(asks);
+  });
+
+  it('linked again before the answers are back: what was taken out is still asked for, not kept to put back', async () => {
+    const w = await done();
+    w.answer = (f, n) => reply(`r${n}`, ...f.map((x) => pending(x.id)));
+    for (let i = 0; i < 2; i++) {
+      void w.engine.relink(true);
+      await w.run(4_000);
+    }
+    expect([w.asked(1), w.asked(2)]).toEqual([['cv', 'years', 'why'], ['cv', 'years', 'why']]);
+  });
+
+  it('a file that will not come out is said so, to the worker and in the bar', async () => {
+    const w = await done();
+    w.io.restore.mockImplementation(async (t, was) => (t.field.id === 'cv' ? false : w.restore(t, was)));
+    void w.engine.relink(true);
+    await w.run(10_000);
+    expect([w.asked(1), how(w)[1], w.state('cv')]).toEqual([['years', 'why'], 'stuck', 'stuck']);
+    expect((w.reports.at(-1) as unknown as { stuckFile: boolean }).stuckFile).toBe(true);
+  });
+
+  it('what the person changed stays, and a form with nothing to write again still learns its job', async () => {
+    const w = await done();
+    w.set('why', 'my own words');
+    void w.engine.relink(false);
+    await w.run(4_000);
+    expect([w.asked(1), w.value('why')]).toEqual([[], 'my own words']);
+    expect((w.reports.at(-1) as unknown as { job: { id: number } }).job.id).toBe(2);
+  });
+
+  it('a draft still on its way for the job before never lands', async () => {
+    const w = world({ id: 'why', kind: 'textarea' });
+    w.answer = (f, n) => (n === 1 ? { ...reply('r1', pending('why', true)), job: job(1) } : { ...reply(`r${n}`, ...f.map((x) => leftItem(x.id, 'needs-job'))) });
+    await w.start();
+    w.polled = { replies: [reply('r1', ai('why', 'for the old job'))], gone: [], failed: [] };
+    void w.engine.relink(false);
+    await w.run(10_000);
+    expect([w.value('why'), w.why('why')]).toEqual(['', 'needs-job']);
+  });
+});
+
 describe('reading the job post', () => {
   const needs = (w: ReturnType<typeof world>) => (w.answer = (f, n) => (n === 1 ? reply('r1', leftItem('a', 'needs-job'), fill('b')) : reply(`r${n}`, ...f.map((x) => ai(x.id)))));
   const job = (read: 'ready' | 'reading' | 'failed') => ({ id: 3, title: 'T', company: 'C', read });

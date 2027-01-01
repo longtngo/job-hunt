@@ -533,6 +533,19 @@ export interface CompanyInfo {
 export interface OtherPost { urlKey: string; url: string; site: string; title: string | null; employer: boolean;
   /** A job of yours that was folded into this one (backlog 289): its id, when it was moved, and the app's confidence. Absent for a post research found. */
   folded?: { jobId: number; at: string; confidence?: number } }
+/** One of the user's jobs in the picker of backlog 69. `standing`: "To decide", "Passed Dec 16". */
+export interface JobPick { id: number; title: string; company: string; standing: string; site: string }
+/** `near`: at the same company, closest title first; `rest`: newest first. `company`: null when not known. */
+export interface JobPicks { company: string | null; near: JobPick[]; rest: JobPick[] }
+/** Why a job cannot become another post of another one: applied to, typed by hand, or work of the user's own on it; `waiting`: the other one is itself a copy that waits for an answer. */
+export type KeptWhy = 'applied' | 'hand' | 'work' | 'waiting';
+/** What adding a link, or "Same job", came to. Only `linked` wrote anything; `change` undoes it. `post`: the link is on another job's list; `job`: it
+ * is a job of its own. Both wait for the user's word (`confirm`: that job's id). `reverse`: the other way round would work. `from`: the job it was moved from. */
+export type LinkResult =
+  | { state: 'linked'; change: number; site: string; from?: JobRef; into: JobRef }
+  | { state: 'here'; urlKey: string }
+  | { state: 'post' | 'job'; job: JobRef }
+  | { state: 'kept'; why: KeptWhy; reverse: boolean; job: JobRef };
 export interface OtherPosts { state: 'not-searched' | 'loading' | 'error' | 'done'; searchedAt?: string; items: OtherPost[] }
 
 export interface JobDetail extends JobSummary {

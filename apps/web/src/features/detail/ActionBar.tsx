@@ -47,7 +47,7 @@ export interface Acts {
   /** With the press: refused on a job that has only just taken the answered one's place. */
   moveIn: (e: Press) => void; different: (e: Press) => void; differentAll: (e: Press) => void;
   followDialog: (focus: 'date' | 'reason') => void;
-  ask: () => void; archive: () => void; read: () => void; research: () => void; score: () => void;
+  ask: () => void; archive: () => void; /** "Same job as another..." */ sameAs: () => void; read: () => void; research: () => void; score: () => void;
 }
 
 export interface BarProps {
@@ -283,7 +283,7 @@ export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): 
     ...(runs.research ? [{ label: d.researchSkipped ? 'Research now' : 'Research the company again', disabled: runs.busy, onSelect: act.research }] : []),
     ...(runs.score ? [{ label: 'Score again', disabled: runs.busy, onSelect: act.score }] : []),
   ];
-  return [...items, { sep: true }, ...more, ...(more.length ? [{ sep: true } as const] : []), { label: d.archived ? 'Restore' : 'Archive', onSelect: act.archive }];
+  return [...items, { sep: true }, ...more, ...(more.length ? [{ sep: true } as const] : []), { label: copy.links.menu, onSelect: act.sameAs }, { label: d.archived ? 'Restore' : 'Archive', onSelect: act.archive }];
 }
 
 /** The chat button and the "..." menu, after the place's buttons (in the job's own top line in the phone layout). */

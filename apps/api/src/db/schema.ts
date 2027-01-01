@@ -81,6 +81,8 @@ export const statusEvents = sqliteTable('status_events', {
   closedJson: text('closed_json'),
   /** Set only when a copy the app had put aside came back because its original's post closed: that original's job id. */
   backFrom: integer('back_from'),
+  /** Set only on the move "Same job" wrote (backlog 69): the `link_changes` row that undoes it. No foreign key: that row goes once its Undo has run out. */
+  linkId: integer('link_id'),
 }, (t) => [index('status_events_job_id_id_idx').on(t.jobId, t.id)]); // a job's newest event (the moved-copy reads)
 
 /** Append-only log of the user's ratings ('score') and of AI re-scores under them ('rescore'); the current ratings are a fold over 'score' rows. */
@@ -537,9 +539,18 @@ export const jobPosts = sqliteTable(
     createdAt: ts('created_at').notNull(),
     removedAt: ts('removed_at'),
     removedBy: text('removed_by').$type<'person' | 'answer' | 'both'>(),
+    /** When the person linked it (backlog 69): it always counts as a post of this job. Null for one research found. */
+    linkedAt: ts('linked_at'),
   },
   (t) => [uniqueIndex('job_posts_job_id_url_key').on(t.jobId, t.urlKey), index('job_posts_url_key').on(t.urlKey)],
 );
+
+/** What one link, move, "Same job" or unlink changed (links.service.ts), for its Undo; gone once that has run out. */
+export const linkChanges = sqliteTable('link_changes', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  at: ts('at').notNull(),
+  json: text('json').notNull(),
+});
 
 /** The career record and its reading (backlog 245), one row (id 1). */
 export const career = sqliteTable('career', {

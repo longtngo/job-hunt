@@ -7,6 +7,7 @@ import { paired } from '../app/pairing';
 import { parse } from '../parse';
 import { MAX_UPLOAD } from '../profile/profile.controller';
 import { TooBig } from '../too-big.filter';
+import { LinksService } from './links.service';
 import { JobsService } from './jobs.service';
 
 const CreateBody = z.object({ urls: z.array(z.string()).max(JOBS_BATCH_MAX, `at most ${JOBS_BATCH_MAX} links per request`), dryRun: z.boolean().optional() });
@@ -56,7 +57,7 @@ const SourceBody = z.union([z.strictObject({ pdfPath: z.string().min(1) }), z.st
 
 @Controller('jobs')
 export class JobsController {
-  constructor(private readonly jobs: JobsService) {}
+  constructor(private readonly jobs: JobsService, private readonly links: LinksService) {}
 
   @Get() list() {
     return this.jobs.list();
@@ -88,6 +89,10 @@ export class JobsController {
 
   @Post('stale-ok/undo') undoStaleOk(@Body() body: unknown) {
     return this.jobs.undoStaleOk(parse(ViewedBody, body).ids);
+  }
+
+  @Post('links/undo') @HttpCode(204) undoLink(@Body() body: unknown) {
+    this.links.undo(parse(z.strictObject({ change: z.int().positive() }), body).change);
   }
 
   @Get(':id') detail(@Param('id', ParseIntPipe) id: number) {
@@ -130,6 +135,21 @@ export class JobsController {
   @Patch(':id/posts') @HttpCode(204) posts(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const { urlKey, removed } = parse(PostsBody, body);
     this.jobs.setPostRemoved(id, urlKey, removed);
+  }
+
+  /** The jobs to pick from for "Same job as another". */
+  @Get(':id/picks') picks(@Param('id', ParseIntPipe) id: number) {
+    return this.links.picksFor(id);
+  }
+
+  @Post(':id/links') @HttpCode(200) link(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const { url, confirm } = parse(z.strictObject({ url: z.string().max(8000), confirm: z.int().positive().optional() }), body);
+    return this.links.link(id, url, { confirm });
+  }
+
+  /** This job becomes another post of `into`. */
+  @Post(':id/same-as') @HttpCode(200) sameAs(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    return this.links.same(id, parse(z.strictObject({ into: z.int().positive() }), body).into);
   }
 
   @Patch(':id/status') status(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {

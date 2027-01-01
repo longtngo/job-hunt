@@ -1,5 +1,5 @@
 import { APPLY_OPEN_STATES, companyKey, MatchOutput, ParseOutput, type Look, type MatchExample } from '@jh/shared';
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { closedJobIds, parseCheck } from './closed';
 import { applyRuns, chatMessages, duplicateAnswers, jobs, ratingEvents, resumeDrafts, resumes, rounds, runs, statusEvents } from '../db/schema';
@@ -152,8 +152,10 @@ export function closedGroups(db: DbHandle['db']): Map<number, number> {
     const next = db.select({ id: jobs.id, to: jobs.duplicateOf, status: jobs.status }).from(jobs).where(inArray(jobs.duplicateOf, from)).all().filter((r) => !of.has(r.id) && !closed.has(r.id)); // a closed job heads its own copies
     for (const r of next) of.set(r.id, of.get(r.to!) ?? r.to!);
     // On through a job put aside as a copy only (finished before it reached To decide, by the app or the user): any other job is an original of its own.
-    from = next.filter((r) => r.status === 'done' && db.select({ from: statusEvents.fromStatus }).from(statusEvents)
-      .where(eq(statusEvents.jobId, r.id)).orderBy(desc(statusEvents.id)).limit(1).get()?.from === 'initialized').map((r) => r.id);
+    from = next.filter((r) => {
+      const e = r.status === 'done' ? db.select({ from: statusEvents.fromStatus, link: statusEvents.linkId }).from(statusEvents).where(eq(statusEvents.jobId, r.id)).orderBy(desc(statusEvents.id)).limit(1).get() : undefined;
+      return e?.from === 'initialized' || e?.link != null;
+    }).map((r) => r.id);
   }
   return of;
 }
@@ -168,7 +170,7 @@ export function waitingCopies(db: DbHandle['db']): { id: number; of: number }[] 
   const decided = (j: (typeof rows)[number]) => {
     const e = db.select().from(statusEvents).where(eq(statusEvents.jobId, j.id)).orderBy(desc(statusEvents.id)).limit(1).get();
     // An outcome the user changed since writes no event.
-    return !!e && (j.outcome !== e.outcome || (e.dismissScore === null && e.fromStatus !== 'initialized'));
+    return !!e && (j.outcome !== e.outcome || (e.dismissScore === null && e.fromStatus !== 'initialized' && e.linkId === null));
   };
   const held = new Set(rows.filter((j) => (j.status === 'done' ? decided(j) : j.archivedAt === null)).map((j) => group.get(j.id)));
   return rows.flatMap((j) => {
@@ -198,6 +200,21 @@ export const RATED_KINDS = ['score', 'note'] as const;
 /** The user's words on a finished copy that say it is a copy. */
 const SAID_DUPLICATE = /^(duplicate|duplicated|same job)$/i;
 
+/** Which of `ids` hold work of the user's own, by column. A job with any is never folded: it would show nowhere. */
+export function workedOn(db: DbHandle['db'], ids: number[] | SQLWrapper): Set<number> {
+  const worked = new Set<number>();
+  for (const r of [
+    ...db.select({ id: statusEvents.jobId }).from(statusEvents).where(and(inArray(statusEvents.toStatus, [...APPLIED_STATUSES]), inArray(statusEvents.jobId, ids))).all(),
+    ...db.select({ id: chatMessages.jobId }).from(chatMessages).where(inArray(chatMessages.jobId, ids)).all(),
+    // A resume of its own (backlog 248): a folded job would show it nowhere.
+    ...[resumeDrafts, resumes].flatMap((t) => db.select({ id: t.jobId }).from(t).where(inArray(t.jobId, ids)).all().map((r) => ({ id: r.id! }))),
+    ...db.select({ id: rounds.jobId }).from(rounds).where(inArray(rounds.jobId, ids)).all(),
+    ...db.select({ id: ratingEvents.jobId }).from(ratingEvents).where(and(eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS), inArray(ratingEvents.jobId, ids))).all(),
+    ...db.select({ id: applyRuns.jobId }).from(applyRuns).where(and(inArray(applyRuns.state, [...APPLY_OPEN_STATES, ...APPLIED_RUN_STATES]), inArray(applyRuns.jobId, ids))).all(),
+  ]) worked.add(r.id);
+  return worked;
+}
+
 const folded = new WeakMap<DbHandle['sqlite'], { key: string; folds: Map<number, Fold> }>();
 
 /** Every folded copy by id, read from the rows alone: nothing is stored, so nothing drifts from the answers, Undos and returns. */
@@ -219,6 +236,9 @@ export const foldsThrough = (folds: Map<number, Fold>, id: number, into: number)
   return false;
 };
 
+/** The copies folded into `root`. */
+export const copiesOf = (folds: Map<number, Fold>, root: number): number[] => [...folds].filter(([, f]) => f.root === root).map(([id]) => id);
+
 /** The job `id` is a post of; `id` itself for a job. */
 export const rootOf = (handle: DbHandle, id: number): number => foldsOf(handle).get(id)?.root ?? id;
 
@@ -231,19 +251,8 @@ function readFolds(db: DbHandle['db']): Map<number, Fold> {
   const originals = new Map(db.select().from(jobs).where(inArray(jobs.id, db.select({ id: jobs.duplicateOf }).from(jobs).where(candidate))).all().map((j) => [j.id, j]));
   const byId = new Map([...originals, ...rows.map((j) => [j.id, j] as const)]);
   const last = new Map<number, typeof statusEvents.$inferSelect>();
-  const worked = new Set<number>();
-  for (const e of db.select().from(statusEvents).where(inArray(statusEvents.jobId, ids)).orderBy(statusEvents.id).all()) {
-    last.set(e.jobId, e);
-    if (APPLIED_STATUSES.includes(e.toStatus)) worked.add(e.jobId);
-  }
-  for (const r of [
-    ...db.select({ id: chatMessages.jobId }).from(chatMessages).where(inArray(chatMessages.jobId, ids)).all(),
-    // A resume of its own (backlog 248): a folded job would show it nowhere.
-    ...[resumeDrafts, resumes].flatMap((t) => db.select({ id: t.jobId }).from(t).where(inArray(t.jobId, ids)).all().map((r) => ({ id: r.id! }))),
-    ...db.select({ id: rounds.jobId }).from(rounds).where(inArray(rounds.jobId, ids)).all(),
-    ...db.select({ id: ratingEvents.jobId }).from(ratingEvents).where(and(eq(ratingEvents.by, 'user'), inArray(ratingEvents.kind, RATED_KINDS), inArray(ratingEvents.jobId, ids))).all(),
-    ...db.select({ id: applyRuns.jobId }).from(applyRuns).where(and(inArray(applyRuns.state, [...APPLY_OPEN_STATES, ...APPLIED_RUN_STATES]), inArray(applyRuns.jobId, ids))).all(),
-  ]) worked.add(r.id);
+  const worked = workedOn(db, ids);
+  for (const e of db.select().from(statusEvents).where(inArray(statusEvents.jobId, ids)).orderBy(statusEvents.id).all()) last.set(e.jobId, e);
   const answers = db.select().from(duplicateAnswers).where(inArray(duplicateAnswers.jobId, ids)).orderBy(desc(duplicateAnswers.id)).all();
   const moveRuns = [...last.values()].flatMap((e) => e.dupRun ?? []);
   const outputs = new Map(db.select({ id: runs.id, output: runs.outputJson }).from(runs).where(inArray(runs.id, moveRuns)).all().map((r) => [r.id, matchOf(r.output)]));
@@ -251,6 +260,8 @@ function readFolds(db: DbHandle['db']): Map<number, Fold> {
   /** Condition 3: what the job's newest event says about it being a post of `of`; null when it does not. */
   const sure = (j: (typeof rows)[number], e: typeof statusEvents.$inferSelect, of: number): Omit<Fold, 'root'> | null => {
     const base = { of, eventId: e.id, at: e.at };
+    // "Same job" (backlog 69), from any status.
+    if (e.linkId !== null) return e.toStatus === 'done' && e.outcome === j.outcome ? { ...base, by: 'person', said: true } : null;
     const move = moveOf(j, e);
     if (move) {
       const out = outputs.get(move.runId);

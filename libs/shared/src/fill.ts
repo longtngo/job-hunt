@@ -27,5 +27,11 @@ export type FillResume = 'job' | 'general';
  * job's own is out of date in `what`, a date, title, employer or number, so nothing goes in before the user's choice; `locked`: it was sent,
  * so it cannot be updated. */
 export type FillResumeInfo = { used: { source: ResumeSource; name: string | null; changed?: true } } | { ask: { what: string; locked?: true } };
+/** `other`: the page is another post of it, not its own link. `line`: what to know before filling a form for it again (backlog 69). */
+export type FillJob = { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed'; standing?: string; other?: true; line?: string };
+/** `link`: a job whose company and title are the page's, where it stands and from where: a yes links the page to it. */
+export type FillMaybe = { id: number; title: string; company: string; resume?: true; link?: string };
+/** What linking a page, or its Undo, came to. `off`: the page is on no job now. `own`: a job's own resume comes in or goes with it. `from`: the title it was moved from. No `change`: the page was on that job already. */
+export type FillLinked = { change?: number; own?: true; off?: true; from?: string } | { refused: string };
 /** `maybe.resume`: that job has a resume of its own, so what depends on the resume waits for the answer. */
-export type FillReply = { resume?: FillResumeInfo; id: string; job: { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed' } | null; maybe?: { id: number; title: string; company: string; resume?: true }; items: FillItem[] };
+export type FillReply = { resume?: FillResumeInfo; id: string; job: FillJob | null; maybe?: FillMaybe; items: FillItem[] };

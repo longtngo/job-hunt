@@ -2,11 +2,11 @@
 // site and board, and the relay between that document, the top frame and the app. The worker can be stopped at any
 // time, so the run lives in storage.session: ids, documents, origin and consent key (the address where there is no key),
 // never an answer or the resume.
-import { isVendorHost, postingOf, rsHelper, stripTracking, urlKey, type FillReply, type FillResume, type Posting } from '@jh/shared';
+import { isVendorHost, postingOf, rsHelper, stripTracking, urlKey, type FillLinked, type FillReply, type JobPicks, type FillResume, type Posting } from '@jh/shared';
 import type { FillMsg } from '../messages';
 import { TEXTS } from '../texts';
 import { asPairing, isDesktop, sendLink, type Target } from '../send';
-import { deleteFill, getFill, postFill } from './api';
+import { deleteFill, getFill, postFill, postPage } from './api';
 import { frameShown } from './frame-shown';
 import { askUser, closeQuestion, questionOpen, showAgain, unsetPopup, type Answer } from './question';
 import { notify } from '../notify';
@@ -46,6 +46,11 @@ type Run = {
   old?: number;
   /** A file of that resume went in. */
   attached?: true;
+  /** The job it went in for, as the app keeps it. */
+  fileOf?: number;
+  /** The links this run's bar made and may undo; and the resume to ask for once the last job's is out of the form. */
+  changes?: number[];
+  then?: FillResume;
   /** The job the address at the press shows, and that a Reset took our answers out: the next press in this document starts from nothing. */
   from: string;
   undone?: boolean;
@@ -506,6 +511,48 @@ async function stopRun(tabId: number): Promise<void> {
   await Promise.all(ids.map((id) => deleteFill(target, id)));
 }
 
+type LinkMsg = Extract<FillMsg, { type: 'fill-jobs' | 'fill-link' | 'fill-unlink' | 'fill-link-undo' }>;
+/** From the bar: which job the page is another post of. The address is the browser's word; a change is undone only by the run that made it. */
+async function linkPage(tabId: number, msg: LinkMsg, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  const run = await stored<Run>(runKey(tabId));
+  if (!run) return { ok: false, reason: TEXTS.runOver };
+  if (run.asking || sender.documentId !== run.top) return undefined;
+  if (msg.type === 'fill-link-undo' && !run.changes?.includes(msg.change)) return undefined;
+  let out: unknown;
+  await inTurn(tabId, async () => {
+    const r = await stored<Run>(runKey(tabId));
+    const live = await liveDoc(tabId, run.documentId).catch((e) => {
+      if (e instanceof Desktop) throw e;
+      return undefined;
+    });
+    if (r?.token !== run.token || !live || !sameForm(r, live)) return void (out = { ok: false, reason: TEXTS.runOver });
+    const page = { pageUrl: sender.tab!.url, title: sender.tab!.title, ...(r.frameId !== 0 && { frameUrl: live.url }) };
+    const target = await targetOf();
+    if (msg.type === 'fill-jobs') {
+      const got = await postPage<JobPicks>(target, '/jobs', page);
+      return void (out = got.ok ? { ok: true, picks: got.reply } : { ok: false });
+    }
+    // `on`: the job the file in the form is for. The page alone may not say: a yes, or a change made in the app since.
+    const body = { ...page, ...(r.attached && { attached: true }), ...(r.fileOf !== undefined && { on: r.fileOf }) };
+    const got = msg.type === 'fill-link' ? await postPage<FillLinked>(target, '/link', { ...body, jobId: msg.id })
+      : msg.type === 'fill-unlink' ? await postPage<FillLinked>(target, '/unlink', body)
+      : await postPage<FillLinked>(target, '/link/undo', { ...body, change: msg.change });
+    if (!got.ok || 'refused' in got.reply) return void (out = { ok: false, ...(got.ok ? { reason: (got.reply as { refused: string }).refused } : got.text && { reason: got.text }) });
+    const { change, own, off, from } = got.reply;
+    // What was asked for the job before is not waited for, and a yes to another is none to this.
+    const going = await update(tabId, r.token, ({ jobId: _job, maybe: _maybe, old: _old, then: _then, ...x }) => ({
+      ...x, ids: [], ended: false, stopped: false,
+      changes: msg.type === 'fill-link-undo' ? (x.changes ?? []).filter((c) => c !== change) : [...(x.changes ?? []), ...(change === undefined ? [] : [change])],
+      // Off every job: the general one, without asking about the same job again.
+      ...(off && { then: 'general' as const }),
+    }));
+    await Promise.all(r.ids.map((id) => deleteFill(target, id)));
+    if (going) tell(tabId, run.documentId, { type: 'fill-do', what: 'linked', own: own === true || (r.resume === 'job' && !!r.attached) });
+    out = { ok: true, ...(msg.type !== 'fill-link-undo' && change !== undefined && { change }), ...(from !== undefined && { from }) };
+  });
+  return out ?? { ok: false };
+}
+
 /** undefined is no reply: the sender is not who may send that. */
 export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const tabId = sender.tab?.id;
@@ -545,6 +592,10 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
     if (!run || run.asking || sender.frameId !== run.frameId || sender.documentId !== run.documentId) return undefined;
     await stopRun(tabId);
     return { ok: true };
+  }
+
+  if (msg.type === 'fill-jobs' || msg.type === 'fill-link' || msg.type === 'fill-unlink' || msg.type === 'fill-link-undo') {
+    return sender.frameId === 0 ? linkPage(tabId, msg, sender) : undefined;
   }
 
   if (msg.type === 'fill-start' || msg.type === 'fill-stop' || msg.type === 'fill-do') {
@@ -636,7 +687,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
     return { ok: true };
   }
 
-  const run = await stored<Run>(runKey(tabId));
+  let run = await stored<Run>(runKey(tabId));
   if (!run || !fromRun(run, sender)) return undefined;
   if (msg.type === 'fill-state') {
     const name = String(msg.state['name']);
@@ -667,18 +718,27 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
   if (run.stopped) return undefined;
   const target = await targetOf();
   if (msg.type === 'fill-ask') {
+    // The page's job changed: its resume is asked for as for a new form once the last file is out. One that stays is never said to be a job's own.
+    if (msg.resume) {
+      const { resume, attached, fileOf, then, ...rest } = run;
+      const next: Run = msg.resume === 'out' ? { ...rest, ...(then && { resume: then }) } : resume === 'job' ? { ...rest, resume: 'general' } : { ...rest, resume, attached, ...(fileOf !== undefined && { fileOf }) };
+      if (!(await update(tabId, run.token, () => next))) return undefined;
+      run = next;
+    }
     const result = await postFill(target, {
-      pageUrl: sender.tab!.url, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), fields: msg.fields,
+      pageUrl: sender.tab!.url, title: sender.tab!.title, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), fields: msg.fields,
     });
     if (result.ok) {
       const { id, maybe, resume, job, items } = result.reply;
       const used = resume && 'used' in resume && items.some((i) => i.state === 'file') ? { resume: resume.used.source === 'job' ? 'job' as const : 'general' as const, attached: true as const } : {};
       // A reading of the job: a run of nothing, not one to keep and poll.
+      const fileOf = (r: Run) => (job && (used.attached || r.attached) ? { fileOf: job.id } : {});
       if (!msg.fields.length) {
         void deleteFill(target, id);
+        if (run.attached) await update(tabId, run.token, (r) => ({ ...r, ...fileOf(r) }));
         return result;
       }
-      if (await update(tabId, run.token, (r) => ({ ...r, ids: [...r.ids, id], ...(maybe && { maybe: maybe.id }), ...used, ...(resume && 'ask' in resume && job && { old: job.id }) }))) return result;
+      if (await update(tabId, run.token, (r) => ({ ...r, ids: [...r.ids, id], ...(maybe && { maybe: maybe.id }), ...used, ...fileOf(r), ...(resume && 'ask' in resume && job && { old: job.id }) }))) return result;
       await deleteFill(target, id); // stopped while it was on the wire
       return undefined;
     }

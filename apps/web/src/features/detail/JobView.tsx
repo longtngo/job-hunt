@@ -3,10 +3,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { SAID, toast } from '@/lib/messages';
 import { ChevronLeft, ChevronRight, InfoIcon, XIcon } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
+import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type LinkResult, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { jobQuery, useApplyEnabled, useCareer, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
+import { jobQuery, useApplyEnabled, useCareer, useDupAnswer, stillSo, useEnqueue, useMarkViewed, useMarkWakeSeen, useMoveBack, useOkRejected, useOnce, useRun, useSameCopy, useNotDuplicate, useSetScores, useSetStatus, useStaleOk, useUndoDupAnswer, useUndoLink, useUndoNotDuplicate, useUndoMove, useUndoMoveBack, useUndoOk } from '@/api/hooks';
 import { standingOf, jobAndStanding } from '@/lib/folded';
 import { useTakeOut } from '@/features/shared/use-take-out';
 import { comparing, returning, shownJob, takenFromCompare } from './other-posts';
@@ -38,6 +38,7 @@ import { MoveNoteLine, useSaveNote, type NoteRequest } from './MoveNote';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
 import { FailureTail } from './RunHistory';
 import { Rounds } from './Rounds';
+import { SameJobDialog, titled } from './SameJob';
 import { SpecifyDialog } from './SpecifyDialog';
 import { fullWake, readLast, saveLast, snoozeBody, untilFor, type SnoozeKey } from './snooze';
 import { afterMove, decision, useAfterMove } from './afterMove';
@@ -464,6 +465,24 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     const takeBack = () => undoOk.mutateAsync({ items });
     answered(() => ok.mutateAsync({ items: items.map((i) => ({ ...i, same: true as const })) }).then((r) => { if (d.duplicateOf) sayAnswered(d.id, { of: d.duplicateOf, moved: true, undo: takeBack }); return r; }), copy.rejected.okToast(sentence), takeBack);
   };
+  // "Same job as another..." (backlog 69): this job became another post of `into`, a decision on it; or `into` is this one.
+  const [picking, setPicking] = useState(false);
+  const undoLink = useUndoLink();
+  const becamePost = (r: Extract<LinkResult, { state: 'linked' }>, { go, reopen } = after()) => {
+    toast(copy.links.now(titled(r.into)), { undo: { said: copy.links.back(titled({ ...d, title: d.title ?? '' })), failed: copy.links.undoFailed, run: () => {
+      const undone = undoLink.mutateAsync(r.change);
+      const arrive = reopen?.();
+      if (arrive) void undone.then(arrive, () => undefined);
+      else backFocus(undone);
+      return undone;
+    } } });
+    go();
+  };
+  const sameDone = (r: Extract<LinkResult, { state: 'linked' }>, other: string | null) => {
+    setPicking(false);
+    if (other === null) return becamePost(r);
+    toast(copy.links.addedSame(r.site, other), { undo: { said: copy.links.undone, failed: copy.links.undoFailed, run: () => undoLink.mutateAsync(r.change) } });
+  };
   const different = () => {
     if (folded) return linkDifferent();
     if (d.stopped) return differentWaiting(d);
@@ -561,6 +580,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     followDialog: setFollowAt,
     ask: () => onChat(d.id),
     archive: () => void archive(),
+    sameAs: () => setPicking(true),
     // Reads the post again (pasted text if there is any, else the link); research and score follow.
     read: () => run.mutate({ id: d.id, kind: 'read' }),
     // Research then re-scores; after a quick check skipped it, this is the way to research anyway (a plain run), else a refresh.
@@ -653,7 +673,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     }] : []),
     // Drawn only while on show: it polls a run, and a message is held back only while it is in sight.
     ...(resumeOn ? [{ k: 'resume' as const, label: 'Resume', body: tab === 'resume' && <JobResumeTab jobId={d.id} sent={sentOpen} /> }] : []),
-    { k: 'post', label: compact && (hasSkills || resumeOn) ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} onCompare={onCompare} /></> },
+    { k: 'post', label: compact && (hasSkills || resumeOn) ? 'Post' : 'Job post', body: <>{d.postLine && <PostLineBlock line={d.postLine} />}<Description d={d} onCompare={onCompare} onMine={(r) => becamePost(r)} /></> },
     {
       k: 'company', title: researchFailed ? 'Research failed' : companySummary(d),
       label: <>Company{researchFailed && <><span aria-hidden className="size-2 rounded-full bg-mid" /><span className="sr-only">, research failed</span></>}</>,
@@ -818,6 +838,8 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
       {followAt && <FollowUpDialog d={d} focus={followAt} onSave={follow.save} onClose={() => setFollowAt(null)}
         // Opened from the Follow up list's chevron, or from "..." everywhere else.
         onCloseAutoFocus={(e) => { e.preventDefault(); jobControl('[data-act="bell"]', '[data-act="more"]')?.focus(); }} />}
+      {picking && <SameJobDialog d={d} onDone={sameDone} onClose={() => setPicking(false)}
+        onCloseAutoFocus={(e) => { e.preventDefault(); jobControl('[data-act="more"]')?.focus(); }} />}
       {specify && <SpecifyDialog company={jobInSentence(d)} initial={specify.initial} onSnooze={(until) => snoozeAt(until, specify.from)} onCancel={() => setSpecify(null)}
         // Radix would return focus to the menu item that opened it, which is gone.
         onCloseAutoFocus={(e) => { e.preventDefault(); trigger(specifyFrom)?.focus(); }} />}

@@ -1,5 +1,5 @@
 import type { OtherPost, OtherPosts } from '@jh/shared';
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import type { DbHandle } from '../db/db';
 import { jobPosts, jobs, profile, runs } from '../db/schema';
 import { appliedOf } from './applied';
@@ -26,7 +26,7 @@ function dismissedKeys(db: Db, jobId: number): Set<string> {
 }
 
 /** Upserts what a posts run found for `jobId`; the caller supplies the transaction. Never deletes: a live row takes the newest values, a
- * removed one stays as it was. The link of a job in a dismissed pair with `jobId` (either way round) is not stored. */
+ * removed one and one the person linked stay as they were. The link of a job in a dismissed pair with `jobId` (either way round) is not stored. */
 export function storePosts(db: Db, jobId: number, posts: StoredPost[], at: Date): void {
   const skip = dismissedKeys(db, jobId);
   for (const p of posts) {
@@ -35,7 +35,7 @@ export function storePosts(db: Db, jobId: number, posts: StoredPost[], at: Date)
       .onConflictDoUpdate({
         target: [jobPosts.jobId, jobPosts.urlKey],
         set: { url: sql`excluded.url`, site: sql`excluded.site`, title: sql`excluded.title`, employer: sql`excluded.employer`, confidence: sql`excluded.confidence` },
-        setWhere: isNull(jobPosts.removedAt),
+        setWhere: and(isNull(jobPosts.removedAt), isNull(jobPosts.linkedAt)),
       })
       .run();
   }
@@ -43,19 +43,23 @@ export function storePosts(db: Db, jobId: number, posts: StoredPost[], at: Date)
 
 /** The job whose live post has `key`, so the link `me.url` is another post of it; null when none. Never an owner that is `me`, closed
  * (itself, or the job it folds into), flagged a copy of `me`, in a pair dismissed with `me`, or another posting on `me`'s own job board. With `me.createdAt` (a job already
- * added), only a post stored before that answers. Applied owners first, then the newest. */
+ * added), only a post stored before that answers. Applied owners first, then the newest. One the person linked themselves (`linked`) comes
+ * before all others, whatever became of its owner. */
 export function knownPost(
   db: DbHandle['db'],
   key: string,
   me: { id?: number; url: string; createdAt?: Date; notDuplicates?: number[] | null; notDuplicateOf?: number | null },
   { ownJobs = false } = {}, // leave out owners that are folded copies
-): { owner: number; confidence: number; createdAt: Date } | null {
+): { owner: number; confidence: number; createdAt: Date; linked?: true } | null {
   const found = db.select({ post: jobPosts, job: jobs }).from(jobPosts).innerJoin(jobs, eq(jobs.id, jobPosts.jobId))
     .where(and(eq(jobPosts.urlKey, key), isNull(jobPosts.removedAt), me.createdAt && lt(jobPosts.createdAt, me.createdAt))).all();
   if (!found.length) return null; // the usual case: spare the closed and applied reads
-  const closed = closedJobIds(db);
   // A link that is not a job yet has no id: -1 names no row.
   const skip = copySkip(db, { id: me.id ?? -1, notDuplicates: me.notDuplicates ?? null, notDuplicateOf: me.notDuplicateOf ?? null });
+  // Live on two jobs (an Undo brought one back): the person's last word.
+  const [theirs] = found.filter(({ post, job }) => post.linkedAt !== null && !skip(job)).sort((a, b) => b.post.linkedAt!.getTime() - a.post.linkedAt!.getTime());
+  if (theirs) return { owner: theirs.job.id, confidence: theirs.post.confidence, createdAt: theirs.post.createdAt, linked: true };
+  const closed = closedJobIds(db);
   const folds = foldsIn(db);
   const ok = found.filter(({ job: o }) => !skip(o) && !(ownJobs && folds.has(o.id)) && !closed.has(folds.get(o.id)?.root ?? o.id) && !sameBoardOtherPosting(o.url, me.url));
   const applied = appliedOf(db, ok.map((r) => r.job.id));
@@ -63,12 +67,12 @@ export function knownPost(
   return best ? { owner: best.job.id, confidence: best.post.confidence, createdAt: best.post.createdAt } : null;
 }
 
-/** The job a link that is no job is sure to be another post of: a known post the app would move by itself (Duplicates on, at or above its line).
+/** The job a link that is no job is sure to be another post of: one the person linked, or a known post the app would move by itself (Duplicates on, at or above its line).
  * A folded copy's post is not one: the job it folds into would list it nowhere. */
 export function sureKnownPost(db: DbHandle['db'], key: string, url: string): number | null {
   const p = db.select({ on: profile.dupAutoOn, min: profile.dupAutoMin }).from(profile).where(eq(profile.id, 1)).get()!;
-  const kp = p.on ? knownPost(db, key, { url }, { ownJobs: true }) : null;
-  return kp && kp.confidence >= p.min ? kp.owner : null;
+  const kp = knownPost(db, key, { url }, { ownJobs: true });
+  return kp && (kp.linked || (p.on && kp.confidence >= p.min)) ? kp.owner : null;
 }
 
 /** An answer ("not the same job") takes the owner's post off its list. Over a person's own removal it is `both`: their Undo cannot bring it
@@ -85,6 +89,10 @@ export function clearAnswerRemoved(db: Db, owner: number, key: string): void {
     removedBy: sql`case when ${jobPosts.removedBy} = 'both' then 'person' end`,
   }).where(and(atPost(owner, key), inArray(jobPosts.removedBy, ['answer', 'both']))).run();
 }
+
+/** The person has linked `key` to a job that is none of `family`, so it is not to come back on theirs. */
+export const linkedElsewhere = (db: Db, key: string, family: number[]): boolean =>
+  !!db.select({ id: jobPosts.id }).from(jobPosts).where(and(eq(jobPosts.urlKey, key), isNull(jobPosts.removedAt), isNotNull(jobPosts.linkedAt), notInArray(jobPosts.jobId, family))).get();
 
 /** The person's × on a post, and its Undo. A row already as asked is `done` with no write, except × over the answer's removal, which adds the
  * person to it (`both`) and keeps the answer's time. `answered`: only the answer's own Undo brings this one back. */
@@ -103,13 +111,15 @@ export function writePostRemoved(db: Db, jobId: number, key: string, removed: bo
 
 /** The job page's section: its live posts (employer's site first, then by site name) and where the newest posts run stands. A dismissed pair's
  * link is left out on read, so the answer's Undo brings it back. `folded`: the job's folded copies, which show whatever was searched and
- * win over a live post of the same link. */
-export function otherPostsOf(db: DbHandle['db'], jobId: number, folded: OtherPost[] = []): OtherPosts {
+ * win over a live post of the same link; `copies`: their ids, whose links the person linked show here too. */
+export function otherPostsOf(db: DbHandle['db'], jobId: number, folded: OtherPost[] = [], copies: number[] = []): OtherPosts {
+  const mine = copies.length ? or(eq(jobPosts.jobId, jobId), and(inArray(jobPosts.jobId, copies), isNotNull(jobPosts.linkedAt))) : eq(jobPosts.jobId, jobId);
   const live = db.select({ urlKey: jobPosts.urlKey, url: jobPosts.url, site: jobPosts.site, title: jobPosts.title, employer: jobPosts.employer })
-    .from(jobPosts).where(and(eq(jobPosts.jobId, jobId), isNull(jobPosts.removedAt))).all();
+    .from(jobPosts).where(and(mine, isNull(jobPosts.removedAt))).orderBy(sql`${jobPosts.jobId} = ${jobId} desc`, jobPosts.id).all();
   const skip = live.length ? dismissedKeys(db, jobId) : new Set<string>(); // a detail is polled: no pair read for an empty list
-  const posts = live.filter((p) => !skip.has(p.urlKey));
   const taken = new Set(folded.map((f) => f.urlKey));
+  const seen = new Set<string>();
+  const posts = live.filter((p) => !skip.has(p.urlKey) && !seen.has(p.urlKey) && !!seen.add(p.urlKey));
   const items = [...folded, ...posts.filter((p) => !taken.has(p.urlKey))]
     .sort((a, b) => Number(b.employer) - Number(a.employer) || a.site.localeCompare(b.site));
   const r = db.select({ state: runs.state, errorKind: runs.errorKind, finishedAt: runs.finishedAt, model: runs.model }).from(runs)

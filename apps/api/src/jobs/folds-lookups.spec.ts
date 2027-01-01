@@ -139,11 +139,11 @@ describe('jobForPage', () => {
     const r = job();
     const byApp = moved(r, { job: at_(gh('acme', 11)) }), okSame = moved(r, { job: at_(gh('acme', 12)) }), byYou = passed(r, 'duplicate', {}, at_(gh('acme', 13)));
     answer(okSame, true, r);
-    expect([find(url(byApp)), find(url(okSame)), find(url(byYou))]).toEqual([{ maybe: r }, { job: r }, { job: r }]);
+    expect([find(url(byApp)), find(url(okSame)), find(url(byYou))]).toEqual([{ maybe: r, other: true }, { job: r, other: true }, { job: r, other: true }]);
     // by board and id, on the page and in a frame
     const embed = (id: number) => `https://job-boards.greenhouse.io/embed/job_app?for=acme&token=${id}`;
     expect([find(embed(11)), find(embed(13)), find('https://acme.example/careers', embed(11)), find('https://acme.example/careers', embed(13))])
-      .toEqual([{ maybe: r }, { job: r }, { maybe: r }, { job: r }]);
+      .toEqual([{ maybe: r, other: true }, { job: r, other: true }, { maybe: r, other: true }, { job: r, other: true }]);
   });
 
   it('the original and its copy under one posting or one job number are one job; two different jobs are still none', () => {
@@ -160,7 +160,7 @@ describe('jobForPage', () => {
   it('a post found on a copy is a post of its job', () => {
     const r = job(), copy = moved(r);
     post(copy, 'https://zed.example/found-on-the-copy');
-    expect(find('https://zed.example/found-on-the-copy')).toEqual({ maybe: r });
+    expect(find('https://zed.example/found-on-the-copy')).toEqual({ maybe: r, other: true });
   });
 });
 

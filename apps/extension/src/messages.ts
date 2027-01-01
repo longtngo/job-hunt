@@ -18,13 +18,19 @@ export type Msg =
   // Fill the form (fill/runs.ts says which document of which tab may send each).
   | { type: 'fill-form'; n: number }
   | { type: 'fill-start' }
-  | { type: 'fill-ask'; fields: Record<string, unknown>[] }
+  // `resume`: after the page's job changed, whether the file of the one before is out of the form.
+  | { type: 'fill-ask'; fields: Record<string, unknown>[]; resume?: 'out' | 'stuck' }
   | { type: 'fill-poll' }
   | { type: 'fill-stop' }
   | { type: 'fill-state'; state: Record<string, unknown> }
   // From a frame being filled: is the page around it quiet?
   | { type: 'fill-quiet' }
   | { type: 'fill-do'; what: FillDo; id?: string }
+  // The page is another post of a job the person has (backlog 69): the jobs to pick from, the pick, and its Undo by the change's number.
+  | { type: 'fill-jobs' }
+  | { type: 'fill-link'; id: number }
+  | { type: 'fill-unlink' }
+  | { type: 'fill-link-undo'; change: number }
   // From a frame being filled: where its focused field (with a number naming it) and its send buttons stand.
   | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
 
@@ -49,6 +55,8 @@ export function isHttpUrl(value: unknown): value is string {
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
+
+const isId = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
 
 const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every(isFiniteNumber);
 
@@ -79,6 +87,8 @@ export function parseMessage(m: unknown): Msg | null {
     case 'fill-poll':
     case 'fill-stop':
     case 'fill-quiet':
+    case 'fill-jobs':
+    case 'fill-unlink':
       return { type: o.type };
     case 'fill-rects':
       return (o.field === null || numbers(o.field, 5)) && Array.isArray(o.submits) && o.submits.length <= 8 && o.submits.every((r) => numbers(r, 4))
@@ -86,7 +96,12 @@ export function parseMessage(m: unknown): Msg | null {
         : null;
     case 'fill-ask':
       // The app checks each field's shape.
-      return Array.isArray(o.fields) && o.fields.every(isPlainObject) ? { type: 'fill-ask', fields: o.fields } : null;
+      return Array.isArray(o.fields) && o.fields.every(isPlainObject)
+        ? { type: 'fill-ask', fields: o.fields, ...((o.resume === 'out' || o.resume === 'stuck') && { resume: o.resume }) } : null;
+    case 'fill-link':
+      return isId(o.id) ? { type: 'fill-link', id: o.id } : null;
+    case 'fill-link-undo':
+      return isId(o.change) ? { type: 'fill-link-undo', change: o.change } : null;
     case 'fill-state':
       return isPlainObject(o.state) ? { type: 'fill-state', state: o.state } : null;
     case 'fill-do': {

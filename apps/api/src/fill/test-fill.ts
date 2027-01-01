@@ -10,6 +10,9 @@ import type { Models } from '../ai/models';
 import { SavedAnswers } from '../apply/saved-answers';
 import { openDb } from '../db/db';
 import { jobs, profile, runs } from '../db/schema';
+import type { Enqueuer } from '../jobs/enqueuer';
+import { JobsService } from '../jobs/jobs.service';
+import { LinksService } from '../jobs/links.service';
 import type { JobResumeService } from '../resumes/job-resume.service';
 
 export const RESUME = 'Ada Byron. Ten years of TypeScript at Initech.';
@@ -60,6 +63,7 @@ export async function setup() {
     outOfDate: vi.fn(async (): Promise<Outdated | null> => null),
     answers: new SavedAnswers(h),
     jobResumes: null as unknown as JobResumeService,
+    links: null as unknown as LinksService,
     now: () => s.time,
     /** A stored job at `url`; `read`: its read run's state, with a post when done. */
     job(url: string, read: 'done' | 'queued' | 'running' | 'failed' | null = 'done', description = DESCRIPTION) {
@@ -80,6 +84,8 @@ export async function setup() {
   };
   s.applyEssay.mockImplementation(() => model(s.essay, () => s.onEssay, s.essayModel));
   s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay } as unknown as Models;
+  const enq = { onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, enqueue: () => 0 } as unknown as Enqueuer;
+  s.links = new LinksService(h, new JobsService(h, enq, s.now), enq, s.now);
   s.jobResumes = { outOfDate: s.outOfDate } as unknown as JobResumeService;
   return s;
 }

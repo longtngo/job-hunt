@@ -1,11 +1,12 @@
 // NFKC: full-width and other compatibility forms ("ＩＮＣ") read as their plain letters; a composed and a decomposed accent are one.
-const norm = (s: string | null | undefined): string => (s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+/** Lower-case words with one space between. */
+export const plainWords = (s: string | null | undefined): string => (s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
 /** One role posted on two sites shares this key: company and title each lowercased, every run of other characters (accents and other
  * letters are kept) made one space, and trimmed. Null when either is empty, so a blank never matches. */
 export function roleKey(company: string | null | undefined, title: string | null | undefined): string | null {
-  const c = norm(company);
-  const t = norm(title);
+  const c = plainWords(company);
+  const t = plainWords(title);
   return c && t ? `${c}\n${t}` : null;
 }
 
@@ -13,7 +14,7 @@ const SUFFIX = / (inc|incorporated|llc|llp|ltd|limited|corp|corporation|co|compa
 /** One key per company: "Datadog" and "Datadog, Inc." share it. Single letters are joined ("S.A." is "sa") and legal suffixes dropped
  * while more than one token remains. Empty for a blank name. */
 export function companyKey(name: string): string {
-  let k = norm(name);
+  let k = plainWords(name);
   // Unicode lookarounds, not \b: \b treats an accented letter as a word edge. The lookahead consumes nothing, so one pass joins "u s a".
   k = k.replace(/(?<![\p{L}\p{N}])(\p{L}) (?=\p{L}(?![\p{L}\p{N}]))/gu, '$1');
   while (SUFFIX.test(k)) k = k.replace(SUFFIX, '');

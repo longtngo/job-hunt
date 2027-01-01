@@ -52,7 +52,7 @@ export class ActivityService {
     }
     const rows = db.select({
       jobId: statusEvents.jobId, from: statusEvents.fromStatus, to: statusEvents.toStatus, outcome: statusEvents.outcome, note: statusEvents.note, undoJson: statusEvents.undoJson, at: statusEvents.at,
-      id: statusEvents.id, dupRun: statusEvents.dupRun, closed: isNotNull(statusEvents.closedJson), backFrom: statusEvents.backFrom,
+      id: statusEvents.id, dupRun: statusEvents.dupRun, closed: isNotNull(statusEvents.closedJson), backFrom: statusEvents.backFrom, linkId: statusEvents.linkId,
       dismissScore: statusEvents.dismissScore, dismissBelow: statusEvents.dismissBelow, refreshScore: statusEvents.refreshScore, byHand: jobs.byHand,
     }).from(statusEvents).innerJoin(jobs, eq(jobs.id, statusEvents.jobId)).orderBy(desc(statusEvents.at), desc(statusEvents.id)).all();
     // The run of the move right before each done -> initialized event of a job: that event is an answer's, not the user's own.
@@ -81,6 +81,8 @@ export class ActivityService {
         out.push(ev({ ...base, kind: 'added', who: name === undefined ? 'you' : 'app', text: r.byHand ? copy.addedByHand : name === undefined ? copy.linkAdded : `Found by search "${name}"` }));
       } else if (r.from === 'initialized' && r.to === 'ingested') {
         continue; // the system finishing a read
+      } else if (r.linkId !== null) {
+        out.push(ev({ ...base, detail: null, kind: 'status', who: 'you', text: 'Same job as another' }));
       } else if (r.to === 'done' && r.dupRun !== null) { // the AI moved a copy: never the user-choice wording below
         out.push(ev({ ...base, kind: 'status', who: 'app', text: movedText(matchOutput(moves.get(r.dupRun)), label) }));
       } else if (r.to === 'done' && r.closed) {

@@ -1902,3 +1902,87 @@ describe('the bar in the page around a frame (Task 11a review)', () => {
     expect(got()).toEqual([places]);
   });
 });
+
+describe('a page linked to a job (backlog 69)', () => {
+  const last = () => world.requests.filter((r) => r.method === 'POST').at(-1)!;
+  const told = () => world.said.filter((x) => x.message.type === 'fill-do').map((x) => [x.documentId, x.message]);
+  const used = (source: string) => ({ resume: { used: { source, name: 'x.pdf' } } });
+
+  it('the page is named by the browser, with its frame; the jobs, the link and its Undo go to the app, and the form is told', async () => {
+    const { top, child } = await going();
+    world.more = { near: [], rest: [], company: null };
+    expect(await send({ type: 'fill-jobs' }, top)).toMatchObject({ ok: true, picks: { near: [] } });
+    expect(last()).toMatchObject({ path: '/api/fill/jobs', body: { pageUrl: company.url, frameUrl: child.url } });
+    await send({ type: 'fill-ask', fields }, child);
+    world.more = { change: 5, own: true, from: 'Old' };
+    expect(await send({ type: 'fill-link', id: 12 }, top)).toEqual({ ok: true, change: 5, from: 'Old' });
+    expect(last()).toMatchObject({ path: '/api/fill/link', body: { jobId: 12, pageUrl: company.url, frameUrl: child.url } });
+    expect(told()).toEqual([[child.documentId, { type: 'fill-do', what: 'linked', own: true }]]);
+    expect([run()!.ids, calls('DELETE')]).toEqual([[], ['/api/fill/run-2']]); // what was asked for the job before
+    expect(await send({ type: 'fill-link-undo', change: 4 }, top)).toBeUndefined(); // no change of this run
+    world.more = { change: 5, off: true };
+    expect(await send({ type: 'fill-link-undo', change: 5 }, top)).toEqual({ ok: true });
+    expect(await send({ type: 'fill-link-undo', change: 5 }, top)).toBeUndefined();
+  });
+
+  it.each([['job', true], ['general', false]] as const)('the file in the form is of job 7 (its %s resume): the app is told so, and its own goes whatever the app says', async (source, own) => {
+    const { top, child } = await going();
+    world.more = { ...used(source), job: { id: 7, title: 'T', company: 'C', read: 'ready' } };
+    await send({ type: 'fill-ask', fields }, child);
+    world.more = { change: 5 };
+    await send({ type: 'fill-link', id: 12 }, top);
+    expect(last().body).toMatchObject({ jobId: 12, on: 7, attached: true });
+    expect(told()).toEqual([[child.documentId, { type: 'fill-do', what: 'linked', own }]]);
+  });
+
+  it('a yes given for another job is none of the next ask', async () => {
+    const { top, child } = await going();
+    world.maybe = 7;
+    await send({ type: 'fill-ask', fields }, child);
+    await send({ type: 'fill-do', what: 'job', id: '7' }, top);
+    world.maybe = undefined;
+    world.more = { change: 5 };
+    await send({ type: 'fill-link', id: 12 }, top);
+    world.more = {};
+    await send({ type: 'fill-ask', fields }, child);
+    expect(last().body).not.toHaveProperty('jobId');
+  });
+
+  it('linked already, by a try whose reply was lost: the form is told, and there is nothing to undo', async () => {
+    const { top, child } = await going();
+    world.more = { own: true };
+    expect(await send({ type: 'fill-link', id: 12 }, top)).toEqual({ ok: true });
+    expect([told(), (run() as { changes?: number[] }).changes]).toEqual([[[child.documentId, { type: 'fill-do', what: 'linked', own: true }]], []]);
+  });
+
+  it('nobody but the top document asks, and a refusal is passed on with nothing told to the form', async () => {
+    const { top, child } = await going();
+    for (const from of [child, frame(0, 'another', company.url)]) expect(await send({ type: 'fill-link', id: 12 }, from)).toBeUndefined();
+    expect(calls('POST')).toEqual([]);
+    world.more = { refused: 'It stays.' };
+    expect(await send({ type: 'fill-link', id: 12 }, top)).toEqual({ ok: false, reason: 'It stays.' });
+    world.more = { message: 'no' };
+    world.postStatus = 500;
+    expect(await send({ type: 'fill-link', id: 12 }, top)).toEqual({ ok: false });
+    world.postStatus = 409;
+    expect(await send({ type: 'fill-unlink' }, top)).toEqual({ ok: false, reason: 'no' });
+    expect(told()).toEqual([]);
+  });
+
+  it.each([
+    ['out', 'general', {}, undefined, undefined],
+    ['out', 'job', { off: true }, 'general', undefined],
+    ['stuck', 'general', {}, 'general', true],
+    ['stuck', 'job', {}, 'general', undefined],
+  ] as const)('the last file is %s, and was %s: what the next ask says of the resume', async (file, source, more, resume, attached) => {
+    world.more = used(source);
+    const { top, child } = await going();
+    await send({ type: 'fill-ask', fields }, child);
+    world.more = { change: 5, own: true, ...more };
+    await send({ type: 'fill-link', id: 12 }, top);
+    world.more = {};
+    await send({ type: 'fill-ask', fields, resume: file }, child);
+    const body = last().body as { resume?: string; attached?: true };
+    expect([body.resume, body.attached]).toEqual([resume, attached]);
+  });
+});

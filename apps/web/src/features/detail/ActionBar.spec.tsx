@@ -97,44 +97,44 @@ const ROWS: Row[] = [
   {
     name: 'to decide', d: detail(1),
     wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied'], narrow: ['Pass', 'Snooze', 'Open post', 'I applied'], main: 'I applied',
-    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Archive'],
-    on: { wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied', 'Apply for me'], narrow: ['Pass', 'Snooze', 'I applied', 'Apply for me'], main: 'Apply for me', narrowMenu: ['Open post', 'Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Archive'] },
+    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
+    on: { wide: ['Pass', 'Snooze for 1 day', 'Choose snooze time', 'Open post', 'I applied', 'Apply for me'], narrow: ['Pass', 'Snooze', 'I applied', 'Apply for me'], main: 'Apply for me', narrowMenu: ['Open post', 'Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'] },
   },
   {
     name: 'follow-up due', d: detail(1, { status: 'applied', followUpOn: '2000-01-02' }),
     wide: ['No reply, close', 'Follow up in 1 week', 'Follow up at another time', 'Open post', 'They replied'], narrow: ['No reply, close', 'Follow up in 1 week', 'They replied'], main: 'They replied',
-    menu: ['Ask about this job', 'Snooze', 'Change stage or finish', ...RUNS, 'Archive'],
-    narrowMenu: ['Open post', 'Ask about this job', 'Follow up Jan 2', 'Snooze', 'Change stage or finish', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Snooze', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
+    narrowMenu: ['Open post', 'Ask about this job', 'Follow up Jan 2', 'Snooze', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
   },
   {
     name: 'in a stage', d: detail(1, { status: 'screening' }),
     wide: ['Stage: Screening. Change', 'Open post'], narrow: ['Stage: Screening. Change', 'Open post'], main: null,
-    menu: ['Ask about this job', 'Set follow-up', 'Snooze', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Set follow-up', 'Snooze', ...RUNS, 'Same job as another...', 'Archive'],
   },
   {
     name: 'snoozed', d: detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2099-01-01T10:00:00Z' }),
     wide: ['Change date', 'Open post', 'Move back to Applied'], narrow: ['Change date', 'Open post', 'Move back to Applied'], main: 'Move back to Applied',
-    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
   },
   {
     name: 'filtered, low score', d: detail(1, { status: 'done', outcome: 'Abandoned', appMoved: true, score: 2 }), lists: { rejected: [LOW] },
     wide: ['Keep out', 'Open post', 'Move to Inbox'], narrow: ['Keep out', 'Open post', 'Move to Inbox'], main: 'Move to Inbox',
-    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
   },
   {
     name: 'a waiting copy', d: detail(1, { status: 'initialized', duplicateOf: other, stopped: true, score: null, scoreDetail: null }),
     wide: ['Same job', 'Open post', 'Different job'], narrow: ['Same job', 'Open post', 'Different job'], main: 'Different job',
-    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', 'Archive'],
+    menu: ['Ask about this job', 'Set follow-up', 'Change stage or finish', 'Same job as another...', 'Archive'],
   },
   {
     name: 'a copy the app filtered', d: detail(1, { status: 'done', outcome: 'Abandoned', appMoved: true, duplicateOf: other, moved: { eventId: 6, confidence: 94 }, score: null, scoreDetail: null }), lists: { rejected: [], duplicates: [COPY] },
     wide: ['Same job', 'Open post', 'Different job'], narrow: ['Same job', 'Open post', 'Different job'], main: 'Different job',
-    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
   },
   {
     name: 'finished', d: detail(1, { status: 'done', outcome: 'Rejected', ended: 'rejected' }),
     wide: ['Open post', 'Move back to Inbox'], narrow: ['Open post', 'Move back to Inbox'], main: null,
-    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Archive'],
+    menu: ['Ask about this job', 'Change stage or finish', ...RUNS, 'Same job as another...', 'Archive'],
   },
 ];
 
