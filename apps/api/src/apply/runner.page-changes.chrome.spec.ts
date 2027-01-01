@@ -6,7 +6,7 @@ import { fakeModels, type Models } from '../ai/models';
 import { ApplyRunner as ApplyRunnerClass, type ApplyRunner } from './runner';
 
 const ApplyRunnerProto = ApplyRunnerClass.prototype as unknown as { settle: () => Promise<void> };
-import { NE, OK_PAGE } from './test/forms';
+import { NE, OK_PAGE } from '../fill/test/forms';
 import { withRunner } from './test/host';
 
 const T = 60_000;

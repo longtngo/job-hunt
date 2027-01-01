@@ -3,10 +3,10 @@
 // own upload there is blocked and the run stops needs-file; an attach passes under the gate's allowance, as a draft.
 import { describe, expect, it } from 'vitest';
 import { AttachError, type ApplyRunner } from './runner';
-import { GH_FIRST_NAME, ghPage, ghUploaded, ghUpload } from './test/react-select';
-import { until } from './test/forms';
+import { GH_FIRST_NAME, ghPage, ghUploaded, ghUpload } from '../fill/test/react-select';
+import { until } from '../fill/test/forms';
 import { posts, type FakeHost, withRunner } from './test/host';
-import type { Forms, Gated } from './test/forms';
+import type { Forms, Gated } from '../fill/test/forms';
 
 const T = 90_000;
 /** Greenhouse's on-change upload, `delay` ms after the change; the Attach button opens the hidden input's chooser. */

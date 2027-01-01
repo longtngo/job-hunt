@@ -6,7 +6,7 @@ import type { LanguageModel } from 'ai';
 import { fakeModels, type Models } from '../ai/models';
 import { type ApplyRunner, looksFinal, needsReview } from './runner';
 
-import { ind, NE, OK_PAGE, until } from './test/forms';
+import { ind, NE, OK_PAGE, until } from '../fill/test/forms';
 import { posts, withRunner } from './test/host';
 
 const T = 60_000;

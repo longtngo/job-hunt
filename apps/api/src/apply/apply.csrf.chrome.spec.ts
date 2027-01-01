@@ -7,9 +7,9 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { configureApp } from '../app/configure';
 import { ApplyController } from './apply.controller';
 import { ApplyService } from './apply.service';
-import { SavedAnswers } from './saved-answers';
+import { SavedAnswers } from '../fill/saved-answers';
 import { Gate } from './gate';
-import { withGated } from './test/forms';
+import { withGated } from '../fill/test/forms';
 
 type Hit = { method: string; path: string; site: string | undefined; status: number };
 const hits: Hit[] = [];

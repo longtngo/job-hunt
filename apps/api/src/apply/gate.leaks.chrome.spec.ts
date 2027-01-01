@@ -1,7 +1,7 @@
 // Known leaks the gate does not prevent (design limitation 12): GET subresources, WebSocket frames and subframe GET
 // documents still leave after the first fill. These assert the leak, so a change in it is noticed.
 import { describe, expect, it } from 'vitest';
-import { agentFill, eventsOf, NE, seen, startForms, withGated } from './test/forms';
+import { agentFill, eventsOf, NE, seen, startForms, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 

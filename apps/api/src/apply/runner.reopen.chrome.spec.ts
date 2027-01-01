@@ -4,9 +4,9 @@
 import { createServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { NE, OK_PAGE, until, wait } from './test/forms';
+import { NE, OK_PAGE, until, wait } from '../fill/test/forms';
 import type { ApplyRunner } from './runner';
-import type { Gated } from './test/forms';
+import type { Gated } from '../fill/test/forms';
 import { posts, withQuickRunner as withRunner } from './test/host';
 
 const T = 90_000;

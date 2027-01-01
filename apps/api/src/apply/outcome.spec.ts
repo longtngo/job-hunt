@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { rsHelper } from '@jh/shared';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import type { Field, PageRead } from './extract';
+import type { Field, PageRead } from '../fill/extract';
 import type { Pass } from './gate';
 import { awaitOutcome, type Before, confirmationOf, decideHandBack, decideOutcome, type Evidence, sentRecord } from './outcome';
 

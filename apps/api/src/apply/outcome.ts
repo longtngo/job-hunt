@@ -5,7 +5,7 @@ import type { ApplyRecord } from '@jh/shared';
 import type { Page } from 'playwright';
 import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
-import { CONFIRMATION, readPage, type PageRead } from './extract';
+import { CONFIRMATION, readPage, type PageRead } from '../fill/extract';
 import type { Gate, Pass } from './gate';
 
 export type Before = { read: PageRead; formSeen: boolean; at: number /* forward click time */ };

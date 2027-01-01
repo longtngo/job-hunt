@@ -1,7 +1,7 @@
 // The gate on real headless Chrome: sends a page makes in the background (fetch, beacon, ping, workers) after the
 // agent's first fill, outside any window. Each test is its catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
-import { agentFill, eventsOf, NE, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, NE, seen, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string, resourceType?: string) =>

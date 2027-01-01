@@ -7,8 +7,8 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
-import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
-import { NE, OK_PAGE, until } from './test/forms';
+import { ASHBY_CSS, ASHBY_LIVE } from '../fill/test/ashby-live';
+import { NE, OK_PAGE, until } from '../fill/test/forms';
 import { essaysAsked, type FakeHost, posts, withRunner } from './test/host';
 
 const T = 60_000;

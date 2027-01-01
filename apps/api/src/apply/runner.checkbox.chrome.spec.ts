@@ -1,8 +1,8 @@
 // The runner on Ashby's checkbox-group questions, on real headless Chrome: an answer ticks the chosen option's own input
 // and no other, in its group or any other (two groups both have an "Other"), and a retry round leaves it as it was.
 import { describe, expect, it } from 'vitest';
-import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
-import { NE, OK_PAGE } from './test/forms';
+import { ASHBY_CSS, ASHBY_LIVE } from '../fill/test/ashby-live';
+import { NE, OK_PAGE } from '../fill/test/forms';
 import { answering, posts, withRunner } from './test/host';
 import type { ApplyRunner } from './runner';
 

@@ -3,8 +3,8 @@
 // fixture host has no upload rule in the gate, so the agent's upload there is blocked unless UNGATED=1.
 import { Logger } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import { GH_FIRST_NAME, ghPage, ghUpload } from './test/react-select';
-import { until } from './test/forms';
+import { GH_FIRST_NAME, ghPage, ghUpload } from '../fill/test/react-select';
+import { until } from '../fill/test/forms';
 import { posts, type FakeHost, withRunner } from './test/host';
 import type { ApplyRunner } from './runner';
 

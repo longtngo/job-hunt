@@ -5,7 +5,7 @@ import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Pass } from './gate';
 import { type ApplyRunner, SIGN_IN_URL } from './runner';
-import { NE, OK_PAGE, until, wait } from './test/forms';
+import { NE, OK_PAGE, until, wait } from '../fill/test/forms';
 import { answering, type FakeHost, posts, withQuickRunner as withRunner } from './test/host';
 
 const T = 90_000;

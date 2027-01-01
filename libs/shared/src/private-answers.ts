@@ -1,5 +1,5 @@
 // What a question asks for that is never saved, in the browser or in the app: self-identification, passwords and codes (backlog 287). The same
-// words hold these from the AI (apps/api apply/held.ts, apply/resolve.ts, fill/policy.ts). The page is hostile: every text here is its own.
+// words hold these from the AI (apps/api fill/held.ts, fill/resolve.ts, fill/policy.ts). The page is hostile: every text here is its own.
 import { type Field, isSecret, REQUIRED_MARK } from './form-scan';
 
 const AGE = String.raw`(?:16|18|21|eighteen|twenty[- ]one)(?: \((?:16|18|21)\))?`;

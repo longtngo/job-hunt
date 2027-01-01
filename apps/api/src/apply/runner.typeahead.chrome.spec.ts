@@ -3,13 +3,13 @@
 import type { LanguageModel } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
-import type { FillPlan } from './resolve';
-import { ASHBY_CSS } from './test/ashby-live';
-import { NE, OK_PAGE, on, until } from './test/forms';
+import type { FillPlan } from '../fill/resolve';
+import { ASHBY_CSS } from '../fill/test/ashby-live';
+import { NE, OK_PAGE, on, until } from '../fill/test/forms';
 import { type ApplyRunner, pick } from './runner';
-import { savedKey } from './saved-answers';
+import { savedKey } from '../fill/saved-answers';
 import { type FakeHost, posts, withRunner } from './test/host';
-import { typeahead } from './test/typeahead';
+import { typeahead } from '../fill/test/typeahead';
 
 const T = 60_000;
 const UK = ['United Arab Emirates', 'United Kingdom', 'United States'];

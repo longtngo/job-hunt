@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { startFixtureServer, type Route } from '../../test/fixture-server';
-import { Gate, type GateEvent } from '../gate';
+import { Gate, type GateEvent } from '../../apply/gate';
 
 export type FormRoute = Route | ((q: { method: string; url: string; body: string; headers: IncomingHttpHeaders }) => Route | Promise<Route>);
 

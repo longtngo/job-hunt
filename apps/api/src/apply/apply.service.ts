@@ -30,7 +30,7 @@ import { APPLY_BROWSER, APPLY_GATE, APPLY_PROFILE, dropSessions } from './apply-
 import { clearUnsent } from './cleanup';
 import type { Gate } from './gate';
 import { ApplyRunner, AttachError, type RunHost, type RunnerOpts } from './runner';
-import { SavedAnswers, savedKey } from './saved-answers';
+import { SavedAnswers, savedKey } from '../fill/saved-answers';
 
 export const APPLY_OPTS = Symbol('APPLY_OPTS');
 const OFF = 'Apply for me is off. Turn it on in Settings, Labs.';

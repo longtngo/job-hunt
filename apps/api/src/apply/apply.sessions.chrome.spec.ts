@@ -13,8 +13,8 @@ import { applyBrowserFor } from './apply-browser';
 import { ApplyService } from './apply.service';
 import { Gate } from './gate';
 import { ApplyRunner } from './runner';
-import { SavedAnswers } from './saved-answers';
-import { NE, OK_PAGE, startForms, wait } from './test/forms';
+import { SavedAnswers } from '../fill/saved-answers';
+import { NE, OK_PAGE, startForms, wait } from '../fill/test/forms';
 import { TIMING } from './test/host';
 
 const T = 120_000;

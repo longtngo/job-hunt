@@ -2,7 +2,7 @@
 // worker) passes as a draft; a subframe, another page and everything else is decided as without it.
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import { eventsOf, type Forms, type Gated, seen, withGated } from './test/forms';
+import { eventsOf, type Forms, type Gated, seen, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 /** A multipart POST of one file part (or the given method/headers) from `where`; resolves 'ok' or 'fail'. */

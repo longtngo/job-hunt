@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { fakeModels } from '../ai/models';
 import type { Gate } from './gate';
 import { ApplyRunner, shoot } from './runner';
-import { NE, OK_PAGE, until, wait, withGated } from './test/forms';
+import { NE, OK_PAGE, until, wait, withGated } from '../fill/test/forms';
 import { fakeHost, type FakeHost, posts, TIMING, withRunner } from './test/host';
 
 const T = 60_000;

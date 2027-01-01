@@ -3,7 +3,7 @@
 // catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
 import { Gate } from './gate';
-import { agentFill, eventsOf, type FormRoute, type Forms, type Gated, ind, launchGated, NE, OK_PAGE, seen, startForms } from './test/forms';
+import { agentFill, eventsOf, type FormRoute, type Forms, type Gated, ind, launchGated, NE, OK_PAGE, seen, startForms } from '../fill/test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });

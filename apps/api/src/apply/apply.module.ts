@@ -8,7 +8,7 @@ import { ApplyController } from './apply.controller';
 import { APPLY_BROWSER, APPLY_GATE, applyBrowserFor, appPortsOf } from './apply-browser';
 import { APPLY_OPTS, ApplyService, type ApplyOpts } from './apply.service';
 import { Gate } from './gate';
-import { SavedAnswers } from './saved-answers';
+import { SavedAnswers } from '../fill/saved-answers';
 
 @Module({
   imports: [PipelineModule, ProfileModule, JobsModule],

@@ -2,7 +2,7 @@
 // (Ashby) gets it; a mutation or any other POST is blocked, and so is the query once a value is filled or typed or a send
 // window has opened.
 import { describe, expect, it } from 'vitest';
-import { agentFill, eventsOf, type Forms, type Gated, NE, seen, until, withGated } from './test/forms';
+import { agentFill, eventsOf, type Forms, type Gated, NE, seen, until, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });

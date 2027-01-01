@@ -7,8 +7,8 @@ import { Logger } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
-import { savedKey } from './saved-answers';
-import { type Forms, NE, OK_PAGE } from './test/forms';
+import { savedKey } from '../fill/saved-answers';
+import { type Forms, NE, OK_PAGE } from '../fill/test/forms';
 import { answering, type FakeHost, posts, withRunner } from './test/host';
 
 const T = 60_000;

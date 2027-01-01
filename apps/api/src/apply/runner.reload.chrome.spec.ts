@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { ApplyRunner } from './runner';
-import { eventsOf, NE, OK_PAGE, until, wait } from './test/forms';
+import { eventsOf, NE, OK_PAGE, until, wait } from '../fill/test/forms';
 import { type FakeHost, posts, withQuickRunner as withRunner } from './test/host';
 
 const T = 90_000;

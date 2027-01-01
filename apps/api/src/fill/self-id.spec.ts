@@ -2,7 +2,7 @@ import { ApplyDetails, type SavedAnswer } from '@jh/shared';
 import { describe, expect, it } from 'vitest';
 import { applyAi, CANDIDATE, isDecline, isVoluntary, type MapOut, mapInputs, resolveRules, selfIdTopic, type SelfIdTopic } from './resolve';
 import type { Field } from './extract';
-import { leftWhy } from '../fill/policy';
+import { leftWhy } from './policy';
 import { BASE, DON, I4, ON, planOf, ROWS, row, rulePlan, TODAY } from './self-id.fixture';
 
 const CHANGED = [22, 45, 46, 50, 51, 52, 53, 54, 55, 57, 58, 60, 63, 64, 65, 66, 68, 69, 70, 72, 73, 74, 75, 79, 81, 82, 83, 84, 85, 86, 88, 98, 101, 103, 104, 111, 112];

@@ -1,10 +1,10 @@
 // What the AI may answer and be told (design §3 policy, I5, I18), pure. The page is hostile: every text here is its own.
 // Runs before any AI input is built, on the page's fields and on each saved question before it may be sent. The words that
-// hold a question for both fillers are in apply/held.ts.
+// hold a question for both fillers are in held.ts.
 import type { ApplyDetails, FillField, LeftWhy, SavedAnswer } from '@jh/shared';
 import { asksSelfId, clean } from '@jh/shared/private-answers';
-import { gate, isCut, isPay } from '../apply/held';
-import { aimOf, classOf, selfIdTopic } from '../apply/resolve';
+import { gate, isCut, isPay } from './held';
+import { aimOf, classOf, selfIdTopic } from './resolve';
 export { clean };
 
 /** Why this question is never sent to the AI and is left for the user; null: it may go on to the rules and the AI.

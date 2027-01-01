@@ -3,7 +3,7 @@
 import { Logger } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeModels } from '../ai/models';
-import type { Field } from './extract';
+import type { Field } from '../fill/extract';
 import { ApplyRunner, type RunnerOpts } from './runner';
 
 const field: Field = { id: 'f1', kind: 'textarea', label: 'Explain any criminal convictions', name: null, required: true, options: [], value: '', stamped: false, userValue: false, formValue: '', attrs: '', placeholder: null, section: '' };

@@ -4,11 +4,11 @@ import type { LanguageModel } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
-import { savedKey } from './saved-answers';
-import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
-import { NE, until, wait } from './test/forms';
+import { savedKey } from '../fill/saved-answers';
+import { ASHBY_CSS, ASHBY_LIVE } from '../fill/test/ashby-live';
+import { NE, until, wait } from '../fill/test/forms';
 import { answering, type FakeHost, withRunner } from './test/host';
-import { ghPage, ghUploaded, rsBox } from './test/react-select';
+import { ghPage, ghUploaded, rsBox } from '../fill/test/react-select';
 
 const T = 60_000;
 const withAlways: typeof withRunner = (routes, o, body) => withRunner(routes, { stop: 'always', ...o }, body);

@@ -16,7 +16,7 @@ import { GREENHOUSE_COPY, IntegrationsService } from '../integrations/integratio
 import { LinkedinLane } from '../reader/linkedin-lane';
 import type { Gate } from './gate';
 import { ApplyRunner, AttachError, type RunnerOpts } from './runner';
-import { SavedAnswers } from './saved-answers';
+import { SavedAnswers } from '../fill/saved-answers';
 
 /** A runner that only talks to its host: each test drives the states through `o.host`. */
 class FakeRunner {

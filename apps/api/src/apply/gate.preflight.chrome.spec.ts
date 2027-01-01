@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
-import { eventsOf, type Forms, type Gated, launchGated, withGated } from './test/forms';
+import { eventsOf, type Forms, type Gated, launchGated, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST' };

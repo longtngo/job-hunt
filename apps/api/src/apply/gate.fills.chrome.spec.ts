@@ -1,7 +1,7 @@
 // The gate on real headless Chrome (port 0, offline but loopback): a fill that triggers a submit or a navigation is
 // blocked after the agent's first fill, outside any window. Each test is its catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
-import { agentFill, eventsOf, type Forms, type Gated, NE, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, type Forms, type Gated, NE, seen, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });

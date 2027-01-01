@@ -1,7 +1,7 @@
 // The gate on real headless Chrome across targets: iframes (same site and a second site, 127.0.0.2, in its own
 // process), popups, and pages that close. After the agent's first fill, outside any window, unless the row says.
 import { describe, expect, it } from 'vitest';
-import { agentFill, eventsOf, type Forms, NE, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, type Forms, NE, seen, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });

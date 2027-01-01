@@ -1,7 +1,7 @@
 // The gate on real headless Chrome around navigation: the runner's own navigation window (goto, Apply click), and the
 // redirects and late frames a job post makes on its own. Each test is its catalog row (safety, then correctness).
 import { describe, expect, it } from 'vitest';
-import { agentFill, eventsOf, seen, withGated } from './test/forms';
+import { agentFill, eventsOf, seen, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const evt = (verdict: string, method: string, path: string) => expect.objectContaining({ verdict, method, path });

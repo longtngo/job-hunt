@@ -5,7 +5,7 @@ import { fakeModels, type Models } from '../../ai/models';
 import type { RunJson } from '../../db/schema';
 import type { ResumeFile } from '../../resumes/current';
 import { ApplyRunner, type RunHost, type RunnerOpts } from '../runner';
-import { type FormRoute, type Forms, type Gated, withGated } from './forms';
+import { type FormRoute, type Forms, type Gated, withGated } from '../../fill/test/forms';
 
 type State = 'running' | 'waiting' | 'review' | 'stopped' | 'confirm';
 

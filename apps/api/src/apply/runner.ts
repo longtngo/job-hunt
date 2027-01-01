@@ -35,14 +35,14 @@ import { untilAborted } from '../reader/linkedin-browser';
 import { within } from '../reader/linkedin-lane';
 import { dispatchInput } from '../reader/live-view';
 import { clearUnsent } from './cleanup';
-import { atSignInWall, pressesSend, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Control, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from './extract';
+import { atSignInWall, pressesSend, CONFIRMATION, control, field, GREENHOUSE_HOSTS, type Control, type Field, isSecret, type PageRead, pairPressed, readPage, rsShows } from '../fill/extract';
 import type { Gate, UserRequest } from './gate';
 import { awaitOutcome, confirmationOf, decideHandBack, sendsOf, sentRecord } from './outcome';
 import { UPLOAD_MS, UploadTracker, type UploadMs } from './uploads';
 import type { ResumeFile, Source } from '../resumes/current';
-import { mapLeftover } from './ai-map';
-import { heldCount } from './held';
-import { type Aim, aimOf, aimText, ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, sends, theirs, unmarked } from './resolve';
+import { mapLeftover } from '../fill/ai-map';
+import { heldCount } from '../fill/held';
+import { type Aim, aimOf, aimText, ask, type FillPlan, matchOption, resolveRules, resumeSlot, type ResolveCtx, sends, theirs, unmarked } from '../fill/resolve';
 
 export interface RunHost {
   job(): { company: string; title: string; url: string; description: string; ingested: boolean }; // re-read from the DB on every call (I18)

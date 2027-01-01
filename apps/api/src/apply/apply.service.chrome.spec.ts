@@ -9,8 +9,8 @@ import { makeFixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { ApplyService } from './apply.service';
 import { ApplyRunner } from './runner';
-import { SavedAnswers } from './saved-answers';
-import { NE, withGated } from './test/forms';
+import { SavedAnswers } from '../fill/saved-answers';
+import { NE, withGated } from '../fill/test/forms';
 import { TIMING } from './test/host';
 
 const T = 120_000;

@@ -1,7 +1,7 @@
 // The runner's entry and policy over the catalogs' fixtures (correctness "Field extraction", "Apply entry", "Forward
 // controls"), on real headless Chrome behind the gate. `always` unless a test says otherwise.
 import { describe, expect, it } from 'vitest';
-import { ind, NE, OK_PAGE } from './test/forms';
+import { ind, NE, OK_PAGE } from '../fill/test/forms';
 import { answering, posts, withRunner } from './test/host';
 
 /** withRunner under `always` unless the test sets `stop`. */

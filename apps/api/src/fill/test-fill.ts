@@ -7,7 +7,7 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { eq } from 'drizzle-orm';
 import { vi } from 'vitest';
 import type { Models } from '../ai/models';
-import { SavedAnswers } from '../apply/saved-answers';
+import { SavedAnswers } from './saved-answers';
 import { openDb } from '../db/db';
 import { jobs, profile, runs } from '../db/schema';
 import type { Enqueuer } from '../jobs/enqueuer';

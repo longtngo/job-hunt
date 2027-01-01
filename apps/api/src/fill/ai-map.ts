@@ -4,7 +4,7 @@
 import { type ApplyDetails, ApplyMapOutput, prompts, type SavedAnswer } from '@jh/shared';
 import type { Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
-import { leaks, mayTell } from '../fill/policy';
+import { leaks, mayTell } from './policy';
 import type { Field } from './extract';
 import { clean } from '@jh/shared/private-answers';
 import { seriousTopics } from './held';

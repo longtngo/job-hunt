@@ -4,7 +4,7 @@ import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import type { ApplyReason } from '@jh/shared';
 import { clearUnsent, STORAGE_TYPES } from './cleanup';
-import { ind, NE, wait } from './test/forms';
+import { ind, NE, wait } from '../fill/test/forms';
 import { answering, type FakeHost, withRunner } from './test/host';
 import type { ApplyRunner } from './runner';
 

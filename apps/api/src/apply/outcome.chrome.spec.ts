@@ -2,9 +2,9 @@
 // row (correctness "After a release", then safety "I12"): the agent fills, `before` is read, a release window opens
 // around the forward click, and awaitOutcome runs with a 4 s poll standing in for the design's 15 s.
 import { describe, expect, it } from 'vitest';
-import { control, readPage } from './extract';
+import { control, readPage } from '../fill/extract';
 import { awaitOutcome, type Before, decideHandBack } from './outcome';
-import { agentFill, eventsOf, type FormRoute, type Forms, type Gated, ind, NE, OK_PAGE, withGated } from './test/forms';
+import { agentFill, eventsOf, type FormRoute, type Forms, type Gated, ind, NE, OK_PAGE, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 const POLL = 4000;

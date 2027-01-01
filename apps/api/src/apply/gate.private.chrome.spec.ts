@@ -4,7 +4,7 @@
 // so the gate reads Network.responseReceived on the page's own session.
 import { describe, expect, it } from 'vitest';
 import { Gate, nonPublic } from './gate';
-import { eventsOf, withGated } from './test/forms';
+import { eventsOf, withGated } from '../fill/test/forms';
 
 const T = 30_000;
 // `probe.test` is a DNS name that resolves to loopback, as 127.0.0.1.nip.io would.

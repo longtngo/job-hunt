@@ -4,8 +4,8 @@ import type { LanguageModel } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { fakeModels, type Models } from '../ai/models';
 import type { ApplyRunner } from './runner';
-import { ASHBY_CSS, ASHBY_LIVE } from './test/ashby-live';
-import { eventsOf, ind, NE, OK_PAGE } from './test/forms';
+import { ASHBY_CSS, ASHBY_LIVE } from '../fill/test/ashby-live';
+import { eventsOf, ind, NE, OK_PAGE } from '../fill/test/forms';
 import { posts, withRunner } from './test/host';
 
 const T = 60_000;

@@ -5,12 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { applyBrowserFor } from '../apply/apply-browser';
 import { ApplyService } from '../apply/apply.service';
 import { Gate } from '../apply/gate';
-import { SavedAnswers } from '../apply/saved-answers';
+import { SavedAnswers } from '../fill/saved-answers';
 import { fakeModels } from '../ai/models';
 import { type Fixture, makeFixture } from '../jobs/test-helpers';
 import { ProfileService } from '../profile/profile.service';
 import { LinkedinLane } from '../reader/linkedin-lane';
-import { startForms, wait } from '../apply/test/forms';
+import { startForms, wait } from '../fill/test/forms';
 import { GreenhouseViewer, selfCheck } from './greenhouse-viewer';
 import { IntegrationsService } from './integrations.service';
 

@@ -8,13 +8,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ApplyRunner } from './runner';
 import type { LanguageModel } from 'ai';
 import { fakeModels, type Models } from '../ai/models';
-import { ind, NE, OK_PAGE, wait } from './test/forms';
+import { ind, NE, OK_PAGE, wait } from '../fill/test/forms';
 import { answering, type FakeHost, posts, withRunner } from './test/host';
 
 /** The forced second read of the identified form's document throws `forced` times (a navigation between the reads). */
 const fail = vi.hoisted(() => ({ forced: 0, thrown: 0, hold: null as Promise<void> | null, held: false }));
-vi.mock('./extract', async (orig) => {
-  const m = await orig<typeof import('./extract')>();
+vi.mock('../fill/extract', async (orig) => {
+  const m = await orig<typeof import('../fill/extract')>();
   return {
     ...m,
     readPage: async (...a: Parameters<typeof m.readPage>) => {

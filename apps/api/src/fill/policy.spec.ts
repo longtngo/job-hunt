@@ -1,5 +1,5 @@
 import type { ApplyDetails, FillField, LeftWhy, SavedAnswer } from '@jh/shared';
-import { row } from '../apply/self-id.fixture';
+import { row } from './self-id.fixture';
 import { clean, leaks, leftWhy, mayTell } from './policy';
 
 const field = (label: string, o: Partial<FillField> = {}): FillField => ({ id: '1', kind: 'text', label, name: null, required: false, options: [], value: '', stamped: false, userValue: false, formValue: '', attrs: '', placeholder: null, section: '', ...o });
