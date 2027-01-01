@@ -8,7 +8,7 @@ import { keepFromPage, raise, SETTLE_MS, trusted, unwatch, watch } from '../cont
 import { deepActive, holdEnter, inOurs, OUR_HOSTS, typing } from '../content/submit-guard';
 import { aiWords, TEXTS } from '../texts';
 import type { createEngine, Entry } from './engine';
-import { elementsOf, guarded, onePass, standIn } from './write';
+import { elementsOf, guarded, labelsOf, onePass, standIn } from './write';
 
 type Engine = Pick<ReturnType<typeof createEngine>, 'entries' | 'clearable' | 'words' | 'check' | 'clear' | 'putBack' | 'blur' | 'next'>;
 type Act = 'ok' | 'ghost' | 'clear' | 'back';
@@ -227,6 +227,8 @@ function view(e: Entry, run: string): View | undefined {
         ...(e.why && { why: TEXTS.why[e.why] }),
       };
     }
+    case 'unread':
+      return { mark: 'left', tag: { word: TEXTS.tagUnread, tone: 'left', icon: 'ask' } };
     case 'stuck':
       return {
         mark: 'left',
@@ -267,7 +269,7 @@ function seenAt(el: HTMLInputElement): { at: Element[]; clips: Element[] } {
   if (known && known.at.every((a) => a.isConnected && a.getBoundingClientRect().width > 0)) return known;
   const choice = el.type === 'radio' || el.type === 'checkbox';
   const kind = el.getAttribute('role') === 'combobox' ? 'combobox' : el.type === 'file' ? 'file' : 'text';
-  const at = [standIn(el, kind), ...(choice ? (el.labels ?? []) : [])];
+  const at = [standIn(el, kind), ...(choice ? labelsOf(el) : [])];
   const clips: Element[] = [];
   for (let p = at[0].parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
     const s = getComputedStyle(p);
@@ -391,7 +393,7 @@ export function createOverlay(engine: Engine) {
   const found = new Map<string, HTMLElement[]>();
   function fieldsOf(entries: Entry[]): void {
     // An empty list passes `every`: a form that was out of the page is searched for again.
-    const held = (id: string) => found.get(id)?.length && found.get(id)!.every((el) => el.isConnected && el.getAttribute('data-jh-f') === id);
+    const held = (id: string) => found.get(id)?.length && found.get(id)!.every((el) => el.isConnected && (el.getAttribute('data-jh-f') ?? el.getAttribute('data-jh-g')) === id);
     if (entries.every((e) => held(e.id))) return;
     onePass(() => entries.forEach((e) => found.set(e.id, elementsOf(e.id))));
   }

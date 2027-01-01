@@ -193,7 +193,8 @@ export const mouse = (d: Drawn) => page.mouse.click(d.x + d.w / 2, d.y + d.h / 2
 /** A real click, after the 700 ms a control has to have stood there. */
 export async function click(word: string, label: string): Promise<void> {
   await button(word, label);
-  await wait(900);
+  // 700 ms from when Chrome says it is seen, which took up to 220 ms more (measured).
+  await wait(1_100);
   await mouse(await button(word, label));
 }
 export const middle = async (selector: string): Promise<[number, number]> => {

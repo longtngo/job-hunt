@@ -7,7 +7,7 @@ import { idle, type TopIdle } from './dropdown';
 import { createEngine, type EngineIo, type Kept } from './engine';
 import { createOverlay } from './overlay';
 import { watchSends } from './send-watch';
-import { elementsOf, locate, onePass, readBack, readFields, restore, sleep, touched, gave, gestureSince, writeField } from './write';
+import { elementsOf, gaps, locate, onePass, readBack, readFields, restore, sleep, touched, gave, gestureSince, writeField } from './write';
 
 const SETTLE_MS = 500;
 const LATEST_MS = 2_000;
@@ -175,8 +175,8 @@ function boot(): Fill {
         set: (el, kept) => (mine === engine ? memory.set(el, kept) : memory),
         delete: (el) => mine === engine && memory.delete(el),
       },
-      readFields, element, locate, held, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
-      ask: (fields, resume) => send({ type: 'fill-ask', fields, ...(resume && { resume }) }),
+      readFields, gaps, element, locate, held, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
+      ask: (fields, resume) => send({ type: 'fill-ask', fields, gaps: gaps().map(({ kind, required }) => ({ kind, required })), ...(resume && { resume }) }),
       poll: () => send({ type: 'fill-poll' }),
       stop: () => {
         if (!hearing && mine === engine) void send({ type: 'fill-stop' });

@@ -1,11 +1,11 @@
 // One fill run in one document, as logic only (design §4 "Extension", I7, I8, I11, I14, I15, I16). The page, the app and
 // the worker are all behind `io`. No value of the user goes into a report.
 import type { FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
-import type { Field } from '@jh/shared/form-scan';
+import type { Field, Gap } from '@jh/shared/form-scan';
 import { neverSaved } from '@jh/shared/private-answers';
 import type { NotedAnswer } from '../messages';
 import type { AskResult } from './api';
-import { canReturn } from './choice';
+import { canReturn, opens } from './choice';
 import type { held } from '../content/submit-guard';
 import type { idle, TopIdle } from './dropdown';
 import type { PollReply } from './runs';
@@ -31,7 +31,7 @@ const GONE_KEPT = 100;
 /** The app takes 2 MB. */
 const MAX_BODY = 1_800_000;
 
-export type EntryState = 'yours' | 'ai' | 'checked' | 'edited' | 'typed' | 'left' | 'writing' | 'cleared' | 'stuck';
+export type EntryState = 'yours' | 'ai' | 'checked' | 'edited' | 'typed' | 'left' | 'writing' | 'cleared' | 'stuck' /* a question the reader saw and could not read (backlog 5) */ | 'unread';
 /** Why an ask was not taken, as said under its fields. */
 type Unsent = 'unreached' | 'app-busy' | 'app-old' | 'app-failed';
 const UNSENT: Record<string, Unsent> = { busy: 'app-busy', 'old-app': 'app-old', failed: 'app-failed' };
@@ -66,6 +66,8 @@ export type EngineIo = {
   /** By element, for the life of the document: a later run takes its own writes up again. */
   memory?: Pick<WeakMap<Element, Kept>, 'get' | 'set' | 'delete'>;
   readFields: typeof readFields;
+  /** What the last read of the page saw asked and could not read, without those the person has answered since. */
+  gaps?: () => Gap[];
   /** The first element of the field that carries this id. */
   element: (id: string) => Element | undefined;
   /** Which element a question is, for one whose element is gone. */
@@ -103,19 +105,21 @@ const toCheck = (e: Entry) => e.state === 'ai' || !!e.unchecked;
 /** The kinds whose words can be written again; a checkbox or a dropdown only when they are one of its options. */
 const AGAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea']);
 
-export function counts(entries: Entry[]) {
+export function counts(entries: Entry[]): { check: number; left: number; optional: number; writing: number; unread?: number } {
   const n = (test: (e: Entry) => boolean) => entries.filter(test).length;
+  const unread = n((e) => e.state === 'unread');
   return {
     check: n(toCheck),
     left: n((e) => e.required && isOpen(e)),
     optional: n((e) => !e.required && isOpen(e)),
     writing: n((e) => e.state === 'writing'),
+    ...(unread && { unread }),
   };
 }
 
 export const allChecked = (entries: Entry[]): boolean => {
   const c = counts(entries);
-  return c.check + c.left + c.writing === 0;
+  return c.check + c.left + c.writing + (c.unread ?? 0) === 0;
 };
 
 type Rec = {
@@ -241,6 +245,7 @@ export function createEngine(io: EngineIo) {
   let queue: Promise<unknown> = Promise.resolve();
 
   /** An entry that waits for its Clear says so. */
+  let gaps: Gap[] = [];
   const entries = (): Entry[] =>
     recs
       .filter((r) => !r.gone)
@@ -248,7 +253,8 @@ export function createEngine(io: EngineIo) {
         r.taking?.some((wanted) => wanted())
           ? { ...r.entry, state: 'writing' as const, unchecked: undefined, taking: true }
           : { ...r.entry },
-      );
+      )
+      .concat(gaps.map(({ id, label, required }) => ({ id, label, required, state: 'unread' as const, long: false })));
   const moved = () => io.page() !== page;
   const rec = (id: string) => recs.find((r) => !r.gone && r.entry.id === id);
   /** The person's words stand there, and could be put back once taken out. */
@@ -283,6 +289,7 @@ export function createEngine(io: EngineIo) {
 
   function emit(): void {
     remember();
+    gaps = io.gaps?.() ?? [];
     const list = entries();
     const left = (why: Entry['why']) => list.some((e) => e.why === why);
     // What stands in the fields, not how the last ask went: with an answer of ours in, the bar stays.
@@ -290,7 +297,7 @@ export function createEngine(io: EngineIo) {
     const ended = (!landed && !holds && down) || (left('stopped') ? 'stopped' : left('ai-failed') ? 'ai-failed' : 'done');
     const writing = list.some((e) => e.state === 'writing');
     // The form is no longer there: nothing to check, and nothing to send.
-    const vanished = recs.length > 0 && !writing && over !== 'next-page' && (!list.length || recs.every((r) => !r.t.el.isConnected));
+    const vanished = recs.length > 0 && !writing && over !== 'next-page' && (recs.every((r) => r.gone) || recs.every((r) => !r.t.el.isConnected));
     const running = over === 'undone' && undoing ? 'undoing' : (over ?? (writing ? 'working' : ended));
     const name = vanished || away || over === 'sent' ? 'gone' : running;
     io.report({
@@ -527,7 +534,7 @@ export function createEngine(io: EngineIo) {
    * ours: a box that waits for the user holds back no other field.
    */
   async function write(r: Rec, item: FillItem, g: number): Promise<void> {
-    const box = r.t.field.kind === 'combobox';
+    const box = opens(r.t.field);
     r.writes = (r.writes ?? 0) + 1;
     // Put back of the person's own words: they stay theirs, and are kept until they stand in the field.
     const theirs = r.before === 'edited';
@@ -779,7 +786,7 @@ export function createEngine(io: EngineIo) {
     const { writes } = r;
     const { signal } = takeStop;
     const still = () => !signal.aborted && r.writes === writes && wanted();
-    const box = r.t.field.kind === 'combobox';
+    const box = opens(r.t.field);
     /** What the page put where `words` were taken out, and when that try began. */
     let refill: { text: string; began: number } | undefined;
     const giveBack = async () => {
@@ -886,7 +893,7 @@ export function createEngine(io: EngineIo) {
      */
     clearable(id: string): boolean {
       const r = rec(id);
-      return !!r && ours(r) && !r.doubt && !io.gave(r.t, r.at!) && canReturn(r.t.field.kind, r.was!);
+      return !!r && ours(r) && !r.doubt && !io.gave(r.t, r.at!) && canReturn(r.t.field, r.was!);
     },
 
     async start(): Promise<void> {
@@ -923,7 +930,7 @@ export function createEngine(io: EngineIo) {
         const now = io.readBack(r.t);
         // A dropdown still waits for quiet here, and can be picked in unheard: there only our very answer is ours.
         const answer = r.item?.state === 'fill' ? r.item.value : r.item?.state === 'file' ? r.item.name : undefined;
-        if (!now || now === r.was || (now !== answer && !HEARD.has(r.t.field.kind))) continue;
+        if (!now || now === r.was || (now !== answer && (!HEARD.has(r.t.field.kind) || r.t.field.drawn))) continue;
         [r.wrote, r.at, r.on, r.doubt] = [now, performance.now(), r.t.el, now !== answer && io.gestureSince(r.under)];
         set(r, markOf(r));
       }
@@ -1086,7 +1093,7 @@ export function createEngine(io: EngineIo) {
     next(after?: string): string | undefined {
       const list = entries();
       const from = list.findIndex((e) => e.id === after) + 1;
-      return [...list.slice(from), ...list.slice(0, from)].find((e) => toCheck(e) || (e.required && isOpen(e)))?.id;
+      return [...list.slice(from), ...list.slice(0, from)].find((e) => toCheck(e) || e.state === 'unread' || (e.required && isOpen(e)))?.id;
     },
 
     /** The user left a field: an edit counts here, and only with a changed text. */

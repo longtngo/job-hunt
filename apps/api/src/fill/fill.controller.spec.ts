@@ -75,6 +75,12 @@ describe('/api/fill', () => {
     }
   });
 
+  // Backlog 5: what was not read is for the log only, so a kind this app does not know refuses nothing.
+  it('gaps of a known and of an unknown kind both leave the fill as it is', async () => {
+    for (const gaps of [[{ kind: 'list', required: true }], [{ kind: 'hologram', required: true }], 'x'])
+      expect((await send('POST', '/api/fill', { ...body([field('f', 'Full name')]), gaps })).status).toBe(200);
+  });
+
   it('101 fields: 100 answered, one left', async () => {
     const r = await send('POST', '/api/fill', body(Array.from({ length: 101 }, (_, i) => field(`f${i}`, 'Full name'))));
     expect(r.body.items.map((i: { state: string }) => i.state)).toEqual([...Array(100).fill('fill'), 'left']);

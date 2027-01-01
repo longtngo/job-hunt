@@ -45,7 +45,11 @@ export type Field = {
   maxLength?: number /* a text input's or textarea's maxlength, when it has one */;
   /** A phone box whose own country picker shows no country: react-phone-number-input's select on "International" (ZZ), or intl-tel-input's globe. The page would read a bare number as a foreign one. */
   noCountry?: boolean;
+  /** A `select` whose list the page hides behind a box it draws itself (bunq): written by pressing that box and the option in its list. */
+  drawn?: true;
 };
+/** A question the form shows that no field was read for (backlog 5). `kind` is what stands there, for the log: no word of the page. */
+export type Gap = { id: string /* data-jh-g value */; label: string; required: boolean; kind: 'list' | 'choice' | 'text' | 'file' | 'buttons' };
 /** A field whose name, id, autocomplete or label looks secret: never recorded from a body, never sent to the AI or guessed. */
 // Letter-bounded where a word is short or common ("pin" in opinion, "code" in zip code, "tax" in tax status).
 const SECRET =
@@ -69,6 +73,8 @@ export type PageRead = {
   unread: string[];
   /** Greenhouse's upload groups that hold a chip and no input (the file went up: the input is gone): their label and the file's name. Never unread. */
   chips: { label: string; name: string }[];
+  /** What the form asks and `fields` does not hold. Empty with no form. */
+  gaps: Gap[];
 };
 
 /** Tested after trimming non-letters at both ends. */
@@ -85,7 +91,8 @@ export const CONFIRMATION =
 const STEP_OF = /\b(?:step|page)\s+(\d+)\s+of\s+(\d+)\b/i;
 /** A required mark ("*", "✱", "(required)") at the end of a label, with the space before it. A match starts only where the run of
  * marks does (the lookbehind), so a long run that is not at the end is read once. */
-export const REQUIRED_MARK = /(?<![\s*✱]|\(required\))(?:\s*(?:[*✱]|\(required\)))+\s*$/i;
+// "* Required" too (Teamtailor: the word in an element of its own after the star); the word alone may be the question's own.
+export const REQUIRED_MARK = /(?<![\s*✱]|\(required\))(?:\s*(?:[*✱]|\(required\)))+(?:(?<=[*✱])\s*required)?\s*$/i;
 
 export type Known = {
   /** Hosts whose upload chip is a file's value (default: Greenhouse's two; a spec points it at its fixture). */
@@ -163,7 +170,10 @@ export function scan(
         .join(' '),
     );
   /** A required marker on its own ("*", "✱", "required", "(required)") is no text a label can be. */
-  const MARKER = /^(?:[*✱]+|\(?required\)?)$/i;
+  const MARKER = /^(?:[*✱]+|[*✱]? ?\(?required\)?)$/i;
+  /** What tells the reader of a form about the marks ("Required fields are marked with *") asks nothing. */
+  const ABOUT_MARKS = /^[^?]*(?:\b(?:marked|indicated|denoted)\b|\bwith (?:an? |the )?(?:[*✱]|asterisk|star)|(?:[*✱]|\basterisk)\W*(?:=|indicates?|denotes?|means|marks)\b)[^?]*$/i;
+  const REQUIRED_FIELDS = /^\W*(?:required|mandatory) (?:fields?|questions?)\W*$/i;
   /** The nearest text before `el` inside `box`, marker-only text skipped. */
   const before = (box: Element | null, el: Node, skipIn: Element[] = []) =>
     box ? (textOf(box, el, skipIn).filter((t) => !MARKER.test(t)).pop() ?? '') : '';
@@ -281,7 +291,9 @@ export function scan(
       const t = l ? joined(l) : '';
       if (t) return t;
     }
-    return labelledBy(el) || norm(el.getAttribute('aria-label'));
+    // A list drawn by the page may have its name on the box alone (Radix).
+    const box = drawnBox(el) as HTMLButtonElement | null;
+    return labelledBy(el) || norm(el.getAttribute('aria-label')) || (box ? [...(box.labels ?? [])].map(joined).join(' ') || labelledBy(box) || norm(box.getAttribute('aria-label')) : '');
   };
   /** What the page says only in attributes: title, then placeholder (a placeholder never wins over nearby text). */
   const attrLabel = (el: Own) => norm(el.getAttribute('title')) || norm(el.getAttribute('placeholder'));
@@ -304,8 +316,30 @@ export function scan(
     const box = kindOf(el) === 'combobox' ? rsBox(el) : null;
     return box !== null && cssShown(el) && visible(box);
   };
+  /** A radio or checkbox drawn as the element its aria-labelledby names (Recruitee's consent box: the input is 1 px). None
+   *  where others of its name carry the same one: that is their question, and no option's words. */
+  const drawnLabels = (el: Input) => {
+    const ids = checkable(el) && !el.labels?.length ? el.getAttribute('aria-labelledby') : null;
+    if (!ids || [...document.querySelectorAll<HTMLInputElement>(`input[type=${el.type}]`)].some((o) => o !== el && o.name === el.name && o.form === el.form && o.getAttribute('aria-labelledby') === ids)) return [];
+    return ids.split(/\s+/).flatMap((id) => (id && document.getElementById(id)) || []);
+  };
+  /** The box a page draws for a native list it hides (bunq): the one combobox beside the one select, within 3 ancestors. A
+   *  button with no type would send the form, so it is never one. Nor is a list with nothing to choose (BambooHR fills its
+   *  own as it opens): that question stays a gap. */
+  // ponytail: keyed on role=combobox beside a select with its choices in it. Upgrade path: backlog 5's AI reading.
+  const drawnBox = (el: Element): Element | null => {
+    if (!(el instanceof HTMLSelectElement) || el.multiple || !el.matches('[aria-hidden=true], [tabindex="-1"]') || visible(el) || ![...el.options].some((o) => o.value !== '' && norm(o.text))) return null;
+    for (let p = parentOf(el), i = 0; p && i < 3; p = parentOf(p), i++) {
+      const boxes = p.querySelectorAll('[role=combobox]');
+      if (p.querySelectorAll('select, input:not([type=hidden]), textarea').length > 1 || boxes.length > 1) return null;
+      if (boxes.length) return boxes[0].matches(':not(input, button, a), button[type=button]') && visible(boxes[0]) ? boxes[0] : null;
+    }
+    return null;
+  };
   const shownField = (el: Input) =>
     visible(el) ||
+    (drawnLabels(el).some(visible) && cssShown(el) && !place(el).off) ||
+    drawnBox(el) !== null ||
     ((checkable(el) || isFile(el)) && [...(el.labels ?? [])].some(visible)) ||
     (isFile(el) && el.closest(LEVER_Q) !== null && el.parentElement !== null && visible(el.parentElement)) ||
     rsShown(el) ||
@@ -343,11 +377,15 @@ export function scan(
   const CUTTABLE = new Set<FieldKind>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea', 'select']);
   const trap = (el: Input, kind: FieldKind | null = kindOf(el)) =>
     kind !== null && CUTTABLE.has(kind) && cutAway(el);
-  const optionOf = (el: HTMLInputElement) => {
+  /** `alone`: a checkbox that is no group's, so the words drawn beside it can be no other option's. */
+  const optionOf = (el: HTMLInputElement, alone = false) => {
     const next = el.nextSibling;
     return (
       (el.labels?.[0] && joined(el.labels[0])) ||
       (next?.nodeType === Node.TEXT_NODE ? norm(next.textContent) : '') ||
+      drawnLabels(el).map(joined).join(' ').trim() ||
+      // The text in the element right after it (Breezy's and Manatal's consent): its value says nothing to a person.
+      (alone && el.nextElementSibling?.matches('span, label') && !(el.nextElementSibling as HTMLLabelElement).control ? joined(el.nextElementSibling) : '') ||
       el.value
     );
   };
@@ -544,17 +582,21 @@ export function scan(
     u.label =
       (legend && joined(legend)) ||
       byRg ||
-      (u.els.length === 1 ? optionOf(first as HTMLInputElement) : '') ||
+      (u.els.length === 1 ? optionOf(first as HTMLInputElement, u.kind === 'checkbox') : '') ||
       before(box, first, optionLabels) ||
       (box ? before(box.parentElement, box) : '');
     // Ashby's title names the group over its own text, which stays as `plain`; a lone consent checkbox reads the title
     // and the option agreed to as one label.
     const q = legend || byRg ? '' : orphanOf(u);
+    // A consent box drawn as its text, under a section's legend: both say what is agreed to. A long text stays its option's
+    // alone: a label past 300 characters reads as cut.
+    const agreed = !q && legend && u.els.length === 1 && drawnLabels(first as HTMLInputElement).length ? `${u.label}: ${optionOf(first as HTMLInputElement, true)}` : '';
+    if (agreed && agreed.length < 300) u.label = agreed;
     if (!q) continue;
     u.plain = u.label;
     u.label =
       u.kind === 'checkbox' && u.els.length === 1
-        ? `${q}${/[?:]$/.test(q) ? ' ' : ': '}${optionOf(first as HTMLInputElement)}`
+        ? `${q}${/[?:]$/.test(q) ? ' ' : ': '}${optionOf(first as HTMLInputElement, true)}`
         : q;
   }
 
@@ -562,17 +604,28 @@ export function scan(
   // then a text field Ashby's title over it (its own title or placeholder kept as `plain`), then its title, then its
   // placeholder.
   const taken = new Set(units.map((u) => u.plain ?? u.label));
+  /** A label whose page left its `for` empty (Manatal), before the one field it shares a small box with. */
+  const looseLabel = (el: Element) => {
+    for (let p = parentOf(el), i = 0; p && i < 3; p = parentOf(p), i++) {
+      if (all.some((e) => e !== el && p?.contains(e))) return '';
+      const l = [...p.querySelectorAll('label')].find((x) => x.getAttribute('for') === '' && x.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (l) return joined(l);
+    }
+    return '';
+  };
   for (const u of units) {
     if (u.label) continue;
     const t = before(u.els[0].parentElement, u.els[0]);
     if (t && !taken.has(t)) {
       u.label = t;
+      // The mark in an element of its own between the question and its field, which `before` passes over.
+      u.marked ||= MARKER.test(textOf(u.els[0].parentElement as Element, u.els[0]).pop() ?? '');
       taken.add(t);
       continue;
     }
     const q = orphanOf(u);
     const own = attrLabel(u.els[0]);
-    u.label = q || own;
+    u.label = q || (inAshby(u) ? '' : looseLabel(u.els[0])) || own;
     if (q && own) u.plain = own;
   }
 
@@ -914,7 +967,7 @@ export function scan(
   // A page that clones a stamped row copies its attribute but not a property: the stamp stays on the element that
   // was given it (the property says so), wherever the clone sits in the DOM, and the clone is stamped anew. A stamped
   // field whose label changed is another question on the same node: it is stamped anew too (`was`: the id it had).
-  const stamp = (els: Element[], attr: 'jhF' | 'jhC', label?: string) => {
+  const stamp = (els: Element[], attr: 'jhF' | 'jhC' | 'jhG', label?: string) => {
     const prop = `__${attr}`;
     const props = (e: Element) => e as unknown as Record<string, unknown>;
     const own = els.flatMap((e) => {
@@ -931,6 +984,7 @@ export function scan(
     return { id, stamped: had !== null, was: had === null ? (own[0]?.v ?? null) : null };
   };
 
+  const aloneIn = (u: Unit) => u.kind === 'checkbox' && u.els.length === 1;
   const valueOf = (u: Unit): string => {
     const el = u.els[0];
     // ponytail: a page's default selection (a select's first or `selected` option, a `checked` box) is nobody's value,
@@ -954,7 +1008,7 @@ export function scan(
     if (u.kind === 'radio' || u.kind === 'checkbox') {
       return (u.els as HTMLInputElement[])
         .filter((e) => e.checked && !e.defaultChecked)
-        .map(optionOf)
+        .map((e) => optionOf(e, aloneIn(u)))
         .join(', ');
     }
     if (u.kind === 'file') {
@@ -1001,6 +1055,11 @@ export function scan(
     const h = heads.at(-1);
     return h ? joined(h) : '';
   };
+  const groupName = (el: Element) => {
+    const g = el.matches('input[type=radio], input[type=checkbox]') ? null : el.closest('[role=group][aria-labelledby], [role=group][aria-label]');
+    const t = g ? labelledBy(g) || norm(g.getAttribute('aria-label')) : '';
+    return ABOUT_MARKS.test(t) ? '' : t;
+  };
   const fields: Field[] = units
     .filter((u) => inScope(u.els[0]))
     .map((u) => {
@@ -1014,13 +1073,15 @@ export function scan(
       const label = whole.length > 300 ? `${whole.slice(0, 299)}…` : whole;
       // The same question with a required mark added or dropped is the same node's field.
       const { id, stamped, was } = stamp(u.els, 'jhF', label.replace(MARK, ''));
+      const drawn = u.kind === 'select' ? drawnBox(el) : null;
+      if (drawn) (drawn as HTMLElement).dataset['jhD'] = id;
       const value = strip(valueOf(u));
       const box = u.kind === 'combobox' ? rsBox(el) : null;
       const chosen =
         el instanceof HTMLSelectElement && !el.multiple
           ? [...el.selectedOptions].map((o) => norm(o.text))
           : (u.kind === 'radio' || u.kind === 'checkbox') && checkable(el as Input)
-            ? (u.els as HTMLInputElement[]).filter((e) => e.checked).map(optionOf)
+            ? (u.els as HTMLInputElement[]).filter((e) => e.checked).map((e) => optionOf(e, aloneIn(u)))
             : box
               ? rsValues(el, box)
               : undefined;
@@ -1033,6 +1094,8 @@ export function scan(
         required:
           [...u.els, ...(u.input ? [u.input] : []), ...[fileGroup(el)].filter((g) => g !== null)].some((e) => ('required' in e && e.required) || e.getAttribute('aria-required') === 'true') ||
           MARK.test(u.label) ||
+          // Its group's name carries the mark (Personio: "Name*" over First and Last).
+          (MARK.test(groupName(el)) && !/\boptional\b/i.test(u.label)) ||
           !!u.marked,
         options:
           u.kind === 'buttons'
@@ -1040,7 +1103,7 @@ export function scan(
             : el instanceof HTMLSelectElement
               ? [...el.options].map((o) => norm(o.text)).filter(Boolean)
               : checkable(el as Input)
-                ? (u.els as HTMLInputElement[]).map(optionOf)
+                ? (u.els as HTMLInputElement[]).map((e) => optionOf(e, aloneIn(u)))
                 : box
                   ? rsOptions(el)
                   : [],
@@ -1086,6 +1149,7 @@ export function scan(
             : null,
         ...((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0 ? { maxLength: el.maxLength } : {}),
         ...(u.kind === 'tel' && el instanceof HTMLInputElement && noCountry(el) ? { noCountry: true } : {}),
+        ...(drawn ? { drawn: true as const } : {}),
       };
     });
 
@@ -1154,11 +1218,189 @@ export function scan(
     for (const g of groups) {
       const own = g.matches('input, textarea, select');
       // An input is judged by CSS alone (a react-select's is 2 px wide); a honeypot or disabled one is not asked.
-      if (!inScope(g) || chipGroups.has(g) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
+      if (!inScope(g) || chipGroups.has(g) || all.some((e) => drawnBox(e) === g) || all.some((e) => g.contains(e)) || (own ? !cssShown(g) || !enabled(g) || honeypot(g as Input) : !visible(g))) continue;
       const label = (nameOf(g) || titled.get(g) || before(g.parentElement, g) || 'a required control').slice(0, 300);
       if (!unread.includes(label)) unread.push(label);
     }
   }
+
+
+  // The questions no field was read for (backlog 5). The form is walked once in page order: what asks (a label, a heading, a
+  // text with a required mark or a "?"), the fields read, and what a person could answer with. A question owns what follows
+  // it up to the next one. It is a gap when that holds a control and no field, or no more than links and buttons that answer.
+  const gaps: Gap[] = [];
+  const gapEls = new Set<Element>();
+  const findGaps = () => {
+    // Outside every form: no further than what the fields read have around them.
+    let root: Element | null = scope instanceof HTMLFormElement ? scope : document.body;
+    if (scope === 'page') {
+      const own = units.filter((u) => inScope(u.els[0])).map((u) => u.els[0] as Element);
+      root = own[0] ?? null;
+      do root = root?.parentElement ?? null;
+      while (root && !own.every((e) => root?.contains(e)));
+    }
+    if (!root) return;
+    const CONTROL =
+      'input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), textarea, select, [role=radio], [role=checkbox], [role=switch], [role=combobox], [role=listbox], [role=textbox], [role=searchbox], [role=spinbutton], [role=slider], [contenteditable]:not([contenteditable=false]), button[aria-haspopup=listbox], [role=button][aria-haspopup=listbox]';
+    const PRESS = 'button, a[href], [role=button], input[type=button]';
+    const HEAD = 'label, legend, h1, h2, h3, h4, h5, h6, [role=heading]';
+    const OUT = 'nav, header, footer, [role=search], [role=navigation], [role=contentinfo], [role=dialog], [role=alertdialog], [role=menu], [role=alert]';
+    const ACTS = /^(?:yes|no|(?:add|upload|attach|choose|select|browse|record|sign|draw)\b.*)$/i;
+    const FILE = /^(?:upload|attach|choose|select|browse)\b.*\b(?:files?|r[ée]sum[ée]|cv|cover letter|documents?)(?![a-zé])/i;
+    const mine = new Set<Element>([...all, ...units.flatMap((u) => [u.input, drawnBox(u.els[0]), rsBox(u.els[0]), fileGroup(u.els[0])]), ...chipGroups.keys()].filter((e) => e !== undefined && e !== null));
+    const around = new Set<Element>();
+    for (const m of mine) for (let p = parentOf(m); p && !around.has(p); p = parentOf(p)) around.add(p);
+    const holdsField = (e: Element) => mine.has(e) || around.has(e);
+    const isSearchBox = (e: Element) =>
+      e.matches('[type=search], [role=searchbox], [role=search] *') ||
+      (e.matches('input[type=text], input:not([type]), [role=textbox]') && /search/i.test(['name', 'aria-label', 'placeholder'].map((x) => e.getAttribute(x) ?? '').join(' ')));
+    const ofField = (e: Element) => [...mine].some((m) => m.contains(e));
+    /** A file input laid see-through over the button a page draws for it (Bootstrap): a person presses it. */
+    const seeThrough = (e: Element) => {
+      if (!isFile(e)) return false;
+      const { b, off } = place(e);
+      return !off && b.width > 4 && b.height > 4 && e.parentElement !== null && visible(e.parentElement);
+    };
+    /** Words of its own, not only of what is in it. */
+    const says = (x: Element) => x.matches(HEAD) || [...x.childNodes].some((c) => c.nodeType === Node.TEXT_NODE && norm(c.textContent));
+    const kindOfGap = (e: Element): Gap['kind'] =>
+      isFile(e) ? 'file'
+        : e.matches('[role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox]') ? 'choice'
+          : e.matches('select, [role=combobox], [role=listbox], [aria-haspopup=listbox]') ? 'list' : 'text';
+    /** Part of what a listed field shows: a phone box's country list, a typeahead's button, the page's twin of a control. */
+    const partOf = (e: Element) => {
+      for (let p = e.parentElement, i = 0; p && p !== root && i < 4; i++, p = p.parentElement) {
+        const inside = [...mine].filter((m) => p?.contains(m));
+        if (!inside.length) continue;
+        const [m] = inside;
+        // One field, and no question of the control's own between them.
+        return inside.length === 1 && !p.querySelector('legend, h2, h3, h4') && (p.querySelectorAll('label').length <= 1) &&
+          (m.matches('input[type=tel], [role=combobox], [type=file]') || e.closest('[aria-hidden=true]') !== null);
+      }
+      return false;
+    };
+    type Ask = { el: Element; text: string; marked: boolean; field: boolean; /** A file field is among them. */ file?: boolean; /** Its button carries the required mark. */ starred?: boolean; ctl: Element[]; press: Element[] };
+    let now: Ask | null = null;
+    const close = () => {
+      const q = now;
+      now = null;
+      if (!q || q.field) return;
+      const [c] = q.ctl;
+      const acts = q.press.filter((e) => ACTS.test(trimmed(e)));
+      const must = MARK.test(q.text) || q.starred === true;
+      // A required mark makes any link or button its answer; a "?" alone does not ("Not ready yet? Save it for later").
+      const at = c ?? acts[0] ?? (must ? q.press[0] : undefined);
+      if (at) return add(q, at, must);
+      // A required label with nothing under it that we know (stars, a box with no role, a frame) is told itself, once the
+      // next question comes and no field that was read did.
+      const control = (q.el as HTMLLabelElement).control;
+      if (must && q.el.matches('label') && (!control || (enabled(control) && cssShown(control)))) bare = q;
+    };
+    /** The required label that waits to be told. */
+    let bare: Ask | null = null;
+    const add = (q: Ask, at: Element, must: boolean) => {
+      if (gapEls.has(at)) return;
+      const [c] = q.ctl;
+      let said = q.text || (at.nextElementSibling ? joined(at.nextElementSibling) : '');
+      for (let p = at.parentElement; !said && p && root.contains(p); p = p.parentElement) said = before(p, at);
+      said ||= 'A question with no words';
+      const label = said.length > 300 ? `${said.slice(0, 299)}…` : said;
+      const required = MARK.test(said) || must || q.ctl.some((e) => e.matches(REQ) || e.closest('[role=radiogroup]')?.getAttribute('aria-required') === 'true');
+      gapEls.add(at);
+      gaps.push({ id: stamp([at], 'jhG', label.replace(MARK, '')).id, label, required, kind: c ? kindOfGap(c) : 'buttons' });
+    };
+    const tell = () => {
+      if (bare) add(bare, bare.el, true);
+      bare = null;
+    };
+    const ask = (el: Element, text: string, marked: boolean) => {
+      close();
+      // A help line that ends in "?" is no next question to it.
+      if ((bare as Ask | null)?.el !== el && (el.matches(HEAD) || MARK.test(text) || el.matches(CONTROL))) tell();
+      now = { el, text, marked, field: false, ctl: [], press: [] };
+    };
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, (n) => {
+      const e = n as Element;
+      if (e.matches('script, style, svg, noscript, template')) return NodeFilter.FILTER_REJECT;
+      // A field read is taken before anything is left out: it may be 1 px, or see-through.
+      if (holdsField(e)) return NodeFilter.FILTER_ACCEPT;
+      if (getComputedStyle(e).display === 'contents') return NodeFilter.FILTER_SKIP;
+      return e.matches(OUT) || e.getAttribute('aria-hidden') === 'true' || !cssShown(e) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    });
+    for (let n = w.nextNode() as Element | null; n; n = w.nextNode() as Element | null) {
+      const e = n;
+      if (mine.has(e)) {
+        // The words before it were its question, unless a control was found after them: that is then a gap of its own.
+        if (now?.ctl.length) close();
+        bare = null;
+        now ??= { el: e, text: '', marked: false, field: true, ctl: [], press: [] };
+        now.field = true;
+        now.file ||= isFile(e);
+        continue;
+      }
+      if (ofField(e)) continue;
+      if (e.matches(CONTROL) && !holdsField(e)) {
+        if (!enabled(e) || [...gapEls, ...(now?.ctl ?? [])].some((g) => g.contains(e)) || partOf(e)) continue;
+        if (isSearchBox(e) || cutAway(e) || !(visible(e) || seeThrough(e) || (checkable(e as Input) && e.parentElement !== null && visible(e.parentElement)))) continue;
+        // A choice's own name is an option's: its group's is the question.
+        const named = kindOfGap(e) === 'choice' && !e.matches('[role=switch]') ? e.closest('[role=radiogroup], [role=group]') : e;
+        const own = named ? [...((named as HTMLInputElement).labels ?? [])].map(joined).join(' ') || labelledBy(named) || norm(named.getAttribute('aria-label')) : '';
+        // A heading is a section's, and a field has had its question: this control asks for itself.
+        const q = now as Ask | null;
+        if (q === null || q.field || (own && e.matches('[role=switch]')) || (own && ((q.ctl.length > 0 && !q.ctl.some((c) => named?.contains(c))) || (!q.marked && !q.el.matches('label'))))) ask(e, own, false);
+        (now as unknown as Ask).ctl.push(e);
+        continue;
+      }
+      if (holdsField(e)) {
+        // The label around a field, or words beside it in its own box, end the question before it.
+        if (e.matches('label') || says(e)) {
+          close();
+          bare = null;
+        }
+        continue;
+      }
+      if (e.matches(PRESS)) {
+        // Stars and bare numbers are answers too: their text as it stands.
+        const t = trimmed(e) || textOfControl(e);
+        // A link in the question's own words answers nothing.
+        if (!t || now?.el.contains(e) || !usable(e) || (isSubmit(e) && !/^(?:yes|no)$/i.test(t))) continue;
+        // A link or button that is the question itself ("Upload Resume *"), or asks for a file where no file field is.
+        const q = now as Ask | null;
+        const marked = MARK.test(joined(e));
+        // "+ Add" named "Add Education" (Workable): a part of its own, whatever stands before it.
+        const adds = norm(e.getAttribute('aria-label'));
+        if (/^add\s+\S/i.test(adds) && !(q && !q.field && q.marked)) {
+          ask(e, adds, false);
+          (now as Ask | null)?.press.push(e);
+          continue;
+        }
+        if (marked && q && !q.field && !q.ctl.length && !q.press.length) q.marked = q.starred = true;
+        else if (marked || (FILE.test(t) && (q === null || (q.field && !q.file)))) ask(e, joined(e), marked);
+        (now as Ask | null)?.press.push(e);
+        continue;
+      }
+      if (e.closest(PRESS) || e.parentElement?.closest(HEAD)) continue;
+      const head = e.matches(HEAD);
+      // Text of its own, not a box's: a question is the smallest element that says it.
+      let text = says(e) ? joined(e) : '';
+      // A mark on its own beside the question's words.
+      if (MARKER.test(text) && e.parentElement && !says(e.parentElement) && !holdsField(e.parentElement)) text = joined(e.parentElement);
+      if (!text || text.length > 600 || MARKER.test(text) || ABOUT_MARKS.test(text) || REQUIRED_FIELDS.test(text)) continue;
+      const marked = MARK.test(text) || /\?$/.test(text);
+      if (head || marked) {
+        // The label of a field read ends the question before it, and is none to look for.
+        if (e.matches('label') && mine.has((e as HTMLLabelElement).control as Element)) {
+          close();
+          bare = null;
+        } else ask(e, text, marked);
+      }
+    }
+    close();
+    tell();
+  };
+  if (formSeen) findGaps();
+  // A gap that is none any more, and a page's copy of one.
+  for (const e of document.querySelectorAll<HTMLElement>('[data-jh-g]')) if (!gapEls.has(e)) delete e.dataset['jhG'];
 
   const wall = wallOf();
 
@@ -1210,6 +1452,7 @@ export function scan(
     text: body.slice(0, 4000),
     embedded,
     unread,
+    gaps,
     chips: [...chipGroups].map(([g, name]) => ({ label: labelledBy(g), name })),
     nextId,
   };

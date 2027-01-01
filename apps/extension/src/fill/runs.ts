@@ -725,7 +725,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
       run = next;
     }
     const result = await postFill(target, {
-      pageUrl: sender.tab!.url, title: sender.tab!.title, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), fields: msg.fields,
+      pageUrl: sender.tab!.url, title: sender.tab!.title, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), fields: msg.fields, ...(msg.gaps?.length && { gaps: msg.gaps }),
     });
     if (result.ok) {
       const { id, maybe, resume, job, items } = result.reply;

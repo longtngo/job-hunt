@@ -1,6 +1,6 @@
 // A whole form when the person, the app or the job is not in the simple state (real Chrome, the real API). See fill-forms.ts.
 import { describe, expect, it } from 'vitest';
-import { ASHBY, LEVER, GH_EMBED, GH_NEW, wait, api, load, press, when, named, entry, ours, click, sent, ASHBY_FORM, LEVER_FORM, GH_FORM, holds, essays, holdPolls, withoutEssays, setup } from './fill-forms';
+import { ASHBY, LEVER, GH_EMBED, GH_NEW, wait, api, load, press, when, named, entry, ours, click, sent, ASHBY_FORM, LEVER_FORM, GH_FORM, holds, essays, holdPolls, until, withoutEssays, setup } from './fill-forms';
 
 describe('whole application forms against the real API (real Chrome)', () => {
   setup();
@@ -35,6 +35,8 @@ describe('whole application forms against the real API (real Chrome)', () => {
       const o = await load(ASHBY);
       await press(o);
       await when(o, (s) => entry(s, 'Name').state === 'yours' && essays(s).every((e) => e.state === 'writing'));
+      // All the details stand in the form: on a busy machine Stop came before the last of them, which it then drops.
+      await until(() => holds(o), (v) => Object.keys(withoutEssays).every((k) => k in v));
       await click(o, { k: 'stop' });
       await named(o, 'stopped');
       await release();

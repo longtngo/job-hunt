@@ -169,6 +169,8 @@ export const TEXTS = {
   tagTyped: 'You typed this',
   tagLeft: 'Left for you',
   tagEmpty: 'Left empty',
+  tagUnread: 'Not read',
+  notRead: (n: number) => `${n} ${n === 1 ? 'question' : 'questions'} not read. Fill ${n === 1 ? 'it' : 'them'} yourself.`,
   tagAimed: 'Aimed at AI',
   tagStuck: "Couldn't clear. Change it yourself.",
   fromDetails: 'From your details',

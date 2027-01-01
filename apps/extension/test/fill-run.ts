@@ -139,7 +139,7 @@ export const inDoc = <T>(run: Run, doc: Doc, code: string, arg: unknown = null):
             const g = globalThis as { jhSearches?: number };
             g.jhSearches = 0;
             document.querySelectorAll = ((selector: string) => {
-              if (selector === '[data-jh-f]') g.jhSearches!++;
+              if (selector.startsWith('[data-jh-f]')) g.jhSearches!++;
               return real(selector);
             }) as typeof document.querySelectorAll;
           }

@@ -1,12 +1,12 @@
 // Writing into an employer's page (design §4 "Extension", I1, I4, I14, I16, I17). Everything a page could swap is
 // checked again in the task that writes, and which question it was again after. Nothing here sends a form: the one
 // click on the page is `clickPlanned`, and the submit guard is armed around every write.
-import { quietly, quietScan, scan, scanArgs, SHOWN, type Field } from '@jh/shared/form-scan';
+import { quietly, quietScan, scan, scanArgs, SHOWN, type Field, type Gap } from '@jh/shared/form-scan';
 import type { FillItem } from '@jh/shared';
 import { armGuard, deepActive, held, inOurs, ours, OUR_HOSTS } from '../content/submit-guard';
 import { OUR_NODES } from '../content/press-guard';
-import { canReturn } from './choice';
-import { pickOption, clearBox, menuOpen, type TopIdle } from './dropdown';
+import { canReturn, opens } from './choice';
+import { pickOption, clearBox, menuOpen, pressOption, type TopIdle } from './dropdown';
 
 export type Target = { el: Element; field: Field };
 /** 'doubt': the page shows other words than ours after the person acted on it: they stay, to be checked. */
@@ -32,6 +32,8 @@ const listed = (k: Field['kind']) => k === 'select' || CHOICE.has(k);
 const typedAt = new WeakMap<EventTarget, number>();
 /** Of those, when they entered or picked a value there: a key alone changes nothing. */
 const gaveAt = new WeakMap<EventTarget, number>();
+/** A press or a key of theirs, by every element it went through: what a question we could not read was answered with. */
+const heardAt = new WeakMap<EventTarget, number>();
 const CHOICES = 'button, [type=radio], [type=checkbox], [type=file]';
 let keyAt = -Infinity;
 let gestureAt = -Infinity;
@@ -45,13 +47,14 @@ export function noteInput(e: { isTrusted: boolean; type?: string; key?: string; 
   // A change is also raised by the blur when a page moves focus: no sign that the person did anything now.
   if (type !== 'change') gestureAt = now;
   if (type === 'keydown') keyAt = now;
+  if (e.key !== 'Tab' && /^(click|pointerdown|keydown|input|change)$/.test(type)) for (const at of e.composedPath?.() ?? []) heardAt.set(at, now);
   // A pick by mouse in a dropdown raises nothing on its box: the box whose list holds the option is marked too.
   // A list may pick as the mouse goes down, and take the option away before any click.
   const mouse = type === 'click' || type === 'pointerdown';
   const option = mouse && e.composedPath?.().find((at) => at instanceof Element && at.matches('[role=option]'));
   if (option)
     for (const box of document.querySelectorAll('[role=combobox]'))
-      if (listOf(box)?.contains(option as Node)) for (const map of [typedAt, gaveAt]) map.set(box, now);
+      if (listOf(box)?.contains(option as Node)) for (const el of [box, listBehind(box)]) for (const map of [typedAt, gaveAt]) if (el) map.set(el, now);
   // An answer given with a key or the mouse. The whole path: a click on a button lands on what is inside it. A click
   // counts only on what a click answers: one into a text box changes nothing.
   // Passing through by Tab changes nothing.
@@ -136,8 +139,9 @@ const formOf = (el: Element) => {
 const identity = (f: Field, form: string) => JSON.stringify([f.kind, f.name, f.label, f.section, form, listed(f.kind) ? f.options : null]);
 /** As last read while it was on the page. `alone`: no other question read the same. */
 const known = new WeakMap<Element, { identity: string; form: string; alone: boolean }>();
-const marked = () => [...document.querySelectorAll<HTMLElement>('[data-jh-f]')];
-const idOf = (e: Element) => e.getAttribute('data-jh-f')!;
+/** The fields the reader marked, and the questions it could not read. */
+const marked = () => [...document.querySelectorAll<HTMLElement>('[data-jh-f], [data-jh-g]')];
+const idOf = (e: Element) => e.getAttribute('data-jh-f') ?? e.getAttribute('data-jh-g')!;
 /** Set while `onePass` runs: the marked elements by id, from one search. */
 let pass: { byId?: Map<string, HTMLElement[]> } | undefined;
 export const elementsOf = (id: string): HTMLElement[] => {
@@ -160,15 +164,35 @@ export function onePass<T>(read: () => T): T {
 }
 
 let nextId = 1;
+let asked: Gap[] = [];
+/** What a control the reader could not read showed when first seen, and when. It is answered once it shows something else
+ *  after the person pressed it or typed in it: a page that only finished loading, or an answer elsewhere, is neither. */
+const first = new WeakMap<Element, { shows: string; at: number }>();
+export const gaps = (): Gap[] =>
+  asked.filter((g) => {
+    const el = elementsOf(g.id)[0] as HTMLInputElement | undefined;
+    if (!el || g.kind === 'buttons') return !!el;
+    // All choices of its question: a press on the second answers it as well. A switch is a question of its own.
+    const same = g.kind === 'choice' && !el.matches('[role=switch]') ? (el.getAttribute('role') ? `[role=${el.getAttribute('role')}]` : `[type=${el.type}]`) : '';
+    let box: Element = el;
+    for (let p = same ? el.parentElement : null, i = 0; p && i < 3 && box === el; p = p.parentElement, i++)
+      if (p.matches('[role=radiogroup], [role=group]') || p.querySelectorAll(same).length > 1) box = p;
+    const group = box === el ? [el] : [...box.querySelectorAll(same)];
+    const shows = group.map((e) => [(e as HTMLInputElement).value, (e as HTMLInputElement).checked, e.getAttribute('aria-checked'), g.kind === 'choice' ? '' : norm(e.textContent)].join()).join();
+    const was = first.get(el);
+    if (!was) first.set(el, { shows, at: performance.now() });
+    return !was || was.shows === shows || ![box, ...group].some((e) => (heardAt.get(e) ?? -Infinity) > was.at);
+  });
 /**
  * The page's questions. The one way fill.js reads them: ids stay what an earlier read gave, and no new element is given
  * an id an element of the page already carries.
  */
 export function readFields(): Field[] {
-  for (const e of document.querySelectorAll<HTMLElement>('[data-jh-f], [data-jh-c]'))
-    nextId = Math.max(nextId, Number(e.dataset['jhF'] ?? e.dataset['jhC']) + 1 || 0);
+  for (const e of document.querySelectorAll<HTMLElement>('[data-jh-f], [data-jh-c], [data-jh-g]'))
+    for (const k of ['jhF', 'jhC', 'jhG']) nextId = Math.max(nextId, Number(e.dataset[k]) + 1 || 0);
   const read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }));
   nextId = read.nextId;
+  asked = read.gaps;
   // The read has just given ids to new elements.
   if (pass) pass.byId = undefined;
   const seenNow = onePass(() =>
@@ -237,14 +261,36 @@ const big = (el: Element) => {
   return el.checkVisibility(SHOWN) && b.width > 4 && b.height > 4 && opacity(el) > 0.1;
 };
 
+/** The box the page draws for a native list it hides, as the reader marked it beside the list; and the way back. */
+export function drawnFor(el: Element): HTMLElement | null {
+  const id = el.localName === 'select' ? el.getAttribute('data-jh-f') : null;
+  for (let p = id === null ? null : above(el), i = 0; p && i < 3; p = above(p), i++) {
+    const box = [...p.querySelectorAll<HTMLElement>('[data-jh-d]')].find((b) => b.dataset['jhD'] === id);
+    if (box) return box;
+  }
+  return null;
+}
+const listBehind = (box: Element): Element | null => {
+  const id = box.getAttribute('data-jh-d');
+  return id === null ? null : (elementsOf(id)[0] ?? null);
+};
+/** What says a radio or checkbox: its labels, else the elements that name it. */
+export const labelsOf = (el: Element): Element[] => {
+  const own = [...((el as HTMLInputElement).labels ?? [])];
+  if (own.length || !el.matches('input[type=radio], input[type=checkbox]')) return own;
+  return (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).flatMap((id) => (id && document.getElementById(id)) || []);
+};
+
 /** What the person looks at for this element: itself, or the styled stand-in `scan` accepts for it. */
 export function standIn(el: HTMLElement, kind: Field['kind']): Element {
   if (kind === 'combobox') return el.closest('[class*=control]') ?? el;
+  const drawn = drawnFor(el);
+  if (drawn) return drawn;
   const file = kind === 'file';
   // The reader lists a text box or a select only when it is big enough itself, so no label ever stands in for one.
   if (big(el)) return el;
   const g = file ? el.closest('[role=group][aria-labelledby]') : null;
-  const label = [...((el as HTMLInputElement).labels ?? [])].find(big);
+  const label = labelsOf(el).find(big);
   if (label && !g) return label;
   if (g) return g;
   return (file && el.closest('form#application-form .application-question') && el.parentElement) || el;
@@ -304,7 +350,7 @@ function seen(el: HTMLElement, kind: Field['kind']): boolean {
   // Our own bar or tag lying there is no cover of the page's: the field under it is what is asked about.
   let hit = root.elementFromPoint(x, y);
   if (hit && OUR_NODES.has(hit)) hit = root.elementsFromPoint(x, y).find((h) => !OUR_NODES.has(h)) ?? null;
-  return hit !== null && (at.contains(hit) || [...((el as HTMLInputElement).labels ?? [])].some((l) => l.contains(hit)));
+  return hit !== null && (at.contains(hit) || labelsOf(el).some((l) => l.contains(hit)));
 }
 
 /** Seen, every element of `els`, in this task, with every scroll position as it was. */
@@ -341,22 +387,33 @@ export function listOf(el: Element): Element | null {
 
 /**
  * The only click on the page. Takes a radio, checkbox or pressed-button pair of the planned field, or an option of its
- * list; everything else is refused.
+ * list; everything else is refused. `half`: a drawn list's box is pressed in two tasks, as a person does.
  */
-export function clickPlanned(el: Element, t: Target): boolean {
+export function clickPlanned(el: Element, t: Target, half?: 'down' | 'up'): boolean {
   const kind = t.field.kind;
   const own = group(t.el);
+  const drawn = kind === 'select' && t.field.drawn ? drawnFor(t.el) : null;
   const form = (t.el as HTMLInputElement).form ?? t.el.closest('form');
-  const sends = el.matches('button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]');
+  const SENDS = 'button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]';
+  // Around a part of a drawn box too: the page hears the press there.
+  const sends = drawn ? el.closest(SENDS) !== null : el.matches(SENDS);
   const of = (type: string) => el.localName === 'input' && (el as HTMLInputElement).type === type && own.includes(el as HTMLElement);
   const planned =
     (kind === 'radio' && of('radio')) ||
     (kind === 'checkbox' && of('checkbox')) ||
     (kind === 'buttons' && el.localName === 'button' && el.hasAttribute('aria-pressed') && own.includes(el as HTMLElement)) ||
-    (kind === 'combobox' && !sends && el.matches('[role=option]') && listOf(t.el)?.contains(el) === true);
+    (kind === 'combobox' && !sends && el.matches('[role=option]') && listOf(t.el)?.contains(el) === true) ||
+    // A list the page draws: its box, which the reader took only as no sender and no link, or an option of its open list.
+    (drawn !== null && !sends && (drawn.contains(el) || (el.matches('[role=option]') && listOf(drawn)?.contains(el) === true)));
   const theirs = el.closest('form');
   if (!planned || el.closest('a[href]') || (theirs !== null && theirs !== form)) return false;
-  dispatch(() => (el as HTMLElement).click());
+  dispatch(() => {
+    // Such a list may open as the mouse goes down and pick as it comes up (Radix).
+    const all = ['pointerdown', 'mousedown', 'pointerup', 'mouseup'] as const;
+    if (drawn) for (const type of half === 'down' ? all.slice(0, 2) : half === 'up' ? all.slice(2) : all)
+      el.dispatchEvent(new (type.startsWith('p') ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true, button: 0, ...(type.startsWith('p') && { pointerType: 'mouse', pointerId: 1, isPrimary: true }) }));
+    if (half !== 'down') (el as HTMLElement).click();
+  });
   return true;
 }
 
@@ -490,14 +547,14 @@ function put(t: Target, els: HTMLElement[], want: string, at?: number): string |
     // For what cannot be taken back to nothing (`canReturn`), and for a choice not offered, nothing is clicked and the
     // read back differs.
     for (const [j, e] of els.entries())
-      if (pressed(e) !== (j === i) && (canReturn(kind, '') || j === i) && !clickPlanned(e, t)) return null;
+      if (pressed(e) !== (j === i) && (canReturn(t.field, '') || j === i) && !clickPlanned(e, t)) return null;
     return want;
   }
   return null;
 }
 
 /** A field the person is at: the cursor is in it, or they left it holding half of a number or date (it reads ''). */
-const theirs = (els: HTMLElement[]) =>
+export const theirs = (els: HTMLElement[]) =>
   els.includes(deepActive() as HTMLElement) || els.some((e) => (e as HTMLInputElement).validity?.badInput === true);
 
 /** What the elements held, as the page had it. */
@@ -541,6 +598,7 @@ export async function writeField(t: Target, item: FillItem, topIdle?: TopIdle, s
   const file = item.state === 'file' && kind === 'file';
   if (!file && !(item.state === 'fill' && kind !== 'file' && item.value !== '')) return 'refused';
   if (kind === 'combobox') return pickOption(t, (item as { value: string }).value, topIdle, signal);
+  if (opens(t.field)) return pressOption(t, (item as { value: string }).value, topIdle, signal);
 
   const started = performance.now();
   // From here to the first await is one task: the checks, the write and the scroll back.
@@ -600,6 +658,8 @@ export async function restore(t: Target, was: string, topIdle?: TopIdle, holds?:
   // A file the page took away (input gone) cannot be taken back; a file is only ever written into an empty field.
   if (kind === 'file' && (!t.el.isConnected || was !== '')) return false;
   if (kind === 'combobox') return clearBox(t, was, topIdle, holds, signal);
+  // Back to an earlier choice only: such a list offers no way to none.
+  if (opens(t.field)) return was !== '' && (await pressOption(t, was, topIdle, signal, holds)) === 'ok';
   const now = locate(t);
   if (typeof now === 'string' || theirs(now.els) || held()) return false;
   let wanted: string | null = '';

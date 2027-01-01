@@ -7,6 +7,8 @@
 const FIELDS = 'input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), textarea, select';
 const VENDOR_FORM = 'form#application-form, form#application_form';
 const ASKS = /\b(?:r[ée]sum[ée]|cv|curriculum vitae|cover ?letter|linked ?in|sponsorship|work authori[sz]ation|authori[sz]ed to work|years? of (?:work )?experience|current (?:company|employer))\b/i;
+/** What the form calls itself in its id or name (bunq's form says no more). */
+const NAMED = /\bjob ?application/i;
 const CARD = /\b(?:card ?(?:number|holder)|cvv|cvc)\b/i;
 const APPLY = /^\s*(?:apply(?: now)?|apply for (?:this )?(?:job|role|position)|(?:submit|send)(?: your| my)? application)\s*$/i;
 // ponytail: the first 500 controls of a page; the largest application forms have about 100.
@@ -41,6 +43,7 @@ function isApplication(box: HTMLFormElement | null, fields: Control[]): boolean 
   // A lone field is a search, a newsletter or a coupon, whatever its words.
   if (fields.length < 2) return false;
   if (text.some((t) => ASKS.test(t))) return true;
+  if (box && NAMED.test([box.id, box.getAttribute('name') ?? ''].join(' ').replace(/[_-]+/g, ' '))) return true;
   if (!fields.some((f, i) => f.type === 'email' || /\be ?mail\b/i.test(text[i]))) return false;
   if (fields.some((f) => f.type === 'file' && /pdf|doc/i.test(f.getAttribute('accept') ?? ''))) return true;
   return box !== null && [...box.querySelectorAll<HTMLElement>('button, input[type=submit]')].some(

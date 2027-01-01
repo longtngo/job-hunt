@@ -19,7 +19,7 @@ export type FillView = {
   name: 'fill';
   run: number;
   run_name: RunName;
-  counts: { check: number; left: number; optional: number; writing: number };
+  counts: { check: number; left: number; optional: number; writing: number; /** Seen on the page and not read (backlog 5). */ unread?: number };
   more: number;
   entries: BarEntry[];
   job?: Job;
@@ -505,11 +505,12 @@ function patch(parent: Element, specs: (Spec | false | undefined)[]): void {
 const toCheck = (e: BarEntry) => e.state === 'ai' || !!e.unchecked;
 const isOpen = (e: BarEntry) => e.required && (e.state === 'left' || e.state === 'cleared');
 /** What the list has at its top, in the order of the form. */
-const needs = (e: BarEntry) => toCheck(e) || isOpen(e) || e.state === 'writing' || e.state === 'stuck';
+const needs = (e: BarEntry) => toCheck(e) || isOpen(e) || e.state === 'unread' || e.state === 'writing' || e.state === 'stuck';
 const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : ((TEXTS.listWhy as Record<string, string>)[e.why] ?? (TEXTS.why as Record<string, string>)[e.why]));
 /** The word of a list row. */
 function word(e: BarEntry): { word: string; tone: string } {
   if (e.state === 'stuck') return { word: TEXTS.tagStuck, tone: 'jh-left' };
+  if (e.state === 'unread') return { word: TEXTS.tagUnread, tone: 'jh-left' };
   if (toCheck(e)) return { word: aiWords(e.basis).tag, tone: 'jh-ai' };
   if (e.state === 'writing') return { word: e.taking ? TEXTS.takingOut : TEXTS.starting, tone: 'jh-ai' };
   return { word: whyOf(e) ?? (e.required ? TEXTS.tagLeft : TEXTS.tagEmpty), tone: 'jh-left' };
@@ -537,7 +538,7 @@ function summary(v: FillView): string {
       return TEXTS.onTheWay(v.entries.filter((e) => ['yours', 'ai', 'checked', 'edited'].includes(e.state)).length, c.writing);
     default:
       if (c.check + c.left + c.writing > 0) return TEXTS.toCheck(c.check, c.left);
-      return v.entries.some(unanswered) ? '' : TEXTS.allChecked;
+      return v.entries.some(unanswered) ? '' : c.unread ? TEXTS.notRead(c.unread) : TEXTS.allChecked;
   }
 }
 
@@ -571,7 +572,7 @@ function go(e: BarEntry): void {
 
 function nextOne(v: FillView): void {
   const from = v.entries.findIndex((e) => e.id === own.last) + 1;
-  const next = [...v.entries.slice(from), ...v.entries.slice(0, from)].find((e) => toCheck(e) || isOpen(e));
+  const next = [...v.entries.slice(from), ...v.entries.slice(0, from)].find((e) => toCheck(e) || isOpen(e) || e.state === 'unread');
   if (next) go(next);
 }
 
@@ -674,11 +675,12 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     ),
     !!old && line('old-waits', TEXTS.resumeWaits),
     !!sum && { k: 'sum', cls: 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
+    settled && name !== 'working' && !!v.counts.unread && sum !== TEXTS.notRead(v.counts.unread) && line('unread-q', TEXTS.notRead(v.counts.unread)),
     sum === TEXTS.allChecked && v.filled && line('before', TEXTS.sentBefore),
     buttons(
       'acts',
       name === 'working' && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
-      settled && name !== 'working' && v.counts.check + v.counts.left > 0 &&
+      settled && name !== 'working' && v.counts.check + v.counts.left + (v.counts.unread ?? 0) > 0 &&
         btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad || old || ask?.resume || ask?.link || link?.failed ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
         btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
@@ -717,7 +719,7 @@ function spoken(v: FillView): string {
   const resume = v.entries.some((e) => e.state === 'left' && e.why === 'no-file');
   const picking = linkSpoken(own.link);
   if (picking) return picking;
-  return [own.said, trouble(v)?.text, resume ? TEXTS.why['no-file'] : undefined, summary(v)].filter(Boolean).join(' ');
+  return [own.said, trouble(v)?.text, resume ? TEXTS.why['no-file'] : undefined, summary(v), v.counts.unread && v.run_name !== 'working' && v.run_name !== 'undoing' && v.run_name !== 'undone' && summary(v) !== TEXTS.notRead(v.counts.unread) ? TEXTS.notRead(v.counts.unread) : undefined].filter(Boolean).join(' ');
 }
 
 function paint(): void {
@@ -727,7 +729,7 @@ function paint(): void {
   const held = root.activeElement !== null && bar.contains(root.activeElement);
   const small = isSmall();
   bar.classList.toggle('jh-small', small);
-  const open = v ? v.counts.check + v.counts.left : 0;
+  const open = v ? v.counts.check + v.counts.left + (v.counts.unread ?? 0) : 0;
   const shown: (Spec | false | undefined)[] = s
     ? small ? [btn('show', TEXTS.appName, () => {
         sentOwn.small = false;

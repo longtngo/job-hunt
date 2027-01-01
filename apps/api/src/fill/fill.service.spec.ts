@@ -127,6 +127,15 @@ describe('what never reaches the AI (I5, I18)', () => {
     expect(text).toContain('"ok":false');
     for (const no of ['LABEL-ONE', 'Ada', 'SECRET-MESSAGE']) expect(text).not.toContain(no);
   });
+
+  it('logs the site, what the form asks that was not read, and why each open field is open (backlog 5)', async () => {
+    const fields = [field('f1', 'Full name'), field('p', 'Desired salary'), field('q', 'Expected pay'), field('g', 'Signature')];
+    await fill.start({ pageUrl: 'https://careers.acme.test/jobs/9?token=abc', fields, gaps: [{ kind: 'list', required: true }, { kind: 'list', required: true }, { kind: 'buttons', required: false }] });
+    expect(logged).toContainEqual(expect.objectContaining({ event: 'fill', site: 'careers.acme.test', gaps: { 'list*': 2, buttons: 1 }, left: { pay: 2, signature: 1 } }));
+    await fill.start({ pageUrl: 'https://acme.test/careers/1', frameUrl: 'https://jobs.vendor.test/x', fields });
+    expect(logged.at(-1)).toMatchObject({ site: 'jobs.vendor.test', gaps: {} });
+    expect(JSON.stringify(logged)).not.toMatch(/token|salary|jobs\/9/);
+  });
 });
 
 describe('what the AI wrote is checked', () => {

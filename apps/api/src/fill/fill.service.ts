@@ -22,12 +22,22 @@ import { storedApply } from '../profile/profile.service';
 import { readCareer } from '../career/state';
 import { hasOwn, resumeFor, type ResumeFile } from '../resumes/current';
 import { JobResumeService } from '../resumes/job-resume.service';
+import type { Gap } from '@jh/shared/form-scan';
 import { dropAttached, isLocked, noteAttached } from '../resumes/sent';
 import { storedObject } from '../stored-json';
 import { jobForPage } from './job-for-page';
 import { clean, leaks, leftWhy, mayTell } from './policy';
 
-export type FillBody = { pageUrl: string; frameUrl?: string; /** The page's title: it says which of the user's jobs the page may be. */ title?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[] };
+export type FillBody = { pageUrl: string; frameUrl?: string; /** The page's title: it says which of the user's jobs the page may be. */ title?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[]; /** What the form asks and the reader could not read. */ gaps?: Pick<Gap, 'kind' | 'required'>[] };
+/** For the log (backlog 5): which site it was, and why what is open is open. Never a question, a value or an address. */
+const sizeUp = (b: FillBody, items: FillItem[]) => {
+  const tally = (all: string[]) => Object.fromEntries([...new Set(all)].map((k) => [k, all.filter((x) => x === k).length]));
+  return {
+    site: URL.parse(b.frameUrl ?? b.pageUrl)?.hostname ?? null,
+    gaps: tally((b.gaps ?? []).map((g) => (g.required ? `${g.kind}*` : g.kind))),
+    left: tally(items.flatMap((i) => (i.state === 'left' ? [i.why] : []))),
+  };
+};
 type PageRef = Pick<FillBody, 'pageUrl' | 'frameUrl' | 'title'>;
 /** `attached`: a file went into the form, for the job it was on. `on`: that job, where the page does not say it: after a yes to a question, or a change made in the app. */
 type MovedPage = PageRef & { attached?: true; on?: number };
@@ -230,7 +240,7 @@ export class FillService implements OnModuleDestroy {
     }
     this.live.set(run.id, run);
     this.trim();
-    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: asks.length, voluntary: vol.length, drafts: drafts.length, held: heldCount(fields) });
+    this.log.log({ event: 'fill', id: run.id, job: job?.id ?? null, fields: fields.length, asked: asks.length, voluntary: vol.length, drafts: drafts.length, held: heldCount(fields), ...sizeUp(b, [...run.items.values()]) });
 
     if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, resume, saved, details)).then(() => this.trim());
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());

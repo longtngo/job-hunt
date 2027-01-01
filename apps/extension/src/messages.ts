@@ -21,7 +21,8 @@ export type Msg =
   | { type: 'fill-form'; n: number }
   | { type: 'fill-start' }
   // `resume`: after the page's job changed, whether the file of the one before is out of the form.
-  | { type: 'fill-ask'; fields: Record<string, unknown>[]; resume?: 'out' | 'stuck' }
+  /** `gaps`: what the form asks and the reader could not read, as kinds only: for the app's log. */
+  | { type: 'fill-ask'; fields: Record<string, unknown>[]; gaps?: Record<string, unknown>[]; resume?: 'out' | 'stuck' }
   | { type: 'fill-poll' }
   | { type: 'fill-stop' }
   | { type: 'fill-state'; state: Record<string, unknown> }
@@ -123,7 +124,7 @@ export function parseMessage(m: unknown): Msg | null {
     case 'fill-ask':
       // The app checks each field's shape.
       return Array.isArray(o.fields) && o.fields.every(isPlainObject)
-        ? { type: 'fill-ask', fields: o.fields, ...((o.resume === 'out' || o.resume === 'stuck') && { resume: o.resume }) } : null;
+        ? { type: 'fill-ask', fields: o.fields, ...(Array.isArray(o.gaps) && o.gaps.every(isPlainObject) && { gaps: o.gaps }), ...((o.resume === 'out' || o.resume === 'stuck') && { resume: o.resume }) } : null;
     case 'fill-link':
       return isId(o.id) ? { type: 'fill-link', id: o.id } : null;
     case 'fill-link-undo':

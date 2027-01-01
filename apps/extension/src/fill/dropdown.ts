@@ -3,10 +3,12 @@
 // the menu is closed and focus and scroll are given back on every way out. No key is ever sent to close a menu: it would reach the
 // page around the widget.
 import { countryOption, placeOption, rsAsk } from '@jh/shared';
+import { quietly } from '@jh/shared/form-scan';
 import {
   allSeen,
   clickPlanned,
   dispatch,
+  drawnFor,
   gestureSince,
   lastKey,
   listOf,
@@ -365,6 +367,96 @@ export function pickOption(t: Target, value: string, topIdle: TopIdle = onTop, s
     const ours = !isRs(t) || left === seen.after;
     if (result === 'refused' && !typedInto([t.el], started) && left !== '' && ours) await empty(t);
     return result;
+  });
+}
+
+/**
+ * A list the page draws over a native one it hides (bunq, Radix): opens it, presses the option that reads `value`, and
+ * reads the native list back. `holds`: what it must still show when its turn comes, for a choice taken back.
+ */
+export function pressOption(t: Target, value: string, topIdle: TopIdle = onTop, signal?: AbortSignal, holds = ''): Promise<Result> {
+  const href = location.href;
+  return alone(async () => {
+    if (!(await quiet(BUSY_MS, topIdle, signal))) return 'busy';
+    /** In the task that presses: the same page and question, showing what it did, the person not at it, and seen. */
+    const stop = (open = false): Result | undefined => {
+      if (signal?.aborted || held()) return 'busy';
+      if (location.href !== href) return 'gone';
+      const now = locate(t);
+      if (typeof now === 'string') return now;
+      const at = deepActive();
+      // The list may have a search box of its own, and put the cursor there.
+      if (readBack(t) !== holds || (typing(at) && !(open && listOf(drawnFor(t.el)!)?.parentElement?.contains(at)))) return 'busy';
+      return open || allSeen(now.els, 'select') ? undefined : 'not-seen';
+    };
+    let no = stop();
+    while (no === 'not-seen' && menuOpen()) {
+      await sleep(POLL_MS);
+      no = stop();
+    }
+    if (no) return no;
+    const box = drawnFor(t.el)!;
+    const prev = deepActive();
+    const scroll = scrollKeeper(box);
+    const isOpen = () => box.getAttribute('aria-expanded') === 'true';
+    /** Its innermost part under its middle: the page may listen there, and a press on the box itself never gets so far in. */
+    const press = async () => {
+      const part = quietly(() => {
+        box.scrollIntoView();
+        const b = box.getBoundingClientRect();
+        return (box.getRootNode() as Document).elementsFromPoint(b.left + b.width / 2, b.top + b.height / 2).find((e) => box.contains(e));
+      });
+      const at = part ?? box;
+      if (!clickPlanned(at, t, 'down')) return false;
+      // Radix takes the first release after it opens for the one of the press that opened it, and picks nothing on it.
+      await scroll.pin();
+      await sleep(POLL_MS);
+      if (at.isConnected) clickPlanned(at, t, 'up');
+      await scroll.pin();
+      return true;
+    };
+    if (isOpen()) return 'busy';
+    // Options a person sees before the press are another question's, unless the box names its list. One kept on the page while
+    // it is closed is see-through, hidden or cut to nothing.
+    const named = box.hasAttribute('aria-controls') || box.hasAttribute('aria-owns');
+    const shows = (o: Element) => {
+      if (!o.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+      for (let p: Element | null = o; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible' && p.getBoundingClientRect().height < 2) return false;
+      return true;
+    };
+    const others = new Set(named ? [] : [...document.querySelectorAll('[role=option]')].filter(shows));
+    const offered = () => options(box).filter((o) => !others.has(o));
+    menuUntil = Infinity;
+    try {
+      if (!(await press())) return 'refused';
+      /** The one option with these words: two that read the same are told apart by nothing. */
+      const wanted = () => {
+        const hits = offered().filter((o) => norm(o.textContent) === value);
+        return hits.length === 1 ? hits[0] : undefined;
+      };
+      const started = performance.now();
+      let option = wanted();
+      while (!option && !held() && !signal?.aborted && performance.now() - started < PICK_MS) {
+        await sleep(POLL_MS);
+        option = wanted();
+      }
+      const late = stop(true);
+      if (late) return late;
+      if (!option || !clickPlanned(option, t)) return 'refused';
+      await scroll.pin();
+      await sleep(READ_BACK_MS);
+      const after = locate(t);
+      if (typeof after === 'string') return after;
+      return readBack(t) === value ? 'ok' : 'refused';
+    } finally {
+      // The same press closes it. Never a key: it would reach the page around it.
+      // A page may not say that it is open.
+      if (box.isConnected && (isOpen() || offered().some(shows)) && !held()) await press();
+      const at = deepActive();
+      if (at !== prev && !typing(at)) dispatch(() => (prev && prev !== document.body ? (prev as HTMLElement).focus({ preventScroll: true }) : (at as HTMLElement | null)?.blur()), prev, prev);
+      await scroll.end();
+      menuUntil = performance.now() + READ_BACK_MS;
+    }
   });
 }
 
