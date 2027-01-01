@@ -65,8 +65,9 @@ export async function question(h: Harness, armed = false, ms = 8_000): Promise<P
   for (const started = Date.now(); ; await wait(100)) {
     const [info] = await askPages(h);
     if (info) {
-      const p = await attach(h, info);
-      for (; Date.now() - started < ms; await wait(50)) {
+      // A question that closes as it is looked at (its tab was left) is not the one to answer: look again.
+      const p = await attach(h, info).catch((err: Error) => { if (!err.message.includes('No target with given id')) throw err; });
+      for (; p && Date.now() - started < ms; await wait(50)) {
         const state = await p.run<{ heading: string; off: boolean }>(`({ heading: document.getElementById('question')?.textContent ?? '', off: document.getElementById('yes')?.disabled })`);
         if (state?.heading && !(armed && state.off)) return p;
         if (state === undefined) break;

@@ -81,6 +81,14 @@ export function files(log, project, want) {
   return want > 0 && ran === want ? '' : `${project} ran ${ran} test files of ${want}`;
 }
 
+/** How Vitest itself ended when that is wrong, or ''. Without its summary it was killed or crashed: then also the last thing it said. */
+export function ended({ code, late, log }) {
+  if (late) return 'ran out of time';
+  if (code === 0) return '';
+  const how = typeof code === 'string' ? `killed by ${code}` : `exit ${code}`;
+  return /^ *Test Files /m.test(plain(log)) ? how : `${how} before the end, after: ${plain(log).trim().split('\n').at(-1)?.trim() || 'nothing'}`;
+}
+
 const free = (port) => Promise.all(['127.0.0.1', '::1'].map((host) => new Promise((done) => {
   const s = createServer();
   s.once('error', (e) => done(e.code === 'EADDRNOTAVAIL' || e.code === 'EAFNOSUPPORT'));
@@ -162,8 +170,12 @@ async function main() {
     let specs = tracked(`apps/${project}`).map((f) => f.slice('apps/'.length));
     if (mine) specs = plan(specs.map((file) => ({ file })), JSON.parse(readFileSync(TIMINGS, 'utf8')), mine[1])[mine[0] - 1].map((t) => t.file);
     const pick = only ?? (mine ? specs.map((f) => f.slice(project.length + 1)) : []);
-    const { log, bad } = await nx(project, ['test', project, ...flags, '--', '--allowOnly=false', ...pick], workers);
-    return bad || (only ? '' : files(log, project, specs.length));
+    const built = project === 'extension' ? await nx('extension-build', ['run-many', '-t', 'build', '-p', 'extension', 'api', ...flags]) : { bad: '' };
+    if (built.bad) return `the build failed, ${built.bad}`;
+    // Not through nx, which says of a killed Vitest only that it "exited with non-zero status code".
+    const log = join(out, `${project}.log`);
+    const { code, late } = await run(process.execPath, [join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--allowOnly=false', ...pick], { log, limit: 1800, cwd: join(ROOT, 'apps', project), env: { VITEST_MAX_WORKERS: String(workers) } });
+    return ended({ code, late, log: read(log) }) || (only ? '' : files(`> nx run ${project}:test\n${read(log)}`, project, specs.length));
   };
   const suites = {
     static: async () => (await nx('static', ['run-many', '-t', 'lint', 'typecheck', 'build', '--parallel=2', ...flags])).bad,

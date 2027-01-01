@@ -347,6 +347,9 @@ importers:
       '@vitest/ui':
         specifier: ~5.0.1
         version: 5.0.5(vitest@5.0.5)
+      axe-core:
+        specifier: 4.14.1
+        version: 4.14.1
       drizzle-kit:
         specifier: ^0.31.11
         version: 0.31.11

@@ -49,7 +49,7 @@ describe('check and cross on a tag (real Chrome)', () => {
     }
     await tap('Looks right', Y);
     await until(() => stateOf('Years'), (s) => s === 'checked');
-    expect((await find((d) => d.focused)).label).toBe(`Checked: ${Y}`);
+    await find((d) => d.focused && d.label === `Checked: ${Y}`); // drawn a frame after the state says so
     expect([await value(), await stripOpen(), await page.evaluate(() => scrollY)]).toEqual(['7', false, 300]);
   });
 

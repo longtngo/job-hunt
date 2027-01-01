@@ -230,8 +230,17 @@ export function stylesAgainst([target, make]: (typeof TARGETS)[number]): void {
         if (kind === 'honest') expect({ whole, taken }).toEqual({ whole: true, taken: true });
         else {
           expect({ whole, taken }).toEqual({ whole: false, taken: false });
+          if (when !== 'put on for each painted frame') return;
           // One read can fall where the page has its style on and nothing at all is in the tree (1 in 100 under content-visibility).
-          if (when === 'put on for each painted frame') await expect.poll(() => axNames(page)).toContain(t.says);
+          // So can a press: then it goes beside our part, which is elsewhere or not there, and nothing is said (1 in 42 runs on GitHub).
+          const said = () => expect.poll(() => axNames(page)).toContain(t.says).then(() => true, () => false);
+          let heard = await said();
+          for (let again = 0; again < 4 && !heard; again += 1) {
+            await page.mouse.click(...t.at);
+            await wait(500);
+            heard = await said();
+          }
+          expect({ heard, taken: await t.taken() }).toEqual({ heard: true, taken: 0 });
         }
       });
   });

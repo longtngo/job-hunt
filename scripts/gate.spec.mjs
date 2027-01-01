@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { browser, files, listed, plan, share, timed, wrong } from './gate.mjs';
+import { browser, ended, files, listed, plan, share, timed, wrong } from './gate.mjs';
 
 const list = (names, total = names.length) => `Listing tests:\n${names.map((n) => `  [chromium] › ${n}\n`).join('')}Total: ${total} tests in 9 files\n`;
 const some = ['a.spec.ts:1:1 › one', 'a.spec.ts:2:1 › group › two', 'b.spec.ts:1:1 › one', 'typed.spec.ts:1:1 › one', 'typed.spec.ts:2:1 › two', 'c.spec.ts:1:1 › one'];
@@ -43,6 +43,13 @@ test('a suite that ran another number of test files than there are is wrong', ()
   assert.equal(files(log, 'api', 8), 'api ran 7 test files of 8');
   assert.equal(files(log, 'desktop', 3), 'desktop ran 0 test files of 3');
   assert.equal(files(log, 'desktop', 0), 'desktop ran 0 test files of 0');
+});
+
+test('a Vitest that was killed says so, with the last thing it did', () => {
+  assert.equal(ended({ code: 0, log: '' }), '');
+  assert.equal(ended({ code: 1, log: ' Test Files  1 failed (1)\n' }), 'exit 1');
+  assert.equal(ended({ code: 'SIGKILL', log: ' RUN v5\n ✓  api  a.spec.ts (1 test) 5ms\n\n' }), 'killed by SIGKILL before the end, after: ✓  api  a.spec.ts (1 test) 5ms');
+  assert.equal(ended({ code: 'SIGTERM', late: true, log: '' }), 'ran out of time');
 });
 
 test('only a shard whose every test passed is right', () => {

@@ -199,7 +199,11 @@ describe('plus off, rules unavailable at load (real Chrome)', () => {
     const h = await launchWithExtension();
     try {
       await h.worker.evaluate(() => chrome.storage.local.set({ showPlus: false }));
-      await h.worker.evaluate(() => chrome.storage.local.remove(['rules']));
+      await h.worker.evaluate(async () => {
+        // The install's own fetch may still be on its way with good rules: let it land before they are dropped.
+        await (globalThis as unknown as { jhRefreshRules: () => Promise<unknown> }).jhRefreshRules();
+        await chrome.storage.local.remove(['rules']);
+      });
       const p = await h.context.newPage();
       await p.goto(await h.serveFixture(html), { waitUntil: 'load' });
       await p.waitForSelector('span[data-jh-corner]', { state: 'attached' });

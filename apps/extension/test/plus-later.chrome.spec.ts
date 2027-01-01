@@ -613,8 +613,10 @@ describe('plus signs (real Chrome)', () => {
       // endpoint must refuse FIRST: the worker's install-time fetch is still in flight, and measured it can land
       // after the clear below and store the repo list, which would make this arm pass for the wrong reason.
       late.api.rulesStatus = 500;
-      await late.worker.evaluate(() => {
-        void chrome.storage.local.remove(['rules', 'rulesAt']);
+      await late.worker.evaluate(async () => {
+        // One it has answered already may still be on its way with good rules: let it land before they are dropped.
+        await (globalThis as unknown as { jhRefreshRules: () => Promise<unknown> }).jhRefreshRules();
+        await chrome.storage.local.remove(['rules', 'rulesAt']);
         return chrome.storage.local.set({ rulesTriedAt: Date.now() });
       });
       const page = await late.context.newPage();
@@ -636,8 +638,10 @@ describe('plus signs (real Chrome)', () => {
     try {
       // As above: the endpoint refuses first, so an in-flight install-time fetch cannot refill the cache.
       stop.api.rulesStatus = 500;
-      await stop.worker.evaluate(() => {
-        void chrome.storage.local.remove(['rules', 'rulesAt']);
+      await stop.worker.evaluate(async () => {
+        // One it has answered already may still be on its way with good rules: let it land before they are dropped.
+        await (globalThis as unknown as { jhRefreshRules: () => Promise<unknown> }).jhRefreshRules();
+        await chrome.storage.local.remove(['rules', 'rulesAt']);
         return chrome.storage.local.set({ rulesTriedAt: Date.now() });
       });
       const page = await stop.context.newPage();

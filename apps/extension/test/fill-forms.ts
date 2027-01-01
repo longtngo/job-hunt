@@ -158,15 +158,23 @@ export const ours = (o: Open, frameId: number) => h.worker.evaluate(async ({ t, 
   } });
   return r.result!;
 }, { t: o.tabId, frameId });
+let lastPress: unknown;
+/** Once in about 130 runs on GitHub "Looks right" never showed, and nothing said why: what is drawn then, and what was pressed before. */
+async function missing(o: Open, err: Error): Promise<never> {
+  const drawn = async (frameId: number) => (await ours(o, frameId)).map((d) => [d.k, d.label.slice(0, 30), Math.round(d.x), Math.round(d.y)]);
+  const page = await o.frame.evaluate(() => [document.activeElement?.tagName, document.hasFocus(), innerWidth, innerHeight, scrollY]);
+  throw new Error(`${err.message}: ${JSON.stringify({ lastPress, bar: await drawn(0), tags: o.frameId ? await drawn(o.frameId) : undefined, page, state: (await said(o)).at(-1) })}`, { cause: err });
+}
 /** A real press, after the 700 ms a control has to have stood there. `inFrame`: a tag, in the filled document. */
 export async function click(o: Open, is: { k: string } | { label: RegExp }, inFrame = false): Promise<void> {
   await o.page.bringToFront();
   const find = async () => (await ours(o, inFrame ? o.frameId : 0)).find((d) => ('k' in is ? d.k === is.k : is.label.test(d.label)));
-  await until(find, (d) => !!d);
+  await until(find, (d) => !!d).catch((err: Error) => missing(o, err));
   await wait(900);
   const d = (await until(find, (x) => !!x))!;
   const at = inFrame && o.frameId !== 0 ? (await o.page.locator('iframe').boundingBox())! : { x: 0, y: 0 };
   await o.page.mouse.click(at.x + d.x, at.y + d.y);
+  lastPress = [d.k, Math.round(d.x), Math.round(d.y)];
 }
 
 /** What the page's framework holds, after it has drawn itself once more. */

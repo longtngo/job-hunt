@@ -264,21 +264,26 @@ describe('a frozen Chrome', { timeout: 60_000 }, () => {
     await (await b.context()).addCookies([{ name: 'li_at', value: 'x', domain: '.www.linkedin.com', path: '/', secure: true, expires: Math.floor(Date.now() / 1000) + 86_400 }]);
     await b.close();
     const profileDir = join(home, 'chrome-profile');
-    const browsersOf = () => execFileSync('ls', ['/proc']).toString().split('\n').filter((x) => /^\d+$/.test(x)).filter((pid) => {
+    const pidsOf = () => execFileSync('ls', ['/proc']).toString().split('\n').filter((x) => /^\d+$/.test(x)).filter((pid) => {
       try {
         const a = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
         return a.includes(`--user-data-dir=${profileDir}`) && !a.some((x) => x.startsWith('--type='));
       } catch {
         return false;
       }
-    }).length;
+    });
+    const browsersOf = () => pidsOf().length;
     let most = 0;
+    let before: string[] = [];
     let wipedUnderChrome = false;
     const sampler = setInterval(() => {
-      const n = browsersOf();
-      most = Math.max(most, n);
+      const now = pidsOf();
+      // There in two looks running: Chrome copies itself to start a helper, and until the copy has become that helper (up to 66 ms
+      // measured) it has the browser's own command line.
+      most = Math.max(most, now.filter((pid) => before.includes(pid)).length);
+      before = now;
       // The wipe must never delete the profile while a Chrome of it still runs.
-      if (n > 0 && !existsSync(profileDir)) wipedUnderChrome = true;
+      if (now.length > 0 && !existsSync(profileDir)) wipedUnderChrome = true;
     }, 200);
     let launches = 0;
     const late = new LinkedinBrowser({

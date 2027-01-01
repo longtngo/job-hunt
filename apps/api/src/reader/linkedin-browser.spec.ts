@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { chromium, type Browser } from 'playwright';
 import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { validPid } from '../shell/children';
 import { chromePidOf, isLoggedInPage, LinkedinBrowser, settle, type PersistentLauncher, type ReadOutcome } from './linkedin-browser';
 import { LinkedinLane } from './linkedin-lane';
 import { anchorLinks, linkedinJobCards, PlainReadError, ReaderError } from './page-reader';
@@ -1176,8 +1177,13 @@ describe('close of a Chrome that never closes', () => {
     const exited = new Promise<string | null>((r) => p.on('exit', (_c, sig) => r(sig)));
     const pids = kills.get(join(dir, '..'));
     pids?.push(detached ? -p.pid! : p.pid!);
-    for (let i = 0; i < 50 && !existsSync(kidFile); i++) await new Promise((r) => setTimeout(r, 20));
-    const kid = Number(readFileSync(kidFile, 'utf8').trim());
+    // The shell makes the file first and writes the pid a moment later. Read in between it is empty, so 0, and a kill of 0 is
+    // a kill of this whole test run.
+    let kid = 0;
+    for (const t0 = Date.now(); !validPid(kid); await new Promise((r) => setTimeout(r, 20))) {
+      if (Date.now() - t0 > 5_000) throw new Error('the stand-in wrote no pid');
+      kid = existsSync(kidFile) ? Number(/^(\d+)\n/.exec(readFileSync(kidFile, 'utf8'))?.[1]) : 0;
+    }
     pids?.push(kid);
     return { p, exited, kid };
   };

@@ -159,8 +159,8 @@ describe('options page (real Chrome)', () => {
     expect(await items.nth(1).innerText()).toContain('b.example');
 
     await page.locator('#hidden li').filter({ hasText: 'a.example' }).locator('button').click();
-    expect(await stored('hidden')).toEqual(['b.example']);
-    expect(await items.count()).toBe(1);
+    await expect.poll(() => stored('hidden')).toEqual(['b.example']); // the save is async
+    await expect.poll(() => items.count()).toBe(1);
     expect(await items.nth(0).innerText()).toContain('b.example');
   });
 

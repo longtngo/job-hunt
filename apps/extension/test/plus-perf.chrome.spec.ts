@@ -27,11 +27,12 @@ const RATIO_REPS = 5;
 // fullScan (~+500 ms of thread time at 4x) reads 2.86-2.89 free and 3.25-3.51 loaded. A thin margin on both sides.
 const MANY_LINKS_RATIO_MAX = 2.8;
 // Healthy medians 1.56-1.69, every rep <= 1.81; a whole-document re-scan per batch reads 3.11-3.58; 1e6 Math.sqrt per
-// batch (about doubling the extension's per-batch CPU) reads 2.00, the edge.
-const FEED_RATIO_MAX = 2.0;
+// batch (about doubling the extension's per-batch CPU) reads 2.00. On GitHub's machines healthy medians are 1.67-1.98 (89 runs).
+const FEED_RATIO_MAX = 2.4;
 // Healthy medians 3.14-4.43 (reps 2.45-5.28: the window is ~5 batches over a bare ~150 ms); 8e6 Math.sqrt per batch
-// (~+100 ms of thread time per batch at 4x) reads 7.34-8.34; 4e6 reads 4.45 and passes.
-const CARD_RATIO_MAX = 5.0;
+// (~+100 ms of thread time per batch at 4x) reads 7.34-8.34; 4e6 reads 4.45 and passes. On GitHub's machines healthy medians are
+// 2.97-5.33 (89 runs) and 8e6 reads 6.93-12.56 (27 runs).
+const CARD_RATIO_MAX = 6.3;
 
 // Ratio = the hand-off's main-thread CPU over the same page's own CPU up to the moment every plus exists (load + first
 // scan), so both sides stretch with load; a bare page does not (its thread time stayed 28-59 ms flat under 2 burners
@@ -48,6 +49,8 @@ const RELEASE_HANDOFF_RATIO_MAX = 1.5;
 // 3 under 18, one per core); seven reps read 1.49-2.08. Single reps read 0.96-3.67, which is why one against one went red on healthy
 // code. 6.4e7 Math.sqrt per batch (the longest task ~600 ms at 4x instead of ~250, so ~90 ms more for a person) reads 3.99-4.25 free and
 // 2.73 under 18 burners; half of that reads 2.93-3.15 free and 2.30-2.63 loaded, the edge.
+// On GitHub's machines single reps read 1.17-3.83, so the CPU of all nine is added up: healthy 1.84-2.17 there (89 runs), and 6.4e7
+// Math.sqrt per batch 2.96-4.30 (20 runs).
 const ONEOFF_REPS = 9;
 const ONEOFF_RATIO_MAX = 2.4;
 
@@ -484,13 +487,15 @@ document.body.getBoundingClientRect();
         }),
       );
       expect(await waitForPluses(pages[0].page, 2501)).toBe(2501);
-      const ratios: number[] = [];
+      const total = { ext: 0, bare: 0 };
       for (let rep = 0; rep <= ONEOFF_REPS; rep += 1) {
         const [e, b] = await Promise.all(
           pages.map(async ({ page, cdp }) => {
             const before = await cpuMs(cdp);
             await page.evaluate(ONEOFF_FLIP);
             await page.waitForTimeout(800);
+            // And until the batch has ended: read while it still runs, slow code reads as fast (seen on GitHub's machines).
+            await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))));
             const used = (await cpuMs(cdp)) - before;
             return { used, ...(await page.evaluate(ONEOFF_READ)) };
           }),
@@ -498,10 +503,13 @@ document.body.getBoundingClientRect();
         expect(e.pluses, 'the flip changed the plus count, so the walk did more than re-place').toBe(2501);
         expect(Math.min(e.frames, b.frames), 'no frames were recorded after the flip, so the reading is vacuous').toBeGreaterThan(0);
         console.log(`[perf one-off] rep ${rep} ext ${Math.round(e.used)}ms bare ${Math.round(b.used)}ms ratio ${(e.used / b.used).toFixed(2)}, longest task ext ${Math.round(Math.max(0, ...e.tasks))}ms bare ${Math.round(Math.max(0, ...b.tasks))}ms`);
-        if (rep > 0) ratios.push(e.used / b.used); // the first flip warms both pages up
+        if (rep === 0) continue; // the first flip warms both pages up
+        total.ext += e.used;
+        total.bare += b.used;
       }
-      console.log(`[perf one-off] median ratio ${median(ratios).toFixed(2)}, bound ${ONEOFF_RATIO_MAX}`);
-      expect(median(ratios), 'the class change: median ext/bare main-thread CPU ratio').toBeLessThan(ONEOFF_RATIO_MAX);
+      const ratio = total.ext / total.bare;
+      console.log(`[perf one-off] total ratio ${ratio.toFixed(2)}, bound ${ONEOFF_RATIO_MAX}`);
+      expect(ratio, 'the class change: ext/bare main-thread CPU ratio over all reps').toBeLessThan(ONEOFF_RATIO_MAX);
     } finally {
       await bareCtx.close();
       await bare.close();

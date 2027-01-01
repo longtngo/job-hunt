@@ -12,8 +12,12 @@ import { listening, port } from '../test/fixture-server';
 const A = 'http://www.linkedin.test';
 const EV = 'http://evil.test';
 const ALLOWED = ['linkedin.test'];
-/** How long a case waits for a leak; the unguarded arm asserts every leak lands within half of it. */
+/**
+ * How long a guarded case waits for a leak: twice as long as the slowest one took to land unguarded, which runs first on the same
+ * machine (up to 0.9 s on a slow one of GitHub's), and never less than this.
+ */
 const WAIT_MS = 1_500;
+let slowest = 0;
 
 const foreign: string[] = [];
 const allowedHits: string[] = [];
@@ -142,13 +146,13 @@ describe('I9 navigation guard (real headless Chrome)', { timeout: 30_000 }, () =
       const t = Date.now();
       await click(sel);
       if (guarded) {
-        await sleep(WAIT_MS);
+        await sleep(Math.max(WAIT_MS, 2 * slowest));
         expect(foreign.slice(before)).toEqual([]);
         expect(ctx.pages()).toEqual([page]); // spawned pages are closed
       } else {
-        while (foreign.length === before && Date.now() - t < WAIT_MS) await sleep(20);
+        while (foreign.length === before && Date.now() - t < 5_000) await sleep(20);
         expect(foreign.length - before).toBeGreaterThan(0);
-        expect(Date.now() - t).toBeLessThan(WAIT_MS / 2);
+        slowest = Math.max(slowest, Date.now() - t);
       }
     });
   });
