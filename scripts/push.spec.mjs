@@ -174,6 +174,22 @@ test('with pushes turned off in the shared settings only this script pushes, fro
   assert.notEqual(r.there('refs/heads/w'), '');
 });
 
+test('a file name that main has is public: the file can be changed, and its new lines are still read', () => {
+  const name = 'src/led-the-move-of-nine-billing-services.ts';
+  const { git, commit, push } = clone();
+  commit({ [name]: 'one\n' });
+  const first = push(['work']);
+  assert.equal(first.status, 2);
+  assert.match(first.stderr, /, a file name: text of profile\.resume_text/);
+  git('push', '-q', 'origin', 'work:main');
+  git('fetch', '-q', 'origin');
+  commit({ [name]: 'two\n' });
+  const second = push(['work']);
+  assert.equal(second.status, 0, second.stderr);
+  commit({ [name]: `two\n${RESUME}\n` });
+  assert.equal(push(['work']).status, 2);
+});
+
 test('a picture that main has already can be merged and moved', () => {
   const r = clone();
   r.git('switch', '-q', 'main');

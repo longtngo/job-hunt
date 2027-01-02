@@ -77,9 +77,10 @@ const typeOf = (root, rev) => git(root, ['cat-file', '-t', rev]).toString().trim
 /** The files of a commit: [id, path]. */
 const filesOf = (root, rev) => list(git(root, ['ls-tree', '-r', '-z', rev]), '\0').map((e) => e.split('\t')).filter(([meta]) => meta.split(' ')[1] === 'blob').map(([meta, ...path]) => [meta.split(' ')[2], path.join('\t')]);
 
-/** Everything `revs` would make public that `known` has not: [{ where, text, old?, binary? }], `old` being the lines that were there before. A file that `main` has as it is, is public. */
+/** Everything `revs` would make public that `known` has not: [{ where, text, old?, binary? }], `old` being the lines that were there before. A file that `main` has as it is, is public, and so is a file name of `main`. */
 export function added(root, revs, known, main) {
-  const there = new Set(main ? filesOf(root, main).map(([oid]) => oid) : []);
+  const onMain = main ? filesOf(root, main) : [];
+  const there = new Set(onMain.map(([oid]) => oid));
   const not = known.length ? ['--not', ...known] : [];
   const commits = list(git(root, ['rev-list', '--reverse', ...revs, ...not]));
   const parts = [], files = [];
@@ -110,7 +111,7 @@ export function added(root, revs, known, main) {
     }
   }
   const blobs = objects(root, files.flatMap((f) => [f.oid, f.from].filter(Boolean)));
-  const seen = new Set();
+  const seen = new Set(onMain.map(([, path]) => path));
   for (const { path, oid, from, short } of files) {
     if (!seen.has(path)) parts.push({ where: `commit ${short}, a file name`, text: path, file: path });
     seen.add(path);
