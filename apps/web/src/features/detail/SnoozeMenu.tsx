@@ -7,6 +7,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 import { shortWake, snoozeChoices, snoozeLabel, type SnoozeKey, type TimedKey } from './snooze';
+import { tip } from '@/features/shell/KeyTip';
 
 export type TriggerProps = { ref?: Ref<HTMLButtonElement>; onClick?: () => void; 'aria-haspopup'?: 'dialog'; 'aria-expanded'?: boolean };
 
@@ -70,10 +71,10 @@ export function SnoozeSplit({ company, last, onPick, onSpecify, labelled = false
   const size = labelled ? 'h-9' : 'max-sm:min-h-10';
   return (
     <span role="group" aria-label="Snooze" className="inline-flex gap-px">
-      <Button variant="outline" size={labelled ? 'default' : 'icon-sm'} className={cn('rounded-r-none', size)} title={`Snooze for ${snoozeLabel(last)}`} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" data-act={labelled ? 'delay' : undefined} onClick={() => onPick(last)}>
+      <Button variant="outline" size={labelled ? 'default' : 'icon-sm'} className={cn('rounded-r-none', size)} aria-label={`Snooze for ${snoozeLabel(last)}`} data-snooze-from="main" data-act={labelled ? 'delay' : undefined} onClick={() => onPick(last)} {...tip(`Snooze for ${snoozeLabel(last)}`)}>
         <AlarmClockIcon />{labelled && <span className="text-muted-foreground">{last}</span>}
       </Button>
-      <SnoozeMenu company={company} onPick={onPick} onSpecify={onSpecify} trigger={(p) => <Button variant="outline" size={labelled ? 'icon-lg' : 'icon-sm'} className={cn('rounded-l-none', size)} aria-label="Choose snooze time" title="Snooze for another time" data-snooze-from="chevron" data-key="s" {...p}><ChevronDownIcon /></Button>} />
+      <SnoozeMenu company={company} onPick={onPick} onSpecify={onSpecify} trigger={(p) => <Button variant="outline" size={labelled ? 'icon-lg' : 'icon-sm'} className={cn('rounded-l-none', size)} aria-label="Choose snooze time" data-snooze-from="chevron" data-key="s" {...p} {...tip('Snooze for another time', 'Hides it until the time you pick.', 'S')}><ChevronDownIcon /></Button>} />
     </span>
   );
 }

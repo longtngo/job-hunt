@@ -89,13 +89,13 @@ for (const [width, height] of [[390, 844], [844, 390]]) {
   });
 }
 
-/** Buttons on screen that show no words and have no tooltip. */
+/** Buttons on screen that show no words and have no tooltip: the browser's own, or the one that shows the key (`data-tip`). */
 const unnamed = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('button')].filter((b) => {
   const r = b.getBoundingClientRect();
   if (!r.width || !r.height || b.closest('[inert]') || b.getAttribute('aria-haspopup') === 'listbox') return false;
   const words = [...b.querySelectorAll<HTMLElement>('*')].concat(b).some((e) => !e.closest('.sr-only, [aria-hidden="true"], [data-slot="avatar"]') && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim().length > 1)
     && e.getBoundingClientRect().width > 1);
-  return !words && !b.title;
+  return !words && !b.title && !b.dataset.tip;
 }).map((b) => b.getAttribute('aria-label') ?? b.outerHTML.slice(0, 60)));
 
 for (const width of [390, 1280]) {

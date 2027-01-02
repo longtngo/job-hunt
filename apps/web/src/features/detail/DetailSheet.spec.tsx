@@ -775,12 +775,13 @@ describe('DetailSheet', () => {
         await waitFor(() => expect(patches()).toEqual([{ status: 'snoozed', snoozeUntil: new Date(2026, 11, 20, 8, 30).toISOString(), from: 'ingested' }]));
       });
 
-      it('the main part shows only the short time; its title and name say for how long', async () => {
+      it('the main part shows only the short time; its tooltip and name say for how long', async () => {
         await open(detail(1, { status: 'ingested' }));
         const main = screen.getByRole('button', { name: 'Snooze for 1 day' });
         expect(main.textContent).toBe('1d');
         expect(main.querySelector('svg')).toBeTruthy();
-        expect(main.getAttribute('title')).toBe('Snooze for 1 day');
+        expect(main.getAttribute('data-tip')).toBe('Snooze for 1 day');
+        expect(main.hasAttribute('title')).toBe(false);
       });
 
       it('Cancel sends nothing', async () => {

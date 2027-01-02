@@ -36,13 +36,17 @@ describe('ChatButton', () => {
     expect(container.querySelector('[data-chat-mark]')).toBeNull();
   });
   it.each([
-    ['an answer coming', { live: { from: '', q: 'q', text: '', calls: [], down: [], startedAt: 0, reading: true } }, 'Ask about Acme, writing an answer', 'Ask'],
-    ['an answer not yet seen', { ready: 'done' as const }, 'Ask about Acme, answer ready', 'Answer ready'],
-    ['a failed answer not yet seen', { ready: 'failed' as const }, 'Ask about Acme, answer failed', 'Answer failed'],
-  ])('says %s', async (_, state, name, title) => {
+    ['an answer coming', { live: { from: '', q: 'q', text: '', calls: [], down: [], startedAt: 0, reading: true } }, 'Ask about Acme, writing an answer', 'Opens a chat beside it.'],
+    ['an answer not yet seen', { ready: 'done' as const }, 'Ask about Acme, answer ready', 'An answer is ready.'],
+    ['a failed answer not yet seen', { ready: 'failed' as const }, 'Ask about Acme, answer failed', 'The answer failed.'],
+  ])('says %s', async (_, state, name, does) => {
     const qc = testQueryClient();
     putChat(qc, 1, () => state);
     render(<QueryClientProvider client={qc}><ChatButton jobId={1} company="Acme" hasChat onChat={vi.fn()} /></QueryClientProvider>);
-    expect((await screen.findByRole('button', { name })).title).toBe(title);
+    // An answer not yet seen is said in the tooltip too: its icon alone does not tell a ready one from a failed one.
+    const b = await screen.findByRole('button', { name });
+    expect(b.getAttribute('data-tip')).toBe('Ask about this job');
+    expect(b.getAttribute('data-tip-does')).toBe(does);
+    expect(b.hasAttribute('title')).toBe(false);
   });
 });

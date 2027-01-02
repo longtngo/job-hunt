@@ -5,7 +5,7 @@ import { dismissMessage, holdMessage, justSaved, runUndo, SAVE_HOLDS, saveTaken,
 import { focusLost, focusShown, undoOwnsFocus } from '@/lib/return-focus';
 // A message's buttons hold what comes to stand under them.
 import '@/lib/too-soon';
-import { Kbd } from './Shortcuts';
+import { tip } from './KeyTip';
 
 // Sizes that must not grow with the text are in px: at 200% the three still share a row on a narrow phone.
 const BUTTON = 'min-h-9 min-w-[44px] cursor-pointer rounded-sm px-[4px] font-semibold whitespace-nowrap outline-offset-2 outline-background focus-visible:outline-2 max-[840px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]';
@@ -88,7 +88,7 @@ export function MessageBar() {
   // Gone from the screen under the pointer, no leave is heard.
   useLayoutEffect(() => () => holdMessage(false), []);
   if (!m) return null;
-  const button = (label: ReactNode, onClick: () => void, name?: string, undo?: boolean) => <button type="button" className={BUTTON} data-undo={undo || undefined} aria-label={name} title={name} onClick={onClick}>{label}</button>;
+  const button = (label: ReactNode, onClick: () => void, name?: string, undo?: boolean, attrs?: ReturnType<typeof tip>) => <button type="button" className={BUTTON} data-undo={undo || undefined} aria-label={name} onClick={onClick} {...attrs}>{label}</button>;
   return (
     <div
       ref={box} data-message-bar={m.error ? 'error' : ''}
@@ -114,21 +114,20 @@ export function MessageBar() {
           focusShown();
           sendBox(true);
         }}>
-          <span className="relative min-w-0 flex-1">
+          <span className="min-w-0 flex-1">
             <Input
-              data-message-box data-own-escape aria-label={m.box.label} placeholder={m.box.placeholder} maxLength={m.box.maxLength} value={m.box.text} autoComplete="off" enterKeyHint="done"
+              data-message-box data-own-escape aria-label={m.box.label} placeholder={m.box.placeholder} maxLength={m.box.maxLength} value={m.box.text} autoComplete="off" enterKeyHint="done" {...tip(m.box.label, undefined, 'R')}
               className="h-auto min-h-[36px] bg-card pr-6 text-foreground outline-offset-2 outline-background focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid md:text-base dark:bg-card max-[840px]:min-h-[44px] [@media(height<480px)]:min-h-[44px] pointer-coarse:min-h-[44px]"
               onChange={(e) => typeBox(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leave(); } }}
             />
-            {!m.box.text && <Kbd k="R" className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground" />}
           </span>
           {unsent(m.box) && <button type="submit" className={BUTTON}><span className="underline underline-offset-4">Save</span></button>}
         </form>
       )}
       {m.action && <span key={m.action.label} data-message-action={m.action.label.startsWith('Open') ? 'open' : ''} className="flex">{button(<span className="underline underline-offset-4">{m.action.label}</span>, () => { const act = m.action!.onClick; dismissMessage(); act(); })}</span>}
-      {canUndo && <span key="undo" className="flex">{button(<><span className="underline underline-offset-4">Undo</span><Kbd k="Z" /></>, () => runUndo(m.undo), undefined, true)}</span>}
-      <span key="x" className="flex @max-[12rem]:-order-1">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message')}</span>
+      {canUndo && <span key="undo" className="flex">{button(<span className="underline underline-offset-4">Undo</span>, () => runUndo(m.undo), undefined, true, tip('Undo', 'Takes back the last step.', 'Z'))}</span>}
+      <span key="x" className="flex @max-[12rem]:-order-1">{button(<XIcon aria-hidden className="mx-auto size-4" />, dismissMessage, 'Dismiss message', undefined, tip('Dismiss message'))}</span>
     </div>
   );
 }

@@ -2,13 +2,15 @@ import { useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import { covered, justSaved, runUndo, SAVED, typing } from '@/lib/messages';
+import { covered, justSaved, runUndo, SAVED, typing, undoRuns } from '@/lib/messages';
 import { DECIDES } from '@/api/hooks';
 import { ChatOn } from '@/features/chat/live';
 
 const KEY = 'jh.shortcuts';
 const listeners = new Set<() => void>();
 const on = () => { try { return localStorage.getItem(KEY) !== 'off'; } catch { return true; } };
+/** Whether the single-letter shortcuts are on: a key shows only while they are. */
+export const shortcutsOn = on;
 export function setShortcuts(v: boolean) {
   try { localStorage.setItem(KEY, v ? 'on' : 'off'); } catch { /* storage unavailable: the choice does not persist */ }
   listeners.forEach((l) => l());
@@ -44,16 +46,42 @@ const press = (b: HTMLElement | undefined) => {
 };
 const IN_VIEW: Record<string, string> = { p: '[data-key="p"]', a: '[data-key="a"]', s: '[data-key="s"]', o: '[data-key="o"]', c: '[data-key="c"]' };
 
-function onJob(k: string) {
+/** The job a button belongs to: the one on screen, else the row it sits in. */
+const jobIdOf = (el: HTMLElement) => {
+  const id = el.closest('[data-job-view]')?.getAttribute('data-job-view') ?? el.closest('article[data-job-id]')?.getAttribute('data-job-id');
+  return id === undefined ? null : Number(id);
+};
+
+/** The job's step button on screen (Previous or Next), or nothing. */
+const stepButton = (word: 'Next' | 'Previous') => view()?.querySelector<HTMLElement>(`[aria-label="${word} job"]`);
+
+/**
+ * Which job a key would act on now, and the button that does it: half of the press, without pressing. Nothing when there is no focused
+ * row and no job on screen. `open`: the focused row's job is the one on screen. `row`: the focused row has no such button yet, so the
+ * row is opened first and the button pressed once it is there.
+ */
+export function jobActing(k: string): { job: number; el?: HTMLElement; open?: boolean; row?: HTMLElement } | null {
   const row = document.activeElement?.closest<HTMLElement>('article[data-job-id]');
   const id = row?.dataset.jobId;
   const open = view(id);
-  if (open) return press(all(IN_VIEW[k], open)[0]);
-  if (!row) return press(all(IN_VIEW[k], view() ?? document.createElement('div'))[0]);
-  // The focused row, not the job on screen: its own button, else it is opened first.
-  const own = all(`[data-key="${k}"]`, row)[0];
-  if (own) return press(own);
-  row.click();
+  // The job on screen's own id: with no row focused there is no row's id to take.
+  if (open) return { job: Number(open.dataset.jobView), el: all(IN_VIEW[k], open)[0], open: true };
+  if (!row) {
+    const v = view();
+    return v ? { job: Number(v.dataset.jobView), el: all(IN_VIEW[k], v)[0] } : null;
+  }
+  return { job: Number(id), el: all(`[data-key="${k}"]`, row)[0], row };
+}
+
+function onJob(k: string) {
+  const at = jobActing(k);
+  if (!at) return;
+  if (at.el) return press(at.el);
+  // The job on screen has no such button: nothing happens, as before.
+  if (!at.row) return;
+  // The focused row, not the job on screen: it is opened first.
+  const id = String(at.job);
+  at.row.click();
   // ponytail: waits up to 3 s for the job to load, and gives up if the person does anything else; upgrade path: the rows get these actions themselves.
   let left = 30;
   let moved = false;
@@ -68,6 +96,38 @@ function onJob(k: string) {
     if (!moved && v) press(all(IN_VIEW[k], v)[0]);
   };
   setTimeout(look, 0);
+}
+
+/**
+ * Whether the key a button offers would do what that button does now, so its tooltip may show it. The button's own guards hold here as
+ * under a press: nothing with shortcuts off, a chat on screen taking the letters, a card picked up, the person typing, its own menu open,
+ * or it disabled; and for a job's key, only on that job's buttons when this key would act on this job.
+ */
+export function keyShows(el: HTMLElement, qc: QueryClient): boolean {
+  // The button shows the key as it is pressed (a letter is written here as it is seen); the engine knows it lowercased.
+  const k = el.dataset.tipKey?.toLowerCase();
+  if (!k || !on()) return false;
+  if (all('[data-chat]').find(seen) || document.querySelector('[data-held]')) return false;
+  if (textBox(document.activeElement)) return false;
+  if (el.getAttribute('aria-expanded') === 'true') return false;
+  // A button this repo holds back is held back with `aria-disabled` and a stopped click, not with the attribute.
+  if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') return false;
+  if (k === '/') {
+    const box = all('[data-search]').find(seen);
+    return !!box && box === el && !(typing(box) && box === document.activeElement);
+  }
+  if (k === 'r') return !!all('[data-message-box]').find(seen);
+  // Z takes back the newest step, whichever message's Undo it is: it shows while any would run.
+  if (k === 'z') return !!el.closest('[data-message-bar]') && undoRuns() && !qc.isMutating({ mutationKey: DECIDES });
+  if (k === 'j' || k === 'k') {
+    if (window.matchMedia('(width < 840px), (height < 480px)').matches) return false;
+    return stepButton(k === 'j' ? 'Next' : 'Previous') === el;
+  }
+  if (k in IN_VIEW) {
+    const at = jobActing(k);
+    return !!at && at.job === jobIdOf(el);
+  }
+  return false;
 }
 
 /** A menu or a box that is open. One on its way out is not: the chat has the letters back already. */
@@ -117,8 +177,8 @@ function handle(e: KeyboardEvent, qc: QueryClient) {
     if (!qc.isMutating({ mutationKey: DECIDES })) runUndo();
   } else if (k === 'j' || k === 'k') {
     if (window.matchMedia('(width < 840px), (height < 480px)').matches) return;
-    const step = view()?.querySelector<HTMLElement>(`[aria-label="${k === 'j' ? 'Next' : 'Previous'} job"]`);
-    if (step) return press(step);
+    const b = stepButton(k === 'j' ? 'Next' : 'Previous');
+    if (b) return press(b);
     if (!view()) press(document.activeElement?.closest<HTMLElement>('article[data-job-id]') ?? undefined);
   } else if (k === 'r') {
     // The box in the message after a job was finished; with none, the key is nothing.

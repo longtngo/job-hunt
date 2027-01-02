@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge, Capped, CountBubble, NewDot } from '@/features/shared/MetaLine';
 import { ProfileMenu } from '@/features/shell/ProfileMenu';
+import { tip } from '@/features/shell/KeyTip';
 import { useCompact } from '@/lib/use-compact';
 import { cn } from '@/lib/utils';
 
@@ -41,7 +42,7 @@ export const TopBar = ({ inboxCount, inboxNew, filter, onFilter, finding = false
   const box = (
     <div className={cn('flex min-w-0 items-center gap-2 rounded-md border border-input bg-background pl-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50', compact ? 'h-11 flex-1' : 'ml-auto h-9 max-w-65 min-w-56 flex-[1_1_0] max-[900px]:min-w-54')}>
       <Search className="size-4 flex-none text-muted-foreground" aria-hidden />
-      <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact}
+      <input ref={input} type="search" data-search aria-label="Find a job" placeholder="Find a job" value={filter} autoFocus={compact} {...tip('Find a job', 'Jumps to the search box.', '/')}
         className={cn('w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none', compact ? 'text-base' : 'text-sm')}
         onChange={(e) => onFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); clear(); } }} />
       {(compact || filter) && <Button variant="ghost" size="icon" aria-label="Clear search" title="Clear search" className={compact ? 'size-11' : 'size-8'} onClick={clear}><X /></Button>}
@@ -55,7 +56,7 @@ export const TopBar = ({ inboxCount, inboxNew, filter, onFilter, finding = false
       {compact ? (boxOpen ? [<div key="box" className="flex min-w-0 flex-1 pr-3">{box}</div>] : [
         logo,
         <h1 key="title" tabIndex={-1} className="ml-1 min-w-0 flex-1 truncate text-xl font-semibold outline-none">{title}</h1>,
-        <Button key="find" ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" title="Find a job" className="size-[44px]" onClick={() => onFinding?.(true)}><Search /></Button>,
+        <Button key="find" ref={icon} variant="ghost" size="icon" data-search aria-label="Find a job" className="size-[44px]" onClick={() => onFinding?.(true)} {...tip('Find a job', 'Jumps to the search box.', '/')}><Search /></Button>,
         <Button key="add" variant="ghost" size="icon" aria-label="Add jobs" title="Add jobs" className="size-[44px]" onClick={onAdd}><Plus /></Button>,
         profile,
       ]) : [

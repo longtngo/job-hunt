@@ -352,3 +352,5 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 export const useMessage = () => useSyncExternalStore(subscribe, () => shown);
 /** Whether the message's Undo can still be pressed. */
 export const useCanUndo = (u: Undo | undefined) => useSyncExternalStore(subscribe, () => !!u && (undos.includes(u) || undoing));
+/** Whether Z would take a step back now: what `runUndo` with no answer of its own checks. */
+export const undoRuns = () => !undoing && undos.length > 0;

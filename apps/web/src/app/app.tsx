@@ -7,6 +7,7 @@ import { toast } from '@/lib/messages';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Announcer, JobBar, MessageBar } from '@/features/shell/MessageBar';
 import { Shortcuts } from '@/features/shell/Shortcuts';
+import { KeyTip, tip } from '@/features/shell/KeyTip';
 import { cn } from '@/lib/utils';
 import { api, notFound } from '@/api/client';
 import type { JobsData } from '@jh/shared';
@@ -734,12 +735,12 @@ export function App() {
   const stepTo = (id: number) => { focusJob.current = id; setSelectedId(id); };
   const icon = compact ? 'size-11' : 'size-9';
   const step = !(company !== null || (inbox ? list !== 'unread' : finished)) || shownId === null || !rows.length ? undefined
-    : place < 0 ? <Button variant="ghost" className={compact ? 'h-11' : 'h-9'} onClick={() => stepTo(rows[Math.min(at.current, rows.length - 1)])}>Next job<ChevronRightIcon /></Button>
+    : place < 0 ? <Button variant="ghost" className={compact ? 'h-11' : 'h-9'} onClick={() => stepTo(rows[Math.min(at.current, rows.length - 1)])} {...tip('Next job')}>Next job<ChevronRightIcon /></Button>
     : rows.length > 1 ? (
       <div data-step className={cn('flex shrink-0 items-center whitespace-nowrap', !compact && !aside && '@max-[560px]:hidden')}>
-        <Button variant="ghost" className={icon} aria-label="Previous job" title="Previous job" disabled={place === 0} onClick={() => stepTo(rows[place - 1])}><ChevronLeftIcon /></Button>
+        <Button variant="ghost" className={icon} aria-label="Previous job" disabled={place === 0} onClick={() => stepTo(rows[place - 1])} {...tip('Previous job', undefined, 'K')}><ChevronLeftIcon /></Button>
         <span className={cn('px-1 text-muted-foreground tabular-nums', compact ? '@max-[21.25rem]:sr-only' : '@max-[40rem]:sr-only' )}>{place + 1} of {rows.length}</span>
-        <Button variant="ghost" className={icon} aria-label="Next job" title="Next job" disabled={place === rows.length - 1} onClick={() => stepTo(rows[place + 1])}><ChevronRightIcon /></Button>
+        <Button variant="ghost" className={icon} aria-label="Next job" disabled={place === rows.length - 1} onClick={() => stepTo(rows[place + 1])} {...tip('Next job', undefined, 'J')}><ChevronRightIcon /></Button>
       </div>
     ) : undefined;
 
@@ -908,6 +909,7 @@ export function App() {
             onAdded={(id) => { setAdding(false); go('inbox'); setList('decide'); if (id != null) { draft.current = EMPTY_DRAFT; setSavedId(id); } }} />
         )}
         <Shortcuts />
+        <KeyTip />
       </Tabs>
       </ResumeNav.Provider>
       </SentNav.Provider>

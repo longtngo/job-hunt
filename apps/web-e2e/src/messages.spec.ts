@@ -193,8 +193,10 @@ test('the shortcuts act on the job on screen, and not while typing, in a menu, w
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: /^Profile menu/ })).toBeFocused();
     await row(page, company).click();
-    await jobBox(page).locator('[data-job-title]').focus();
-    await expect(jobBox(page).locator('kbd').first()).toBeVisible();
+    // With the shortcuts on, the key is drawn in the button's own tooltip and no longer inside the button.
+    await jobBox(page).getByRole('button', { name: 'Pass', exact: true }).hover();
+    await expect(page.locator('[role="tooltip"]')).toContainText('Moves this job to Done.');
+    await expect(page.locator('[role="tooltip"] kbd')).toHaveText('P');
     await page.keyboard.press('s');
     await expect(page.getByRole('menu')).toBeVisible();
     await page.keyboard.press('Escape');

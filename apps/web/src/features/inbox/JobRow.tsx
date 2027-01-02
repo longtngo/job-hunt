@@ -6,6 +6,7 @@ import { copy, daysSince, endedWord, statusLabel, type ClosedEntry, type Duplica
 import { Button } from '@/components/ui/button';
 import { useDupAnswer, useMoveBack, useUndoDupAnswer, useUndoMoveBack } from '@/api/hooks';
 import { ChatButton } from '@/features/chat/ChatButton';
+import { tip } from '@/features/shell/KeyTip';
 import { ActionMenu } from '@/features/detail/ActionMenu';
 import { followItems, useFollowUp } from '@/features/detail/FollowUp';
 import { fullWake } from '@/features/detail/snooze';
@@ -275,7 +276,7 @@ export const JobRow = memo(function JobRow(p: JobRowProps) {
       {/* The click stays off the row; React bubbles the portalled menu's clicks here too. */}
       {!picking && <div className="-my-3 -mr-2 flex shrink-0 cursor-default flex-col items-center justify-between py-0.5" onClick={(e) => e.stopPropagation()}>
         {list === 'decide' && (j.status === 'ingested' || (j.status === 'initialized' && j.error && !j.progress)) && !j.stopped ? (
-          <Button variant="ghost" className={ICON} data-act="pass" data-key="p" aria-label={`Pass on ${jobInSentence(j)}`} title="Pass" onClick={() => acts.pass(j)}><BanIcon /></Button>
+          <Button variant="ghost" className={ICON} data-act="pass" data-key="p" aria-label={`Pass on ${jobInSentence(j)}`} onClick={() => acts.pass(j)} {...tip('Pass', 'Moves this job to Done.', 'P')}><BanIcon /></Button>
         ) : list === 'follow' || (list === 'stage' && inFollowUp(j, p.today)) ? <FollowBell job={j} acts={acts} />
           : list === 'filtered' && (p.closed || p.entry || p.duplicate) ? <FilteredAction job={j} entry={p.closed ?? p.entry} duplicate={p.duplicate} acts={acts} />
             : <span />}

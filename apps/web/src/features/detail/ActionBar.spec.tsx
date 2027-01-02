@@ -628,10 +628,12 @@ describe('Open post goes to the employer\'s own post', () => {
   afterEach(() => { resetRemoved(); });
 
   const link = () => screen.getByRole('link', { name: /^Open post on/ });
-  const points = (e: HTMLElement, href: string, name: string) => {
+  // `tip` names where the row says its name twice: the bar's own link in a tooltip attribute, a menu's row in its title.
+  const points = (e: HTMLElement, href: string, name: string, tip: 'data-tip' | 'title' = 'data-tip') => {
     expect(e.getAttribute('href')).toBe(href);
     expect(e.getAttribute('aria-label')).toBe(name);
-    expect(e.getAttribute('title')).toBe(name);
+    expect(e.getAttribute(tip)).toBe(name);
+    if (tip === 'data-tip') expect(e.hasAttribute('title')).toBe(false);
     expect(e.getAttribute('rel')).toBe('noopener noreferrer');
   };
   const openRows = async (tab: RegExp) => {
@@ -639,8 +641,8 @@ describe('Open post goes to the employer\'s own post', () => {
     fireEvent.click(within(screen.getByRole('heading', { name: /Other posts of this job/ })).getByRole('button'), { detail: 1 });
   };
   const remove = () => fireEvent.click(screen.getByRole('button', { name: 'Not this job: Ashby' }), { detail: 1 });
-  /** The bar without what may change with the target. */
-  const shape = () => { const c = bar().cloneNode(true) as HTMLElement; c.querySelectorAll('a').forEach((a) => ['href', 'title', 'aria-label'].forEach((n) => a.removeAttribute(n))); return c.innerHTML.replace(/ id="radix-[^"]*"/g, ''); };
+  /** The bar without what may change with the target: where it goes, what it is called, and what the tooltip says about it. */
+  const shape = () => { const c = bar().cloneNode(true) as HTMLElement; c.querySelectorAll('a').forEach((a) => ['href', 'title', 'aria-label', 'data-tip', 'data-tip-does', 'data-tip-key'].forEach((n) => a.removeAttribute(n))); return c.innerHTML.replace(/ id="radix-[^"]*"/g, ''); };
 
   it('I7: the bar opens it, named so; × switches to the added post at once and Undo switches back; the bar is otherwise unchanged', async () => {
     await mount(withPosts([post]));
@@ -668,11 +670,11 @@ describe('Open post goes to the employer\'s own post', () => {
     phone(true);
     await mount(withPosts([post], { status: 'applied', followUpOn: '2000-01-02' }));
     const item = async () => within(await openActions()).getByRole('menuitem', { name: /^Open post on/ });
-    points(await item(), ASHBY, NAMED);
+    points(await item(), ASHBY, NAMED, 'title');
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     await openRows(/^(Job p|P)ost$/);
     remove();
-    points(await item(), LINKEDIN, ADDED);
+    points(await item(), LINKEDIN, ADDED, 'title');
   });
 
   it.each([['another scheme', 'javascript:alert(1)'], ['no scheme', '//evil.example/1'], ['a scheme inside', 'data:text/html,http://x']])('an employer link with %s is not opened: the added link is', async (_, url) => {

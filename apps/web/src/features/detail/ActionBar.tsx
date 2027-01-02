@@ -7,7 +7,7 @@ import { dayLabel } from '@/lib/follow-up';
 import { lookState, useAnswering } from '@/features/shared/DuplicateNote';
 import { jobInSentence } from '@/lib/format';
 import { placeOf } from '@/lib/lists';
-import { Kbd } from '@/features/shell/Shortcuts';
+import { tip } from '@/features/shell/KeyTip';
 import { cn } from '@/lib/utils';
 import { ActionMenu, type Item } from './ActionMenu';
 import { followItems, type useFollowUp } from './FollowUp';
@@ -60,8 +60,6 @@ export interface BarProps {
   runs: { read: boolean; research: boolean; score: boolean; busy: boolean; sending: boolean };
 }
 
-// A narrow bar leaves the keys out, sooner at a large text size (rem).
-const NARROW = '@max-[43.75rem]:hidden';
 // A least height, not a height: at a large text size a label may take two lines rather than be cut.
 const H = (compact: boolean) => cn('h-auto max-w-full whitespace-normal', compact ? 'min-h-11' : 'min-h-9');
 const stageName = (s: Status) => (s === 'ingested' ? 'Inbox' : statusLabel(s));
@@ -94,7 +92,7 @@ const Post = ({ d, compact, icon, roomy, className }: { d: JobDetail; compact: b
   const to = openPostOf(d, useRemoved(d.id));
   return to && (
     <Button variant="outline" className={cn(H(compact), icon && compact && 'w-11', className)} data-key="o" asChild>
-      <a href={to.href} target="_blank" rel="noopener noreferrer" title={to.label} aria-label={to.label}>
+      <a href={to.href} target="_blank" rel="noopener noreferrer" aria-label={to.label} {...tip(to.label, "Opens the job's page in a new tab.", "O")}>
         {(icon || !compact) && <ExternalLinkIcon />}<span className={icon ? 'sr-only' : compact ? undefined : roomy ? '@max-[820px]:sr-only' : '@max-[700px]:sr-only'}>Open post</span>
       </a>
     </Button>
@@ -141,14 +139,14 @@ export function PlaceButtons(p: BarProps) {
   const answering = useAnswering();
   const name = jobInSentence(d);
   const h = H(compact);
-  const applied = <Button key="applied" data-key="a" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applied}>I applied<Kbd k="A" className={NARROW} /></Button>;
+  const applied = <Button key="applied" data-key="a" className={cn(h, compact && 'flex-1')} disabled={runs.sending} onClick={act.applied} {...tip('I applied', 'Moves it to Applied.', 'A')}>I applied</Button>;
   switch (place) {
     case 'decide':
       return (
         <>
-          {d.status === 'ingested' && <Button key="pass" variant="outline" className={cn(h, compact && 'flex-1')} data-key="p" onClick={act.pass}><BanIcon />Pass<Kbd k="P" className={NARROW} /></Button>}
+          {d.status === 'ingested' && <Button key="pass" variant="outline" className={cn(h, compact && 'flex-1')} data-key="p" onClick={act.pass} {...tip('Pass', 'Moves this job to Done.', 'P')}><BanIcon />Pass</Button>}
           {SNOOZABLE.includes(d.status) && (compact
-            ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" title="Snooze" data-snooze-from="main" data-act="delay" data-key="s" {...t}><AlarmClockIcon /></Button>} />
+            ? <SnoozeMenu key="snooze" company={name} onPick={act.snooze} onSpecify={() => act.specify('main')} trigger={(t) => <Button variant="outline" className={cn(h, 'w-11')} aria-label="Snooze" data-snooze-from="main" data-act="delay" data-key="s" {...t} {...tip('Snooze', 'Hides it until the time you pick.', 'S')}><AlarmClockIcon /></Button>} />
             : <SnoozeSplit key="snooze" labelled company={name} last={last} onPick={act.snooze} onSpecify={() => act.specify('chevron')} />)}
           <Post key="post" d={d} compact={compact} icon={compact} roomy />
           {d.status === 'ingested' && !askSent && applied}
@@ -282,8 +280,8 @@ export function JobTools(p: BarProps) {
   const size = compact ? 'size-11' : 'size-9';
   return (
     <>
-      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent')} aria-label={`Ask about ${name}`} title="Ask about this job" aria-pressed={chatOn} data-key="c" onClick={act.ask}><MessageCircleIcon /></Button>
-      <ActionMenu label={`More actions for ${name}`} items={moreItems(p, removed)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} title="More actions"><MoreHorizontal /></Button>} />
+      <Button variant="ghost" className={cn(size, chatOn && 'bg-accent')} aria-label={`Ask about ${name}`} aria-pressed={chatOn} data-key="c" onClick={act.ask} {...tip('Ask about this job', chatOn ? undefined : 'Opens a chat beside it.', 'C')}><MessageCircleIcon /></Button>
+      <ActionMenu label={`More actions for ${name}`} items={moreItems(p, removed)} trigger={<Button variant="ghost" className={size} data-act="more" aria-label={`More actions for ${name}`} {...tip('More actions')}><MoreHorizontal /></Button>} />
     </>
   );
 }
