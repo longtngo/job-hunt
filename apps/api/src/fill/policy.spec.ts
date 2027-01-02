@@ -260,6 +260,41 @@ describe('leftWhy', () => {
   it('passes a checkbox group of several', () => expect(leftWhy(field('Which do you know?', { kind: 'checkbox', options: ['Go', 'Rust'] }))).toBeNull());
 });
 
+// Backlog 310: the choices of a "how did you hear" question are not a self-identification list, whatever one of them names.
+describe('"How did you hear about us?" is not voluntary by its choices', () => {
+  const GROUPS = ['Latinas in Tech', 'Women Who Code', 'Black Tech Pipeline', 'Lesbians Who Tech', 'Out in Tech', 'Disability:IN', 'Veterans job board'];
+  const LABELS = ['How did you hear about us?', 'Where did you hear about this job? *', 'How did you hear about this opportunity? (select all that apply)'];
+  const list = (label: string, options: string[]): FillField => field(label, { kind: 'select', options });
+
+  it.each(LABELS.flatMap((l) => GROUPS.map((g) => [l, g] as const)))('%j with one choice of %j goes on, switch on and off', (label, group) => {
+    const f = list(label, [group]);
+    expect([leftWhy(f), leftWhy(f, true)]).toEqual([null, null]);
+  });
+
+  it('three of them at once beside LinkedIn, Indeed and Other go on, switch on and off', () => {
+    const f = list('How did you hear about us?', ['LinkedIn', 'Latinas in Tech', 'Disability:IN', 'Veterans job board', 'Indeed', 'Other']);
+    expect([leftWhy(f), leftWhy(f, true)]).toEqual([null, null]);
+  });
+
+  it.each<[string, FillField]>([
+    ['a gender list', list('How did you hear about us?', ['Male', 'Female', 'Non-binary'])],
+    ['a race list', list('How did you hear about us?', ['Asian', 'Black or African American', 'White', 'Hispanic or Latino'])],
+    ['pronouns', list('How did you hear about us?', ['he/him', 'she/her', 'they/them'])],
+    ['an orientation list', list('How did you hear about us?', ['Straight', 'Gay', 'Bisexual'])],
+    ['a list of identities no other list names', list('How did you hear about us?', ['Two-spirit', 'Non-binary'])],
+    ['a self-identification section', field('How did you hear about us?', { section: 'Voluntary self-identification', kind: 'select', options: ['LinkedIn', 'Other'] })],
+    ['the label asks for the gender too', list('How did you hear about us? Please also state your gender', ['LinkedIn', 'Other'])],
+    ['another label, as today', list('Which of these groups do you belong to?', ['Latinas in Tech', 'Women Who Code'])],
+  ])('%s stays voluntary', (_, f) => expect(leftWhy(f)).toBe('voluntary'));
+
+  it.each<[string, FillField]>([
+    ['a text box', field('How did you hear about us?')],
+    ['no choices', list('How did you hear about us?', [])],
+    ['a referral choice', list('How did you hear about us?', ['A friend', 'Referred by an employee', 'LinkedIn'])],
+    ['LinkedIn and Other', list('How did you hear about us?', ['LinkedIn', 'Other'])],
+  ])('%s goes on as today', (_, f) => expect(leftWhy(f)).toBeNull());
+});
+
 const saved = (id: number, question: string, answer: string, secret = false): SavedAnswer => ({ id, key: question.toLowerCase(), question, answer, uses: 0, lastUsedOn: null, secret });
 
 // Every wording the three reviews of this task named, together, so that no fix round undoes an earlier one.

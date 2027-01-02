@@ -153,11 +153,6 @@ function asksVoluntary(text: string): boolean {
 /** A section that is a self-identification block, whatever its questions are called. */
 const VOLUNTARY_SECTION = words(String.raw`\bself[- ]identification\b|\bdemographics?\b|\bdiversity\b|\bequal (?:employment )?opportunit(?:y|ies)\b|\beeoc?\b`);
 
-/** A self-identification question, or one in such a section, whatever it is called. */
-export const asksSelfId = (f: Texts): boolean => {
-  const c = readTexts(f);
-  return isVoluntary(c.all) || VOLUNTARY_SECTION.test(clean(f.section));
-};
 const PEOPLE = String.raw`(?:asian|black|african[- ]american|white|caucasian|hispanic|latin[oaxe]|middle eastern|north african|native hawaiian|american indian|native american|alaska native|indigenous|(?:other )?pacific islander|south asian|east asian)`;
 const LOVES = String.raw`(?:bisexual|gay|lesbian|heterosexual|straight|queer|asexual|pansexual)`;
 const LIST = (one: string) => String.raw`${one}(?:(?:,? (?:or|and) |, ?| ?/ ?)${one})*(?: american)?(?: ?\(.*\))?`;
@@ -171,6 +166,26 @@ const identityList = (options: string[]) => {
   const own = options.map(bare).filter((o) => IDENTITY.test(o));
   return own.length > 1 && !own.every((o) => /^(?:black|white)$/i.test(o));
 };
+
+/** Where you heard of the job: the page's own word, and it can be wrong (backlog 310). */
+export const HOW_HEARD = /^\W*(?:how|where) did you hear\b/i;
+/** The choices together are a self-identification list, whatever the question is called (backlog 310). */
+const selfIdList = (options: string[]): boolean => {
+  const lines = options.map(bare);
+  return genderList(lines.join('\n')) || raceList(lines) || orientList(lines) || pronounList(lines) || identityList(lines);
+};
+/** Whether the question is a voluntary one, read from `text`: the caller's own words and choices. A "how did you hear"
+ *  label is not made voluntary by its choices (backlog 310): the label is the page's own word and can be wrong, so the
+ *  choices are read out of it, and its own words, name, attributes and section still make it voluntary. Choices that
+ *  together are a self-identification list hold it whatever the label. */
+export const isVoluntaryField = (f: Texts, text: string): boolean => {
+  const c = readTexts(f);
+  if (!HOW_HEARD.test(c.label)) return isVoluntary(text);
+  return selfIdList(c.options ?? []) || isVoluntary(c.asked);
+};
+/** A self-identification question, or one in such a section, whatever it is called. */
+export const asksSelfId = (f: Texts): boolean => isVoluntaryField(f, readTexts(f).all) || VOLUNTARY_SECTION.test(clean(f.section));
+
 /** A code that was sent to the person, or words that open an account, as `asksSecret` does not name them: asked for, not asked about. */
 const SENT_CODE = words(
   String.raw`^(?:please )?(?:(?:enter|type|input|paste|provide) )?(?:in )?(?:(?:the|your|a) )?(?:(?:\d+|four|six|eight)[- ](?:digit|character) )?(?:(?:confirmation|authentication|login|log[- ]in|sign[- ]in|e-?mail|text|one[- ]time|temporary|unique) )?code(?=\s*(?:$|[?.:*(,]|(?:we|that|which|you|sent|from|e-?mailed|texted|in)\b))`,

@@ -1,4 +1,5 @@
 import { localDay, prompts, type ApplyDetails, type FillField, type SavedAnswer } from '@jh/shared';
+import { neverSaved } from '@jh/shared/private-answers';
 import { describe, expect, it } from 'vitest';
 import { type Field, isSecret } from './extract';
 import { isPay } from './held';
@@ -1487,6 +1488,39 @@ describe('O1: a voluntary field is never rememberable, whatever the reason it is
     for (const x of [f('Gender', { kind: 'select', options: ['Male', 'Female'], required: true }), f('Which applies to you?', { kind: 'radio', options: ['Hispanic or Latino', 'Not Hispanic or Latino'] })])
       expect([x.label, ask(x, 'required').ask?.rememberable]).toEqual([x.label, false]);
     expect(ask(f('Nickname', { required: true }), 'required').ask?.rememberable).toBe(true);
+  });
+});
+
+// Backlog 310: the choices of a "how did you hear" question are not a self-identification list, so the question is the
+// user's own and plain: a saved answer fills it, the AI answers it, and the answer may be kept.
+describe('backlog 310: "How did you hear about us?" is not voluntary by its choices', () => {
+  const heard = (options: string[]): Field => f('How did you hear about us?', { kind: 'select', options });
+  const plain = heard(['LinkedIn', 'Indeed', 'Other']);
+  const groups = heard(['LinkedIn', 'Latinas in Tech', 'Disability:IN', 'Veterans job board', 'Indeed', 'Other']);
+
+  it('a saved answer fills it', () => {
+    const c = ctx({ saved: [saved('How did you hear about us?', 'LinkedIn', 'how did you hear about us')] });
+    expect(one(groups, c).plan).toMatchObject({ action: 'select', value: 'LinkedIn', source: 'saved' });
+  });
+
+  it('with no saved answer it goes to the AI exactly as the same question with plain choices does', () => {
+    expect(one(groups, ctx()).leftover).toEqual([groups]);
+    expect(one(plain, ctx()).leftover).toEqual([plain]);
+    expect(classOf(groups)).toBe('plain');
+    // Both are in the main call and in no voluntary one, and the AI is given the question as it stands: its label, its kind,
+    // its required mark and its own choices.
+    const i = mapInputs([groups], details, []);
+    const p = mapInputs([plain], details, []);
+    expect(i.mainFields).toEqual([groups]);
+    expect(p.mainFields).toEqual([plain]);
+    expect([i.vol, p.vol]).toEqual([[], []]);
+    expect(i.main.fields).toEqual([{ id: groups.id, label: groups.label, type: 'select', required: false, options: groups.options }]);
+    expect(p.main.fields).toEqual([{ id: plain.id, label: plain.label, type: 'select', required: false, options: plain.options }]);
+  });
+
+  it('the answer can be kept by the person, and a self-identification list under the same label cannot', () => {
+    expect(neverSaved(groups)).toBeNull();
+    expect(neverSaved(heard(['Male', 'Female', 'Non-binary']))).toBe('self-id');
   });
 });
 

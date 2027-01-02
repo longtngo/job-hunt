@@ -10,7 +10,7 @@
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
 import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, localDay, placeOption, type prompts, type Question, type SavedAnswer, stateOf, stateOption, trapIn } from '@jh/shared';
-import { clean, GENDER, genderList, isVoluntary, MARKS, namesResume, orientList, pronounList, RACE, RACE_ASKED, raceList, raceTerms, type Topic, VOLUNTARY } from '@jh/shared/private-answers';
+import { clean, GENDER, genderList, HOW_HEARD, isVoluntary, isVoluntaryField, MARKS, namesResume, orientList, pronounList, RACE, RACE_ASKED, raceList, raceTerms, type Topic, VOLUNTARY } from '@jh/shared/private-answers';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { gate, isCut, isPay, loneBox, seriousTopics } from './held';
@@ -99,12 +99,10 @@ export const isEssay = (f: Field): boolean =>
   f.kind === 'textarea' || (f.kind === 'text' && /why |cover letter|tell us|describe|\(\d+ words/i.test(f.label));
 
 type FieldClass = 'secret' | 'section-other' | `other:${string}` | 'pay' | `voluntary:${Topic}` | 'voluntary' | 'plain';
-/** The first OTHERS word of a label, lowercased, one trailing "s" dropped ("Your managers" is "manager"). */
+/** The first OTHERS word of a label, lowercased, one trailing "s" dropped ("Your managers" is "manager"). Naming a referrer where you heard of the job is one answer among others, not a question about them. */
 const relationOf = (label: string): string | null => label.match(OTHERS)?.[0].toLowerCase().replace(/s$/, '') ?? (OTHER_LABEL.test(label) && !HOW_HEARD.test(label) ? 'referrer' : null);
 /** Wordings a heading must not carry: the label only. */
 const OTHER_LABEL = /\breferrers?\b(?![- ]policy)|\bwho referred you\b|^\W*referred by\b|\b(?:employee )?referral(?:['’]s)? (?:name|e-?mail|phone)\b(?! (?:campaigns?|marketing)\b)|\bnames? and relationships?\b|\b(?:relative|family member)(?:['’]s) name\b|\byour (?:mother|father)(?:['’]s)? (?:\w+ )?name\b/i;
-/** Where you heard of the job: naming a referrer there is one answer among others, not a question about them. */
-const HOW_HEARD = /^\W*(?:how|where) did you hear\b/i;
 /** The one cleaning step: label and section as the rules read them; options stay the page's own. */
 export const entry = <F extends { label: string; section: string }>(f: F): F => ({ ...f, label: clean(f.label), section: clean(f.section) });
 /** A closed allow-list: the whole normalized label must be one of these self-identification questions; its topic comes from the pattern. */
@@ -218,7 +216,7 @@ const optionTopics = (f: Field): SelfIdTopic[] => {
 };
 /** The one self-identification topic a field asks, and where it was read from (the fill switch only): the label, else the nearby text, else (the nearby text only under a generic label; the options only when that text is generic too) the options. The first that names any topic decides, and two or more there is none. */
 function selfIdRead(f: Field): { topic: SelfIdTopic; from: 'core' | 'label' | 'own' | 'options' } | null {
-  if (!isVoluntary(texts(f)) || accommodation(f) || isSecret(f)) return null;
+  if (!isVoluntaryField(f, texts(f)) || accommodation(f) || isSecret(f)) return null;
   const cls = classOf(f);
   if (cls === 'section-other' || cls.startsWith('other:') || cls === 'pay') return null; // another person's question and pay keep their own handling
   const read = [
@@ -346,7 +344,7 @@ export const ask = (f: Field, reason: Question['reason'], context: string | null
       draft: null,
       // Who must answer, for the card. A secret is not one of these.
       ...(g && g !== 'secret' && { gate: g }),
-      rememberable: (g === null || g === 'you') && !unnamed(f) && !isCut(f) && !aim && reason !== 'voluntary' && !isVoluntary(texts(c)) && !OTHERS.test(c.section), // an other person's answer would later read as the user's own
+      rememberable: (g === null || g === 'you') && !unnamed(f) && !isCut(f) && !aim && reason !== 'voluntary' && !isVoluntaryField(c, texts(c)) && !OTHERS.test(c.section), // an other person's answer would later read as the user's own
       placeholder: f.placeholder,
       lookups: 0,
       folders: [],
@@ -373,7 +371,7 @@ const leftAimed = (f: Field, aim: Aim): FillPlan => ({ ...skip(f), aimed: true, 
 const aimed = (f: Field, aim: Aim): FillPlan => (aim === 'trap' && !f.required ? leftAimed(f, aim) : ask(f, 'required', null, aim));
 /** An answer that is no option of the field: asked again for the reason it was asked; an optional field is left blank. */
 const reask = (f: Field): FillPlan =>
-  isVoluntary(texts(f)) ? ask(f, 'voluntary') : isPay(f) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
+  isVoluntaryField(f, texts(f)) ? ask(f, 'voluntary') : isPay(f) ? ask(f, 'salary') : f.required ? ask(f, 'required') : skip(f);
 
 // Backlog 291: a field whose whole label asks for today gets today, in the format it asks for. The AI is never told the
 // date (it guesses in some runs and leaves it in others), and a saved answer is never used: an old date would be wrong.
@@ -485,7 +483,7 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
     return only !== undefined && !more.length ? { fieldId: f.id, action: actionOf(f), value: only, source: 'profile' } : noDecline();
   }
   // The class picks the detail (label first); option texts alone only make a field voluntary, so it is always asked.
-  if (isVoluntary(texts(f))) {
+  if (isVoluntaryField(f, texts(f))) {
     // The label's topic word picks the profile key (the nearby texts' only when the label names no topic word, gender or race value), set only on an exact option match (a loose pick could state the opposite); a Yes/No button pair never, its options could state the opposite of the question; never an accommodation question (label, attrs, section or an option) or a text naming two topics (the label, or the nearby text when the label names none; one profile detail answers only one of them), and a disability detail only when an option names disability (a bare Yes/No set may ask about accommodation).
     const named = VOLUNTARY.some(([re]) => re.test(f.label)) || GENDER.test(f.label) || RACE.test(f.label) ? f.label : ownTexts(f);
     const hits = VOLUNTARY.filter(([re]) => re.test(named));
@@ -557,7 +555,7 @@ export function applyAi(fields: Field[], ai: MapOut | null): FillPlan[] {
     const other = cls === 'section-other' || cls.startsWith('other:');
     const unknown = cls === 'pay' ? ask(f, 'salary') : f.required ? ask(f, 'required', other ? f.section || null : null) : skip(f);
     if (cls === 'secret' || cls === 'section-other') return unknown; // never an AI value
-    if (cls.startsWith('voluntary') || isVoluntary(texts(f))) {
+    if (cls.startsWith('voluntary') || isVoluntaryField(f, texts(f))) {
       // A voluntary value is kept only as an exact option the AI took from the profile.
       const m = a && a.value !== null && a.basis === 'profile' && listed(f) ? matchOption(f.options, a.value) : null;
       return m && !m.loose ? { fieldId: f.id, action: actionOf(f), value: m.option, source: 'guess' } : ask(f, 'voluntary');
@@ -606,7 +604,7 @@ export function mapInputs(leftover: Field[], details: ApplyDetails, saved: Saved
   // Allow-lists: any other class (secret, section-other, bare voluntary) stays out of the main call.
   const mainFields = leftover.filter((f) => {
     const c = classOf(f);
-    return c === 'plain' && !isVoluntary(texts(f));
+    return c === 'plain' && !isVoluntaryField(f, texts(f));
   });
   return {
     main: { fields: mainFields.map(fieldIn), candidate: Object.fromEntries(CANDIDATE.flatMap((k) => (details[k] ? [[k, details[k]]] : []))), saved: sent.map((s) => ({ q: s.question, a: s.answer })) },
