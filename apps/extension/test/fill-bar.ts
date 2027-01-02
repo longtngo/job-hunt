@@ -12,7 +12,9 @@ export const SHOTS = process.env.JH_SHOTS;
 
 export type Answer = string | { ai: string; quote?: string; /** A long answer: pending in the ask's own reply, as the app's are. */ draft?: true } | 'pending' | { left: string }
   /** An essay that used the context folders: pending, then a draft. `plain`: what it comes to without them. */
-  | { files: { title: string; folder: string; day?: string }[]; text: string; plain: string };
+  | { files: { title: string; folder: string; day?: string }[]; text: string; plain: string }
+  /** A file of a resume: written into the box as the app's, by its name and its bytes. */
+  | { file: string; base64?: string };
 export type Job = { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed'; standing?: string; other?: true; line?: string };
 
 export async function fakeApp() {
@@ -26,6 +28,8 @@ export async function fakeApp() {
     maybe: undefined as { id: number; title: string; company: string; link?: string } | undefined,
     /** Which resume the app says it used, or what it asks; by the `resume` an ask carried. */
     resume: undefined as ((sent: string | undefined) => unknown) | undefined,
+    /** The job the page goes to has its own resume, and what it is: the link says so, and the app answers the file box with it. */
+    own: undefined as { name: string; base64?: string } | undefined,
     sentResume: [] as (string | undefined)[],
     /** Each reading of the job (an ask of no fields) takes the next; the last one stays. */
     reads: [] as Job['read'][],
@@ -59,6 +63,11 @@ export async function fakeApp() {
       return state.plain.includes(f.id) ? { ...base, state: 'fill', value: a.plain, from: 'ai' } : { ...base, state: 'draft', value: a.text, files: a.files };
     }
     if ('left' in a) return { ...base, state: 'left', why: a.left };
+    // Linked to a job that has its own resume: the app answers the file box with that one, not the answer's own.
+    if ('file' in a) {
+      const use = state.job && state.own ? { name: state.own.name, base64: state.own.base64 } : { name: a.file, base64: a.base64 };
+      return { ...base, state: 'file', name: use.name, base64: use.base64 ?? '' };
+    }
     return { ...base, state: 'fill', value: a.ai, from: 'ai', quote: a.quote };
   };
   const server = createServer((req, res) => {
@@ -97,7 +106,7 @@ export async function fakeApp() {
         if (what === 'jobs') return json(200, state.picks);
         const pick = [...state.picks.near, ...state.picks.rest].find((j) => j.id === (body as { jobId?: number }).jobId);
         state.job = pick ? { ...pick, read: 'ready', other: true } : null;
-        return json(200, { change: state.linked.length, off: !pick });
+        return json(200, { change: state.linked.length, off: !pick, ...(state.own && { own: true }) });
       }
       if (path.startsWith('/api/fill/sent')) return json(200, path.endsWith('/undo') ? {} : { none: true });
       const again = /^\/api\/fill\/(run-\d+)\/plain$/.exec(path)?.[1];
@@ -123,7 +132,7 @@ export async function fakeApp() {
   state.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     state,
-    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], drafts: [], plain: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [], fields: [], readings: [], onRead: undefined, stopped: [] }),
+    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, own: undefined, sentResume: [], drafts: [], plain: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [], fields: [], readings: [], onRead: undefined, stopped: [] }),
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

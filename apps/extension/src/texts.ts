@@ -2,6 +2,8 @@
 // The four marked [new] were built to the defaults the pause record wrote; they await the user's OK.
 const REPLACED = 'This code was replaced by a new one.';
 const REPLACED_HOW = 'Copy the new code: Job hunt, Settings, Browser extension.';
+/** Which resume it was, in the same words wherever it is named. */
+const resumeWords = (source: string) => (source === 'job' ? 'made for this job' : source === 'general' ? 'your general resume' : 'your uploaded file');
 
 export const TEXTS = {
   // Options page (ui-spec "Options page"). `badAddress` is the one string the ui-spec does not name: a refusal
@@ -94,7 +96,9 @@ export const TEXTS = {
   forJob: (title: string, company: string, standing?: string) => `For: ${[title, company].filter(Boolean).join(', ')}${standing ? ` (${standing[0].toLowerCase()}${standing.slice(1)})` : ''}`,
   site: (host: string) => `Site: ${host}`,
   // Which resume the form got (backlog 249).
-  resume: (name: string, source: string) => `Resume: ${name}, ${source === 'job' ? 'made for this job' : source === 'general' ? 'your general resume' : 'your uploaded file'}`,
+  resume: (name: string, source: string) => `Resume: ${name}, ${resumeWords(source)}`,
+  /** The same words for answers the AI wrote from it, where no file of ours is in the form (backlog 303). */
+  answersFrom: (name: string, source: string) => `Answers written from ${name}, ${resumeWords(source)}`,
   resumeChanged: 'Some wording changed since you approved it.',
   resumeOld: (what: string) => `Your resume for this job is out of date: ${what}.`,
   sentOld: (what: string) => `The resume you sent for this job is out of date: ${what}.`,

@@ -2972,3 +2972,140 @@ describe('a draft from the context folders (backlog 300)', () => {
     expect(w.reports.at(-1)).toMatchObject({ foldersFailed: true });
   });
 });
+
+describe('a form of a job the app names none, and the resume in it (backlog 303)', () => {
+  const job = (id: number) => ({ id, title: `T${id}`, company: 'C', read: 'ready' as const });
+  const file = (id: string): FillItem => ({ id, required: true, state: 'file', name: 'x.pdf', base64: '' });
+  const used = { used: { source: 'general' as const, name: 'AL-Resume.pdf' } };
+  type Said = { name: string; noJob?: true; resumeIn?: string; job?: unknown; down?: string };
+  const told = (w: ReturnType<typeof world>) => w.reports.at(-1) as unknown as Said;
+
+  it('the app that answers with no job says so, and one that names a job does not', async () => {
+    const w = world({ id: 'a' });
+    w.answer = (f) => reply('r1', ...f.map((x) => fill(x.id)));
+    await w.start();
+    // Nothing of it is said before the app has answered.
+    expect((w.reports[0] as unknown as Said).noJob).toBeUndefined();
+    await w.run(4_000);
+    expect([told(w).name, told(w).noJob, told(w).job]).toEqual(['done', true, undefined]);
+    const k = world({ id: 'a' });
+    k.answer = (f) => ({ ...reply('r1', ...f.map((x) => fill(x.id))), job: job(3) });
+    await k.start();
+    await k.run(4_000);
+    expect([told(k).noJob, told(k).job]).toEqual([undefined, job(3)]);
+  });
+
+  it('the app that is not reached says nothing of the job', async () => {
+    const w = world({ id: 'a' });
+    w.io.ask.mockImplementationOnce(async () => ({ ok: false, why: 'offline' }) as never);
+    await w.start();
+    await w.run(0);
+    expect([w.last(), told(w).noJob, told(w).down]).toEqual(['offline', undefined, 'offline']);
+  });
+
+  it('the app answered with no job and is gone later: it still says so', async () => {
+    const w = world({ id: 'a' });
+    w.io.ask.mockImplementationOnce(async (f) => ({ ok: true, reply: w.answer(f, 1) }));
+    w.io.ask.mockImplementationOnce(async () => ({ ok: false, why: 'offline' }) as never);
+    await w.start();
+    expect(told(w).noJob).toBe(true);
+    w.add({ id: 'b' });
+    w.engine.refresh();
+    await w.run(0);
+    expect([told(w).noJob, told(w).down]).toEqual([true, 'offline']);
+  });
+
+  it('a relink says nothing of the job until the app answers again', async () => {
+    const w = world({ id: 'a' });
+    w.io.ask.mockImplementationOnce(async (f) => ({ ok: true, reply: w.answer(f, 1) }));
+    await w.start();
+    expect(told(w).noJob).toBe(true);
+    w.io.ask.mockImplementationOnce(async () => ({ ok: false, why: 'offline' }) as never);
+    void w.engine.relink(false);
+    await w.run(4_000);
+    expect([told(w).noJob, told(w).down]).toEqual([undefined, 'offline']);
+    w.io.ask.mockImplementationOnce(async () => ({ ok: true, reply: { ...reply('r3'), job: job(2) } }));
+    void w.engine.relink(false);
+    await w.run(4_000);
+    expect([told(w).noJob, (told(w).job as { id: number }).id]).toEqual([undefined, 2]);
+  });
+
+  it('a Stop and a Reset leave what the app said as it is', async () => {
+    const w = world({ id: 'a' });
+    await w.start();
+    await w.run(4_000);
+    expect(told(w).noJob).toBe(true);
+    w.engine.stop();
+    expect([told(w).name, told(w).noJob]).toEqual(['stopped', true]);
+    void w.engine.undo();
+    await w.run(4_000);
+    expect([told(w).name, told(w).noJob]).toEqual(['undone', true]);
+  });
+
+  it('a second press says nothing of the job until the app answers again', async () => {
+    const w = world({ id: 'a' });
+    await w.start();
+    await w.run(4_000);
+    expect(told(w).noJob).toBe(true);
+    const seen: Said[] = [];
+    // The page is empty again for the second press, so the new run has a field to ask for.
+    w.page_('a', '');
+    const second = createEngine({ ...w.io, report: (s) => void seen.push(s as unknown as Said) });
+    void second.start();
+    await w.run(4_000);
+    expect([seen[0].noJob, seen.at(-1)?.noJob, seen.at(-1)?.name]).toEqual([undefined, true, 'done']);
+  });
+
+  it('our file is in the form: it is said as a file', async () => {
+    const w = world({ id: 'cv', kind: 'file' }, { id: 'a' });
+    w.answer = (f, n) => ({ ...reply(`r${n}`, ...f.map((x) => (x.id === 'cv' ? file(x.id) : fill(x.id)))), resume: used });
+    await w.start();
+    await w.run(4_000);
+    expect([told(w).resumeIn, w.value('cv'), w.state('cv')]).toEqual(['file', 'x.pdf', 'yours']);
+  });
+
+  it('no file of ours, but an answer written from the resume: it is said as answers', async () => {
+    const w = world({ id: 'cv', kind: 'file' }, { id: 'a' });
+    w.answer = (f, n) => ({ ...reply(`r${n}`, ...f.map((x) => (x.id === 'cv' ? leftItem(x.id, 'needs-resume') : ai(x.id)))), resume: used });
+    await w.start();
+    await w.run(4_000);
+    expect([told(w).resumeIn, w.why('cv'), w.state('a')]).toEqual(['answers', 'needs-resume', 'ai']);
+  });
+
+  it('nothing of ours in it: nothing is said, and an answer of the person\'s own is not one written from the resume', async () => {
+    const w = world({ id: 'cv', kind: 'file' }, { id: 'a' });
+    w.answer = (f, n) => ({ ...reply(`r${n}`, ...f.map((x) => leftItem(x.id, x.id === 'cv' ? 'needs-resume' : 'pay'))), resume: used });
+    await w.start();
+    await w.run(4_000);
+    expect(told(w).resumeIn).toBeUndefined();
+    const k = world({ id: 'a' });
+    k.answer = (f, n) => ({ ...reply(`r${n}`, { ...fill('a', 'v-a', 'ai'), basis: 'saved', saved: 'Q' } as FillItem), resume: used });
+    await k.start();
+    await k.run(4_000);
+    expect([k.state('a'), told(k).resumeIn]).toEqual(['ai', undefined]);
+  });
+
+  it('Clear of the file and a Reset take what it said away', async () => {
+    const w = world({ id: 'cv', kind: 'file' }, { id: 'a' });
+    w.answer = (f, n) => ({ ...reply(`r${n}`, ...f.map((x) => (x.id === 'cv' ? file(x.id) : fill(x.id)))), resume: used });
+    await w.start();
+    await w.run(4_000);
+    expect(told(w).resumeIn).toBe('file');
+    await w.engine.clear('cv');
+    await w.run(4_000);
+    expect([told(w).resumeIn, w.state('cv')]).toEqual([undefined, 'cleared']);
+    void w.engine.undo();
+    await w.run(4_000);
+    expect(told(w).resumeIn).toBeUndefined();
+  });
+
+  it('the person puts another file in: it is not ours', async () => {
+    const w = world({ id: 'cv', kind: 'file' }, { id: 'a' });
+    w.answer = (f, n) => ({ ...reply(`r${n}`, ...f.map((x) => (x.id === 'cv' ? file(x.id) : fill(x.id)))), resume: used });
+    await w.start();
+    await w.run(4_000);
+    w.set('cv', 'mine.pdf');
+    w.engine.blur('cv');
+    expect([w.state('cv'), told(w).resumeIn]).toEqual(['edited', undefined]);
+  });
+});

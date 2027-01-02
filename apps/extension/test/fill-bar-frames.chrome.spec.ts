@@ -59,7 +59,8 @@ describe('the fill bar (real Chrome)', () => {
     await wait(1_500);
     await press();
     await find((d) => d.k === 'sum' && d.data.includes('to check'));
-    expect(await words()).toContain('Site: job-boards.greenhouse.io');
+    // The app named no job for this page, so the site says so (backlog 303).
+    expect(await words()).toContain('Site: job-boards.greenhouse.io. Not in Job hunt yet.');
     await click('list');
     const row = await find((d) => d.k.startsWith('go:') && d.label.startsWith('Why us'));
     await click(row.k);

@@ -263,6 +263,8 @@ export function createEngine(io: EngineIo) {
   let shown: { id: string; n: number } | undefined;
   let job: FillReply['job'] = null;
   let maybe: FillReply['maybe'];
+  /** The app answered for this page and named no job: every form of it can be linked from the panel (backlog 303). */
+  let noJob = false;
   /** Which resume the newest ask used, or what it asks about it. */
   let resume: FillReply['resume'];
   /** The page's job changed and the file of the one before would not come out. */
@@ -350,6 +352,8 @@ export function createEngine(io: EngineIo) {
     const vanished = recs.length > 0 && !writing && over !== 'next-page' && (recs.every((r) => r.gone) || recs.every((r) => !r.t.el.isConnected));
     const running = over === 'undone' && undoing ? 'undoing' : (over ?? (writing || looking === 'page' ? 'working' : !recs.length ? 'stopped' : ended));
     const name = vanished || away || over === 'sent' ? 'gone' : running;
+    // What of the resume the app used stands in the form: nothing of it is said when the app says nothing.
+    const inForm = resume ? resumeIn() : undefined;
     io.report({
       name,
       ...(down && { down }),
@@ -365,8 +369,10 @@ export function createEngine(io: EngineIo) {
       ...(io.read && { ai: aiView() }),
       ...(job && { job }),
       ...(maybe && { maybe }),
+      ...(noJob && { noJob: true }),
       ...(post && { post }),
       ...(resume && { resume }),
+      ...(inForm && { resumeIn: inForm }),
       ...(stuckFile && { stuckFile }),
     });
   }
@@ -554,6 +560,8 @@ export function createEngine(io: EngineIo) {
   function apply(reply: FillReply): void {
     job = reply.job;
     maybe = reply.maybe;
+    // What the app says of the page's job is what the panel goes by, whatever else this reply brought.
+    noJob = !reply.job;
     foldersFailed ||= !!reply.foldersFailed;
     const done = !reply.items.some((i) => i.state === 'pending');
     // A country's list may bring other lists with it (BambooHR's states): it goes first.
@@ -869,7 +877,7 @@ export function createEngine(io: EngineIo) {
     while (io.clock() - from < WAIT_MS) {
       const res = await io.ask([]).catch(() => undefined);
       if (g !== gen) return;
-      if (res?.ok) job = res.reply.job;
+      if (res?.ok) [job, noJob] = [res.reply.job, !res.reply.job];
       if (silent === !!res?.ok) {
         silent = !res?.ok;
         emit();
@@ -1023,6 +1031,14 @@ export function createEngine(io: EngineIo) {
   }
 
   const ours = (r: Rec) => r.wrote !== undefined && OURS.has(r.entry.state);
+  const isFile = (r: Rec) => r.item?.state === 'file';
+  /** An answer of ours the AI wrote from the resume alone: not one of the person's own saved answer or self-ID. */
+  const fromResume = (r: Rec) => isFile(r) || (toCheck(r.entry) && r.item?.state === 'fill' && r.item.from === 'ai' && (!r.item.basis || r.item.basis === 'guess'));
+  /** What of our resume stands in the form: the file itself, or answers written from it (backlog 303). */
+  function resumeIn(): 'file' | 'answers' | undefined {
+    const stands = (r: Rec) => !r.gone && ours(r);
+    return recs.some((r) => stands(r) && isFile(r)) ? 'file' : recs.some((r) => stands(r) && fromResume(r)) ? 'answers' : undefined;
+  }
 
   /**
    * Writes again what was cleared. Writing one can make the page empty another: the person's own words that are gone
@@ -1185,6 +1201,8 @@ export function createEngine(io: EngineIo) {
       swapDue = swapDue || swap;
       live.clear();
       over = failure = down = post = undefined;
+      // The page is another post now: what the app said of the job before is not said of this one until it answers again.
+      noJob = false;
       silent = false;
       dropBoxes();
       for (const r of recs) if (r.entry.state === 'writing' && !r.taking?.length) giveUp(r, 'needs-job');
@@ -1196,8 +1214,6 @@ export function createEngine(io: EngineIo) {
       await Promise.all(inflight);
       if (g !== gen) return;
       swap = swapDue ?? swap;
-      const isFile = (r: Rec) => r.item?.state === 'file';
-      const fromResume = (r: Rec) => isFile(r) || (toCheck(r.entry) && r.item?.state === 'fill' && r.item.from === 'ai' && (!r.item.basis || r.item.basis === 'guess'));
       const out = recs.filter((r) => !r.gone && ours(r) && (swap ? fromResume(r) : toCheck(r.entry) && !!r.entry.essay));
       // Each as it comes out, whatever takes over meanwhile: what was the other job's is never there to put back.
       const taken = Promise.all(out.map(async (r) => {
@@ -1221,7 +1237,7 @@ export function createEngine(io: EngineIo) {
       const res = await io.ask([], fileNow).catch(() => undefined);
       fileNow = undefined;
       if (g !== gen) return;
-      if (res?.ok) ({ job, maybe } = res.reply);
+      if (res?.ok) [job, maybe, noJob] = [res.reply.job, res.reply.maybe, !res.reply.job];
       else down = res?.why ?? 'failed';
       emit();
     },

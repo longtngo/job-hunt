@@ -370,9 +370,10 @@ describe('the bar of a run', () => {
     const line = (k: string) => q(k)?.dataset['t'];
     it.each([['job', 'made for this job'], ['general', 'your general resume'], ['uploaded', 'your uploaded file']])('names one from %s, and warns only when its wording changed', (source, words) => {
       const used = { source, name: 'AD-Acme-7.pdf' };
-      show('done', undefined, { resume: { used } });
+      // Its file is in the form, so the resume is named (backlog 303).
+      show('done', undefined, { resume: { used }, resumeIn: 'file' });
       expect([line('resume'), line('changed')]).toEqual([`Resume: AD-Acme-7.pdf, ${words}`, undefined]);
-      show('done', undefined, { resume: { used: { ...used, changed: true } } });
+      show('done', undefined, { resume: { used: { ...used, changed: true } }, resumeIn: 'file' });
       expect(line('changed')).toBe(TEXTS.resumeChanged);
     });
     it('says nothing of a resume the app says nothing of, or that has no name', () => {
@@ -456,7 +457,7 @@ describe('the bar of a run', () => {
         expect([q('said')!.dataset['t'], q('ask') !== null, q('for')]).toEqual([words, true, null]);
       });
     it('No sends nothing and then offers to add it', () => {
-      show('done', entries, { maybe });
+      show('done', entries, { maybe, noJob: true });
       press1('no');
       expect(sent()).toEqual([]);
       expect([q('ask'), q('for')]).toEqual([null, null]);
@@ -491,14 +492,14 @@ describe('the bar of a run', () => {
     };
     const later = (ms = 400) => { const t = performance.now(); vi.spyOn(performance, 'now').mockReturnValue(t + ms); };
     const open = () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       press1('have');
       reply({ ok: true, picks });
     };
     const type = async (words: string) => { find().value = words; await own('input'); };
 
     it('two buttons; the picker takes the whole bar, its search box has the cursor, and Back gives it back', () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       expect([q('job')!.textContent, q('have')!.textContent]).toEqual(['Add to Job hunt', 'I already have this job']);
       press1('have');
       expect([text('getting'), q('sum'), at()]).toEqual(['Getting your jobs...', null, 'back']);
@@ -513,7 +514,7 @@ describe('the bar of a run', () => {
     });
 
     it('a pick links it; the run goes on, with Undo; the same question is not asked again', () => {
-      show('done', entries, { maybe });
+      show('done', entries, { maybe, noJob: true });
       press1('no');
       press1('have');
       reply({ ok: true, picks });
@@ -527,7 +528,7 @@ describe('the bar of a run', () => {
       press1('undolink');
       expect(sent().at(-1)).toEqual({ type: 'fill-link-undo', change: 5 });
       reply({ ok: true });
-      show('done', entries, { maybe });
+      show('done', entries, { maybe, noJob: true });
       expect([text('linked'), q('undolink'), q('have')!.textContent]).toEqual(['Link removed. Its unchecked drafts are cleared.', null, 'I already have this job']);
     });
 
@@ -539,7 +540,7 @@ describe('the bar of a run', () => {
 
     it('one close match is asked by name; Yes links it, No leaves the two buttons', () => {
       const likely = { ...maybe, link: 'To decide, from LinkedIn' };
-      show('done', entries, { maybe: likely });
+      show('done', entries, { maybe: likely, noJob: true });
       expect([text('ask-from'), q('have'), q('next')?.className ?? '']).toEqual(['To decide, from LinkedIn', null, '']);
       press1('yes');
       expect(sent()).toEqual([{ type: 'fill-link', id: maybe.id }]);
@@ -549,7 +550,7 @@ describe('the bar of a run', () => {
       expect(sent()).toHaveLength(2);
       reply({ ok: false, reason: 'This page is on that job already.' });
       expect([text('linkbad'), q('linkagain')]).toEqual(['This page is on that job already.', null]);
-      show('done', entries, { maybe: likely, run: 2 });
+      show('done', entries, { maybe: likely, noJob: true, run: 2 });
       press1('no');
       expect([q('ask'), q('have')!.textContent]).toEqual([null, 'I already have this job']);
     });
@@ -578,7 +579,7 @@ describe('the bar of a run', () => {
     });
 
     it('the app is not reached: says so, and Try again asks again', () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       press1('have');
       reply(undefined, 'Could not reach');
       expect([text('off'), at()]).toEqual(["Couldn't reach Job hunt. Check that it is running, then try again.", 'reopen']);
@@ -612,7 +613,7 @@ describe('the bar of a run', () => {
     });
 
     it('an answer that comes after the person went back, or for another run, changes nothing', () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       press1('have');
       press1('back');
       reply({ ok: true, picks });
@@ -632,20 +633,20 @@ describe('the bar of a run', () => {
   describe('a job that is not in the app', () => {
     const entries = [e('1', 'left', { why: 'needs-job' }), e('2', 'yours')];
     it('says so, and Add to Job hunt is sent', () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       expect(q('draft')!.dataset['t']).toBe('Add or link this job to get a draft');
       expect(q('site')!.dataset['t']).toBe('Site: jobs.example. Not in Job hunt yet.');
       press1('job');
       expect(sent()).toEqual([{ type: 'fill-do', what: 'add-job' }]);
     });
     it('a refusal is said', () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       press1('job');
       corner.sendMessage.mock.calls[0][1]({ ok: false, reason: 'Job hunt refused the link (HTTP 500)' }, false);
       expect(q('said')!.dataset['t']).toBe('Job hunt refused the link (HTTP 500)');
     });
     it('a refusal that comes back after a new run is not said in it', () => {
-      show('done', entries);
+      show('done', entries, { noJob: true });
       press1('job');
       show('done', entries, { run: 2 });
       corner.sendMessage.mock.calls[0][1]({ ok: false, reason: 'refused' }, false);
@@ -673,6 +674,97 @@ describe('the bar of a run', () => {
       show('done', entries, { job: { id: 1, title: 'T', company: 'C', read: 'reading' }, post: 'reading' });
       expect(q('reading')!.dataset['t']).toBe(TEXTS.reading);
       expect(q('for')!.dataset['t']).toBe('For: T, C');
+    });
+  });
+
+  describe('a form of a job the app names none (backlog 303)', () => {
+    /** No essay was left for the job: the two buttons are the only way to link this form. */
+    const plain = [e('1', 'yours'), e('2', 'left', { why: 'pay' })];
+    const essay = [e('1', 'left', { why: 'needs-job' }), e('2', 'yours')];
+    it('with no essay: the two buttons, and no line that an essay was left for the job', () => {
+      show('done', plain, { noJob: true });
+      expect([q('job')!.textContent, q('have')!.textContent, q('draft'), q('site')!.dataset['t']])
+        .toEqual(['Add to Job hunt', 'I already have this job', null, 'Site: jobs.example. Not in Job hunt yet.']);
+    });
+    it('with an essay left for it: that line stays above the buttons', () => {
+      show('done', essay, { noJob: true });
+      expect([q('draft')!.dataset['t'], q('job')!.textContent, q('have')!.textContent]).toEqual([TEXTS.why['needs-job'], 'Add to Job hunt', 'I already have this job']);
+    });
+    it('a job the app names: no buttons, and the job is named', () => {
+      show('done', plain, { job: { id: 1, title: 'T', company: 'C' } });
+      expect([q('job'), q('have'), q('draft'), q('for')!.dataset['t']]).toEqual([null, null, null, 'For: T, C']);
+    });
+    it('a question about a job is open: nothing before the answer, the buttons after a No, a Yes takes them', () => {
+      const maybe = { id: 7, title: 'Engineer', company: 'Acme' };
+      show('done', plain, { noJob: true, maybe });
+      expect([q('ask')!.dataset['t'], q('job'), q('have'), q('site')!.dataset['t']]).toEqual(['Is this Engineer at Acme?', null, null, 'Site: jobs.example']);
+      press1('no');
+      expect([q('ask'), q('job')!.textContent, q('have')!.textContent]).toEqual([null, 'Add to Job hunt', 'I already have this job']);
+      // A Yes is the job taken: the app's next answer names it, and the buttons go with it. A new run, so the No is not its answer.
+      show('done', plain, { noJob: true, maybe, run: 2 });
+      press1('yes');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'job', id: '7' }]);
+      show('done', plain, { job: { id: 7, title: 'Engineer', company: 'Acme' } });
+      expect([q('ask'), q('job'), q('have'), q('for')!.dataset['t']]).toEqual([null, null, null, 'For: Engineer, Acme']);
+    });
+    it('the app is not reached: nothing is said of a job, and no buttons', () => {
+      show('done', plain, { down: 'offline' });
+      expect([q('job'), q('have'), q('site')!.dataset['t']]).toEqual([null, null, 'Site: jobs.example']);
+    });
+    it('the app answered and is gone later: the buttons stay', () => {
+      show('done', plain, { noJob: true, down: 'offline' });
+      expect([q('job')!.textContent, q('have')!.textContent]).toEqual(['Add to Job hunt', 'I already have this job']);
+    });
+    it('before the app has answered: no buttons', () => {
+      show('working', [e('1', 'writing')]);
+      expect([q('job'), q('have')]).toEqual([null, null]);
+    });
+    it('the post is being read: no buttons, and the reading is said', () => {
+      show('done', plain, { noJob: true, post: 'reading' });
+      expect([q('job'), q('have'), q('reading')!.dataset['t'], q('site')!.dataset['t']]).toEqual([null, null, TEXTS.reading, 'Site: jobs.example']);
+    });
+    it('after a Stop the buttons stay, and after a Reset no panel of them is drawn', () => {
+      show('stopped', plain, { noJob: true });
+      expect(q('job')!.textContent).toBe('Add to Job hunt');
+      show('undone', plain, { noJob: true });
+      expect([q('job'), q('have')]).toEqual([null, null]);
+    });
+    it('a second Fill offers them again, and a job named in it takes them away', () => {
+      show('done', plain, { noJob: true });
+      press1('job');
+      expect(sent()).toEqual([{ type: 'fill-do', what: 'add-job' }]);
+      show('done', plain, { noJob: true, run: 2 });
+      expect([q('job')!.textContent, q('job')!.getAttribute('aria-disabled')]).toEqual(['Add to Job hunt', 'false']);
+      show('done', plain, { run: 3, job: { id: 1, title: 'T', company: 'C' } });
+      expect([q('job'), q('have')]).toEqual([null, null]);
+    });
+    it('the screen reader is told nothing of it that is not so', () => {
+      show('done', plain, { noJob: true });
+      expect(say()).toBe('0 to check, 1 left for you');
+    });
+  });
+
+  describe('the resume line (backlog 303)', () => {
+    const used = { source: 'general' as const, name: 'AL-Resume.pdf' };
+    const entries = [e('1', 'yours')];
+    it.each([
+      ['file', 'Resume: AL-Resume.pdf, your general resume'],
+      ['answers', 'Answers written from AL-Resume.pdf, your general resume'],
+    ])('what stands in the form as %s is named as %s', (resumeIn, line) => {
+      show('done', entries, { resume: { used }, resumeIn });
+      expect([q('resume')!.dataset['t'], q('resume')!.getAttribute('title')]).toEqual([line, line]);
+    });
+    it('nothing of ours stands in it: no line, and no "Some wording changed" either', () => {
+      show('done', entries, { resume: { used: { ...used, changed: true } } });
+      expect([q('resume'), q('changed')]).toEqual([null, null]);
+    });
+    it('what stands in it: "Some wording changed" stays under it', () => {
+      show('done', entries, { resume: { used: { ...used, changed: true } }, resumeIn: 'answers' });
+      expect([q('resume')!.dataset['t'], q('changed')!.dataset['t']]).toEqual(['Answers written from AL-Resume.pdf, your general resume', TEXTS.resumeChanged]);
+    });
+    it('the earlier resume that would not come out stands over it', () => {
+      show('done', entries, { resume: { used }, resumeIn: 'file', stuckFile: true });
+      expect([q('resume'), q('stuckfile')!.dataset['t']]).toEqual([null, TEXTS.resumeStays]);
     });
   });
 
@@ -773,7 +865,7 @@ describe('the bar of a run', () => {
   });
 
   it('M3: Add to Job hunt says it is adding, keeps the cursor, and is taken once', () => {
-    show('done', [e('1', 'left', { why: 'needs-job' })]);
+    show('done', [e('1', 'left', { why: 'needs-job' })], { noJob: true });
     press1('job');
     press1('job');
     expect([q('job')!.textContent, q('job')!.getAttribute('aria-disabled'), sent().length]).toEqual([TEXTS.adding, 'true', 1]);
@@ -784,7 +876,7 @@ describe('the bar of a run', () => {
   });
 
   it('N3: a press on the button that is adding says nothing', () => {
-    show('done', [e('1', 'left', { why: 'needs-job' })]);
+    show('done', [e('1', 'left', { why: 'needs-job' })], { noJob: true });
     press1('job');
     press.trusted.mockImplementation((_e, _parts, covered) => (covered?.(), false));
     press1('job');

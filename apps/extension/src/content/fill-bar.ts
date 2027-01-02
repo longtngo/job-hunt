@@ -30,6 +30,10 @@ export type FillView = {
   job?: Job;
   maybe?: FillMaybe;
   resume?: FillReply['resume'];
+  /** What of that resume stands in the form: our file, or answers written from it (backlog 303). */
+  resumeIn?: 'file' | 'answers';
+  /** The app answered for this page and named no job: every form of it can be linked from here (backlog 303). */
+  noJob?: true;
   /** The resume of the job the page was on before is still in the form. */
   stuckFile?: boolean;
   post?: 'reading' | 'failed';
@@ -811,7 +815,13 @@ function specs(v: FillView): (Spec | false | undefined)[] {
   // Not said while the app is being asked about it, or is reading it.
   // Where the job stands is said of a page that was linked to it.
   const forWords = job ? TEXTS.forJob(job.title, job.company, job.other && job.standing) : '';
-  const notInApp = needsJob && !job && !ask && !read;
+  // The app answered for this page and named no job, so every form of it can be linked from here (backlog 303). Not
+  // while a question about a job is open, or a post is read, and not at all before the app has answered.
+  const notInApp = !!v.noJob && !job && !ask && !read;
+  // What of that resume is named: the file of ours in the form, or the answers written from it where no file is (backlog 303).
+  const resumeLine = used?.name && !v.stuckFile && v.resumeIn
+    ? v.resumeIn === 'file' ? TEXTS.resume(used.name, used.source) : TEXTS.answersFrom(used.name, used.source)
+    : undefined;
   const sum = ai?.again && summary(v) === TEXTS.notRead(v.counts.unread ?? 0) ? '' : summary(v);
   const refusedOnes = v.entries.filter((e) => e.state === 'left' && e.why === 'refused').length;
   return [
@@ -881,7 +891,7 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     settled && read === 'failed' && needsJob && buttons('app', btn('open', TEXTS.menuOpen, () => send({ type: 'open' }), { guard: ['unread'] }),
       name !== 'working' && btn('start', TEXTS.tryAgain, start, { guard: ['unread'] })),
     ...(settled ? linkNews(link, linkActs) : []),
-    settled && notInApp && !link?.saving && line('draft', TEXTS.why['needs-job']),
+    settled && notInApp && !link?.saving && needsJob && line('draft', TEXTS.why['needs-job']),
     settled && notInApp && !link?.saving && twoButtons(!!own.adding, linkActs),
     own.list !== undefined && settled && {
       k: 'rows', cls: 'jh-group', kids: [...open.map((e) => item(e)), fold('optional', TEXTS.optionalEmpty(optional.length), optional),
@@ -894,8 +904,8 @@ function specs(v: FillView): (Spec | false | undefined)[] {
       settled && !!job.other && !link?.note?.change && !link?.saving && btn('change', TEXTS.change, linkActs.open),
     ] },
     !!v.stuckFile && line('stuckfile', TEXTS.resumeStays, 'jh-s jh-mid'),
-    !!used?.name && !v.stuckFile && line('resume', TEXTS.resume(used.name, used.source), 'jh-s', { title: TEXTS.resume(used.name, used.source) }),
-    !!used?.changed && line('changed', TEXTS.resumeChanged, 'jh-s jh-mid'),
+    !!resumeLine && line('resume', resumeLine, 'jh-s', { title: resumeLine }),
+    !!used?.changed && !!v.resumeIn && line('changed', TEXTS.resumeChanged, 'jh-s jh-mid'),
     v.site !== undefined && line('site', notInApp ? `${TEXTS.site(v.site)}. ${TEXTS.notInApp}` : TEXTS.site(v.site)),
   ];
 }
@@ -1300,6 +1310,8 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(o.maybe && { maybe: o.maybe }),
     ...(o.post && { post: o.post }),
     ...(o.resume && { resume: o.resume }),
+    ...(o.resumeIn && { resumeIn: o.resumeIn }),
+    ...(o.noJob && { noJob: true }),
     ...(o.away && { away: true }),
     ...(o.stuckFile && { stuckFile: true }),
     ...(typeof o.down === 'string' && { down: o.down }),

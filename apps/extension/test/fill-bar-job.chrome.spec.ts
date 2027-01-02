@@ -64,7 +64,8 @@ describe('the fill bar (real Chrome)', () => {
     app.state.answers['Why us'] = { ai: 'From the general one.' };
     await click('general');
     await until(() => page.inputValue('[name=why]'), (v) => v === 'From the general one.');
-    await find((d) => d.k === 'resume' && d.data === 'Resume: AL-Resume.pdf, your general resume');
+    // No file of ours is in it: the answer the AI wrote from that resume is what stands there (backlog 303).
+    await find((d) => d.k === 'resume' && d.data === 'Answers written from AL-Resume.pdf, your general resume');
     await everywhere('resume-used');
     expect(app.state.sentResume).toEqual([undefined, 'general']);
     await notOnBody();
